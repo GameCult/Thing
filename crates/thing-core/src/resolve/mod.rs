@@ -1,0 +1,87 @@
+//! Resolve: the pure expansion of a surface document into a tree with no composition left in it.
+//! This is the only code that reads Thing Script structure (Use, Param, CommandRef, node ids).
+//! It reads compositions through `StatePort::read` and `thing.std` from a compiled-in table,
+//! holds no state, subscribes to nothing and never drains.
+
+mod expand;
+pub mod std;
+mod validate;
+
+use thing_contract::SurfaceDocument;
+
+use crate::diagnostic::{Code, Diagnostic};
+use crate::port::{Address, StatePort};
+
+/// The bounds of one expansion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Compositions nested in one another; a Use deeper than this is a placeholder.
+    pub max_use_depth: usize,
+    /// The contract's decode bound; a deeper expanded tree is refused.
+    pub max_tree_depth: usize,
+    /// Nodes in the expanded tree; more is refused.
+    pub max_nodes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { max_use_depth: 32, max_tree_depth: 256, max_nodes: 65_536 }
+    }
+}
+
+/// A surface document expanded: no Param of any kind remains, every command is declared, every
+/// state reference names its provider, node ids are unique, and a Use remains only as a
+/// placeholder leaf (its arguments emptied) beside a diagnostic. Only `resolve` builds one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedTree {
+    document: SurfaceDocument,
+}
+
+impl ResolvedTree {
+    pub fn document(&self) -> &SurfaceDocument {
+        &self.document
+    }
+}
+
+/// What one expansion found. `tree` is `None` when a fault refuses the whole document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolution {
+    pub tree: Option<ResolvedTree>,
+    /// Expansion faults in expansion pre-order, then the finished tree's faults (duplicate ids, depth)
+    /// in tree pre-order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Every non-std composition address consulted, whether present, absent or refused, once each, ordered
+    /// by provider, schema and key.
+    pub reads: Vec<Address>,
+}
+
+pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits) -> Resolution {
+    let mut expander = expand::Expander::new(document, port, limits);
+    let root = match expander.root(&document.root) {
+        Ok(root) => Some(root),
+        Err(expand::Fault::Limit(detail)) => {
+            expander.diag(Code::ExpansionLimit, None, detail);
+            None
+        }
+        Err(expand::Fault::Stack(detail)) => {
+            expander.diag(Code::TooDeepToResolve, None, detail);
+            None
+        }
+        Err(expand::Fault::Invalid(detail)) => {
+            expander.diag(Code::CompositionInvalid, None, detail);
+            None
+        }
+    };
+    let mut diagnostics = ::std::mem::take(&mut expander.diagnostics);
+    let mut reads: Vec<Address> = ::std::mem::take(&mut expander.reads).into_iter().collect();
+    reads.sort_by(|a, b| {
+        let key = |address: &Address| (address.provider.as_str().to_string(), address.schema.as_str().to_string(), address.key.as_str().to_string());
+        key(a).cmp(&key(b))
+    });
+    let tree = root.and_then(|root| {
+        diagnostics.extend(validate::check(&root, limits, &document.record_key()));
+        let refused = diagnostics.iter().any(|diagnostic| diagnostic.code.refuses_document());
+        (!refused).then(|| ResolvedTree { document: SurfaceDocument { root, ..document.clone() } })
+    });
+    Resolution { tree, diagnostics, reads }
+}

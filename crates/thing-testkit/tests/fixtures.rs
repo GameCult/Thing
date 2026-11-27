@@ -104,7 +104,9 @@ fn f09_stacks_compositions_with_every_argument_arm() {
     let set = load(Fixture::F09CompositionStack);
     assert_eq!((set.surfaces.len(), set.compositions.len()), (1, 1));
     let surface = &set.surfaces[0];
-    let [outer] = box_children(&surface.root) else { panic!("one Use expected") };
+    let [std_stat, outer] = box_children(&surface.root) else { panic!("two Uses expected") };
+    let Node::Use(std_stat) = std_stat else { panic!("not a Use") };
+    assert_eq!((std_stat.composition.publisher.as_str(), std_stat.composition.name.as_str()), ("thing.std", "stat"));
     let Node::Use(outer) = outer else { panic!("not a Use") };
     assert_eq!(outer.composition.publisher, set.compositions[0].publisher);
     assert_eq!(outer.composition.name, set.compositions[0].name);
@@ -143,10 +145,10 @@ fn f10_holds_exactly_the_four_hostile_surfaces() {
     let CommandRef::Id(command) = &button.on_activate else { panic!("not a command id") };
     assert!(!commands_declared(undeclared).contains(&command.id.as_str()));
 
-    // The surface uses `shared-id` and so does the composition its Use expands to.
+    // The composition emits `shared-id`, which expands to `dup-use/shared-id`: the surface authors that id.
     let dup = by("duplicate-id");
     let children = box_children(&dup.root);
-    assert!(children.iter().any(|node| matches!(node, Node::Text(text) if text.common.id.as_str() == "shared-id")));
+    assert!(children.iter().any(|node| matches!(node, Node::Text(text) if text.common.id.as_str() == "dup-use/shared-id")));
     let Node::Use(used) = &children[0] else { panic!("not a Use") };
     let composition = set.compositions.iter().find(|composition| composition.name == used.composition.name).unwrap();
     assert!(box_children(&composition.body).iter().any(|node| matches!(node, Node::Text(text) if text.common.id.as_str() == "shared-id")));
@@ -226,11 +228,10 @@ fn arm(node: &Node) -> &'static str {
     }
 }
 
-// The thirteen arms the fixtures place. Slot (arm 13) is not among them: a Slot stands only in a composition body,
-// and placing one in f09 is resolve's cut, not the fixtures'.
-const ALL_ARMS: [&str; 13] = [
-    "Box", "Button", "Embed", "Image", "Overlay", "Plot", "Repeat", "Select", "Slider", "Text", "TextInput", "Toggle",
-    "Use",
+// The fourteen arms the fixtures place; the Slot stands in f09's composition body.
+const ALL_ARMS: [&str; 14] = [
+    "Box", "Button", "Embed", "Image", "Overlay", "Plot", "Repeat", "Select", "Slider", "Slot", "Text", "TextInput",
+    "Toggle", "Use",
 ];
 
 /// Every node under `node`, itself first, through every child position the union has.
@@ -271,7 +272,7 @@ fn holds(fixture: Fixture, wanted: &[&str]) {
 }
 
 #[test]
-fn the_twelve_fixtures_cover_all_thirteen_node_arms() {
+fn the_twelve_fixtures_cover_all_fourteen_node_arms() {
     let mut covered = std::collections::BTreeSet::new();
     for fixture in Fixture::ALL {
         covered.extend(arms_of(fixture));

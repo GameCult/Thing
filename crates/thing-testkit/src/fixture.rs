@@ -133,28 +133,24 @@ impl Fixture {
     /// Encode the built documents into a store and bless or compare the committed file; returns
     /// the committed bytes.
     pub fn write(self) -> Vec<u8> {
-        let work = scratch_dir("write");
-        let scratch = work.join(self.file_name());
-        let mut cache = store::create(&scratch);
         let set = self.build();
-        for surface in &set.surfaces {
-            store::put_pinned(&mut cache, &surface.record_key(), surface);
-        }
-        for composition in &set.compositions {
-            store::put_pinned(&mut cache, &composition.record_key(), composition);
-        }
-        for catalog in &set.catalogs {
-            store::put_pinned(&mut cache, &catalog.record_key(), catalog);
-        }
-        for invocation in &set.invocations {
-            store::put_pinned(&mut cache, &invocation.record_key(), invocation);
-        }
-        for result in &set.results {
-            store::put_pinned(&mut cache, &result.record_key(), result);
-        }
-        drop(cache);
-        let bytes = std::fs::read(&scratch).unwrap();
-        let _ = std::fs::remove_dir_all(&work);
+        let bytes = store::bytes(|cache| {
+            for surface in &set.surfaces {
+                store::put_pinned(cache, &surface.record_key(), surface);
+            }
+            for composition in &set.compositions {
+                store::put_pinned(cache, &composition.record_key(), composition);
+            }
+            for catalog in &set.catalogs {
+                store::put_pinned(cache, &catalog.record_key(), catalog);
+            }
+            for invocation in &set.invocations {
+                store::put_pinned(cache, &invocation.record_key(), invocation);
+            }
+            for result in &set.results {
+                store::put_pinned(cache, &result.record_key(), result);
+            }
+        });
         golden::check(&Self::dir(), self.file_name(), &bytes)
     }
 
@@ -162,7 +158,7 @@ impl Fixture {
     /// store, so this opens a copy in a directory of its own, removed once the store is read:
     /// the fixtures directory is never written.
     pub fn open(self) -> CultCache {
-        let work = scratch_dir("open");
+        let work = store::scratch_dir("open");
         let copy = work.join(self.file_name());
         std::fs::copy(Self::dir().join(self.file_name()), &copy).unwrap();
         let cache = store::open(&copy);
@@ -182,16 +178,6 @@ impl Fixture {
         }
         .sorted()
     }
-}
-
-/// A fresh directory of its own under the temp directory (process id and a serial), so the lock
-/// file a store creates beside its file goes when the directory does.
-fn scratch_dir(purpose: &str) -> PathBuf {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let work = std::env::temp_dir().join(format!("thing-testkit-{purpose}-{}-{serial}", std::process::id()));
-    std::fs::create_dir_all(&work).unwrap();
-    work
 }
 
 const SWARM: &str = "provider.swarm";
@@ -298,12 +284,24 @@ fn composition_stack() -> SurfaceDocument {
     // Two levels: the outer card's slot holds a second card.
     let inner = card_use("inner-card", vec![text("inner-note", "nested")]);
     let outer = card_use("outer-card", vec![inner]);
+    // A compiled-in composition: thing.std is never asked of the port.
+    let std_stat = Node::Use(UseNode {
+        common: common("std-stat"),
+        composition: CompositionRef { publisher: "thing.std".into(), name: seg("stat"), version: ver(1) },
+        args: vec![
+            Arg { name: "label".into(), value: ArgValue::Text(TextArg { value: "Load".into() }) },
+            Arg {
+                name: "value".into(),
+                value: ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["load"]), format: None }),
+            },
+        ],
+    });
     SurfaceDocument {
         provider_id: ProviderId::new(STACK),
         label: seg("stack"),
         version: ver(1),
         title: "Stack".into(),
-        root: boxed("root", vec![outer]),
+        root: boxed("root", vec![std_stat, outer]),
         commands: vec![CommandDecl {
             id: CommandId::new("open"),
             payload_schema: SchemaId::new("gamecult.thing.test.open.v1"),
@@ -357,7 +355,7 @@ fn stack_card() -> CompositionDocument {
         .into_iter()
         .map(|(name, kind)| ParamDecl { name: name.into(), kind })
         .collect(),
-        body: boxed("card-root", vec![title, rows, act]),
+        body: boxed("card-root", vec![title, rows, act, Node::Slot(SlotNode { param: param("body") })]),
     }
 }
 
@@ -410,8 +408,9 @@ fn hostile() -> Vec<SurfaceDocument> {
     });
     vec![
         hostile_surface("undeclared-command", vec![undeclared]),
-        // The composition `dup` emits `shared-id`, which the surface also uses.
-        hostile_surface("duplicate-id", vec![hostile_use("dup-use", "dup"), text("shared-id", "also here")]),
+        // The composition `dup` emits `shared-id`, which expands to `dup-use/shared-id`; the surface
+        // authors that same id beside the Use.
+        hostile_surface("duplicate-id", vec![hostile_use("dup-use", "dup"), text("dup-use/shared-id", "also here")]),
         // No composition `ghost` exists anywhere.
         hostile_surface("unresolved-use", vec![hostile_use("ghost-use", "ghost")]),
         hostile_surface("schema-mismatch", vec![mismatched]),

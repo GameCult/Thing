@@ -315,6 +315,13 @@ pub struct CompositionRef {
     pub version: Version,
 }
 
+impl CompositionRef {
+    /// The record key of the composition this names, from the one key function.
+    pub fn record_key(&self) -> String {
+        composition_key(&self.publisher, &self.name, self.version)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct UseNode {
     #[cultcache(key = 0)]

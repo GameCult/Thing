@@ -32,6 +32,7 @@ pub use result::*;
 pub use source::*;
 pub use style::*;
 
+pub use cultcache_rs::DatabaseEntry;
 use cultcache_rs::{CultCache, CultCacheRegistry};
 
 /// Registers the five kinds with a cache.

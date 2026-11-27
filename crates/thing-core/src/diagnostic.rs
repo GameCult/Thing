@@ -1,0 +1,45 @@
+//! What core says about a document it could not take whole. The code set is closed: a later
+//! cut adds its codes as reviewed changes, never as free strings.
+
+use thing_contract::NodeId;
+
+/// Why a document, or one node of it, was not taken as authored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// The port refused the composition's bytes. A refusal is never absence.
+    DecodeRefused,
+    /// No composition is published at the named address.
+    UnresolvedUse,
+    /// A composition that uses itself through others, or a chain deeper than the limit.
+    CompositionCycle,
+    /// An argument, a body or a composition record that does not fit its Use.
+    CompositionInvalid,
+    /// A command no surface declaration names.
+    UndeclaredCommand,
+    /// Two nodes of the expanded tree share an id.
+    DuplicateNodeId,
+    /// A Param or a Slot outside any composition.
+    UnboundParam,
+    /// The expanded tree has too many nodes or is deeper than the depth rule.
+    ExpansionLimit,
+    /// The input nests deeper than the expander can recurse. A stack bound, not the depth rule: the depth
+    /// rule is judged on the finished tree and reports ExpansionLimit.
+    TooDeepToResolve,
+}
+
+impl Code {
+    /// Whether the fault leaves no tree (the whole document is refused) or only a placeholder.
+    pub fn refuses_document(self) -> bool {
+        matches!(self, Code::UndeclaredCommand | Code::DuplicateNodeId | Code::UnboundParam | Code::ExpansionLimit | Code::TooDeepToResolve)
+    }
+}
+
+/// One fault. `detail` names the fault and never carries a state value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: Code,
+    /// The record key of the surface the fault is in.
+    pub surface: String,
+    pub node: Option<NodeId>,
+    pub detail: String,
+}

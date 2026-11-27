@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 thing-contract = { path = "../thing-contract" }
+
+[dev-dependencies]
+thing-testkit = { path = "../thing-testkit" }
