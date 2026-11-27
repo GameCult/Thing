@@ -1,0 +1,4 @@
+//! Thing's core: a function of documents, state, input and time. It touches the world only
+//! through ports; it reads no clock, spawns nothing and awaits nothing.
+
+pub mod port;

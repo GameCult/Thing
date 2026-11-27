@@ -378,6 +378,25 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "thing-testkit",
+]
+
+[[package]]
+name = "thing-core"
+version = "0.1.0"
+dependencies = [
+ "thing-contract",
+]
+
+[[package]]
+name = "thing-testkit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cultcache-rs",
+ "rmp-serde",
+ "thing-contract",
+ "thing-core",
 ]
 
 [[package]]

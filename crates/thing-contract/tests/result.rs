@@ -1,6 +1,4 @@
-mod common;
-
-use common::*;
+use thing_testkit::build::*;
 use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, decode_payload};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;

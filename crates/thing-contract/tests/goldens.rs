@@ -2,23 +2,24 @@
 //! byte. The TypeScript and C# packages and core are held to these files; none of them writes
 //! one. `THING_BLESS=1` rewrites them; any other run compares.
 
-mod common;
-
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::PathBuf;
 
-use common::*;
-use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, SingleFileMessagePackBackingStore};
+use thing_testkit::{build::*, golden, store};
+use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry};
 use thing_contract::*;
 
-const PINNED_CLOCK: &str = "2026-01-01T00:00:00Z";
+fn goldens_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
+}
+
 // A value that must never appear in a refusal.
 const CANARY: &str = "CANARY-7f3a91c2";
 
 fn golden<T: DatabaseEntry + PartialEq + Debug>(name: &str, value: &T) -> String {
     let produced = rmp_serde::to_vec(value).unwrap();
-    let committed = golden_bytes(&format!("{name}.bin"), &produced);
+    let committed = golden::check(&goldens_dir(), &format!("{name}.bin"), &produced);
     let decoded: T = rmp_serde::from_slice(&committed).unwrap_or_else(|error| panic!("{name}: {error}"));
     assert_eq!(&decoded, value, "{name}: the golden does not decode to the constructed value");
     assert_eq!(rmp_serde::to_vec(&decoded).unwrap(), committed, "{name}: re-encoding changed the bytes");
@@ -416,26 +417,17 @@ fn asset_catalog() -> AssetCatalog {
 
 /// A store with one record of each kind, written by cultcache-rs under a pinned clock.
 fn write_store(path: &std::path::Path) {
-    let _ = std::fs::remove_file(path);
-    let mut cache = CultCache::new();
-    ThingContract.register_entries(&mut cache).unwrap();
-    cache.add_generic_backing_store(SingleFileMessagePackBackingStore::new(path)).unwrap();
+    let mut cache = store::create(path);
     let surface = full_surface();
     let composition = full_composition();
     let invocation = invocation();
     let result = CommandResult::pending(&invocation, seq(1), "working");
     let catalog = asset_catalog();
-    put(&mut cache, &surface.record_key(), &surface);
-    put(&mut cache, &composition.record_key(), &composition);
-    put(&mut cache, &invocation.record_key(), &invocation);
-    put(&mut cache, &result.record_key(), &result);
-    put(&mut cache, &catalog.record_key(), &catalog);
-}
-
-fn put<T: DatabaseEntry>(cache: &mut CultCache, key: &str, value: &T) {
-    let (mut envelope, _) = cache.prepare_entry(key, value).unwrap();
-    envelope.stored_at = PINNED_CLOCK.into();
-    cache.put_envelope::<T>(envelope).unwrap();
+    store::put_pinned(&mut cache, &surface.record_key(), &surface);
+    store::put_pinned(&mut cache, &composition.record_key(), &composition);
+    store::put_pinned(&mut cache, &invocation.record_key(), &invocation);
+    store::put_pinned(&mut cache, &result.record_key(), &result);
+    store::put_pinned(&mut cache, &catalog.record_key(), &catalog);
 }
 
 fn envelope<T: DatabaseEntry>(key: &str, payload: Vec<u8>) -> CultCacheEnvelope {
@@ -443,17 +435,9 @@ fn envelope<T: DatabaseEntry>(key: &str, payload: Vec<u8>) -> CultCacheEnvelope 
         key: key.into(),
         r#type: T::TYPE.into(),
         payload,
-        stored_at: PINNED_CLOCK.into(),
+        stored_at: store::PINNED_CLOCK.into(),
         schema_id: Some(T::TYPE.into()),
     }
-}
-
-fn open_store(path: &std::path::Path) -> CultCache {
-    let mut cache = CultCache::new();
-    ThingContract.register_entries(&mut cache).unwrap();
-    cache.add_generic_backing_store(SingleFileMessagePackBackingStore::new(path)).unwrap();
-    cache.pull_all_backing_stores().unwrap();
-    cache
 }
 
 #[test]
@@ -472,7 +456,7 @@ fn goldens_match() {
     // that no case names is an orphan.
     let refusals = refusal_payloads();
     for (name, bytes) in &refusals {
-        golden_bytes(&format!("{name}.bin"), bytes);
+        golden::check(&goldens_dir(), &format!("{name}.bin"), bytes);
         names.insert((*name).to_string());
     }
     let on_disk: BTreeSet<String> = std::fs::read_dir(goldens_dir())
@@ -485,10 +469,10 @@ fn goldens_match() {
     // The store: one record of each kind, written under a pinned clock, byte for byte.
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface.cc");
     write_store(&scratch);
-    let committed = golden_bytes("surface.cc", &std::fs::read(&scratch).unwrap());
+    let committed = golden::check(&goldens_dir(), "surface.cc", &std::fs::read(&scratch).unwrap());
     let reopened = goldens_dir().join("surface.cc");
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
-    let cache = open_store(&scratch);
+    let cache = store::open(&scratch);
     let surface = full_surface();
     assert_eq!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap(), Some(surface));
     let composition = full_composition();
@@ -572,7 +556,7 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn refusal_cases() {
     let payloads: std::collections::BTreeMap<_, _> = refusal_payloads().into_iter().collect();
-    let committed = |name: &str| golden_bytes(&format!("{name}.bin"), &payloads[name]);
+    let committed = |name: &str| golden::check(&goldens_dir(), &format!("{name}.bin"), &payloads[name]);
 
     // Stored under their key, each is refused naming the kind and the key, never a value.
     let cases: [(&str, &str, &str); 7] = [
@@ -679,15 +663,12 @@ fn deep_tree_body() {
     };
 
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("deep-tree.cc");
-    let _ = std::fs::remove_file(&path);
     {
-        let mut cache = CultCache::new();
-        ThingContract.register_entries(&mut cache).unwrap();
-        cache.add_generic_backing_store(SingleFileMessagePackBackingStore::new(&path)).unwrap();
-        put(&mut cache, &deep.record_key(), &deep);
-        put(&mut cache, &wide.record_key(), &wide);
+        let mut cache = store::create(&path);
+        store::put_pinned(&mut cache, &deep.record_key(), &deep);
+        store::put_pinned(&mut cache, &wide.record_key(), &wide);
     }
-    let cache = open_store(&path);
+    let cache = store::open(&path);
     assert_eq!(cache.get::<SurfaceDocument>(&deep.record_key()).unwrap(), Some(deep));
     assert_eq!(cache.get::<SurfaceDocument>(&wide.record_key()).unwrap(), Some(wide));
 }

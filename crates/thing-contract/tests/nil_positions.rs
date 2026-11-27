@@ -4,14 +4,13 @@
 //! TypeScript packages hold no list of their own and are held to every row.
 //! `THING_BLESS=1` rewrites `goldens/nil-positions.tsv`; any other run compares.
 
-mod common;
-
 use std::fmt::Debug;
+use std::path::PathBuf;
 
-use common::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thing_contract::*;
+use thing_testkit::golden;
 
 /// One MessagePack value's byte span; `kids` is set for arrays only (maps are never walked).
 struct Span {
@@ -79,7 +78,7 @@ fn elements(span: &Span, prefix: &str, out: &mut Vec<(String, usize, usize)>) {
 /// The rows of one golden: nil spliced over each element, decoded as `T`. An accepted variant
 /// must re-encode to the spliced bytes.
 fn rows<T: DeserializeOwned + Serialize + Debug>(file: &str, out: &mut String) -> (usize, usize) {
-    let bytes = std::fs::read(goldens_dir().join(format!("{file}.bin"))).unwrap();
+    let bytes = golden::read(&goldens_dir(), &format!("{file}.bin"));
     let mut found = Vec::new();
     elements(&item(&bytes, 0), "", &mut found);
     let (mut accepted, mut refused) = (0, 0);
@@ -125,5 +124,9 @@ fn nil_positions_match() {
     for (file, (accepted, refused)) in &totals {
         println!("NILTOTAL {file} accept={accepted} refuse={refused}");
     }
-    golden_bytes("nil-positions.tsv", table.as_bytes());
+    golden::check(&goldens_dir(), "nil-positions.tsv", table.as_bytes());
+}
+
+fn goldens_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
 }
