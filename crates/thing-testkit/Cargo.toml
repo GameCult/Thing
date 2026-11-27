@@ -10,6 +10,5 @@ thing-contract = { path = "../thing-contract" }
 cultcache-rs = { workspace = true }
 thing-core = { path = "../thing-core" }
 anyhow = { workspace = true }
-
-[dev-dependencies]
 rmp-serde = { workspace = true }
+

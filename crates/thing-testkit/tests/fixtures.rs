@@ -2,9 +2,12 @@
 //! byte for byte, and each holds the shapes its row of the fixture table names.
 //! `THING_BLESS=1` on this test rewrites them; any other run compares.
 
+use cultcache_rs::{CultCacheEnvelope, PayloadTooDeep, check_payload_depth};
 use thing_contract::*;
 use thing_testkit::fixture::{Fixture, FixtureSet};
+use thing_testkit::golden;
 use thing_testkit::mem_state::MemState;
+use thing_testkit::store;
 use thing_core::port::{Address, Lookup, StatePort};
 
 /// Decoding runs on a 16 MiB thread until the workspace pin of cultcache-rs carries
@@ -42,13 +45,25 @@ fn every_fixture_round_trips_through_the_contract() {
                 let key = composition.record_key();
                 assert_eq!(rmp_serde::to_vec(composition).unwrap(), payload("gamecult.thing.composition", key));
             }
+            for catalog in &loaded.catalogs {
+                assert_eq!(rmp_serde::to_vec(catalog).unwrap(), payload("gamecult.thing.asset_catalog", catalog.record_key()));
+            }
+            for invocation in &loaded.invocations {
+                let key = invocation.record_key();
+                assert_eq!(rmp_serde::to_vec(invocation).unwrap(), payload("gamecult.thing.command_invocation", key));
+            }
+            for result in &loaded.results {
+                assert_eq!(rmp_serde::to_vec(result).unwrap(), payload("gamecult.thing.command_result", result.record_key()));
+            }
             assert_eq!(
                 stored.len(),
-                loaded.surfaces.len() + loaded.compositions.len() + loaded.catalogs.len(),
+                loaded.document_count(),
                 "{}: the store holds the documents and nothing else",
                 fixture.file_name()
             );
         }
+        // The payload one Box level past f11's chain is a raw file, not a store.
+        assert_eq!(Fixture::write_deep_refused(), Fixture::deep_refused_payload());
     });
 }
 
@@ -190,4 +205,282 @@ fn loading_a_fixture_writes_nothing_in_the_fixtures_directory() {
         load(fixture);
     }
     assert_eq!(listing(), before);
+}
+
+fn arm(node: &Node) -> &'static str {
+    match node {
+        Node::Box(_) => "Box",
+        Node::Text(_) => "Text",
+        Node::Image(_) => "Image",
+        Node::Button(_) => "Button",
+        Node::Toggle(_) => "Toggle",
+        Node::Slider(_) => "Slider",
+        Node::TextInput(_) => "TextInput",
+        Node::Select(_) => "Select",
+        Node::Repeat(_) => "Repeat",
+        Node::Overlay(_) => "Overlay",
+        Node::Plot(_) => "Plot",
+        Node::Embed(_) => "Embed",
+        Node::Use(_) => "Use",
+    }
+}
+
+const ALL_ARMS: [&str; 13] = [
+    "Box", "Button", "Embed", "Image", "Overlay", "Plot", "Repeat", "Select", "Slider", "Text", "TextInput", "Toggle",
+    "Use",
+];
+
+/// Every node under `node`, itself first, through every child position the union has.
+fn walk<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    out.push(node);
+    match node {
+        Node::Box(node) => node.children.iter().for_each(|child| walk(child, out)),
+        Node::Button(node) => node.content.iter().for_each(|child| walk(child, out)),
+        Node::Repeat(node) => walk(&node.template, out),
+        Node::Overlay(node) => node.children.iter().for_each(|child| walk(child, out)),
+        Node::Use(node) => {
+            for arg in &node.args {
+                if let ArgValue::Slot(slot) = &arg.value {
+                    slot.nodes.iter().for_each(|child| walk(child, out));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn nodes(set: &FixtureSet) -> Vec<&Node> {
+    let mut out = Vec::new();
+    set.surfaces.iter().for_each(|surface| walk(&surface.root, &mut out));
+    set.compositions.iter().for_each(|composition| walk(&composition.body, &mut out));
+    out
+}
+
+fn arms_of(fixture: Fixture) -> std::collections::BTreeSet<&'static str> {
+    nodes(&load(fixture)).into_iter().map(arm).collect()
+}
+
+fn holds(fixture: Fixture, wanted: &[&str]) {
+    let arms = arms_of(fixture);
+    for name in wanted {
+        assert!(arms.contains(name), "{}: no {name} node", fixture.file_name());
+    }
+}
+
+#[test]
+fn the_twelve_fixtures_cover_all_thirteen_node_arms() {
+    let mut covered = std::collections::BTreeSet::new();
+    for fixture in Fixture::ALL {
+        covered.extend(arms_of(fixture));
+    }
+    assert_eq!(covered.into_iter().collect::<Vec<_>>(), ALL_ARMS);
+
+    holds(Fixture::F02LoginEffect, &["TextInput", "Button"]);
+    holds(Fixture::F03InputTarget, &["Image", "Box", "Text"]);
+    holds(Fixture::F04Form, &["Toggle", "Slider", "Select", "TextInput"]);
+    holds(Fixture::F05ModalOverlay, &["Overlay", "Button"]);
+    holds(Fixture::F06ScrollList, &["Box", "Repeat"]);
+    holds(Fixture::F07Plot, &["Plot"]);
+    holds(Fixture::F08EmbedViewport, &["Embed", "Text"]);
+    holds(Fixture::F11Deep, &["Box"]);
+    holds(Fixture::F12TextEdge, &["Text"]);
+}
+
+fn single_surface(fixture: Fixture) -> (FixtureSet, SurfaceDocument) {
+    let set = load(fixture);
+    assert_eq!(set.surfaces.len(), 1, "{}", fixture.file_name());
+    let surface = set.surfaces[0].clone();
+    (set, surface)
+}
+
+#[test]
+fn f02_completes_with_an_external_step_whose_resume_command_the_surface_declares() {
+    let (set, surface) = single_surface(Fixture::F02LoginEffect);
+    let [invocation] = &set.invocations[..] else { panic!("one invocation expected") };
+    assert_eq!(invocation.surface_key, surface.record_key());
+    assert!(commands_declared(&surface).contains(&invocation.command.as_str()));
+    let decl = surface.commands.iter().find(|decl| decl.id == invocation.command).unwrap();
+    assert_eq!(decl.captures.len(), 1);
+    assert_eq!(invocation.captured.len(), 1);
+    assert_eq!(invocation.captured[0].node, decl.captures[0]);
+
+    let [pending, completed] = &set.results[..] else { panic!("two results expected") };
+    assert!(pending.seq().get() < completed.seq().get(), "Pending precedes Completed in seq");
+    assert!(matches!(pending.outcome(), Outcome::Pending(_)));
+    let Outcome::Completed(done) = completed.outcome() else { panic!("not Completed") };
+    let Some(Effect::OpenExternal(external)) = &done.effect else { panic!("not OpenExternal") };
+    let CommandRef::Id(resume) = &external.resume else { panic!("resume is not a command id") };
+    assert!(commands_declared(&surface).contains(&resume.id.as_str()), "the resume command is declared");
+    for result in &set.results {
+        assert_eq!(result.invocation_id(), invocation.invocation_id);
+    }
+}
+
+#[test]
+fn f03_places_an_absolute_target_over_an_image_from_its_catalog() {
+    let (set, surface) = single_surface(Fixture::F03InputTarget);
+    let root_children = box_children(&surface.root);
+    let Node::Image(image) = &root_children[0] else { panic!("the Image comes first") };
+    let [catalog] = &set.catalogs[..] else { panic!("one catalog expected") };
+    assert_eq!(catalog.catalog_id.as_str(), image.catalog);
+    assert!(catalog.assets.iter().any(|asset| asset.id == image.asset), "the catalog holds the asset");
+
+    let Node::Box(target) = &root_children[1] else { panic!("the target Box follows the Image") };
+    assert_eq!(target.style.position, Position::Absolute);
+    assert_ne!(target.style.inset.top, Dimension::Auto);
+    assert_ne!(target.style.inset.left, Dimension::Auto);
+    let Node::Text(label) = &target.children[0] else { panic!("not a Text") };
+    assert!(matches!(label.content, TextSource::Bound(_)), "the label is bound");
+}
+
+#[test]
+fn f04_one_command_captures_all_four_inputs_and_clears_drafts() {
+    let (set, surface) = single_surface(Fixture::F04Form);
+    let [save] = &surface.commands[..] else { panic!("one command expected") };
+    let inputs: Vec<&str> = nodes(&set)
+        .into_iter()
+        .filter(|node| matches!(node, Node::Toggle(_) | Node::Slider(_) | Node::Select(_) | Node::TextInput(_)))
+        .map(|node| match node {
+            Node::Toggle(node) => node.common.id.as_str(),
+            Node::Slider(node) => node.common.id.as_str(),
+            Node::Select(node) => node.common.id.as_str(),
+            Node::TextInput(node) => node.common.id.as_str(),
+            _ => unreachable!(),
+        })
+        .collect();
+    let captures: Vec<&str> = save.captures.iter().map(NodeId::as_str).collect();
+    assert_eq!(captures, inputs);
+
+    let [invocation] = &set.invocations[..] else { panic!("one invocation expected") };
+    let carried: Vec<&str> = invocation.captured.iter().map(|input| input.node.as_str()).collect();
+    assert_eq!(carried, captures);
+    let [result] = &set.results[..] else { panic!("one result expected") };
+    assert!(matches!(result.outcome(), Outcome::Completed(done) if done.clear_drafts));
+
+    let kinds: Vec<&InputKind> = nodes(&set)
+        .into_iter()
+        .filter_map(|node| if let Node::TextInput(input) = node { Some(&input.input_kind) } else { None })
+        .collect();
+    assert_eq!(kinds, [&InputKind::Number]);
+    let options = nodes(&set).into_iter().find_map(|node| if let Node::Select(select) = node { Some(select) } else { None });
+    assert!(matches!(&options.unwrap().options, OptionList::Literal(literal) if literal.options.len() == 2));
+}
+
+#[test]
+fn f05_is_a_modal_viewport_overlay_with_two_focusable_controls_and_a_declared_dismiss() {
+    let (set, surface) = single_surface(Fixture::F05ModalOverlay);
+    let all = nodes(&set);
+    let Some(Node::Overlay(overlay)) = all.iter().copied().find(|node| matches!(node, Node::Overlay(_))) else {
+        panic!("no Overlay")
+    };
+    assert_eq!(overlay.anchor, Anchor::Viewport);
+    assert!(overlay.modal);
+    let CommandRef::Id(dismiss) = &overlay.dismiss else { panic!("dismiss is not a command id") };
+    assert!(commands_declared(&surface).contains(&dismiss.id.as_str()));
+    let mut inside = Vec::new();
+    overlay.children.iter().for_each(|child| walk(child, &mut inside));
+    assert_eq!(inside.iter().filter(|node| matches!(node, Node::Button(_))).count(), 2);
+}
+
+#[test]
+fn f06_scrolls_a_repeat_over_a_records_prefix() {
+    let (_, surface) = single_surface(Fixture::F06ScrollList);
+    let Node::Box(root) = &surface.root else { panic!("root is not a Box") };
+    assert_eq!(root.style.overflow, Overflow::Scroll);
+    let [Node::Repeat(items)] = &root.children[..] else { panic!("one Repeat expected") };
+    assert!(matches!(&items.collection, CollectionSource::Records(records) if !records.key_prefix.is_empty()));
+    assert_eq!(items.key_member, thing_testkit::build::path(&["id"]));
+}
+
+#[test]
+fn f07_plots_each_mark_over_a_bound_series() {
+    let (set, _) = single_surface(Fixture::F07Plot);
+    let marks: Vec<&PlotMark> = nodes(&set)
+        .into_iter()
+        .filter_map(|node| if let Node::Plot(plot) = node { Some(&plot.mark) } else { None })
+        .collect();
+    assert_eq!(marks, [&PlotMark::Line, &PlotMark::Bar, &PlotMark::Area]);
+    for node in nodes(&set) {
+        if let Node::Plot(plot) = node {
+            assert!(matches!(plot.series.source, StateSource::Record(_)));
+        }
+    }
+}
+
+#[test]
+fn f08_embeds_a_fixed_size_leaf_among_siblings() {
+    let (_, surface) = single_surface(Fixture::F08EmbedViewport);
+    let children = box_children(&surface.root);
+    assert!(children.len() >= 3);
+    let embeds: Vec<&EmbedNode> = children.iter().filter_map(|node| if let Node::Embed(e) = node { Some(e) } else { None }).collect();
+    let [embed] = &embeds[..] else { panic!("one Embed expected") };
+    assert!(embed.width > 0.0 && embed.height > 0.0);
+    assert!(children.iter().any(|node| matches!(node, Node::Text(_))), "siblings around the Embed");
+}
+
+#[test]
+fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
+    on_big_stack(|| {
+        let (set, surface) = single_surface(Fixture::F11Deep);
+        let cache = Fixture::F11Deep.open();
+        let stored = cache.snapshot_envelopes();
+        assert_eq!(stored.len(), 1);
+        // The committed surface passes CultCache's own check and decodes to the built chain.
+        assert_eq!(check_payload_depth(&stored[0].payload), Ok(()));
+        assert_eq!(rmp_serde::to_vec(&surface).unwrap(), stored[0].payload);
+        let levels = {
+            let mut levels = 0;
+            let mut node = &surface.root;
+            while let Node::Box(boxed) = node {
+                levels += 1;
+                match boxed.children.first() {
+                    Some(child) => node = child,
+                    None => break,
+                }
+            }
+            levels
+        };
+        assert!(levels > 1, "a chain, not one Box");
+        assert_eq!(set.surfaces.len(), 1);
+
+        // One Box level deeper is refused by the check, naming depth 257, and by CultCache.
+        let refused = golden::read(&Fixture::dir(), Fixture::DEEP_REFUSED);
+        assert_eq!(refused, Fixture::deep_refused_payload());
+        assert_eq!(check_payload_depth(&refused), Err(PayloadTooDeep { depth: 257, limit: 256 }));
+        let mut cache = store::memory();
+        let envelope = CultCacheEnvelope {
+            key: surface.record_key(),
+            r#type: "gamecult.thing.surface".into(),
+            payload: refused,
+            stored_at: store::PINNED_CLOCK.into(),
+            schema_id: Some("gamecult.thing.surface.v1".into()),
+        };
+        let error = cache.put_raw_envelope(envelope).unwrap_err();
+        assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");
+        assert!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap().is_none());
+    });
+}
+
+#[test]
+fn f12_holds_each_text_edge_case_as_its_own_node() {
+    let (set, _) = single_surface(Fixture::F12TextEdge);
+    let texts: Vec<(&str, &str)> = nodes(&set)
+        .into_iter()
+        .filter_map(|node| match node {
+            Node::Text(text) => match &text.content {
+                TextSource::Literal(literal) => Some((text.common.id.as_str(), literal.value.as_str())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let ids: Vec<&str> = texts.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, ["bidi", "cjk", "combining", "emoji-zwj", "long-wrap"]);
+    let content = |id: &str| texts.iter().find(|(name, _)| *name == id).unwrap().1;
+    assert!(content("bidi").chars().any(|c| ('\u{590}'..='\u{6ff}').contains(&c)) && content("bidi").is_ascii() == false);
+    assert!(content("bidi").contains("Hello"));
+    assert!(content("cjk").chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+    assert!(content("combining").chars().any(|c| ('\u{300}'..='\u{36f}').contains(&c)));
+    assert!(content("emoji-zwj").contains('\u{200d}'));
+    assert!(content("long-wrap").len() > 400);
 }
