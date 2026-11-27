@@ -45,7 +45,7 @@ test("a Thing 1 flat map is not a command result", () => {
 });
 
 test("an unknown Node arm is refused naming the union and the key", () => {
-  assert.match(refusal(read(surfaceDocument, "node-unknown-arm.bin")), /Union Node: unknown arm key 13/);
+  assert.match(refusal(read(surfaceDocument, "node-unknown-arm.bin")), /Union Node: unknown arm key 14/);
 });
 
 test("an unknown Outcome arm is refused naming the union and the key", () => {

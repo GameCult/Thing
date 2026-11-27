@@ -450,7 +450,7 @@ export function fullComposition(): CompositionDocument {
       { name: "act", kind: { kind: "Command" } },
       { name: "body", kind: { kind: "Slot" } },
     ],
-    body: boxed("panel-root", [text("panel-title", "t"), innerUse]),
+    body: boxed("panel-root", [text("panel-title", "t"), innerUse, { kind: "Slot", param: { name: "body" } }]),
   };
 }
 

@@ -1,12 +1,14 @@
 //! Thing Script: the closed node union, the surface document that holds a tree of nodes, and the
-//! composition document that names a reusable subtree. Arm keys are fixed for v1.
+//! composition document that names a reusable subtree. Arm keys are fixed: Slot (13) is the arm
+//! added after the first twelve, and a decoder from before it refuses a record holding one
+//! (CultCache's unknown-arm rule).
 
 use cultcache_rs::{CultSlots, CultUnion, DatabaseEntry};
 
 use crate::domain::{Count, Segment, Version};
 use crate::command::{CommandDecl, CommandRef};
 use crate::keys::{NodeId, ProviderId, composition_key, surface_key};
-use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, TextSource};
+use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, ParamName, TextSource};
 use crate::style::{BoxStyle, Paint, Role};
 
 /// What every node carries.
@@ -48,6 +50,8 @@ pub enum Node {
     Embed(EmbedNode),
     #[cultcache(key = 12)]
     Use(UseNode),
+    #[cultcache(key = 13)]
+    Slot(SlotNode),
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]
@@ -319,6 +323,15 @@ pub struct UseNode {
     pub composition: CompositionRef,
     #[cultcache(key = 2)]
     pub args: Vec<Arg>,
+}
+
+/// Where a composition body places the nodes passed for its Slot parameter `param`. Only a child
+/// list of a composition body holds one, and resolve refuses it elsewhere. It carries no
+/// `NodeCommon`: the argument's nodes, keeping their caller-scope ids, replace it.
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct SlotNode {
+    #[cultcache(key = 0)]
+    pub param: ParamName,
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]

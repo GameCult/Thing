@@ -366,7 +366,10 @@ fn full_composition() -> CompositionDocument {
         .into_iter()
         .map(|(name, kind)| ParamDecl { name: name.into(), kind })
         .collect(),
-        body: boxed("panel-root", vec![text("panel-title", "t"), inner_use]),
+        body: boxed(
+            "panel-root",
+            vec![text("panel-title", "t"), inner_use, Node::Slot(SlotNode { param: param("body") })],
+        ),
     }
 }
 
@@ -438,6 +441,14 @@ fn envelope<T: DatabaseEntry>(key: &str, payload: Vec<u8>) -> CultCacheEnvelope 
         stored_at: store::PINNED_CLOCK.into(),
         schema_id: Some(T::TYPE.into()),
     }
+}
+
+#[test]
+fn slot_arm_bytes() {
+    let slot = Node::Slot(SlotNode { param: param("body") });
+    let bytes = rmp_serde::to_vec(&slot).unwrap();
+    assert_eq!(bytes, [0x92, 0x0D, 0x91, 0x91, 0xA4, 0x62, 0x6F, 0x64, 0x79]);
+    assert_eq!(rmp_serde::from_slice::<Node>(&bytes).unwrap(), slot);
 }
 
 #[test]
@@ -518,10 +529,11 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
     let root = text("root", "x");
     vec![
         ("result-thing1-flat", rmp_serde::to_vec_named(&flat).unwrap()),
-        // A surface whose root is an arm key the Node union does not declare.
+        // A surface whose root is an arm key the Node union does not declare: 14 is the first key
+        // Node does not declare (Slot is 13).
         (
             "node-unknown-arm",
-            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (13i32, (CANARY,)), unit)).unwrap(),
+            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (14i32, (CANARY,)), unit)).unwrap(),
         ),
         // A result whose outcome is an arm key the Outcome union does not declare.
         ("outcome-unknown-arm", rmp_serde::to_vec(&("inv-1", 1i32, (4i32, (CANARY,)))).unwrap()),
@@ -588,7 +600,7 @@ fn refusal_cases() {
     }
 
     // Decoded directly, the refusal names the union and the arm key, and never the payload.
-    for (name, union, key) in [("node-unknown-arm", "Node", "13"), ("outcome-unknown-arm", "Outcome", "4")] {
+    for (name, union, key) in [("node-unknown-arm", "Node", "14"), ("outcome-unknown-arm", "Outcome", "4")] {
         let bytes = committed(name);
         let message = if union == "Node" {
             rmp_serde::from_slice::<SurfaceDocument>(&bytes).unwrap_err().to_string()

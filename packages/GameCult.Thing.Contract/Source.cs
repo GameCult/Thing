@@ -4,6 +4,21 @@ using MessagePack;
 
 namespace GameCult.Thing.Contract;
 
+/// <summary>
+/// A parameter named, where Rust's ParamName is a field (<see cref="SlotNode.Param"/>). Where it is an
+/// arm payload, the arm class (TextSourceParam and the rest) carries Name itself.
+/// </summary>
+[MessagePackObject]
+public sealed class ParamName
+{
+    [Key(0)] public string Name { get; }
+
+    public ParamName(string name)
+    {
+        Name = ThingDomain.Present(name, "Name");
+    }
+}
+
 [Union(0, typeof(TextLiteral))]
 [Union(1, typeof(TextSourceBound))]
 [Union(2, typeof(TextSourceParam))]

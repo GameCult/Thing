@@ -62,7 +62,7 @@ public sealed class GoldenTests
     [Test]
     public void Thing1FlatMapIsRefused() => Refused(typeof(CommandResult), "result-thing1-flat");
 
-    [TestCase("node-unknown-arm", typeof(SurfaceDocument), "Node", "13")]
+    [TestCase("node-unknown-arm", typeof(SurfaceDocument), "Node", "14")]
     [TestCase("outcome-unknown-arm", typeof(CommandResult), "Outcome", "4")]
     public void UnknownArmsAreRefusedNamingUnionAndKey(string golden, Type type, string union, string key)
     {

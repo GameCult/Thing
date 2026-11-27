@@ -222,9 +222,12 @@ fn arm(node: &Node) -> &'static str {
         Node::Plot(_) => "Plot",
         Node::Embed(_) => "Embed",
         Node::Use(_) => "Use",
+        Node::Slot(_) => "Slot",
     }
 }
 
+// The thirteen arms the fixtures place. Slot (arm 13) is not among them: a Slot stands only in a composition body,
+// and placing one in f09 is resolve's cut, not the fixtures'.
 const ALL_ARMS: [&str; 13] = [
     "Box", "Button", "Embed", "Image", "Overlay", "Plot", "Repeat", "Select", "Slider", "Text", "TextInput", "Toggle",
     "Use",

@@ -263,7 +263,7 @@ internal static class Builders
                 new("act", new ParamKindCommand()),
                 new("body", new ParamKindSlot()),
             },
-            Boxed("panel-root", Text("panel-title", "t"), innerUse));
+            Boxed("panel-root", Text("panel-title", "t"), innerUse, new SlotNode(new ParamName("body"))));
     }
 
     public static List<(string Name, CommandResult Result)> Results(CommandInvocation invocation) => new()

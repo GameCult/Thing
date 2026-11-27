@@ -17,6 +17,7 @@ namespace GameCult.Thing.Contract;
 [Union(10, typeof(PlotNode))]
 [Union(11, typeof(EmbedNode))]
 [Union(12, typeof(UseNode))]
+[Union(13, typeof(SlotNode))]
 public abstract class Node
 {
     internal Node() { }
@@ -262,6 +263,22 @@ public sealed class UseNode : Node
         Common = ThingDomain.Present(common, "Common");
         Composition = ThingDomain.Present(composition, "Composition");
         Args = ThingDomain.Items(args, "Args");
+    }
+}
+
+/// <summary>
+/// Where a composition body places the nodes passed for its Slot parameter <c>Param</c>. Only a child
+/// list of a composition body holds one, and resolve refuses it elsewhere. It carries no
+/// <see cref="NodeCommon"/>: the argument's nodes, keeping their caller-scope ids, replace it.
+/// </summary>
+[MessagePackObject]
+public sealed class SlotNode : Node
+{
+    [Key(0)] public ParamName Param { get; }
+
+    public SlotNode(ParamName param)
+    {
+        Param = ThingDomain.Present(param, "Param");
     }
 }
 

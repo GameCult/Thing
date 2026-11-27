@@ -118,6 +118,7 @@ GameCult.Thing.Contract.ParamKindCommand
 GameCult.Thing.Contract.ParamKindNumber
 GameCult.Thing.Contract.ParamKindSlot
 GameCult.Thing.Contract.ParamKindText
+GameCult.Thing.Contract.ParamName
 GameCult.Thing.Contract.PendingOutcome
 GameCult.Thing.Contract.PlotMark
 GameCult.Thing.Contract.PlotMarkArea
@@ -144,6 +145,7 @@ GameCult.Thing.Contract.SelectOption
 GameCult.Thing.Contract.Size2
 GameCult.Thing.Contract.SliderNode
 GameCult.Thing.Contract.SlotArg
+GameCult.Thing.Contract.SlotNode
 GameCult.Thing.Contract.StateRef
 GameCult.Thing.Contract.StateSource
 GameCult.Thing.Contract.StateSourceItem

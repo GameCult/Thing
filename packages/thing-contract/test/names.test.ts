@@ -13,10 +13,12 @@ const NS = "GameCult.Thing.Contract.";
 const names = new Set(nonEmptyLines(join(parityDir, "type-names.txt")));
 const entries = Object.entries(codecs) as [string, { typeName?: string; members?: readonly { typeName: string }[] }][];
 
-test("ParamName and Scalar are Rust names the C# package does not have; each arm has its own codec", () => {
-  assert.equal(names.has(`${NS}ParamName`), false);
+test("Scalar is a Rust name the C# package does not have; ParamName is its type for a slot; each Param arm has its own codec", () => {
   assert.equal(names.has(`${NS}Scalar`), false);
-  for (const [key, codec] of entries) assert.doesNotMatch(codec.typeName ?? "", /\.(ParamName|Scalar)$/u, key);
+  for (const [key, codec] of entries) assert.doesNotMatch(codec.typeName ?? "", /.Scalar$/u, key);
+  assert.ok(names.has(`${NS}ParamName`));
+  assert.equal(codecs.paramName.typeName, `${NS}ParamName`);
+  assert.equal(codecs.slotNode.typeName, `${NS}SlotNode`);
   const arms = {
     textSourceParam: "TextSourceParam",
     numberSourceParam: "NumberSourceParam",

@@ -198,7 +198,16 @@ export type Node =
   | Arm<"Overlay", OverlayNode>
   | Arm<"Plot", PlotNode>
   | Arm<"Embed", EmbedNode>
-  | Arm<"Use", UseNode>;
+  | Arm<"Use", UseNode>
+  | Arm<"Slot", SlotNode>;
+/**
+ * Where a composition body places the nodes passed for its Slot parameter `param`. Only a child list of a composition
+ * body holds one, and resolve refuses it elsewhere. It carries no NodeCommon: the argument's nodes, keeping their
+ * caller-scope ids, replace it.
+ */
+export interface SlotNode {
+  readonly param: ParamName;
+}
 export interface BoxNode {
   readonly common: NodeCommon;
   readonly style: BoxStyle;

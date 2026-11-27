@@ -4,16 +4,17 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 
-import { codecs } from "@gamecult/thing-contract";
+import { decodeDocumentPayload, documentPayloadFromBytes } from "@gamecult/cultcache-ts";
+import { codecs, compositionDocument, type Node } from "@gamecult/thing-contract";
 
-import { nonEmptyLines, parityDir } from "./builders.js";
+import { golden, nonEmptyLines, parityDir } from "./builders.js";
 
 const entries = Object.entries(codecs) as [string, { typeName?: string; decode(raw: unknown): unknown }][];
 const rustName = (key: string) => key[0].toUpperCase() + key.slice(1);
 const names = new Set(nonEmptyLines(join(parityDir, "type-names.txt")));
 
-test("the package exports one hundred and one codecs", () => {
-  assert.equal(entries.length, 101);
+test("the package exports one hundred and three codecs", () => {
+  assert.equal(entries.length, 103);
 });
 
 test("every codec's type name is a type of the C# package", () => {
@@ -39,4 +40,17 @@ test("every union refuses an unknown arm by its own name, and the twenty-nine un
     assert.equal(named[1], rustName(key), key);
   }
   assert.equal(unions.length, 29);
+});
+
+test("slot: a Slot is arm 13 holding a nested ParamName, and the composition golden places it last in the body root's children", () => {
+  const slot: Node = { kind: "Slot", param: { name: "body" } };
+  assert.deepEqual(codecs.node.encode(slot), [13, [["body"]]]);
+  assert.deepStrictEqual(codecs.node.decode([13, [["body"]]]), slot);
+  assert.throws(() => codecs.node.decode([13, ["body"]]));
+  assert.throws(() => codecs.node.decode([13, [[null]]]));
+
+  const decoded = decodeDocumentPayload(compositionDocument, documentPayloadFromBytes(golden("composition-all-params.bin")));
+  assert.equal(decoded.body.kind, "Box");
+  if (decoded.body.kind !== "Box") return;
+  assert.deepStrictEqual(decoded.body.children.at(-1), slot);
 });

@@ -40,6 +40,7 @@ const readOnlyList = <TItem>(item: Codec<TItem>): Codec<TItem[]> => {
 };
 
 // source.rs
+export const paramName = present(codecs.slots<T.ParamName>({ 0: ["name", text] }, named("ParamName")));
 export const textSourceParam = present(codecs.slots<T.ParamName>({ 0: ["name", text] }, named("TextSourceParam")));
 export const numberSourceParam = present(codecs.slots<T.ParamName>({ 0: ["name", text] }, named("NumberSourceParam")));
 export const boolSourceParam = present(codecs.slots<T.ParamName>({ 0: ["name", text] }, named("BoolSourceParam")));
@@ -461,6 +462,8 @@ export const useNode = present(codecs.slots<T.UseNode>(
   named("UseNode"),
 ));
 
+export const slotNode = present(codecs.slots<T.SlotNode>({ 0: ["param", paramName] }, named("SlotNode")));
+
 const nodeUnion = present(
   codecs.union<T.Node>(
     "Node",
@@ -478,6 +481,7 @@ const nodeUnion = present(
       10: ["Plot", plotNode],
       11: ["Embed", embedNode],
       12: ["Use", useNode],
+      13: ["Slot", slotNode],
     },
     named("Node"),
   ),
