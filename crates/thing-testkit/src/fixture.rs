@@ -470,7 +470,7 @@ fn surface(provider: &str, label: &str, root: Node, commands: Vec<CommandDecl>) 
 }
 
 /// An invocation of `command` on `surface`, issued at the pinned clock.
-fn invoke(surface: &SurfaceDocument, id: &str, command: &str, captured: Vec<CapturedInput>) -> CommandInvocation {
+fn invoke(surface: &SurfaceDocument, id: &str, command: &str, source: &str, captured: Vec<CapturedInput>) -> CommandInvocation {
     CommandInvocation {
         invocation_id: id.into(),
         surface_key: surface.record_key(),
@@ -485,6 +485,8 @@ fn invoke(surface: &SurfaceDocument, id: &str, command: &str, captured: Vec<Capt
         client: "renderer.web".into(),
         issued_at: store::PINNED_CLOCK.into(),
         delegation: None,
+        source: nid(source),
+        items: Vec::new(),
     }
 }
 
@@ -530,6 +532,7 @@ fn login_effect() -> FixtureSet {
         &login,
         "6d1c0f52-7a0e-4b53-8f3d-2a9e4c7b1d10",
         "sign-in",
+        "sign-in-button",
         vec![captured("username", InputValue::Text(TextValue { value: "ada".into() }))],
     );
     // The answer arrives in two steps: Pending, then Completed, whose effect sends the user to
@@ -641,6 +644,7 @@ fn form() -> FixtureSet {
         &form,
         "0b7e44aa-31c9-4e0d-a6f2-95d8c3e1b277",
         "save",
+        "enabled",
         vec![
             captured("enabled", InputValue::Bool(BoolValue { value: true })),
             captured("volume", InputValue::Number(NumberValue { value: 0.75 })),

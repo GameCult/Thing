@@ -160,8 +160,12 @@ public sealed class CommandInvocation
     [Key(6)] public string Client { get; }
     [Key(7)] public string IssuedAt { get; }
     [Key(8)] public string? Delegation { get; }
+    /// <summary>The activating node's declared id in the resolved tree. For a node inside a Repeat it is the template's id, never an instance id. A confirmed invocation names the node confirmed; a resumed one carries the source and items of the invocation whose result carried the effect.</summary>
+    [Key(9)] public string Source { get; }
+    /// <summary>The key of each Repeat instance enclosing the source, outermost first; empty outside any Repeat.</summary>
+    [Key(10)] public ImmutableArray<string> Items { get; }
 
-    public CommandInvocation(string invocationId, string surfaceKey, long surfaceVersion, string command, RecordPayload payload, IReadOnlyList<CapturedInput> captured, string client, string issuedAt, string? delegation)
+    public CommandInvocation(string invocationId, string surfaceKey, long surfaceVersion, string command, RecordPayload payload, IReadOnlyList<CapturedInput> captured, string client, string issuedAt, string? delegation, string source, IReadOnlyList<string> items)
     {
         InvocationId = ThingDomain.Present(invocationId, "InvocationId");
         SurfaceKey = ThingDomain.Present(surfaceKey, "SurfaceKey");
@@ -172,6 +176,8 @@ public sealed class CommandInvocation
         Client = ThingDomain.Present(client, "Client");
         IssuedAt = ThingDomain.Present(issuedAt, "IssuedAt");
         Delegation = delegation;
+        Source = ThingDomain.Present(source, "Source");
+        Items = ThingDomain.Items(items, "Items");
     }
 
     [IgnoreMember] public string RecordKey => ThingKeys.InvocationKey(InvocationId);

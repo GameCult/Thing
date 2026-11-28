@@ -100,12 +100,14 @@ internal static class Builders
         },
         "renderer.web",
         "2026-01-01T00:00:00Z",
-        "delegate-1");
+        "delegate-1",
+        "go-button",
+        new List<string> { "outer", "inner" });
 
     public static CommandInvocation InvocationNamed(string id) => new(
         id, "thing:surface:provider.a.main", 7, "go",
         new RecordPayload("gamecult.thing.test.go.v1", new byte[] { 0x91, 0x01, 0xff, 0x00 }),
-        new List<CapturedInput>(), "renderer.web", "2026-01-01T00:00:00Z", null);
+        new List<CapturedInput>(), "renderer.web", "2026-01-01T00:00:00Z", null, "go-button", new List<string>());
 
     public static List<BindParts> BindAllFormats()
     {

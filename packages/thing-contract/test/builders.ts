@@ -139,6 +139,8 @@ export function invocation(): CommandInvocation {
     client: "renderer.web",
     issuedAt: PINNED_CLOCK,
     delegation: "delegate-1",
+    source: "go-button",
+    items: ["outer", "inner"],
   };
 }
 

@@ -155,6 +155,14 @@ export interface CommandInvocation {
   readonly client: string;
   readonly issuedAt: string;
   readonly delegation: string | null;
+  /**
+   * The activating node's declared id in the resolved tree. For a node inside a Repeat it is the template's
+   * id, never an instance id. A confirmed invocation names the node confirmed; a resumed one carries the
+   * source and items of the invocation whose result carried the effect.
+   */
+  readonly source: NodeId;
+  /** The key of each Repeat instance enclosing the source, outermost first; empty outside any Repeat. */
+  readonly items: readonly string[];
 }
 
 // result.rs

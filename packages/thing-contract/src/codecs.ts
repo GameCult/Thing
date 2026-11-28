@@ -273,6 +273,8 @@ export const commandInvocation = codecs.slots<T.CommandInvocation>(
     6: ["client", text],
     7: ["issuedAt", text],
     8: ["delegation", nullable(string)],
+    9: ["source", text],
+    10: ["items", readOnlyList(string)],
   },
   named("CommandInvocation"),
 );

@@ -227,7 +227,7 @@ public sealed class ReadOnlyListTests
     {
         Assert.Throws<MessagePackSerializationException>(() => MessagePackSerializer.Deserialize<RecordPayload>(new byte[] { 0x92, 0xA1, (byte)'s', 0xC0 }, Wire.Options));
 
-        var empty = new CommandInvocation("i", "k", 1, "go", new RecordPayload("s", Array.Empty<byte>()), new List<CapturedInput>(), "c", "t", null);
+        var empty = new CommandInvocation("i", "k", 1, "go", new RecordPayload("s", Array.Empty<byte>()), new List<CapturedInput>(), "c", "t", null, "s", new List<string>());
         var decoded = (CommandInvocation)Wire.Read(typeof(CommandInvocation), Wire.Write(empty));
         Assert.That(decoded.Payload.Bytes.IsEmpty, Is.True);
         Assert.That(Wire.Write(decoded), Is.EqualTo(Wire.Write(empty)));

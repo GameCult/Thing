@@ -2793,6 +2793,10 @@ invocation-all-inputs	5.3.1.1.0	164	166	REFUSE
 invocation-all-inputs	6	166	179	REFUSE
 invocation-all-inputs	7	179	200	REFUSE
 invocation-all-inputs	8	200	211	ACCEPT
+invocation-all-inputs	9	211	221	REFUSE
+invocation-all-inputs	10	221	234	REFUSE
+invocation-all-inputs	10.0	222	228	REFUSE
+invocation-all-inputs	10.1	228	234	REFUSE
 result-pending	0	1	39	REFUSE
 result-pending	1	39	40	REFUSE
 result-pending	2	40	51	REFUSE
