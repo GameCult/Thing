@@ -31,7 +31,7 @@ pub enum Leaf<'a> {
     Toggle { node: &'a NodeId },
     Slider { node: &'a NodeId },
     Select { node: &'a NodeId, selected: &'a Bound },
-    Image { node: &'a NodeId, catalog: &'a str, asset: &'a str },
+    Image { node: &'a NodeId, asset: &'a Bound },
     Plot { node: &'a NodeId },
 }
 

@@ -27,6 +27,8 @@ pub enum Code {
     TooDeepToResolve,
     /// A state record held under another schema than the Bind names.
     BindSchemaMismatch,
+    /// An Image names a catalog or an asset the catalog does not hold.
+    AssetMissing,
     /// A member path names a member the value does not have.
     BindMemberMissing,
     /// A value of another type than its site takes; no value is coerced.

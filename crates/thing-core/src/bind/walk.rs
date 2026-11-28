@@ -50,6 +50,7 @@ enum Site<'n> {
     Number(&'n NumberSource),
     Bind(&'n Bind, Want),
     Options(&'n OptionList),
+    Asset(&'n ImageNode),
 }
 
 fn kind(value: &StateValue) -> &'static str {
@@ -160,7 +161,10 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     }
     match node {
         Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
-        Node::Image(n) => found.push((Field::Alt, Site::Text(&n.alt))),
+        Node::Image(n) => {
+            found.push((Field::Alt, Site::Text(&n.alt)));
+            found.push((Field::Asset, Site::Asset(n)));
+        }
         Node::Button(n) => found.push((Field::Enabled, Site::Bool(&n.enabled))),
         Node::Toggle(n) => found.push((Field::Checked, Site::Bool(&n.checked))),
         Node::Slider(n) => found.push((Field::Value, Site::Number(&n.value))),
@@ -301,6 +305,7 @@ impl<'a> Walker<'a> {
             Site::Bind(bind, want) => self.bind(bind, want, item),
             Site::Options(OptionList::Literal(literal)) => Bound::Options(literal.options.clone()),
             Site::Options(OptionList::Bound(bound)) => self.options(bound, item),
+            Site::Asset(image) => self.asset(image),
         }
     }
 
@@ -347,6 +352,33 @@ impl<'a> Walker<'a> {
                 Ok(Some(value)) => terminal(value, want, bind.format.as_ref()).unwrap_or_else(Bound::Error),
             },
         })
+    }
+
+    /// The catalog entry an Image names: the catalog record is one more interest of the Image.
+    fn asset(&mut self, image: &ImageNode) -> Bound {
+        let Ok(catalog) = Segment::new(image.catalog.as_str()) else {
+            return Bound::Error(fault(Code::AssetMissing, "catalog id is not one segment"));
+        };
+        let address = Address {
+            provider: self.provider.clone(),
+            schema: SchemaId::new(AssetCatalog::SCHEMA_NAME),
+            key: RecordKey::new(asset_catalog_key(self.provider, &catalog)),
+        };
+        self.part.interests.insert(Interest::Record(address.clone()));
+        match self.port.read(&address) {
+            Lookup::Present(Entry { record: Record::Catalog(held), .. }) => {
+                match held.assets.into_iter().find(|entry| entry.id == image.asset) {
+                    Some(entry) => Bound::Asset(entry),
+                    None => Bound::Error(fault(Code::AssetMissing, format!("no asset {} in the catalog", image.asset))),
+                }
+            }
+            Lookup::Present(_) => Bound::Error(fault(
+                Code::BindSchemaMismatch,
+                format!("the record is not held under {}", AssetCatalog::SCHEMA_NAME),
+            )),
+            Lookup::Absent => Bound::Absent,
+            Lookup::Refused(refusal) => Bound::Error(fault(Code::DecodeRefused, refusal.detail)),
+        }
     }
 
     fn options(&mut self, bound: &BoundOptions, item: Option<&Item>) -> Bound {

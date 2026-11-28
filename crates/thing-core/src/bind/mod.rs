@@ -12,7 +12,7 @@ mod walk;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use thing_contract::{NodeId, SelectOption};
+use thing_contract::{AssetEntry, NodeId, SelectOption};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
@@ -34,6 +34,7 @@ pub enum Field {
     Selected,
     Options,
     Series,
+    Asset,
 }
 
 impl Field {
@@ -51,6 +52,7 @@ impl Field {
             Field::Selected => "selected",
             Field::Options => "options",
             Field::Series => "series",
+            Field::Asset => "asset",
         }
     }
 }
@@ -70,6 +72,8 @@ pub enum Bound {
     Bool(bool),
     Series(Vec<f64>),
     Options(Vec<SelectOption>),
+    /// The catalog entry an Image names.
+    Asset(AssetEntry),
     /// The record or the member is not there (or is nil).
     Absent,
     Error(BindError),

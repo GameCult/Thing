@@ -92,8 +92,8 @@ fn laid_fixture(fixture: Fixture, frame: &LayoutFrame) -> Vec<(String, Result<La
         .map(|document| {
             let laid = bind(&mut state, document).map(|tree| {
                 let mut measure = match frame.metrics {
-                    Metrics::Pixels => FixedMeasure::pixels(&set.catalogs),
-                    Metrics::Cells => FixedMeasure::cells(&set.catalogs),
+                    Metrics::Pixels => FixedMeasure::pixels(),
+                    Metrics::Cells => FixedMeasure::cells(),
                 };
                 layout(&tree, frame, &mut measure).unwrap()
             });
@@ -245,7 +245,7 @@ fn surface_of(root: Node) -> SurfaceDocument {
 
 fn lay_with(state: &mut MemState, root: Node, frame: &LayoutFrame) -> LaidTree {
     let tree = bind(state, &surface_of(root)).expect("resolves");
-    layout(&tree, frame, &mut FixedMeasure::pixels(&[])).unwrap()
+    layout(&tree, frame, &mut FixedMeasure::pixels()).unwrap()
 }
 
 fn lay(root: Node, w: f32, h: f32) -> LaidTree {
@@ -628,7 +628,7 @@ fn image_measures_through_the_measure() {
     // Stretched across the column, the image keeps its two-to-one shape.
     assert_eq!(rect(&laid, "pic"), (0.0, 0.0, 200.0, 100.0));
     // With no extent known, an Image is 0x0.
-    let none = layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[])).unwrap();
+    let none = layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels()).unwrap();
     assert_eq!(rect(&none, "pic").2 + rect(&none, "pic").3, 200.0);
 }
 
@@ -718,7 +718,7 @@ fn deep_limits() -> Limits {
 fn run_default_thread(tree: &BoundTree) -> LaidTree {
     std::thread::scope(|scope| {
         scope
-            .spawn(|| layout(tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[])).unwrap())
+            .spawn(|| layout(tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels()).unwrap())
             .join()
             .expect("layout stays inside a default thread stack")
     })
@@ -930,7 +930,7 @@ fn random_styles_never_panic() {
         ]);
         let scale = [1.0, 1.5, 2.0][round % 3];
         let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
-        let Ok(laid) = layout(&tree, &pixels(800.0, 600.0, scale), &mut FixedMeasure::pixels(&[])) else { continue };
+        let Ok(laid) = layout(&tree, &pixels(800.0, 600.0, scale), &mut FixedMeasure::pixels()) else { continue };
         assert!(laid.nodes.iter().all(|n| [n.rect.x, n.rect.y, n.rect.w, n.rect.h].iter().chain(n.max_scroll.iter().flat_map(|m| [&m.0, &m.1])).all(|v| v.is_finite())));
     }
 }
@@ -938,7 +938,7 @@ fn random_styles_never_panic() {
 #[test]
 fn bad_frames_are_refused() {
     let tree = bind(&mut MemState::new(), &surface_of(bx("root", plain(), vec![]))).unwrap();
-    let run = |frame: LayoutFrame| layout(&tree, &frame, &mut FixedMeasure::pixels(&[])).map(|laid| laid.nodes.len());
+    let run = |frame: LayoutFrame| layout(&tree, &frame, &mut FixedMeasure::pixels()).map(|laid| laid.nodes.len());
     for scale in [f32::NAN, f32::INFINITY, 0.0, -1.0, 2048.0] {
         assert_eq!(run(pixels(800.0, 600.0, scale)), Err(LayoutError::Frame(FrameError::Scale)), "scale {scale}");
     }
@@ -966,7 +966,7 @@ fn large_siblings_on_one_axis_are_exact_or_refused() {
             for root_style in [plain(), sized(800.0, 600.0)] {
                 let root = bx("root", BoxStyle { direction: direction.clone(), ..root_style }, kids.clone());
                 let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
-                match layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[])) {
+                match layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels()) {
                     Ok(laid) => {
                         exact += 1;
                         for (id, w, h) in [("fixed", 30.0, 20.0)] {
@@ -991,7 +991,7 @@ fn large_siblings_on_one_axis_are_exact_or_refused() {
 fn each_edge_of_the_precision_bound_refuses() {
     let refused = |root: Node| {
         let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
-        matches!(layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[])), Err(LayoutError::OutOfRange(_)))
+        matches!(layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels()), Err(LayoutError::OutOfRange(_)))
     };
     let column = BoxStyle { direction: Direction::Column, ..plain() };
     // The bottom edge alone is past the bound: the top is not.
@@ -1187,7 +1187,7 @@ fn a_scroll_extent_past_the_bound_refuses_though_every_rect_is_in_range() {
         };
         let run = |overflow: Overflow| {
             let tree = bind(&mut MemState::new(), &surface_of(tree(overflow))).unwrap();
-            layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[]))
+            layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels())
         };
         assert!(run(Overflow::Visible).is_ok(), "the same boxes without a scroll lay out, horizontal {horizontal}");
         match run(Overflow::Scroll) {
@@ -1204,7 +1204,7 @@ fn overlays_hold_the_bound() {
         let wrap = BoxStyle { direction: Direction::Column, align_self: ItemAlign::Start, ..plain() };
         let root = bx("root", plain(), vec![overlay("pop", Anchor::Viewport, vec![bx("wrap", wrap, vec![embed("a", 10.0, 16.0), embed("b", 10.0, tall)])])]);
         let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
-        layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[]))
+        layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels())
     };
     assert!(stack(1000.0).is_ok());
     match stack(2_097_152.0) {

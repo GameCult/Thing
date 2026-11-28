@@ -270,7 +270,7 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Image(n) => {
                 if !self.hidden(&n.common.id) {
-                    let leaf = Leaf::Image { node: &n.common.id, catalog: &n.catalog, asset: &n.asset };
+                    let leaf = Leaf::Image { node: &n.common.id, asset: self.value(&n.common.id, Field::Asset) };
                     self.leaf(&n.common.id, parent, leaf, out);
                 }
             }

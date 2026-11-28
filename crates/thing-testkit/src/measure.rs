@@ -1,37 +1,22 @@
 //! A layout oracle, not a text engine: every size is a fixed function of the leaf, so layout
 //! goldens never move when a real text measure changes.
 
-use std::collections::HashMap;
-
-use thing_contract::AssetCatalog;
 use thing_core::bind::Bound;
 use thing_core::layout::{Avail, Constraint, Leaf, Measure};
 
 /// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
-/// have fixed sizes; an Image is its catalog entry's extent (0x0 when missing); a Plot is 0x0.
+/// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing); a Plot is 0x0.
 pub struct FixedMeasure {
     cells: bool,
-    extents: HashMap<(String, String), (f32, f32)>,
 }
 
 impl FixedMeasure {
-    pub fn pixels(catalogs: &[AssetCatalog]) -> Self {
-        Self::new(false, catalogs)
+    pub fn pixels() -> Self {
+        Self { cells: false }
     }
 
-    pub fn cells(catalogs: &[AssetCatalog]) -> Self {
-        Self::new(true, catalogs)
-    }
-
-    fn new(cells: bool, catalogs: &[AssetCatalog]) -> Self {
-        let mut extents = HashMap::new();
-        for catalog in catalogs {
-            for asset in &catalog.assets {
-                let key = (catalog.catalog_id.as_str().to_string(), asset.id.clone());
-                extents.insert(key, (asset.width.get() as f32, asset.height.get() as f32));
-            }
-        }
-        Self { cells, extents }
+    pub fn cells() -> Self {
+        Self { cells: true }
     }
 
     fn text(&self, content: &Bound, wrap: bool, max_lines: Option<u32>, c: &Constraint) -> (f32, f32) {
@@ -68,8 +53,11 @@ impl Measure for FixedMeasure {
             Leaf::Toggle { .. } => control(40.0, 20.0),
             Leaf::Slider { .. } => control(160.0, 20.0),
             Leaf::Select { .. } => control(160.0, 24.0),
-            Leaf::Image { catalog, asset, .. } => {
-                let (w, h) = self.extents.get(&(catalog.to_string(), asset.to_string())).copied().unwrap_or((0.0, 0.0));
+            Leaf::Image { asset, .. } => {
+                let (w, h) = match asset {
+                    Bound::Asset(entry) => (entry.width.get() as f32, entry.height.get() as f32),
+                    _ => (0.0, 0.0),
+                };
                 if self.cells { (w / 8.0, (h / 16.0).ceil()) } else { (w, h) }
             }
             Leaf::Plot { .. } => (0.0, 0.0),

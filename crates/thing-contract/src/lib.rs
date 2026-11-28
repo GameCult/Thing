@@ -27,7 +27,7 @@ mod style;
 pub use asset::*;
 pub use command::*;
 pub use domain::{Count, DomainError, Segment, Seq, Version};
-pub use keys::{CommandId, NodeId, ProviderId, RecordKey, SchemaId};
+pub use keys::{CommandId, NodeId, ProviderId, RecordKey, SchemaId, asset_catalog_key};
 pub use node::*;
 pub use result::*;
 pub use source::*;

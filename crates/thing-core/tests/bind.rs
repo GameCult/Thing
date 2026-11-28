@@ -80,6 +80,7 @@ fn show(bound: &Bound) -> String {
         Bound::Options(options) => {
             format!("options [{}]", options.iter().map(|o| format!("{}={}", o.value, o.label)).collect::<Vec<_>>().join(", "))
         }
+        Bound::Asset(entry) => format!("asset {} {}x{}", entry.id, entry.width.get(), entry.height.get()),
         Bound::Absent => "absent".to_string(),
         Bound::Error(error) => format!("error {:?}", error.code),
     }
@@ -1030,4 +1031,59 @@ fn a_listed_record_of_another_schema_is_refused_in_place() {
     assert_eq!(keys, ["mind-1", "mind-2", "mind-3", "!mind-9"]);
     assert_eq!(code(value(bound, "minds!6:mind-9/mind-name", Field::Content)), Code::BindSchemaMismatch);
     assert_eq!(applied.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), [Code::BindSchemaMismatch]);
+}
+
+fn picture(catalog: &str, asset: &str) -> Node {
+    Node::Image(ImageNode { common: common("pic"), catalog: catalog.into(), asset: asset.into(), fit: ImageFit::Contain, alt: lit_text("alt") })
+}
+
+fn icons(width: i32, assets: &[&str]) -> AssetCatalog {
+    let entry = |id: &str| AssetEntry {
+        id: id.into(),
+        media_type: "image/png".into(),
+        uri: format!("asset://{id}"),
+        width: count(width),
+        height: count(width / 2),
+    };
+    AssetCatalog { provider_id: ProviderId::new(SWARM), catalog_id: seg("icons"), version: ver(1), assets: assets.iter().map(|id| entry(id)).collect() }
+}
+
+#[test]
+fn an_image_binds_its_catalog_entry_and_a_republish_dirties_it() {
+    let mut state = MemState::new();
+    state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    let mut rig = Rig::new(state);
+    let document = page("pictures", vec![picture("icons", "logo")]);
+    assert_eq!(rig.bind(&document).diagnostics, vec![]);
+    assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 64x32");
+    rig.settle();
+    rig.state.put(&ProviderId::new(SWARM), &icons(128, &["logo"]));
+    let applied = rig.settle();
+    assert_eq!(nodes(&applied, &document), ["pic"]);
+    assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 128x64");
+}
+
+#[test]
+fn an_image_whose_catalog_is_not_published_is_absent_until_it_is() {
+    let mut rig = Rig::new(MemState::new());
+    let document = page("pictures", vec![picture("icons", "logo")]);
+    assert_eq!(rig.bind(&document).diagnostics, vec![]);
+    assert_eq!(value(rig.tree(&document), "pic", Field::Asset), &Bound::Absent);
+    rig.settle();
+    rig.state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    assert_eq!(nodes(&rig.settle(), &document), ["pic"]);
+    assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 64x32");
+}
+
+#[test]
+fn an_image_naming_what_the_catalog_lacks_or_a_bad_catalog_id_is_asset_missing() {
+    let mut state = MemState::new();
+    state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    let mut rig = Rig::new(state);
+    let document = page("pictures", vec![picture("icons", "other")]);
+    rig.bind(&document);
+    assert_eq!(code(value(rig.tree(&document), "pic", Field::Asset)), Code::AssetMissing);
+    let bad = page("bad", vec![picture("a.b", "logo")]);
+    rig.bind(&bad);
+    assert_eq!(code(value(rig.tree(&bad), "pic", Field::Asset)), Code::AssetMissing);
 }

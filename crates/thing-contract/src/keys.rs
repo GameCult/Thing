@@ -72,6 +72,6 @@ pub(crate) fn result_key(invocation_id: &str, seq: Seq) -> String {
     format!("thing:result:{invocation_id}.{}", seq.get())
 }
 
-pub(crate) fn asset_catalog_key(provider: &ProviderId, catalog_id: &Segment) -> String {
+pub fn asset_catalog_key(provider: &ProviderId, catalog_id: &Segment) -> String {
     format!("thing:asset_catalog:{}.{}", provider.as_str(), catalog_id.as_str())
 }
