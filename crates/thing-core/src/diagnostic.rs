@@ -33,6 +33,8 @@ pub enum Code {
     BindTypeMismatch,
     /// Two items of one Repeat share a key.
     RepeatKeyDuplicate,
+    /// A surface offered at a version at or below one already offered; the held tree stays.
+    StaleVersionIgnored,
 }
 
 impl Code {

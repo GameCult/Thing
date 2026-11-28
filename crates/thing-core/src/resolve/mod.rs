@@ -1,13 +1,16 @@
 //! Resolve: the pure expansion of a surface document into a tree with no composition left in it.
 //! This is the only code that reads Thing Script structure (Use, Param, CommandRef, node ids).
 //! It reads compositions through `StatePort::read` and `thing.std` from a compiled-in table,
-//! holds no state, subscribes to nothing and never drains.
+//! holds no state, subscribes to nothing and never drains; `Resolver` is the stateful half.
 
 mod expand;
+mod intake;
 pub mod std;
 mod validate;
 
 use thing_contract::SurfaceDocument;
+
+pub use intake::Resolver;
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, StatePort};
