@@ -2,13 +2,24 @@
 //! contract registered, so a typed value and a raw payload meet one decode door. A payload the
 //! contract refuses is never stored: the address becomes refused, and stays refused until a
 //! record or a delete replaces it.
+//!
+//! A provider's own state (any schema outside the contract) is held per (provider, key), one record
+//! per key as CultCache holds them, already decoded by `thing_state::decode` with
+//! the schema's catalog member rows. A payload that decode refuses is held as a refusal.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
 
-use cultcache_rs::{CultCache, CultCacheEnvelope, DatabaseEntry};
+use cultcache_rs::{
+    CacheBackingStore, CultCache, CultCacheEnvelope, DatabaseEntry, SchemaCatalogMember, SingleFileMessagePackBackingStore,
+    resolve_schema_entry,
+};
 use thing_contract::*;
-use thing_core::port::{Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, SubscriptionId};
+use thing_state::decode;
+use thing_core::port::{
+    Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
+};
 
 use crate::store;
 
@@ -74,8 +85,41 @@ pub enum Call {
     Drain,
 }
 
+/// What a provider key holds of provider state.
+#[derive(Clone)]
+enum Held {
+    Value { schema: SchemaId, value: StateValue },
+    Refused(Refusal),
+}
+
+impl Held {
+    fn schema(&self) -> &SchemaId {
+        match self {
+            Held::Value { schema, .. } => schema,
+            Held::Refused(refusal) => &refusal.kind,
+        }
+    }
+}
+
+/// The schema id of the contract kind whose CultCache entry type is `entry_type`.
+fn contract_schema(entry_type: &str) -> Option<&'static str> {
+    [
+        (SurfaceDocument::TYPE, SurfaceDocument::SCHEMA_NAME),
+        (CompositionDocument::TYPE, CompositionDocument::SCHEMA_NAME),
+        (CommandResult::TYPE, CommandResult::SCHEMA_NAME),
+        (AssetCatalog::TYPE, AssetCatalog::SCHEMA_NAME),
+    ]
+    .into_iter()
+    .find_map(|(entry, schema)| (entry == entry_type).then_some(schema))
+}
+
+fn is_contract(schema: &SchemaId) -> bool {
+    by_schema!(schema.as_str(), _T => true, else false)
+}
+
 pub struct MemState {
     providers: HashMap<String, CultCache>,
+    state: HashMap<(String, String), Held>,
     refused: HashMap<Address, Refusal>,
     interests: Vec<(SubscriptionId, Interest)>,
     next_subscription: u64,
@@ -93,6 +137,7 @@ impl MemState {
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
+            state: HashMap::new(),
             refused: HashMap::new(),
             interests: Vec::new(),
             next_subscription: 0,
@@ -144,8 +189,79 @@ impl MemState {
         }, else panic!("no contract record kind has schema {}", address.schema.as_str()))
     }
 
+    /// Store provider state `value` under `key` at `provider`: the type's own schema and member
+    /// rows decode it, as a store written by this type would.
+    pub fn put_state<T: DatabaseEntry>(&mut self, provider: &ProviderId, key: &str, value: &T) {
+        assert_eq!(
+            T::TYPE,
+            T::SCHEMA_NAME,
+            "a provider state type must be registered with its entry type equal to its schema id"
+        );
+        let mut cache = CultCache::new();
+        cache.register_entry_type::<T>().unwrap();
+        let payload = cache.prepare_entry(key, value).unwrap().0.payload;
+        let address = Address { provider: provider.clone(), schema: SchemaId::new(T::SCHEMA_NAME), key: RecordKey::new(key) };
+        self.put_state_raw(address, payload, &T::schema_members());
+    }
+
+    /// Store a provider-state payload under `address`, decoded with the schema's member `rows`.
+    /// A payload decode refuses makes the key refused, replacing any record it held.
+    pub fn put_state_raw(&mut self, address: Address, payload: Vec<u8>, rows: &[SchemaCatalogMember]) {
+        assert!(!is_contract(&address.schema), "{} is a contract kind: put_raw", address.schema.as_str());
+        let slot = (address.provider.as_str().to_string(), address.key.as_str().to_string());
+        match decode(&payload, rows) {
+            Ok(value) => {
+                let schema = address.schema.clone();
+                self.state.insert(slot, Held::Value { schema: schema.clone(), value: value.clone() });
+                self.queue(Change::Upsert(Entry { address, record: Record::State { schema, value } }));
+            }
+            Err(error) => {
+                let detail = format!("{}: {error}", address.schema.as_str());
+                let refusal = Refusal { kind: address.schema.clone(), address, detail };
+                self.state.insert(slot, Held::Refused(refusal.clone()));
+                self.queue(Change::Refused(refusal));
+            }
+        }
+    }
+
+    /// Read a single-file store, routing each record: a contract kind to `put_raw`, anything else
+    /// to `put_state_raw` with the member rows the store's own catalog publishes for its schema.
+    /// The store is read from a copy, so the file and its directory are never written.
+    pub fn load_store(&mut self, provider: &ProviderId, path: &Path) {
+        let work = store::scratch_dir("load");
+        let copy = work.join("store.cc");
+        std::fs::copy(path, &copy).unwrap();
+        let backing = SingleFileMessagePackBackingStore::new(&copy);
+        let catalog = backing.pull_schema_catalog().unwrap();
+        let mut envelopes = backing.pull_all().unwrap();
+        drop(backing);
+        let _ = std::fs::remove_dir_all(&work);
+        envelopes.sort_by(|a, b| a.key.cmp(&b.key));
+        for envelope in envelopes {
+            // A store names a record's schema by its entry type: a contract kind's type maps to
+            // its schema id, and any other type is the schema id of provider state.
+            let key = RecordKey::new(envelope.key);
+            if let Some(schema) = contract_schema(&envelope.r#type) {
+                self.put_raw(Address { provider: provider.clone(), schema: SchemaId::new(schema), key }, envelope.payload);
+            } else {
+                let schema = envelope.schema_id.unwrap_or(envelope.r#type);
+                let rows = resolve_schema_entry(&catalog, &schema).map(|entry| entry.members.clone());
+                let address = Address { provider: provider.clone(), schema: SchemaId::new(schema), key };
+                self.put_state_raw(address, envelope.payload, &rows.unwrap_or_default());
+            }
+        }
+    }
+
     /// Remove the record or the refusal at `address`; removing nothing is not a change.
     pub fn delete(&mut self, address: &Address) {
+        if !is_contract(&address.schema) {
+            let slot = (address.provider.as_str().to_string(), address.key.as_str().to_string());
+            if self.state.get(&slot).is_some_and(|held| held.schema() == &address.schema) {
+                self.state.remove(&slot);
+                self.queue(Change::Delete(address.clone()));
+            }
+            return;
+        }
         let refused = self.refused.remove(address).is_some();
         let stored = by_schema!(address.schema.as_str(), T => {
             match self.providers.get_mut(address.provider.as_str()) {
@@ -199,6 +315,16 @@ impl MemState {
 impl StatePort for MemState {
     fn read(&self, address: &Address) -> Lookup {
         self.calls.borrow_mut().push(Call::Read(address.clone()));
+        if !is_contract(&address.schema) {
+            return match self.state.get(&(address.provider.as_str().to_string(), address.key.as_str().to_string())) {
+                Some(Held::Value { schema, value }) => Lookup::Present(Entry {
+                    address: address.clone(),
+                    record: Record::State { schema: schema.clone(), value: value.clone() },
+                }),
+                Some(Held::Refused(refusal)) => Lookup::Refused(refusal.clone()),
+                None => Lookup::Absent,
+            };
+        }
         if let Some(refusal) = self.refused.get(address) {
             return Lookup::Refused(refusal.clone());
         }
@@ -208,9 +334,7 @@ impl StatePort for MemState {
                 Some(value) => Lookup::Present(Entry { address: address.clone(), record: value.into_record() }),
                 None => Lookup::Absent,
             }
-        // A schema outside the four contract arms reads Absent. Cut 4 replaces this with the provider-state
-        // answer once thing2:question:provider-state-value is ruled.
-        }, else Lookup::Absent)
+        }, else unreachable!("is_contract admitted the schema"))
     }
 
     fn list(&self, prefix: &Prefix) -> Vec<Lookup> {
@@ -226,7 +350,24 @@ impl StatePort for MemState {
             .filter(|refusal| prefix.matches(&refusal.address))
             .map(|refusal| (refusal.address.key.as_str().to_string(), Lookup::Refused(refusal.clone())))
             .collect();
-        by_schema!(prefix.schema.as_str(), T => {
+        if !is_contract(&prefix.schema) {
+            for ((provider, key), held) in &self.state {
+                if provider != prefix.provider.as_str() || !key.starts_with(&prefix.key_prefix) {
+                    continue;
+                }
+                match held {
+                    Held::Value { schema, value } if schema == &prefix.schema => {
+                        let record = Record::State { schema: schema.clone(), value: value.clone() };
+                        found.push((key.clone(), Lookup::Present(Entry { address: at(key), record })));
+                    }
+                    Held::Refused(refusal) if refusal.kind == prefix.schema => {
+                        found.push((key.clone(), Lookup::Refused(refusal.clone())));
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            by_schema!(prefix.schema.as_str(), T => {
             if let Some(cache) = self.providers.get(prefix.provider.as_str()) {
                 for (key, value) in cache.get_all_with_keys::<T>().expect("stored records decode") {
                     if key.starts_with(&prefix.key_prefix) {
@@ -235,7 +376,8 @@ impl StatePort for MemState {
                     }
                 }
             }
-        }, else ());
+        }, else unreachable!("is_contract admitted the schema"));
+        }
         found.sort_by(|a, b| a.0.cmp(&b.0));
         found.into_iter().map(|(_, lookup)| lookup).collect()
     }

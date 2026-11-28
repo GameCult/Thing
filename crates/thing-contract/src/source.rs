@@ -81,7 +81,9 @@ pub enum StateSource {
     Item,
 }
 
-/// A state record. An absent provider is the publisher of the document.
+/// A state record. An absent provider is the publisher of the document. `schema` is the id the
+/// provider's record type is registered under in its store: a provider's state type must have its
+/// entry type equal to that schema id, because a store names a record's schema by its entry type.
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct StateRef {
     #[cultcache(key = 0)]

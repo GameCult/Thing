@@ -1,6 +1,10 @@
 //! What core may ask of state. The port reads and queues changes; nothing in it writes, and
 //! it never awaits: core drains queued changes inside its frame.
 
+pub mod state;
+
+pub use state::StateValue;
+
 use thing_contract::{AssetCatalog, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId, SurfaceDocument};
 
 /// One record: the provider that holds it, its schema and its key.
@@ -46,13 +50,16 @@ impl Interest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(pub u64);
 
-/// A contract record the port carries, decoded.
+/// A record the port carries, decoded: a contract kind, or a provider's state by its schema's
+/// member names. `State::schema` is the schema the record is stored under, which is not the
+/// one asked for when the key holds a record of another.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Record {
     Surface(SurfaceDocument),
     Composition(CompositionDocument),
     Result(CommandResult),
     Catalog(AssetCatalog),
+    State { schema: SchemaId, value: StateValue },
 }
 
 #[derive(Clone, Debug, PartialEq)]

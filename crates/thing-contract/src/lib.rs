@@ -8,6 +8,12 @@
 //! `Deserialize` (CultCache's `DatabaseEntry` requires it). The domains therefore live in the
 //! field types (`Seq`, `Version`, `Count`, `Segment`), whose `Deserialize` calls the same
 //! `new` the constructors call, so no door skips a check.
+//!
+//! Stack hazard: `Node` nests without a bound of its own, and serde's `Deserialize` recurses
+//! once per level, so a hostile payload nested deep enough overflows the stack of a caller that
+//! decodes it directly. CultCache refuses such a payload on read and on write
+//! (`cultcache_rs::check_payload_depth`, 256 containers); a caller that decodes bytes outside a
+//! CultCache must run that check first.
 
 mod asset;
 mod command;

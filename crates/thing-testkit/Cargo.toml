@@ -9,6 +9,8 @@ publish = false
 thing-contract = { path = "../thing-contract" }
 cultcache-rs = { workspace = true }
 thing-core = { path = "../thing-core" }
+thing-state = { path = "../thing-state" }
 anyhow = { workspace = true }
 rmp-serde = { workspace = true }
+serde = { workspace = true }
 

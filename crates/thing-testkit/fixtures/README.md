@@ -20,6 +20,8 @@ frozen, and a normal test run only compares and reads them. The rows are the fix
 | `f11-deep.surface.cc` | One surface: the deepest Box chain whose payload CultCache's `check_payload_depth` accepts, found by the builder | - |
 | `f11-deep-refused.bin` | The payload of the same chain one Box level deeper, raw: `check_payload_depth` refuses it at depth 257 and so does CultCache. No store can hold it | - |
 | `f12-text-edge.surface.cc` | One surface of five Text nodes: bidi (Hebrew and Arabic in Latin), CJK wide characters, combining marks, emoji ZWJ sequences, and a paragraph long enough to wrap | - |
+| `state-swarm.state.cc` | Provider state, not contract documents: f01's four swarm records (`summary`, `mind-1`..`mind-3`, schema `gamecult.thing.test.swarm.v1`) written with the test type registered, so the store's catalog publishes the member rows `Id`, `Name`, `Load` | - |
+| `state-swarm-members-empty.state.cc` | The same four records written through a hand-implemented twin of the type, whose catalog publishes `[]`: every read of it is refused | - |
 
 A payload the contract refuses cannot live in a store: f11's refused payload is a raw file here, and an
 unknown union arm is `crates/thing-contract/tests/goldens/node-unknown-arm.bin`, read in place and fed to
@@ -28,5 +30,5 @@ unknown union arm is `crates/thing-contract/tests/goldens/node-unknown-arm.bin`,
 ## Regenerate
 
 `THING_BLESS=1 cargo test -p thing-testkit --test fixtures every_fixture_round_trips` rewrites
-the files through `golden::check`, the one bless door; review the diff before committing. Run
+the files (the two state stores: `--test state the_committed_stores`) through `golden::check`, the one bless door; review the diff before committing. Run
 the tests without `THING_BLESS` to compare.

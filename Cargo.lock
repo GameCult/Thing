@@ -505,14 +505,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "thing-state"
+version = "0.1.0"
+dependencies = [
+ "cultcache-rs",
+ "rmp-serde",
+ "serde",
+ "thing-core",
+]
+
+[[package]]
 name = "thing-testkit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "cultcache-rs",
  "rmp-serde",
+ "serde",
  "thing-contract",
  "thing-core",
+ "thing-state",
 ]
 
 [[package]]
