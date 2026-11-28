@@ -221,3 +221,27 @@ fn load_store_names_a_record_by_its_schema_id_when_it_has_one() {
     let Lookup::Refused(refusal) = found else { panic!("{found:?}") };
     assert_eq!(refusal.kind, SchemaId::new("gamecult.thing.test.alias.v1"));
 }
+
+#[test]
+fn load_store_falls_back_to_the_entry_type_when_an_envelope_has_no_schema_id() {
+    // A legacy envelope array carries no schema id and no catalog: a record's schema is then its
+    // entry type, which is the id a provider's state type is registered under. With no member
+    // rows the record is refused, and refused under that schema.
+    let dir = std::env::temp_dir().join(format!("thing-state-noschema-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("noschema.cc");
+    let mut cache = thing_testkit::store::memory();
+    cache.register_entry_type::<Swarm>().unwrap();
+    let swarm = Swarm { id: "a".into(), name: "n".into(), load: 1.0 };
+    let (mut envelope, _) = cache.prepare_entry("k", &swarm).unwrap();
+    envelope.stored_at = thing_testkit::store::PINNED_CLOCK.into();
+    envelope.schema_id = None;
+    std::fs::write(&path, rmp_serde::to_vec_named(&vec![envelope]).unwrap()).unwrap();
+    let mut state = MemState::new();
+    state.load_store(&ProviderId::new(PROVIDER), &path);
+    let _ = std::fs::remove_dir_all(&dir);
+    let found = state.read(&at(SWARM_SCHEMA, "k"));
+    let Lookup::Refused(refusal) = found else { panic!("{found:?}") };
+    assert_eq!(refusal.kind, SchemaId::new(SWARM_SCHEMA));
+    assert_eq!(refusal.address, at(SWARM_SCHEMA, "k"));
+}

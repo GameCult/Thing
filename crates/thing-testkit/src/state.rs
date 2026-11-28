@@ -5,7 +5,7 @@
 //! A CultCache store names a record's schema by its entry type, not by `SCHEMA_NAME`, so each type
 //! here is registered under its schema id: the id a Bind names is the id the store holds.
 
-use cultcache_rs::DatabaseEntry;
+use cultcache_rs::{CultSlots, DatabaseEntry};
 use serde::{Deserialize, Serialize};
 use thing_contract::{ProviderId, RecordKey, SchemaId};
 use thing_core::port::Address;
@@ -36,6 +36,60 @@ pub struct SwarmWithoutRows {
 impl DatabaseEntry for SwarmWithoutRows {
     const TYPE: &'static str = "gamecult.thing.test.swarm.v1";
     const SCHEMA_NAME: &'static str = "gamecult.thing.test.swarm.v1";
+}
+
+/// `Swarm` with its load member named Burden: the record a provider that renamed a member holds
+/// under the same schema id.
+#[derive(Clone, Debug, PartialEq, DatabaseEntry)]
+#[cultcache(type = "gamecult.thing.test.swarm.v1", schema = "gamecult.thing.test.swarm.v1")]
+pub struct SwarmRenamed {
+    #[cultcache(key = 0)]
+    pub id: String,
+    #[cultcache(key = 1)]
+    pub name: String,
+    #[cultcache(key = 2)]
+    pub burden: f64,
+}
+
+/// A nested record: it decodes as a positional list, `[label, weight]`.
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct Inner {
+    #[cultcache(key = 0)]
+    pub label: String,
+    #[cultcache(key = 1)]
+    pub weight: f64,
+}
+
+/// One member of every kind a site can be asked for: text, int, bool, nil, a nested record, a
+/// list of text and a stamp.
+#[derive(Clone, Debug, PartialEq, DatabaseEntry)]
+#[cultcache(type = "gamecult.thing.test.mixed.v1", schema = "gamecult.thing.test.mixed.v1")]
+pub struct Mixed {
+    #[cultcache(key = 0)]
+    pub id: String,
+    #[cultcache(key = 1)]
+    pub count: i64,
+    #[cultcache(key = 2)]
+    pub flag: bool,
+    #[cultcache(key = 3)]
+    pub maybe: Option<String>,
+    #[cultcache(key = 4)]
+    pub inner: Inner,
+    #[cultcache(key = 5)]
+    pub tags: Vec<String>,
+    #[cultcache(key = 6)]
+    pub when: String,
+}
+
+/// A committed-store stand-in: the bytes of a store holding `records` under the pinned clock,
+/// written by the real cache with `Mixed` registered, for `MemState::load_store`.
+pub fn mixed_store(records: &[(&str, Mixed)]) -> Vec<u8> {
+    crate::store::bytes(|cache| {
+        cache.register_entry_type::<Mixed>().unwrap();
+        for (key, record) in records {
+            crate::store::put_pinned(cache, key, record);
+        }
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]

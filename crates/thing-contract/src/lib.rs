@@ -34,6 +34,13 @@ pub use source::*;
 pub use style::*;
 
 pub use cultcache_rs::DatabaseEntry;
+
+/// Whether `text` is an RFC 3339 UTC-or-offset date-time of the one shape a Thing timestamp is
+/// written in (`YYYY-MM-DDThh:mm:ss`, an optional fraction, then `Z` or an offset). A timestamp a
+/// provider publishes as text is shown as written only when this accepts it.
+pub fn is_timestamp_text(text: &str) -> bool {
+    cultcache_rs::is_stored_at_stamp(text)
+}
 use cultcache_rs::{CultCache, CultCacheRegistry};
 
 /// Registers the five kinds with a cache.

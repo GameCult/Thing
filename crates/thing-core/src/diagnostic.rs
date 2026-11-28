@@ -25,6 +25,14 @@ pub enum Code {
     /// The input nests deeper than the expander can recurse. A stack bound, not the depth rule: the depth
     /// rule is judged on the finished tree and reports ExpansionLimit.
     TooDeepToResolve,
+    /// A state record held under another schema than the Bind names.
+    BindSchemaMismatch,
+    /// A member path names a member the value does not have.
+    BindMemberMissing,
+    /// A value of another type than its site takes; no value is coerced.
+    BindTypeMismatch,
+    /// Two items of one Repeat share a key.
+    RepeatKeyDuplicate,
 }
 
 impl Code {

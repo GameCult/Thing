@@ -204,6 +204,17 @@ impl MemState {
         self.put_state_raw(address, payload, &T::schema_members());
     }
 
+    /// Store an already-decoded provider-state `value` under `address`, as a port that decoded it
+    /// would hand it over: for the kinds a typed record cannot hold (bytes, a float where an int is
+    /// asked), which the tests of a reader feed through the one door.
+    pub fn put_value(&mut self, address: Address, value: StateValue) {
+        assert!(!is_contract(&address.schema), "{} is a contract kind: put", address.schema.as_str());
+        let slot = (address.provider.as_str().to_string(), address.key.as_str().to_string());
+        let schema = address.schema.clone();
+        self.state.insert(slot, Held::Value { schema: schema.clone(), value: value.clone() });
+        self.queue(Change::Upsert(Entry { address, record: Record::State { schema, value } }));
+    }
+
     /// Store a provider-state payload under `address`, decoded with the schema's member `rows`.
     /// A payload decode refuses makes the key refused, replacing any record it held.
     pub fn put_state_raw(&mut self, address: Address, payload: Vec<u8>, rows: &[SchemaCatalogMember]) {

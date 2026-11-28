@@ -1,8 +1,10 @@
 //! What core may ask of state. The port reads and queues changes; nothing in it writes, and
 //! it never awaits: core drains queued changes inside its frame.
 
+pub mod ledger;
 pub mod state;
 
+pub use ledger::Ledger;
 pub use state::StateValue;
 
 use thing_contract::{AssetCatalog, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId, SurfaceDocument};

@@ -1,0 +1,342 @@
+//! Bind: a `ResolvedTree` and provider state become a `BoundTree`, the value of every source
+//! site of every node, the instances of every Repeat and the typed faults between. The Binder is
+//! handed trees and the changes the frame owner drained; it never drains, never decodes and keeps
+//! no state value beside the port: a changed address is read again. The state interests it holds
+//! are exactly the ones the bound trees read, held through the shared `Ledger`.
+//!
+//! A bound tree is a side table over the resolved document, not a second node tree.
+
+mod format;
+mod repeat;
+mod walk;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use thing_contract::{NodeId, SelectOption};
+
+use crate::diagnostic::{Code, Diagnostic};
+use crate::port::{Address, Change, Interest, Ledger, StatePort};
+use crate::resolve::{Limits, ResolvedTree};
+use walk::{Unit, Walker};
+
+/// Every source site a node can carry. Closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Field {
+    Visible,
+    A11yLabel,
+    Content,
+    Alt,
+    Enabled,
+    Checked,
+    Value,
+    Placeholder,
+    Initial,
+    Selected,
+    Options,
+    Series,
+}
+
+impl Field {
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Visible => "visible",
+            Field::A11yLabel => "a11y_label",
+            Field::Content => "content",
+            Field::Alt => "alt",
+            Field::Enabled => "enabled",
+            Field::Checked => "checked",
+            Field::Value => "value",
+            Field::Placeholder => "placeholder",
+            Field::Initial => "initial",
+            Field::Selected => "selected",
+            Field::Options => "options",
+            Field::Series => "series",
+        }
+    }
+}
+
+/// Why a site or a Repeat has no value. `detail` names the fault and never carries a state value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindError {
+    pub code: Code,
+    pub detail: String,
+}
+
+/// What one site shows. A value is never coerced into another site type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound {
+    Text(String),
+    Number(f64),
+    Bool(bool),
+    Series(Vec<f64>),
+    Options(Vec<SelectOption>),
+    /// The record or the member is not there (or is nil).
+    Absent,
+    Error(BindError),
+}
+
+/// One instance of a Repeat's template: its key, and the template with derived ids, whose sites
+/// are in the same table. A refused item's key is `!` and its record key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Instance {
+    pub key: String,
+    pub root: thing_contract::Node,
+}
+
+/// The values of one resolved document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundTree {
+    tree: ResolvedTree,
+    values: HashMap<(NodeId, Field), Bound>,
+    instances: HashMap<NodeId, Vec<Instance>>,
+    repeat_errors: HashMap<NodeId, BindError>,
+}
+
+impl BoundTree {
+    pub fn resolved(&self) -> &ResolvedTree {
+        &self.tree
+    }
+
+    pub fn value(&self, node: &NodeId, field: Field) -> Option<&Bound> {
+        self.values.get(&(node.clone(), field))
+    }
+
+    /// The instances of a Repeat, in collection order; none when the Repeat is in error.
+    pub fn instances(&self, repeat: &NodeId) -> &[Instance] {
+        self.instances.get(repeat).map_or(&[], Vec::as_slice)
+    }
+
+    /// Why a Repeat has no instances, when it is in error.
+    pub fn repeat_error(&self, repeat: &NodeId) -> Option<&BindError> {
+        self.repeat_errors.get(repeat)
+    }
+
+    /// Every bound site, instances' included, sorted by node id and field.
+    pub fn sites(&self) -> Vec<(&NodeId, Field, &Bound)> {
+        let mut sites: Vec<_> = self.values.iter().map(|((node, field), bound)| (node, *field, bound)).collect();
+        sites.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
+        sites
+    }
+}
+
+/// What one bind or apply changed: per surface key, the node ids whose value changed (appeared,
+/// vanished or differed) or whose Repeat instance set changed; and the diagnostics of sites that
+/// entered an error or changed error code.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Applied {
+    pub dirty: BTreeMap<String, Vec<NodeId>>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// What a surface's unit read and owns, so a unit can be replaced alone.
+struct Owned {
+    values: Vec<(NodeId, Field)>,
+    repeats: Vec<NodeId>,
+    ids: Vec<NodeId>,
+    nodes: usize,
+    interests: HashSet<Interest>,
+}
+
+struct Surface {
+    key: String,
+    bound: BoundTree,
+    tree_ids: HashSet<NodeId>,
+    parts: HashMap<Unit, Owned>,
+}
+
+pub struct Binder {
+    limits: Limits,
+    surfaces: HashMap<String, Surface>,
+}
+
+fn tree_ids(tree: &ResolvedTree) -> HashSet<NodeId> {
+    fn visit(node: &thing_contract::Node, out: &mut HashSet<NodeId>) {
+        crate::resolve::grow(|| {
+            out.extend(walk::common(node).map(|common| common.id.clone()));
+            if let thing_contract::Node::Repeat(repeat) = node {
+                visit(&repeat.template, out);
+            }
+            walk::children(node).iter().for_each(|child| visit(child, out));
+        })
+    }
+    let mut ids = HashSet::new();
+    visit(&tree.document().root, &mut ids);
+    ids
+}
+
+impl Surface {
+    fn interests(&self) -> HashSet<Interest> {
+        self.parts.values().flat_map(|owned| owned.interests.iter().cloned()).collect()
+    }
+
+    /// Bind the units `only` selects (all when `None`), replace what they owned, and report what
+    /// changed against what they held.
+    fn run(
+        &mut self,
+        limits: &Limits,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+        only: Option<&HashSet<Unit>>,
+    ) -> (Vec<NodeId>, Vec<Diagnostic>) {
+        let before = self.interests();
+        let mut old_values: HashMap<(NodeId, Field), Bound> = HashMap::new();
+        let mut old_keys: HashMap<NodeId, Vec<String>> = HashMap::new();
+        let mut old_errors: HashMap<NodeId, Code> = HashMap::new();
+        let retired: Vec<Unit> = match only {
+            None => self.parts.keys().cloned().collect(),
+            Some(only) => only.iter().filter(|unit| self.parts.contains_key(*unit)).cloned().collect(),
+        };
+        for unit in retired {
+            let Some(owned) = self.parts.remove(&unit) else { continue };
+            for key in owned.values {
+                if let Some(bound) = self.bound.values.remove(&key) {
+                    old_values.insert(key, bound);
+                }
+            }
+            for repeat in owned.repeats {
+                if let Some(instances) = self.bound.instances.remove(&repeat) {
+                    old_keys.insert(repeat.clone(), instances.into_iter().map(|instance| instance.key).collect());
+                }
+                if let Some(error) = self.bound.repeat_errors.remove(&repeat) {
+                    old_errors.insert(repeat, error.code);
+                }
+            }
+        }
+
+        let mut taken = self.tree_ids.clone();
+        let mut spent = 0;
+        for owned in self.parts.values() {
+            taken.extend(owned.ids.iter().cloned());
+            spent += owned.nodes;
+        }
+        let provider = self.bound.tree.document().provider_id.clone();
+        let parts = Walker::new(&*port, &provider, limits, taken, limits.max_nodes.saturating_sub(spent), only)
+            .run(&self.bound.tree.document().root);
+
+        let mut diagnostics = Vec::new();
+        let mut dirty: Vec<NodeId> = Vec::new();
+        let mut note = |node: &NodeId, code: Code, detail: &str, was: Option<Code>| {
+            if was != Some(code) {
+                diagnostics.push(Diagnostic { code, surface: self.key.clone(), node: Some(node.clone()), detail: detail.to_string() });
+            }
+        };
+        for (unit, part) in parts {
+            let mut owned = Owned {
+                values: Vec::new(),
+                repeats: Vec::new(),
+                ids: part.ids,
+                nodes: part.nodes,
+                interests: part.interests,
+            };
+            for (key, bound) in part.values {
+                let old = old_values.remove(&key);
+                if old.as_ref() != Some(&bound) {
+                    dirty.push(key.0.clone());
+                }
+                if let Bound::Error(error) = &bound {
+                    note(&key.0, error.code, &error.detail, match &old {
+                        Some(Bound::Error(was)) => Some(was.code),
+                        _ => None,
+                    });
+                }
+                owned.values.push(key.clone());
+                self.bound.values.insert(key, bound);
+            }
+            for (repeat, error) in part.errors {
+                note(&repeat, error.code, &error.detail, old_errors.get(&repeat).copied());
+                self.bound.repeat_errors.insert(repeat, error);
+            }
+            for (repeat, instances) in part.instances {
+                let keys: Vec<String> = instances.iter().map(|instance| instance.key.clone()).collect();
+                if old_keys.remove(&repeat).as_ref() != Some(&keys) {
+                    dirty.push(repeat.clone());
+                }
+                owned.repeats.push(repeat.clone());
+                self.bound.instances.insert(repeat, instances);
+            }
+            self.parts.insert(unit, owned);
+        }
+        // What the retired units held and the new ones no longer do has vanished.
+        dirty.extend(old_values.into_keys().map(|(node, _)| node));
+        dirty.extend(old_keys.into_keys());
+
+        ledger.diff(port, &before, &self.interests());
+        let mut seen = HashSet::new();
+        dirty.retain(|node| seen.insert(node.clone()));
+        dirty.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        (dirty, diagnostics)
+    }
+
+    fn matching(&self, address: &Address) -> HashSet<Unit> {
+        self.parts
+            .iter()
+            .filter(|(_, owned)| owned.interests.iter().any(|interest| interest.matches(address)))
+            .map(|(unit, _)| unit.clone())
+            .collect()
+    }
+}
+
+impl Binder {
+    pub fn new(limits: Limits) -> Self {
+        Self { limits, surfaces: HashMap::new() }
+    }
+
+    /// Bind a resolved tree. A tree for a surface already held replaces its tree: the walk, the
+    /// diff against what was bound and the interest diff are the same as an apply's.
+    pub fn bind(&mut self, tree: ResolvedTree, port: &mut dyn StatePort, ledger: &mut Ledger) -> Applied {
+        let key = tree.document().record_key();
+        let ids = tree_ids(&tree);
+        let surface = self.surfaces.entry(key.clone()).or_insert_with(|| Surface {
+            key: key.clone(),
+            bound: BoundTree {
+                tree: tree.clone(),
+                values: HashMap::new(),
+                instances: HashMap::new(),
+                repeat_errors: HashMap::new(),
+            },
+            tree_ids: HashSet::new(),
+            parts: HashMap::new(),
+        });
+        surface.bound.tree = tree;
+        surface.tree_ids = ids;
+        let (dirty, diagnostics) = surface.run(&self.limits, port, ledger, None);
+        Applied { dirty: BTreeMap::from([(key, dirty)]).into_iter().filter(|(_, ids)| !ids.is_empty()).collect(), diagnostics }
+    }
+
+    /// One drained change: nothing is read unless a held interest matches its address; then each
+    /// unit that read it is bound again from the port.
+    pub fn apply(&mut self, change: &Change, port: &mut dyn StatePort, ledger: &mut Ledger) -> Applied {
+        let address = match change {
+            Change::Upsert(entry) => &entry.address,
+            Change::Delete(address) => address,
+            Change::Refused(refusal) => &refusal.address,
+        };
+        let mut applied = Applied::default();
+        let mut keys: Vec<String> = self.surfaces.keys().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let surface = self.surfaces.get_mut(&key).expect("key listed");
+            let units = surface.matching(address);
+            if units.is_empty() {
+                continue;
+            }
+            let (dirty, diagnostics) = surface.run(&self.limits, port, ledger, Some(&units));
+            if !dirty.is_empty() {
+                applied.dirty.insert(key, dirty);
+            }
+            applied.diagnostics.extend(diagnostics);
+        }
+        applied
+    }
+
+    /// Drop a surface: its interests are released.
+    pub fn forget(&mut self, surface: &str, port: &mut dyn StatePort, ledger: &mut Ledger) {
+        if let Some(surface) = self.surfaces.remove(surface) {
+            ledger.diff(port, &surface.interests(), &HashSet::new());
+        }
+    }
+
+    pub fn tree(&self, surface: &str) -> Option<&BoundTree> {
+        self.surfaces.get(surface).map(|surface| &surface.bound)
+    }
+}

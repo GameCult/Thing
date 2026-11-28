@@ -1,0 +1,11 @@
+enabled visible bool true
+enabled checked bool true
+port visible bool true
+port placeholder text "port"
+port initial text "8080"
+root visible bool true
+theme visible bool true
+theme selected text "dark"
+theme options options [dark=Dark, light=Light]
+volume visible bool true
+volume value number 40

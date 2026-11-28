@@ -19,7 +19,7 @@ const RED_ZONE: usize = 512 * 1024;
 const SEGMENT: usize = 2 * 1024 * 1024;
 
 /// Runs one recursive step with room for the next, growing the stack when it is nearly spent.
-fn grow<R>(step: impl FnOnce() -> R) -> R {
+pub(crate) fn grow<R>(step: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(RED_ZONE, SEGMENT, step)
 }
 
