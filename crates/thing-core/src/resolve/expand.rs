@@ -18,8 +18,8 @@ use super::{Limits, std as thing_std, validate};
 /// rule (`Limits::max_tree_depth`) is judged by validate on the finished tree, where a slot argument
 /// the body never places does not count. It exists because an in-memory tree from a Rust caller can
 /// be deeper than any decoded document (CultCache bounds decoded nesting at 256), and recursion
-/// over it would overflow the stack. A level costs a few tens of KiB of stack in a debug build, so a
-/// caller resolving untrusted in-memory trees needs a stack sized for this many levels.
+/// over it would overflow the stack. The recursion grows its own stack (`super::grow`), so the bound
+/// holds on any thread.
 const STACK_BOUND: usize = 1024;
 
 /// A fault the nearest enclosing Use turns into a placeholder (`Invalid`), or one that ends the
@@ -294,7 +294,7 @@ impl<'a> Expander<'a> {
                 (Node::Slot(slot), Some(scope)) => match Self::arg_of(&slot.param, scope)? {
                     ArgValue::Slot(arg) => {
                         self.count(arg.nodes.iter().map(validate::size).sum())?;
-                        out.extend(arg.nodes.iter().cloned());
+                        out.extend(arg.nodes.iter().map(clone_deep));
                     }
                     other => return wrong_kind(&slot.param, other, "a slot"),
                 },
@@ -305,6 +305,10 @@ impl<'a> Expander<'a> {
     }
 
     fn node(&mut self, node: &Node, scope: Option<&Scope>, depth: usize, root: bool) -> Res<Node> {
+        super::grow(|| self.node_at(node, scope, depth, root))
+    }
+
+    fn node_at(&mut self, node: &Node, scope: Option<&Scope>, depth: usize, root: bool) -> Res<Node> {
         if depth > STACK_BOUND {
             return Err(Fault::Stack(format!("the input nests deeper than {STACK_BOUND} levels")));
         }
@@ -537,6 +541,42 @@ impl<'a> Expander<'a> {
 }
 
 /// The id of a body root. A Slot has none, and the body fails on it before an id is read.
+/// A copy of an expanded subtree that grows its own stack. The derived `Clone` of `Node` costs about
+/// 12 KiB of debug stack per level, so a spliced slot argument up to `STACK_BOUND` levels deep would
+/// overflow it; each container here recurses through `grow`. An expanded subtree holds no Slot and no
+/// Use with arguments, so the four containers are the only nodes that hold nodes.
+fn clone_deep(node: &Node) -> Node {
+    super::grow(|| match node {
+        Node::Box(b) => Node::Box(BoxNode {
+            common: b.common.clone(),
+            style: b.style.clone(),
+            paint: b.paint.clone(),
+            role: b.role.clone(),
+            children: b.children.iter().map(clone_deep).collect(),
+        }),
+        Node::Button(b) => Node::Button(ButtonNode {
+            common: b.common.clone(),
+            content: b.content.iter().map(clone_deep).collect(),
+            on_activate: b.on_activate.clone(),
+            enabled: b.enabled.clone(),
+        }),
+        Node::Overlay(o) => Node::Overlay(OverlayNode {
+            common: o.common.clone(),
+            anchor: o.anchor.clone(),
+            modal: o.modal,
+            dismiss: o.dismiss.clone(),
+            children: o.children.iter().map(clone_deep).collect(),
+        }),
+        Node::Repeat(r) => Node::Repeat(RepeatNode {
+            common: r.common.clone(),
+            collection: r.collection.clone(),
+            key_member: r.key_member.clone(),
+            template: std::boxed::Box::new(clone_deep(&r.template)),
+        }),
+        other => other.clone(),
+    })
+}
+
 fn body_id(node: &Node) -> NodeId {
     match node {
         Node::Box(n) => n.common.id.clone(),

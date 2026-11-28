@@ -23,6 +23,8 @@ public sealed class NameSetTests
                 var entry = Wire.Registry.GetRequired(t).ToCatalogEntry();
                 return entry.Members.Select(m => $"{entry.SchemaId}\t{m.Slot}\t{m.MemberName}\t{m.TypeName}");
             }).ToArray();
+        if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1")
+            File.WriteAllText(ParityTests.SourceParityPath("catalog-members.tsv"), string.Join("\n", actual) + "\n");
         Assert.That(actual, Is.EqualTo(Lines("catalog-members.tsv")));
         Assert.That(actual, Has.Length.GreaterThan(20));
     }
@@ -71,7 +73,7 @@ public sealed class NameSetTests
         var error = Assert.Throws<InvalidOperationException>(() => Wire.Registry.ResolvePersistedSchema(renamed.SchemaId, new[] { renamed }))!;
         Assert.That(error.Message, Does.Contain("changed type").And.Contain("System.Int32").And.Contain("System.Int64"));
 
-        var listed = Persisted(typeof(AssetCatalog), "System.Collections.Generic.IReadOnlyList<GameCult.Thing.Contract.AssetEntry>",
+        var listed = Persisted(typeof(AssetCatalog), "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.AssetEntry>",
             "System.Collections.Generic.List<GameCult.Thing.Contract.AssetEntry>");
         Assert.Throws<InvalidOperationException>(() => Wire.Registry.ResolvePersistedSchema(listed.SchemaId, new[] { listed }),
             "a store written when Assets was a List is refused");

@@ -13,12 +13,15 @@ use thing_testkit::golden;
 use thing_testkit::mem_state::{Call, MemState};
 use thing_testkit::store;
 
-/// Resolving and decoding run on a 16 MiB thread, as the contract's own tests do.
-fn big<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(work).unwrap().join().unwrap()
-}
-
 const PUB: &str = "pub.t";
+
+/// Room for a test that clones, prints or compares a deep Node: the contract's derived Clone, Debug
+/// and PartialEq cost about 12 KiB of debug stack per level, so a 256-level tree overflows a default
+/// thread outside resolve (reported as thing2:cut_report:cut-bind-pin.h1). The tests that run resolve
+/// itself on a default thread do not use this.
+fn with_room(work: impl FnOnce()) {
+    stacker::grow(64 * 1024 * 1024, work);
+}
 
 fn surface(root: Node, commands: &[&str]) -> SurfaceDocument {
     SurfaceDocument {
@@ -189,138 +192,128 @@ fn fixture_resolution(fixture: Fixture, label: &str) -> Resolution {
 
 #[test]
 fn f09_expands() {
-    big(|| {
-        let set = Fixture::F09CompositionStack.load();
-        let state = MemState::from_fixture(Fixture::F09CompositionStack);
-        let resolution = run(&set.surfaces[0], &state);
-        assert_eq!(resolution.diagnostics, vec![]);
-        let document = resolution.tree.as_ref().unwrap().document();
+    with_room(f09_expands_body);
+}
 
-        // The std Use expands under its id; the outer card's root is the Use.
-        let Node::Box(stat) = node_of(&resolution, "std-stat") else { panic!("std-stat is not a Box") };
-        assert_eq!(stat.children.len(), 2);
-        assert!(find(&document.root, "std-stat/stat-label").is_some());
-        let Node::Box(outer) = node_of(&resolution, "outer-card") else { panic!("outer-card is not a Box") };
-        assert_eq!(outer.common.visible, lit_bool(true));
-        let Node::Text(title) = node_of(&resolution, "outer-card/card-title") else { panic!("not a Text") };
-        assert_eq!(title.content, lit_text("Card"));
-        let Node::Button(act) = node_of(&resolution, "outer-card/card-act") else { panic!("not a Button") };
-        assert_eq!(act.on_activate, command("open"));
-        assert_eq!(act.enabled, lit_bool(true));
-        let Node::Repeat(rows) = node_of(&resolution, "outer-card/card-rows") else { panic!("not a Repeat") };
-        let CollectionSource::Records(records) = &rows.collection else { panic!("not Records") };
-        assert_eq!(records.provider, Some(ProviderId::new("provider.stack")));
+fn f09_expands_body() {
+    let set = Fixture::F09CompositionStack.load();
+    let state = MemState::from_fixture(Fixture::F09CompositionStack);
+    let resolution = run(&set.surfaces[0], &state);
+    assert_eq!(resolution.diagnostics, vec![]);
+    let document = resolution.tree.as_ref().unwrap().document();
 
-        // The slot argument is the caller's inner card, placed after the button, keeping its ids.
-        let ids = all_ids(&resolution);
-        let at = |id: &str| ids.iter().position(|found| found == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
-        assert!(at("outer-card/card-act") < at("inner-card"));
-        assert!(at("inner-card") < at("inner-card/card-title") && at("inner-card/card-title") < at("inner-note"));
+    // The std Use expands under its id; the outer card's root is the Use.
+    let Node::Box(stat) = node_of(&resolution, "std-stat") else { panic!("std-stat is not a Box") };
+    assert_eq!(stat.children.len(), 2);
+    assert!(find(&document.root, "std-stat/stat-label").is_some());
+    let Node::Box(outer) = node_of(&resolution, "outer-card") else { panic!("outer-card is not a Box") };
+    assert_eq!(outer.common.visible, lit_bool(true));
+    let Node::Text(title) = node_of(&resolution, "outer-card/card-title") else { panic!("not a Text") };
+    assert_eq!(title.content, lit_text("Card"));
+    let Node::Button(act) = node_of(&resolution, "outer-card/card-act") else { panic!("not a Button") };
+    assert_eq!(act.on_activate, command("open"));
+    assert_eq!(act.enabled, lit_bool(true));
+    let Node::Repeat(rows) = node_of(&resolution, "outer-card/card-rows") else { panic!("not a Repeat") };
+    let CollectionSource::Records(records) = &rows.collection else { panic!("not Records") };
+    assert_eq!(records.provider, Some(ProviderId::new("provider.stack")));
 
-        // No Param, no Slot, no absent provider survives.
-        let debug = format!("{document:#?}");
-        assert!(!debug.contains("Param(") && !debug.contains("Slot("), "a Param or Slot remains");
-        assert!(!debug.contains("provider: None"));
+    // The slot argument is the caller's inner card, placed after the button, keeping its ids.
+    let ids = all_ids(&resolution);
+    let at = |id: &str| ids.iter().position(|found| found == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
+    assert!(at("outer-card/card-act") < at("inner-card"));
+    assert!(at("inner-card") < at("inner-card/card-title") && at("inner-card/card-title") < at("inner-note"));
 
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
-        let bytes = store::bytes(|cache| store::put_pinned(cache, &document.record_key(), document));
-        golden::check_with_text(&dir, "resolve-f09-composition-stack", &bytes, &format!("{document:#?}\n"));
-    });
+    // No Param, no Slot, no absent provider survives.
+    let debug = format!("{document:#?}");
+    assert!(!debug.contains("Param(") && !debug.contains("Slot("), "a Param or Slot remains");
+    assert!(!debug.contains("provider: None"));
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let bytes = store::bytes(|cache| store::put_pinned(cache, &document.record_key(), document));
+    golden::check_with_text(&dir, "resolve-f09-composition-stack", &bytes, &format!("{document:#?}\n"));
 }
 
 #[test]
 fn an_undeclared_command_refuses_the_whole_document() {
-    big(|| {
-        let resolution = fixture_resolution(Fixture::F10Hostile, "undeclared-command");
-        assert!(resolution.tree.is_none());
-        only(&resolution, Code::UndeclaredCommand, Some("go"), "missing");
+    let resolution = fixture_resolution(Fixture::F10Hostile, "undeclared-command");
+    assert!(resolution.tree.is_none());
+    only(&resolution, Code::UndeclaredCommand, Some("go"), "missing");
 
-        // A command passed through a Command argument is judged where it lands.
-        let body = composition("c", &[("act", ParamKind::Command)], button("b", CommandRef::Param(param("act"))));
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![command_arg("act", "nope")])]), &["real"]);
-        let resolution = run(&document, &state_with(&[body]));
-        assert!(resolution.tree.is_none());
-        only(&resolution, Code::UndeclaredCommand, Some("u"), "nope");
-    });
+    // A command passed through a Command argument is judged where it lands.
+    let body = composition("c", &[("act", ParamKind::Command)], button("b", CommandRef::Param(param("act"))));
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![command_arg("act", "nope")])]), &["real"]);
+    let resolution = run(&document, &state_with(&[body]));
+    assert!(resolution.tree.is_none());
+    only(&resolution, Code::UndeclaredCommand, Some("u"), "nope");
 }
 
 #[test]
 fn a_duplicate_id_after_expansion_refuses_the_whole_document() {
-    big(|| {
-        let resolution = fixture_resolution(Fixture::F10Hostile, "duplicate-id");
-        assert!(resolution.tree.is_none());
-        only(&resolution, Code::DuplicateNodeId, Some("dup-use/shared-id"), "twice");
-    });
+    let resolution = fixture_resolution(Fixture::F10Hostile, "duplicate-id");
+    assert!(resolution.tree.is_none());
+    only(&resolution, Code::DuplicateNodeId, Some("dup-use/shared-id"), "twice");
 }
 
 #[test]
 fn an_unresolved_use_is_a_placeholder_and_a_read() {
-    big(|| {
-        let resolution = fixture_resolution(Fixture::F10Hostile, "unresolved-use");
-        only(&resolution, Code::UnresolvedUse, Some("ghost-use"), "ghost");
-        let Node::Use(ghost) = node_of(&resolution, "ghost-use") else { panic!("not a Use leaf") };
-        assert!(ghost.args.is_empty());
-        let wanted = Address {
-            provider: ProviderId::new("provider.hostile"),
-            schema: SchemaId::new(CompositionDocument::SCHEMA_NAME),
-            key: RecordKey::new(ghost.composition.record_key()),
-        };
-        assert!(resolution.reads.contains(&wanted));
-    });
+    let resolution = fixture_resolution(Fixture::F10Hostile, "unresolved-use");
+    only(&resolution, Code::UnresolvedUse, Some("ghost-use"), "ghost");
+    let Node::Use(ghost) = node_of(&resolution, "ghost-use") else { panic!("not a Use leaf") };
+    assert!(ghost.args.is_empty());
+    let wanted = Address {
+        provider: ProviderId::new("provider.hostile"),
+        schema: SchemaId::new(CompositionDocument::SCHEMA_NAME),
+        key: RecordKey::new(ghost.composition.record_key()),
+    };
+    assert!(resolution.reads.contains(&wanted));
 }
 
 #[test]
 fn a_refused_composition_is_not_absence() {
-    big(|| {
-        let mut state = MemState::new();
-        let bytes = store::payload(&surface(boxed("root", vec![]), &[]));
-        state.put_raw(comp_address("c"), bytes);
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]);
-        let resolution = run(&document, &state);
-        assert!(resolution.tree.is_some());
-        only(&resolution, Code::DecodeRefused, Some("u"), "pub.t.c.v1");
-        assert!(resolution.reads.contains(&comp_address("c")));
-    });
+    let mut state = MemState::new();
+    let bytes = store::payload(&surface(boxed("root", vec![]), &[]));
+    state.put_raw(comp_address("c"), bytes);
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]);
+    let resolution = run(&document, &state);
+    assert!(resolution.tree.is_some());
+    only(&resolution, Code::DecodeRefused, Some("u"), "pub.t.c.v1");
+    assert!(resolution.reads.contains(&comp_address("c")));
 }
 
 #[test]
 fn the_composition_record_must_be_the_one_the_use_names() {
-    big(|| {
-        // Version 2's bytes sit at version 1's address; and a different name likewise.
-        let mut v2 = composition("c", &[], boxed("c-root", vec![]));
-        v2.version = ver(2);
-        let other = composition("other", &[], boxed("c-root", vec![]));
-        for wrong in [v2, other] {
-            let mut state = MemState::new();
-            state.put_raw(comp_address("c"), store::payload(&wrong));
-            let resolution = run(&surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]), &state);
-            only(&resolution, Code::CompositionInvalid, Some("u"), "differs");
-        }
-    });
+    // Version 2's bytes sit at version 1's address; and a different name likewise.
+    let mut v2 = composition("c", &[], boxed("c-root", vec![]));
+    v2.version = ver(2);
+    let other = composition("other", &[], boxed("c-root", vec![]));
+    for wrong in [v2, other] {
+        let mut state = MemState::new();
+        state.put_raw(comp_address("c"), store::payload(&wrong));
+        let resolution = run(&surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]), &state);
+        only(&resolution, Code::CompositionInvalid, Some("u"), "differs");
+    }
 }
 
 #[test]
 fn cycles_and_depth_end_in_a_placeholder() {
-    big(|| {
-        let a = composition("a", &[], boxed("a-root", vec![use_of("to-b", "b", vec![])]));
-        let b = composition("b", &[], boxed("b-root", vec![use_of("to-a", "a", vec![])]));
-        let resolution = run(&surface(boxed("root", vec![use_of("u", "a", vec![])]), &[]), &state_with(&[a, b]));
-        only(&resolution, Code::CompositionCycle, Some("u/to-b/to-a"), "itself");
-        assert!(matches!(node_of(&resolution, "u/to-b/to-a"), Node::Use(leaf) if leaf.args.is_empty()));
+    let a = composition("a", &[], boxed("a-root", vec![use_of("to-b", "b", vec![])]));
+    let b = composition("b", &[], boxed("b-root", vec![use_of("to-a", "a", vec![])]));
+    let resolution = run(&surface(boxed("root", vec![use_of("u", "a", vec![])]), &[]), &state_with(&[a, b]));
+    only(&resolution, Code::CompositionCycle, Some("u/to-b/to-a"), "itself");
+    assert!(matches!(node_of(&resolution, "u/to-b/to-a"), Node::Use(leaf) if leaf.args.is_empty()));
 
-        // A chain of 33 compositions: the 33rd Use is over the limit.
-        let chain: Vec<CompositionDocument> = (1..=33)
-            .map(|n| {
-                let inner = if n < 33 { vec![use_of("next", &format!("c{}", n + 1), vec![])] } else { vec![] };
-                composition(&format!("c{n}"), &[], boxed("body", inner))
-            })
-            .collect();
-        let resolution = run(&surface(boxed("root", vec![use_of("u", "c1", vec![])]), &[]), &state_with(&chain));
-        assert!(resolution.tree.is_some());
-        assert_eq!(resolution.diagnostics.len(), 1);
-        assert_eq!(resolution.diagnostics[0].code, Code::CompositionCycle);
-        assert!(resolution.diagnostics[0].detail.contains("deep"));
-    });
+    // A chain of 33 compositions: the 33rd Use is over the limit.
+    let chain: Vec<CompositionDocument> = (1..=33)
+        .map(|n| {
+            let inner = if n < 33 { vec![use_of("next", &format!("c{}", n + 1), vec![])] } else { vec![] };
+            composition(&format!("c{n}"), &[], boxed("body", inner))
+        })
+        .collect();
+    let resolution = run(&surface(boxed("root", vec![use_of("u", "c1", vec![])]), &[]), &state_with(&chain));
+    assert!(resolution.tree.is_some());
+    assert_eq!(resolution.diagnostics.len(), 1);
+    assert_eq!(resolution.diagnostics[0].code, Code::CompositionCycle);
+    assert!(resolution.diagnostics[0].detail.contains("deep"));
 }
 
 fn limited(max_nodes: usize) -> Limits {
@@ -334,348 +327,326 @@ fn refused_for_limit(resolution: &Resolution) {
 
 #[test]
 fn the_node_limit_is_exact_and_stops_a_doubling_expansion() {
-    big(|| {
-        // Exactly the limit is taken, one over is refused.
-        let flat = surface(boxed("root", (0..9).map(|n| text(&format!("t{n}"), "x")).collect()), &[]);
-        let at_limit = resolve(&flat, &MemState::new(), &limited(10));
-        assert_eq!(at_limit.diagnostics, vec![]);
-        assert!(at_limit.tree.is_some());
-        refused_for_limit(&resolve(&flat, &MemState::new(), &limited(9)));
+    // Exactly the limit is taken, one over is refused.
+    let flat = surface(boxed("root", (0..9).map(|n| text(&format!("t{n}"), "x")).collect()), &[]);
+    let at_limit = resolve(&flat, &MemState::new(), &limited(10));
+    assert_eq!(at_limit.diagnostics, vec![]);
+    assert!(at_limit.tree.is_some());
+    refused_for_limit(&resolve(&flat, &MemState::new(), &limited(9)));
 
-        // A composition using the previous one twice, 30 levels: 2^30 nodes, which only an early stop
-        // survives. The small limit keeps the work small; the refusal is the assertion.
-        let mut chain = vec![composition("c0", &[], boxed("body", vec![]))];
-        for n in 1..=30 {
-            let below = format!("c{}", n - 1);
-            let body = boxed("body", vec![use_of("l", &below, vec![]), use_of("r", &below, vec![])]);
-            chain.push(composition(&format!("c{n}"), &[], body));
-        }
-        let document = surface(boxed("root", vec![use_of("u", "c30", vec![])]), &[]);
-        refused_for_limit(&resolve(&document, &state_with(&chain), &limited(100)));
+    // A composition using the previous one twice, 30 levels: 2^30 nodes, which only an early stop
+    // survives. The small limit keeps the work small; the refusal is the assertion.
+    let mut chain = vec![composition("c0", &[], boxed("body", vec![]))];
+    for n in 1..=30 {
+        let below = format!("c{}", n - 1);
+        let body = boxed("body", vec![use_of("l", &below, vec![]), use_of("r", &below, vec![])]);
+        chain.push(composition(&format!("c{n}"), &[], body));
+    }
+    let document = surface(boxed("root", vec![use_of("u", "c30", vec![])]), &[]);
+    refused_for_limit(&resolve(&document, &state_with(&chain), &limited(100)));
 
-        // Seven levels are 255 nodes: over 100, under the default.
-        let seven = surface(boxed("root", vec![use_of("u", "c7", vec![])]), &[]);
-        refused_for_limit(&resolve(&seven, &state_with(&chain), &limited(100)));
-        assert!(resolve(&seven, &state_with(&chain), &Limits::default()).tree.is_some());
-    });
+    // Seven levels are 255 nodes: over 100, under the default.
+    let seven = surface(boxed("root", vec![use_of("u", "c7", vec![])]), &[]);
+    refused_for_limit(&resolve(&seven, &state_with(&chain), &limited(100)));
+    assert!(resolve(&seven, &state_with(&chain), &Limits::default()).tree.is_some());
 }
 
 #[test]
 fn a_slot_placed_twice_per_level_is_counted_when_it_is_spliced() {
-    big(|| {
-        // Each level places its slot twice around the level below: every level's expansion is counted
-        // once, so only the splice count sees the doubling.
-        let doubling = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body"), slot("body")]));
-        let mut nested = text("leaf", "x");
-        for level in 0..12 {
-            nested = use_of(&format!("u{level}"), "c", vec![slot_arg("body", vec![nested])]);
-        }
-        let document = surface(boxed("root", vec![nested]), &[]);
-        refused_for_limit(&resolve(&document, &state_with(&[doubling]), &limited(1000)));
-    });
+    // Each level places its slot twice around the level below: every level's expansion is counted
+    // once, so only the splice count sees the doubling.
+    let doubling = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body"), slot("body")]));
+    let mut nested = text("leaf", "x");
+    for level in 0..12 {
+        nested = use_of(&format!("u{level}"), "c", vec![slot_arg("body", vec![nested])]);
+    }
+    let document = surface(boxed("root", vec![nested]), &[]);
+    refused_for_limit(&resolve(&document, &state_with(&[doubling]), &limited(1000)));
 }
 
 #[test]
 fn a_tree_deeper_than_the_limit_is_refused() {
-    big(|| {
-        let mut deep = boxed("leaf", vec![]);
-        for level in 0..257 {
-            deep = boxed(&format!("level-{level}"), vec![deep]);
-        }
-        refused_for_limit(&run(&surface(deep, &[]), &MemState::new()));
+    with_room(a_tree_deeper_than_the_limit_is_refused_body);
+}
 
-        // A slot's nodes stand deeper in the body than they did in the caller: expand sees 60 and 200
-        // levels, the finished tree about 265. (The body is a stored record, whose own nesting is bounded.)
-        let chain = |levels: usize, inner: Vec<Node>, tag: &str| {
-            let mut node = boxed(&format!("{tag}-bottom"), inner);
-            for level in 0..levels {
-                node = boxed(&format!("{tag}-{level}"), vec![node]);
-            }
-            node
-        };
-        let body = composition("c", &[("body", ParamKind::Slot)], chain(60, vec![slot("body")], "b"));
-        let argument = slot_arg("body", vec![chain(200, vec![], "a")]);
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![argument])]), &[]);
-        let resolution = run(&document, &state_with(&[body]));
-        refused_for_limit(&resolution);
-        assert!(resolution.diagnostics.iter().any(|found| found.detail.contains("deeper")));
-    });
+fn a_tree_deeper_than_the_limit_is_refused_body() {
+    let mut deep = boxed("leaf", vec![]);
+    for level in 0..257 {
+        deep = boxed(&format!("level-{level}"), vec![deep]);
+    }
+    refused_for_limit(&run(&surface(deep, &[]), &MemState::new()));
+
+    // A slot's nodes stand deeper in the body than they did in the caller: expand sees 60 and 200
+    // levels, the finished tree about 265. (The body is a stored record, whose own nesting is bounded.)
+    let chain = |levels: usize, inner: Vec<Node>, tag: &str| {
+        let mut node = boxed(&format!("{tag}-bottom"), inner);
+        for level in 0..levels {
+            node = boxed(&format!("{tag}-{level}"), vec![node]);
+        }
+        node
+    };
+    let body = composition("c", &[("body", ParamKind::Slot)], chain(60, vec![slot("body")], "b"));
+    let argument = slot_arg("body", vec![chain(200, vec![], "a")]);
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![argument])]), &[]);
+    let resolution = run(&document, &state_with(&[body]));
+    refused_for_limit(&resolution);
+    assert!(resolution.diagnostics.iter().any(|found| found.detail.contains("deeper")));
 }
 
 #[test]
 fn argument_and_body_faults_each_leave_a_placeholder_naming_the_case() {
-    big(|| {
-        let text_body = || boxed("b", vec![param_text("t", "x")]);
-        let t = || [("x", ParamKind::Text)];
-        let cases: Vec<(&str, CompositionDocument, Vec<Arg>, &str)> = vec![
-            ("missing argument", composition("c", &t(), text_body()), vec![], "has no argument"),
-            (
-                "extra argument",
-                composition("c", &t(), text_body()),
-                vec![text_arg("x", "a"), text_arg("y", "b")],
-                "names no param",
-            ),
-            ("duplicate argument", composition("c", &t(), text_body()), vec![text_arg("x", "a"), text_arg("x", "b")], "twice"),
-            (
-                "duplicate param",
-                composition("c", &[("x", ParamKind::Text), ("x", ParamKind::Text)], text_body()),
-                vec![text_arg("x", "a")],
-                "declares param 'x' twice",
-            ),
-            (
-                "arm differs from kind",
-                composition("c", &t(), text_body()),
-                vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
-                "is a Number but the param is a Text",
-            ),
-            ("param names nothing", composition("c", &t(), boxed("b", vec![param_text("t", "zz")])), vec![text_arg("x", "a")], "does not declare"),
-            (
-                "param of the wrong kind",
-                composition("c", &[("x", ParamKind::Number)], boxed("b", vec![param_text("t", "x")])),
-                vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
-                "used as text",
-            ),
-            (
-                "literal command in a body",
-                composition("c", &[], boxed("b", vec![button("go", command("real"))])),
-                vec![],
-                "composition takes its commands",
-            ),
-            (
-                "root visibility",
-                composition("c", &[], Node::Box(BoxNode { common: NodeCommon { visible: lit_bool(false), ..common("b") }, ..match boxed("b", vec![]) { Node::Box(b) => b, _ => unreachable!() } })),
-                vec![],
-                "visible",
-            ),
-        ];
-        for (name, composition, args, detail) in cases {
-            let document = surface(boxed("root", vec![use_of("u", "c", args)]), &["real"]);
-            let resolution = run(&document, &state_with(&[composition]));
-            assert!(resolution.tree.is_some(), "{name}");
-            only(&resolution, Code::CompositionInvalid, Some("u"), detail);
-            assert!(matches!(node_of(&resolution, "u"), Node::Use(leaf) if leaf.args.is_empty()), "{name}");
-        }
-    });
+    let text_body = || boxed("b", vec![param_text("t", "x")]);
+    let t = || [("x", ParamKind::Text)];
+    let cases: Vec<(&str, CompositionDocument, Vec<Arg>, &str)> = vec![
+        ("missing argument", composition("c", &t(), text_body()), vec![], "has no argument"),
+        (
+            "extra argument",
+            composition("c", &t(), text_body()),
+            vec![text_arg("x", "a"), text_arg("y", "b")],
+            "names no param",
+        ),
+        ("duplicate argument", composition("c", &t(), text_body()), vec![text_arg("x", "a"), text_arg("x", "b")], "twice"),
+        (
+            "duplicate param",
+            composition("c", &[("x", ParamKind::Text), ("x", ParamKind::Text)], text_body()),
+            vec![text_arg("x", "a")],
+            "declares param 'x' twice",
+        ),
+        (
+            "arm differs from kind",
+            composition("c", &t(), text_body()),
+            vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
+            "is a Number but the param is a Text",
+        ),
+        ("param names nothing", composition("c", &t(), boxed("b", vec![param_text("t", "zz")])), vec![text_arg("x", "a")], "does not declare"),
+        (
+            "param of the wrong kind",
+            composition("c", &[("x", ParamKind::Number)], boxed("b", vec![param_text("t", "x")])),
+            vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
+            "used as text",
+        ),
+        (
+            "literal command in a body",
+            composition("c", &[], boxed("b", vec![button("go", command("real"))])),
+            vec![],
+            "composition takes its commands",
+        ),
+        (
+            "root visibility",
+            composition("c", &[], Node::Box(BoxNode { common: NodeCommon { visible: lit_bool(false), ..common("b") }, ..match boxed("b", vec![]) { Node::Box(b) => b, _ => unreachable!() } })),
+            vec![],
+            "visible",
+        ),
+    ];
+    for (name, composition, args, detail) in cases {
+        let document = surface(boxed("root", vec![use_of("u", "c", args)]), &["real"]);
+        let resolution = run(&document, &state_with(&[composition]));
+        assert!(resolution.tree.is_some(), "{name}");
+        only(&resolution, Code::CompositionInvalid, Some("u"), detail);
+        assert!(matches!(node_of(&resolution, "u"), Node::Use(leaf) if leaf.args.is_empty()), "{name}");
+    }
 }
 
 #[test]
 fn a_param_outside_a_composition_refuses_the_whole_document() {
-    big(|| {
-        let resolution = run(&surface(boxed("root", vec![param_text("t", "x")]), &[]), &MemState::new());
-        assert!(resolution.tree.is_none());
-        only(&resolution, Code::UnboundParam, Some("t"), "param 'x'");
-        let resolution = run(&surface(boxed("root", vec![button("b", CommandRef::Param(param("x")))]), &[]), &MemState::new());
-        only(&resolution, Code::UnboundParam, Some("b"), "param 'x'");
-    });
+    let resolution = run(&surface(boxed("root", vec![param_text("t", "x")]), &[]), &MemState::new());
+    assert!(resolution.tree.is_none());
+    only(&resolution, Code::UnboundParam, Some("t"), "param 'x'");
+    let resolution = run(&surface(boxed("root", vec![button("b", CommandRef::Param(param("x")))]), &[]), &MemState::new());
+    only(&resolution, Code::UnboundParam, Some("b"), "param 'x'");
 }
 
 #[test]
 fn ids_survive_a_republish_and_follow_sibling_order() {
-    big(|| {
-        let set = Fixture::F09CompositionStack.load();
-        let state = MemState::from_fixture(Fixture::F09CompositionStack);
-        let one = run(&set.surfaces[0], &state);
-        let mut republished = set.surfaces[0].clone();
-        republished.version = ver(2);
-        assert_eq!(all_ids(&run(&republished, &state)), all_ids(&one));
+    let set = Fixture::F09CompositionStack.load();
+    let state = MemState::from_fixture(Fixture::F09CompositionStack);
+    let one = run(&set.surfaces[0], &state);
+    let mut republished = set.surfaces[0].clone();
+    republished.version = ver(2);
+    assert_eq!(all_ids(&run(&republished, &state)), all_ids(&one));
 
-        // Swapping two siblings moves their ids and renames none.
-        let Node::Box(root) = &mut republished.root else { unreachable!() };
-        root.children.swap(0, 1);
-        let swapped = all_ids(&run(&republished, &state));
-        assert_ne!(swapped, all_ids(&one));
-        let (mut left, mut right) = (swapped, all_ids(&one));
-        left.sort();
-        right.sort();
-        assert_eq!(left, right);
-    });
+    // Swapping two siblings moves their ids and renames none.
+    let Node::Box(root) = &mut republished.root else { unreachable!() };
+    root.children.swap(0, 1);
+    let swapped = all_ids(&run(&republished, &state));
+    assert_ne!(swapped, all_ids(&one));
+    let (mut left, mut right) = (swapped, all_ids(&one));
+    left.sort();
+    right.sort();
+    assert_eq!(left, right);
 }
 
 #[test]
 fn thing_std_is_compiled_in_and_never_read() {
-    big(|| {
-        // A provider's own `thing.std` stat is never asked for, so it cannot shadow core's.
-        let mut state = MemState::new();
-        let shadow = CompositionDocument {
-            publisher: thing_std::PUBLISHER.into(),
-            name: seg("stat"),
-            version: ver(1),
-            params: vec![],
-            body: boxed("shadow", vec![]),
-        };
-        state.put(&ProviderId::new(thing_std::PUBLISHER), &shadow);
-        let used = Node::Use(UseNode {
-            common: common("s"),
-            composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("stat"), version: ver(1) },
-            args: vec![
-                text_arg("label", "L"),
-                Arg { name: "value".into(), value: ArgValue::Bind(item_bind(path(&["v"]))) },
-            ],
-        });
-        let resolution = run(&surface(boxed("root", vec![used]), &[]), &state);
-        assert_eq!(resolution.diagnostics, vec![]);
-        assert!(find(&resolution.tree.as_ref().unwrap().document().root, "s/stat-label").is_some());
-        assert!(resolution.reads.is_empty());
-        let touched = |call: &Call| matches!(call, Call::Read(address) if address.provider.as_str() == thing_std::PUBLISHER);
-        assert!(!state.calls().iter().any(touched));
-
-        // A std name nobody compiled in is unresolved, and still not read.
-        let ghost = Node::Use(UseNode {
-            common: common("g"),
-            composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("nope"), version: ver(1) },
-            args: vec![],
-        });
-        let resolution = run(&surface(boxed("root", vec![ghost]), &[]), &state);
-        only(&resolution, Code::UnresolvedUse, Some("g"), "nope");
-        assert!(resolution.reads.is_empty());
+    // A provider's own `thing.std` stat is never asked for, so it cannot shadow core's.
+    let mut state = MemState::new();
+    let shadow = CompositionDocument {
+        publisher: thing_std::PUBLISHER.into(),
+        name: seg("stat"),
+        version: ver(1),
+        params: vec![],
+        body: boxed("shadow", vec![]),
+    };
+    state.put(&ProviderId::new(thing_std::PUBLISHER), &shadow);
+    let used = Node::Use(UseNode {
+        common: common("s"),
+        composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("stat"), version: ver(1) },
+        args: vec![
+            text_arg("label", "L"),
+            Arg { name: "value".into(), value: ArgValue::Bind(item_bind(path(&["v"]))) },
+        ],
     });
+    let resolution = run(&surface(boxed("root", vec![used]), &[]), &state);
+    assert_eq!(resolution.diagnostics, vec![]);
+    assert!(find(&resolution.tree.as_ref().unwrap().document().root, "s/stat-label").is_some());
+    assert!(resolution.reads.is_empty());
+    let touched = |call: &Call| matches!(call, Call::Read(address) if address.provider.as_str() == thing_std::PUBLISHER);
+    assert!(!state.calls().iter().any(touched));
+
+    // A std name nobody compiled in is unresolved, and still not read.
+    let ghost = Node::Use(UseNode {
+        common: common("g"),
+        composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("nope"), version: ver(1) },
+        args: vec![],
+    });
+    let resolution = run(&surface(boxed("root", vec![ghost]), &[]), &state);
+    only(&resolution, Code::UnresolvedUse, Some("g"), "nope");
+    assert!(resolution.reads.is_empty());
 }
 
 #[test]
 fn every_std_composition_expands_with_literal_shaped_arguments() {
-    big(|| {
-        for composition in thing_std::all() {
-            let args: Vec<Arg> = composition
-                .params
-                .iter()
-                .map(|decl| {
-                    let value = match decl.kind {
-                        ParamKind::Text => ArgValue::Text(TextArg { value: "x".into() }),
-                        ParamKind::Number => ArgValue::Number(NumberArg { value: 1.0 }),
-                        ParamKind::Bool => ArgValue::Bool(BoolArg { value: true }),
-                        ParamKind::Bind => ArgValue::Bind(item_bind(path(&["v"]))),
-                        ParamKind::Collection => ArgValue::Collection(CollectionArg {
-                            source: CollectionSource::Member(item_bind(path(&["v"]))),
-                        }),
-                        ParamKind::Command => ArgValue::Command(CommandArg { command: command("real") }),
-                        ParamKind::Slot => ArgValue::Slot(SlotArg { nodes: vec![text("note", "n")] }),
-                    };
-                    Arg { name: decl.name.clone(), value }
-                })
-                .collect();
-            let used = Node::Use(UseNode {
-                common: common("u"),
-                composition: CompositionRef { publisher: composition.publisher.clone(), name: composition.name.clone(), version: composition.version },
-                args,
-            });
-            let resolution = run(&surface(boxed("root", vec![used]), &["real"]), &MemState::new());
-            assert_eq!(resolution.diagnostics, vec![], "{}", composition.name.as_str());
-            let debug = format!("{:?}", resolution.tree.unwrap().document());
-            assert!(!debug.contains("Param(") && !debug.contains("Slot("), "{}", composition.name.as_str());
-        }
-    });
+    for composition in thing_std::all() {
+        let args: Vec<Arg> = composition
+            .params
+            .iter()
+            .map(|decl| {
+                let value = match decl.kind {
+                    ParamKind::Text => ArgValue::Text(TextArg { value: "x".into() }),
+                    ParamKind::Number => ArgValue::Number(NumberArg { value: 1.0 }),
+                    ParamKind::Bool => ArgValue::Bool(BoolArg { value: true }),
+                    ParamKind::Bind => ArgValue::Bind(item_bind(path(&["v"]))),
+                    ParamKind::Collection => ArgValue::Collection(CollectionArg {
+                        source: CollectionSource::Member(item_bind(path(&["v"]))),
+                    }),
+                    ParamKind::Command => ArgValue::Command(CommandArg { command: command("real") }),
+                    ParamKind::Slot => ArgValue::Slot(SlotArg { nodes: vec![text("note", "n")] }),
+                };
+                Arg { name: decl.name.clone(), value }
+            })
+            .collect();
+        let used = Node::Use(UseNode {
+            common: common("u"),
+            composition: CompositionRef { publisher: composition.publisher.clone(), name: composition.name.clone(), version: composition.version },
+            args,
+        });
+        let resolution = run(&surface(boxed("root", vec![used]), &["real"]), &MemState::new());
+        assert_eq!(resolution.diagnostics, vec![], "{}", composition.name.as_str());
+        let debug = format!("{:?}", resolution.tree.unwrap().document());
+        assert!(!debug.contains("Param(") && !debug.contains("Slot("), "{}", composition.name.as_str());
+    }
 }
 
 #[test]
 fn every_fixture_resolves_without_panic_to_nothing_or_unique_ids() {
-    big(|| {
-        for fixture in Fixture::ALL {
-            let (set, state) = (fixture.load(), MemState::from_fixture(fixture));
-            for document in &set.surfaces {
-                let resolution = run(document, &state);
-                if resolution.tree.is_some() {
-                    let mut found = all_ids(&resolution);
-                    let before = found.len();
-                    found.sort();
-                    found.dedup();
-                    assert_eq!(found.len(), before, "{} {}", fixture.file_name(), document.label.as_str());
-                }
+    for fixture in Fixture::ALL {
+        let (set, state) = (fixture.load(), MemState::from_fixture(fixture));
+        for document in &set.surfaces {
+            let resolution = run(document, &state);
+            if resolution.tree.is_some() {
+                let mut found = all_ids(&resolution);
+                let before = found.len();
+                found.sort();
+                found.dedup();
+                assert_eq!(found.len(), before, "{} {}", fixture.file_name(), document.label.as_str());
             }
         }
-    });
+    }
 }
 
 #[test]
 fn slot_arguments_are_spliced_where_the_body_places_them() {
-    big(|| {
-        // A body that places its slot twice repeats the caller's ids.
-        let twice = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body"), slot("body")]));
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
-        let resolution = run(&document, &state_with(&[twice]));
-        assert!(resolution.tree.is_none());
-        only(&resolution, Code::DuplicateNodeId, Some("note"), "twice");
+    // A body that places its slot twice repeats the caller's ids.
+    let twice = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body"), slot("body")]));
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
+    let resolution = run(&document, &state_with(&[twice]));
+    assert!(resolution.tree.is_none());
+    only(&resolution, Code::DuplicateNodeId, Some("note"), "twice");
 
-        // A body passes its own slot argument on to a composition it uses.
-        let inner = composition("inner", &[("body", ParamKind::Slot)], boxed("ib", vec![slot("body")]));
-        let outer = composition(
-            "outer",
-            &[("body", ParamKind::Slot)],
-            boxed("ob", vec![use_of("in", "inner", vec![slot_arg("body", vec![slot("body")])])]),
-        );
-        let document = surface(boxed("root", vec![use_of("u", "outer", vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
-        let resolution = run(&document, &state_with(&[inner, outer]));
-        assert_eq!(resolution.diagnostics, vec![]);
-        assert_eq!(all_ids(&resolution), ["root", "u", "u/in", "note"]);
-    });
+    // A body passes its own slot argument on to a composition it uses.
+    let inner = composition("inner", &[("body", ParamKind::Slot)], boxed("ib", vec![slot("body")]));
+    let outer = composition(
+        "outer",
+        &[("body", ParamKind::Slot)],
+        boxed("ob", vec![use_of("in", "inner", vec![slot_arg("body", vec![slot("body")])])]),
+    );
+    let document = surface(boxed("root", vec![use_of("u", "outer", vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
+    let resolution = run(&document, &state_with(&[inner, outer]));
+    assert_eq!(resolution.diagnostics, vec![]);
+    assert_eq!(all_ids(&resolution), ["root", "u", "u/in", "note"]);
 }
 
 #[test]
 fn a_slot_stands_only_in_a_child_list_of_a_composition_body() {
-    big(|| {
-        // Outside any composition: the surface root, a surface's child list, under a non-body node,
-        // and in a slot argument of a surface-level Use.
-        let unbound = [
-            ("the surface root", slot("body")),
-            ("a surface child list", boxed("root", vec![slot("body")])),
-            ("under a Repeat template", boxed("root", vec![repeat("rows", boxed("row", vec![slot("body")]))])),
-            ("a surface-level slot argument", boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![slot("body")])])])),
-        ];
-        let c = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body")]));
-        let state = state_with(std::slice::from_ref(&c));
-        for (place, root) in unbound {
-            let resolution = run(&surface(root, &[]), &state);
-            assert!(resolution.tree.is_none(), "{place}");
-            assert!(resolution.diagnostics.iter().all(|found| found.code == Code::UnboundParam), "{place}");
-            assert!(!resolution.diagnostics.is_empty(), "{place}");
-        }
+    // Outside any composition: the surface root, a surface's child list, under a non-body node,
+    // and in a slot argument of a surface-level Use.
+    let unbound = [
+        ("the surface root", slot("body")),
+        ("a surface child list", boxed("root", vec![slot("body")])),
+        ("under a Repeat template", boxed("root", vec![repeat("rows", boxed("row", vec![slot("body")]))])),
+        ("a surface-level slot argument", boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![slot("body")])])])),
+    ];
+    let c = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body")]));
+    let state = state_with(std::slice::from_ref(&c));
+    for (place, root) in unbound {
+        let resolution = run(&surface(root, &[]), &state);
+        assert!(resolution.tree.is_none(), "{place}");
+        assert!(resolution.diagnostics.iter().all(|found| found.code == Code::UnboundParam), "{place}");
+        assert!(!resolution.diagnostics.is_empty(), "{place}");
+    }
 
-        // In a body, anywhere but a child list: the template of a Repeat, or the body root.
-        let template = composition("t", &[("body", ParamKind::Slot)], boxed("b", vec![repeat("rows", slot("body"))]));
-        let root_slot = composition("r", &[("body", ParamKind::Slot)], slot("body"));
-        for (name, bad) in [("t", template), ("r", root_slot)] {
-            let document = surface(boxed("root", vec![use_of("u", name, vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
-            let resolution = run(&document, &state_with(&[bad]));
-            assert!(resolution.tree.is_some(), "{name}");
-            only(&resolution, Code::CompositionInvalid, Some("u"), "child list");
-        }
-    });
+    // In a body, anywhere but a child list: the template of a Repeat, or the body root.
+    let template = composition("t", &[("body", ParamKind::Slot)], boxed("b", vec![repeat("rows", slot("body"))]));
+    let root_slot = composition("r", &[("body", ParamKind::Slot)], slot("body"));
+    for (name, bad) in [("t", template), ("r", root_slot)] {
+        let document = surface(boxed("root", vec![use_of("u", name, vec![slot_arg("body", vec![text("note", "n")])])]), &[]);
+        let resolution = run(&document, &state_with(&[bad]));
+        assert!(resolution.tree.is_some(), "{name}");
+        only(&resolution, Code::CompositionInvalid, Some("u"), "child list");
+    }
 }
 
 #[test]
 fn resolve_reads_only_through_read() {
-    big(|| {
-        let set = Fixture::F09CompositionStack.load();
-        let state = MemState::from_fixture(Fixture::F09CompositionStack);
-        run(&set.surfaces[0], &state);
-        assert!(state.calls().iter().all(|call| matches!(call, Call::Read(_))));
-        let _: &dyn StatePort = &state;
-    });
+    let set = Fixture::F09CompositionStack.load();
+    let state = MemState::from_fixture(Fixture::F09CompositionStack);
+    run(&set.surfaces[0], &state);
+    assert!(state.calls().iter().all(|call| matches!(call, Call::Read(_))));
+    let _: &dyn StatePort = &state;
 }
 
 #[test]
 fn an_anchor_in_a_body_follows_the_expanded_ids() {
-    big(|| {
-        let overlay = |anchor: &str| {
-            Node::Overlay(OverlayNode {
-                common: common("pop"),
-                anchor: Anchor::Node(AnchorNode { node: nid(anchor) }),
-                modal: false,
-                dismiss: CommandRef::Param(param("dismiss")),
-                children: vec![],
-            })
-        };
-        let body = boxed("b", vec![text("target", "t"), overlay("target"), {
-            let Node::Overlay(root_anchored) = overlay("b") else { unreachable!() };
-            Node::Overlay(OverlayNode { common: common("pop-root"), ..root_anchored })
-        }]);
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![command_arg("dismiss", "real")])]), &["real"]);
-        let resolution = run(&document, &state_with(&[composition("c", &[("dismiss", ParamKind::Command)], body)]));
-        assert_eq!(resolution.diagnostics, vec![]);
-        for (id, target) in [("u/pop", "u/target"), ("u/pop-root", "u")] {
-            let Node::Overlay(found) = node_of(&resolution, id) else { panic!("not an Overlay") };
-            assert_eq!(found.anchor, Anchor::Node(AnchorNode { node: nid(target) }), "{id}");
-        }
-    });
+    let overlay = |anchor: &str| {
+        Node::Overlay(OverlayNode {
+            common: common("pop"),
+            anchor: Anchor::Node(AnchorNode { node: nid(anchor) }),
+            modal: false,
+            dismiss: CommandRef::Param(param("dismiss")),
+            children: vec![],
+        })
+    };
+    let body = boxed("b", vec![text("target", "t"), overlay("target"), {
+        let Node::Overlay(root_anchored) = overlay("b") else { unreachable!() };
+        Node::Overlay(OverlayNode { common: common("pop-root"), ..root_anchored })
+    }]);
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![command_arg("dismiss", "real")])]), &["real"]);
+    let resolution = run(&document, &state_with(&[composition("c", &[("dismiss", ParamKind::Command)], body)]));
+    assert_eq!(resolution.diagnostics, vec![]);
+    for (id, target) in [("u/pop", "u/target"), ("u/pop-root", "u")] {
+        let Node::Overlay(found) = node_of(&resolution, id) else { panic!("not an Overlay") };
+        assert_eq!(found.anchor, Anchor::Node(AnchorNode { node: nid(target) }), "{id}");
+    }
 }
 
 fn root_common_of(resolution: &Resolution, id: &str) -> NodeCommon {
@@ -685,214 +656,200 @@ fn root_common_of(resolution: &Resolution, id: &str) -> NodeCommon {
 
 #[test]
 fn the_expanded_root_takes_the_uses_visibility_and_label() {
-    big(|| {
-        let flag = |provider: Option<&str>| Bind {
-            source: StateSource::Record(StateRef {
-                provider: provider.map(ProviderId::new),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new("shown"),
-            }),
-            member: path(&["on"]),
-            format: None,
-        };
-        let labelled = |label: Option<TextSource>| {
-            let Node::Box(mut root) = boxed("b", vec![]) else { unreachable!() };
-            root.common.a11y_label = label;
-            Node::Box(root)
-        };
-        let used = |visible: BoolSource, label: Option<TextSource>, args: Vec<Arg>| {
-            Node::Use(UseNode {
-                common: NodeCommon { id: nid("u"), visible, a11y_label: label },
-                composition: reference("c"),
-                args,
-            })
-        };
-        let run_one = |body: Node, params: &[(&str, ParamKind)], used: Node| {
-            run(&surface(boxed("root", vec![used]), &[]), &state_with(&[composition("c", params, body)]))
-        };
+    let flag = |provider: Option<&str>| Bind {
+        source: StateSource::Record(StateRef {
+            provider: provider.map(ProviderId::new),
+            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+            key: RecordKey::new("shown"),
+        }),
+        member: path(&["on"]),
+        format: None,
+    };
+    let labelled = |label: Option<TextSource>| {
+        let Node::Box(mut root) = boxed("b", vec![]) else { unreachable!() };
+        root.common.a11y_label = label;
+        Node::Box(root)
+    };
+    let used = |visible: BoolSource, label: Option<TextSource>, args: Vec<Arg>| {
+        Node::Use(UseNode {
+            common: NodeCommon { id: nid("u"), visible, a11y_label: label },
+            composition: reference("c"),
+            args,
+        })
+    };
+    let run_one = |body: Node, params: &[(&str, ParamKind)], used: Node| {
+        run(&surface(boxed("root", vec![used]), &[]), &state_with(&[composition("c", params, body)]))
+    };
 
-        // The Use's bound visibility and its label win over the body root's label.
-        let resolution = run_one(
-            labelled(Some(lit_text("body label"))),
-            &[],
-            used(BoolSource::Bound(flag(None)), Some(lit_text("use label")), vec![]),
-        );
-        assert_eq!(resolution.diagnostics, vec![]);
-        let common = root_common_of(&resolution, "u");
-        assert_eq!(common.visible, BoolSource::Bound(flag(Some("provider.t"))));
-        assert_eq!(common.a11y_label, Some(lit_text("use label")));
+    // The Use's bound visibility and its label win over the body root's label.
+    let resolution = run_one(
+        labelled(Some(lit_text("body label"))),
+        &[],
+        used(BoolSource::Bound(flag(None)), Some(lit_text("use label")), vec![]),
+    );
+    assert_eq!(resolution.diagnostics, vec![]);
+    let common = root_common_of(&resolution, "u");
+    assert_eq!(common.visible, BoolSource::Bound(flag(Some("provider.t"))));
+    assert_eq!(common.a11y_label, Some(lit_text("use label")));
 
-        // Without a Use label the body root's own label stands, a Param of it substituted.
-        let resolution = run_one(
-            labelled(Some(TextSource::Param(param("lbl")))),
-            &[("lbl", ParamKind::Text)],
-            used(lit_bool(true), None, vec![text_arg("lbl", "from arg")]),
-        );
-        assert_eq!(root_common_of(&resolution, "u").a11y_label, Some(lit_text("from arg")));
-        let resolution = run_one(labelled(None), &[], used(lit_bool(true), None, vec![]));
-        assert_eq!(root_common_of(&resolution, "u").a11y_label, None);
+    // Without a Use label the body root's own label stands, a Param of it substituted.
+    let resolution = run_one(
+        labelled(Some(TextSource::Param(param("lbl")))),
+        &[("lbl", ParamKind::Text)],
+        used(lit_bool(true), None, vec![text_arg("lbl", "from arg")]),
+    );
+    assert_eq!(root_common_of(&resolution, "u").a11y_label, Some(lit_text("from arg")));
+    let resolution = run_one(labelled(None), &[], used(lit_bool(true), None, vec![]));
+    assert_eq!(root_common_of(&resolution, "u").a11y_label, None);
 
-        // A literal false on the Use hides the expansion.
-        let resolution = run_one(labelled(None), &[], used(lit_bool(false), None, vec![]));
-        assert_eq!(root_common_of(&resolution, "u").visible, lit_bool(false));
-    });
+    // A literal false on the Use hides the expansion.
+    let resolution = run_one(labelled(None), &[], used(lit_bool(false), None, vec![]));
+    assert_eq!(root_common_of(&resolution, "u").visible, lit_bool(false));
 }
 
 #[test]
 fn a_param_left_in_any_position_outside_a_composition_refuses() {
-    big(|| {
-        let slider = Node::Slider(SliderNode {
-            common: common("s"),
-            min: 0.0,
-            max: 1.0,
-            step: 0.1,
-            value: NumberSource::Param(param("n")),
-            commit: command("real"),
-        });
-        let enabled = Node::Button(ButtonNode {
-            common: common("b"),
-            content: vec![],
-            on_activate: command("real"),
-            enabled: BoolSource::Param(param("on")),
-        });
-        let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
-        rows.collection = CollectionSource::Param(param("rows"));
-        let Node::Text(mut shown) = text("t", "x") else { unreachable!() };
-        shown.common.visible = BoolSource::Param(param("v"));
-        let cases = [("number", slider), ("bool", enabled), ("collection", Node::Repeat(rows)), ("visible", Node::Text(shown))];
-        for (name, node) in cases {
-            let resolution = run(&surface(boxed("root", vec![node]), &["real"]), &MemState::new());
-            assert!(resolution.tree.is_none(), "{name}");
-            assert_eq!(resolution.diagnostics.len(), 1, "{name}");
-            assert_eq!(resolution.diagnostics[0].code, Code::UnboundParam, "{name}");
-        }
+    let slider = Node::Slider(SliderNode {
+        common: common("s"),
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+        value: NumberSource::Param(param("n")),
+        commit: command("real"),
     });
+    let enabled = Node::Button(ButtonNode {
+        common: common("b"),
+        content: vec![],
+        on_activate: command("real"),
+        enabled: BoolSource::Param(param("on")),
+    });
+    let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
+    rows.collection = CollectionSource::Param(param("rows"));
+    let Node::Text(mut shown) = text("t", "x") else { unreachable!() };
+    shown.common.visible = BoolSource::Param(param("v"));
+    let cases = [("number", slider), ("bool", enabled), ("collection", Node::Repeat(rows)), ("visible", Node::Text(shown))];
+    for (name, node) in cases {
+        let resolution = run(&surface(boxed("root", vec![node]), &["real"]), &MemState::new());
+        assert!(resolution.tree.is_none(), "{name}");
+        assert_eq!(resolution.diagnostics.len(), 1, "{name}");
+        assert_eq!(resolution.diagnostics[0].code, Code::UnboundParam, "{name}");
+    }
 }
 
 #[test]
 fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
-    big(|| {
-        let bind = |key: &str| Bind {
-            source: StateSource::Record(StateRef {
+    let bind = |key: &str| Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: SchemaId::new("gamecult.thing.test.row.v1"),
+            key: RecordKey::new(key),
+        }),
+        member: path(&["v"]),
+        format: None,
+    };
+    let select = Node::Select(SelectNode {
+        common: common("sel"),
+        options: OptionList::Bound(BoundOptions {
+            collection: CollectionSource::Records(RecordsSource {
                 provider: None,
                 schema: SchemaId::new("gamecult.thing.test.row.v1"),
-                key: RecordKey::new(key),
+                key_prefix: "row-".into(),
             }),
-            member: path(&["v"]),
-            format: None,
-        };
-        let select = Node::Select(SelectNode {
-            common: common("sel"),
-            options: OptionList::Bound(BoundOptions {
-                collection: CollectionSource::Records(RecordsSource {
-                    provider: None,
-                    schema: SchemaId::new("gamecult.thing.test.row.v1"),
-                    key_prefix: "row-".into(),
-                }),
-                value_member: path(&["id"]),
-                label_member: path(&["name"]),
-            }),
-            value: bind("a"),
-            on_change: command("real"),
-        });
-        let plot = Node::Plot(PlotNode {
-            common: common("plot"),
-            series: bind("b"),
-            mark: PlotMark::Line,
-            x_min: None,
-            x_max: None,
-            y_min: None,
-            y_max: None,
-        });
-        let resolution = run(&surface(boxed("root", vec![select, plot]), &["real"]), &MemState::new());
-        assert_eq!(resolution.diagnostics, vec![]);
-        let debug = format!("{:?}", resolution.tree.unwrap().document());
-        assert!(!debug.contains("provider: None"));
-        // The surface's own provider id, then the options collection, the select value and the series.
-        assert_eq!(debug.matches("provider.t").count(), 4);
+            value_member: path(&["id"]),
+            label_member: path(&["name"]),
+        }),
+        value: bind("a"),
+        on_change: command("real"),
     });
+    let plot = Node::Plot(PlotNode {
+        common: common("plot"),
+        series: bind("b"),
+        mark: PlotMark::Line,
+        x_min: None,
+        x_max: None,
+        y_min: None,
+        y_max: None,
+    });
+    let resolution = run(&surface(boxed("root", vec![select, plot]), &["real"]), &MemState::new());
+    assert_eq!(resolution.diagnostics, vec![]);
+    let debug = format!("{:?}", resolution.tree.unwrap().document());
+    assert!(!debug.contains("provider: None"));
+    // The surface's own provider id, then the options collection, the select value and the series.
+    assert_eq!(debug.matches("provider.t").count(), 4);
 }
 
 #[test]
 fn duplicate_ids_are_found_under_every_container_and_on_a_placeholder() {
-    big(|| {
-        let overlay = |child: Node| {
-            Node::Overlay(OverlayNode {
-                common: common("pop"),
-                anchor: Anchor::Viewport,
-                modal: false,
-                dismiss: command("real"),
-                children: vec![child],
-            })
-        };
-        let button = Node::Button(ButtonNode {
-            common: common("btn"),
-            content: vec![text("d", "x")],
-            on_activate: command("real"),
-            enabled: lit_bool(true),
-        });
-        let cases = [
-            ("repeat template", repeat("rows", text("d", "x"))),
-            ("overlay children", overlay(text("d", "x"))),
-            ("button content", button),
-            ("a placeholder's id", use_of("d", "ghost", vec![])),
-        ];
-        for (name, other) in cases {
-            let document = surface(boxed("root", vec![text("d", "first"), other]), &["real"]);
-            let resolution = run(&document, &MemState::new());
-            assert!(resolution.tree.is_none(), "{name}");
-            let duplicates: Vec<_> =
-                resolution.diagnostics.iter().filter(|found| found.code == Code::DuplicateNodeId).collect();
-            assert_eq!(duplicates.len(), 1, "{name}: {:?}", resolution.diagnostics);
-            assert_eq!(duplicates[0].node.as_ref().map(NodeId::as_str), Some("d"), "{name}");
-        }
+    let overlay = |child: Node| {
+        Node::Overlay(OverlayNode {
+            common: common("pop"),
+            anchor: Anchor::Viewport,
+            modal: false,
+            dismiss: command("real"),
+            children: vec![child],
+        })
+    };
+    let button = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![text("d", "x")],
+        on_activate: command("real"),
+        enabled: lit_bool(true),
     });
+    let cases = [
+        ("repeat template", repeat("rows", text("d", "x"))),
+        ("overlay children", overlay(text("d", "x"))),
+        ("button content", button),
+        ("a placeholder's id", use_of("d", "ghost", vec![])),
+    ];
+    for (name, other) in cases {
+        let document = surface(boxed("root", vec![text("d", "first"), other]), &["real"]);
+        let resolution = run(&document, &MemState::new());
+        assert!(resolution.tree.is_none(), "{name}");
+        let duplicates: Vec<_> =
+            resolution.diagnostics.iter().filter(|found| found.code == Code::DuplicateNodeId).collect();
+        assert_eq!(duplicates.len(), 1, "{name}: {:?}", resolution.diagnostics);
+        assert_eq!(duplicates[0].node.as_ref().map(NodeId::as_str), Some("d"), "{name}");
+    }
 }
 
 #[test]
 fn a_failed_body_leaves_only_its_own_diagnostic() {
-    big(|| {
-        // The ghost Use in the body is reported by the expansion, then the body fails on its Param:
-        // the whole body is replaced, so its partial diagnostics go with it.
-        let body = composition("c", &[], boxed("b", vec![use_of("ghost-use", "ghost", vec![]), param_text("t", "zz")]));
-        let resolution = run(&surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]), &state_with(&[body]));
-        only(&resolution, Code::CompositionInvalid, Some("u"), "does not declare");
-    });
+    // The ghost Use in the body is reported by the expansion, then the body fails on its Param:
+    // the whole body is replaced, so its partial diagnostics go with it.
+    let body = composition("c", &[], boxed("b", vec![use_of("ghost-use", "ghost", vec![]), param_text("t", "zz")]));
+    let resolution = run(&surface(boxed("root", vec![use_of("u", "c", vec![])]), &[]), &state_with(&[body]));
+    only(&resolution, Code::CompositionInvalid, Some("u"), "does not declare");
 }
 
 #[test]
 fn a_std_reference_is_pinned_to_its_version() {
-    big(|| {
-        let v2 = Node::Use(UseNode {
-            common: common("s"),
-            composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("stat"), version: ver(2) },
-            args: vec![],
-        });
-        let resolution = run(&surface(boxed("root", vec![v2]), &[]), &MemState::new());
-        only(&resolution, Code::UnresolvedUse, Some("s"), "stat");
+    let v2 = Node::Use(UseNode {
+        common: common("s"),
+        composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("stat"), version: ver(2) },
+        args: vec![],
     });
+    let resolution = run(&surface(boxed("root", vec![v2]), &[]), &MemState::new());
+    only(&resolution, Code::UnresolvedUse, Some("s"), "stat");
 }
 
 #[test]
 fn diagnostics_and_reads_come_out_in_a_defined_order() {
-    big(|| {
-        // Expansion faults first, in expansion order, then the finished tree's; reads sorted by key.
-        let names = ["n3", "n9", "n0", "n7", "n1", "n8", "n5", "n2", "n6", "n4"];
-        let mut children = vec![text("d", "x")];
-        children.extend(names.iter().map(|name| use_of(&format!("g-{name}"), name, vec![])));
-        children.push(text("d", "y"));
-        let resolution = run(&surface(boxed("root", children), &[]), &MemState::new());
-        let seen: Vec<_> =
-            resolution.diagnostics.iter().map(|found| (found.code, found.node.as_ref().map(NodeId::as_str))).collect();
-        let mut expected: Vec<_> = names.iter().map(|_| Code::UnresolvedUse).collect();
-        expected.push(Code::DuplicateNodeId);
-        assert_eq!(seen.iter().map(|(code, _)| *code).collect::<Vec<_>>(), expected);
-        assert_eq!(seen[0].1, Some("g-n3"));
-        assert_eq!(seen.last().unwrap().1, Some("d"));
-        let mut sorted: Vec<_> = (0..10).map(|n| comp_address(&format!("n{n}"))).collect();
-        sorted.sort_by_key(|address| address.key.as_str().to_string());
-        assert_eq!(resolution.reads, sorted);
-    });
+    // Expansion faults first, in expansion order, then the finished tree's; reads sorted by key.
+    let names = ["n3", "n9", "n0", "n7", "n1", "n8", "n5", "n2", "n6", "n4"];
+    let mut children = vec![text("d", "x")];
+    children.extend(names.iter().map(|name| use_of(&format!("g-{name}"), name, vec![])));
+    children.push(text("d", "y"));
+    let resolution = run(&surface(boxed("root", children), &[]), &MemState::new());
+    let seen: Vec<_> =
+        resolution.diagnostics.iter().map(|found| (found.code, found.node.as_ref().map(NodeId::as_str))).collect();
+    let mut expected: Vec<_> = names.iter().map(|_| Code::UnresolvedUse).collect();
+    expected.push(Code::DuplicateNodeId);
+    assert_eq!(seen.iter().map(|(code, _)| *code).collect::<Vec<_>>(), expected);
+    assert_eq!(seen[0].1, Some("g-n3"));
+    assert_eq!(seen.last().unwrap().1, Some("d"));
+    let mut sorted: Vec<_> = (0..10).map(|n| comp_address(&format!("n{n}"))).collect();
+    sorted.sort_by_key(|address| address.key.as_str().to_string());
+    assert_eq!(resolution.reads, sorted);
 }
 
 /// A chain of `levels` nodes, the first the root: Boxes, or Repeats whose template is the next.
@@ -907,57 +864,145 @@ fn chain(levels: usize, repeats: bool) -> Node {
 
 #[test]
 fn the_depth_rule_is_judged_on_the_finished_tree_through_box_and_repeat() {
-    big(|| {
-        for repeats in [false, true] {
-            let at_limit = run(&surface(chain(256, repeats), &[]), &MemState::new());
-            assert_eq!(at_limit.diagnostics, vec![], "repeats={repeats}");
-            assert!(at_limit.tree.is_some());
-            let over = run(&surface(chain(257, repeats), &[]), &MemState::new());
-            refused_for_limit(&over);
-            assert!(over.diagnostics.iter().any(|found| found.detail.contains("deeper")), "repeats={repeats}");
-        }
-    });
+    for repeats in [false, true] {
+        let at_limit = run(&surface(chain(256, repeats), &[]), &MemState::new());
+        assert_eq!(at_limit.diagnostics, vec![], "repeats={repeats}");
+        assert!(at_limit.tree.is_some());
+        let over = run(&surface(chain(257, repeats), &[]), &MemState::new());
+        refused_for_limit(&over);
+        assert!(over.diagnostics.iter().any(|found| found.detail.contains("deeper")), "repeats={repeats}");
+    }
 }
 
 #[test]
 fn an_unplaced_slot_argument_does_not_count_toward_the_depth_rule() {
-    big(|| {
-        let ignoring = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![]));
-        let mut deep = text("leaf", "x");
-        for level in 0..300 {
-            deep = boxed(&format!("a-{level}"), vec![deep]);
-        }
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![deep])])]), &[]);
-        let resolution = run(&document, &state_with(&[ignoring]));
-        assert_eq!(resolution.diagnostics, vec![]);
-        assert_eq!(all_ids(&resolution), ["root", "u"]);
-    });
+    let ignoring = composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![]));
+    let mut deep = text("leaf", "x");
+    for level in 0..300 {
+        deep = boxed(&format!("a-{level}"), vec![deep]);
+    }
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![slot_arg("body", vec![deep])])]), &[]);
+    let resolution = run(&document, &state_with(&[ignoring]));
+    assert_eq!(resolution.diagnostics, vec![]);
+    assert_eq!(all_ids(&resolution), ["root", "u"]);
+}
+
+/// Runs `work` on a thread with the default stack: resolve grows its own, so no caller sizes one.
+fn on_default_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::spawn(work).join().unwrap()
+}
+
+/// The way a chain nests: the child list or position through which each level holds the next.
+#[derive(Clone, Copy, Debug)]
+enum Through {
+    BoxChildren,
+    RepeatTemplate,
+    ButtonContent,
+    OverlayChildren,
+    SlotArgument,
+}
+
+/// A chain of `levels` nodes, the first the root, each holding the next through `through`; a slot
+/// argument chain is Uses (the body composition is `c`), so its levels are Uses over a Text leaf.
+fn nested(levels: usize, through: Through) -> Node {
+    let mut node = text("bottom", "x");
+    for level in 1..levels {
+        let id = format!("level-{level}");
+        node = match through {
+            Through::BoxChildren => boxed(&id, vec![node]),
+            Through::RepeatTemplate => repeat(&id, node),
+            Through::ButtonContent => {
+                let Node::Button(button) = button(&id, command("go")) else { unreachable!() };
+                Node::Button(ButtonNode { content: vec![node], ..button })
+            }
+            Through::OverlayChildren => Node::Overlay(OverlayNode {
+                common: common(&id),
+                anchor: Anchor::Viewport,
+                modal: false,
+                dismiss: command("go"),
+                children: vec![node],
+            }),
+            Through::SlotArgument => use_of(&id, "c", vec![slot_arg("body", vec![node])]),
+        };
+    }
+    node
+}
+
+fn resolve_nested(levels: usize, through: Through) -> Resolution {
+    on_default_thread(move || {
+        let state = state_with(&[composition("c", &[("body", ParamKind::Slot)], boxed("b", vec![slot("body")]))]);
+        run(&surface(nested(levels, through), &["go"]), &state)
+    })
+}
+
+fn too_deep_to_resolve(resolution: &Resolution) -> bool {
+    resolution.diagnostics.iter().any(|found| found.code == Code::TooDeepToResolve)
 }
 
 #[test]
 fn input_too_deep_to_recurse_into_is_refused_with_its_own_code() {
-    big(|| {
-        // A debug-build level costs tens of KiB of stack, so 1,100 levels want a stack of their own.
-        let resolution = std::thread::Builder::new()
-            .stack_size(128 * 1024 * 1024)
-            .spawn(|| run(&surface(chain(1100, false), &[]), &MemState::new()))
-            .unwrap()
-            .join()
-            .unwrap();
-        assert!(resolution.tree.is_none());
-        assert_eq!(resolution.diagnostics.len(), 1, "{:?}", resolution.diagnostics);
-        assert_eq!(resolution.diagnostics[0].code, Code::TooDeepToResolve);
-    });
+    let resolution = resolve_nested(1100, Through::BoxChildren);
+    assert!(resolution.tree.is_none());
+    assert_eq!(resolution.diagnostics.len(), 1, "{:?}", resolution.diagnostics);
+    assert_eq!(resolution.diagnostics[0].code, Code::TooDeepToResolve);
+}
+
+#[test]
+fn a_chain_past_the_depth_rule_and_within_the_stack_bound_resolves_then_is_refused_for_depth() {
+    let resolution = resolve_nested(1000, Through::BoxChildren);
+    refused_for_limit(&resolution);
+    assert!(!too_deep_to_resolve(&resolution), "{:?}", resolution.diagnostics);
+}
+
+/// The bound is reached without overflow (the splice's clone and every drop run on the same default
+/// thread), and one level past it is `TooDeepToResolve`, whichever way the levels nest.
+fn stack_bound_counts(through: Through) {
+    let at_bound = resolve_nested(1024, through);
+    assert!(!too_deep_to_resolve(&at_bound), "{through:?}: {:?}", at_bound.diagnostics);
+    let past = resolve_nested(1025, through);
+    assert!(past.tree.is_none(), "{through:?}");
+    assert!(too_deep_to_resolve(&past), "{through:?}: {:?}", past.diagnostics);
+}
+
+#[test]
+fn the_stack_bound_is_inclusive() {
+    // 1,024 levels is the deepest the expander recurses into; the depth rule refuses it later.
+    let at_bound = resolve_nested(1024, Through::BoxChildren);
+    refused_for_limit(&at_bound);
+    assert!(!too_deep_to_resolve(&at_bound), "{:?}", at_bound.diagnostics);
+}
+
+#[test]
+fn the_stack_bound_counts_box_children() {
+    stack_bound_counts(Through::BoxChildren);
+}
+
+#[test]
+fn the_stack_bound_counts_a_repeat_template() {
+    stack_bound_counts(Through::RepeatTemplate);
+}
+
+#[test]
+fn the_stack_bound_counts_button_content() {
+    stack_bound_counts(Through::ButtonContent);
+}
+
+#[test]
+fn the_stack_bound_counts_overlay_children() {
+    stack_bound_counts(Through::OverlayChildren);
+}
+
+#[test]
+fn the_stack_bound_counts_a_slot_argument() {
+    stack_bound_counts(Through::SlotArgument);
 }
 
 #[test]
 fn a_slot_naming_a_param_of_another_kind_is_invalid() {
-    big(|| {
-        let body = composition("c", &[("x", ParamKind::Text)], boxed("b", vec![slot("x")]));
-        let document = surface(boxed("root", vec![use_of("u", "c", vec![text_arg("x", "t")])]), &[]);
-        let resolution = run(&document, &state_with(&[body]));
-        only(&resolution, Code::CompositionInvalid, Some("u"), "used as a slot");
-    });
+    let body = composition("c", &[("x", ParamKind::Text)], boxed("b", vec![slot("x")]));
+    let document = surface(boxed("root", vec![use_of("u", "c", vec![text_arg("x", "t")])]), &[]);
+    let resolution = run(&document, &state_with(&[body]));
+    only(&resolution, Code::CompositionInvalid, Some("u"), "used as a slot");
 }
 
 

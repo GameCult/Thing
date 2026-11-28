@@ -12,6 +12,7 @@ namespace GameCult.Thing.Contract.Tests;
 public sealed class ReadOnlyListTests
 {
     private static bool IsMutableCollection(Type type) =>
+        !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(System.Collections.Immutable.ImmutableArray<>)) &&
         (typeof(IList).IsAssignableFrom(type) || type.GetInterfaces().Concat(new[] { type }).Any(i =>
             i.IsGenericType && (i.GetGenericTypeDefinition() == typeof(ICollection<>) || i.GetGenericTypeDefinition() == typeof(IDictionary<,>))));
 
@@ -35,6 +36,35 @@ public sealed class ReadOnlyListTests
 
         Assert.That(offenders, Is.Empty);
         Assert.That(checkedProperties, Is.GreaterThan(200));
+    }
+
+    /// <summary>
+    /// CultLib's element-id walk owns the elements of a list held as a class or interface of
+    /// [MessagePackObject] or [Union] elements, and demands an id on each. A list held as an ImmutableArray is one
+    /// whole value the walk never enters, so the contract holds every list that way.
+    /// </summary>
+    [Test]
+    public void NoKeyMemberIsAnOwnedListOfContractObjects()
+    {
+        bool IsContractObject(Type type) =>
+            type.GetCustomAttribute<MessagePackObjectAttribute>() != null || type.GetCustomAttributes<UnionAttribute>(false).Any();
+        var offenders = new List<string>();
+        var checkedMembers = 0;
+        foreach (var type in typeof(CommandResult).Assembly.GetExportedTypes())
+        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (property.GetCustomAttribute<KeyAttribute>() is null) continue;
+            checkedMembers++;
+            var t = property.PropertyType;
+            if (t.IsValueType) continue;
+            var element = t.GetInterfaces().Concat(new[] { t })
+                .Where(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                .Select(i => i.GetGenericArguments()[0]).FirstOrDefault();
+            if (element != null && IsContractObject(element)) offenders.Add($"{type.Name}.{property.Name}: {t.Name}");
+        }
+
+        Assert.That(offenders, Is.Empty);
+        Assert.That(checkedMembers, Is.GreaterThan(100));
     }
 
     [Test]
@@ -76,6 +106,11 @@ public sealed class ReadOnlyListTests
             args[index] = null;
             var list = Assert.Throws<ThingDomainException>(() => door.Call(args), $"{door.Name}: nil list")!;
             Assert.That(list.Bound, Is.EqualTo("present"), door.Name);
+
+            // What a nil list decodes to: a default (uninitialised) ImmutableArray, which throws on first use.
+            args[index] = Activator.CreateInstance(typeof(System.Collections.Immutable.ImmutableArray<>).MakeGenericType(element));
+            var uninitialised = Assert.Throws<ThingDomainException>(() => door.Call(args), $"{door.Name}: default array")!;
+            Assert.That(uninitialised.Bound, Is.EqualTo("present"), door.Name);
         }
     }
 
@@ -91,7 +126,7 @@ public sealed class ReadOnlyListTests
         Assert.That(box.Children, Is.Not.SameAs(array));
         Assert.That(box.Children is Node[], Is.False, "the held list is the caller's array type");
         var boxed = (BoxNode)Builders.Boxed("c", child, other);
-        Assert.That(boxed.Children, Has.Count.EqualTo(2));
+        Assert.That(boxed.Children, Has.Length.EqualTo(2));
 
         foreach (var (door, index, element) in ListParameters())
         {

@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use cultcache_rs::CultTypeName;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 /// A value was outside its domain. Names the domain and its bound, never the value.
@@ -72,6 +73,13 @@ impl std::error::Error for DomainError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Seq(i32);
 
+impl CultTypeName for Seq {
+    fn cult_type_name() -> String {
+        "System.Int32".to_string()
+    }
+    const VALUE_TYPE: bool = true;
+}
+
 impl Seq {
     pub const FIRST: Seq = Seq(1);
 
@@ -107,6 +115,13 @@ impl Seq {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Version(i64);
+
+impl CultTypeName for Version {
+    fn cult_type_name() -> String {
+        "System.Int64".to_string()
+    }
+    const VALUE_TYPE: bool = true;
+}
 
 impl Version {
     pub fn new(value: i64) -> Result<Self, DomainError> {
@@ -165,6 +180,12 @@ impl Count {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Segment(String);
+
+impl CultTypeName for Segment {
+    fn cult_type_name() -> String {
+        "System.String".to_string()
+    }
+}
 
 impl Segment {
     pub fn new(value: impl Into<String>) -> Result<Self, DomainError> {

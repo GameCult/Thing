@@ -194,7 +194,7 @@ fn swarm_ref(key: &str) -> StateSource {
 fn swarm_dashboard() -> SurfaceDocument {
     let load = Bind {
         source: swarm_ref("summary"),
-        member: path(&["load"]),
+        member: path(&["Load"]),
         format: Some(Format::Number(NumberFormat { precision: count(1), percent: true, unit: None })),
     };
     let load_text = Node::Text(TextNode {
@@ -212,10 +212,10 @@ fn swarm_dashboard() -> SurfaceDocument {
             schema: SchemaId::new(SWARM_SCHEMA),
             key_prefix: "mind-".into(),
         }),
-        key_member: path(&["id"]),
+        key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("mind-name"),
-            content: TextSource::Bound(item_bind(path(&["name"]))),
+            content: TextSource::Bound(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: Some(count(1)),
@@ -258,7 +258,7 @@ const STACK: &str = "provider.stack";
 
 /// A Use of the publisher's card with one argument of each arm and the given slot children.
 fn card_use(id: &str, slot: Vec<Node>) -> Node {
-    let source = Bind { source: swarm_ref("summary"), member: path(&["load"]), format: None };
+    let source = Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None };
     let rows = CollectionSource::Records(RecordsSource {
         provider: None,
         schema: SchemaId::new(SWARM_SCHEMA),
@@ -292,7 +292,7 @@ fn composition_stack() -> SurfaceDocument {
             Arg { name: "label".into(), value: ArgValue::Text(TextArg { value: "Load".into() }) },
             Arg {
                 name: "value".into(),
-                value: ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["load"]), format: None }),
+                value: ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None }),
             },
         ],
     });
@@ -323,10 +323,10 @@ fn stack_card() -> CompositionDocument {
     let rows = Node::Repeat(RepeatNode {
         common: common("card-rows"),
         collection: CollectionSource::Param(param("rows")),
-        key_member: path(&["id"]),
+        key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("card-row"),
-            content: TextSource::Bound(item_bind(path(&["name"]))),
+            content: TextSource::Bound(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: None,
@@ -398,7 +398,7 @@ fn hostile() -> Vec<SurfaceDocument> {
                 schema: SchemaId::new("gamecult.thing.test.nowhere.v1"),
                 key: RecordKey::new("row-1"),
             }),
-            member: path(&["name"]),
+            member: path(&["Name"]),
             format: None,
         }),
         style_token: "body".into(),
@@ -557,7 +557,7 @@ fn input_target() -> FixtureSet {
     });
     let label = Node::Text(TextNode {
         common: common("target-label"),
-        content: TextSource::Bound(record_member(provider, "target", "cursor", &["label"])),
+        content: TextSource::Bound(record_member(provider, "target", "cursor", &["Label"])),
         style_token: "body".into(),
         wrap: false,
         max_lines: Some(count(1)),
@@ -608,7 +608,7 @@ fn form() -> FixtureSet {
     let provider = "provider.settings";
     let toggle = Node::Toggle(ToggleNode {
         common: common("enabled"),
-        checked: BoolSource::Bound(record_member(provider, "settings", "current", &["enabled"])),
+        checked: BoolSource::Bound(record_member(provider, "settings", "current", &["Enabled"])),
         on_change: command("save"),
     });
     let slider = Node::Slider(SliderNode {
@@ -616,7 +616,7 @@ fn form() -> FixtureSet {
         min: 0.0,
         max: 1.0,
         step: 0.05,
-        value: NumberSource::Bound(record_member(provider, "settings", "current", &["volume"])),
+        value: NumberSource::Bound(record_member(provider, "settings", "current", &["Volume"])),
         commit: command("save"),
     });
     let select = Node::Select(SelectNode {
@@ -627,7 +627,7 @@ fn form() -> FixtureSet {
                 SelectOption { value: "light".into(), label: "Light".into() },
             ],
         }),
-        value: record_member(provider, "settings", "current", &["theme"]),
+        value: record_member(provider, "settings", "current", &["Theme"]),
         on_change: command("save"),
     });
     let port = text_input("port", InputKind::Number, "8080", command("save"));
@@ -686,7 +686,7 @@ fn scroll_list() -> SurfaceDocument {
         role: Role::ListItem,
         children: vec![Node::Text(TextNode {
             common: common("item-title"),
-            content: TextSource::Bound(item_bind(path(&["title"]))),
+            content: TextSource::Bound(item_bind(path(&["Title"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: Some(count(1)),
@@ -700,7 +700,7 @@ fn scroll_list() -> SurfaceDocument {
             schema: SchemaId::new(format!("{TEST_SCHEMA_ROOT}.item.v1")),
             key_prefix: "item-".into(),
         }),
-        key_member: path(&["id"]),
+        key_member: path(&["Id"]),
         template: std::boxed::Box::new(row),
     });
     let mut list = style();
@@ -718,7 +718,7 @@ fn scroll_list() -> SurfaceDocument {
 
 fn plot() -> SurfaceDocument {
     let provider = "provider.market";
-    let series = || record_member(provider, "series", "prices", &["values"]);
+    let series = || record_member(provider, "series", "prices", &["Values"]);
     let mark = |id: &str, mark: PlotMark, x: (Option<f64>, Option<f64>), y: (Option<f64>, Option<f64>)| {
         Node::Plot(PlotNode {
             common: common(id),

@@ -1,6 +1,6 @@
 // The deepest tree the payload bound admits decodes and re-encodes on Node's default stack (no --stack-size), and one
-// level deeper is refused with CultCachePayloadDepthError, never an abort. The Rust test of the same name needs a 16 MiB
-// thread for this; here the stack holds, and the bound refuses first.
+// level deeper is refused with CultCachePayloadDepthError, never an abort. The Rust test of the same name holds on its
+// default test thread too.
 import assert from "node:assert/strict";
 import test from "node:test";
 

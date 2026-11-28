@@ -41,6 +41,7 @@ pub struct FailedOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.Outcome")]
 pub enum Outcome {
     #[cultcache(key = 0)]
     Pending(PendingOutcome),

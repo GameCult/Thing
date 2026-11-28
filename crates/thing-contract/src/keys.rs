@@ -1,5 +1,6 @@
 //! Identifier newtypes and the record key of each kind. No caller spells a key as a free string.
 
+use cultcache_rs::CultTypeName;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{Segment, Seq, Version};
@@ -18,6 +19,12 @@ macro_rules! id_type {
 
             pub fn as_str(&self) -> &str {
                 &self.0
+            }
+        }
+
+        impl CultTypeName for $name {
+            fn cult_type_name() -> String {
+                "System.String".to_string()
             }
         }
     };

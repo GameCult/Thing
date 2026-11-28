@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using GameCult.Caching;
 using MessagePack;
 
@@ -438,8 +439,8 @@ public sealed class BoxStyle
     [Key(16)] public double Grow { get; }
     [Key(17)] public double Shrink { get; }
     [Key(18)] public Dimension Basis { get; }
-    [Key(19)] public IReadOnlyList<Dimension> GridColumns { get; }
-    [Key(20)] public IReadOnlyList<Dimension> GridRows { get; }
+    [Key(19)] public ImmutableArray<Dimension> GridColumns { get; }
+    [Key(20)] public ImmutableArray<Dimension> GridRows { get; }
 
     public BoxStyle(Display display, Direction direction, Wrap wrap, Size2 gap, Edges padding, Edges margin, Size2 size, Size2 minSize, Size2 maxSize, Position position, Edges inset, Overflow overflow, ItemAlign alignItems, ItemAlign alignSelf, ContentAlign alignContent, ContentAlign justifyContent, double grow, double shrink, Dimension basis, IReadOnlyList<Dimension> gridColumns, IReadOnlyList<Dimension> gridRows)
     {

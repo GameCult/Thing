@@ -10,61 +10,53 @@ use thing_testkit::mem_state::MemState;
 use thing_testkit::store;
 use thing_core::port::{Address, Lookup, StatePort};
 
-/// Decoding runs on a 16 MiB thread until the workspace pin of cultcache-rs carries
-/// decode-stack-safety.
-fn on_big_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(work).unwrap().join().unwrap()
-}
-
 fn load(fixture: Fixture) -> FixtureSet {
-    on_big_stack(move || fixture.load())
+    fixture.load()
 }
 
 #[test]
 fn every_fixture_round_trips_through_the_contract() {
-    on_big_stack(|| {
-        for fixture in Fixture::ALL {
-            // The builders reproduce the committed file byte for byte (or bless it).
-            let committed = fixture.write();
-            assert_eq!(committed, std::fs::read(Fixture::dir().join(fixture.file_name())).unwrap());
-            assert!(!committed.is_empty());
-            let built = fixture.build();
-            let loaded = fixture.load();
-            assert_eq!(loaded, built, "{}: the store decodes to the built documents", fixture.file_name());
+    for fixture in Fixture::ALL {
+        // The builders reproduce the committed file byte for byte (or bless it).
+        let committed = fixture.write();
+        assert_eq!(committed, std::fs::read(Fixture::dir().join(fixture.file_name())).unwrap());
+        assert!(!committed.is_empty());
+        let built = fixture.build();
+        let loaded = fixture.load();
+        assert_eq!(loaded, built, "{}: the store decodes to the built documents", fixture.file_name());
 
-            // Each record re-encodes to its stored payload.
-            let cache = fixture.open();
-            let stored = cache.snapshot_envelopes();
-            let payload = |kind: &str, key: String| {
-                stored.iter().find(|envelope| envelope.r#type == kind && envelope.key == key).unwrap().payload.clone()
-            };
-            for surface in &loaded.surfaces {
-                assert_eq!(rmp_serde::to_vec(surface).unwrap(), payload("gamecult.thing.surface", surface.record_key()));
-            }
-            for composition in &loaded.compositions {
-                let key = composition.record_key();
-                assert_eq!(rmp_serde::to_vec(composition).unwrap(), payload("gamecult.thing.composition", key));
-            }
-            for catalog in &loaded.catalogs {
-                assert_eq!(rmp_serde::to_vec(catalog).unwrap(), payload("gamecult.thing.asset_catalog", catalog.record_key()));
-            }
-            for invocation in &loaded.invocations {
-                let key = invocation.record_key();
-                assert_eq!(rmp_serde::to_vec(invocation).unwrap(), payload("gamecult.thing.command_invocation", key));
-            }
-            for result in &loaded.results {
-                assert_eq!(rmp_serde::to_vec(result).unwrap(), payload("gamecult.thing.command_result", result.record_key()));
-            }
-            assert_eq!(
-                stored.len(),
-                loaded.document_count(),
-                "{}: the store holds the documents and nothing else",
-                fixture.file_name()
-            );
+        // Each record re-encodes to its stored payload.
+        let cache = fixture.open();
+        let stored = cache.snapshot_envelopes();
+        let payload = |kind: &str, key: String| {
+            stored.iter().find(|envelope| envelope.r#type == kind && envelope.key == key).unwrap().payload.clone()
+        };
+        for surface in &loaded.surfaces {
+            assert_eq!(rmp_serde::to_vec(surface).unwrap(), payload("gamecult.thing.surface", surface.record_key()));
         }
-        // The payload one Box level past f11's chain is a raw file, not a store.
-        assert_eq!(Fixture::write_deep_refused(), Fixture::deep_refused_payload());
-    });
+        for composition in &loaded.compositions {
+            let key = composition.record_key();
+            assert_eq!(rmp_serde::to_vec(composition).unwrap(), payload("gamecult.thing.composition", key));
+        }
+        for catalog in &loaded.catalogs {
+            assert_eq!(rmp_serde::to_vec(catalog).unwrap(), payload("gamecult.thing.asset_catalog", catalog.record_key()));
+        }
+        for invocation in &loaded.invocations {
+            let key = invocation.record_key();
+            assert_eq!(rmp_serde::to_vec(invocation).unwrap(), payload("gamecult.thing.command_invocation", key));
+        }
+        for result in &loaded.results {
+            assert_eq!(rmp_serde::to_vec(result).unwrap(), payload("gamecult.thing.command_result", result.record_key()));
+        }
+        assert_eq!(
+            stored.len(),
+            loaded.document_count(),
+            "{}: the store holds the documents and nothing else",
+            fixture.file_name()
+        );
+    }
+    // The payload one Box level past f11's chain is a raw file, not a store.
+    assert_eq!(Fixture::write_deep_refused(), Fixture::deep_refused_payload());
 }
 
 fn commands_declared(surface: &SurfaceDocument) -> Vec<&str> {
@@ -171,7 +163,7 @@ fn f10_holds_exactly_the_four_hostile_surfaces() {
 
 #[test]
 fn a_state_holds_every_fixture_document_under_its_publisher() {
-    let state = on_big_stack(|| MemState::from_fixture(Fixture::F09CompositionStack));
+    let state = MemState::from_fixture(Fixture::F09CompositionStack);
     let set = load(Fixture::F09CompositionStack);
     let at = Address {
         provider: ProviderId::new(set.compositions[0].publisher.clone()),
@@ -393,7 +385,7 @@ fn f06_scrolls_a_repeat_over_a_records_prefix() {
     assert_eq!(root.style.overflow, Overflow::Scroll);
     let [Node::Repeat(items)] = &root.children[..] else { panic!("one Repeat expected") };
     assert!(matches!(&items.collection, CollectionSource::Records(records) if !records.key_prefix.is_empty()));
-    assert_eq!(items.key_member, thing_testkit::build::path(&["id"]));
+    assert_eq!(items.key_member, thing_testkit::build::path(&["Id"]));
 }
 
 #[test]
@@ -424,45 +416,43 @@ fn f08_embeds_a_fixed_size_leaf_among_siblings() {
 
 #[test]
 fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
-    on_big_stack(|| {
-        let (set, surface) = single_surface(Fixture::F11Deep);
-        let cache = Fixture::F11Deep.open();
-        let stored = cache.snapshot_envelopes();
-        assert_eq!(stored.len(), 1);
-        // The committed surface passes CultCache's own check and decodes to the built chain.
-        assert_eq!(check_payload_depth(&stored[0].payload), Ok(()));
-        assert_eq!(rmp_serde::to_vec(&surface).unwrap(), stored[0].payload);
-        let levels = {
-            let mut levels = 0;
-            let mut node = &surface.root;
-            while let Node::Box(boxed) = node {
-                levels += 1;
-                match boxed.children.first() {
-                    Some(child) => node = child,
-                    None => break,
-                }
+    let (set, surface) = single_surface(Fixture::F11Deep);
+    let cache = Fixture::F11Deep.open();
+    let stored = cache.snapshot_envelopes();
+    assert_eq!(stored.len(), 1);
+    // The committed surface passes CultCache's own check and decodes to the built chain.
+    assert_eq!(check_payload_depth(&stored[0].payload), Ok(()));
+    assert_eq!(rmp_serde::to_vec(&surface).unwrap(), stored[0].payload);
+    let levels = {
+        let mut levels = 0;
+        let mut node = &surface.root;
+        while let Node::Box(boxed) = node {
+            levels += 1;
+            match boxed.children.first() {
+                Some(child) => node = child,
+                None => break,
             }
-            levels
-        };
-        assert!(levels > 1, "a chain, not one Box");
-        assert_eq!(set.surfaces.len(), 1);
+        }
+        levels
+    };
+    assert!(levels > 1, "a chain, not one Box");
+    assert_eq!(set.surfaces.len(), 1);
 
-        // One Box level deeper is refused by the check, naming depth 257, and by CultCache.
-        let refused = golden::read(&Fixture::dir(), Fixture::DEEP_REFUSED);
-        assert_eq!(refused, Fixture::deep_refused_payload());
-        assert_eq!(check_payload_depth(&refused), Err(PayloadTooDeep { depth: 257, limit: 256 }));
-        let mut cache = store::memory();
-        let envelope = CultCacheEnvelope {
-            key: surface.record_key(),
-            r#type: "gamecult.thing.surface".into(),
-            payload: refused,
-            stored_at: store::PINNED_CLOCK.into(),
-            schema_id: Some("gamecult.thing.surface.v1".into()),
-        };
-        let error = cache.put_raw_envelope(envelope).unwrap_err();
-        assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");
-        assert!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap().is_none());
-    });
+    // One Box level deeper is refused by the check, naming depth 257, and by CultCache.
+    let refused = golden::read(&Fixture::dir(), Fixture::DEEP_REFUSED);
+    assert_eq!(refused, Fixture::deep_refused_payload());
+    assert_eq!(check_payload_depth(&refused), Err(PayloadTooDeep { depth: 257, limit: 256 }));
+    let mut cache = store::memory();
+    let envelope = CultCacheEnvelope {
+        key: surface.record_key(),
+        r#type: "gamecult.thing.surface".into(),
+        payload: refused,
+        stored_at: store::PINNED_CLOCK.into(),
+        schema_id: Some("gamecult.thing.surface.v1".into()),
+    };
+    let error = cache.put_raw_envelope(envelope).unwrap_err();
+    assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");
+    assert!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap().is_none());
 }
 
 #[test]

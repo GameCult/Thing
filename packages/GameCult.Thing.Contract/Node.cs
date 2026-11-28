@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using GameCult.Caching;
 using MessagePack;
 
@@ -30,7 +31,7 @@ public sealed class BoxNode : Node
     [Key(1)] public BoxStyle Style { get; }
     [Key(2)] public Paint Paint { get; }
     [Key(3)] public Role Role { get; }
-    [Key(4)] public IReadOnlyList<Node> Children { get; }
+    [Key(4)] public ImmutableArray<Node> Children { get; }
 
     public BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, IReadOnlyList<Node> children)
     {
@@ -86,7 +87,7 @@ public sealed class ImageNode : Node
 public sealed class ButtonNode : Node
 {
     [Key(0)] public NodeCommon Common { get; }
-    [Key(1)] public IReadOnlyList<Node> Content { get; }
+    [Key(1)] public ImmutableArray<Node> Content { get; }
     [Key(2)] public CommandRef OnActivate { get; }
     [Key(3)] public BoolSource Enabled { get; }
 
@@ -197,7 +198,7 @@ public sealed class OverlayNode : Node
     [Key(1)] public Anchor Anchor { get; }
     [Key(2)] public bool Modal { get; }
     [Key(3)] public CommandRef Dismiss { get; }
-    [Key(4)] public IReadOnlyList<Node> Children { get; }
+    [Key(4)] public ImmutableArray<Node> Children { get; }
 
     public OverlayNode(NodeCommon common, Anchor anchor, bool modal, CommandRef dismiss, IReadOnlyList<Node> children)
     {
@@ -256,7 +257,7 @@ public sealed class UseNode : Node
 {
     [Key(0)] public NodeCommon Common { get; }
     [Key(1)] public CompositionRef Composition { get; }
-    [Key(2)] public IReadOnlyList<Arg> Args { get; }
+    [Key(2)] public ImmutableArray<Arg> Args { get; }
 
     public UseNode(NodeCommon common, CompositionRef composition, IReadOnlyList<Arg> args)
     {
@@ -344,7 +345,7 @@ public abstract class OptionList
 [MessagePackObject]
 public sealed class LiteralOptions : OptionList
 {
-    [Key(0)] public IReadOnlyList<SelectOption> Options { get; }
+    [Key(0)] public ImmutableArray<SelectOption> Options { get; }
 
     public LiteralOptions(IReadOnlyList<SelectOption> options)
     {
@@ -502,7 +503,7 @@ public sealed class CommandArg : ArgValue
 [MessagePackObject]
 public sealed class SlotArg : ArgValue
 {
-    [Key(0)] public IReadOnlyList<Node> Nodes { get; }
+    [Key(0)] public ImmutableArray<Node> Nodes { get; }
 
     public SlotArg(IReadOnlyList<Node> nodes)
     {
@@ -642,7 +643,7 @@ public sealed class SurfaceDocument
     [Key(2)] public long Version { get; }
     [Key(3)] public string Title { get; }
     [Key(4)] public Node Root { get; }
-    [Key(5)] public IReadOnlyList<CommandDecl> Commands { get; }
+    [Key(5)] public ImmutableArray<CommandDecl> Commands { get; }
 
     public SurfaceDocument(string providerId, string label, long version, string title, Node root, IReadOnlyList<CommandDecl> commands)
     {
@@ -664,7 +665,7 @@ public sealed class CompositionDocument
     [Key(0)] public string Publisher { get; }
     [Key(1)] public string Name { get; }
     [Key(2)] public long Version { get; }
-    [Key(3)] public IReadOnlyList<ParamDecl> Params { get; }
+    [Key(3)] public ImmutableArray<ParamDecl> Params { get; }
     [Key(4)] public Node Body { get; }
 
     public CompositionDocument(string publisher, string name, long version, IReadOnlyList<ParamDecl> @params, Node body)

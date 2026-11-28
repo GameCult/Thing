@@ -17,15 +17,8 @@ fn scratch_entries() -> Vec<String> {
 #[test]
 fn writing_a_fixture_leaves_no_scratch_file_or_lock_behind() {
     let before = scratch_entries();
-    let stack = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
-    stack
-        .spawn(|| {
-            for fixture in Fixture::ALL {
-                fixture.write();
-            }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    for fixture in Fixture::ALL {
+        fixture.write();
+    }
     assert_eq!(scratch_entries(), before);
 }

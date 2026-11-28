@@ -37,6 +37,7 @@ pub enum CommandRef {
 
 /// A typed record of the declared `payload_schema`, as its MessagePack bytes.
 #[derive(Clone, Debug, PartialEq, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.RecordPayload")]
 pub struct RecordPayload {
     #[cultcache(key = 0)]
     pub schema: SchemaId,
@@ -105,7 +106,7 @@ pub struct CommandInvocation {
     pub command: CommandId,
     #[cultcache(key = 4)]
     pub payload: RecordPayload,
-    #[cultcache(key = 5)]
+    #[cultcache(key = 5, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.CapturedInput>")]
     pub captured: Vec<CapturedInput>,
     #[cultcache(key = 6)]
     pub client: String,

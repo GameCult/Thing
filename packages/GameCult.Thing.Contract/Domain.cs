@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 
 namespace GameCult.Thing.Contract;
 
@@ -50,15 +51,14 @@ public static class ThingDomain
         value ?? throw new ThingDomainException(slot, "present");
 
     /// <summary>
-    /// A required list slot: a read-only copy, so the caller's list cannot change the value afterwards. A null list or
-    /// a null item is refused naming the slot.
+    /// A required list slot, as a whole-value holder: a copy, so the caller's list cannot change the value afterwards.
+    /// A null list, a default array (what a nil payload decodes to) or a null item is refused naming the slot.
     /// </summary>
-    public static IReadOnlyList<T> Items<T>(IReadOnlyList<T>? items, string slot) where T : class
+    public static ImmutableArray<T> Items<T>(IReadOnlyList<T>? items, string slot) where T : class
     {
-        if (items is null) throw new ThingDomainException(slot, "present");
-        var copy = new T[items.Count];
-        for (var i = 0; i < copy.Length; i++)
-            copy[i] = items[i] ?? throw new ThingDomainException(slot, "free of nil items");
-        return Array.AsReadOnly(copy);
+        if (items is null || items is ImmutableArray<T> { IsDefault: true }) throw new ThingDomainException(slot, "present");
+        var builder = ImmutableArray.CreateBuilder<T>(items.Count);
+        foreach (var item in items) builder.Add(item ?? throw new ThingDomainException(slot, "free of nil items"));
+        return builder.MoveToImmutable();
     }
 }

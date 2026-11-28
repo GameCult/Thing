@@ -25,6 +25,6 @@ public sealed class SlotNodeTests
         var root = (BoxNode)composition.Body;
         var slot = (SlotNode)root.Children[^1];
         Assert.That(slot.Param.Name, Is.EqualTo("body"));
-        Assert.That(root.Children, Has.Count.EqualTo(3));
+        Assert.That(root.Children, Has.Length.EqualTo(3));
     }
 }

@@ -12,6 +12,17 @@ use thing_contract::SurfaceDocument;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, StatePort};
 
+/// Stack left below which recursion moves to a fresh segment, and the segment's size: the values
+/// cultcache-rs uses for decode. Every recursion over a tree runs through `grow`, so a tree as deep
+/// as `STACK_BOUND` resolves on a default thread.
+const RED_ZONE: usize = 512 * 1024;
+const SEGMENT: usize = 2 * 1024 * 1024;
+
+/// Runs one recursive step with room for the next, growing the stack when it is nearly spent.
+fn grow<R>(step: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(RED_ZONE, SEGMENT, step)
+}
+
 /// The bounds of one expansion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -81,7 +92,17 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
     let tree = root.and_then(|root| {
         diagnostics.extend(validate::check(&root, limits, &document.record_key()));
         let refused = diagnostics.iter().any(|diagnostic| diagnostic.code.refuses_document());
-        (!refused).then(|| ResolvedTree { document: SurfaceDocument { root, ..document.clone() } })
+        // Field by field: `..document.clone()` would clone the whole input tree to discard it.
+        (!refused).then(|| ResolvedTree {
+            document: SurfaceDocument {
+                provider_id: document.provider_id.clone(),
+                label: document.label.clone(),
+                version: document.version,
+                title: document.title.clone(),
+                root,
+                commands: document.commands.clone(),
+            },
+        })
     });
     Resolution { tree, diagnostics, reads }
 }

@@ -15,7 +15,7 @@ public sealed class ParityTests
 {
     private static string ParityPath(string file) => Path.Combine(AppContext.BaseDirectory, "parity", file);
 
-    private static string SourceParityPath(string file)
+    internal static string SourceParityPath(string file)
     {
         for (var here = new DirectoryInfo(AppContext.BaseDirectory); here != null; here = here.Parent)
         {

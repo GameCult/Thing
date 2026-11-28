@@ -8,11 +8,6 @@
 //! `Deserialize` (CultCache's `DatabaseEntry` requires it). The domains therefore live in the
 //! field types (`Seq`, `Version`, `Count`, `Segment`), whose `Deserialize` calls the same
 //! `new` the constructors call, so no door skips a check.
-//!
-//! Hazard: decoding these kinds from untrusted bytes on a default-size thread can abort the
-//! process inside CultCache's nesting bound before the bound refuses (the stack is not
-//! bounded by nesting depth). The owner is `cultlib-gaps:follow_up:decode-stack-safety`; the
-//! tests decode on a 16 MiB thread until it lands.
 
 mod asset;
 mod command;

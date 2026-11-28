@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using GameCult.Caching;
 using MessagePack;
 
@@ -92,7 +93,7 @@ public sealed class CommandDecl
 {
     [Key(0)] public string Id { get; }
     [Key(1)] public string PayloadSchema { get; }
-    [Key(2)] public IReadOnlyList<string> Captures { get; }
+    [Key(2)] public ImmutableArray<string> Captures { get; }
     [Key(3)] public string? Confirm { get; }
 
     public CommandDecl(string id, string payloadSchema, IReadOnlyList<string> captures, string? confirm)
@@ -155,7 +156,7 @@ public sealed class CommandInvocation
     [Key(2)] public long SurfaceVersion { get; }
     [Key(3)] public string Command { get; }
     [Key(4)] public RecordPayload Payload { get; }
-    [Key(5)] public IReadOnlyList<CapturedInput> Captured { get; }
+    [Key(5)] public ImmutableArray<CapturedInput> Captured { get; }
     [Key(6)] public string Client { get; }
     [Key(7)] public string IssuedAt { get; }
     [Key(8)] public string? Delegation { get; }

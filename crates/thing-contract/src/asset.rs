@@ -28,7 +28,7 @@ pub struct AssetCatalog {
     pub catalog_id: Segment,
     #[cultcache(key = 2)]
     pub version: Version,
-    #[cultcache(key = 3)]
+    #[cultcache(key = 3, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.AssetEntry>")]
     pub assets: Vec<AssetEntry>,
 }
 

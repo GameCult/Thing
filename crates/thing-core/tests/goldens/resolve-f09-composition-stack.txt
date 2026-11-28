@@ -291,7 +291,7 @@ SurfaceDocument {
                                                 steps: [
                                                     Name(
                                                         MemberName {
-                                                            name: "load",
+                                                            name: "Load",
                                                         },
                                                     ),
                                                 ],
@@ -468,7 +468,7 @@ SurfaceDocument {
                                         steps: [
                                             Name(
                                                 MemberName {
-                                                    name: "id",
+                                                    name: "Id",
                                                 },
                                             ),
                                         ],
@@ -493,7 +493,7 @@ SurfaceDocument {
                                                         steps: [
                                                             Name(
                                                                 MemberName {
-                                                                    name: "name",
+                                                                    name: "Name",
                                                                 },
                                                             ),
                                                         ],
@@ -722,7 +722,7 @@ SurfaceDocument {
                                                     steps: [
                                                         Name(
                                                             MemberName {
-                                                                name: "id",
+                                                                name: "Id",
                                                             },
                                                         ),
                                                     ],
@@ -747,7 +747,7 @@ SurfaceDocument {
                                                                     steps: [
                                                                         Name(
                                                                             MemberName {
-                                                                                name: "name",
+                                                                                name: "Name",
                                                                             },
                                                                         ),
                                                                     ],

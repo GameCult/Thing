@@ -509,9 +509,8 @@ summary.
      `file:` path to the published version, and both packages get a release
      line. Until then both read CultLib from the sibling checkout at the Cargo
      rev (P22).
-   - CultLib pin bump: when `cultlib-gaps:follow_up:decode-stack-safety` lands,
-     move the pin and run `deep_tree` on the default thread (its 16 MiB thread
-     goes); the crate docs' hazard note goes with it.
+   - CultLib pin bump: done at CultLib `4c9af401` (cut bind-pin); `deep_tree`
+     runs on the default thread and the crate docs' hazard note is gone.
    - Missing-slot golden: re-added only when
      `cultlib-gaps:follow_up:rust-missing-slot-vs-reference` settles the rule.
 2. **Core**, in three cuts: (a) resolution, compositions with `thing.std`,

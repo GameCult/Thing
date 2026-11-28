@@ -55,7 +55,7 @@ public sealed class DeepTreeTests
         var wide = new SurfaceDocument("provider.a", "wide", 1, "wide", Boxed("root", children.ToArray()), new List<CommandDecl>());
         var bytes = Wire.Write(wide);
         var decoded = (SurfaceDocument)Wire.Read(typeof(SurfaceDocument), bytes);
-        Assert.That(((BoxNode)decoded.Root).Children, Has.Count.EqualTo(999));
+        Assert.That(((BoxNode)decoded.Root).Children, Has.Length.EqualTo(999));
         Assert.That(Convert.ToHexString(Wire.Write(decoded)), Is.EqualTo(Convert.ToHexString(bytes)));
     }
 }

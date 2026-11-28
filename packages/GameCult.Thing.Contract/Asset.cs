@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using GameCult.Caching;
 using MessagePack;
 
@@ -30,7 +31,7 @@ public sealed class AssetCatalog
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string CatalogId { get; }
     [Key(2)] public long Version { get; }
-    [Key(3)] public IReadOnlyList<AssetEntry> Assets { get; }
+    [Key(3)] public ImmutableArray<AssetEntry> Assets { get; }
 
     public AssetCatalog(string providerId, string catalogId, long version, IReadOnlyList<AssetEntry> assets)
     {

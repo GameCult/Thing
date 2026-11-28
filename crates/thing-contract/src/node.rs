@@ -23,6 +23,7 @@ pub struct NodeCommon {
 }
 
 #[derive(Clone, Debug, PartialEq, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.Node")]
 pub enum Node {
     #[cultcache(key = 0)]
     Box(BoxNode),
@@ -444,7 +445,7 @@ pub struct SurfaceDocument {
     pub title: String,
     #[cultcache(key = 4)]
     pub root: Node,
-    #[cultcache(key = 5)]
+    #[cultcache(key = 5, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.CommandDecl>")]
     pub commands: Vec<CommandDecl>,
 }
 
@@ -464,7 +465,7 @@ pub struct CompositionDocument {
     pub name: Segment,
     #[cultcache(key = 2)]
     pub version: Version,
-    #[cultcache(key = 3)]
+    #[cultcache(key = 3, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ParamDecl>")]
     pub params: Vec<ParamDecl>,
     #[cultcache(key = 4)]
     pub body: Node,

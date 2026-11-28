@@ -41,7 +41,7 @@ fn id(node: &Node) -> Option<&NodeId> {
 
 /// Nodes in the subtree, the node itself included.
 pub(super) fn size(node: &Node) -> usize {
-    1 + children(node).iter().map(size).sum::<usize>()
+    super::grow(|| 1 + children(node).iter().map(size).sum::<usize>())
 }
 
 /// Faults of the finished tree, in pre-order: duplicate ids, then depth. A tree deeper than the limit is not walked further.
@@ -72,4 +72,39 @@ pub(super) fn check(root: &Node, limits: &Limits, surface: &str) -> Vec<Diagnost
         found.push(fault(Code::ExpansionLimit, None, format!("the tree is deeper than {} levels", limits.max_tree_depth)));
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use thing_testkit::build::{boxed, text};
+
+    use super::*;
+
+    /// Runs `work` with about `left` bytes of stack remaining: the stack is burned first, so a recursion
+    /// that does not grow its own runs out inside it.
+    #[inline(never)]
+    fn with_stack_left(left: usize, work: &mut dyn FnMut()) {
+        if stacker::remaining_stack().expect("the thread's stack limit is known") > left {
+            let burn = [0u8; 4096];
+            std::hint::black_box(&burn);
+            with_stack_left(left, work);
+            std::hint::black_box(&burn);
+        } else {
+            work();
+        }
+    }
+
+    #[test]
+    fn size_of_a_deep_subtree_grows_its_own_stack() {
+        // expand counts a slot argument with `size` after the argument was expanded, from wherever the
+        // stack stands; a 1,000-level argument must not run it out.
+        let mut deep = text("bottom", "x");
+        for level in 1..1000 {
+            deep = boxed(&format!("level-{level}"), vec![deep]);
+        }
+        let mut counted = 0;
+        with_stack_left(100 * 1024, &mut || counted = size(&deep));
+        assert_eq!(counted, 1000);
+        // Dropping a tree this deep needs the room the test thread has outside `with_stack_left`.
+    }
 }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using GameCult.Caching;
 using MessagePack;
 
@@ -327,7 +328,7 @@ public sealed class Bind
 [MessagePackObject]
 public sealed class MemberPath
 {
-    [Key(0)] public IReadOnlyList<MemberStep> Steps { get; }
+    [Key(0)] public ImmutableArray<MemberStep> Steps { get; }
 
     public MemberPath(IReadOnlyList<MemberStep> steps)
     {
