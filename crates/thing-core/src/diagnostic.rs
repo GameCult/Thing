@@ -39,6 +39,8 @@ pub enum Code {
     StyleValueInvalid,
     /// A laid node reaches past the precision bound: the layout is refused, never rounded.
     LayoutOutOfRange,
+    /// An Overlay anchored to a node that is not laid (hidden or absent); it was placed against the viewport.
+    OverlayAnchorMissing,
 }
 
 impl Code {

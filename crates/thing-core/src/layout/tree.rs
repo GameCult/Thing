@@ -1,7 +1,7 @@
 //! The walk: a `BoundTree` becomes a Taffy tree, one Taffy node per laid node, Repeats spliced.
 
 use taffy::{Style, TaffyTree};
-use thing_contract::{Node, NodeId, Overflow};
+use thing_contract::{Node, NodeId, Overflow, OverlayNode};
 
 use super::measure::{Device, Leaf, MAX_DEVICE, intrinsic_ratio};
 use super::style::{Invalid, box_style, embed_style};
@@ -27,6 +27,8 @@ pub(super) struct Built<'a> {
     /// The Taffy context of a measured leaf is its index here.
     pub(super) leaves: Vec<Leaf<'a>>,
     pub(super) diagnostics: Vec<Diagnostic>,
+    /// The visible Overlays met in flow, in document order, for the overlay pass.
+    pub(super) overlays: Vec<&'a OverlayNode>,
 }
 
 struct Builder<'a, 'm> {
@@ -38,12 +40,24 @@ struct Builder<'a, 'm> {
     entries: Vec<Entry<'a>>,
     leaves: Vec<Leaf<'a>>,
     diagnostics: Vec<Diagnostic>,
+    overlays: Vec<&'a OverlayNode>,
 }
 
+/// What the Taffy tree is rooted at: the viewport holding the document root, or one Overlay.
+pub(super) enum Top<'a> {
+    Document,
+    Overlay(&'a OverlayNode),
+}
+
+/// Build one Taffy tree of `size` device px. The document's tree is a block container (the
+/// viewport) the root flows in, so a root with an auto width fills it and a Repeat at the root has
+/// a parent to splice into. An Overlay's tree is the Overlay itself, the first entry: a container
+/// of Taffy's default style the anchor's size, so its children are laid against the anchor.
 pub(super) fn build<'a>(
     tree: &'a BoundTree,
     dev: Device,
-    viewport: (f32, f32),
+    top: Top<'a>,
+    size: (f32, f32),
     measure: &mut dyn super::Measure,
 ) -> Built<'a> {
     let document = tree.resolved().document();
@@ -56,19 +70,40 @@ pub(super) fn build<'a>(
         entries: Vec::new(),
         leaves: Vec::new(),
         diagnostics: Vec::new(),
+        overlays: Vec::new(),
     };
     let mut kids = Vec::new();
-    builder.visit(&document.root, None, &mut kids);
-    // The viewport is a block container; the document root is its flow child, so a root with an
-    // auto width fills the viewport and a Repeat at the root has a parent to splice into.
-    let root = Style {
-        display: taffy::Display::Block,
-        position: taffy::Position::Relative,
-        size: taffy::Size { width: taffy::Dimension::length(viewport.0), height: taffy::Dimension::length(viewport.1) },
+    let mut style = Style {
+        size: taffy::Size { width: taffy::Dimension::length(size.0), height: taffy::Dimension::length(size.1) },
         ..Style::default()
     };
-    let root = builder.taffy.new_with_children(root, &kids).expect("taffy: insert");
-    Built { taffy: builder.taffy, root, entries: builder.entries, leaves: builder.leaves, diagnostics: builder.diagnostics }
+    let overlay = match top {
+        Top::Document => {
+            builder.visit(&document.root, None, &mut kids);
+            style.display = taffy::Display::Block;
+            style.position = taffy::Position::Relative;
+            None
+        }
+        Top::Overlay(overlay) => {
+            let index = builder.entry(&overlay.common.id, None, &Overflow::Visible);
+            for child in &overlay.children {
+                builder.visit(child, Some(index), &mut kids);
+            }
+            Some(index)
+        }
+    };
+    let root = builder.taffy.new_with_children(style, &kids).expect("taffy: insert");
+    if let Some(index) = overlay {
+        builder.entries[index].node = root;
+    }
+    Built {
+        taffy: builder.taffy,
+        root,
+        entries: builder.entries,
+        leaves: builder.leaves,
+        diagnostics: builder.diagnostics,
+        overlays: builder.overlays,
+    }
 }
 
 impl<'a> Builder<'a, '_> {
@@ -165,8 +200,12 @@ impl<'a> Builder<'a, '_> {
                     }
                 }
             }
-            // Overlays are placed by their own cut; in flow they are nothing.
-            Node::Overlay(_) => {}
+            // An Overlay is out of flow: nothing here; the overlay pass lays it out against its anchor.
+            Node::Overlay(o) => {
+                if !self.hidden(&o.common.id) {
+                    self.overlays.push(o);
+                }
+            }
             // A Use that stayed is resolve's placeholder (beside its diagnostic): a childless leaf
             // that keeps its place so render can draw the error. A Slot never survives resolve.
             Node::Use(u) => {

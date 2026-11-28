@@ -1,0 +1,11 @@
+surface thing:surface:provider.dialog.modal viewport 800x600 scale 1.5 pixels
+root	0	0	1200	30
+page-text	3	3	1194	24
+overlay confirm-overlay anchor viewport
+confirm-overlay	0	0	1200	900
+dialog	0	399	1200	102
+dialog-title	3	402	1194	24
+confirm	3	438	1194	24
+confirm-label	3	438	72	24
+cancel	3	474	1194	24
+cancel-label	3	474	72	24

@@ -44,15 +44,38 @@ fn bind_with(state: &mut MemState, document: &SurfaceDocument, limits: Limits) -
     Ok(binder.tree(&document.record_key()).expect("bound").clone())
 }
 
-fn render(laid: &LaidTree) -> String {
+/// Each Overlay of the document with its anchor, as the golden names it.
+fn overlay_anchors(node: &Node, out: &mut std::collections::HashMap<String, String>) {
+    match node {
+        Node::Box(b) => b.children.iter().for_each(|c| overlay_anchors(c, out)),
+        Node::Button(b) => b.content.iter().for_each(|c| overlay_anchors(c, out)),
+        Node::Overlay(o) => {
+            let anchor = match &o.anchor {
+                Anchor::Viewport => "viewport".to_string(),
+                Anchor::Node(a) => a.node.as_str().to_string(),
+            };
+            out.insert(o.common.id.as_str().to_string(), anchor);
+            o.children.iter().for_each(|c| overlay_anchors(c, out));
+        }
+        _ => {}
+    }
+}
+
+fn render(laid: &LaidTree, anchors: &std::collections::HashMap<String, String>) -> String {
     let mut out = String::new();
-    for LaidNode { id, rect, content, clip } in &laid.nodes {
+    for LaidNode { id, rect, content, max_scroll, clip } in &laid.nodes {
+        if let Some(anchor) = anchors.get(id.as_str()) {
+            out += &format!("overlay {} anchor {anchor}\n", id.as_str());
+        }
         out += &format!("{}\t{}\t{}\t{}\t{}", id.as_str(), rect.x, rect.y, rect.w, rect.h);
         if *clip {
             out += "\tclip";
         }
         if let Some((w, h)) = content {
             out += &format!("\tcontent {w}x{h}");
+        }
+        if let Some((x, y)) = max_scroll {
+            out += &format!("\tmax_scroll {x}x{y}");
         }
         out += "\n";
     }
@@ -81,12 +104,17 @@ fn laid_fixture(fixture: Fixture, frame: &LayoutFrame) -> Vec<(String, Result<La
 
 fn fixture_text(fixture: Fixture, frame: &LayoutFrame) -> String {
     let mut out = String::new();
+    let set = fixture.load();
     for (key, laid) in laid_fixture(fixture, frame) {
         match laid {
             Ok(laid) => {
                 let mode = if frame.metrics == Metrics::Cells { "cells" } else { "pixels" };
                 out += &format!("surface {key} viewport {}x{} scale {} {mode}\n", frame.viewport.0, frame.viewport.1, frame.scale);
-                out += &render(&laid);
+                let mut anchors = std::collections::HashMap::new();
+                for document in set.surfaces.iter().filter(|d| d.record_key() == key) {
+                    overlay_anchors(&document.root, &mut anchors);
+                }
+                out += &render(&laid, &anchors);
             }
             Err(code) => out += &format!("surface {key} refused {code:?}\n"),
         }
@@ -104,23 +132,25 @@ fn check(fixture: Fixture, suffix: &str, frame: &LayoutFrame) -> String {
     text
 }
 
-const NOT_HERE: [Fixture; 2] = [Fixture::F05ModalOverlay, Fixture::F06ScrollList];
+
 
 #[test]
 fn goldens() {
-    for fixture in Fixture::ALL.into_iter().filter(|f| !NOT_HERE.contains(f)) {
+    for fixture in Fixture::ALL {
         check(fixture, "", &pixels(800.0, 600.0, 1.0));
     }
     check(Fixture::F01SwarmDashboard, "-scale2", &pixels(800.0, 600.0, 2.0));
     check(Fixture::F01SwarmDashboard, "-scale1.5", &pixels(800.0, 600.0, 1.5));
     check(Fixture::F08EmbedViewport, "-scale1.5", &pixels(800.0, 600.0, 1.5));
     check(Fixture::F12TextEdge, "-scale1.5", &pixels(800.0, 600.0, 1.5));
+    check(Fixture::F05ModalOverlay, "-scale1.5", &pixels(800.0, 600.0, 1.5));
+    check(Fixture::F06ScrollList, "-scale1.5", &pixels(800.0, 600.0, 1.5));
     check(Fixture::F01SwarmDashboard, "-cells", &cells(100.0, 37.0));
 }
 
 #[test]
 fn determinism() {
-    for fixture in Fixture::ALL.into_iter().filter(|f| !NOT_HERE.contains(f)) {
+    for fixture in Fixture::ALL {
         for frame in [pixels(800.0, 600.0, 1.0), pixels(800.0, 600.0, 1.5)] {
             let first = laid_fixture(fixture, &frame);
             let second = laid_fixture(fixture, &frame);
@@ -208,7 +238,8 @@ fn surface_of(root: Node) -> SurfaceDocument {
         version: ver(1),
         title: "inline".into(),
         root,
-        commands: vec![],
+        // Declared so an overlay can name it as its dismiss.
+        commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
     }
 }
 
@@ -894,11 +925,13 @@ fn random_styles_never_panic() {
         let root = bx("root", styles[0].clone(), vec![
             leaf("a", &styles[1]),
             bx("m", styles[2].clone(), vec![leaf("b", &styles[3]), leaf("c", &styles[4])]),
+            overlay("oa", at("a"), vec![leaf("o", &styles[2])]),
+            overlay("ov", Anchor::Viewport, vec![leaf("p", &styles[4]), overlay("on", at("o"), vec![leaf("q", &styles[1])])]),
         ]);
         let scale = [1.0, 1.5, 2.0][round % 3];
         let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
         let Ok(laid) = layout(&tree, &pixels(800.0, 600.0, scale), &mut FixedMeasure::pixels(&[])) else { continue };
-        assert!(laid.nodes.iter().all(|n| [n.rect.x, n.rect.y, n.rect.w, n.rect.h].iter().all(|v| v.is_finite())));
+        assert!(laid.nodes.iter().all(|n| [n.rect.x, n.rect.y, n.rect.w, n.rect.h].iter().chain(n.max_scroll.iter().flat_map(|m| [&m.0, &m.1])).all(|v| v.is_finite())));
     }
 }
 
@@ -970,4 +1003,212 @@ fn each_edge_of_the_precision_bound_refuses() {
     assert!(refused(bx("root", plain(), vec![bx("outer", pull.clone(), vec![bx("inner", pull, vec![embed("e", 1.0, 1.0)])])])));
     // Whole layouts at the bound are fine.
     assert!(!refused(bx("root", column, vec![embed("a", 10.0, 2_097_152.0)])));
+}
+
+// ---- overlays and scroll -----------------------------------------------------------------
+
+fn overlay(id: &str, anchor: Anchor, children: Vec<Node>) -> Node {
+    Node::Overlay(OverlayNode { common: common(id), anchor, modal: false, dismiss: command("dismiss"), children })
+}
+
+fn at(node: &str) -> Anchor {
+    Anchor::Node(AnchorNode { node: nid(node) })
+}
+
+fn hide(mut node: Node) -> Node {
+    if let Node::Box(b) = &mut node {
+        b.common.visible = lit_bool(false);
+    }
+    node
+}
+
+fn code_count(laid: &LaidTree, code: Code) -> usize {
+    laid.diagnostics.iter().filter(|d| d.code == code).count()
+}
+
+#[test]
+fn anchor() {
+    let target = BoxStyle { margin: Edges { left: px(30.0), top: px(20.0), ..edges(px(0.0)) }, ..sized(100.0, 50.0) };
+    let tree = |anchor: Anchor, hidden: bool| {
+        let target = bx("target", target.clone(), vec![]);
+        bx("root", plain(), vec![
+            if hidden { hide(target) } else { target },
+            overlay("pop", anchor, vec![bx("pop-box", sized(20.0, 10.0), vec![])]),
+        ])
+    };
+    // A node anchor: the overlay is the target's border box and its child sits at the target origin.
+    let laid = lay(tree(at("target"), false), 400.0, 300.0);
+    assert_eq!(rect(&laid, "target"), (30.0, 20.0, 100.0, 50.0));
+    assert_eq!(rect(&laid, "pop"), (30.0, 20.0, 100.0, 50.0));
+    assert_eq!(rect(&laid, "pop-box"), (30.0, 20.0, 20.0, 10.0));
+    assert!(laid.diagnostics.is_empty());
+    // Scale 1.5: the anchor rect is in device px and so is the placement.
+    let scaled = lay_with(&mut MemState::new(), tree(at("target"), false), &pixels(400.0, 300.0, 1.5));
+    assert_eq!(rect(&scaled, "pop"), rect(&scaled, "target"));
+    assert_eq!(rect(&scaled, "pop-box"), (45.0, 30.0, 30.0, 15.0));
+    // The viewport anchor.
+    let laid = lay(tree(Anchor::Viewport, false), 400.0, 300.0);
+    assert_eq!(rect(&laid, "pop"), (0.0, 0.0, 400.0, 300.0));
+    assert_eq!(rect(&laid, "pop-box"), (0.0, 0.0, 20.0, 10.0));
+    // A hidden anchor and an absent one: the viewport, and one diagnostic each.
+    for (anchor, hidden) in [(at("target"), true), (at("nowhere"), false)] {
+        let laid = lay(tree(anchor, hidden), 400.0, 300.0);
+        assert_eq!(rect(&laid, "pop"), (0.0, 0.0, 400.0, 300.0));
+        assert_eq!(code_count(&laid, Code::OverlayAnchorMissing), 1);
+        let d = &laid.diagnostics[0];
+        assert_eq!((d.node.as_ref().map(|n| n.as_str()), d.detail.as_str()), (Some("pop"), if hidden { "target" } else { "nowhere" }));
+        assert!(!d.code.refuses_document());
+    }
+    // A hidden overlay is not laid at all.
+    let mut gone = overlay("pop", Anchor::Viewport, vec![]);
+    if let Node::Overlay(o) = &mut gone {
+        o.common.visible = lit_bool(false);
+    }
+    assert_eq!(ids(&lay(bx("root", plain(), vec![gone]), 400.0, 300.0)), ["root"]);
+}
+
+#[test]
+fn nested_overlays_resolve_their_anchors_in_document_order() {
+    let root = bx("root", plain(), vec![
+        bx("target", sized(100.0, 50.0), vec![]),
+        overlay("outer", at("target"), vec![
+            bx("pad", BoxStyle { margin: Edges { left: px(7.0), top: px(9.0), ..edges(px(0.0)) }, ..sized(40.0, 20.0) }, vec![]),
+            overlay("inner", at("pad"), vec![bx("deep", sized(5.0, 5.0), vec![])]),
+            overlay("inner2", at("pad"), vec![bx("deep2", sized(5.0, 5.0), vec![])]),
+        ]),
+        overlay("sibling", Anchor::Viewport, vec![]),
+    ]);
+    let laid = lay(root, 400.0, 300.0);
+    // Each overlay is followed by the overlays inside it, then the next sibling.
+    assert_eq!(ids(&laid), ["root", "target", "outer", "pad", "inner", "deep", "inner2", "deep2", "sibling"]);
+    // The overlay root is a row flex container at the anchor origin: its child starts at its margin.
+    assert_eq!(rect(&laid, "pad"), (7.0, 9.0, 40.0, 20.0));
+    assert_eq!(rect(&laid, "inner"), (7.0, 9.0, 40.0, 20.0));
+    assert_eq!(rect(&laid, "deep"), (7.0, 9.0, 5.0, 5.0));
+    assert!(laid.diagnostics.is_empty());
+    // An anchor in a later overlay is not resolved yet: the viewport and a diagnostic.
+    let root = bx("root", plain(), vec![
+        overlay("first", at("late"), vec![]),
+        overlay("second", Anchor::Viewport, vec![bx("late", sized(5.0, 5.0), vec![])]),
+    ]);
+    assert_eq!(code_count(&lay(root, 400.0, 300.0), Code::OverlayAnchorMissing), 1);
+}
+
+#[test]
+fn overlays_paint_after_the_main_tree() {
+    let root = bx("root", plain(), vec![
+        overlay("o1", Anchor::Viewport, vec![bx("o1-child", sized(5.0, 5.0), vec![])]),
+        bx("after", sized(10.0, 10.0), vec![bx("after-child", sized(1.0, 1.0), vec![])]),
+        overlay("o2", Anchor::Viewport, vec![]),
+        bx("last", sized(10.0, 10.0), vec![]),
+    ]);
+    assert_eq!(ids(&lay(root, 400.0, 300.0)), ["root", "after", "after-child", "last", "o1", "o1-child", "o2"]);
+}
+
+#[test]
+fn a_node_anchor_places_through_the_same_rect_as_the_viewport() {
+    // An anchor that fills the viewport places the overlay exactly as the viewport anchor does.
+    let page = |anchor: Anchor| {
+        bx("root", BoxStyle { direction: Direction::Column, ..plain() }, vec![
+            bx("full", sized(400.0, 300.0), vec![]),
+            overlay("pop", anchor, vec![bx("c", sized(20.0, 10.0), vec![])]),
+        ])
+    };
+    let by_node = lay(page(at("full")), 400.0, 300.0);
+    let by_viewport = lay(page(Anchor::Viewport), 400.0, 300.0);
+    let tail = |laid: &LaidTree| laid.nodes[2..].to_vec();
+    assert_eq!(tail(&by_node), tail(&by_viewport));
+}
+
+fn scroll_box(id: &str, w: f64, h: f64, children: Vec<Node>) -> Node {
+    bx(id, BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(w, h) }, children)
+}
+
+fn scroll_of(laid: &LaidTree, id: &str) -> Option<(f32, f32)> {
+    laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}")).max_scroll
+}
+
+#[test]
+fn scroll() {
+    let rows = |n: usize| -> Vec<Node> {
+        (0..n).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: 0.0, ..sized(60.0, 25.0) }, vec![])).collect()
+    };
+    let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, rows(10))]), 400.0, 300.0);
+    // 10 rows of 25 in a 100 box: 250 of content, 150 to scroll; the width fits.
+    let list = laid.nodes.iter().find(|n| n.id.as_str() == "list").unwrap();
+    assert_eq!(list.content, Some((100.0, 250.0)));
+    assert_eq!(list.max_scroll, Some((0.0, 150.0)));
+    // A node that is not a scroll box has neither.
+    for id in ["root", "row0"] {
+        assert_eq!(scroll_of(&laid, id), None, "{id}");
+    }
+    // Content smaller than the box scrolls nowhere.
+    let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, rows(2))]), 400.0, 300.0);
+    assert_eq!(scroll_of(&laid, "list"), Some((0.0, 0.0)));
+    // Overflow on the cross axis: a wide row.
+    let wide = bx("wide", BoxStyle { shrink: 0.0, ..sized(160.0, 10.0) }, vec![]);
+    let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, vec![wide])]), 400.0, 300.0);
+    assert_eq!(scroll_of(&laid, "list"), Some((60.0, 0.0)));
+}
+
+#[test]
+fn scroll_extent_is_measured_from_the_padding_box() {
+    // A 4 px border on a 100x100 box: the padding box is 92x92, so the same content
+    // scrolls further than it would in the border box.
+    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }), radius: 0.0 };
+    let rows: Vec<Node> = (0..10).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: 0.0, ..sized(if i == 0 { 160.0 } else { 10.0 }, 25.0) }, vec![])).collect();
+    let style = BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 100.0) };
+    let laid = lay(bx("root", plain(), vec![bx_paint("list", style, paint, rows)]), 400.0, 300.0);
+    let list = laid.nodes.iter().find(|n| n.id.as_str() == "list").unwrap();
+    assert_eq!(list.max_scroll, Some((68.0, 158.0)));
+    // Content that fits the padding box scrolls nowhere, though `content` is held at the border box.
+    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }), radius: 0.0 };
+    let small = BoxStyle { overflow: Overflow::Scroll, ..sized(100.0, 100.0) };
+    let laid = lay(bx("root", plain(), vec![bx_paint("fit", small, paint, vec![bx("kid", sized(10.0, 10.0), vec![])])]), 400.0, 300.0);
+    let fit = laid.nodes.iter().find(|n| n.id.as_str() == "fit").unwrap();
+    assert_eq!((fit.content, fit.max_scroll), (Some((100.0, 100.0)), Some((0.0, 0.0))));
+}
+
+#[test]
+fn a_scroll_extent_past_the_bound_refuses_though_every_rect_is_in_range() {
+    // The scroll box sits far left, so the child absolute right edge is in range while its
+    // extent from the box origin is past 2^21: only the content extent is out of range.
+    for horizontal in [true, false] {
+        let tree = |overflow: Overflow| {
+            let (pull, push) = (px(-1_500_000.0), px(1_000_000.0));
+            let (list_margin, child_margin, child_size) = if horizontal {
+                (Edges { left: pull, ..edges(px(0.0)) }, Edges { left: push, ..edges(px(0.0)) }, (2_000_000.0, 10.0))
+            } else {
+                (Edges { top: pull, ..edges(px(0.0)) }, Edges { top: push, ..edges(px(0.0)) }, (10.0, 2_000_000.0))
+            };
+            let list = BoxStyle { overflow, shrink: 0.0, margin: list_margin, ..sized(100.0, 100.0) };
+            let child = BoxStyle { shrink: 0.0, margin: child_margin, ..sized(child_size.0, child_size.1) };
+            bx("root", plain(), vec![bx("list", list, vec![bx("child", child, vec![])])])
+        };
+        let run = |overflow: Overflow| {
+            let tree = bind(&mut MemState::new(), &surface_of(tree(overflow))).unwrap();
+            layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[]))
+        };
+        assert!(run(Overflow::Visible).is_ok(), "the same boxes without a scroll lay out, horizontal {horizontal}");
+        match run(Overflow::Scroll) {
+            Err(LayoutError::OutOfRange(d)) => assert_eq!(d.node.as_ref().map(|n| n.as_str()), Some("list")),
+            other => panic!("horizontal {horizontal}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn overlays_hold_the_bound() {
+    // An overlay's content past the bound refuses like the main tree's.
+    let stack = |tall: f64| {
+        let wrap = BoxStyle { direction: Direction::Column, align_self: ItemAlign::Start, ..plain() };
+        let root = bx("root", plain(), vec![overlay("pop", Anchor::Viewport, vec![bx("wrap", wrap, vec![embed("a", 10.0, 16.0), embed("b", 10.0, tall)])])]);
+        let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
+        layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels(&[]))
+    };
+    assert!(stack(1000.0).is_ok());
+    match stack(2_097_152.0) {
+        Err(LayoutError::OutOfRange(d)) => assert_eq!(d.node.as_ref().map(|n| n.as_str()), Some("wrap")),
+        other => panic!("{other:?}"),
+    }
 }

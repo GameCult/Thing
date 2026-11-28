@@ -6,14 +6,17 @@
 //! multiplied by the scale factor at the one adapter) with Taffy's cumulative rounding, so every
 //! edge lands on a device pixel and adjacent boxes share it. Cells mode ignores the scale. The
 //! viewport is a block container the document root flows in, and is not itself in the output.
+//! Overlays are out of flow: after the main pass each is laid out as its own root against its anchor
+//! and appended after every main-tree node.
 
 mod measure;
+mod overlay;
 mod style;
 mod tree;
 
 use taffy::{AvailableSpace, Size, compute_leaf_layout};
 use measure::{Device, MAX_DEVICE};
-use thing_contract::NodeId;
+use thing_contract::{NodeId, OverlayNode};
 
 pub use measure::{Avail, Constraint, Leaf, Measure};
 
@@ -57,6 +60,10 @@ pub struct LaidNode {
     pub id: NodeId,
     pub rect: Rect,
     pub content: Option<(f32, f32)>,
+    /// How far `content` reaches past the padding box, never negative: the furthest the content
+    /// may scroll. Input clamps its position here; render and hit-test translate the children by
+    /// it. Layout never sees a scroll position, so a scroll never re-runs layout.
+    pub max_scroll: Option<(f32, f32)>,
     pub clip: bool,
 }
 
@@ -108,9 +115,29 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
     let (Some(vw), Some(vh)) = (side(frame.viewport.0), side(frame.viewport.1)) else {
         return Err(FrameError::Viewport.into());
     };
-    let mut built = tree::build(tree, dev, (vw, vh), measure);
-    let tree::Built { taffy, root, entries, leaves, diagnostics } = &mut built;
-    let space = Size { width: AvailableSpace::Definite(vw), height: AvailableSpace::Definite(vh) };
+    let mut nodes = Vec::new();
+    let mut diagnostics = Vec::new();
+    let main = tree::build(tree, dev, tree::Top::Document, (vw, vh), measure);
+    let overlays = solve(tree, main, dev, (vw, vh), (0.0, 0.0), measure, &mut nodes, &mut diagnostics)?;
+    overlay::place_all(tree, dev, (vw, vh), overlays, measure, &mut nodes, &mut diagnostics)?;
+    Ok(LaidTree { nodes, diagnostics })
+}
+
+/// Solve one built Taffy tree in `size` device px, its origin at `origin`, and append its laid
+/// nodes (absolute, in entry order) and its diagnostics. Returns the Overlays the tree met in flow.
+#[allow(clippy::too_many_arguments)]
+fn solve<'a>(
+    tree: &BoundTree,
+    mut built: tree::Built<'a>,
+    dev: Device,
+    size: (f32, f32),
+    origin: (f32, f32),
+    measure: &mut dyn Measure,
+    nodes: &mut Vec<LaidNode>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Vec<&'a OverlayNode>, LayoutError> {
+    let tree::Built { taffy, root, entries, leaves, diagnostics: own, overlays } = &mut built;
+    let space = Size { width: AvailableSpace::Definite(size.0), height: AvailableSpace::Definite(size.1) };
     // Entries come parent first, so one pass finds the deepest; the viewport and a spare few add.
     let mut depth = vec![1usize; entries.len()];
     for (i, entry) in entries.iter().enumerate() {
@@ -134,17 +161,24 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
             .expect("taffy: the root is in the tree")
     });
     let mut absolute: Vec<(f32, f32)> = Vec::with_capacity(entries.len());
-    let mut nodes = Vec::with_capacity(entries.len());
     for entry in entries.iter() {
         let laid = taffy.layout(entry.node).expect("taffy: node is in the tree");
-        let (px, py) = entry.parent.map_or((0.0, 0.0), |parent| absolute[parent]);
+        let (px, py) = entry.parent.map_or(origin, |parent| absolute[parent]);
         let (x, y) = (px + laid.location.x, py + laid.location.y);
         absolute.push((x, y));
         let (w, h) = (laid.size.width, laid.size.height);
-        let content = entry.scroll.then(|| {
+        // Taffy's content extent is measured from the padding box. `content` is never smaller than
+        // the border box; `max_scroll` is what the content reaches past the padding box.
+        let reached = entry.scroll.then(|| {
             let overflow = laid.scrollable_overflow_rect.rect();
             let round = |v: f32| (v + 0.5).floor();
-            (clean(round(overflow.right).max(w)), clean(round(overflow.bottom).max(h)))
+            (round(overflow.right), round(overflow.bottom))
+        });
+        let content = reached.map(|(cw, ch)| (clean(cw.max(w)), clean(ch.max(h))));
+        let max_scroll = reached.map(|(cw, ch)| {
+            let inner_w = w - laid.border.left - laid.border.right;
+            let inner_h = h - laid.border.top - laid.border.bottom;
+            (clean((cw - inner_w).max(0.0)), clean((ch - inner_h).max(0.0)))
         });
         // Precision is a property of the whole layout: a position or an extent past the bound
         // (a sum along an axis included) refuses it, so no value is silently rounded.
@@ -161,8 +195,10 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
             id: entry.id.clone(),
             rect: Rect { x: clean(x), y: clean(y), w: clean(w), h: clean(h) },
             content,
+            max_scroll,
             clip: entry.clip,
         });
     }
-    Ok(LaidTree { nodes, diagnostics: std::mem::take(diagnostics) })
+    diagnostics.append(own);
+    Ok(std::mem::take(overlays))
 }
