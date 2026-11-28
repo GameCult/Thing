@@ -1,0 +1,7 @@
+surface thing:surface:provider.text.text-edge viewport 800x600 scale 1 pixels
+root	0	0	800	228
+bidi	2	2	796	16
+cjk	2	26	796	16
+combining	2	50	796	16
+emoji-zwj	2	74	796	16
+long-wrap	2	98	796	128

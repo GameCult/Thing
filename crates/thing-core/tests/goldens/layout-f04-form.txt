@@ -1,0 +1,6 @@
+surface thing:surface:provider.settings.form viewport 800x600 scale 1 pixels
+root	0	0	800	116
+enabled	2	2	796	20
+volume	2	30	796	20
+theme	2	58	796	24
+port	2	90	796	24

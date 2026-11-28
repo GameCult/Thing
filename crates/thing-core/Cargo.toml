@@ -5,9 +5,12 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+# Normal dependencies are thing-contract, stacker and taffy: layout is thing-core's job, and no
+# Taffy type is in its public API.
 [dependencies]
 thing-contract = { path = "../thing-contract" }
 stacker = "0.1.25"
+taffy.workspace = true
 
 [dev-dependencies]
 thing-testkit = { path = "../thing-testkit" }

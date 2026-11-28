@@ -1,0 +1,5 @@
+surface thing:surface:provider.viewport.embed-viewport viewport 800x600 scale 1.5 pixels
+root	0	0	1200	276
+before	3	3	72	270
+viewport	366	3	480	270
+after	1137	3	60	270

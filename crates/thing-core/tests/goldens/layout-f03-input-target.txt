@@ -1,0 +1,5 @@
+surface thing:surface:provider.muninn.input-target viewport 800x600 scale 1 pixels
+root	80	0	640	360
+board	82	2	636	360
+target	280	120	48	48
+target-label	282	122	44	16

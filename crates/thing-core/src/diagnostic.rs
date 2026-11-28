@@ -35,6 +35,10 @@ pub enum Code {
     RepeatKeyDuplicate,
     /// A surface offered at a version at or below one already offered; the held tree stays.
     StaleVersionIgnored,
+    /// A style slot holding a value its CSS counterpart forbids; the slot took its initial value.
+    StyleValueInvalid,
+    /// A laid node reaches past the precision bound: the layout is refused, never rounded.
+    LayoutOutOfRange,
 }
 
 impl Code {

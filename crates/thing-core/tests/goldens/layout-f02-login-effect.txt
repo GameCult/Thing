@@ -1,0 +1,5 @@
+surface thing:surface:provider.login.login viewport 800x600 scale 1 pixels
+root	0	0	800	52
+username	2	2	796	24
+sign-in-button	2	34	796	16
+sign-in-button-label	2	34	56	16

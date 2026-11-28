@@ -1,0 +1,8 @@
+surface thing:surface:provider.swarm.dashboard viewport 800x600 scale 1.5 pixels
+root	0	0	1200	102
+load	3	3	597	24
+minds#6:mind-1/mind-name	606	3	597	24
+minds#6:mind-2/mind-name	3	39	597	24
+minds#6:mind-3/mind-name	606	39	597	24
+restart	3	75	597	24
+restart-label	3	75	84	24

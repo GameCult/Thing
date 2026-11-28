@@ -3,5 +3,6 @@
 
 pub mod bind;
 pub mod diagnostic;
+pub mod layout;
 pub mod port;
 pub mod resolve;

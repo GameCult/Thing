@@ -1,0 +1,245 @@
+//! The walk: a `BoundTree` becomes a Taffy tree, one Taffy node per laid node, Repeats spliced.
+
+use taffy::{Style, TaffyTree};
+use thing_contract::{Node, NodeId, Overflow};
+
+use super::measure::{Device, Leaf, MAX_DEVICE, intrinsic_ratio};
+use super::style::{Invalid, box_style, embed_style};
+use crate::bind::{Bound, BoundTree, Field};
+use crate::diagnostic::{Code, Diagnostic};
+use crate::resolve::grow;
+
+static ABSENT: Bound = Bound::Absent;
+
+/// One laid node, in document order. `parent` is the entry of the nearest laid ancestor.
+pub(super) struct Entry<'a> {
+    pub(super) id: &'a NodeId,
+    pub(super) node: taffy::NodeId,
+    pub(super) parent: Option<usize>,
+    pub(super) clip: bool,
+    pub(super) scroll: bool,
+}
+
+pub(super) struct Built<'a> {
+    pub(super) taffy: TaffyTree<usize>,
+    pub(super) root: taffy::NodeId,
+    pub(super) entries: Vec<Entry<'a>>,
+    /// The Taffy context of a measured leaf is its index here.
+    pub(super) leaves: Vec<Leaf<'a>>,
+    pub(super) diagnostics: Vec<Diagnostic>,
+}
+
+struct Builder<'a, 'm> {
+    tree: &'a BoundTree,
+    surface: String,
+    dev: Device,
+    measure: &'m mut dyn super::Measure,
+    taffy: TaffyTree<usize>,
+    entries: Vec<Entry<'a>>,
+    leaves: Vec<Leaf<'a>>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+pub(super) fn build<'a>(
+    tree: &'a BoundTree,
+    dev: Device,
+    viewport: (f32, f32),
+    measure: &mut dyn super::Measure,
+) -> Built<'a> {
+    let document = tree.resolved().document();
+    let mut builder = Builder {
+        tree,
+        surface: document.record_key(),
+        dev,
+        measure,
+        taffy: TaffyTree::new(),
+        entries: Vec::new(),
+        leaves: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let mut kids = Vec::new();
+    builder.visit(&document.root, None, &mut kids);
+    // The viewport is a block container; the document root is its flow child, so a root with an
+    // auto width fills the viewport and a Repeat at the root has a parent to splice into.
+    let root = Style {
+        display: taffy::Display::Block,
+        position: taffy::Position::Relative,
+        size: taffy::Size { width: taffy::Dimension::length(viewport.0), height: taffy::Dimension::length(viewport.1) },
+        ..Style::default()
+    };
+    let root = builder.taffy.new_with_children(root, &kids).expect("taffy: insert");
+    Built { taffy: builder.taffy, root, entries: builder.entries, leaves: builder.leaves, diagnostics: builder.diagnostics }
+}
+
+impl<'a> Builder<'a, '_> {
+    fn hidden(&self, id: &NodeId) -> bool {
+        matches!(self.tree.value(id, Field::Visible), Some(Bound::Bool(false)))
+    }
+
+    fn value(&self, id: &NodeId, field: Field) -> &'a Bound {
+        self.tree.value(id, field).unwrap_or(&ABSENT)
+    }
+
+    fn report(&mut self, id: &NodeId, invalid: Invalid) {
+        for field in invalid {
+            self.diagnostics.push(Diagnostic {
+                code: Code::StyleValueInvalid,
+                surface: self.surface.clone(),
+                node: Some(id.clone()),
+                detail: field.to_string(),
+            });
+        }
+    }
+
+    fn entry(&mut self, id: &'a NodeId, parent: Option<usize>, overflow: &Overflow) -> usize {
+        let clip = !matches!(overflow, Overflow::Visible);
+        let scroll = matches!(overflow, Overflow::Scroll);
+        self.entries.push(Entry { id, node: taffy::NodeId::from(0u64), parent, clip, scroll });
+        self.entries.len() - 1
+    }
+
+    fn leaf(&mut self, id: &'a NodeId, parent: Option<usize>, leaf: Leaf<'a>, out: &mut Vec<taffy::NodeId>) {
+        let mut style = Style::default();
+        if matches!(leaf, Leaf::Image { .. }) {
+            // A stretched image keeps its shape: the ratio is what the measure says it is unconstrained.
+            // Whatever its ratio derives, a side of the image stays within the length bound.
+            let bound = taffy::LengthPercentageAuto::length(MAX_DEVICE);
+            style.max_size = taffy::Size { width: bound, height: bound };
+            // An invalid measure leaves the image unconstrained (no ratio, not replaced) and is named.
+            match intrinsic_ratio(self.measure, &leaf, self.dev) {
+                Ok(ratio) => {
+                    style.item_is_replaced = true;
+                    style.aspect_ratio = ratio;
+                }
+                Err(()) => self.report(id, vec!["measure"]),
+            }
+        }
+        let index = self.entry(id, parent, &Overflow::Visible);
+        let context = self.leaves.len();
+        self.leaves.push(leaf);
+        let node = self.taffy.new_leaf_with_context(style, context).expect("taffy: insert");
+        self.entries[index].node = node;
+        out.push(node);
+    }
+
+    fn container(
+        &mut self,
+        id: &'a NodeId,
+        parent: Option<usize>,
+        (style, invalid): (Style, Invalid),
+        overflow: &Overflow,
+        children: &'a [Node],
+        out: &mut Vec<taffy::NodeId>,
+    ) {
+        self.report(id, invalid);
+        let index = self.entry(id, parent, overflow);
+        let mut kids = Vec::new();
+        for child in children {
+            self.visit(child, Some(index), &mut kids);
+        }
+        let node = self.taffy.new_with_children(style, &kids).expect("taffy: insert");
+        self.entries[index].node = node;
+        out.push(node);
+    }
+
+    /// Append the Taffy nodes `node` contributes to its parent's children: one, none (hidden,
+    /// Overlay, a Repeat with no instances) or one per Repeat instance.
+    fn visit(&mut self, node: &'a Node, parent: Option<usize>, out: &mut Vec<taffy::NodeId>) {
+        grow(|| match node {
+            Node::Box(b) => {
+                if !self.hidden(&b.common.id) {
+                    let style = box_style(&b.style, &b.paint, self.dev);
+                    self.container(&b.common.id, parent, style, &b.style.overflow, &b.children, out);
+                }
+            }
+            Node::Button(b) => {
+                if !self.hidden(&b.common.id) {
+                    self.container(&b.common.id, parent, (Style::default(), Vec::new()), &Overflow::Visible, &b.content, out);
+                }
+            }
+            // A Repeat has no box: its instances are its parent's children, in instance order.
+            Node::Repeat(r) => {
+                if !self.hidden(&r.common.id) {
+                    for instance in self.tree.instances(&r.common.id) {
+                        self.visit(&instance.root, parent, out);
+                    }
+                }
+            }
+            // Overlays are placed by their own cut; in flow they are nothing.
+            Node::Overlay(_) => {}
+            // A Use that stayed is resolve's placeholder (beside its diagnostic): a childless leaf
+            // that keeps its place so render can draw the error. A Slot never survives resolve.
+            Node::Use(u) => {
+                if !self.hidden(&u.common.id) {
+                    let index = self.entry(&u.common.id, parent, &Overflow::Visible);
+                    let id = self.taffy.new_leaf(Style::default()).expect("taffy: insert");
+                    self.entries[index].node = id;
+                    out.push(id);
+                }
+            }
+            Node::Slot(_) => debug_assert!(false, "resolve expands Slot"),
+            Node::Embed(e) => {
+                if !self.hidden(&e.common.id) {
+                    let (style, invalid) = embed_style(e.width, e.height, self.dev);
+                    self.report(&e.common.id, invalid);
+                    let index = self.entry(&e.common.id, parent, &Overflow::Visible);
+                    let id = self.taffy.new_leaf(style).expect("taffy: insert");
+                    self.entries[index].node = id;
+                    out.push(id);
+                }
+            }
+            Node::Text(n) => {
+                let id = &n.common.id;
+                if !self.hidden(id) {
+                    let leaf = Leaf::Text {
+                        node: id,
+                        content: self.value(id, Field::Content),
+                        style_token: &n.style_token,
+                        wrap: n.wrap,
+                        max_lines: n.max_lines.map(|lines| lines.get().max(0) as u32),
+                    };
+                    self.leaf(id, parent, leaf, out);
+                }
+            }
+            Node::TextInput(n) => {
+                let id = &n.common.id;
+                if !self.hidden(id) {
+                    let leaf = Leaf::TextInput {
+                        node: id,
+                        multiline: n.multiline,
+                        placeholder: self.value(id, Field::Placeholder),
+                        value: self.value(id, Field::Initial),
+                    };
+                    self.leaf(id, parent, leaf, out);
+                }
+            }
+            Node::Toggle(n) => {
+                if !self.hidden(&n.common.id) {
+                    self.leaf(&n.common.id, parent, Leaf::Toggle { node: &n.common.id }, out);
+                }
+            }
+            Node::Slider(n) => {
+                if !self.hidden(&n.common.id) {
+                    self.leaf(&n.common.id, parent, Leaf::Slider { node: &n.common.id }, out);
+                }
+            }
+            Node::Select(n) => {
+                let id = &n.common.id;
+                if !self.hidden(id) {
+                    self.leaf(id, parent, Leaf::Select { node: id, selected: self.value(id, Field::Selected) }, out);
+                }
+            }
+            Node::Image(n) => {
+                if !self.hidden(&n.common.id) {
+                    let leaf = Leaf::Image { node: &n.common.id, catalog: &n.catalog, asset: &n.asset };
+                    self.leaf(&n.common.id, parent, leaf, out);
+                }
+            }
+            Node::Plot(n) => {
+                if !self.hidden(&n.common.id) {
+                    self.leaf(&n.common.id, parent, Leaf::Plot { node: &n.common.id }, out);
+                }
+            }
+        })
+    }
+}

@@ -1,0 +1,289 @@
+//! The one style map: `BoxStyle` and `Paint` onto Taffy's `Style`. The destructure names every
+//! contract field, so a new field fails to compile until it is mapped.
+//!
+//! A slot holding a value its CSS counterpart forbids (a non-finite or oversized number, a
+//! negative where none is allowed, a Dimension arm the slot cannot take) takes its initial value
+//! and is reported once by field name. `Percent` is authored in percent points (50 is half).
+
+use taffy::style_helpers::TaffyZero;
+use taffy::{
+    AlignContent, AlignItems, Dimension, Display as TDisplay, FlexDirection, FlexWrap, GridTemplateComponent,
+    LengthPercentage, LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Overflow as TOverflow,
+    Point, Position as TPosition, Rect, Size, Style, TrackSizingFunction,
+};
+use thing_contract as c;
+
+use super::measure::{Device, MAX_DEVICE};
+
+/// Field names of the slots that took their initial value.
+pub(super) type Invalid = Vec<&'static str>;
+
+fn number(value: f64, negative: bool) -> Option<f32> {
+    let fits = value.is_finite() && value.abs() <= f64::from(MAX_DEVICE) && (negative || value >= 0.0);
+    fits.then_some(value as f32)
+}
+
+fn length(scalar: &c::Scalar, dev: Device, negative: bool) -> Option<f32> {
+    number(scalar.value, negative).map(|v| dev.px(v)).filter(|v| v.abs() <= MAX_DEVICE)
+}
+
+fn percent(scalar: &c::Scalar, negative: bool) -> Option<f32> {
+    number(scalar.value, negative).map(|v| v / 100.0)
+}
+
+fn lp(d: &c::Dimension, dev: Device) -> Option<LengthPercentage> {
+    match d {
+        c::Dimension::Px(s) => length(s, dev, false).map(LengthPercentage::length),
+        c::Dimension::Percent(s) => percent(s, false).map(LengthPercentage::percent),
+        _ => None,
+    }
+}
+
+fn lpa(d: &c::Dimension, dev: Device, negative: bool) -> Option<LengthPercentageAuto> {
+    match d {
+        c::Dimension::Px(s) => length(s, dev, negative).map(LengthPercentageAuto::length),
+        c::Dimension::Percent(s) => percent(s, negative).map(LengthPercentageAuto::percent),
+        c::Dimension::Auto => Some(LengthPercentageAuto::auto()),
+        _ => None,
+    }
+}
+
+fn size_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
+    match d {
+        c::Dimension::Px(s) => length(s, dev, false).map(Dimension::length),
+        c::Dimension::Percent(s) => percent(s, false).map(Dimension::percent),
+        c::Dimension::Auto => Some(Dimension::auto()),
+        c::Dimension::Content => Some(Dimension::fit_content()),
+        c::Dimension::Fr(_) => None,
+    }
+}
+
+fn basis_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
+    match d {
+        c::Dimension::Content => Some(Dimension::content()),
+        c::Dimension::Fr(_) => None,
+        other => size_dim(other, dev),
+    }
+}
+
+fn track(d: &c::Dimension, dev: Device) -> Option<GridTemplateComponent<String>> {
+    use MaxTrackSizingFunction as Max;
+    use MinTrackSizingFunction as Min;
+    let (min, max) = match d {
+        c::Dimension::Px(s) => {
+            let v = length(s, dev, false)?;
+            (Min::length(v), Max::length(v))
+        }
+        c::Dimension::Percent(s) => {
+            let v = percent(s, false)?;
+            (Min::percent(v), Max::percent(v))
+        }
+        c::Dimension::Fr(s) => (Min::auto(), Max::fr(number(s.value, false)?)),
+        c::Dimension::Auto => (Min::auto(), Max::auto()),
+        c::Dimension::Content => (Min::max_content(), Max::max_content()),
+    };
+    Some(GridTemplateComponent::Single(TrackSizingFunction { min, max }))
+}
+
+struct Slots {
+    dev: Device,
+    invalid: Invalid,
+}
+
+impl Slots {
+    fn take<T>(&mut self, field: &'static str, value: Option<T>, initial: T) -> T {
+        value.unwrap_or_else(|| {
+            if !self.invalid.contains(&field) {
+                self.invalid.push(field);
+            }
+            initial
+        })
+    }
+
+    fn size2(&mut self, field: &'static str, s: &c::Size2) -> Size<Dimension> {
+        let dev = self.dev;
+        Size {
+            width: self.take(field, size_dim(&s.width, dev), Dimension::auto()),
+            height: self.take(field, size_dim(&s.height, dev), Dimension::auto()),
+        }
+    }
+
+    fn size2_lpa(&mut self, field: &'static str, s: &c::Size2) -> Size<LengthPercentageAuto> {
+        let dev = self.dev;
+        Size {
+            width: self.take(field, lpa(&s.width, dev, false), LengthPercentageAuto::auto()),
+            height: self.take(field, lpa(&s.height, dev, false), LengthPercentageAuto::auto()),
+        }
+    }
+
+    fn edges_lpa(
+        &mut self,
+        field: &'static str,
+        e: &c::Edges,
+        negative: bool,
+        initial: LengthPercentageAuto,
+    ) -> Rect<LengthPercentageAuto> {
+        let dev = self.dev;
+        Rect {
+            left: self.take(field, lpa(&e.left, dev, negative), initial),
+            right: self.take(field, lpa(&e.right, dev, negative), initial),
+            top: self.take(field, lpa(&e.top, dev, negative), initial),
+            bottom: self.take(field, lpa(&e.bottom, dev, negative), initial),
+        }
+    }
+
+    fn edges_lp(&mut self, field: &'static str, e: &c::Edges) -> Rect<LengthPercentage> {
+        let dev = self.dev;
+        let zero = LengthPercentage::ZERO;
+        Rect {
+            left: self.take(field, lp(&e.left, dev), zero),
+            right: self.take(field, lp(&e.right, dev), zero),
+            top: self.take(field, lp(&e.top, dev), zero),
+            bottom: self.take(field, lp(&e.bottom, dev), zero),
+        }
+    }
+
+    fn tracks(&mut self, field: &'static str, dims: &[c::Dimension]) -> Vec<GridTemplateComponent<String>> {
+        let dev = self.dev;
+        let tracks: Option<Vec<_>> = dims.iter().map(|d| track(d, dev)).collect();
+        self.take(field, tracks, Vec::new())
+    }
+
+    fn weight(&mut self, field: &'static str, value: f64, initial: f32) -> f32 {
+        self.take(field, number(value, false), initial)
+    }
+}
+
+fn item(align: &c::ItemAlign) -> Option<AlignItems> {
+    Some(match align {
+        c::ItemAlign::Auto => return None,
+        c::ItemAlign::Start => AlignItems::FLEX_START,
+        c::ItemAlign::End => AlignItems::FLEX_END,
+        c::ItemAlign::Center => AlignItems::CENTER,
+        c::ItemAlign::Stretch => AlignItems::STRETCH,
+        c::ItemAlign::Baseline => AlignItems::BASELINE,
+    })
+}
+
+fn content(align: &c::ContentAlign, auto: AlignContent) -> AlignContent {
+    match align {
+        c::ContentAlign::Auto => auto,
+        c::ContentAlign::Start => AlignContent::FLEX_START,
+        c::ContentAlign::End => AlignContent::FLEX_END,
+        c::ContentAlign::Center => AlignContent::CENTER,
+        c::ContentAlign::Stretch => AlignContent::STRETCH,
+        c::ContentAlign::SpaceBetween => AlignContent::SPACE_BETWEEN,
+        c::ContentAlign::SpaceAround => AlignContent::SPACE_AROUND,
+        c::ContentAlign::SpaceEvenly => AlignContent::SPACE_EVENLY,
+    }
+}
+
+/// The Taffy style of a Box. `dev` converts Px lengths to the solver's device units; the slots that were not legal are named in the second value.
+pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Style, Invalid) {
+    let c::BoxStyle {
+        display,
+        direction,
+        wrap,
+        gap,
+        padding,
+        margin,
+        size,
+        min_size,
+        max_size,
+        position,
+        inset,
+        overflow,
+        align_items,
+        align_self,
+        align_content,
+        justify_content,
+        grow,
+        shrink,
+        basis,
+        grid_columns,
+        grid_rows,
+    } = s;
+    let mut slots = Slots { dev, invalid: Vec::new() };
+    let border = match &paint.border {
+        None => LengthPercentage::ZERO,
+        Some(b) => {
+            let width = slots.take("border", length(&c::Scalar { value: b.width }, dev, false), 0.0);
+            LengthPercentage::length(width)
+        }
+    };
+    let overflow = match overflow {
+        c::Overflow::Visible => TOverflow::Visible,
+        c::Overflow::Clip => TOverflow::Clip,
+        c::Overflow::Scroll => TOverflow::Scroll,
+    };
+    let gap = {
+        let width = slots.take("gap", lp(&gap.width, dev), LengthPercentage::ZERO);
+        let height = slots.take("gap", lp(&gap.height, dev), LengthPercentage::ZERO);
+        Size { width, height }
+    };
+    let style = Style {
+        display: match display {
+            c::Display::Flex => TDisplay::Flex,
+            c::Display::Grid => TDisplay::Grid,
+            c::Display::Block => TDisplay::Block,
+        },
+        flex_direction: match direction {
+            c::Direction::Row => FlexDirection::Row,
+            c::Direction::Column => FlexDirection::Column,
+            c::Direction::RowReverse => FlexDirection::RowReverse,
+            c::Direction::ColumnReverse => FlexDirection::ColumnReverse,
+        },
+        flex_wrap: match wrap {
+            c::Wrap::NoWrap => FlexWrap::NoWrap,
+            c::Wrap::Wrap => FlexWrap::Wrap,
+            c::Wrap::WrapReverse => FlexWrap::WrapReverse,
+        },
+        gap,
+        padding: slots.edges_lp("padding", padding),
+        border: Rect { left: border, right: border, top: border, bottom: border },
+        margin: slots.edges_lpa("margin", margin, true, LengthPercentageAuto::ZERO),
+        size: slots.size2("size", size),
+        min_size: slots.size2_lpa("min_size", min_size),
+        max_size: slots.size2_lpa("max_size", max_size),
+        position: match position {
+            c::Position::Relative => TPosition::Relative,
+            c::Position::Absolute => TPosition::Absolute,
+        },
+        inset: slots.edges_lpa("inset", inset, true, LengthPercentageAuto::auto()),
+        overflow: Point { x: overflow, y: overflow },
+        scrollbar_width: 0.0,
+        align_items: item(align_items).unwrap_or(AlignItems::STRETCH),
+        align_self: item(align_self),
+        align_content: content(align_content, AlignContent::STRETCH),
+        justify_content: content(justify_content, AlignContent::FLEX_START),
+        flex_grow: slots.weight("grow", *grow, 0.0),
+        flex_shrink: slots.weight("shrink", *shrink, 1.0),
+        flex_basis: {
+            let basis = basis_dim(basis, dev);
+            slots.take("basis", basis, Dimension::auto())
+        },
+        grid_template_columns: slots.tracks("grid_columns", grid_columns).into_iter().collect(),
+        grid_template_rows: slots.tracks("grid_rows", grid_rows).into_iter().collect(),
+        ..Style::default()
+    };
+    (style, slots.invalid)
+}
+
+/// An Embed's style: exactly its declared size, never shrunk.
+pub(super) fn embed_style(width: f64, height: f64, dev: Device) -> (Style, Invalid) {
+    let mut slots = Slots { dev, invalid: Vec::new() };
+    let side = |slots: &mut Slots, value: f64| {
+        let v = slots.take("size", length(&c::Scalar { value }, dev, false), 0.0);
+        (Dimension::length(v), LengthPercentageAuto::length(v))
+    };
+    let (w, wa) = side(&mut slots, width);
+    let (h, ha) = side(&mut slots, height);
+    let style = Style {
+        size: Size { width: w, height: h },
+        min_size: Size { width: wa, height: ha },
+        max_size: Size { width: wa, height: ha },
+        flex_shrink: 0.0,
+        ..Style::default()
+    };
+    (style, slots.invalid)
+}

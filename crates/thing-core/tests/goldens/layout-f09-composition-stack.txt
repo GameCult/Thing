@@ -1,0 +1,14 @@
+surface thing:surface:provider.stack.stack viewport 800x600 scale 1 pixels
+root	0	0	800	168
+std-stat	2	2	796	36
+std-stat/stat-label	2	2	796	16
+std-stat/stat-value	2	22	796	16
+outer-card	2	46	796	120
+outer-card/card-title	4	48	792	16
+outer-card/card-act	4	72	792	16
+outer-card/card-act-label	4	72	32	16
+inner-card	4	96	792	68
+inner-card/card-title	6	98	788	16
+inner-card/card-act	6	122	788	16
+inner-card/card-act-label	6	122	32	16
+inner-note	6	146	788	16
