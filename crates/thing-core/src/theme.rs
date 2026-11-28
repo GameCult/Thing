@@ -1,0 +1,84 @@
+//! The theme a frame is drawn with: named colours and named text styles, resolved to literals
+//! in render so a token never reaches a backend. Where a host's theme comes from is
+//! `thing2:follow_up:theme-record-contract`; render takes a `&Theme`.
+
+use std::collections::BTreeMap;
+
+use thing_contract::{ColorRef, Rgba};
+
+use crate::layout::CellStyle;
+
+/// What a text style token draws as: the colour render emits, and the size and cell attributes
+/// the text engine reads when it shapes the line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    pub color: Rgba,
+    pub size: f32,
+    pub cells: CellStyle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    pub colors: BTreeMap<String, Rgba>,
+    pub text: BTreeMap<String, TextStyle>,
+    /// Scrollbar thickness, logical px (one cell in Cells).
+    pub scrollbar: f32,
+}
+
+/// The colour a token the theme does not hold draws as, so the fault is visible.
+pub fn fallback() -> Rgba {
+    Rgba { r: 0xff, g: 0x00, b: 0xff, a: 0xff }
+}
+
+fn rgba(hex: u32) -> Rgba {
+    Rgba { r: (hex >> 24) as u8, g: (hex >> 16) as u8, b: (hex >> 8) as u8, a: hex as u8 }
+}
+
+impl Theme {
+    /// `thing.std`'s default: every token render and the fixtures use.
+    pub fn std() -> Self {
+        let colors = [
+            ("thing.surface", 0x1e1e2eff),
+            ("thing.error", 0xe5484dff),
+            ("thing.placeholder", 0x6e6e80ff),
+            ("thing.scrim", 0x00000099),
+            ("thing.scrollbar.thumb", 0xffffff66),
+            ("thing.control.fill", 0x2c2c3eff),
+            ("thing.control.border", 0x4a4a60ff),
+            ("thing.control.accent", 0x7c9cffff),
+            ("thing.control.text", 0xeeeef4ff),
+            ("thing.plot.mark", 0x7c9cffff),
+        ]
+        .into_iter()
+        .map(|(name, hex)| (name.to_string(), rgba(hex)))
+        .collect();
+        let style = |hex: u32, size: f32, bold: bool| TextStyle {
+            color: rgba(hex),
+            size,
+            cells: CellStyle { bold, ..CellStyle::default() },
+        };
+        let text = [
+            ("title", style(0xffffffff, 24.0, true)),
+            ("body", style(0xeeeef4ff, 16.0, false)),
+            ("thing.text", style(0xeeeef4ff, 16.0, false)),
+        ]
+        .into_iter()
+        .map(|(name, style)| (name.to_string(), style))
+        .collect();
+        Self { colors, text, scrollbar: 6.0 }
+    }
+
+    /// The literal a colour is: a token the theme holds, or the literal itself. `None` is an
+    /// unknown token.
+    pub fn resolve(&self, color: &ColorRef) -> Option<Rgba> {
+        match color {
+            ColorRef::Rgba(literal) => Some(literal.clone()),
+            ColorRef::Token(token) => self.colors.get(&token.name).cloned(),
+        }
+    }
+
+    /// A named colour of the theme's own (render's scrim, error and thumb).
+    pub fn color(&self, name: &str) -> Option<Rgba> {
+        self.colors.get(name).cloned()
+    }
+}

@@ -1,0 +1,2 @@
+surface thing:surface:provider.muninn.input-target viewport 800x600 scale 1 pixels
+text 282 122 #eeeef4ff font0 size16 [82@0,0 101@8,0 97@16,0 100@24,0 121@32,0]

@@ -8,7 +8,7 @@ use taffy::{AlignContent, AlignItems, AvailableSpace, FlexDirection, Style, Taff
 use thing_contract::*;
 use thing_core::bind::{Binder, BoundTree};
 use thing_core::diagnostic::Code;
-use thing_core::layout::{Constraint, FrameError, LaidNode, LayoutError, LaidTree, LayoutFrame, Leaf, Measure, Metrics, layout};
+use thing_core::layout::{Constraint, FrameError, LaidNode, LayoutError, LaidTree, LayoutFrame, Leaf, Measure, Metrics, TextLayout, TextRequest, layout};
 use thing_core::port::Ledger;
 use thing_core::resolve::{Limits, resolve};
 use thing_testkit::build::*;
@@ -63,12 +63,12 @@ fn overlay_anchors(node: &Node, out: &mut std::collections::HashMap<String, Stri
 
 fn render(laid: &LaidTree, anchors: &std::collections::HashMap<String, String>) -> String {
     let mut out = String::new();
-    for LaidNode { id, rect, content, max_scroll, clip } in &laid.nodes {
+    for LaidNode { id, rect, content, max_scroll, clip, .. } in &laid.nodes {
         if let Some(anchor) = anchors.get(id.as_str()) {
             out += &format!("overlay {} anchor {anchor}\n", id.as_str());
         }
         out += &format!("{}\t{}\t{}\t{}\t{}", id.as_str(), rect.x, rect.y, rect.w, rect.h);
-        if *clip {
+        if clip.is_some() {
             out += "\tclip";
         }
         if let Some((w, h)) = content {
@@ -454,9 +454,9 @@ fn taffy_edges() {
         600.0,
     );
     let node = |id: &str| laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap();
-    assert_eq!((node("scroll").clip, node("scroll").content), (true, Some((200.0, 300.0))));
-    assert_eq!((node("clip").clip, node("clip").content), (true, None));
-    assert_eq!((node("root").clip, node("root").content), (false, None));
+    assert_eq!((node("scroll").clip.is_some(), node("scroll").content), (true, Some((200.0, 300.0))));
+    assert_eq!((node("clip").clip.is_some(), node("clip").content), (true, None));
+    assert_eq!((node("root").clip.is_some(), node("root").content), (false, None));
 }
 
 #[test]
@@ -608,6 +608,9 @@ fn embed_exact() {
 fn image_measures_through_the_measure() {
     struct Fixed;
     impl Measure for Fixed {
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
         fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
             match leaf {
                 Leaf::Image { .. } => (40.0, 20.0),
@@ -657,6 +660,9 @@ fn kind_style(kind: Kind) -> BoxStyle {
 fn invalid_image_measures_are_named_and_harmless() {
     struct Image((f32, f32));
     impl Measure for Image {
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
         fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
             match leaf {
                 Leaf::Image { .. } => self.0,
@@ -755,6 +761,9 @@ fn depth() {
 fn stack_per_level() {
     struct Probe(Option<usize>);
     impl Measure for Probe {
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
         fn measure(&mut self, _: &Leaf, _: Constraint) -> (f32, f32) {
             let left = stacker::remaining_stack().unwrap_or(0);
             self.0 = Some(self.0.map_or(left, |low| low.min(left)));
@@ -810,6 +819,9 @@ fn extreme_values_never_panic() {
     // A measure that answers beyond the bound is clamped to it.
     struct Huge;
     impl Measure for Huge {
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
         fn measure(&mut self, _: &Leaf, _: Constraint) -> (f32, f32) {
             (f32::MAX, f32::INFINITY)
         }
@@ -828,6 +840,9 @@ fn extreme_values_never_panic() {
 fn image_measures_never_resize_fixed_siblings() {
     struct Image((f32, f32));
     impl Measure for Image {
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
         fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
             match leaf {
                 Leaf::Image { .. } => self.0,

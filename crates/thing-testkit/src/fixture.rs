@@ -183,6 +183,10 @@ impl Fixture {
 const SWARM: &str = "provider.swarm";
 const SWARM_SCHEMA: &str = "gamecult.thing.test.swarm.v1";
 
+fn token(name: &str) -> ColorRef {
+    ColorRef::Token(ThemeToken { name: name.into() })
+}
+
 fn swarm_ref(key: &str) -> StateSource {
     StateSource::Record(StateRef {
         provider: Some(ProviderId::new(SWARM)),
@@ -235,7 +239,7 @@ fn swarm_dashboard() -> SurfaceDocument {
     let root = Node::Box(BoxNode {
         common: common("root"),
         style: grid,
-        paint: plain_paint(),
+        paint: Paint { background: Some(token("thing.surface")), border: None, radius: 8.0 },
         role: Role::Group,
         children: vec![load_text, minds, restart],
     });
@@ -654,7 +658,11 @@ fn modal_overlay() -> SurfaceDocument {
     let dialog = Node::Box(BoxNode {
         common: common("dialog"),
         style: style(),
-        paint: plain_paint(),
+        paint: Paint {
+            background: Some(ColorRef::Rgba(Rgba { r: 0x2c, g: 0x2c, b: 0x3e, a: 0xff })),
+            border: None,
+            radius: 6.0,
+        },
         role: Role::Dialog,
         children: vec![
             text("dialog-title", "Delete the archive?"),

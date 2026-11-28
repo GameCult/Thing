@@ -211,7 +211,9 @@ impl<'a> Builder<'a, '_> {
             Node::Use(u) => {
                 if !self.hidden(&u.common.id) {
                     let index = self.entry(&u.common.id, parent, &Overflow::Visible);
-                    let id = self.taffy.new_leaf(Style::default()).expect("taffy: insert");
+                    let least = taffy::LengthPercentageAuto::length(self.dev.placeholder());
+                    let style = Style { min_size: taffy::Size { width: least, height: least }, ..Style::default() };
+                    let id = self.taffy.new_leaf(style).expect("taffy: insert");
                     self.entries[index].node = id;
                     out.push(id);
                 }

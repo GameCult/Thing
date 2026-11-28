@@ -35,10 +35,62 @@ pub enum Leaf<'a> {
     Plot { node: &'a NodeId },
 }
 
+/// A face the text engine drew with. Opaque to core: the backend maps it to its own font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontId(pub u32);
+
+/// One placed glyph of a line: the engine's glyph id and its position in the line, logical px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glyph {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+/// What one line of text is made of: shaped glyphs (Pixels) or characters (Cells).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    Glyphs { font: FontId, size: f32, glyphs: Vec<Glyph> },
+    Cells { text: String, style: CellStyle },
+}
+
+/// The Text leaf a line breaker is asked to lay out.
+#[derive(Clone, Copy, Debug)]
+pub struct TextRequest<'a> {
+    pub node: &'a NodeId,
+    pub text: &'a str,
+    pub style_token: &'a str,
+    pub wrap: bool,
+    pub max_lines: Option<u32>,
+}
+
+/// One line: `y` and `height` are measured from the top of the node, in logical px or cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub y: f32,
+    pub height: f32,
+    pub run: Run,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextLayout {
+    pub lines: Vec<TextLine>,
+}
+
 /// The intrinsic size `(width, height)` of a leaf under a constraint. A non-finite or negative
-/// answer is taken as zero.
+/// answer is taken as zero. `text` is the same engine's answer for a Text leaf at its final
+/// width: the lines `measure` sized the leaf for, broken and shaped. Wrap and `max_lines` are the
+/// engine's; render never breaks a line.
 pub trait Measure {
     fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32);
+    fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout;
 }
 
 /// The largest length, in device px or cells, a style or a measure may state: 2^21 = 2,097,152.
@@ -47,7 +99,7 @@ pub trait Measure {
 /// maximal siblings still sum below 2^24 (whole-pixel exact), and any run of siblings whose
 /// extents sum below 2^21 keeps 1/8 px. A length beyond the bound is an invalid style value and a
 /// larger measured size is clamped to it.
-pub(super) const MAX_DEVICE: f32 = 2_097_152.0;
+pub(crate) const MAX_DEVICE: f32 = 2_097_152.0;
 
 /// The smallest nonzero extent a measure may state: 1/8 px, the precision the length bound
 /// leaves. A smaller side is below the resolution layout keeps.
@@ -56,19 +108,27 @@ pub(super) const MIN_SIDE: f32 = 0.125;
 /// The one place logical units become device units and back: `k` device px per logical px
 /// (1 in Cells). Everything past this adapter, the style map and the solver included, is device.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Device(f32);
+pub(super) struct Device {
+    k: f32,
+    cells: bool,
+}
 
 impl Device {
-    pub(super) fn new(k: f32) -> Self {
-        Self(k)
+    pub(super) fn new(k: f32, cells: bool) -> Self {
+        Self { k, cells }
+    }
+
+    /// The least a Use placeholder takes, so its error is visible: 16 logical px, one cell.
+    pub(super) fn placeholder(self) -> f32 {
+        if self.cells { 1.0 } else { self.px(16.0) }
     }
 
     pub(super) fn px(self, logical: f32) -> f32 {
-        logical * self.0
+        logical * self.k
     }
 
     fn logical(self, device: f32) -> f32 {
-        device / self.0
+        device / self.k
     }
 
     fn avail(self, space: AvailableSpace) -> Avail {

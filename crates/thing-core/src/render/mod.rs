@@ -1,0 +1,317 @@
+//! Render: a `BoundTree`, its `LaidTree`, the scroll offsets and a theme become the closed command
+//! list and the placed geometry hit-test, IME and accessibility read. A pure function: it reads
+//! no port, no clock and no state, and equal inputs give an equal `Rendered`.
+//!
+//! This is the one place device px become logical px (divided by the scale) and scroll offsets
+//! apply. Paint order is `LaidTree` order, which layout owns; render only looks nodes up.
+
+mod command;
+mod scroll;
+
+use std::collections::HashMap;
+
+use thing_contract::{Anchor, BoxNode, ColorRef, Node, NodeId, Rgba};
+
+pub use command::{RenderCommand, balanced};
+pub use scroll::{ScrollOffsets, clamp};
+
+use crate::bind::{Bound, BoundTree, Field};
+use crate::diagnostic::{Code, Diagnostic};
+use crate::layout::{LaidTree, MAX_DEVICE, Measure, Metrics, Rect, TextRequest};
+use crate::resolve::grow;
+use crate::theme::{Theme, fallback};
+
+/// What a frame is drawn with. `viewport` is what layout was given (logical px or cells).
+#[derive(Clone, Copy, Debug)]
+pub struct RenderInput<'a> {
+    pub scale: f32,
+    pub metrics: Metrics,
+    pub viewport: (f32, f32),
+    pub scroll: &'a ScrollOffsets,
+    pub theme: &'a Theme,
+}
+
+/// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
+/// `visible` is `rect` cut by the clips open around it, `None` when nothing of it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub id: NodeId,
+    pub rect: Rect,
+    pub visible: Option<Rect>,
+}
+
+/// The frame: commands in paint order, `placed` in the same order, and the diagnostics of the
+/// frame (layout's, then render's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rendered {
+    pub commands: Vec<RenderCommand>,
+    pub placed: Vec<Placed>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut dyn Measure) -> Rendered {
+    let mut nodes = HashMap::new();
+    index(tree, &tree.resolved().document().root, &mut nodes);
+    let k = match input.metrics {
+        Metrics::Pixels if input.scale.is_finite() && input.scale > 0.0 => input.scale,
+        _ => 1.0,
+    };
+    let mut ids = HashMap::new();
+    for (i, node) in laid.nodes.iter().enumerate() {
+        ids.entry(&node.id).or_insert(i);
+    }
+    let mut painter = Painter {
+        tree,
+        laid,
+        input,
+        nodes,
+        ids,
+        k,
+        shift: Vec::with_capacity(laid.nodes.len()),
+        inner: Vec::with_capacity(laid.nodes.len()),
+        stack: Vec::new(),
+        clips: Vec::new(),
+        out: Rendered { commands: Vec::new(), placed: Vec::new(), diagnostics: laid.diagnostics.clone() },
+    };
+    for i in 0..laid.nodes.len() {
+        painter.enter(i, text);
+    }
+    while let Some(top) = painter.stack.pop() {
+        painter.close(top);
+    }
+    painter.out
+}
+
+/// Every node of the document by id, Repeat instances included (ids are unique after resolve).
+fn index<'a>(tree: &'a BoundTree, node: &'a Node, out: &mut HashMap<&'a NodeId, &'a Node>) {
+    grow(|| {
+        let (id, children): (&NodeId, &[Node]) = match node {
+            Node::Box(n) => (&n.common.id, &n.children),
+            Node::Button(n) => (&n.common.id, &n.content),
+            Node::Overlay(n) => (&n.common.id, &n.children),
+            Node::Repeat(n) => {
+                for instance in tree.instances(&n.common.id) {
+                    index(tree, &instance.root, out);
+                }
+                (&n.common.id, &[])
+            }
+            Node::Text(n) => (&n.common.id, &[]),
+            Node::Image(n) => (&n.common.id, &[]),
+            Node::Toggle(n) => (&n.common.id, &[]),
+            Node::Slider(n) => (&n.common.id, &[]),
+            Node::TextInput(n) => (&n.common.id, &[]),
+            Node::Select(n) => (&n.common.id, &[]),
+            Node::Plot(n) => (&n.common.id, &[]),
+            Node::Embed(n) => (&n.common.id, &[]),
+            Node::Use(n) => (&n.common.id, &[]),
+            Node::Slot(_) => return,
+        };
+        out.insert(id, node);
+        for child in children {
+            index(tree, child, out);
+        }
+    })
+}
+
+struct Painter<'a> {
+    tree: &'a BoundTree,
+    laid: &'a LaidTree,
+    input: &'a RenderInput<'a>,
+    nodes: HashMap<&'a NodeId, &'a Node>,
+    ids: HashMap<&'a NodeId, usize>,
+    k: f32,
+    /// Per laid node so far: the device translation it is drawn under, and the one its children
+    /// are drawn under (that minus its own clamped offset).
+    shift: Vec<(f32, f32)>,
+    inner: Vec<(f32, f32)>,
+    /// The open nodes, a chain of ancestors; and the scrolled padding boxes of the open clips.
+    stack: Vec<usize>,
+    clips: Vec<Rect>,
+    out: Rendered,
+}
+
+fn meet(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
+    (x1 >= x0 && y1 >= y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+fn radius(value: f64) -> f32 {
+    let value = value as f32;
+    if value.is_finite() && value > 0.0 { value } else { 0.0 }
+}
+
+/// A thumb along one axis: the track starts at `start` and is `track` long, the content reaches
+/// `max` past it, and the view is `offset` in. Returns the thumb's start and length.
+fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
+    let length = track * track / (track + max);
+    (start + (track - length) * offset / max, length)
+}
+
+impl<'a> Painter<'a> {
+    fn logical(&self, rect: Rect, shift: (f32, f32)) -> Rect {
+        let k = self.k;
+        Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: rect.w / k, h: rect.h / k }
+    }
+
+    fn fault(&mut self, node: &NodeId, token: &str) -> Rgba {
+        self.out.diagnostics.push(Diagnostic {
+            code: Code::ThemeTokenUnknown,
+            surface: self.tree.resolved().document().record_key(),
+            node: Some(node.clone()),
+            detail: token.to_string(),
+        });
+        fallback()
+    }
+
+    fn color(&mut self, node: &NodeId, color: &ColorRef) -> Rgba {
+        match (self.input.theme.resolve(color), color) {
+            (Some(rgba), _) => rgba,
+            (None, ColorRef::Token(token)) => self.fault(node, &token.name),
+            (None, ColorRef::Rgba(literal)) => literal.clone(),
+        }
+    }
+
+    fn named(&mut self, node: &NodeId, name: &str) -> Rgba {
+        match self.input.theme.color(name) {
+            Some(rgba) => rgba,
+            None => self.fault(node, name),
+        }
+    }
+
+    /// The border a Box draws: its colour and width, when it has a legal width.
+    fn border(&self, b: &'a BoxNode) -> Option<(&'a ColorRef, f32)> {
+        let border = b.paint.border.as_ref()?;
+        let width = border.width as f32;
+        (width.is_finite() && width > 0.0 && width * self.k <= MAX_DEVICE).then_some((&border.color, width))
+    }
+
+    fn enter(&mut self, i: usize, text: &mut dyn Measure) {
+        let tree = self.laid;
+        let laid = &tree.nodes[i];
+        let parent = laid.parent.map(|p| p as usize);
+        while let Some(&top) = self.stack.last() {
+            if Some(top) == parent {
+                break;
+            }
+            self.stack.pop();
+            self.close(top);
+        }
+        let node = self.nodes.get(&laid.id).copied();
+        let shift = match (parent, node) {
+            (Some(p), _) => self.inner[p],
+            // An overlay root is carried by what its anchor is carried by, never by the anchor's own scroll.
+            (None, Some(Node::Overlay(o))) => match &o.anchor {
+                Anchor::Node(anchor) => match self.ids.get(&anchor.node) {
+                    Some(&a) if a < i => self.shift[a],
+                    _ => (0.0, 0.0),
+                },
+                Anchor::Viewport => (0.0, 0.0),
+            },
+            (None, _) => (0.0, 0.0),
+        };
+        let own = self.input.scroll.of(laid);
+        self.shift.push(shift);
+        self.inner.push((shift.0 - own.0, shift.1 - own.1));
+
+        let rect = self.logical(laid.rect, shift);
+        let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
+        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible });
+        self.stack.push(i);
+        let Some(node) = node else { return };
+        self.paint(node, rect, text);
+        if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
+            let clip = self.logical(padding, shift);
+            let border = self.border(b).map_or(0.0, |(_, width)| width);
+            self.out.commands.push(RenderCommand::ClipPush { rect: clip, radius: (radius(b.paint.radius) - border).max(0.0) });
+            self.clips.push(clip);
+        }
+    }
+
+    fn paint(&mut self, node: &'a Node, rect: Rect, text: &mut dyn Measure) {
+        match node {
+            Node::Box(b) => {
+                let id = &b.common.id;
+                if let Some(background) = &b.paint.background {
+                    let color = self.color(id, background);
+                    self.out.commands.push(RenderCommand::FillRect { rect, radius: radius(b.paint.radius), color });
+                }
+                if let Some((color, width)) = self.border(b) {
+                    let color = self.color(id, color);
+                    self.out.commands.push(RenderCommand::StrokeRect { rect, radius: radius(b.paint.radius), width, color });
+                }
+            }
+            Node::Overlay(o) if o.modal => {
+                let color = self.named(&o.common.id, "thing.scrim");
+                let (w, h) = self.input.viewport;
+                self.out.commands.push(RenderCommand::FillRect { rect: Rect { x: 0.0, y: 0.0, w, h }, radius: 0.0, color });
+            }
+            Node::Embed(e) => {
+                let (slot_kind, slot_id) = (e.slot_kind.clone(), e.slot_id.clone());
+                self.out.commands.push(RenderCommand::Embed { rect, slot_kind, slot_id });
+            }
+            Node::Use(u) => {
+                let color = self.named(&u.common.id, "thing.placeholder");
+                self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color });
+                let color = self.named(&u.common.id, "thing.error");
+                self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+            }
+            Node::Text(n) => {
+                let tree = self.tree;
+                match tree.value(&n.common.id, Field::Content) {
+                    Some(Bound::Text(content)) => {
+                        let color = match self.input.theme.text.get(&n.style_token) {
+                            Some(style) => style.color.clone(),
+                            None => self.fault(&n.common.id, &n.style_token),
+                        };
+                        let request = TextRequest {
+                            node: &n.common.id,
+                            text: content,
+                            style_token: &n.style_token,
+                            wrap: n.wrap,
+                            max_lines: n.max_lines.map(|lines| lines.get().max(0) as u32),
+                        };
+                        for line in text.text(&request, rect.w).lines {
+                            let origin = (rect.x, rect.y + line.y);
+                            self.out.commands.push(RenderCommand::Text { origin, run: line.run, color: color.clone() });
+                        }
+                    }
+                    Some(Bound::Error(_)) => {
+                        let color = self.named(&n.common.id, "thing.error");
+                        self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+                    }
+                    _ => {}
+                }
+            }
+            // Button, Toggle, Slider, Select, TextInput, Image and Plot draw nothing until the leaves cut.
+            _ => {}
+        }
+    }
+
+    /// Close an open node: its clip, then its scrollbars (which the clip does not cut).
+    fn close(&mut self, i: usize) {
+        let laid = self.laid;
+        let node = &laid.nodes[i];
+        let Some(padding) = node.clip else { return };
+        self.clips.pop();
+        self.out.commands.push(RenderCommand::ClipPop);
+        let Some(max) = node.max_scroll else { return };
+        let offset = self.input.scroll.of(node);
+        let thickness = match self.input.metrics {
+            Metrics::Cells => 1.0,
+            Metrics::Pixels => self.input.theme.scrollbar.max(0.0),
+        } * self.k;
+        let shift = self.shift[i];
+        let thumb = self.named(&node.id, "thing.scrollbar.thumb");
+        if max.1 > 0.0 {
+            let (y, h) = thumb_span(padding.y, padding.h, max.1, offset.1);
+            let rect = self.logical(Rect { x: padding.x + padding.w - thickness, y, w: thickness, h }, shift);
+            self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb.clone() });
+        }
+        if max.0 > 0.0 {
+            let (x, w) = thumb_span(padding.x, padding.w, max.0, offset.0);
+            let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
+            self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb });
+        }
+    }
+}

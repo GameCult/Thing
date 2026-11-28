@@ -1,0 +1,7 @@
+surface thing:surface:provider.hostile.duplicate-id refused DuplicateNodeId
+surface thing:surface:provider.hostile.schema-mismatch viewport 800x600 scale 1 pixels
+stroke 2 2 796 16 r0 w1 #e5484dff
+surface thing:surface:provider.hostile.undeclared-command refused UndeclaredCommand
+surface thing:surface:provider.hostile.unresolved-use viewport 800x600 scale 1 pixels
+fill 2 2 796 16 r0 #6e6e80ff
+stroke 2 2 796 16 r0 w1 #e5484dff

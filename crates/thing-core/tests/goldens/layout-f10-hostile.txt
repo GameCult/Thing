@@ -4,5 +4,5 @@ root	0	0	800	20
 mismatch	2	2	796	16
 surface thing:surface:provider.hostile.undeclared-command refused UndeclaredCommand
 surface thing:surface:provider.hostile.unresolved-use viewport 800x600 scale 1 pixels
-root	0	0	800	4
-ghost-use	2	2	796	0
+root	0	0	800	20
+ghost-use	2	2	796	16

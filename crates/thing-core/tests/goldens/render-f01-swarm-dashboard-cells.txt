@@ -1,0 +1,7 @@
+surface thing:surface:provider.swarm.dashboard viewport 100x37 scale 1 cells
+fill 0 0 100 23 r8 #1e1e2eff
+text 2 2 #ffffffff cells "42.0%" bold=false italic=false underline=false
+text 54 2 #eeeef4ff cells "Eureka" bold=false italic=false underline=false
+text 2 11 #eeeef4ff cells "Libby" bold=false italic=false underline=false
+text 54 11 #eeeef4ff cells "Kiko" bold=false italic=false underline=false
+text 2 20 #eeeef4ff cells "Restart" bold=false italic=false underline=false

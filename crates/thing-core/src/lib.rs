@@ -5,4 +5,6 @@ pub mod bind;
 pub mod diagnostic;
 pub mod layout;
 pub mod port;
+pub mod render;
 pub mod resolve;
+pub mod theme;

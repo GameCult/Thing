@@ -43,6 +43,8 @@ pub enum Code {
     LayoutOutOfRange,
     /// An Overlay anchored to a node that is not laid (hidden or absent); it was placed against the viewport.
     OverlayAnchorMissing,
+    /// A colour or text token the theme does not hold; it drew as the fallback colour.
+    ThemeTokenUnknown,
 }
 
 impl Code {

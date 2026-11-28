@@ -15,10 +15,11 @@ mod style;
 mod tree;
 
 use taffy::{AvailableSpace, Size, compute_leaf_layout};
-use measure::{Device, MAX_DEVICE};
+use measure::Device;
 use thing_contract::{NodeId, OverlayNode};
 
-pub use measure::{Avail, Constraint, Leaf, Measure};
+pub use measure::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
+pub(crate) use measure::MAX_DEVICE;
 
 use crate::bind::BoundTree;
 use crate::diagnostic::{Code, Diagnostic};
@@ -53,18 +54,21 @@ pub struct Rect {
 }
 
 /// One node's geometry. `rect` is the absolute border box in device px (Pixels) or cells, and is
-/// unscrolled. `content` is the scrollable content size of an `Overflow::Scroll` node; `clip` is
-/// set for Clip and Scroll.
+/// unscrolled. `parent` indexes the nearest laid ancestor in `LaidTree.nodes` (none for the
+/// document root and every overlay root). `content` is the scrollable content size of an
+/// `Overflow::Scroll` node; `clip` is the padding box (the border box inset by the laid border)
+/// of a Clip or Scroll node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaidNode {
     pub id: NodeId,
+    pub parent: Option<u32>,
     pub rect: Rect,
     pub content: Option<(f32, f32)>,
     /// How far `content` reaches past the padding box, never negative: the furthest the content
     /// may scroll. Input clamps its position here; render and hit-test translate the children by
     /// it. Layout never sees a scroll position, so a scroll never re-runs layout.
     pub max_scroll: Option<(f32, f32)>,
-    pub clip: bool,
+    pub clip: Option<Rect>,
 }
 
 /// Every laid node in paint order (document order, Repeat instances spliced), and the style
@@ -110,7 +114,7 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
         Metrics::Pixels if frame.scale.is_finite() && frame.scale > 0.0 && frame.scale <= 1024.0 => frame.scale,
         Metrics::Pixels => return Err(FrameError::Scale.into()),
     };
-    let dev = Device::new(k);
+    let dev = Device::new(k, frame.metrics == Metrics::Cells);
     let side = |v: f32| (v.is_finite() && v > 0.0 && dev.px(v) <= MAX_DEVICE).then(|| dev.px(v));
     let (Some(vw), Some(vh)) = (side(frame.viewport.0), side(frame.viewport.1)) else {
         return Err(FrameError::Viewport.into());
@@ -160,6 +164,7 @@ fn solve<'a>(
             })
             .expect("taffy: the root is in the tree")
     });
+    let base = nodes.len();
     let mut absolute: Vec<(f32, f32)> = Vec::with_capacity(entries.len());
     for entry in entries.iter() {
         let laid = taffy.layout(entry.node).expect("taffy: node is in the tree");
@@ -191,12 +196,19 @@ fn solve<'a>(
                 detail: "position or extent past the precision bound".to_string(),
             }));
         }
+        let clip = entry.clip.then(|| Rect {
+            x: clean(x + laid.border.left),
+            y: clean(y + laid.border.top),
+            w: clean(w - laid.border.left - laid.border.right),
+            h: clean(h - laid.border.top - laid.border.bottom),
+        });
         nodes.push(LaidNode {
             id: entry.id.clone(),
+            parent: entry.parent.map(|parent| (base + parent) as u32),
             rect: Rect { x: clean(x), y: clean(y), w: clean(w), h: clean(h) },
             content,
             max_scroll,
-            clip: entry.clip,
+            clip,
         });
     }
     diagnostics.append(own);

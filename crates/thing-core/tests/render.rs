@@ -1,0 +1,685 @@
+//! Render: the command list, clips, scroll, overlays, theme and the text seam. `THING_BLESS=1`
+//! rewrites the `render-*` goldens through `golden::check`; any other run compares.
+
+use std::path::PathBuf;
+
+use thing_contract::*;
+use thing_core::bind::{Binder, BoundTree};
+use thing_core::diagnostic::Code;
+use thing_core::layout::{LaidTree, LayoutFrame, Metrics, Run, layout};
+use thing_core::port::Ledger;
+use thing_core::render::{Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, balanced, clamp, render};
+use thing_core::resolve::{Limits, resolve};
+use thing_core::theme::Theme;
+use thing_testkit::build::*;
+use thing_testkit::fixture::Fixture;
+use thing_testkit::golden;
+use thing_testkit::mem_state::MemState;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::state;
+
+fn golden_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
+}
+
+fn frame(w: f32, h: f32, scale: f32, metrics: Metrics) -> LayoutFrame {
+    LayoutFrame { viewport: (w, h), scale, metrics }
+}
+
+fn pixels(scale: f32) -> LayoutFrame {
+    frame(800.0, 600.0, scale, Metrics::Pixels)
+}
+
+fn bind(state: &mut MemState, document: &SurfaceDocument) -> Result<BoundTree, Code> {
+    let limits = Limits::default();
+    let resolution = resolve(document, state, &limits);
+    let Some(tree) = resolution.tree else {
+        return Err(resolution.diagnostics.iter().find(|d| d.code.refuses_document()).map(|d| d.code).expect("a refusal"));
+    };
+    let mut binder = Binder::new(limits);
+    binder.bind(tree, state, &mut Ledger::new());
+    Ok(binder.tree(&document.record_key()).expect("bound").clone())
+}
+
+fn measure(frame: &LayoutFrame) -> FixedMeasure {
+    match frame.metrics {
+        Metrics::Pixels => FixedMeasure::pixels(),
+        Metrics::Cells => FixedMeasure::cells(),
+    }
+}
+
+fn input<'a>(frame: &LayoutFrame, scroll: &'a ScrollOffsets, theme: &'a Theme) -> RenderInput<'a> {
+    RenderInput { scale: frame.scale, metrics: frame.metrics, viewport: frame.viewport, scroll, theme }
+}
+
+fn draw(tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
+    let laid = layout(tree, frame, &mut measure(frame)).unwrap();
+    let rendered = render(tree, &laid, &input(frame, scroll, &Theme::std()), &mut measure(frame));
+    (laid, rendered)
+}
+
+fn surface_of(root: Node) -> SurfaceDocument {
+    SurfaceDocument {
+        provider_id: ProviderId::new("provider.render"),
+        label: seg("inline"),
+        version: ver(1),
+        title: "inline".into(),
+        root,
+        commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
+    }
+}
+
+fn inline(root: Node, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
+    let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
+    draw(&tree, frame, scroll)
+}
+
+// ---- the text form -----------------------------------------------------------------------
+
+fn hex(c: &Rgba) -> String {
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+}
+
+fn rect_text(r: &thing_core::layout::Rect) -> String {
+    format!("{} {} {} {}", r.x, r.y, r.w, r.h)
+}
+
+fn points(points: &[(f32, f32)]) -> String {
+    points.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" ")
+}
+
+fn line(command: &RenderCommand) -> String {
+    match command {
+        RenderCommand::FillRect { rect, radius, color } => format!("fill {} r{radius} {}", rect_text(rect), hex(color)),
+        RenderCommand::StrokeRect { rect, radius, width, color } => format!("stroke {} r{radius} w{width} {}", rect_text(rect), hex(color)),
+        RenderCommand::Text { origin, run, color } => match run {
+            Run::Glyphs { font, size, glyphs } => {
+                let glyphs: Vec<String> = glyphs.iter().map(|g| format!("{}@{},{}", g.id, g.x, g.y)).collect();
+                format!("text {} {} {} font{} size{size} [{}]", origin.0, origin.1, hex(color), font.0, glyphs.join(" "))
+            }
+            Run::Cells { text, style } => format!(
+                "text {} {} {} cells {text:?} bold={} italic={} underline={}",
+                origin.0,
+                origin.1,
+                hex(color),
+                style.bold,
+                style.italic,
+                style.underline
+            ),
+        },
+        RenderCommand::Image { rect, uri, alt } => format!("image {} {uri:?} {alt:?}", rect_text(rect)),
+        RenderCommand::ClipPush { rect, radius } => format!("clip-push {} r{radius}", rect_text(rect)),
+        RenderCommand::ClipPop => "clip-pop".to_string(),
+        RenderCommand::Polyline { points: p, width, color } => format!("polyline w{width} {} {}", hex(color), points(p)),
+        RenderCommand::Polygon { points: p, color } => format!("polygon {} {}", hex(color), points(p)),
+        RenderCommand::Embed { rect, slot_kind, slot_id } => format!("embed {} {slot_kind:?} {slot_id:?}", rect_text(rect)),
+    }
+}
+
+fn text_form(rendered: &Rendered) -> String {
+    let mut out = String::new();
+    for command in &rendered.commands {
+        out += &line(command);
+        out += "\n";
+    }
+    for d in &rendered.diagnostics {
+        out += &format!("diagnostic {:?} {} {}\n", d.code, d.node.as_ref().map_or("-", |n| n.as_str()), d.detail);
+    }
+    out
+}
+
+// ---- fixtures ----------------------------------------------------------------------------
+
+/// Every surface of a fixture, bound under the fixture's state script and rendered.
+fn fixture_runs(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    set.surfaces
+        .iter()
+        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw(&tree, frame, scroll).1)))
+        .collect()
+}
+
+fn fixture_text(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
+    let mut out = String::new();
+    for (key, run) in fixture_runs(fixture, frame, scroll) {
+        match run {
+            Ok(rendered) => {
+                let mode = if frame.metrics == Metrics::Cells { "cells" } else { "pixels" };
+                out += &format!("surface {key} viewport {}x{} scale {} {mode}\n", frame.viewport.0, frame.viewport.1, frame.scale);
+                assert!(balanced(&rendered.commands), "{key}: clips are balanced");
+                out += &text_form(&rendered);
+            }
+            Err(code) => out += &format!("surface {key} refused {code:?}\n"),
+        }
+    }
+    out
+}
+
+fn stem(fixture: Fixture) -> String {
+    fixture.file_name().trim_end_matches(".surface.cc").to_string()
+}
+
+fn check(fixture: Fixture, suffix: &str, frame: &LayoutFrame, scroll: &ScrollOffsets) {
+    let text = fixture_text(fixture, frame, scroll);
+    golden::check(&golden_dir(), &format!("render-{}{suffix}.txt", stem(fixture)), text.as_bytes());
+}
+
+fn scrolled(node: &str, offset: (f32, f32)) -> ScrollOffsets {
+    let mut scroll = ScrollOffsets::default();
+    scroll.set(nid(node), offset);
+    scroll
+}
+
+#[test]
+fn goldens() {
+    let none = ScrollOffsets::default();
+    for fixture in Fixture::ALL {
+        check(fixture, "", &pixels(1.0), &none);
+    }
+    check(Fixture::F01SwarmDashboard, "-cells", &frame(100.0, 37.0, 1.0, Metrics::Cells), &none);
+    check(Fixture::F05ModalOverlay, "-scale1.5", &pixels(1.5), &none);
+    check(Fixture::F06ScrollList, "-scale1.5", &pixels(1.5), &none);
+    check(Fixture::F06ScrollList, "-scroll1000", &pixels(1.0), &scrolled("root", (0.0, 1000.0)));
+}
+
+#[test]
+fn determinism() {
+    let none = ScrollOffsets::default();
+    for fixture in Fixture::ALL {
+        for frame in [pixels(1.0), pixels(1.5), frame(100.0, 37.0, 1.0, Metrics::Cells)] {
+            let first = fixture_runs(fixture, &frame, &none);
+            let second = fixture_runs(fixture, &frame, &none);
+            let fresh = std::thread::spawn({
+                let none = none.clone();
+                move || fixture_runs(fixture, &frame, &none)
+            })
+            .join()
+            .unwrap();
+            assert_eq!(first, second, "{fixture:?} twice (a second bind of unchanged state included)");
+            assert_eq!(format!("{first:?}"), format!("{fresh:?}"), "{fixture:?} on a fresh thread");
+        }
+    }
+}
+
+// ---- inline trees ------------------------------------------------------------------------
+
+fn plain() -> BoxStyle {
+    let zero = || px(0.0);
+    let auto = || size2(Dimension::Auto, Dimension::Auto);
+    BoxStyle {
+        display: Display::Flex,
+        direction: Direction::Row,
+        wrap: Wrap::NoWrap,
+        gap: size2(zero(), zero()),
+        padding: edges(zero()),
+        margin: edges(zero()),
+        size: auto(),
+        min_size: auto(),
+        max_size: auto(),
+        position: Position::Relative,
+        inset: edges(Dimension::Auto),
+        overflow: Overflow::Visible,
+        align_items: ItemAlign::Stretch,
+        align_self: ItemAlign::Auto,
+        align_content: ContentAlign::Auto,
+        justify_content: ContentAlign::Auto,
+        grow: 0.0,
+        shrink: 1.0,
+        basis: Dimension::Auto,
+        grid_columns: vec![],
+        grid_rows: vec![],
+    }
+}
+
+fn sized(w: f64, h: f64) -> BoxStyle {
+    BoxStyle { size: size2(px(w), px(h)), ..plain() }
+}
+
+fn bx(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Node {
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })
+}
+
+fn flat(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
+    bx(id, style, plain_paint(), children)
+}
+
+fn filled(color: &str) -> Paint {
+    Paint { background: Some(ColorRef::Token(ThemeToken { name: color.into() })), border: None, radius: 0.0 }
+}
+
+fn embed(id: &str, w: f64, h: f64) -> Node {
+    Node::Embed(EmbedNode { common: common(id), slot_kind: "k".into(), slot_id: id.into(), width: w, height: h })
+}
+
+fn overlay(id: &str, anchor: Anchor, modal: bool, children: Vec<Node>) -> Node {
+    Node::Overlay(OverlayNode { common: common(id), anchor, modal, dismiss: command("dismiss"), children })
+}
+
+fn at(node: &str) -> Anchor {
+    Anchor::Node(AnchorNode { node: nid(node) })
+}
+
+fn placed<'a>(rendered: &'a Rendered, id: &str) -> &'a Placed {
+    rendered.placed.iter().find(|p| p.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn xywh(p: &Placed) -> (f32, f32, f32, f32) {
+    (p.rect.x, p.rect.y, p.rect.w, p.rect.h)
+}
+
+/// Clip depth after each command.
+fn depths(commands: &[RenderCommand]) -> Vec<usize> {
+    let mut depth = 0usize;
+    commands
+        .iter()
+        .map(|c| {
+            match c {
+                RenderCommand::ClipPush { .. } => depth += 1,
+                RenderCommand::ClipPop => depth -= 1,
+                _ => {}
+            }
+            depth
+        })
+        .collect()
+}
+
+fn fills(rendered: &Rendered) -> Vec<(f32, f32, f32, f32)> {
+    rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::FillRect { rect, .. } => Some((rect.x, rect.y, rect.w, rect.h)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn balance_is_judged_on_the_sequence() {
+    let push = || RenderCommand::ClipPush { rect: thing_core::layout::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, radius: 0.0 };
+    assert!(balanced(&[]));
+    assert!(balanced(&[push(), push(), RenderCommand::ClipPop, RenderCommand::ClipPop]));
+    assert!(!balanced(&[push()]));
+    assert!(!balanced(&[RenderCommand::ClipPop]));
+    assert!(!balanced(&[RenderCommand::ClipPop, push()]));
+    assert!(!balanced(&[push(), RenderCommand::ClipPop, RenderCommand::ClipPop]));
+}
+
+#[test]
+fn a_clip_closes_before_its_sibling_and_scrollbars_follow_it() {
+    let pane = |id: &str| flat(id, BoxStyle { overflow: Overflow::Clip, ..sized(50.0, 20.0) }, vec![embed(&format!("{id}-e"), 10.0, 10.0)]);
+    let root = flat("root", plain(), vec![pane("a"), pane("b")]);
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    let kinds: Vec<&str> = rendered
+        .commands
+        .iter()
+        .map(|c| match c {
+            RenderCommand::ClipPush { .. } => "push",
+            RenderCommand::ClipPop => "pop",
+            RenderCommand::Embed { .. } => "embed",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["push", "embed", "pop", "push", "embed", "pop"]);
+}
+
+#[test]
+fn scroll_translates_descendants_and_never_the_scroll_node() {
+    let pane = bx("pane", BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 50.0) }, filled("thing.surface"), vec![
+        embed("top", 10.0, 30.0),
+        embed("mid", 10.0, 30.0),
+        embed("low", 10.0, 300.0),
+    ]);
+    let root = flat("root", plain(), vec![pane]);
+    for scale in [1.0f32, 1.5] {
+        let frame = pixels(scale);
+        let (laid, at0) = inline(root.clone(), &frame, &ScrollOffsets::default());
+        let max = laid.nodes.iter().find(|n| n.id.as_str() == "pane").unwrap().max_scroll.unwrap();
+        assert!(max.1 > 100.0);
+        let device = 40.0;
+        let (_, moved) = inline(root.clone(), &frame, &scrolled("pane", (0.0, device)));
+        assert_eq!(xywh(placed(&moved, "pane")), xywh(placed(&at0, "pane")), "the scroll node stays");
+        for id in ["top", "mid", "low"] {
+            let (before, after) = (placed(&at0, id).rect, placed(&moved, id).rect);
+            assert!((after.y - (before.y - device / scale)).abs() < 1e-3, "{id} at scale {scale}");
+            assert_eq!((after.x, after.w, after.h), (before.x, before.w, before.h));
+        }
+        // Its background is the same fill, drawn first; the thumb is the one that moved.
+        assert_eq!(fills(&at0)[0], fills(&moved)[0]);
+        assert_ne!(fills(&at0)[1], fills(&moved)[1], "the thumb follows the offset");
+        // An offset past max_scroll clamps, and an absent or non-scroll id is ignored.
+        let (_, past) = inline(root.clone(), &frame, &scrolled("pane", (0.0, 1e9)));
+        let (_, exact) = inline(root.clone(), &frame, &scrolled("pane", (0.0, max.1)));
+        assert_eq!(past, exact);
+        let (_, other) = inline(root.clone(), &frame, &scrolled("nowhere", (0.0, 40.0)));
+        assert_eq!(other, at0);
+        let (_, neg) = inline(root.clone(), &frame, &scrolled("pane", (-50.0, -50.0)));
+        assert_eq!(neg, at0);
+    }
+}
+
+#[test]
+fn a_row_scrolled_out_is_not_visible() {
+    let pane = flat("pane", BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 50.0) }, vec![
+        embed("top", 10.0, 30.0),
+        embed("mid", 10.0, 30.0),
+        embed("low", 10.0, 300.0),
+    ]);
+    let root = flat("root", plain(), vec![pane]);
+    let (_, rendered) = inline(root, &pixels(1.0), &scrolled("pane", (0.0, 100.0)));
+    assert_eq!(placed(&rendered, "top").visible, None);
+    assert_eq!(placed(&rendered, "mid").visible, None);
+    assert!(placed(&rendered, "low").visible.is_some());
+    assert!(placed(&rendered, "pane").visible.is_some());
+    // Half in view: cut by the pane's padding box.
+    let (_, half) = inline(
+        flat("root", plain(), vec![flat("pane", BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 50.0) }, vec![embed("top", 10.0, 30.0), embed("low", 10.0, 300.0)])]),
+        &pixels(1.0),
+        &scrolled("pane", (0.0, 20.0)),
+    );
+    let visible = placed(&half, "top").visible.unwrap();
+    assert_eq!((visible.y, visible.h), (0.0, 10.0));
+}
+
+#[test]
+fn clamp_holds_both_ends_and_refuses_nan() {
+    assert_eq!(clamp((5.0, 5.0), (10.0, 10.0)), (5.0, 5.0));
+    assert_eq!(clamp((-5.0, 50.0), (10.0, 10.0)), (0.0, 10.0));
+    assert_eq!(clamp((f32::NAN, f32::INFINITY), (10.0, 10.0)), (0.0, 10.0));
+    assert_eq!(clamp((5.0, 5.0), (0.0, f32::NAN)), (0.0, 0.0));
+}
+
+/// A scroll pane holding a target a popup is anchored to, with a popup inside the popup and a
+/// popup on the viewport.
+fn popup_tree() -> Node {
+    let pane = flat("pane", BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(200.0, 100.0) }, vec![
+        embed("spacer", 10.0, 30.0),
+        bx("target", sized(50.0, 20.0), filled("thing.surface"), vec![]),
+        embed("tall", 10.0, 400.0),
+    ]);
+    flat("root", plain(), vec![
+        pane,
+        overlay("pop", at("target"), false, vec![bx("pop-box", sized(20.0, 10.0), filled("thing.control.fill"), vec![])]),
+        overlay("deeper", at("pop-box"), false, vec![bx("deep-box", sized(5.0, 5.0), filled("thing.control.accent"), vec![])]),
+        overlay("fixed", Anchor::Viewport, false, vec![bx("fixed-box", sized(8.0, 8.0), filled("thing.control.accent"), vec![])]),
+    ])
+}
+
+#[test]
+fn an_overlay_anchored_in_a_scroll_box_follows_the_scroll_and_is_not_clipped() {
+    for scale in [1.0f32, 2.0] {
+        let frame = pixels(scale);
+        let (_, at0) = inline(popup_tree(), &frame, &ScrollOffsets::default());
+        let device = 20.0;
+        let (_, moved) = inline(popup_tree(), &frame, &scrolled("pane", (0.0, device)));
+        let up = device / scale;
+        for id in ["target", "pop", "pop-box", "deeper", "deep-box"] {
+            assert!((placed(&moved, id).rect.y - (placed(&at0, id).rect.y - up)).abs() < 1e-3, "{id} moves with the anchor's scroll ancestor at scale {scale}");
+            assert_eq!(placed(&moved, id).rect.x, placed(&at0, id).rect.x);
+        }
+        // The anchor's own scroll does not move the anchor: pop sits on target.
+        assert_eq!(xywh(placed(&moved, "pop")), xywh(placed(&moved, "target")));
+        // A viewport overlay does not move.
+        assert_eq!(xywh(placed(&moved, "fixed-box")), xywh(placed(&at0, "fixed-box")));
+        // Not clipped by the box: every clip is closed before the first overlay command.
+        let first = moved.commands.iter().position(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == Theme::std().color("thing.control.fill").unwrap())).unwrap();
+        assert_eq!(depths(&moved.commands)[first], 0);
+        assert!(balanced(&moved.commands));
+        assert!(placed(&moved, "pop-box").visible.is_some());
+    }
+}
+
+#[test]
+fn overlays_paint_after_the_main_tree_and_the_scrim_precedes_its_content() {
+    let root = flat("root", plain(), vec![
+        overlay("modal", Anchor::Viewport, true, vec![bx("dialog", sized(40.0, 20.0), filled("thing.control.fill"), vec![])]),
+        bx("main", sized(30.0, 30.0), filled("thing.surface"), vec![]),
+    ]);
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    let theme = Theme::std();
+    let colors: Vec<Rgba> = rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::FillRect { color, .. } => Some(color.clone()),
+            _ => None,
+        })
+        .collect();
+    let expect: Vec<Rgba> = ["thing.surface", "thing.scrim", "thing.control.fill"].iter().map(|n| theme.color(n).unwrap()).collect();
+    assert_eq!(colors, expect);
+    let scrim = fills(&rendered)[1];
+    assert_eq!(scrim, (0.0, 0.0, 800.0, 600.0));
+}
+
+#[test]
+fn diagnostics_inside_an_overlay_reach_the_frame() {
+    let bad = Paint { background: Some(ColorRef::Token(ThemeToken { name: "nope".into() })), border: None, radius: 0.0 };
+    let invalid = BoxStyle { padding: edges(px(-3.0)), ..plain() };
+    let root = flat("root", plain(), vec![overlay("pop", Anchor::Viewport, false, vec![bx("inside", invalid, bad, vec![])])]);
+    let (laid, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    assert!(laid.diagnostics.iter().any(|d| d.code == Code::StyleValueInvalid && d.node.as_ref().map(|n| n.as_str()) == Some("inside")));
+    let codes: Vec<(Code, &str)> = rendered.diagnostics.iter().map(|d| (d.code, d.node.as_ref().unwrap().as_str())).collect();
+    assert_eq!(codes, [(Code::StyleValueInvalid, "inside"), (Code::ThemeTokenUnknown, "inside")]);
+    assert_eq!(rendered.diagnostics[1].detail, "nope");
+}
+
+#[test]
+fn scale_divides_device_coordinates() {
+    let none = ScrollOffsets::default();
+    let tree = |scale: f32| {
+        let set = Fixture::F05ModalOverlay.load();
+        let mut state = MemState::from_fixture(Fixture::F05ModalOverlay);
+        state::script(Fixture::F05ModalOverlay, &mut state);
+        let bound = bind(&mut state, &set.surfaces[0]).unwrap();
+        draw(&bound, &pixels(scale), &none)
+    };
+    let (laid, rendered) = tree(1.5);
+    assert_eq!(rendered.placed.len(), laid.nodes.len());
+    for (node, placed) in laid.nodes.iter().zip(&rendered.placed) {
+        assert_eq!(node.id, placed.id);
+        assert_eq!(xywh(placed), (node.rect.x / 1.5, node.rect.y / 1.5, node.rect.w / 1.5, node.rect.h / 1.5), "{}", node.id.as_str());
+    }
+    // The dialog's fill is its border box in logical px.
+    let dialog = placed(&rendered, "dialog");
+    assert!(fills(&rendered).contains(&xywh(dialog)));
+}
+
+#[test]
+fn an_unknown_token_is_the_visible_fallback_and_named_once() {
+    let root = flat("root", plain(), vec![
+        bx("b", sized(10.0, 10.0), filled("thing.nope"), vec![]),
+        Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false }),
+    ]);
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    let magenta = Rgba { r: 255, g: 0, b: 255, a: 255 };
+    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == magenta)));
+    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::Text { color, .. } if *color == magenta)));
+    let named: Vec<(&str, &str)> = rendered.diagnostics.iter().map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str())).collect();
+    assert_eq!(named, [("b", "thing.nope"), ("t", "nope-style")]);
+    assert!(rendered.diagnostics.iter().all(|d| d.code == Code::ThemeTokenUnknown));
+}
+
+#[test]
+fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
+    let root = flat("root", BoxStyle { padding: edges(px(5.0)), direction: Direction::Column, ..plain() }, vec![Node::Text(TextNode {
+        common: common("t"),
+        content: lit_text("abcdefghij"),
+        style_token: "body".into(),
+        wrap: true,
+        max_lines: None,
+        selectable: false,
+    })]);
+    let width = BoxStyle { size: size2(px(34.0), Dimension::Auto), ..plain() };
+    let root = if let Node::Box(mut b) = root { b.style.size = width.size; Node::Box(b) } else { unreachable!() };
+    let (_, rendered) = inline(root.clone(), &pixels(1.0), &ScrollOffsets::default());
+    let t = xywh(placed(&rendered, "t"));
+    let lines: Vec<(f32, f32, String)> = rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => Some((origin.0, origin.1, glyphs.iter().map(|g| char::from_u32(g.id).unwrap()).collect())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, [(t.0, t.1, "abc".into()), (t.0, t.1 + 16.0, "def".into()), (t.0, t.1 + 32.0, "ghi".into()), (t.0, t.1 + 48.0, "j".into())]);
+    assert_eq!(t.3, 64.0, "layout sized the leaf for the lines the engine returns");
+    // Cells: the line's characters, one row each.
+    let cells = frame(20.0, 10.0, 1.0, Metrics::Cells);
+    let root = if let Node::Box(mut b) = root { b.style.size = size2(px(5.0), Dimension::Auto); b.style.padding = edges(px(0.0)); Node::Box(b) } else { unreachable!() };
+    let (_, rendered) = inline(root, &cells, &ScrollOffsets::default());
+    let texts: Vec<(f32, f32, String)> = rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, run: Run::Cells { text, .. }, .. } => Some((origin.0, origin.1, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, [(0.0, 0.0, "abcde".into()), (0.0, 1.0, "fghij".into())]);
+}
+
+#[test]
+fn leaves_draw_what_this_cut_owns() {
+    let error_text = Node::Text(TextNode { common: common("e"), content: TextSource::Bound(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false });
+    let use_node = Node::Use(UseNode {
+        common: common("u"),
+        composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
+        args: vec![],
+    });
+    let root = flat("root", BoxStyle { direction: Direction::Column, ..plain() }, vec![error_text, use_node, embed("x", 20.0, 10.0)]);
+    let (laid, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    let theme = Theme::std();
+    let u = placed(&rendered, "u");
+    assert!(u.rect.w >= 16.0 && u.rect.h >= 16.0, "a Use placeholder is visible: {:?}", u.rect);
+    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == theme.color("thing.placeholder").unwrap())));
+    let strokes = rendered.commands.iter().filter(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == theme.color("thing.error").unwrap())).count();
+    assert!(strokes >= 1);
+    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::Embed { slot_id, .. } if slot_id == "x")));
+    assert_eq!(rendered.placed.len(), laid.nodes.len());
+}
+
+#[test]
+fn an_oversize_asset_extent_through_bind_is_an_invalid_measure_and_renders() {
+    let provider = ProviderId::new("provider.render");
+    let catalog = AssetCatalog {
+        provider_id: provider.clone(),
+        catalog_id: seg("icons"),
+        version: ver(1),
+        assets: vec![AssetEntry { id: "huge".into(), media_type: "image/png".into(), uri: "asset://huge".into(), width: count(4_000_000), height: count(10) }],
+    };
+    let mut state = MemState::new();
+    state.put(&provider, &catalog);
+    let picture = Node::Image(ImageNode { common: common("pic"), catalog: "icons".into(), asset: "huge".into(), fit: ImageFit::Contain, alt: lit_text("alt") });
+    let tree = bind(&mut state, &surface_of(flat("root", BoxStyle { direction: Direction::Column, ..plain() }, vec![picture, embed("after", 10.0, 10.0)]))).unwrap();
+    let (laid, rendered) = draw(&tree, &pixels(1.0), &ScrollOffsets::default());
+    let invalid: Vec<&str> = laid.diagnostics.iter().filter(|d| d.code == Code::StyleValueInvalid).map(|d| d.detail.as_str()).collect();
+    assert_eq!(invalid, ["measure"]);
+    assert_eq!(rendered.diagnostics, laid.diagnostics);
+    assert!(balanced(&rendered.commands));
+    assert!(placed(&rendered, "after").rect.w == 10.0);
+}
+
+#[test]
+fn random_documents_render_without_panic_balanced_and_equal() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, f64::NAN];
+    let overflows = [Overflow::Visible, Overflow::Clip, Overflow::Scroll];
+    let tokens = ["thing.surface", "thing.error", "unknown", "thing.scrim"];
+    for round in 0..300u64 {
+        let mut counter = 0u32;
+        let mut generated: Vec<String> = Vec::new();
+        fn grow(depth: u32, next: &mut dyn FnMut() -> u64, counter: &mut u32, generated: &mut Vec<String>, sizes: &[f64], overflows: &[Overflow], tokens: &[&str]) -> Node {
+            *counter += 1;
+            let id = format!("n{counter}");
+            generated.push(id.clone());
+            let pick = next();
+            match (pick % 7, depth) {
+                (0, _) => embed(&id, sizes[(next() % 10) as usize], sizes[(next() % 10) as usize]),
+                (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false }),
+                (2, d) if d < 3 => {
+                    let anchor = if next() % 2 == 0 { Anchor::Viewport } else { at(&generated[(next() % generated.len() as u64) as usize]) };
+                    let children = (0..(next() % 3)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
+                    overlay(&id, anchor, next() % 2 == 0, children)
+                }
+                (_, d) if d < 4 => {
+                    let mut style = BoxStyle { overflow: overflows[(next() % 3) as usize].clone(), ..plain() };
+                    style.size = size2(px(sizes[(next() % 10) as usize]), px(sizes[(next() % 10) as usize]));
+                    style.padding = edges(px(sizes[(next() % 10) as usize].min(40.0)));
+                    style.direction = if next() % 2 == 0 { Direction::Row } else { Direction::Column };
+                    let paint = Paint {
+                        background: (next() % 2 == 0).then(|| ColorRef::Token(ThemeToken { name: tokens[(next() % 4) as usize].into() })),
+                        border: (next() % 3 == 0).then(|| Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 4 }), width: sizes[(next() % 10) as usize] }),
+                        radius: sizes[(next() % 10) as usize],
+                    };
+                    let children = (0..(next() % 4)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
+                    bx(&id, style, paint, children)
+                }
+                _ => embed(&id, 3.0, 3.0),
+            }
+        }
+        let root = grow(0, &mut next, &mut counter, &mut generated, &sizes, &overflows, &tokens);
+        let ids = generated.clone();
+        let mut scroll = ScrollOffsets::default();
+        for id in &ids {
+            if next() % 3 != 0 {
+                continue;
+            }
+            scroll.set(nid(id), ((next() % 400) as f32 - 100.0, [f32::NAN, 1e30, 30.0, 400.0][(next() % 4) as usize]));
+        }
+        let frame = [pixels(1.0), pixels(1.5), pixels(2.0), frame(80.0, 30.0, 1.0, Metrics::Cells)][(round % 4) as usize];
+        let Ok(tree) = bind(&mut MemState::new(), &surface_of(root)) else { continue };
+        let Ok(laid) = layout(&tree, &frame, &mut measure(&frame)) else { continue };
+        let theme = Theme::std();
+        let first = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
+        let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
+        assert_eq!(first, second, "round {round}");
+        assert!(balanced(&first.commands), "round {round}");
+        assert_eq!(first.placed.len(), laid.nodes.len());
+    }
+}
+
+#[test]
+fn a_clip_is_the_padding_box_and_its_radius_the_radius_less_the_border() {
+    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 9, g: 8, b: 7, a: 6 }), width: 3.0 }), radius: 10.0 };
+    let root = flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, paint.clone(), vec![embed("e", 5.0, 5.0)])]);
+    let (_, rendered) = inline(root.clone(), &pixels(2.0), &ScrollOffsets::default());
+    let pane = placed(&rendered, "pane").rect;
+    let stroke = RenderCommand::StrokeRect { rect: pane, radius: 10.0, width: 3.0, color: paint.border.as_ref().unwrap().color_literal() };
+    let clip = RenderCommand::ClipPush { rect: thing_core::layout::Rect { x: pane.x + 3.0, y: pane.y + 3.0, w: pane.w - 6.0, h: pane.h - 6.0 }, radius: 7.0 };
+    assert_eq!(&rendered.commands[..2], [stroke, clip]);
+    // A radius the border swallows leaves a square clip.
+    let mut square = paint;
+    square.radius = 2.0;
+    let (_, rendered) = inline(flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, square, vec![])]), &pixels(1.0), &ScrollOffsets::default());
+    assert!(matches!(rendered.commands[1], RenderCommand::ClipPush { radius, .. } if radius == 0.0));
+}
+
+trait Literal {
+    fn color_literal(&self) -> Rgba;
+}
+
+impl Literal for Border {
+    fn color_literal(&self) -> Rgba {
+        match &self.color {
+            ColorRef::Rgba(rgba) => rgba.clone(),
+            ColorRef::Token(_) => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn a_scrollbar_is_one_cell_thick_in_cells_and_the_theme_thickness_in_pixels() {
+    let pane = || flat("root", BoxStyle { overflow: Overflow::Scroll, ..sized(10.0, 5.0) }, vec![embed("e", 5.0, 20.0)]);
+    let (_, cells) = inline(pane(), &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+    assert_eq!(fills(&cells).iter().map(|f| f.2).collect::<Vec<_>>(), [1.0]);
+    let (_, device) = inline(pane(), &pixels(2.0), &ScrollOffsets::default());
+    assert_eq!(fills(&device).iter().map(|f| f.2).collect::<Vec<_>>(), [Theme::std().scrollbar]);
+}
