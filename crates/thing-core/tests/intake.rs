@@ -66,7 +66,7 @@ impl Rig {
     }
 
     fn apply(&mut self, change: Change) -> Vec<Diagnostic> {
-        self.resolver.apply(&change, &mut self.state, &mut self.ledger)
+        self.resolver.apply(&change, &mut self.state, &mut self.ledger).diagnostics
     }
 
     fn offer(&mut self, document: &SurfaceDocument) -> Vec<Diagnostic> {
@@ -148,8 +148,11 @@ fn a_surface_that_fails_to_resolve_leaves_the_last_good_tree_displayed() {
     let bad = surface("main", 2, vec![command_button("go", "undeclared")]);
     assert_eq!(codes(&rig.offer(&bad)), vec![Code::UndeclaredCommand]);
     assert_eq!(rig.title(&key).as_deref(), Some("main v1"));
-    // The refused version was offered: it is stale now, not tried again.
-    assert_eq!(codes(&rig.offer(&bad)), vec![Code::StaleVersionIgnored]);
+    // The refused version was offered: it is stale now, not tried again. (The same document again is
+    // a replay and is silent.)
+    assert!(rig.offer(&bad).is_empty());
+    let other = surface("main", 2, vec![command_button("go", "also-undeclared")]);
+    assert_eq!(codes(&rig.offer(&other)), vec![Code::StaleVersionIgnored]);
     assert_eq!(rig.title(&key).as_deref(), Some("main v1"));
 
     assert!(rig.offer(&surface("main", 3, vec![])).is_empty());
@@ -177,7 +180,9 @@ fn a_refused_surface_keeps_the_held_tree_and_is_not_a_delete() {
     assert_eq!(diagnostics[0].surface, key);
     assert_eq!(rig.title(&key).as_deref(), Some("main v1"));
     // The version it was refused at was never taken: the same version is still the highest.
-    assert_eq!(codes(&rig.offer(&v1)), vec![Code::StaleVersionIgnored]);
+    assert!(rig.offer(&v1).is_empty(), "the same document again is a replay");
+    let other = surface("main", 1, vec![command_button("go", "go")]);
+    assert_eq!(codes(&rig.offer(&other)), vec![Code::StaleVersionIgnored]);
 }
 
 
@@ -285,4 +290,41 @@ fn a_deleted_surface_keeps_its_version_as_a_tombstone() {
     let (mut rig, key) = rig_after_delete();
     assert!(rig.offer(&surface("main", 4, vec![])).is_empty());
     assert_eq!(rig.title(&key).as_deref(), Some("main v4"));
+}
+
+#[test]
+fn intake_lists_each_tree_a_change_replaced_or_dropped_and_not_a_failed_resolve() {
+    let mut rig = Rig::new();
+    let v1 = surface("main", 1, vec![]);
+    let key = v1.record_key();
+    let offer = |rig: &mut Rig, document: &SurfaceDocument| {
+        let change = Change::Upsert(Entry { address: surface_address(document), record: Record::Surface(document.clone()) });
+        rig.resolver.apply(&change, &mut rig.state, &mut rig.ledger).changed
+    };
+    assert_eq!(offer(&mut rig, &v1), vec![(key.clone(), true)]);
+    let bad = surface("main", 2, vec![command_button("go", "undeclared")]);
+    assert_eq!(offer(&mut rig, &bad), vec![]);
+    assert_eq!(offer(&mut rig, &v1), vec![]);
+    let gone = rig.resolver.apply(&Change::Delete(surface_address(&v1)), &mut rig.state, &mut rig.ledger);
+    assert_eq!(gone.changed, vec![(key.clone(), false)]);
+    let again = rig.resolver.apply(&Change::Delete(surface_address(&v1)), &mut rig.state, &mut rig.ledger);
+    assert_eq!(again.changed, vec![]);
+}
+
+#[test]
+fn forget_releases_the_interests_and_leaves_no_tombstone() {
+    let mut rig = Rig::new();
+    let with_use = surface("main", 1, vec![use_of("u", "card")]);
+    rig.put(&composition("card", "body"));
+    rig.offer(&with_use);
+    let key = with_use.record_key();
+    assert!(rig.resolver.tree(&key).is_some());
+    let held = rig.ledger.readers(&Interest::Record(comp_address("card")));
+    assert_eq!(held, 1);
+    rig.resolver.forget(&key, &mut rig.state, &mut rig.ledger);
+    assert!(rig.resolver.tree(&key).is_none());
+    assert_eq!(rig.ledger.readers(&Interest::Record(comp_address("card"))), 0);
+    // Not a tombstone: the same version is taken again.
+    assert!(rig.offer(&with_use).is_empty());
+    assert!(rig.resolver.tree(&key).is_some());
 }

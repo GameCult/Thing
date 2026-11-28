@@ -1,0 +1,490 @@
+//! The frame entry: Core::frame equals the stages composed by hand, and keeps its promises
+//! about the port, the last good frame and the room it is given.
+
+use thing_contract::*;
+use thing_core::bind::Binder;
+use thing_core::diagnostic::Code;
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
+use thing_core::layout::{LayoutFrame, Metrics, layout};
+use thing_core::port::{Address, Ledger};
+use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, render};
+use thing_core::resolve::{Limits, resolve};
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_testkit::build::*;
+use thing_testkit::fixture::Fixture;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::mem_state::{Call, MemState};
+use thing_testkit::state::{self, Swarm};
+
+const PROVIDER: &str = "provider.frame";
+
+fn measure(metrics: Metrics) -> FixedMeasure {
+    match metrics {
+        Metrics::Pixels => FixedMeasure::pixels(),
+        Metrics::Cells => FixedMeasure::cells(),
+    }
+}
+
+fn fresh(metrics: Metrics) -> Core {
+    Core::new(Config::new(metrics), Box::new(measure(metrics)))
+}
+
+fn input(viewport: (f32, f32), scale: f32) -> FrameInput {
+    FrameInput { now: Timestamp(0), viewport, scale, events: vec![] }
+}
+
+fn run(core: &mut Core, state: &mut MemState, input: FrameInput) -> FrameOutput {
+    core.frame(input, Ports { state })
+}
+
+fn show(core: &mut Core, document: &SurfaceDocument) {
+    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+}
+
+fn world(fixture: Fixture) -> MemState {
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    state
+}
+
+/// The commands of the stages composed by hand, as tests/render.rs composes them.
+fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), scale: f32, metrics: Metrics) -> Vec<RenderCommand> {
+    let limits = Limits::default();
+    let tree = resolve(document, state, &limits).tree.expect("resolves");
+    let mut binder = Binder::new(limits);
+    binder.bind(tree, state, &mut Ledger::new());
+    let bound = binder.tree(&document.record_key()).expect("bound");
+    let frame = LayoutFrame { viewport, scale, metrics };
+    let laid = layout(bound, &frame, &mut measure(metrics)).unwrap();
+    let scroll = ScrollOffsets::default();
+    let theme = Theme::std();
+    let input = RenderInput { scale, metrics, viewport, scroll: &scroll, theme: &theme };
+    render(bound, &laid, &input, &mut measure(metrics)).commands
+}
+
+fn inline(version: i64, root: Node) -> SurfaceDocument {
+    SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("main"),
+        version: ver(version),
+        title: "frame".into(),
+        root,
+        commands: vec![],
+    }
+}
+
+fn say(version: i64, words: &str) -> SurfaceDocument {
+    inline(version, boxed("root", vec![text("words", words)]))
+}
+
+fn surface_address(document: &SurfaceDocument) -> Address {
+    Address {
+        provider: document.provider_id.clone(),
+        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+        key: RecordKey::new(document.record_key()),
+    }
+}
+
+fn codes(output: &FrameOutput) -> Vec<Code> {
+    output.diagnostics.iter().map(|diagnostic| diagnostic.code).collect()
+}
+
+fn count(state: &MemState, wanted: impl Fn(&Call) -> bool) -> usize {
+    state.calls().iter().filter(|call| wanted(call)).count()
+}
+
+#[test]
+fn pipeline_equals_the_stages() {
+    let cells = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
+    let mut state = world(Fixture::F01SwarmDashboard);
+    let mut one = fresh(Metrics::Cells);
+    show(&mut one, &cells);
+    let output = run(&mut one, &mut state, input((100.0, 37.0), 1.0));
+    let expected = staged(&cells, &mut world(Fixture::F01SwarmDashboard), (100.0, 37.0), 1.0, Metrics::Cells);
+    assert!(!expected.is_empty());
+    assert_eq!(output.commands, expected);
+    assert_eq!(output.next_wake, None);
+
+    let list = Fixture::F06ScrollList.load().surfaces.remove(0);
+    let mut state = world(Fixture::F06ScrollList);
+    let mut two = fresh(Metrics::Pixels);
+    show(&mut two, &list);
+    let output = run(&mut two, &mut state, input((800.0, 600.0), 1.5));
+    let expected = staged(&list, &mut world(Fixture::F06ScrollList), (800.0, 600.0), 1.5, Metrics::Pixels);
+    assert!(!expected.is_empty());
+    assert_eq!(output.commands, expected);
+}
+
+#[test]
+fn an_idle_frame_draws_the_same_and_drains_once() {
+    let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
+    let mut state = world(Fixture::F01SwarmDashboard);
+    let mut core = fresh(Metrics::Cells);
+    show(&mut core, &document);
+    let first = run(&mut core, &mut state, input((100.0, 37.0), 1.0));
+    assert_eq!(count(&state, |call| *call == Call::Drain), 1);
+    let before = state.calls().len();
+    let second = run(&mut core, &mut state, input((100.0, 37.0), 1.0));
+    assert_eq!(second.commands, first.commands);
+    assert_eq!(state.calls()[before..], [Call::Drain]);
+}
+
+#[test]
+fn show_holds_the_interest_before_it_reads_and_draws_when_published() {
+    let document = say(1, "hello");
+    let mut state = MemState::new();
+    let mut core = fresh(Metrics::Cells);
+    show(&mut core, &document);
+    let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
+    assert_eq!(output.commands, vec![]);
+    assert_eq!(output.diagnostics, vec![]);
+    let address = surface_address(&document);
+    let calls = state.calls();
+    let subscribe = calls.iter().position(|call| matches!(call, Call::Subscribe(interest) if interest.matches(&address))).expect("subscribed");
+    let read = calls.iter().position(|call| *call == Call::Read(address.clone())).expect("read");
+    assert!(subscribe < read, "{calls:?}");
+
+    state.put(&document.provider_id, &document);
+    let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
+    assert_eq!(output.commands, staged(&document, &mut MemState::new(), (40.0, 5.0), 1.0, Metrics::Cells));
+    assert!(!output.commands.is_empty());
+}
+
+#[test]
+fn a_republish_replaces_the_picture_and_a_delete_empties_it() {
+    let v1 = say(1, "first");
+    let v2 = say(2, "second");
+    let mut state = MemState::new();
+    state.put(&v1.provider_id, &v1);
+    let mut core = fresh(Metrics::Cells);
+    show(&mut core, &v1);
+    let at = (40.0, 5.0);
+    let first = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(first.commands, staged(&v1, &mut MemState::new(), at, 1.0, Metrics::Cells));
+
+    state.put(&v2.provider_id, &v2);
+    let second = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(second.commands, staged(&v2, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_ne!(second.commands, first.commands);
+    assert_eq!(codes(&second), vec![]);
+
+    // The same record delivered again is not news.
+    state.put(&v2.provider_id, &v2);
+    let again = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(codes(&again), vec![]);
+    assert_eq!(again.commands, second.commands);
+
+    // A different document at the held version is refused and the held one stays.
+    let other = say(2, "impostor");
+    state.put(&other.provider_id, &other);
+    let stale = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(codes(&stale), vec![Code::StaleVersionIgnored]);
+    assert_eq!(stale.commands, second.commands);
+
+    state.delete(&surface_address(&v2));
+    let gone = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(gone.commands, vec![]);
+}
+
+#[test]
+fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
+    let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
+    let mut state = world(Fixture::F01SwarmDashboard);
+    let mut core = fresh(Metrics::Cells);
+    show(&mut core, &document);
+    let at = (100.0, 37.0);
+    let before = run(&mut core, &mut state, input(at, 1.0));
+
+    let summary = Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.93 };
+    state.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    let after = run(&mut core, &mut state, input(at, 1.0));
+    let mut moved = world(Fixture::F01SwarmDashboard);
+    moved.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    assert_eq!(after.commands, staged(&document, &mut moved, at, 1.0, Metrics::Cells));
+    assert_ne!(after.commands, before.commands);
+
+    // f09: the surface is published first and its composition after.
+    let stack = Fixture::F09CompositionStack.load();
+    let surface = stack.surfaces[0].clone();
+    let mut state = MemState::new();
+    state.put(&surface.provider_id, &surface);
+    for (key, record) in state::swarm_records() {
+        state.put_state(&ProviderId::new("provider.stack"), key, &record);
+    }
+    let mut late = fresh(Metrics::Cells);
+    show(&mut late, &surface);
+    let placeholder = run(&mut late, &mut state, input(at, 1.0));
+    assert!(codes(&placeholder).contains(&Code::UnresolvedUse), "{:?}", codes(&placeholder));
+    for composition in &stack.compositions {
+        state.put(&ProviderId::new(composition.publisher.clone()), composition);
+    }
+    let resolved = run(&mut late, &mut state, input(at, 1.0));
+    let mut full = MemState::from_fixture(Fixture::F09CompositionStack);
+    for (key, record) in state::swarm_records() {
+        full.put_state(&ProviderId::new("provider.stack"), key, &record);
+    }
+    assert_eq!(resolved.commands, staged(&surface, &mut full, at, 1.0, Metrics::Cells));
+    assert_ne!(resolved.commands, placeholder.commands);
+}
+
+#[test]
+fn no_room_draws_nothing_without_a_diagnostic_and_the_next_frame_draws_again() {
+    let document = say(1, "room");
+    let mut state = MemState::new();
+    state.put(&document.provider_id, &document);
+    let mut core = fresh(Metrics::Cells);
+    show(&mut core, &document);
+    let first = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
+    assert!(!first.commands.is_empty());
+    let cramped = run(&mut core, &mut state, input((0.0, 37.0), 1.0));
+    assert_eq!(cramped.commands, vec![]);
+    assert_eq!(cramped.diagnostics, vec![]);
+    let again = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
+    assert_eq!(again.commands, first.commands);
+}
+
+#[test]
+fn a_layout_past_the_precision_bound_keeps_the_last_good_frame() {
+    let good = say(1, "fits");
+    // Two boxes side by side that together reach past the bound: neither alone is refused.
+    let slab = |id: &str| match boxed(id, vec![]) {
+        Node::Box(mut slab) => {
+            slab.style.size = size2(px(1_500_000.0), px(10.0));
+            Node::Box(slab)
+        }
+        other => other,
+    };
+    let mut wide = inline(2, boxed("root", vec![slab("left"), slab("right")]));
+    if let Node::Box(root) = &mut wide.root {
+        root.style.direction = Direction::Row;
+    }
+    let mut state = MemState::new();
+    state.put(&good.provider_id, &good);
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &good);
+    let first = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
+    assert!(!first.commands.is_empty());
+    state.put(&wide.provider_id, &wide);
+    let refused = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
+    assert_eq!(refused.commands, first.commands);
+    assert_eq!(codes(&refused), vec![Code::LayoutOutOfRange]);
+}
+
+fn every_event() -> Vec<InputEvent> {
+    let modifiers = Modifiers { shift: true, ctrl: false, alt: true, meta: false };
+    let at = (3.5, 2.5);
+    vec![
+        InputEvent::Key { key: Key::Char('A'), modifiers, repeat: false },
+        InputEvent::Key { key: Key::F(5), modifiers: Modifiers::default(), repeat: true },
+        InputEvent::Text("hi".into()),
+        InputEvent::Compose { text: "か".into(), cursor: Some((0, 3)) },
+        InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers },
+        InputEvent::PointerMove { at, modifiers },
+        InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers },
+        InputEvent::PointerCancel,
+        InputEvent::Wheel { at, delta: (0.0, 1.0), unit: WheelUnit::Lines, modifiers },
+        InputEvent::Focus(false),
+    ]
+}
+
+#[test]
+fn this_cut_routes_no_input_event() {
+    let document = Fixture::F06ScrollList.load().surfaces.remove(0);
+    let at = (800.0, 600.0);
+    let (mut quiet_state, mut busy_state) = (world(Fixture::F06ScrollList), world(Fixture::F06ScrollList));
+    let (mut quiet, mut busy) = (fresh(Metrics::Pixels), fresh(Metrics::Pixels));
+    show(&mut quiet, &document);
+    show(&mut busy, &document);
+    let plain = run(&mut quiet, &mut quiet_state, input(at, 1.0));
+    let mut with_events = input(at, 1.0);
+    with_events.events = every_event();
+    let output = run(&mut busy, &mut busy_state, with_events);
+    assert_eq!(output, plain);
+    assert_eq!(busy_state.calls(), quiet_state.calls());
+}
+
+#[test]
+fn showing_another_surface_releases_the_first() {
+    let (a, b) = (say(1, "alpha"), {
+        let mut b = say(1, "beta");
+        b.label = seg("other");
+        b
+    });
+    let mut state = MemState::new();
+    state.put(&a.provider_id, &a);
+    state.put(&b.provider_id, &b);
+    let mut core = fresh(Metrics::Cells);
+    let at = (40.0, 5.0);
+    show(&mut core, &a);
+    let first = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(count(&state, |call| matches!(call, Call::Unsubscribe(_))), 0);
+    show(&mut core, &b);
+    let second = run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(count(&state, |call| matches!(call, Call::Unsubscribe(_))), 1);
+    assert_eq!(second.commands, staged(&b, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_ne!(second.commands, first.commands);
+}
+
+/// A random box tree: sizes from a hostile list (zero, negative, NaN, past the bound), scroll and
+/// clip boxes, texts.
+fn random_node(next: &mut dyn FnMut() -> u64, id: &mut u32, depth: u32) -> Node {
+    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, f64::NAN];
+    *id += 1;
+    let name = format!("n{id}");
+    if depth == 0 || next() % 4 == 0 {
+        return text(&name, &format!("text {id}"));
+    }
+    let Node::Box(mut node) = boxed(&name, vec![]) else { unreachable!() };
+    node.style.size = size2(px(sizes[(next() % 10) as usize]), px(sizes[(next() % 10) as usize]));
+    node.style.direction = if next() % 2 == 0 { Direction::Row } else { Direction::Column };
+    node.style.overflow = [Overflow::Visible, Overflow::Clip, Overflow::Scroll][(next() % 3) as usize].clone();
+    let children = next() % 4;
+    node.children = (0..children).map(|_| random_node(next, id, depth - 1)).collect();
+    Node::Box(node)
+}
+
+/// Fixed seeds for reproducibility, plus `THING_FRAME_SEED` when set; a failure names its seed.
+#[test]
+fn random_documents_and_inputs_never_panic_and_the_frame_is_deterministic() {
+    let mut seeds = vec![0x9E37_79B9_7F4A_7C15u64, 0xD1B5_4A32_D192_ED03, 0x2545_F491_4F6C_DD1D, 7];
+    if let Some(extra) = std::env::var("THING_FRAME_SEED").ok().and_then(|v| v.parse().ok()) {
+        seeds.push(extra);
+    }
+    for seed in seeds {
+        random_run(seed);
+    }
+}
+
+fn random_run(mut seed: u64) {
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let rooms = [(100.0, 37.0), (0.0, 0.0), (-5.0, 10.0), (f32::NAN, 4.0), (f32::INFINITY, 4.0), (800.0, 600.0), (1e9, 1e9), (1.0, 1.0)];
+    let scales = [1.0, 1.5, 0.0, -1.0, f32::NAN, f32::INFINITY, 1e6, 2.0];
+    for metrics in [Metrics::Pixels, Metrics::Cells] {
+        let (mut left, mut right) = (fresh(metrics), fresh(metrics));
+        let (mut left_state, mut right_state) = (MemState::new(), MemState::new());
+        let mut shown = false;
+        for round in 0..200i64 {
+            if next() % 9 != 0 {
+                let mut id = 0;
+                let document = inline(round + 1, random_node(&mut next, &mut id, 4));
+                if !shown {
+                    show(&mut left, &document);
+                    show(&mut right, &document);
+                    shown = true;
+                }
+                left_state.put(&document.provider_id, &document);
+                right_state.put(&document.provider_id, &document);
+            } else if shown {
+                let address = surface_address(&inline(1, boxed("root", vec![])));
+                left_state.delete(&address);
+                right_state.delete(&address);
+            }
+            let room = rooms[(next() % 8) as usize];
+            let scale = scales[(next() % 8) as usize];
+            let events = every_event().into_iter().take((next() % 11) as usize).collect::<Vec<_>>();
+            let frame = FrameInput { now: Timestamp(round), viewport: room, scale, events };
+            let one = run(&mut left, &mut left_state, frame.clone());
+            let two = run(&mut right, &mut right_state, frame);
+            assert_eq!(one, two, "seed {seed} round {round} in {metrics:?} at {room:?} scale {scale}");
+        }
+    }
+}
+
+fn wide(version: i64) -> SurfaceDocument {
+    let slab = |id: &str| match boxed(id, vec![]) {
+        Node::Box(mut slab) => {
+            slab.style.size = size2(px(1_500_000.0), px(10.0));
+            Node::Box(slab)
+        }
+        other => other,
+    };
+    let mut document = inline(version, boxed("root", vec![slab("left"), slab("right")]));
+    if let Node::Box(root) = &mut document.root {
+        root.style.direction = Direction::Row;
+    }
+    document
+}
+
+#[test]
+fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_frame_error() {
+    let at = (800.0, 600.0);
+    let good = say(1, "fits");
+    // Kept through a room with no size: a refused layout afterwards still shows it.
+    let mut state = MemState::new();
+    state.put(&good.provider_id, &good);
+    let mut one = fresh(Metrics::Pixels);
+    show(&mut one, &good);
+    let first = run(&mut one, &mut state, input(at, 1.0));
+    run(&mut one, &mut state, input((f32::NAN, 600.0), 1.0));
+    state.put(&good.provider_id, &wide(2));
+    let held = run(&mut one, &mut state, input(at, 1.0));
+    assert_eq!(held.commands, first.commands);
+    assert_eq!(codes(&held), vec![Code::LayoutOutOfRange]);
+
+    // Cleared by a delete: what comes after has no frame to fall back on.
+    let mut state = MemState::new();
+    state.put(&good.provider_id, &good);
+    let mut two = fresh(Metrics::Pixels);
+    show(&mut two, &good);
+    run(&mut two, &mut state, input(at, 1.0));
+    state.delete(&surface_address(&good));
+    assert_eq!(run(&mut two, &mut state, input(at, 1.0)).commands, vec![]);
+    // The tombstone keeps the version: the same document again, and a different one at it, change nothing shown.
+    state.put(&good.provider_id, &good);
+    let replay = run(&mut two, &mut state, input(at, 1.0));
+    assert_eq!((codes(&replay), replay.commands), (vec![], vec![]));
+    state.put(&good.provider_id, &say(1, "other"));
+    let refused = run(&mut two, &mut state, input(at, 1.0));
+    assert_eq!((codes(&refused), refused.commands), (vec![Code::StaleVersionIgnored], vec![]));
+    state.put(&good.provider_id, &wide(2));
+    let out = run(&mut two, &mut state, input(at, 1.0));
+    assert_eq!((codes(&out), out.commands), (vec![Code::LayoutOutOfRange], vec![]));
+
+    // Cleared by a switch.
+    let other = {
+        let mut other = wide(1);
+        other.label = seg("other");
+        other
+    };
+    let mut state = MemState::new();
+    state.put(&good.provider_id, &good);
+    state.put(&other.provider_id, &other);
+    let mut three = fresh(Metrics::Pixels);
+    show(&mut three, &good);
+    run(&mut three, &mut state, input(at, 1.0));
+    show(&mut three, &other);
+    let switched = run(&mut three, &mut state, input(at, 1.0));
+    assert_eq!((codes(&switched), switched.commands), (vec![Code::LayoutOutOfRange], vec![]));
+}
+
+#[test]
+fn a_switch_leaves_the_old_surface_holding_no_interest() {
+    let swarm = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
+    let other = say(1, "elsewhere");
+    let mut state = world(Fixture::F01SwarmDashboard);
+    state.put(&other.provider_id, &other);
+    let mut core = fresh(Metrics::Cells);
+    let at = (100.0, 37.0);
+    show(&mut core, &swarm);
+    run(&mut core, &mut state, input(at, 1.0));
+    let subscribed = count(&state, |call| matches!(call, Call::Subscribe(_)));
+    assert!(subscribed > 1, "f01 binds provider state, so more than its own record is held");
+    show(&mut core, &other);
+    run(&mut core, &mut state, input(at, 1.0));
+    let subscribes = count(&state, |call| matches!(call, Call::Subscribe(_)));
+    let unsubscribes = count(&state, |call| matches!(call, Call::Unsubscribe(_)));
+    assert_eq!(subscribes - unsubscribes, 1, "only the shown surface's own record is held");
+    // A record the old surface read now changes nothing and costs no read.
+    let summary = Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.5 };
+    state.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    let before = state.calls().len();
+    run(&mut core, &mut state, input(at, 1.0));
+    assert_eq!(state.calls()[before..], [Call::Drain]);
+}

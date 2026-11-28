@@ -10,7 +10,7 @@ mod validate;
 
 use thing_contract::SurfaceDocument;
 
-pub use intake::Resolver;
+pub use intake::{Intake, Resolver};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, StatePort};

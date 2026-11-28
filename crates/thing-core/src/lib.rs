@@ -3,8 +3,13 @@
 
 pub mod bind;
 pub mod diagnostic;
+pub mod frame;
+pub mod input;
 pub mod layout;
 pub mod port;
 pub mod render;
 pub mod resolve;
 pub mod theme;
+pub mod time;
+
+pub use frame::{Config, Core, FrameInput, FrameOutput, Ports};

@@ -24,6 +24,15 @@ struct Held {
     reported: HashSet<Version>,
 }
 
+/// What one `apply` did: its diagnostics, and each surface key whose displayed tree it replaced
+/// (`true`) or dropped (`false`), sorted by key. A re-resolve that failed keeps its tree and is
+/// not listed, so the frame owner never infers a change by comparing trees.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Intake {
+    pub diagnostics: Vec<Diagnostic>,
+    pub changed: Vec<(String, bool)>,
+}
+
 pub struct Resolver {
     limits: Limits,
     surfaces: HashMap<String, Held>,
@@ -43,9 +52,17 @@ impl Resolver {
         self.surfaces.get(surface_key).and_then(|held| held.tree.as_ref())
     }
 
+    /// Drop a surface the consumer no longer shows: its interests are released and its entry goes
+    /// with no tombstone (the consumer leaving is not the provider deleting).
+    pub fn forget(&mut self, surface_key: &str, port: &mut dyn StatePort, ledger: &mut Ledger) {
+        if let Some(held) = self.surfaces.remove(surface_key) {
+            ledger.diff(port, &held.interests, &HashSet::new());
+        }
+    }
+
     /// One drained change. A surface offer is judged by the version rule; a change at a
     /// composition a held surface read resolves that surface again from its held document.
-    pub fn apply(&mut self, change: &Change, port: &mut dyn StatePort, ledger: &mut Ledger) -> Vec<Diagnostic> {
+    pub fn apply(&mut self, change: &Change, port: &mut dyn StatePort, ledger: &mut Ledger) -> Intake {
         let address = match change {
             Change::Upsert(entry) => &entry.address,
             Change::Delete(address) => address,
@@ -55,24 +72,30 @@ impl Resolver {
             return match change {
                 Change::Upsert(entry) => match &entry.record {
                     Record::Surface(document) => self.offer(document, port, ledger),
-                    _ => Vec::new(),
+                    _ => Intake::default(),
                 },
                 Change::Delete(address) => {
                     // A tombstone: the highest version stays so an older one is not taken again,
                     // but the tree and the interests go.
+                    let mut changed = Vec::new();
                     if let Some(held) = self.surfaces.get_mut(address.key.as_str()) {
-                        held.tree = None;
+                        if held.tree.take().is_some() {
+                            changed.push((address.key.as_str().to_string(), false));
+                        }
                         let released = std::mem::take(&mut held.interests);
                         ledger.diff(port, &released, &HashSet::new());
                     }
-                    Vec::new()
+                    Intake { diagnostics: Vec::new(), changed }
                 }
-                Change::Refused(refusal) => vec![Diagnostic {
-                    code: Code::DecodeRefused,
-                    surface: address.key.as_str().to_string(),
-                    node: None,
-                    detail: refusal.detail.clone(),
-                }],
+                Change::Refused(refusal) => Intake {
+                    diagnostics: vec![Diagnostic {
+                        code: Code::DecodeRefused,
+                        surface: address.key.as_str().to_string(),
+                        node: None,
+                        detail: refusal.detail.clone(),
+                    }],
+                    changed: Vec::new(),
+                },
             };
         }
         let mut readers: Vec<String> = self
@@ -82,20 +105,27 @@ impl Resolver {
             .map(|(key, _)| key.clone())
             .collect();
         readers.sort();
-        let mut diagnostics = Vec::new();
+        let mut intake = Intake::default();
         for key in readers {
             let document = self.surfaces[&key].document.clone();
-            diagnostics.extend(self.resolve_held(&key, document, port, ledger));
+            let (diagnostics, replaced) = self.resolve_held(&key, document, port, ledger);
+            intake.diagnostics.extend(diagnostics);
+            if replaced {
+                intake.changed.push((key, true));
+            }
         }
-        diagnostics
+        intake
     }
 
-    fn offer(&mut self, document: &SurfaceDocument, port: &mut dyn StatePort, ledger: &mut Ledger) -> Vec<Diagnostic> {
+    fn offer(&mut self, document: &SurfaceDocument, port: &mut dyn StatePort, ledger: &mut Ledger) -> Intake {
         let key = document.record_key();
         if let Some(held) = self.surfaces.get_mut(&key)
             && document.version <= held.document.version
         {
-            return if held.reported.insert(document.version) {
+            // A subscribe replays the current record: the same document again is not news.
+            let diagnostics = if document.version == held.document.version && *document == held.document {
+                Vec::new()
+            } else if held.reported.insert(document.version) {
                 vec![Diagnostic {
                     code: Code::StaleVersionIgnored,
                     surface: key,
@@ -105,13 +135,16 @@ impl Resolver {
             } else {
                 Vec::new()
             };
+            return Intake { diagnostics, changed: Vec::new() };
         }
-        self.resolve_held(&key, document.clone(), port, ledger)
+        let (diagnostics, replaced) = self.resolve_held(&key, document.clone(), port, ledger);
+        Intake { diagnostics, changed: if replaced { vec![(key, true)] } else { Vec::new() } }
     }
 
     /// Resolve `document` as the highest offered for `key`: a tree replaces the held one, no tree
-    /// keeps it. The interests become the reads either way.
-    fn resolve_held(&mut self, key: &str, document: SurfaceDocument, port: &mut dyn StatePort, ledger: &mut Ledger) -> Vec<Diagnostic> {
+    /// keeps it. The interests become the reads either way. The flag is whether a tree replaced
+    /// the held one.
+    fn resolve_held(&mut self, key: &str, document: SurfaceDocument, port: &mut dyn StatePort, ledger: &mut Ledger) -> (Vec<Diagnostic>, bool) {
         let resolution = resolve(&document, &*port, &self.limits);
         let interests: HashSet<Interest> = resolution.reads.into_iter().map(Interest::Record).collect();
         let held = self.surfaces.entry(key.to_string()).or_insert_with(|| Held {
@@ -123,9 +156,10 @@ impl Resolver {
         ledger.diff(port, &held.interests, &interests);
         held.interests = interests;
         held.document = document;
+        let replaced = resolution.tree.is_some();
         if let Some(tree) = resolution.tree {
             held.tree = Some(tree);
         }
-        resolution.diagnostics
+        (resolution.diagnostics, replaced)
     }
 }
