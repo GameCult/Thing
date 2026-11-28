@@ -188,7 +188,7 @@ refused by `rmp_serde::from_slice` ("Seq: at least 1") and by
 format"); seq 0 through serde's in-memory `IntoDeserializer` is refused the same
 way, so the rule holds for any serde format. With `CommandResult.seq: Seq` and
 both composition versions `Version` (an `Int32` slot widened to `Int64`),
-`goldens_match` still compares byte-identical, `surface.cc` included. The
+`goldens_match` still compares byte-identical, `written-by-rs.cc` included. The
 derive reads each slot with `seq.next_element::<FieldType>()`
 (`cultcache-rs-derive/src/lib.rs`, `slot_codec`, at `b3bd8dd5`), so a field's
 type is the one owner of its domain on both paths. `DatabaseEntry` requires

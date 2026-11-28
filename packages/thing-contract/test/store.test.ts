@@ -1,4 +1,4 @@
-// surface.cc is a single-file store the Rust crate wrote with one record of each kind under a pinned clock. Opened through
+// written-by-rs.cc (tests/thing-contract-parity) is a single-file store the Rust crate wrote with one record of each kind under a pinned clock. Opened through
 // CultCache with the five definitions it yields five records, each re-encodes to its value golden's bytes, and each record
 // key equals the key keys.ts builds from the value.
 import assert from "node:assert/strict";
@@ -21,18 +21,18 @@ import {
   thingContract,
 } from "@gamecult/thing-contract";
 
-import { PINNED_CLOCK, assetCatalogValue, fullComposition, fullSurface, golden, goldensDir, invocation } from "./builders.js";
+import { PINNED_CLOCK, assetCatalogValue, fullComposition, fullSurface, golden, invocation, parityDir } from "./builders.js";
 
 async function open() {
   const cache = CultCache.builder()
     .withRegistry(thingContract)
-    .withGenericStore(new SingleFileMessagePackBackingStore(join(goldensDir, "surface.cc")))
+    .withGenericStore(new SingleFileMessagePackBackingStore(join(parityDir, "written-by-rs.cc")))
     .build();
   await cache.pullAllBackingStores();
   return cache;
 }
 
-test("surface.cc opens to one record of each of the five kinds", async () => {
+test("written-by-rs.cc opens to one record of each of the five kinds", async () => {
   const cache = await open();
   const snapshot = cache.snapshot();
   assert.equal(snapshot.length, 5);

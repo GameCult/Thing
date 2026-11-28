@@ -109,7 +109,7 @@ public sealed class GoldenTests
     public void StoreRead()
     {
         var scratch = Path.Combine(Path.GetTempPath(), $"thing-contract-store-{Guid.NewGuid():N}.cc");
-        File.Copy(Wire.GoldenPath("surface.cc"), scratch);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "parity", "written-by-rs.cc"), scratch);
         try
         {
             using var cache = CultCacheMessagePack.Create(scratch, new CultCacheOpenOptions { Registry = Wire.Registry, ReadOnly = true });

@@ -14,6 +14,11 @@ fn goldens_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
 }
 
+/// Where the stores of all three runtimes live; this crate writes `written-by-rs.cc` there.
+fn parity_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/thing-contract-parity")
+}
+
 // A value that must never appear in a refusal.
 const CANARY: &str = "CANARY-7f3a91c2";
 
@@ -480,8 +485,9 @@ fn goldens_match() {
     // The store: one record of each kind, written under a pinned clock, byte for byte.
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface.cc");
     write_store(&scratch);
-    let committed = golden::check(&goldens_dir(), "surface.cc", &std::fs::read(&scratch).unwrap());
-    let reopened = goldens_dir().join("surface.cc");
+    let parity = parity_dir();
+    let committed = golden::check(&parity, "written-by-rs.cc", &std::fs::read(&scratch).unwrap());
+    let reopened = parity.join("written-by-rs.cc");
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
     let cache = store::open(&scratch);
     let surface = full_surface();
