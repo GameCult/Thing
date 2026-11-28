@@ -1,0 +1,127 @@
+surface thing:surface:provider.market.plot 100x37
+                           ⢀⠎⠒⢄⡀                                                                    
+                          ⢠⠃   ⠈⠑⠤⡀                                                                 
+                         ⡰⠁       ⠈⠑⠢⣀                                                              
+                        ⡜                                                                           
+                      ⢀⠎                                                                            
+        ⡠⠊⠒⠤⣀        ⡠⠃                                                                             
+      ⡠⠊     ⠉⠒⠤⣀   ⡰⠁                                                                              
+    ⢀⠎           ⠉⠒⠜                                                                                
+  ⢀⠔⠁                                                                                               
+⢀⠔⠁                                                                                                 
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+style 0 0 27 - - -
+style 0 27 5 #7c9cff - -
+style 0 32 68 - - -
+style 1 0 26 - - -
+style 1 26 2 #7c9cff - -
+style 1 28 3 - - -
+style 1 31 4 #7c9cff - -
+style 1 35 65 - - -
+style 2 0 25 - - -
+style 2 25 2 #7c9cff - -
+style 2 27 7 - - -
+style 2 34 4 #7c9cff - -
+style 2 38 62 - - -
+style 3 0 24 - - -
+style 3 24 1 #7c9cff - -
+style 3 25 75 - - -
+style 4 0 22 - - -
+style 4 22 2 #7c9cff - -
+style 4 24 76 - - -
+style 5 0 8 - - -
+style 5 8 5 #7c9cff - -
+style 5 13 8 - - -
+style 5 21 2 #7c9cff - -
+style 5 23 77 - - -
+style 6 0 6 - - -
+style 6 6 2 #7c9cff - -
+style 6 8 5 - - -
+style 6 13 4 #7c9cff - -
+style 6 17 3 - - -
+style 6 20 2 #7c9cff - -
+style 6 22 78 - - -
+style 7 0 4 - - -
+style 7 4 2 #7c9cff - -
+style 7 6 11 - - -
+style 7 17 3 #7c9cff - -
+style 7 20 80 - - -
+style 8 0 2 - - -
+style 8 2 3 #7c9cff - -
+style 8 5 95 - - -
+style 9 0 3 #7c9cff - -
+style 9 3 97 - - -
+style 10 0 23 - - -
+style 10 23 7 - #7c9cff -
+style 10 30 70 - - -
+style 11 0 23 - - -
+style 11 23 7 - #7c9cff -
+style 11 30 70 - - -
+style 12 0 23 - - -
+style 12 23 15 - #7c9cff -
+style 12 38 62 - - -
+style 13 0 8 - - -
+style 13 8 7 - #7c9cff -
+style 13 15 8 - - -
+style 13 23 15 - #7c9cff -
+style 13 38 62 - - -
+style 14 0 8 - - -
+style 14 8 30 - #7c9cff -
+style 14 38 62 - - -
+style 15 0 8 - - -
+style 15 8 30 - #7c9cff -
+style 15 38 62 - - -
+style 16 0 38 - #7c9cff -
+style 16 38 62 - - -
+style 17 0 38 - #7c9cff -
+style 17 38 62 - - -
+style 18 0 38 - #7c9cff -
+style 18 38 62 - - -
+style 19 0 100 - - -
+style 20 0 2 - #7c9cff -
+style 20 2 98 - - -
+style 21 0 2 - #7c9cff -
+style 21 2 98 - - -
+style 22 0 2 - #7c9cff -
+style 22 2 98 - - -
+style 23 0 2 - #7c9cff -
+style 23 2 98 - - -
+style 24 0 100 - - -
+style 25 0 100 - - -
+style 26 0 100 - - -
+style 27 0 100 - - -
+style 28 0 100 - - -
+style 29 0 100 - - -
+style 30 0 100 - - -
+style 31 0 100 - - -
+style 32 0 100 - - -
+style 33 0 100 - - -
+style 34 0 100 - - -
+style 35 0 100 - - -
+style 36 0 100 - - -

@@ -558,7 +558,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
     assert_eq!(t.3, 64.0, "layout sized the leaf for the lines the engine returns");
     // Cells: the line's characters, one row each.
     let cells = frame(20.0, 10.0, 1.0, Metrics::Cells);
-    let root = if let Node::Box(mut b) = root { b.style.size = size2(px(5.0), Dimension::Auto); b.style.padding = edges(px(0.0)); Node::Box(b) } else { unreachable!() };
+    let root = if let Node::Box(mut b) = root { b.style.size = size2(px(40.0), Dimension::Auto); b.style.padding = edges(px(0.0)); Node::Box(b) } else { unreachable!() };
     let (_, rendered) = inline(root, &cells, &ScrollOffsets::default());
     let texts: Vec<(f32, f32, String)> = rendered
         .commands
@@ -589,6 +589,64 @@ fn leaves_draw_what_this_cut_owns() {
     assert!(strokes >= 1);
     assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::Embed { slot_id, .. } if slot_id == "x")));
     assert_eq!(rendered.placed.len(), laid.nodes.len());
+}
+
+#[test]
+fn a_control_layout_states_no_form_for_paints_the_placeholder() {
+    // Render invents no form: a Button and a TextInput whose laid node carries no control are the
+    // placeholder and nothing else, not chrome as a bordered control.
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let field = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text("type"),
+        initial: lit_text("hi"),
+        submit: command("dismiss"),
+    });
+    let root = flat("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(160.0)), ..plain() }, vec![button, field]);
+    let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
+    let frame = frame(20.0, 10.0, 1.0, Metrics::Cells);
+    let mut laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
+    for node in laid.nodes.iter_mut().filter(|n| matches!(n.id.as_str(), "btn" | "field")) {
+        assert!(node.control.take().is_some(), "{} is a laid control", node.id.as_str());
+    }
+    let scroll = ScrollOffsets::default();
+    let theme = Theme::std();
+    let rendered = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
+    let (btn, field) = (placed(&rendered, "btn").rect, placed(&rendered, "field").rect);
+    let placeholder = |r: thing_core::layout::Rect| {
+        [
+            RenderCommand::FillRect { rect: r, radius: 0.0, color: color("thing.placeholder") },
+            RenderCommand::StrokeRect { rect: r, radius: 0.0, width: 1.0, color: color("thing.error") },
+        ]
+    };
+    let expected: Vec<_> = placeholder(btn).into_iter().chain(placeholder(field)).collect();
+    assert_eq!(rendered.commands, expected);
+}
+
+#[test]
+fn a_compact_buttons_overflowing_content_is_clipped_to_its_rect() {
+    // A 3-row label in a Button stretched to 2 rows: Compact, so its label runs past the last row and
+    // render cuts it to the Button's rect. Bordered controls, whose content fits, push no clip.
+    let button = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![text("label", "abcd efgh ijkl")],
+        on_activate: command("dismiss"),
+        enabled: lit_bool(true),
+    });
+    let root = flat("root", BoxStyle { size: size2(px(80.0), px(32.0)), ..plain() }, vec![button]);
+    let (laid, out) = inline(root, &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+    let node = laid.nodes.iter().find(|n| n.id.as_str() == "btn").unwrap();
+    assert_eq!((node.rect.h, node.control.map(|c| c.form)), (2.0, Some(thing_core::layout::ControlForm::Compact)));
+    let rect = placed(&out, "btn").rect;
+    let at = |want: fn(&RenderCommand) -> bool| out.commands.iter().position(want).expect("a command");
+    let (push, pop) = (at(|c| matches!(c, RenderCommand::ClipPush { .. })), at(|c| matches!(c, RenderCommand::ClipPop)));
+    assert_eq!(out.commands[push], RenderCommand::ClipPush { rect, radius: 0.0 });
+    let texts: Vec<usize> = (0..out.commands.len()).filter(|&i| matches!(out.commands[i], RenderCommand::Text { .. })).collect();
+    assert!(!texts.is_empty() && texts.iter().all(|&i| push < i && i < pop), "every label line between the push and the pop: {:?}", out.commands);
+    assert_eq!(out.commands.iter().filter(|c| matches!(c, RenderCommand::ClipPush { .. })).count(), 1);
+    assert!(balanced(&out.commands));
 }
 
 #[test]
@@ -1022,7 +1080,7 @@ fn a_plot_is_sized_by_layout_to_the_default_object_size() {
     let scaled = with_state(&mut MemState::new(), plot(), &pixels(2.0));
     assert_eq!(placed(&scaled, "p").rect, rect(0.0, 0.0, 300.0, 150.0), "logical, whatever the scale");
     let cells = with_state(&mut MemState::new(), plot(), &frame(80.0, 30.0, 1.0, Metrics::Cells));
-    assert_eq!(placed(&cells, "p").rect, rect(0.0, 0.0, 38.0, 10.0));
+    assert_eq!(placed(&cells, "p").rect, rect(0.0, 0.0, 38.0, 9.0), "300x150 px at 8x16 is 37.5x9.375 cells, rounded");
 }
 
 fn knob(rendered: &Rendered) -> Rect {
@@ -1178,4 +1236,179 @@ fn the_alt_line_of_a_placeholder_draws_only_when_it_fits() {
     };
     assert_eq!(lines_of(&in_grid(40.0)), ["alt"]);
     assert_eq!(lines_of(&in_grid(10.0)), Vec::<String>::new(), "a 16 high line does not fit 10");
+}
+
+/// The `(x, y)` of every Cells text origin in `root` at 30x12 cells.
+fn cells_text_origins(root: Node) -> Vec<(f32, f32)> {
+    let (_, rendered) = inline(root, &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+    rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, .. } => Some(*origin),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn cells_content_keeps_clear_of_every_bordered_controls_border() {
+    // A content-sized control is a box with its border rows: one cell in on every side. A
+    // TextInput's text starts at (1, 1) of its box, never on the border.
+    let input = Node::TextInput(TextInputNode {
+        common: common("i"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text("type"),
+        initial: lit_text("hi"),
+        submit: command("dismiss"),
+    });
+    assert_eq!(cells_text_origins(flat("root", plain(), vec![input])), [(1.0, 1.0)]);
+    // A Button's content likewise, with the label centred between the borders of a tall Button.
+    let button = |height: f64| {
+        let mut style = plain();
+        style.size = size2(px(20.0 * 8.0), px(height * 16.0));
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) });
+        flat("root", style, vec![node])
+    };
+    assert_eq!(cells_text_origins(button(3.0)), [(1.0, 1.0)]);
+    assert_eq!(cells_text_origins(button(5.0)), [(1.0, 2.0)]);
+    // Pixels are unchanged: content sits on the content box, 2 px in.
+    let pixels_input = Node::TextInput(TextInputNode {
+        common: common("i"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text("type"),
+        initial: lit_text("hi"),
+        submit: command("dismiss"),
+    });
+    let r = rendered(flat("root", plain(), vec![pixels_input]));
+    assert!(matches!(r.commands.last(), Some(RenderCommand::Text { origin, .. }) if origin.0 == 2.0));
+}
+
+#[test]
+fn an_image_extent_and_a_px_box_of_the_same_size_are_the_same_cells() {
+    // One cell is 8x16 device px for both: the Image's pixel extent and a Box's Px size.
+    let provider = ProviderId::new(PROVIDER);
+    let mut state = MemState::new();
+    state.put(&provider, &catalog(&[("pic", 64, 32)]));
+    let root = flat("root", plain(), vec![image("pic", "pic", ImageFit::Fill), flat("twin", sized(64.0, 32.0), vec![])]);
+    let tree = bind(&mut state, &surface_of(root)).expect("resolves");
+    let frame = frame(30.0, 12.0, 1.0, Metrics::Cells);
+    let (_, rendered) = draw_with(Engine::Real, &tree, &frame, &ScrollOffsets::default());
+    assert_eq!(xywh(placed(&rendered, "pic")), (0.0, 0.0, 8.0, 2.0));
+    assert_eq!(xywh(placed(&rendered, "twin")), (8.0, 0.0, 8.0, 2.0));
+}
+
+#[test]
+fn render_paints_the_form_layout_stated_for_a_cells_control() {
+    // Bordered (3 rows or more): the box stroke. Compact (under 3): the brackets, a one-row stroke
+    // on the first row; a toggle is its glyph alone, no stroke. Layout chose; render drew that.
+    let strokes = |kind: &str, rows: f64| {
+        let mut style = plain();
+        style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
+        let node = match kind {
+            "input" => Node::TextInput(TextInputNode {
+                common: common("c"),
+                multiline: false,
+                input_kind: InputKind::Text,
+                placeholder: lit_text("type"),
+                initial: lit_text("hi"),
+                submit: command("dismiss"),
+            }),
+            "select" => {
+                let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
+                let value = Bind { source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.series.v1"), key: RecordKey::new("row") }), member: path(&["Name"]), format: None };
+                Node::Select(SelectNode { common: common("c"), options, value, on_change: command("dismiss") })
+            }
+            "toggle" => Node::Toggle(ToggleNode { common: common("c"), checked: lit_bool(true), on_change: command("dismiss") }),
+            _ => Node::Button(ButtonNode { common: common("c"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) }),
+        };
+        let (_, rendered) = inline(flat("root", style, vec![node]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+        let rects: Vec<(f32, f32)> = rendered
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                RenderCommand::StrokeRect { rect, .. } => Some((rect.y, rect.h)),
+                _ => None,
+            })
+            .collect();
+        rects
+    };
+    for kind in ["input", "select", "button"] {
+        assert_eq!(strokes(kind, 1.0), [(0.0, 1.0)], "{kind} at 1 row: brackets");
+        assert_eq!(strokes(kind, 2.0), [(0.0, 1.0)], "{kind} at 2 rows: brackets on the first row");
+        assert_eq!(strokes(kind, 3.0), [(0.0, 3.0)], "{kind} at 3 rows: the box");
+        assert_eq!(strokes(kind, 6.0), [(0.0, 6.0)], "{kind} at 6 rows: the box");
+    }
+    assert!(strokes("toggle", 1.0).is_empty() && strokes("toggle", 2.0).is_empty(), "a compact toggle is its glyph");
+    assert_eq!(strokes("toggle", 3.0), [(0.0, 3.0)]);
+}
+
+#[test]
+fn a_compact_controls_text_stands_one_cell_in_on_its_first_row() {
+    let input = |rows: f64| {
+        let mut style = plain();
+        style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
+        let node = Node::TextInput(TextInputNode {
+            common: common("i"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text("type"),
+            initial: lit_text("hi"),
+            submit: command("dismiss"),
+        });
+        cells_text_origins(flat("root", style, vec![node]))
+    };
+    assert_eq!(input(1.0), [(1.0, 0.0)]);
+    assert_eq!(input(2.0), [(1.0, 0.0)]);
+    assert_eq!(input(3.0), [(1.0, 1.0)]);
+}
+
+#[test]
+fn a_use_placeholder_is_16_px_at_the_cell_metric_in_cells() {
+    // The least a Use placeholder takes is 16 logical px: 2 cells across and 1 down at 8x16, the
+    // same Px length a Box states, not a cell count of its own.
+    let use_node = || {
+        Node::Use(UseNode {
+            common: common("u"),
+            composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
+            args: vec![],
+        })
+    };
+    let (_, cells) = inline(flat("root", BoxStyle { direction: Direction::Column, align_items: ItemAlign::Start, ..plain() }, vec![use_node()]), &frame(40.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+    assert_eq!(placed(&cells, "u").rect, rect(0.0, 0.0, 2.0, 1.0));
+    let twin = flat("root", BoxStyle { direction: Direction::Column, align_items: ItemAlign::Start, ..plain() }, vec![flat("twin", sized(16.0, 16.0), vec![])]);
+    let (_, boxed) = inline(twin, &frame(40.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+    assert_eq!(placed(&boxed, "twin").rect, placed(&cells, "u").rect, "a 16 px Box and a Use placeholder are the same cells");
+}
+
+#[test]
+fn a_compact_toggles_glyph_is_one_cell_on_its_first_row_whatever_its_declared_height() {
+    for rows in [1.0_f64, 2.0] {
+        for checked in [false, true] {
+            let mut style = plain();
+            style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
+            let toggle = Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(checked), on_change: command("dismiss") });
+            let (_, out) = inline(flat("root", style, vec![toggle]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
+            let whole = placed(&out, "t").rect;
+            let x = if checked { whole.x + whole.w - 2.0 } else { whole.x + 1.0 };
+            assert_eq!(knob(&out), rect(x, 0.0, 1.0, 1.0), "{rows} rows, checked {checked}: one cell, one cell in from its side");
+        }
+    }
+}
+
+#[test]
+fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
+    // The content box layout states is device px; render divides it by the scale: 2 logical px in.
+    let input = Node::TextInput(TextInputNode {
+        common: common("i"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text("type"),
+        initial: lit_text("hi"),
+        submit: command("dismiss"),
+    });
+    let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
+    assert!(matches!(out.commands.last(), Some(RenderCommand::Text { origin, .. }) if origin.0 == 2.0), "{:?}", out.commands.last());
 }

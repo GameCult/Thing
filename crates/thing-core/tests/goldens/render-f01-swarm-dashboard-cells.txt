@@ -1,9 +1,9 @@
 surface thing:surface:provider.swarm.dashboard viewport 100x37 scale 1 cells
-fill 0 0 100 23 r8 #1e1e2eff
-text 2 2 #ffffffff cells "42.0%" bold=false italic=false underline=false
-text 54 2 #eeeef4ff cells "Eureka" bold=false italic=false underline=false
-text 2 11 #eeeef4ff cells "Libby" bold=false italic=false underline=false
-text 54 11 #eeeef4ff cells "Kiko" bold=false italic=false underline=false
-fill 2 20 48 1 r0 #2c2c3eff
-stroke 2 20 48 1 r0 w1 #4a4a60ff
-text 2 20 #eeeef4ff cells "Restart" bold=false italic=false underline=false
+fill 0 0 100 6 r8 #1e1e2eff
+text 0 0 #ffffffff cells "42.0%" bold=false italic=false underline=false
+text 51 0 #eeeef4ff cells "Eureka" bold=false italic=false underline=false
+text 0 2 #eeeef4ff cells "Libby" bold=false italic=false underline=false
+text 51 2 #eeeef4ff cells "Kiko" bold=false italic=false underline=false
+fill 0 3 50 3 r0 #2c2c3eff
+stroke 0 3 50 3 r0 w1 #4a4a60ff
+text 1 4 #eeeef4ff cells "Restart" bold=false italic=false underline=false

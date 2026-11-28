@@ -19,7 +19,7 @@ pub use scroll::{ScrollOffsets, clamp};
 
 use crate::bind::{Bound, BoundTree, Field};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::layout::{LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
+use crate::layout::{ControlForm, LaidControl, LaidNode, LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
 use crate::resolve::grow;
 use crate::theme::{Theme, fallback};
 
@@ -138,6 +138,11 @@ fn meet(a: Rect, b: Rect) -> Option<Rect> {
     (x1 >= x0 && y1 >= y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }
 
+/// Whether layout states the node a `Compact` control, whose content is clipped to its rect.
+fn is_compact(node: &LaidNode) -> bool {
+    node.control.is_some_and(|c| c.form == ControlForm::Compact)
+}
+
 fn radius(value: f64) -> f32 {
     let value = value as f32;
     if value.is_finite() && value > 0.0 { value } else { 0.0 }
@@ -221,16 +226,21 @@ impl<'a> Painter<'a> {
         self.out.placed.push(Placed { id: laid.id.clone(), rect, visible });
         self.stack.push(i);
         let Some(node) = node else { return };
-        self.paint(node, rect, text);
+        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift), ..c });
+        self.paint(node, rect, control, text);
         if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let border = self.border(b).map_or(0.0, |(_, width)| width);
             self.out.commands.push(RenderCommand::ClipPush { rect: clip, radius: (radius(b.paint.radius) - border).max(0.0) });
             self.clips.push(clip);
+        } else if is_compact(laid) {
+            // A Compact control's content may run past its last row: cut it to the rect the form states.
+            self.out.commands.push(RenderCommand::ClipPush { rect, radius: 0.0 });
+            self.clips.push(rect);
         }
     }
 
-    fn paint(&mut self, node: &'a Node, rect: Rect, text: &mut dyn Measure) {
+    fn paint(&mut self, node: &'a Node, rect: Rect, control: Option<LaidControl>, text: &mut dyn Measure) {
         match node {
             Node::Box(b) => {
                 let id = &b.common.id;
@@ -267,11 +277,24 @@ impl<'a> Painter<'a> {
                     _ => {}
                 }
             }
-            Node::Button(n) => self.button(n, rect),
-            Node::Toggle(n) => self.toggle(n, rect),
+            // A control layout states no form for has nothing to draw as.
+            Node::Button(n) => match control {
+                Some(c) => self.button(n, rect, c),
+                None => self.placeholder(&n.common.id, rect),
+            },
+            Node::Toggle(n) => match control {
+                Some(c) => self.toggle(n, rect, c),
+                None => self.placeholder(&n.common.id, rect),
+            },
             Node::Slider(n) => self.slider(n, rect),
-            Node::Select(n) => self.select(n, rect, text),
-            Node::TextInput(n) => self.text_input(n, rect, text),
+            Node::Select(n) => match control {
+                Some(c) => self.select(n, rect, c, text),
+                None => self.placeholder(&n.common.id, rect),
+            },
+            Node::TextInput(n) => match control {
+                Some(c) => self.text_input(n, rect, c, text),
+                None => self.placeholder(&n.common.id, rect),
+            },
             Node::Image(n) => self.image(n, rect, text),
             Node::Plot(n) => self.plot(n, rect),
             Node::Overlay(_) | Node::Repeat(_) | Node::Slot(_) => {}
@@ -282,7 +305,13 @@ impl<'a> Painter<'a> {
     fn close(&mut self, i: usize) {
         let laid = self.laid;
         let node = &laid.nodes[i];
-        let Some(padding) = node.clip else { return };
+        let Some(padding) = node.clip else {
+            if is_compact(node) {
+                self.clips.pop();
+                self.out.commands.push(RenderCommand::ClipPop);
+            }
+            return;
+        };
         self.clips.pop();
         self.out.commands.push(RenderCommand::ClipPop);
         let Some(max) = node.max_scroll else { return };

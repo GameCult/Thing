@@ -8,7 +8,7 @@ use taffy::{AlignContent, AlignItems, AvailableSpace, FlexDirection, Style, Taff
 use thing_contract::*;
 use thing_core::bind::{Binder, BoundTree};
 use thing_core::diagnostic::Code;
-use thing_core::layout::{Constraint, FrameError, LaidNode, LayoutError, LaidTree, LayoutFrame, Leaf, Measure, Metrics, TextLayout, TextRequest, layout};
+use thing_core::layout::{Constraint, ControlForm, FrameError, LaidNode, LayoutError, LaidTree, LayoutFrame, Leaf, Measure, Metrics, TextLayout, TextRequest, layout};
 use thing_core::port::Ledger;
 use thing_core::resolve::{Limits, resolve};
 use thing_testkit::build::*;
@@ -1226,4 +1226,397 @@ fn overlays_hold_the_bound() {
         Err(LayoutError::OutOfRange(d)) => assert_eq!(d.node.as_ref().map(|n| n.as_str()), Some("wrap")),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_px_length_in_cells_is_cells_at_the_cell_metric_per_axis() {
+    // 8 px across and 16 px down are one cell: a width, margin or border across divides by 8, a
+    // height or one down by 16, and an item's basis by the axis it runs along.
+    let mut style = sized(80.0, 32.0);
+    style.padding = Edges { left: px(8.0), top: px(16.0), right: px(8.0), bottom: px(16.0) };
+    let child = bx("child", sized(24.0, 16.0), vec![]);
+    let root = bx("root", style, vec![child]);
+    let laid = lay_with(&mut MemState::new(), root, &cells(100.0, 37.0));
+    assert_eq!(rect(&laid, "root"), (0.0, 0.0, 10.0, 2.0));
+    assert_eq!(rect(&laid, "child"), (1.0, 1.0, 3.0, 1.0));
+
+    let border = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 16.0 }), radius: 0.0 };
+    let framed = bx_paint("framed", sized(80.0, 48.0), border, vec![bx("inner", BoxStyle { grow: 1.0, ..plain() }, vec![])]);
+    let laid = lay_with(&mut MemState::new(), framed, &cells(100.0, 37.0));
+    assert_eq!(rect(&laid, "inner"), (2.0, 1.0, 6.0, 1.0), "a 16 px border is 2 cells across and 1 down");
+
+    let along = |direction: Direction| {
+        let style = BoxStyle { direction, ..sized(80.0, 80.0) };
+        let item = bx("item", BoxStyle { basis: px(32.0), ..plain() }, vec![]);
+        let laid = lay_with(&mut MemState::new(), bx("root", style, vec![item]), &cells(100.0, 37.0));
+        rect(&laid, "item")
+    };
+    assert_eq!(along(Direction::Row).2, 4.0, "a row's basis runs across: 32 px is 4 cells");
+    assert_eq!(along(Direction::Column).3, 2.0, "a column's basis runs down: 32 px is 2 rows");
+
+    let grid = BoxStyle {
+        display: Display::Grid,
+        grid_columns: vec![px(24.0), Dimension::Fr(Scalar { value: 1.0 })],
+        grid_rows: vec![px(32.0)],
+        gap: size2(px(16.0), px(16.0)),
+        ..sized(80.0, 80.0)
+    };
+    let laid = lay_with(&mut MemState::new(), bx("grid", grid, vec![bx("a", plain(), vec![]), bx("b", plain(), vec![])]), &cells(100.0, 37.0));
+    assert_eq!((rect(&laid, "a").2, rect(&laid, "a").3), (3.0, 2.0), "tracks: 24 px across, 32 px down");
+    assert_eq!(rect(&laid, "b").0, 5.0, "the gap across is 16 px: 2 cells");
+}
+
+/// A Button of `label` Text children inside a root of `size` (None: the root hugs it), laid in
+/// `frame` with the engine the frame names.
+fn laid_button(labels: &[(&str, &str)], size: Option<(f64, f64)>, frame: &LayoutFrame) -> LaidTree {
+    let content = labels.iter().map(|(id, content)| text(id, content)).collect();
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let style = size.map_or_else(plain, |(w, h)| sized(w, h));
+    let tree = bind(&mut MemState::new(), &surface_of(bx("root", style, vec![button]))).expect("resolves");
+    let mut measure: Box<dyn Measure> = match frame.metrics {
+        Metrics::Cells => Box::new(FixedMeasure::cells()),
+        Metrics::Pixels => Box::new(FixedMeasure::pixels()),
+    };
+    layout(&tree, frame, &mut *measure).unwrap()
+}
+
+#[test]
+fn a_buttons_content_runs_in_a_row_in_both_metrics_and_is_centred_by_alignment() {
+    // Two items side by side, as in Pixels; the label is one item, so a tall Button centres it
+    // between the borders by alignment, never by changing the axis.
+    for frame in [cells(40.0, 10.0), pixels(640.0, 160.0, 1.0)] {
+        let laid = laid_button(&[("ab", "ab"), ("cd", "cd")], None, &frame);
+        let (ab, cd) = (rect(&laid, "ab"), rect(&laid, "cd"));
+        assert_eq!(ab.1, cd.1, "{:?}: one row", frame.metrics);
+        assert_eq!(cd.0, ab.0 + ab.2, "{:?}: cd follows ab across", frame.metrics);
+    }
+    let tall = laid_button(&[("go", "Go")], Some((160.0, 80.0)), &cells(40.0, 10.0));
+    assert_eq!(rect(&tall, "btn").3, 5.0);
+    assert_eq!(rect(&tall, "go").1, 2.0, "the label is centred between the borders of a 5-row Button");
+}
+
+/// One bordered control of each kind, by name.
+fn bordered(kind: &str) -> Node {
+    match kind {
+        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) }),
+        "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss") }),
+        "input" => Node::TextInput(TextInputNode {
+            common: common(kind),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text("type"),
+            initial: lit_text("hi"),
+            submit: command("dismiss"),
+        }),
+        "select" => {
+            let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
+            let value = Bind { source: StateSource::Record(StateRef { provider: Some(ProviderId::new("provider.layout")), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key: RecordKey::new("row") }), member: path(&["Name"]), format: None };
+            Node::Select(SelectNode { common: common(kind), options, value, on_change: command("dismiss") })
+        }
+        other => panic!("no control {other}"),
+    }
+}
+
+const BORDERED: [&str; 4] = ["button", "toggle", "input", "select"];
+
+fn lay_control(kind: &str, size: Option<(f64, f64)>, frame: &LayoutFrame) -> LaidTree {
+    let style = size.map_or_else(plain, |(w, h)| sized(w, h));
+    let tree = bind(&mut MemState::new(), &surface_of(bx("root", style, vec![bordered(kind)]))).expect("resolves");
+    let mut measure: Box<dyn Measure> = match frame.metrics {
+        Metrics::Cells => Box::new(FixedMeasure::cells()),
+        Metrics::Pixels => Box::new(FixedMeasure::pixels()),
+    };
+    layout(&tree, frame, &mut *measure).unwrap()
+}
+
+/// A control's stated form and content box.
+fn control(laid: &LaidTree, id: &str) -> (ControlForm, (f32, f32, f32, f32)) {
+    let node = laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}"));
+    let c = node.control.unwrap_or_else(|| panic!("{id} is no control"));
+    (c.form, (c.content.x, c.content.y, c.content.w, c.content.h))
+}
+
+/// A cell row in Px.
+const ROW: f64 = 16.0;
+
+#[test]
+fn a_control_declared_under_three_rows_keeps_that_height_in_the_compact_form() {
+    // The author asked for 1 or 2 rows: exactly that, never floored by chrome. One cell each side
+    // (the brackets, the toggle glyph), no vertical inset: content on the first row.
+    for kind in BORDERED {
+        for rows in [1.0_f32, 2.0] {
+            let laid = lay_control(kind, Some((20.0 * 8.0, f64::from(rows) * ROW)), &cells(40.0, 10.0));
+            let (x, y, w, h) = rect(&laid, kind);
+            assert_eq!(h, rows, "{kind}: declared {rows} rows is {rows} rows");
+            assert_eq!(control(&laid, kind), (ControlForm::Compact, (x + 1.0, y, w - 2.0, h)), "{kind} at {rows} rows");
+        }
+    }
+}
+
+#[test]
+fn a_control_of_three_rows_or_more_is_bordered_with_its_content_one_cell_in() {
+    for kind in BORDERED {
+        for rows in [3.0_f32, 4.0, 7.0] {
+            let laid = lay_control(kind, Some((20.0 * 8.0, f64::from(rows) * ROW)), &cells(40.0, 10.0));
+            let (x, y, w, h) = rect(&laid, kind);
+            assert_eq!(h, rows, "{kind}: stretched to the root's {rows} rows");
+            assert_eq!(control(&laid, kind), (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, h - 2.0)), "{kind} at {rows} rows");
+        }
+    }
+}
+
+#[test]
+fn a_content_sized_cells_control_is_bordered_and_includes_its_border_rows() {
+    for kind in BORDERED {
+        let laid = lay_control(kind, None, &cells(40.0, 10.0));
+        let (x, y, w, h) = rect(&laid, kind);
+        assert!(h >= 3.0, "{kind}: a border row above and below at least one content row");
+        assert_eq!(control(&laid, kind), (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, h - 2.0)), "{kind}");
+    }
+    // A label that wraps to three lines in a Button 8 cells wide: 3 rows of label between 2 of border.
+    let hugging = laid_button(&[("label", "abcd efgh ijkl")], None, &cells(8.0, 10.0));
+    let (button, label) = (rect(&hugging, "btn"), rect(&hugging, "label"));
+    assert_eq!((button.3, label.3), (label.3 + 2.0, 3.0), "3 label rows and 2 border rows");
+    assert_eq!((label.0, label.1), (button.0 + 1.0, button.1 + 1.0), "the label starts inside the border");
+}
+
+#[test]
+fn a_compact_buttons_label_stands_on_its_first_row_inside_the_brackets() {
+    for rows in [1.0_f64, 2.0] {
+        let laid = laid_button(&[("go", "Go")], Some((160.0, rows * ROW)), &cells(40.0, 10.0));
+        let (button, label) = (rect(&laid, "btn"), rect(&laid, "go"));
+        assert_eq!(button.3, rows as f32);
+        assert_eq!((label.0, label.1), (button.0 + 1.0, button.1), "{rows} rows: one cell in, on the first row");
+    }
+}
+
+/// `root` laid in a Cells frame, text measured in cells.
+fn lay_in_cells(root: Node, w: f32, h: f32) -> LaidTree {
+    let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
+    layout(&tree, &cells(w, h), &mut FixedMeasure::cells()).unwrap()
+}
+
+/// A column of `rows` rows holding each of `children` in a box of its own that may shrink to nothing.
+fn column_of(rows: f64, children: Vec<(f64, Node)>) -> Node {
+    let boxes = children
+        .into_iter()
+        .enumerate()
+        .map(|(i, (grow, node))| {
+            let shrinkable = BoxStyle { grow, min_size: size2(Dimension::Auto, px(0.0)), ..plain() };
+            bx(&format!("holder{i}"), shrinkable, vec![node])
+        })
+        .collect();
+    bx("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(rows * ROW)), ..plain() }, boxes)
+}
+
+fn a_button(id: &str, label: &str) -> Node {
+    Node::Button(ButtonNode { common: common(id), content: vec![text(&format!("{id}-label"), label)], on_activate: command("dismiss"), enabled: lit_bool(true) })
+}
+
+#[test]
+fn the_form_is_read_off_the_final_height_whatever_a_sibling_does() {
+    // Soul's sticky probe: X grows and Y does not, each a min-height-0 box around a control. Whatever
+    // heights the one solve leaves, every control's form is Compact iff it is under 3 rows and its
+    // content box is its rect less that form's inset.
+    for kind in BORDERED {
+        for rows in [4.0_f64, 5.0, 6.0, 9.0] {
+            let root = column_of(rows, vec![(1.0, bordered(kind)), (0.0, a_button("other", "Go"))]);
+            let laid = lay_in_cells(root, 40.0, 20.0);
+            for id in [kind, "other"] {
+                let (x, y, w, h) = rect(&laid, id);
+                let expected = if h < 3.0 {
+                    (ControlForm::Compact, (x + 1.0, y, w - 2.0, h))
+                } else {
+                    (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, h - 2.0))
+                };
+                assert_eq!(control(&laid, id), expected, "{kind} beside a button in {rows} rows: {id} is {h} rows");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_content_sized_button_is_three_bordered_rows() {
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let laid = lay_in_cells(bx("root", plain(), vec![button]), 40.0, 10.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 3.0, "a border row above and below one content row");
+    assert_eq!(control(&laid, "btn"), (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, 1.0)));
+}
+
+#[test]
+fn a_content_sized_control_shrinks_to_one_compact_row_in_a_short_column() {
+    // Directly in the column: no wrapper that may shrink, only the shell's edge rows giving way.
+    for kind in BORDERED {
+        for rows in [1.0_f64, 2.0] {
+            let root = bx("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(rows * ROW)), ..plain() }, vec![bordered(kind)]);
+            let laid = lay_in_cells(root, 40.0, 10.0);
+            let (x, y, w, h) = rect(&laid, kind);
+            assert_eq!(h, rows as f32, "{kind} in {rows} rows");
+            assert_eq!(control(&laid, kind), (ControlForm::Compact, (x + 1.0, y, w - 2.0, h)), "{kind} in {rows} rows");
+        }
+    }
+    let root = bx("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(2.0 * ROW)), ..plain() }, vec![a_button("btn", "Go")]);
+    let laid = lay_in_cells(root, 40.0, 10.0);
+    let (button, label) = (rect(&laid, "btn"), rect(&laid, "btn-label"));
+    assert_eq!((label.0, label.1, label.3), (button.0 + 1.0, button.1, 1.0), "a 1-row label on the first row of the 2-row Button");
+}
+
+/// A Button holding a block 8 cells wide and `lines` rows tall (its content row is that tall, whatever
+/// the grid leaves it), alone in a root `rows` rows tall: a `column` the Button may only shrink in, or a
+/// row that stretches it to the root's height.
+fn button_of_lines_in(rows: f64, column: bool, lines: f64) -> LaidTree {
+    let content = vec![bx("blk", sized(64.0, lines * ROW), vec![])];
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let direction = if column { Direction::Column } else { Direction::Row };
+    lay_in_cells(bx("root", BoxStyle { direction, size: size2(px(80.0), px(rows * ROW)), ..plain() }, vec![button]), 40.0, 20.0)
+}
+
+#[test]
+fn a_squeezed_control_whose_content_does_not_fit_the_border_is_compact() {
+    // Soul's case: 3 rows of content directly in a 4-row column. The Button lays 4 rows around a
+    // content row that does not fit between two border rows: Compact, content from the first row,
+    // clipped to the rect (render pins the clip).
+    let laid = button_of_lines_in(4.0, true, 3.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 4.0);
+    assert_eq!(control(&laid, "btn"), (ControlForm::Compact, (x + 1.0, y, w - 2.0, 4.0)));
+    assert_eq!(rect(&laid, "blk"), (x + 1.0, y, 8.0, 3.0), "the content on the first row, three rows tall");
+}
+
+#[test]
+fn a_control_exactly_its_content_rows_tall_is_compact() {
+    let laid = button_of_lines_in(3.0, true, 3.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 3.0);
+    assert_eq!(control(&laid, "btn"), (ControlForm::Compact, (x + 1.0, y, w - 2.0, 3.0)));
+    assert_eq!(rect(&laid, "blk"), (x + 1.0, y, 8.0, 3.0));
+}
+
+#[test]
+fn a_two_row_label_at_four_rows_stays_bordered() {
+    let laid = button_of_lines_in(4.0, false, 2.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 4.0);
+    assert_eq!(control(&laid, "btn"), (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, 2.0)));
+    assert_eq!(rect(&laid, "blk"), (x + 1.0, y + 1.0, 8.0, 2.0));
+}
+
+#[test]
+fn a_control_under_three_rows_is_compact_even_when_its_content_row_is_empty() {
+    // Content with no height: row 0 plus two border rows is 2, which fits, but under 3 rows is Compact.
+    let laid = button_of_lines_in(8.0, true, 0.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 2.0);
+    assert_eq!(control(&laid, "btn"), (ControlForm::Compact, (x + 1.0, y, w - 2.0, 2.0)));
+}
+
+#[test]
+fn a_control_whose_content_plus_its_border_is_its_height_is_bordered() {
+    let laid = button_of_lines_in(5.0, false, 3.0);
+    let (x, y, w, h) = rect(&laid, "btn");
+    assert_eq!(h, 5.0);
+    assert_eq!(control(&laid, "btn"), (ControlForm::Bordered, (x + 1.0, y + 1.0, w - 2.0, 3.0)));
+    assert_eq!(rect(&laid, "blk"), (x + 1.0, y + 1.0, 8.0, 3.0));
+}
+
+#[test]
+fn a_pixels_control_is_always_bordered_with_a_two_px_inset_and_a_pixels_button_has_none() {
+    // The compact form is a Cells form: a short Pixels control keeps its chrome.
+    for px_height in [16.0, 32.0, 100.0] {
+        let laid = lay_control("input", Some((200.0, px_height)), &pixels(800.0, 600.0, 2.0));
+        let (x, y, w, h) = rect(&laid, "input");
+        let inset = 4.0_f32.min(h / 2.0);
+        assert_eq!(control(&laid, "input"), (ControlForm::Bordered, (x + 4.0, y + inset, w - 8.0, h - 2.0 * inset)), "2 logical px is 4 device px at scale 2, never more than half a side");
+    }
+    let button = lay_control("button", None, &pixels(800.0, 600.0, 2.0));
+    let (x, y, w, h) = rect(&button, "button");
+    assert_eq!(control(&button, "button"), (ControlForm::Bordered, (x, y, w, h)), "Pixels lays a Button's content without an inset");
+    assert!(laid_node(&button, "label").control.is_none(), "a node that is no control states none");
+}
+
+fn laid_node<'a>(laid: &'a LaidTree, id: &str) -> &'a LaidNode {
+    laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}"))
+}
+
+#[test]
+fn a_control_smaller_than_its_inset_gives_up_half_of_each_side_at_most() {
+    // A 2x2 px grid track holds an input whose 2 px chrome on each side would eat the box twice:
+    // the inset is capped at half a side, so the content box is empty and in the middle.
+    let grid = BoxStyle { display: Display::Grid, grid_columns: vec![px(2.0)], grid_rows: vec![px(2.0)], ..sized(10.0, 10.0) };
+    let tree = bind(&mut MemState::new(), &surface_of(bx("root", grid, vec![bordered("input")]))).expect("resolves");
+    let laid = layout(&tree, &pixels(100.0, 100.0, 1.0), &mut FixedMeasure::pixels()).unwrap();
+    assert_eq!(rect(&laid, "input"), (0.0, 0.0, 2.0, 2.0));
+    assert_eq!(control(&laid, "input"), (ControlForm::Bordered, (1.0, 1.0, 0.0, 0.0)));
+}
+
+#[test]
+fn a_nonzero_border_side_is_at_least_one_cell_in_cells_so_content_never_sits_under_the_stroke() {
+    // A 20x4-cell Box holding four text lines: whatever the hairline's width, the stroke is one cell
+    // wide on the perimeter and the first line starts inside it. Zero stays zero.
+    let framed = |width: f64| {
+        let border = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width }), radius: 0.0 };
+        let lines = ["one", "two", "three", "four"].map(|id| text(id, id)).to_vec();
+        let root = bx_paint("framed", BoxStyle { direction: Direction::Column, ..sized(160.0, 64.0) }, border, lines);
+        lay_with(&mut MemState::new(), root, &cells(40.0, 10.0))
+    };
+    for (width, across, down) in [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (4.0, 1.0, 1.0), (8.0, 1.0, 1.0), (16.0, 2.0, 1.0)] {
+        let laid = framed(width);
+        assert_eq!(rect(&laid, "framed"), (0.0, 0.0, 20.0, 4.0));
+        let one = rect(&laid, "one");
+        assert_eq!((one.0, one.1), (across, down), "a {width} px border: content starts at ({across}, {down})");
+    }
+}
+
+#[test]
+fn a_margin_and_a_min_size_convert_each_side_at_its_own_axis_in_cells() {
+    // Every side of the two slots with a different Px length down than across, so an axis swap on
+    // any one moves a rect: margin-bottom 32 px is 2 rows (not 4), min-height 48 px is 3 rows (not 6).
+    let column = BoxStyle { direction: Direction::Column, align_items: ItemAlign::Start, ..sized(160.0, 160.0) };
+    let a_style = BoxStyle {
+        size: size2(px(8.0), px(16.0)),
+        margin: Edges { top: px(16.0), right: px(24.0), bottom: px(32.0), left: px(8.0) },
+        ..plain()
+    };
+    let b_style = BoxStyle { min_size: size2(px(24.0), px(48.0)), ..plain() };
+    let laid = lay_with(&mut MemState::new(), bx("root", column, vec![bx("a", a_style, vec![]), bx("b", b_style, vec![])]), &cells(40.0, 20.0));
+    assert_eq!(rect(&laid, "a"), (1.0, 1.0, 1.0, 1.0), "margin left 8 px is 1 cell across, top 16 px is 1 row down");
+    assert_eq!(rect(&laid, "b").1, 1.0 + 1.0 + 2.0, "a's top margin, a, then its 32 px bottom margin: 2 rows");
+    assert_eq!((rect(&laid, "b").2, rect(&laid, "b").3), (3.0, 3.0), "min size 24 px across is 3 cells, 48 px down is 3 rows");
+    let row = BoxStyle { align_items: ItemAlign::Start, ..sized(160.0, 160.0) };
+    let right = lay_with(&mut MemState::new(), bx("root", row, vec![bx("a", a_style_with_margin_right(), vec![]), bx("b", plain(), vec![])]), &cells(40.0, 20.0));
+    assert_eq!(rect(&right, "b").0, 1.0 + 1.0 + 3.0, "a's 8 px left margin, a (1 cell), then its 24 px right margin: 3 cells");
+}
+
+fn a_style_with_margin_right() -> BoxStyle {
+    BoxStyle { size: size2(px(8.0), px(16.0)), margin: Edges { top: px(0.0), right: px(24.0), bottom: px(0.0), left: px(8.0) }, ..plain() }
+}
+
+#[test]
+fn f11_lays_out_its_whole_nest_in_cells_at_the_cell_metric_of_its_pixels_layout() {
+    // f11 paints nothing in any mode, so its nesting is a layout fact. In Cells the chain is the
+    // same nest at the metric: each level inside the last, every rect within a cell of the Pixels
+    // rect divided by 8 across and 16 down (its 2 px padding per side compounds over the levels).
+    let document = Fixture::F11Deep.load().surfaces.remove(0);
+    let tree = bind(&mut MemState::from_fixture(Fixture::F11Deep), &document).unwrap();
+    let device = layout(&tree, &pixels(800.0, 600.0, 1.0), &mut FixedMeasure::pixels()).unwrap();
+    let laid = layout(&tree, &cells(100.0, 37.0), &mut FixedMeasure::cells()).unwrap();
+    assert_eq!(laid.nodes.len(), device.nodes.len());
+    assert!(laid.nodes.len() > 20);
+    for (i, (cell, px)) in laid.nodes.iter().zip(&device.nodes).enumerate() {
+        assert_eq!((&cell.id, cell.parent), (&px.id, px.parent), "level {i}");
+        assert_eq!(cell.parent, i.checked_sub(1).map(|p| p as u32), "level {i} is the only child of the last");
+        for (cells, device, per) in [(cell.rect.x, px.rect.x, 8.0), (cell.rect.y, px.rect.y, 16.0), (cell.rect.w, px.rect.w, 8.0), (cell.rect.h, px.rect.h, 16.0)] {
+            assert!((cells - device / per).abs() <= 1.0, "level {i}: {cells} cells vs {device} px / {per}");
+        }
+        if let Some(parent) = cell.parent {
+            let outer = laid.nodes[parent as usize].rect;
+            let inner = cell.rect;
+            assert!(inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h, "level {i} lies inside level {}", i - 1);
+        }
+    }
+    let root = laid.nodes[0].rect;
+    let innermost = laid.nodes.last().expect("a nest").rect;
+    assert_eq!((root.x, root.y, root.w), (0.0, 0.0, 100.0), "the root fills the viewport across");
+    assert!(innermost.w > 0.0 && innermost.x > root.x, "the padding of every level narrows the nest to the innermost");
 }

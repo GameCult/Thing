@@ -8,7 +8,7 @@ use super::Painter;
 use super::command::RenderCommand;
 use crate::bind::{Bound, Field};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::layout::{Measure, Metrics, Rect, TextRequest};
+use crate::layout::{ControlForm, LaidControl, Measure, Metrics, Rect, TextRequest};
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
 /// px), and whether it must be clipped to `rect`.
@@ -38,11 +38,6 @@ impl<'a> Painter<'a> {
             Some(Bound::Text(t)) => Some(t.as_str()),
             _ => None,
         }
-    }
-
-    /// The inset of a control's content from its border: 2 logical px, none in a cell grid.
-    fn inset(&self) -> f32 {
-        if self.input.metrics == Metrics::Cells { 0.0 } else { 2.0 }
     }
 
     fn stroke(&mut self, id: &NodeId, rect: Rect) {
@@ -75,23 +70,33 @@ impl<'a> Painter<'a> {
         self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
     }
 
-    /// The content box of a control: `rect` less the inset all round.
-    fn content_box(&self, rect: Rect) -> Rect {
-        let pad = self.inset().min(rect.w / 2.0).min(rect.h / 2.0).max(0.0);
-        Rect { x: rect.x + pad, y: rect.y + pad, w: rect.w - 2.0 * pad, h: rect.h - 2.0 * pad }
+    /// A control's chrome as layout chose its form: `Bordered` is the box stroke; `Compact` is the
+    /// one-row affordance on the first row, whose stroke is the brackets of a one-row stroke.
+    fn chrome(&mut self, id: &NodeId, rect: Rect, form: ControlForm) {
+        match form {
+            ControlForm::Bordered => self.stroke(id, rect),
+            ControlForm::Compact => self.stroke(id, Rect { h: rect.h.min(1.0), ..rect }),
+        }
     }
 
-    pub(super) fn button(&mut self, n: &ButtonNode, rect: Rect) {
+    pub(super) fn button(&mut self, n: &ButtonNode, rect: Rect, control: LaidControl) {
         let id = &n.common.id;
         let enabled = self.flag(id, Field::Enabled) != Some(false);
         self.fill(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" });
-        self.stroke(id, rect);
+        self.chrome(id, rect, control.form);
     }
 
-    pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect) {
+    pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect, control: LaidControl) {
         let id = &n.common.id;
-        self.stroke(id, rect);
-        let inner = self.content_box(rect);
+        let LaidControl { form, content } = control;
+        // A compact toggle is its glyph alone, on the one row its form keeps.
+        let inner = match form {
+            ControlForm::Bordered => content,
+            ControlForm::Compact => Rect { h: content.h.min(1.0), ..content },
+        };
+        if form == ControlForm::Bordered {
+            self.chrome(id, rect, form);
+        }
         let side = inner.h.min(inner.w / 2.0).max(0.0);
         let checked = self.flag(id, Field::Checked) == Some(true);
         let x = if checked { inner.x + inner.w - side } else { inner.x };
@@ -121,22 +126,23 @@ impl<'a> Painter<'a> {
         self.fill(id, Rect { x, y: rect.y, w: side, h: side }, "thing.control.accent");
     }
 
-    pub(super) fn select(&mut self, n: &SelectNode, rect: Rect, text: &mut dyn Measure) {
+    pub(super) fn select(&mut self, n: &SelectNode, rect: Rect, control: LaidControl, text: &mut dyn Measure) {
         let id = &n.common.id;
-        self.stroke(id, rect);
+        let inner = control.content;
+        self.chrome(id, rect, control.form);
         let Some(value) = self.bound_text(id, Field::Selected) else { return };
         let tree = self.tree;
         let label = match tree.value(id, Field::Options) {
             Some(Bound::Options(options)) => options.iter().find(|o| o.value == value).map_or(value, |o| o.label.as_str()),
             _ => value,
         };
-        let inner = self.content_box(rect);
         self.draw_text(id, label, "thing.text", false, Some(1), inner, inner.h, text);
     }
 
-    pub(super) fn text_input(&mut self, n: &TextInputNode, rect: Rect, text: &mut dyn Measure) {
+    pub(super) fn text_input(&mut self, n: &TextInputNode, rect: Rect, control: LaidControl, text: &mut dyn Measure) {
         let id = &n.common.id;
-        self.stroke(id, rect);
+        let inner = control.content;
+        self.chrome(id, rect, control.form);
         let (content, token) = match self.bound_text(id, Field::Initial).filter(|t| !t.is_empty()) {
             Some(initial) => (initial, "thing.text"),
             None => match self.bound_text(id, Field::Placeholder) {
@@ -144,7 +150,6 @@ impl<'a> Painter<'a> {
                 None => return,
             },
         };
-        let inner = self.content_box(rect);
         self.draw_text(id, content, token, n.multiline, if n.multiline { None } else { Some(1) }, inner, inner.h, text);
     }
 

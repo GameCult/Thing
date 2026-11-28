@@ -1,0 +1,87 @@
+surface thing:surface:provider.swarm.dashboard 100x37
+42.0%                                              Eureka                                           
+                                                                                                    
+Libby                                              Kiko                                             
+┌────────────────────────────────────────────────┐                                                  
+│Restart                                         │                                                  
+└────────────────────────────────────────────────┘                                                  
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+style 0 0 5 #ffffff #1e1e2e -
+style 0 5 46 - #1e1e2e -
+style 0 51 6 #eeeef4 #1e1e2e -
+style 0 57 43 - #1e1e2e -
+style 1 0 100 - #1e1e2e -
+style 2 0 5 #eeeef4 #1e1e2e -
+style 2 5 46 - #1e1e2e -
+style 2 51 4 #eeeef4 #1e1e2e -
+style 2 55 45 - #1e1e2e -
+style 3 0 50 #4a4a60 #2c2c3e -
+style 3 50 50 - #1e1e2e -
+style 4 0 1 #4a4a60 #2c2c3e -
+style 4 1 7 #eeeef4 #2c2c3e -
+style 4 8 41 - #2c2c3e -
+style 4 49 1 #4a4a60 #2c2c3e -
+style 4 50 50 - #1e1e2e -
+style 5 0 50 #4a4a60 #2c2c3e -
+style 5 50 50 - #1e1e2e -
+style 6 0 100 - - -
+style 7 0 100 - - -
+style 8 0 100 - - -
+style 9 0 100 - - -
+style 10 0 100 - - -
+style 11 0 100 - - -
+style 12 0 100 - - -
+style 13 0 100 - - -
+style 14 0 100 - - -
+style 15 0 100 - - -
+style 16 0 100 - - -
+style 17 0 100 - - -
+style 18 0 100 - - -
+style 19 0 100 - - -
+style 20 0 100 - - -
+style 21 0 100 - - -
+style 22 0 100 - - -
+style 23 0 100 - - -
+style 24 0 100 - - -
+style 25 0 100 - - -
+style 26 0 100 - - -
+style 27 0 100 - - -
+style 28 0 100 - - -
+style 29 0 100 - - -
+style 30 0 100 - - -
+style 31 0 100 - - -
+style 32 0 100 - - -
+style 33 0 100 - - -
+style 34 0 100 - - -
+style 35 0 100 - - -
+style 36 0 100 - - -

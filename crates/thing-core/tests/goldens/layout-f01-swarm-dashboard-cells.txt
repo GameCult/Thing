@@ -1,8 +1,8 @@
 surface thing:surface:provider.swarm.dashboard viewport 100x37 scale 1 cells
-root	0	0	100	23
-load	2	2	48	1
-minds#6:mind-1/mind-name	54	2	48	1
-minds#6:mind-2/mind-name	2	11	48	1
-minds#6:mind-3/mind-name	54	11	48	1
-restart	2	20	48	1
-restart-label	2	20	7	1
+root	0	0	100	6
+load	0	0	50	1
+minds#6:mind-1/mind-name	51	0	49	1
+minds#6:mind-2/mind-name	0	2	50	1
+minds#6:mind-3/mind-name	51	2	49	1
+restart	0	3	50	3
+restart-label	1	4	7	1

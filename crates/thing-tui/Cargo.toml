@@ -1,0 +1,18 @@
+[package]
+name = "thing-tui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Map rule 8 as this crate holds it: no DIRECT dependency on taffy, parley, unicode-width,
+# unicode-segmentation or unicode-linebreak. Every width this crate advances by arrives in a
+# `CellText` from thing-core, and layout is thing-core's. (thing-core links those crates, so they
+# are in this crate's full tree; the rule is checked on `cargo tree -e normal --depth 1`.)
+# No terminal I/O either: paint and diff are pure, and the live writer is a later cut.
+[dependencies]
+thing-contract = { path = "../thing-contract" }
+thing-core = { path = "../thing-core" }
+
+[dev-dependencies]
+thing-testkit = { path = "../thing-testkit" }

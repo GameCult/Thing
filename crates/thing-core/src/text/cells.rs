@@ -17,7 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::bind::Bound;
-use crate::layout::{Avail, CellStyle, Constraint, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
+use crate::layout::{Avail, CELL_PX, CellStyle, Constraint, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
 
 /// The tab stop, in columns (CSS `tab-size: 8`).
 const TAB: u32 = 8;
@@ -298,7 +298,7 @@ impl Measure for CellMeasure {
             Leaf::Slider { .. } => (20.0, 1.0),
             Leaf::Select { .. } => (20.0, 1.0),
             Leaf::Image { asset, .. } => match asset {
-                Bound::Asset(entry) => ((entry.width.get() as f32 / 8.0).ceil(), (entry.height.get() as f32 / 16.0).ceil()),
+                Bound::Asset(entry) => ((entry.width.get() as f32 / CELL_PX.0).ceil(), (entry.height.get() as f32 / CELL_PX.1).ceil()),
                 _ => (0.0, 0.0),
             },
         }

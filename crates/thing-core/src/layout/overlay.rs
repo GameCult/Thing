@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use thing_contract::{Anchor, NodeId, OverlayNode};
 
 use super::measure::Device;
-use super::tree::{self, Top};
+use super::tree::Top;
 use super::{LaidNode, LayoutError, Measure, Rect, solve};
 use crate::bind::BoundTree;
 use crate::diagnostic::{Code, Diagnostic};
@@ -44,9 +44,8 @@ pub(super) fn place_all<'a>(
                 }
             },
         };
-        let built = tree::build(tree, dev, Top::Overlay(overlay), (anchor.w, anchor.h), measure);
         let start = nodes.len();
-        let nested = solve(tree, built, dev, (anchor.w, anchor.h), (anchor.x, anchor.y), measure, nodes, diagnostics)?;
+        let nested = solve(tree, Top::Overlay(overlay), dev, (anchor.w, anchor.h), (anchor.x, anchor.y), measure, nodes, diagnostics)?;
         for node in &nodes[start..] {
             rects.entry(node.id.clone()).or_insert(node.rect);
         }

@@ -1,31 +1,28 @@
 surface thing:surface:provider.text.text-edge viewport 40x60 scale 1 cells
-text 2 2 #eeeef4ff cells "Hello שלום עולם and مرحبا بالعالم" bold=false italic=false underline=false
-text 2 3 #eeeef4ff cells "then 123 end." bold=false italic=false underline=false
-text 2 12 #eeeef4ff cells "日本語テスト 你好世界 한국어 ＡＢＣ" bold=false italic=false underline=false widths=2,2,2,2,2,2,1,2,2,2,2,1,2,2,2,1,2,2,2
-text 2 13 #eeeef4ff cells "１２３" bold=false italic=false underline=false widths=2,2,2
-text 2 22 #eeeef4ff cells "e\u{301} a\u{308} n\u{303} o\u{302}\u{323} z\u{35b}\u{34f}\u{300}" bold=false italic=false underline=false
-text 2 31 #eeeef4ff cells "👩\u{200d}👩\u{200d}👧\u{200d}👦 👨🏽\u{200d}💻 🏳\u{fe0f}\u{200d}🌈" bold=false italic=false underline=false widths=2,1,2,1,2
-text 2 40 #eeeef4ff cells "The quick brown fox jumps over the" bold=false italic=false underline=false
-text 2 41 #eeeef4ff cells "lazy dog while the evening light" bold=false italic=false underline=false
-text 2 42 #eeeef4ff cells "slides across the valley, and the" bold=false italic=false underline=false
-text 2 43 #eeeef4ff cells "long paragraph keeps going so that" bold=false italic=false underline=false
-text 2 44 #eeeef4ff cells "any reasonable column must break it" bold=false italic=false underline=false
-text 2 45 #eeeef4ff cells "across several lines. The quick" bold=false italic=false underline=false
-text 2 46 #eeeef4ff cells "brown fox jumps over the lazy dog" bold=false italic=false underline=false
-text 2 47 #eeeef4ff cells "while the evening light slides" bold=false italic=false underline=false
-text 2 48 #eeeef4ff cells "across the valley, and the long" bold=false italic=false underline=false
-text 2 49 #eeeef4ff cells "paragraph keeps going so that any" bold=false italic=false underline=false
-text 2 50 #eeeef4ff cells "reasonable column must break it" bold=false italic=false underline=false
-text 2 51 #eeeef4ff cells "across several lines. The quick" bold=false italic=false underline=false
-text 2 52 #eeeef4ff cells "brown fox jumps over the lazy dog" bold=false italic=false underline=false
-text 2 53 #eeeef4ff cells "while the evening light slides" bold=false italic=false underline=false
-text 2 54 #eeeef4ff cells "across the valley, and the long" bold=false italic=false underline=false
-text 2 55 #eeeef4ff cells "paragraph keeps going so that any" bold=false italic=false underline=false
-text 2 56 #eeeef4ff cells "reasonable column must break it" bold=false italic=false underline=false
-text 2 57 #eeeef4ff cells "across several lines. The quick" bold=false italic=false underline=false
-text 2 58 #eeeef4ff cells "brown fox jumps over the lazy dog" bold=false italic=false underline=false
-text 2 59 #eeeef4ff cells "while the evening light slides" bold=false italic=false underline=false
-text 2 60 #eeeef4ff cells "across the valley, and the long" bold=false italic=false underline=false
-text 2 61 #eeeef4ff cells "paragraph keeps going so that any" bold=false italic=false underline=false
-text 2 62 #eeeef4ff cells "reasonable column must break it" bold=false italic=false underline=false
-text 2 63 #eeeef4ff cells "across several lines. " bold=false italic=false underline=false
+text 0 0 #eeeef4ff cells "Hello שלום עולם and مرحبا بالعالم then" bold=false italic=false underline=false
+text 0 1 #eeeef4ff cells "123 end." bold=false italic=false underline=false
+text 0 3 #eeeef4ff cells "日本語テスト 你好世界 한국어 ＡＢＣ１２" bold=false italic=false underline=false widths=2,2,2,2,2,2,1,2,2,2,2,1,2,2,2,1,2,2,2,2,2
+text 0 4 #eeeef4ff cells "３" bold=false italic=false underline=false widths=2
+text 0 5 #eeeef4ff cells "e\u{301} a\u{308} n\u{303} o\u{302}\u{323} z\u{35b}\u{34f}\u{300}" bold=false italic=false underline=false
+text 0 7 #eeeef4ff cells "👩\u{200d}👩\u{200d}👧\u{200d}👦 👨🏽\u{200d}💻 🏳\u{fe0f}\u{200d}🌈" bold=false italic=false underline=false widths=2,1,2,1,2
+text 0 8 #eeeef4ff cells "The quick brown fox jumps over the lazy" bold=false italic=false underline=false
+text 0 9 #eeeef4ff cells "dog while the evening light slides" bold=false italic=false underline=false
+text 0 10 #eeeef4ff cells "across the valley, and the long" bold=false italic=false underline=false
+text 0 11 #eeeef4ff cells "paragraph keeps going so that any" bold=false italic=false underline=false
+text 0 12 #eeeef4ff cells "reasonable column must break it across" bold=false italic=false underline=false
+text 0 13 #eeeef4ff cells "several lines. The quick brown fox jumps" bold=false italic=false underline=false
+text 0 14 #eeeef4ff cells "over the lazy dog while the evening" bold=false italic=false underline=false
+text 0 15 #eeeef4ff cells "light slides across the valley, and the" bold=false italic=false underline=false
+text 0 16 #eeeef4ff cells "long paragraph keeps going so that any" bold=false italic=false underline=false
+text 0 17 #eeeef4ff cells "reasonable column must break it across" bold=false italic=false underline=false
+text 0 18 #eeeef4ff cells "several lines. The quick brown fox jumps" bold=false italic=false underline=false
+text 0 19 #eeeef4ff cells "over the lazy dog while the evening" bold=false italic=false underline=false
+text 0 20 #eeeef4ff cells "light slides across the valley, and the" bold=false italic=false underline=false
+text 0 21 #eeeef4ff cells "long paragraph keeps going so that any" bold=false italic=false underline=false
+text 0 22 #eeeef4ff cells "reasonable column must break it across" bold=false italic=false underline=false
+text 0 23 #eeeef4ff cells "several lines. The quick brown fox jumps" bold=false italic=false underline=false
+text 0 24 #eeeef4ff cells "over the lazy dog while the evening" bold=false italic=false underline=false
+text 0 25 #eeeef4ff cells "light slides across the valley, and the" bold=false italic=false underline=false
+text 0 26 #eeeef4ff cells "long paragraph keeps going so that any" bold=false italic=false underline=false
+text 0 27 #eeeef4ff cells "reasonable column must break it across" bold=false italic=false underline=false
+text 0 28 #eeeef4ff cells "several lines. " bold=false italic=false underline=false

@@ -1,0 +1,86 @@
+surface thing:surface:provider.text.text-edge 100x37
+Hello שלום עולם and مرحبا بالعالم then 123 end.                                                     
+                                                                                                    
+日本語テスト 你好世界 한국어 ＡＢＣ１２３                                                           
+é ä ñ ộ z͛͏̀                                                                                           
+                                                                                                    
+👩‍👩‍👧‍👦 👨🏽‍💻 🏳️‍🌈                                                                                            
+The quick brown fox jumps over the lazy dog while the evening light slides across the valley, and   
+the long paragraph keeps going so that any reasonable column must break it across several lines. The
+quick brown fox jumps over the lazy dog while the evening light slides across the valley, and the   
+long paragraph keeps going so that any reasonable column must break it across several lines. The    
+quick brown fox jumps over the lazy dog while the evening light slides across the valley, and the   
+long paragraph keeps going so that any reasonable column must break it across several lines. The    
+quick brown fox jumps over the lazy dog while the evening light slides across the valley, and the   
+long paragraph keeps going so that any reasonable column must break it across several lines.        
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+style 0 0 47 #eeeef4 - -
+style 0 47 53 - - -
+style 1 0 100 - - -
+style 2 0 41 #eeeef4 - -
+style 2 41 59 - - -
+style 3 0 9 #eeeef4 - -
+style 3 9 91 - - -
+style 4 0 100 - - -
+style 5 0 8 #eeeef4 - -
+style 5 8 92 - - -
+style 6 0 97 #eeeef4 - -
+style 6 97 3 - - -
+style 7 0 100 #eeeef4 - -
+style 8 0 97 #eeeef4 - -
+style 8 97 3 - - -
+style 9 0 96 #eeeef4 - -
+style 9 96 4 - - -
+style 10 0 97 #eeeef4 - -
+style 10 97 3 - - -
+style 11 0 96 #eeeef4 - -
+style 11 96 4 - - -
+style 12 0 97 #eeeef4 - -
+style 12 97 3 - - -
+style 13 0 93 #eeeef4 - -
+style 13 93 7 - - -
+style 14 0 100 - - -
+style 15 0 100 - - -
+style 16 0 100 - - -
+style 17 0 100 - - -
+style 18 0 100 - - -
+style 19 0 100 - - -
+style 20 0 100 - - -
+style 21 0 100 - - -
+style 22 0 100 - - -
+style 23 0 100 - - -
+style 24 0 100 - - -
+style 25 0 100 - - -
+style 26 0 100 - - -
+style 27 0 100 - - -
+style 28 0 100 - - -
+style 29 0 100 - - -
+style 30 0 100 - - -
+style 31 0 100 - - -
+style 32 0 100 - - -
+style 33 0 100 - - -
+style 34 0 100 - - -
+style 35 0 100 - - -
+style 36 0 100 - - -

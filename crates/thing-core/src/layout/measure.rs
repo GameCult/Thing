@@ -6,6 +6,7 @@ use taffy::{AvailableSpace, Size};
 use thing_contract::NodeId;
 
 use crate::bind::Bound;
+use super::ControlForm;
 use crate::text::CellText;
 
 /// The room a leaf is offered on one axis.
@@ -105,8 +106,24 @@ pub(crate) const MAX_DEVICE: f32 = 2_097_152.0;
 /// leaves. A smaller side is below the resolution layout keeps.
 pub(super) const MIN_SIDE: f32 = 0.125;
 
+/// The fewest rows a Cells control needs to be `Bordered`: a border row above and below a content row.
+pub(super) const BORDERED_ROWS: f32 = 3.0;
+
+/// Device px per cell, `(across, down)`: the metric a terminal cell stands for. In Cells mode a Px
+/// length converts at it (8 wide, 16 tall), and an Image's pixel extent is read in cells at it.
+pub(crate) const CELL_PX: (f32, f32) = (8.0, 16.0);
+
+/// The axis a Px length runs along: across (width, left and right, columns) or down (height, top
+/// and bottom, rows). A cell is not square, so a Px length converts per axis in Cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Axis {
+    X,
+    Y,
+}
+
 /// The one place logical units become device units and back: `k` device px per logical px
-/// (1 in Cells). Everything past this adapter, the style map and the solver included, is device.
+/// (1 in Cells, where `length` divides a Px length by the cell metric instead). Everything past
+/// this adapter, the style map and the solver included, is device.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Device {
     k: f32,
@@ -118,19 +135,68 @@ impl Device {
         Self { k, cells }
     }
 
-    /// The least a Use placeholder takes, so its error is visible: 16 logical px, one cell.
-    pub(super) fn placeholder(self) -> f32 {
-        if self.cells { 1.0 } else { self.px(16.0) }
+    /// The least a Use placeholder takes, so its error is visible: 16 logical px each way.
+    pub(super) fn placeholder(self) -> (f32, f32) {
+        (self.length(16.0, Axis::X), self.length(16.0, Axis::Y))
     }
 
-    /// A Plot's size: the CSS default object size, 300x150 logical px, or 38x10 cells. A plot is
-    /// sized by layout, never measured.
+    /// Whether this is a cell grid.
+    pub(super) fn cells(self) -> bool {
+        self.cells
+    }
+
+    /// A Plot's size: the CSS default object size, 300x150 logical px. A plot is sized by layout,
+    /// never measured.
     pub(super) fn plot(self) -> (f32, f32) {
-        if self.cells { (38.0, 10.0) } else { (self.px(300.0), self.px(150.0)) }
+        (self.length(300.0, Axis::X), self.length(150.0, Axis::Y))
     }
 
+    /// A viewport side or a measured size in device units: logical px times the scale, or cells
+    /// as they are (a Measure answers in cells in Cells).
     pub(super) fn px(self, logical: f32) -> f32 {
         logical * self.k
+    }
+
+    /// A Px length of the document in device units along `axis`: times the scale in Pixels, divided
+    /// by the cell metric in Cells. Taffy's rounding then lands it on a device pixel or a cell.
+    pub(super) fn length(self, px: f32, axis: Axis) -> f32 {
+        if self.cells {
+            px / match axis {
+                Axis::X => CELL_PX.0,
+                Axis::Y => CELL_PX.1,
+            }
+        } else {
+            px * self.k
+        }
+    }
+
+    /// A border side of `px` along `axis`: its Px length, and in Cells at least one cell when it is
+    /// nonzero, so the terminal shows the border and content never sits under it. Zero stays zero.
+    pub(super) fn border(self, px: f32, axis: Axis) -> f32 {
+        let length = self.length(px, axis);
+        if self.cells && px > 0.0 { length.max(1.0) } else { length }
+    }
+
+    /// A control's form, read off its laid border-box height `h` and the laid height `row` of its
+    /// content node, never fed back to the solve: in Pixels always `Bordered`; in Cells `Bordered`
+    /// from `BORDERED_ROWS` rows and only when the content row fits between the border rows, else
+    /// `Compact` (ruling cells-bordered-needs-content-fit).
+    pub(super) fn form(self, h: f32, row: f32) -> ControlForm {
+        let (_, edge) = self.inset(ControlForm::Bordered, f32::INFINITY, f32::INFINITY);
+        if !self.cells || (h >= BORDERED_ROWS && row + 2.0 * edge <= h) { ControlForm::Bordered } else { ControlForm::Compact }
+    }
+
+    /// The inset of a laid control's content from its border box, `(x, y)`, in device units: the one
+    /// rule, owned here. In Pixels: the 2 px of chrome. In Cells a `Bordered` control keeps one cell
+    /// clear on every side, a `Compact` one a cell on each side across and none down. Never more than
+    /// half a side.
+    pub(super) fn inset(self, form: ControlForm, w: f32, h: f32) -> (f32, f32) {
+        let (x, y) = match (self.cells, form) {
+            (false, _) => (self.px(2.0), self.px(2.0)),
+            (true, ControlForm::Bordered) => (1.0, 1.0),
+            (true, ControlForm::Compact) => (1.0, 0.0),
+        };
+        (x.min(w / 2.0).max(0.0), y.min(h / 2.0).max(0.0))
     }
 
     fn logical(self, device: f32) -> f32 {
