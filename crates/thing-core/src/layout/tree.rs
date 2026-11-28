@@ -278,7 +278,16 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Plot(n) => {
                 if !self.hidden(&n.common.id) {
-                    self.leaf(&n.common.id, parent, Leaf::Plot { node: &n.common.id }, out);
+                    // A plot declares no size: layout gives it the default object size.
+                    let (width, height) = self.dev.plot();
+                    let style = Style {
+                        size: taffy::Size { width: taffy::Dimension::length(width), height: taffy::Dimension::length(height) },
+                        ..Style::default()
+                    };
+                    let index = self.entry(&n.common.id, parent, &Overflow::Visible);
+                    let id = self.taffy.new_leaf(style).expect("taffy: insert");
+                    self.entries[index].node = id;
+                    out.push(id);
                 }
             }
         })

@@ -4,4 +4,6 @@ text 2 2 #ffffffff cells "42.0%" bold=false italic=false underline=false
 text 54 2 #eeeef4ff cells "Eureka" bold=false italic=false underline=false
 text 2 11 #eeeef4ff cells "Libby" bold=false italic=false underline=false
 text 54 11 #eeeef4ff cells "Kiko" bold=false italic=false underline=false
+fill 2 20 48 1 r0 #2c2c3eff
+stroke 2 20 48 1 r0 w1 #4a4a60ff
 text 2 20 #eeeef4ff cells "Restart" bold=false italic=false underline=false

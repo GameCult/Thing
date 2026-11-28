@@ -1,1 +1,14 @@
 surface thing:surface:provider.market.plot viewport 800x600 scale 1 pixels
+clip-push 2 2 300 150 r0
+polyline w2 #7c9cffff 2,152 77,77 152,114.5 227,2 302,47
+clip-pop
+clip-push 2 160 300 150 r0
+fill 2 253.75 60 56.25 r0 #7c9cffff
+fill 62 206.875 60 103.125 r0 #7c9cffff
+fill 122 230.3125 60 79.6875 r0 #7c9cffff
+fill 182 160 60 150 r0 #7c9cffff
+fill 242 188.125 60 121.875 r0 #7c9cffff
+clip-pop
+clip-push 2 318 300 150 r0
+polygon #7c9cffff 2,168 5.030303,-19.5 8.060606,74.25 11.090909,-207 14.121212,-94.5 14.121212,393 2,393
+clip-pop

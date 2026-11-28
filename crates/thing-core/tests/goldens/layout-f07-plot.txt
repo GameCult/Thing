@@ -1,5 +1,5 @@
 surface thing:surface:provider.market.plot viewport 800x600 scale 1 pixels
-root	0	0	800	20
-line	2	2	796	0
-bar	2	10	796	0
-area	2	18	796	0
+root	0	0	800	470
+line	2	2	300	150
+bar	2	160	300	150
+area	2	318	300	150

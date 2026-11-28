@@ -5,7 +5,7 @@ use thing_core::bind::Bound;
 use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
 
 /// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
-/// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing); a Plot is 0x0.
+/// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing).
 pub struct FixedMeasure {
     cells: bool,
 }
@@ -107,7 +107,6 @@ impl Measure for FixedMeasure {
                 };
                 if self.cells { (w / 8.0, (h / 16.0).ceil()) } else { (w, h) }
             }
-            Leaf::Plot { .. } => (0.0, 0.0),
         }
     }
 }

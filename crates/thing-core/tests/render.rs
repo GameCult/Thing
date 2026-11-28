@@ -593,7 +593,10 @@ fn random_documents_render_without_panic_balanced_and_equal() {
     let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, f64::NAN];
     let overflows = [Overflow::Visible, Overflow::Clip, Overflow::Scroll];
     let tokens = ["thing.surface", "thing.error", "unknown", "thing.scrim"];
-    for round in 0..300u64 {
+    let mut refused = 0u32;
+    let (mut with_image, mut with_plot) = (0u32, 0u32);
+    const ROUNDS: u64 = 300;
+    for round in 0..ROUNDS {
         let mut counter = 0u32;
         let mut generated: Vec<String> = Vec::new();
         fn grow(depth: u32, next: &mut dyn FnMut() -> u64, counter: &mut u32, generated: &mut Vec<String>, sizes: &[f64], overflows: &[Overflow], tokens: &[&str]) -> Node {
@@ -601,9 +604,29 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             let id = format!("n{counter}");
             generated.push(id.clone());
             let pick = next();
-            match (pick % 7, depth) {
+            match (pick % 13, depth) {
                 (0, _) => embed(&id, sizes[(next() % 10) as usize], sizes[(next() % 10) as usize]),
                 (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false }),
+                (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss") }),
+                (4, _) => Node::Slider(SliderNode {
+                    common: common(&id),
+                    min: sizes[(next() % 10) as usize],
+                    max: sizes[(next() % 10) as usize],
+                    step: 1.0,
+                    value: lit_number(sizes[(next() % 10) as usize]),
+                    commit: command("dismiss"),
+                }),
+                (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
+                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0) }),
+                (7, _) => Node::TextInput(TextInputNode {
+                    common: common(&id),
+                    multiline: next() % 2 == 0,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("type here"),
+                    initial: lit_text(["", "typed words"][(next() % 2) as usize]),
+                    submit: command("dismiss"),
+                }),
+                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None }),
                 (2, d) if d < 3 => {
                     let anchor = if next() % 2 == 0 { Anchor::Viewport } else { at(&generated[(next() % generated.len() as u64) as usize]) };
                     let children = (0..(next() % 3)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
@@ -635,15 +658,39 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             scroll.set(nid(id), ((next() % 400) as f32 - 100.0, [f32::NAN, 1e30, 30.0, 400.0][(next() % 4) as usize]));
         }
         let frame = [pixels(1.0), pixels(1.5), pixels(2.0), frame(80.0, 30.0, 1.0, Metrics::Cells)][(round % 4) as usize];
-        let Ok(tree) = bind(&mut MemState::new(), &surface_of(root)) else { continue };
-        let Ok(laid) = layout(&tree, &frame, &mut measure(&frame)) else { continue };
+        // Every round binds an asset entry and a series (NaN and infinities among its values), so
+        // Image fit and Plot lowering run wherever the document holds them.
+        let mut state = MemState::new();
+        state.put(&ProviderId::new(PROVIDER), &catalog(&[("x", 50, 20)]));
+        let values: Vec<f64> = (0..2 + next() % 8)
+            .map(|_| match next() % 7 {
+                0 => f64::NAN,
+                1 => f64::INFINITY,
+                _ => (next() % 100) as f64 - 50.0,
+            })
+            .collect();
+        state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values });
+        let Ok(tree) = bind(&mut state, &surface_of(root)) else {
+            refused += 1;
+            continue;
+        };
+        let Ok(laid) = layout(&tree, &frame, &mut measure(&frame)) else {
+            refused += 1;
+            continue;
+        };
         let theme = Theme::std();
         let first = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
         let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
         assert_eq!(first, second, "round {round}");
+        with_image += first.commands.iter().any(|c| matches!(c, RenderCommand::Image { .. })) as u32;
+        with_plot += first.commands.iter().any(|c| matches!(c, RenderCommand::Polyline { .. } | RenderCommand::Polygon { .. })) as u32;
         assert!(balanced(&first.commands), "round {round}");
         assert_eq!(first.placed.len(), laid.nodes.len());
     }
+    // A round that layout refuses renders nothing: keep them few enough that render is exercised.
+    eprintln!("random documents: {refused} of {ROUNDS} refused; {with_image} rendered an Image, {with_plot} a Polyline or Polygon");
+    assert!(with_image >= 20 && with_plot >= 20, "image {with_image}, plot {with_plot}");
+    assert!(refused * 20 <= ROUNDS as u32, "{refused} of {ROUNDS} rounds were refused");
 }
 
 #[test]
@@ -682,4 +729,422 @@ fn a_scrollbar_is_one_cell_thick_in_cells_and_the_theme_thickness_in_pixels() {
     assert_eq!(fills(&cells).iter().map(|f| f.2).collect::<Vec<_>>(), [1.0]);
     let (_, device) = inline(pane(), &pixels(2.0), &ScrollOffsets::default());
     assert_eq!(fills(&device).iter().map(|f| f.2).collect::<Vec<_>>(), [Theme::std().scrollbar]);
+}
+
+// ---- leaves ------------------------------------------------------------------------------
+
+use thing_core::layout::Rect;
+use thing_testkit::state::{Series, Swarm};
+
+const PROVIDER: &str = "provider.render";
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn color(token: &str) -> Rgba {
+    Theme::std().color(token).unwrap()
+}
+
+fn catalog(assets: &[(&str, i32, i32)]) -> AssetCatalog {
+    AssetCatalog {
+        provider_id: ProviderId::new(PROVIDER),
+        catalog_id: seg("icons"),
+        version: ver(1),
+        assets: assets
+            .iter()
+            .map(|(id, w, h)| AssetEntry { id: (*id).into(), media_type: "image/png".into(), uri: format!("asset://{id}"), width: count(*w), height: count(*h) })
+            .collect(),
+    }
+}
+
+fn image(id: &str, asset: &str, fit: ImageFit) -> Node {
+    Node::Image(ImageNode { common: common(id), catalog: "icons".into(), asset: asset.into(), fit, alt: lit_text("alt") })
+}
+
+fn with_state(state: &mut MemState, root: Node, frame: &LayoutFrame) -> Rendered {
+    let tree = bind(state, &surface_of(root)).expect("resolves");
+    draw(&tree, frame, &ScrollOffsets::default()).1
+}
+
+fn rendered(root: Node) -> Rendered {
+    with_state(&mut MemState::new(), root, &pixels(1.0))
+}
+
+fn series_bind(key: &str) -> Bind {
+    Bind {
+        source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.series.v1"), key: RecordKey::new(key) }),
+        member: path(&["Values"]),
+        format: None,
+    }
+}
+
+fn plot_node(mark: PlotMark, bounds: [Option<f64>; 4]) -> Node {
+    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3] })
+}
+
+/// A plot over `values` in a root that is exactly the plot: its rect is (0, 0, 300, 150).
+fn plotted(values: &[f64], mark: PlotMark, bounds: [Option<f64>; 4]) -> Rendered {
+    let mut state = MemState::new();
+    state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: values.to_vec() });
+    with_state(&mut state, flat("root", plain(), vec![plot_node(mark, bounds)]), &pixels(1.0))
+}
+
+fn polylines(rendered: &Rendered) -> Vec<Vec<(f32, f32)>> {
+    rendered.commands.iter().filter_map(|c| if let RenderCommand::Polyline { points, .. } = c { Some(points.clone()) } else { None }).collect()
+}
+
+fn invalid(rendered: &Rendered) -> Vec<&str> {
+    rendered.diagnostics.iter().filter(|d| d.code == Code::StyleValueInvalid).map(|d| d.detail.as_str()).collect()
+}
+
+fn lines_of(rendered: &Rendered) -> Vec<String> {
+    rendered
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { run: Run::Glyphs { glyphs, .. }, .. } => Some(glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fills_of(rendered: &Rendered, token: &str) -> Vec<Rect> {
+    let want = color(token);
+    rendered.commands.iter().filter_map(|c| if let RenderCommand::FillRect { rect, color, .. } = c { (*color == want).then_some(*rect) } else { None }).collect()
+}
+
+#[test]
+fn fit_table() {
+    let provider = ProviderId::new(PROVIDER);
+    // A row 100 high stretches an image to 100 high and leaves it its extent's width, so the rect
+    // is the ratio of none of the assets: wide 400x100, tall 100x100, small 100x100.
+    let run = |asset: &str, fit: ImageFit, at: Rect| {
+        let mut state = MemState::new();
+        state.put(&provider, &catalog(&[("wide", 400, 200), ("tall", 100, 400), ("small", 40, 20)]));
+        let rendered = with_state(&mut state, flat("root", sized(100.0, 100.0), vec![image("pic", asset, fit)]), &pixels(1.0));
+        assert_eq!(placed(&rendered, "pic").rect, at, "{asset}: the image's rect");
+        rendered.commands
+    };
+    let wide = rect(0.0, 0.0, 400.0, 100.0);
+    let tall = rect(0.0, 0.0, 100.0, 100.0);
+    let small = rect(0.0, 0.0, 100.0, 100.0);
+    let img = |r: Rect, uri: &str| RenderCommand::Image { rect: r, uri: format!("asset://{uri}"), alt: "alt".into() };
+    let clip = |at: Rect, inner: RenderCommand| [RenderCommand::ClipPush { rect: at, radius: 0.0 }, inner, RenderCommand::ClipPop].to_vec();
+    for (asset, at) in [("wide", wide), ("tall", tall), ("small", small)] {
+        assert_eq!(run(asset, ImageFit::Fill, at), [img(at, asset)], "{asset}");
+    }
+    assert_eq!(run("wide", ImageFit::Contain, wide), [img(rect(100.0, 0.0, 200.0, 100.0), "wide")]);
+    assert_eq!(run("tall", ImageFit::Contain, tall), [img(rect(37.5, 0.0, 25.0, 100.0), "tall")]);
+    assert_eq!(run("small", ImageFit::Contain, small), [img(rect(0.0, 25.0, 100.0, 50.0), "small")]);
+    assert_eq!(run("wide", ImageFit::Cover, wide), clip(wide, img(rect(0.0, -50.0, 400.0, 200.0), "wide")));
+    assert_eq!(run("tall", ImageFit::Cover, tall), clip(tall, img(rect(0.0, -150.0, 100.0, 400.0), "tall")));
+    assert_eq!(run("small", ImageFit::Cover, small), clip(small, img(rect(-50.0, 0.0, 200.0, 100.0), "small")));
+    assert_eq!(run("wide", ImageFit::Unscaled, wide), clip(wide, img(rect(0.0, -50.0, 400.0, 200.0), "wide")));
+    assert_eq!(run("tall", ImageFit::Unscaled, tall), clip(tall, img(rect(0.0, -150.0, 100.0, 400.0), "tall")));
+    assert_eq!(run("small", ImageFit::Unscaled, small), clip(small, img(rect(30.0, 40.0, 40.0, 20.0), "small")));
+}
+
+#[test]
+fn a_missing_asset_is_one_placeholder_and_no_image_command() {
+    let provider = ProviderId::new(PROVIDER);
+    let mut state = MemState::new();
+    // No catalog (Absent), an entry the catalog lacks (Error), and a 0x0 entry.
+    state.put(&provider, &catalog(&[("empty", 0, 0), ("sliver", 0, 10)]));
+    let mut root = vec![Node::Image(ImageNode { common: common("absent"), catalog: "nowhere".into(), asset: "x".into(), fit: ImageFit::Fill, alt: lit_text("alt") })];
+    for (id, asset) in [("lacks", "nothing"), ("empty", "empty")] {
+        root.push(image(id, asset, ImageFit::Contain));
+    }
+    let out = with_state(&mut state, flat("root", plain(), root), &pixels(1.0));
+    let none = rect(0.0, 0.0, 0.0, 0.0);
+    let placeholder = || {
+        [
+            RenderCommand::FillRect { rect: none, radius: 0.0, color: color("thing.placeholder") },
+            RenderCommand::StrokeRect { rect: none, radius: 0.0, width: 1.0, color: color("thing.error") },
+        ]
+    };
+    let three: Vec<_> = (0..3).flat_map(|_| placeholder()).collect();
+    assert_eq!(out.commands, three, "no catalog (Absent), a missing entry (Error) and a 0x0 entry");
+    // One zero side is no extent either.
+    let out = with_state(&mut state, flat("root", plain(), vec![image("sliver", "sliver", ImageFit::Contain)]), &pixels(1.0));
+    assert!(!out.commands.iter().any(|c| matches!(c, RenderCommand::Image { .. })), "{:?}", out.commands);
+    // Where the placeholder has height but no width, the alt text has nowhere to go.
+    let mut state = MemState::new();
+    state.put(&provider, &catalog(&[("empty", 0, 0)]));
+    let out = with_state(&mut state, flat("root", sized(100.0, 40.0), vec![image("pic", "empty", ImageFit::Contain)]), &pixels(1.0));
+    assert_eq!(placed(&out, "pic").rect, rect(0.0, 0.0, 0.0, 40.0));
+    assert!(!out.commands.iter().any(|c| matches!(c, RenderCommand::Text { .. })), "{:?}", out.commands);
+}
+
+#[test]
+fn a_nan_splits_a_line_and_a_one_point_run_draws_nothing() {
+    let split = plotted(&[1.0, 2.0, f64::NAN, 3.0, 4.0], PlotMark::Line, [None; 4]);
+    assert_eq!(
+        polylines(&split),
+        [vec![(0.0, 150.0), (75.0, 100.0)], vec![(225.0, 50.0), (300.0, 0.0)]],
+        "y grows down, so the least value is the bottom"
+    );
+    assert!(balanced(&split.commands));
+    let lone = plotted(&[1.0, f64::NAN, 2.0, f64::INFINITY, 3.0], PlotMark::Line, [None; 4]);
+    assert_eq!(lone.commands, []);
+    assert_eq!(invalid(&lone), ["series"], "dropped points are said once");
+    assert_eq!(plotted(&[], PlotMark::Line, [None; 4]).commands, []);
+    // Every point of one value: the equal ends widen by 1 and the line runs through the middle.
+    assert_eq!(polylines(&plotted(&[5.0, 5.0], PlotMark::Line, [None; 4])), [vec![(0.0, 75.0), (300.0, 75.0)]]);
+}
+
+#[test]
+fn explicit_bounds_clip_and_a_bad_bound_takes_the_data_and_is_named() {
+    let clipped = plotted(&[1.0, 2.0, 3.0], PlotMark::Line, [None, None, Some(0.0), Some(2.0)]);
+    assert_eq!(polylines(&clipped), [vec![(0.0, 75.0), (150.0, 0.0), (300.0, -75.0)]]);
+    assert!(matches!(clipped.commands.first(), Some(RenderCommand::ClipPush { rect: r, .. }) if *r == rect(0.0, 0.0, 300.0, 150.0)));
+    assert!(matches!(clipped.commands.last(), Some(RenderCommand::ClipPop)));
+    assert_eq!(invalid(&clipped), Vec::<&str>::new());
+    let nan = plotted(&[1.0, 3.0], PlotMark::Line, [None, None, None, Some(f64::NAN)]);
+    assert_eq!(invalid(&nan), ["y_max"]);
+    assert_eq!(polylines(&nan), [vec![(0.0, 150.0), (300.0, 0.0)]], "the data's own max");
+    let nan_min = plotted(&[1.0, 3.0], PlotMark::Line, [Some(f64::NAN), None, Some(f64::NEG_INFINITY), None]);
+    assert_eq!(invalid(&nan_min), ["x_min", "y_min"]);
+    let crossed = plotted(&[1.0, 3.0], PlotMark::Line, [None, None, Some(9.0), Some(2.0)]);
+    assert_eq!(invalid(&crossed), ["y_min", "y_max"]);
+    assert_eq!(polylines(&crossed), [vec![(0.0, 150.0), (300.0, 0.0)]]);
+    let past = plotted(&[1.0, 3.0], PlotMark::Line, [Some(7.0), None, None, None]);
+    assert_eq!(invalid(&past), ["x_min"]);
+}
+
+#[test]
+fn bars_rise_from_the_baseline_and_an_area_closes_to_it() {
+    let bars = plotted(&[2.0, -1.0, 4.0], PlotMark::Bar, [None; 4]);
+    let slots: Vec<_> = fills_of(&bars, "thing.plot.mark");
+    // y domain [-1, 4]: the baseline (0) is at y 120; slot width is 300 / 3.
+    assert_eq!(slots, [rect(0.0, 60.0, 100.0, 60.0), rect(100.0, 120.0, 100.0, 30.0), rect(200.0, 0.0, 100.0, 120.0)]);
+    assert!(balanced(&bars.commands));
+    let area = plotted(&[1.0, 2.0], PlotMark::Area, [None; 4]);
+    let polygons: Vec<_> = area.commands.iter().filter_map(|c| if let RenderCommand::Polygon { points, .. } = c { Some(points.clone()) } else { None }).collect();
+    // The baseline 0 clamps into the domain [1, 2]: the bottom.
+    assert_eq!(polygons, [vec![(0.0, 150.0), (300.0, 0.0), (300.0, 150.0), (0.0, 150.0)]]);
+}
+
+#[test]
+fn a_plot_lowers_to_a_bounded_number_of_vertices() {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    for round in 0..40 {
+        let n = 1 + round * 7;
+        let values: Vec<f64> = (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                match seed % 5 {
+                    0 => f64::NAN,
+                    1 => f64::NEG_INFINITY,
+                    _ => (seed % 1000) as f64 - 500.0,
+                }
+            })
+            .collect();
+        for (mark, bound) in [(PlotMark::Line, 1), (PlotMark::Area, 2), (PlotMark::Bar, 1)] {
+            let out = plotted(&values, mark, [None; 4]);
+            let vertices: usize = out
+                .commands
+                .iter()
+                .map(|c| match c {
+                    RenderCommand::Polyline { points, .. } | RenderCommand::Polygon { points, .. } => points.len(),
+                    RenderCommand::FillRect { .. } => 1,
+                    _ => 0,
+                })
+                .sum();
+            assert!(vertices <= bound * n, "{n} points gave {vertices}");
+            assert!(balanced(&out.commands));
+        }
+    }
+}
+
+#[test]
+fn a_plot_without_a_series_draws_nothing_and_a_refused_series_is_the_placeholder() {
+    let absent = rendered(flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]));
+    assert_eq!(absent.commands, []);
+    // The record is there but holds no Values: an Error site.
+    let mut state = MemState::new();
+    state.put_state(&ProviderId::new(PROVIDER), "s", &Swarm { id: "s".into(), name: "n".into(), load: 0.0 });
+    let mut node = plot_node(PlotMark::Line, [None; 4]);
+    if let Node::Plot(p) = &mut node {
+        if let StateSource::Record(r) = &mut p.series.source {
+            r.schema = SchemaId::new("gamecult.thing.test.swarm.v1");
+        }
+    }
+    let out = with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0));
+    let whole = rect(0.0, 0.0, 300.0, 150.0);
+    assert_eq!(
+        out.commands,
+        [
+            RenderCommand::FillRect { rect: whole, radius: 0.0, color: color("thing.placeholder") },
+            RenderCommand::StrokeRect { rect: whole, radius: 0.0, width: 1.0, color: color("thing.error") },
+        ]
+    );
+}
+
+#[test]
+fn a_plot_is_sized_by_layout_to_the_default_object_size() {
+    let plot = || flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]);
+    let out = rendered(plot());
+    assert_eq!(placed(&out, "p").rect, rect(0.0, 0.0, 300.0, 150.0));
+    let scaled = with_state(&mut MemState::new(), plot(), &pixels(2.0));
+    assert_eq!(placed(&scaled, "p").rect, rect(0.0, 0.0, 300.0, 150.0), "logical, whatever the scale");
+    let cells = with_state(&mut MemState::new(), plot(), &frame(80.0, 30.0, 1.0, Metrics::Cells));
+    assert_eq!(placed(&cells, "p").rect, rect(0.0, 0.0, 38.0, 10.0));
+}
+
+fn knob(rendered: &Rendered) -> Rect {
+    *fills_of(rendered, "thing.control.accent").last().expect("a knob")
+}
+
+#[test]
+fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
+    let toggle = |checked: bool| {
+        let node = Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(checked), on_change: command("dismiss") });
+        rendered(flat("root", plain(), vec![node]))
+    };
+    // A 40x20 toggle inset by 2: a 16 knob at the left or at the right.
+    assert_eq!(knob(&toggle(false)), rect(2.0, 2.0, 16.0, 16.0));
+    assert_eq!(knob(&toggle(true)), rect(22.0, 2.0, 16.0, 16.0));
+    let slider = |min: f64, max: f64, value: f64| {
+        let node = Node::Slider(SliderNode { common: common("s"), min, max, step: 1.0, value: lit_number(value), commit: command("dismiss") });
+        rendered(flat("root", plain(), vec![node]))
+    };
+    // A 160x20 slider: the thumb is 20 wide and travels 140.
+    for (value, x) in [(5.0, 70.0), (-5.0, 0.0), (99.0, 140.0), (f64::NAN, 0.0)] {
+        let out = slider(0.0, 10.0, value);
+        assert_eq!(knob(&out), rect(x, 0.0, 20.0, 20.0), "value {value}");
+        assert_eq!(invalid(&out), Vec::<&str>::new());
+    }
+    for (min, max) in [(3.0, 3.0), (5.0, 1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
+        let out = slider(min, max, 2.0);
+        assert_eq!(knob(&out).x, 0.0, "{min}..{max}: the thumb is at the start");
+        assert_eq!(invalid(&out), ["max"]);
+        assert_eq!(out.diagnostics.last().unwrap().node, Some(nid("s")));
+    }
+}
+
+#[test]
+fn a_disabled_button_is_the_disabled_token_and_its_content_follows_the_chrome() {
+    let button = |enabled: bool| {
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled) });
+        rendered(flat("root", plain(), vec![node]))
+    };
+    let on = button(true);
+    let off = button(false);
+    assert_eq!(fills_of(&on, "thing.control.fill").len(), 1);
+    assert_eq!(fills_of(&on, "thing.control.disabled").len(), 0);
+    assert_eq!(fills_of(&off, "thing.control.fill").len(), 0);
+    assert_eq!(fills_of(&off, "thing.control.disabled").len(), 1);
+    assert!(matches!(on.commands.as_slice(), [RenderCommand::FillRect { .. }, RenderCommand::StrokeRect { .. }, RenderCommand::Text { .. }]));
+}
+
+#[test]
+fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_label() {
+    let input = |initial: &str| {
+        let node = Node::TextInput(TextInputNode {
+            common: common("i"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text("type"),
+            initial: lit_text(initial),
+            submit: command("dismiss"),
+        });
+        rendered(flat("root", plain(), vec![node]))
+    };
+    let text_color = |r: &Rendered| match r.commands.iter().find(|c| matches!(c, RenderCommand::Text { .. })) {
+        Some(RenderCommand::Text { color, .. }) => color.clone(),
+        _ => panic!("no text"),
+    };
+    let empty = input("");
+    assert_eq!(lines_of(&empty), ["type"]);
+    assert_eq!(text_color(&empty), color("thing.placeholder"));
+    let filled = input("hi");
+    assert_eq!(lines_of(&filled), ["hi"]);
+    assert_eq!(text_color(&filled), color("thing.control.text"));
+
+    let select = |value: &str| {
+        let mut state = MemState::new();
+        state.put_state(&ProviderId::new(PROVIDER), "row", &Swarm { id: "row".into(), name: value.into(), load: 0.0 });
+        let options = OptionList::Literal(LiteralOptions {
+            options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }, SelectOption { value: "b".into(), label: "Beta".into() }],
+        });
+        let value = Bind {
+            source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key: RecordKey::new("row") }),
+            member: path(&["Name"]),
+            format: None,
+        };
+        let node = Node::Select(SelectNode { common: common("sel"), options, value, on_change: command("dismiss") });
+        with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0))
+    };
+    assert_eq!(lines_of(&select("b")), ["Beta"]);
+    assert_eq!(lines_of(&select("zzz")), ["zzz"], "the value itself when no option matches");
+}
+
+fn finite(rendered: &Rendered) -> bool {
+    rendered.commands.iter().all(|c| match c {
+        RenderCommand::Polyline { points, .. } | RenderCommand::Polygon { points, .. } => points.iter().all(|p| p.0.is_finite() && p.1.is_finite()),
+        RenderCommand::FillRect { rect, .. } | RenderCommand::ClipPush { rect, .. } => [rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()),
+        _ => true,
+    })
+}
+
+#[test]
+fn every_emitted_plot_coordinate_is_a_finite_f32() {
+    let hostile = [f64::NAN, f64::INFINITY, 1e308, -1e308, 0.0, 1.0, 2.5, f64::NEG_INFINITY];
+    for mark in [PlotMark::Line, PlotMark::Area, PlotMark::Bar] {
+        let bounds = [
+            [None, None, None, Some(1e-300)],
+            [None, None, Some(-1e300), Some(1e300)],
+            [None, None, Some(-1.7e308), Some(1.7e308)],
+            [None, Some(1e-300), None, None],
+            [Some(-1e300), Some(1e300), None, None],
+            [None; 4],
+        ];
+        for bound in bounds {
+            for values in [&hostile[..], &[0.0, 1.0], &[1e38, -1e38, 3e38], &[1.0, 2.0]] {
+                let out = plotted(values, mark.clone(), bound);
+                assert!(finite(&out), "{mark:?} {bound:?} {values:?}: {:?}", out.commands);
+                assert!(balanced(&out.commands));
+                assert!(invalid(&out).iter().filter(|d| **d == "series").count() <= 1, "said at most once");
+            }
+        }
+    }
+    // A span of 1e-300: one point sits on the axis, the other cannot be placed, and that is said once.
+    let tiny = plotted(&[0.0, 1.0], PlotMark::Line, [None, None, None, Some(1e-300)]);
+    assert_eq!(tiny.commands, []);
+    assert_eq!(invalid(&tiny), ["series"]);
+    assert_eq!(tiny.diagnostics.last().unwrap().node, Some(nid("p")));
+    // A range of 1e300 either side: every point is placeable (mid-height) and nothing is dropped.
+    let wide = plotted(&[1.0, 2.0], PlotMark::Line, [None, None, Some(-1e300), Some(1e300)]);
+    assert_eq!(polylines(&wide), [vec![(0.0, 75.0), (300.0, 75.0)]]);
+    assert_eq!(invalid(&wide), Vec::<&str>::new());
+}
+
+#[test]
+fn a_polyline_is_one_cell_wide_in_cells_and_two_px_in_pixels() {
+    let width = |frame: &LayoutFrame| {
+        let mut state = MemState::new();
+        state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: vec![1.0, 2.0] });
+        let out = with_state(&mut state, flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]), frame);
+        out.commands.iter().find_map(|c| if let RenderCommand::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
+    };
+    assert_eq!(width(&pixels(1.0)), 2.0);
+    assert_eq!(width(&frame(80.0, 30.0, 1.0, Metrics::Cells)), 1.0);
+}
+
+#[test]
+fn the_alt_line_of_a_placeholder_draws_only_when_it_fits() {
+    let provider = ProviderId::new(PROVIDER);
+    let in_grid = |height: f64| {
+        let mut state = MemState::new();
+        // A 100x0 entry is no extent and an invalid measure, so a row stretches it to the row's height.
+        state.put(&provider, &catalog(&[("flat", 100, 0)]));
+        let out = with_state(&mut state, flat("root", sized(100.0, height), vec![image("pic", "flat", ImageFit::Contain)]), &pixels(1.0));
+        assert_eq!(placed(&out, "pic").rect, rect(0.0, 0.0, 100.0, height as f32));
+        out
+    };
+    assert_eq!(lines_of(&in_grid(40.0)), ["alt"]);
+    assert_eq!(lines_of(&in_grid(10.0)), Vec::<String>::new(), "a 16 high line does not fit 10");
 }

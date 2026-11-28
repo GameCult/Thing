@@ -32,7 +32,6 @@ pub enum Leaf<'a> {
     Slider { node: &'a NodeId },
     Select { node: &'a NodeId, selected: &'a Bound },
     Image { node: &'a NodeId, asset: &'a Bound },
-    Plot { node: &'a NodeId },
 }
 
 /// A face the text engine drew with. Opaque to core: the backend maps it to its own font.
@@ -121,6 +120,12 @@ impl Device {
     /// The least a Use placeholder takes, so its error is visible: 16 logical px, one cell.
     pub(super) fn placeholder(self) -> f32 {
         if self.cells { 1.0 } else { self.px(16.0) }
+    }
+
+    /// A Plot's size: the CSS default object size, 300x150 logical px, or 38x10 cells. A plot is
+    /// sized by layout, never measured.
+    pub(super) fn plot(self) -> (f32, f32) {
+        if self.cells { (38.0, 10.0) } else { (self.px(300.0), self.px(150.0)) }
     }
 
     pub(super) fn px(self, logical: f32) -> f32 {

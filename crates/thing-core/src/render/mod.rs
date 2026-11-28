@@ -6,6 +6,8 @@
 //! apply. Paint order is `LaidTree` order, which layout owns; render only looks nodes up.
 
 mod command;
+mod leaf;
+mod plot;
 mod scroll;
 
 use std::collections::HashMap;
@@ -17,7 +19,7 @@ pub use scroll::{ScrollOffsets, clamp};
 
 use crate::bind::{Bound, BoundTree, Field};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::layout::{LaidTree, MAX_DEVICE, Measure, Metrics, Rect, TextRequest};
+use crate::layout::{LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
 use crate::resolve::grow;
 use crate::theme::{Theme, fallback};
 
@@ -154,7 +156,7 @@ impl<'a> Painter<'a> {
         Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: rect.w / k, h: rect.h / k }
     }
 
-    fn fault(&mut self, node: &NodeId, token: &str) -> Rgba {
+    pub(super) fn fault(&mut self, node: &NodeId, token: &str) -> Rgba {
         self.out.diagnostics.push(Diagnostic {
             code: Code::ThemeTokenUnknown,
             surface: self.tree.resolved().document().record_key(),
@@ -172,7 +174,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn named(&mut self, node: &NodeId, name: &str) -> Rgba {
+    pub(super) fn named(&mut self, node: &NodeId, name: &str) -> Rgba {
         match self.input.theme.color(name) {
             Some(rgba) => rgba,
             None => self.fault(node, name),
@@ -250,31 +252,13 @@ impl<'a> Painter<'a> {
                 let (slot_kind, slot_id) = (e.slot_kind.clone(), e.slot_id.clone());
                 self.out.commands.push(RenderCommand::Embed { rect, slot_kind, slot_id });
             }
-            Node::Use(u) => {
-                let color = self.named(&u.common.id, "thing.placeholder");
-                self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color });
-                let color = self.named(&u.common.id, "thing.error");
-                self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
-            }
+            Node::Use(u) => self.placeholder(&u.common.id, rect),
             Node::Text(n) => {
                 let tree = self.tree;
                 match tree.value(&n.common.id, Field::Content) {
                     Some(Bound::Text(content)) => {
-                        let color = match self.input.theme.text.get(&n.style_token) {
-                            Some(style) => style.color.clone(),
-                            None => self.fault(&n.common.id, &n.style_token),
-                        };
-                        let request = TextRequest {
-                            node: &n.common.id,
-                            text: content,
-                            style_token: &n.style_token,
-                            wrap: n.wrap,
-                            max_lines: n.max_lines.map(|lines| lines.get().max(0) as u32),
-                        };
-                        for line in text.text(&request, rect.w).lines {
-                            let origin = (rect.x, rect.y + line.y);
-                            self.out.commands.push(RenderCommand::Text { origin, run: line.run, color: color.clone() });
-                        }
+                        let max_lines = n.max_lines.map(|lines| lines.get().max(0) as u32);
+                        self.draw_text(&n.common.id, content, &n.style_token, n.wrap, max_lines, rect, f32::INFINITY, text);
                     }
                     Some(Bound::Error(_)) => {
                         let color = self.named(&n.common.id, "thing.error");
@@ -283,8 +267,14 @@ impl<'a> Painter<'a> {
                     _ => {}
                 }
             }
-            // Button, Toggle, Slider, Select, TextInput, Image and Plot draw nothing until the leaves cut.
-            _ => {}
+            Node::Button(n) => self.button(n, rect),
+            Node::Toggle(n) => self.toggle(n, rect),
+            Node::Slider(n) => self.slider(n, rect),
+            Node::Select(n) => self.select(n, rect, text),
+            Node::TextInput(n) => self.text_input(n, rect, text),
+            Node::Image(n) => self.image(n, rect, text),
+            Node::Plot(n) => self.plot(n, rect),
+            Node::Overlay(_) | Node::Repeat(_) | Node::Slot(_) => {}
         }
     }
 

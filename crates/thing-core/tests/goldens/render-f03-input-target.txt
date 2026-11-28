@@ -1,2 +1,3 @@
 surface thing:surface:provider.muninn.input-target viewport 800x600 scale 1 pixels
+image 82 3.125 636 357.75 "asset://provider.muninn/board.png" "The board the target sits on"
 text 282 122 #eeeef4ff font0 size16 [82@0,0 101@8,0 97@16,0 100@24,0 121@32,0]

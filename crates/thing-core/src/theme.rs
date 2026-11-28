@@ -47,6 +47,7 @@ impl Theme {
             ("thing.control.border", 0x4a4a60ff),
             ("thing.control.accent", 0x7c9cffff),
             ("thing.control.text", 0xeeeef4ff),
+            ("thing.control.disabled", 0x3a3a48ff),
             ("thing.plot.mark", 0x7c9cffff),
         ]
         .into_iter()
@@ -61,6 +62,7 @@ impl Theme {
             ("title", style(0xffffffff, 24.0, true)),
             ("body", style(0xeeeef4ff, 16.0, false)),
             ("thing.text", style(0xeeeef4ff, 16.0, false)),
+            ("thing.text.placeholder", style(0x6e6e80ff, 16.0, false)),
         ]
         .into_iter()
         .map(|(name, style)| (name.to_string(), style))
