@@ -6,6 +6,7 @@ use taffy::{AvailableSpace, Size};
 use thing_contract::NodeId;
 
 use crate::bind::Bound;
+use crate::text::CellText;
 
 /// The room a leaf is offered on one axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,7 +58,7 @@ pub struct CellStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Run {
     Glyphs { font: FontId, size: f32, glyphs: Vec<Glyph> },
-    Cells { text: String, style: CellStyle },
+    Cells { text: CellText, style: CellStyle },
 }
 
 /// The Text leaf a line breaker is asked to lay out.

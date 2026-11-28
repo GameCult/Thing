@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use thing_contract::*;
 use thing_core::bind::{Binder, BoundTree};
 use thing_core::diagnostic::Code;
-use thing_core::layout::{LaidTree, LayoutFrame, Metrics, Run, layout};
+use thing_core::layout::{LaidTree, LayoutFrame, Measure, Metrics, Run, layout};
 use thing_core::port::Ledger;
+use thing_core::text::CellMeasure;
 use thing_core::render::{Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, balanced, clamp, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
@@ -41,11 +42,23 @@ fn bind(state: &mut MemState, document: &SurfaceDocument) -> Result<BoundTree, C
     Ok(binder.tree(&document.record_key()).expect("bound").clone())
 }
 
-fn measure(frame: &LayoutFrame) -> FixedMeasure {
-    match frame.metrics {
-        Metrics::Pixels => FixedMeasure::pixels(),
-        Metrics::Cells => FixedMeasure::cells(),
+/// The measure a frame is laid out with: the oracle, or in Cells the shipped engine.
+#[derive(Clone, Copy, PartialEq)]
+enum Engine {
+    Oracle,
+    Real,
+}
+
+fn measure_with(engine: Engine, frame: &LayoutFrame) -> Box<dyn Measure> {
+    match (frame.metrics, engine) {
+        (Metrics::Pixels, _) => Box::new(FixedMeasure::pixels()),
+        (Metrics::Cells, Engine::Oracle) => Box::new(FixedMeasure::cells()),
+        (Metrics::Cells, Engine::Real) => Box::new(CellMeasure),
     }
+}
+
+fn measure(frame: &LayoutFrame) -> Box<dyn Measure> {
+    measure_with(Engine::Oracle, frame)
 }
 
 fn input<'a>(frame: &LayoutFrame, scroll: &'a ScrollOffsets, theme: &'a Theme) -> RenderInput<'a> {
@@ -53,8 +66,12 @@ fn input<'a>(frame: &LayoutFrame, scroll: &'a ScrollOffsets, theme: &'a Theme) -
 }
 
 fn draw(tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
-    let laid = layout(tree, frame, &mut measure(frame)).unwrap();
-    let rendered = render(tree, &laid, &input(frame, scroll, &Theme::std()), &mut measure(frame));
+    draw_with(Engine::Oracle, tree, frame, scroll)
+}
+
+fn draw_with(engine: Engine, tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
+    let laid = layout(tree, frame, &mut *measure_with(engine, frame)).unwrap();
+    let rendered = render(tree, &laid, &input(frame, scroll, &Theme::std()), &mut *measure_with(engine, frame));
     (laid, rendered)
 }
 
@@ -97,15 +114,20 @@ fn line(command: &RenderCommand) -> String {
                 let glyphs: Vec<String> = glyphs.iter().map(|g| format!("{}@{},{}", g.id, g.x, g.y)).collect();
                 format!("text {} {} {} font{} size{size} [{}]", origin.0, origin.1, hex(color), font.0, glyphs.join(" "))
             }
-            Run::Cells { text, style } => format!(
-                "text {} {} {} cells {text:?} bold={} italic={} underline={}",
-                origin.0,
-                origin.1,
-                hex(color),
-                style.bold,
-                style.italic,
-                style.underline
-            ),
+            Run::Cells { text, style } => {
+                let widths: Vec<String> = text.clusters().map(|(_, w)| w.to_string()).collect();
+                let widths = if text.clusters().all(|(_, w)| w == 1) { String::new() } else { format!(" widths={}", widths.join(",")) };
+                format!(
+                    "text {} {} {} cells {:?} bold={} italic={} underline={}{widths}",
+                    origin.0,
+                    origin.1,
+                    hex(color),
+                    text.as_str(),
+                    style.bold,
+                    style.italic,
+                    style.underline
+                )
+            }
         },
         RenderCommand::Image { rect, uri, alt } => format!("image {} {uri:?} {alt:?}", rect_text(rect)),
         RenderCommand::ClipPush { rect, radius } => format!("clip-push {} r{radius}", rect_text(rect)),
@@ -132,18 +154,22 @@ fn text_form(rendered: &Rendered) -> String {
 
 /// Every surface of a fixture, bound under the fixture's state script and rendered.
 fn fixture_runs(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
+    fixture_runs_with(Engine::Oracle, fixture, frame, scroll)
+}
+
+fn fixture_runs_with(engine: Engine, fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
     let set = fixture.load();
     let mut state = MemState::from_fixture(fixture);
     state::script(fixture, &mut state);
     set.surfaces
         .iter()
-        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw(&tree, frame, scroll).1)))
+        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw_with(engine, &tree, frame, scroll).1)))
         .collect()
 }
 
-fn fixture_text(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
+fn fixture_text(engine: Engine, fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
     let mut out = String::new();
-    for (key, run) in fixture_runs(fixture, frame, scroll) {
+    for (key, run) in fixture_runs_with(engine, fixture, frame, scroll) {
         match run {
             Ok(rendered) => {
                 let mode = if frame.metrics == Metrics::Cells { "cells" } else { "pixels" };
@@ -162,7 +188,11 @@ fn stem(fixture: Fixture) -> String {
 }
 
 fn check(fixture: Fixture, suffix: &str, frame: &LayoutFrame, scroll: &ScrollOffsets) {
-    let text = fixture_text(fixture, frame, scroll);
+    check_with(Engine::Oracle, fixture, suffix, frame, scroll);
+}
+
+fn check_with(engine: Engine, fixture: Fixture, suffix: &str, frame: &LayoutFrame, scroll: &ScrollOffsets) {
+    let text = fixture_text(engine, fixture, frame, scroll);
     golden::check(&golden_dir(), &format!("render-{}{suffix}.txt", stem(fixture)), text.as_bytes());
 }
 
@@ -179,6 +209,7 @@ fn goldens() {
         check(fixture, "", &pixels(1.0), &none);
     }
     check(Fixture::F01SwarmDashboard, "-cells", &frame(100.0, 37.0, 1.0, Metrics::Cells), &none);
+    check_with(Engine::Real, Fixture::F12TextEdge, "-cells", &frame(40.0, 60.0, 1.0, Metrics::Cells), &none);
     check(Fixture::F05ModalOverlay, "-scale1.5", &pixels(1.5), &none);
     check(Fixture::F06ScrollList, "-scale1.5", &pixels(1.5), &none);
     check(Fixture::F06ScrollList, "-scroll1000", &pixels(1.0), &scrolled("root", (0.0, 1000.0)));
@@ -533,7 +564,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
         .commands
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, run: Run::Cells { text, .. }, .. } => Some((origin.0, origin.1, text.clone())),
+            RenderCommand::Text { origin, run: Run::Cells { text, .. }, .. } => Some((origin.0, origin.1, text.as_str().to_string())),
             _ => None,
         })
         .collect();
@@ -674,13 +705,13 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             refused += 1;
             continue;
         };
-        let Ok(laid) = layout(&tree, &frame, &mut measure(&frame)) else {
+        let Ok(laid) = layout(&tree, &frame, &mut *measure(&frame)) else {
             refused += 1;
             continue;
         };
         let theme = Theme::std();
-        let first = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
-        let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut measure(&frame));
+        let first = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
+        let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
         assert_eq!(first, second, "round {round}");
         with_image += first.commands.iter().any(|c| matches!(c, RenderCommand::Image { .. })) as u32;
         with_plot += first.commands.iter().any(|c| matches!(c, RenderCommand::Polyline { .. } | RenderCommand::Polygon { .. })) as u32;

@@ -9,6 +9,7 @@ pub mod layout;
 pub mod port;
 pub mod render;
 pub mod resolve;
+pub mod text;
 pub mod theme;
 pub mod time;
 

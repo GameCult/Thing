@@ -5,12 +5,16 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# Normal dependencies are thing-contract, stacker and taffy: layout is thing-core's job, and no
-# Taffy type is in its public API.
+# Normal dependencies are thing-contract, stacker, taffy and the three Unicode tables of the Cells
+# text engine (unicode-width, unicode-segmentation, unicode-linebreak): layout and terminal text
+# are thing-core's job, and no Taffy type is in its public API.
 [dependencies]
 thing-contract = { path = "../thing-contract" }
 stacker = "0.1.25"
 taffy.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+unicode-linebreak.workspace = true
 
 [dev-dependencies]
 thing-testkit = { path = "../thing-testkit" }

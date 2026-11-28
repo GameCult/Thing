@@ -2,6 +2,7 @@
 //! goldens never move when a real text measure changes.
 
 use thing_core::bind::Bound;
+use thing_core::text::CellText;
 use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
 
 /// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
@@ -77,7 +78,7 @@ impl Measure for FixedMeasure {
                     y: row as f32 * height,
                     height,
                     run: if self.cells {
-                        Run::Cells { text: line, style: CellStyle::default() }
+                        Run::Cells { text: CellText::new(&line), style: CellStyle::default() }
                     } else {
                         let glyphs = line
                             .chars()
