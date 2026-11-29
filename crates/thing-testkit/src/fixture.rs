@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use cultcache_rs::{CultCache, check_payload_depth};
+use cultcache_rs::{CultCache, DatabaseEntry, check_payload_depth};
 use thing_contract::*;
 
 use crate::build::*;
@@ -384,6 +384,12 @@ fn hostile_surface(label: &str, children: Vec<Node>) -> SurfaceDocument {
     }
 }
 
+/// The contract record f10's schema-mismatched Bind finds at the address it asks provider state of: a
+/// port holds it (`state::script`), so the Binder meets a record of the wrong kind, not an absent one.
+pub fn hostile_catalog() -> AssetCatalog {
+    AssetCatalog { provider_id: ProviderId::new(HOSTILE), catalog_id: seg("hostile-assets"), version: ver(1), assets: vec![] }
+}
+
 /// Four surfaces the resolver must refuse or flag, one hostile shape each. A surface whose
 /// bytes the contract itself refuses (an unknown union arm) cannot live in a store, so that
 /// case is the committed `node-unknown-arm.bin` golden, fed to a fake by the test.
@@ -394,13 +400,15 @@ fn hostile() -> Vec<SurfaceDocument> {
         on_activate: command("missing"),
         enabled: lit_bool(true),
     });
+    // The bind asks for provider state at an address that holds a contract record: a catalog.
+    let catalog = hostile_catalog();
     let mismatched = Node::Text(TextNode {
         common: common("mismatch"),
         content: TextSource::Bound(Bind {
             source: StateSource::Record(StateRef {
                 provider: Some(ProviderId::new(HOSTILE)),
-                schema: SchemaId::new("gamecult.thing.test.nowhere.v1"),
-                key: RecordKey::new("row-1"),
+                schema: SchemaId::new(AssetCatalog::SCHEMA_NAME),
+                key: RecordKey::new(catalog.record_key()),
             }),
             member: path(&["Name"]),
             format: None,

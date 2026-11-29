@@ -238,7 +238,7 @@ no caller today):
 | `f07-plot` | Stonks/StreamPixels-shaped `Plot` series | - |
 | `f08-embed-viewport` | `Embed` slot as a leaf of given size | - |
 | `f09-composition-stack` | nested `Use` with typed args and child slots, `thing.std` plus a publisher composition | 5 |
-| `f10-hostile` | unknown arm, undeclared `CommandRef`, duplicate id after expansion, unresolved `Use`, schema-mismatched `Bind` | 4, 5, 6 |
+| `f10-hostile` | unknown arm, undeclared `CommandRef`, duplicate id after expansion, unresolved `Use`, mismatched `Bind` (provider state asked of an address that holds a contract record) | 4, 5, 6 |
 | `f11-deep` | nesting at the 256 bound (decoded on a large-stack thread until Eve's pin of CultLib `bbb98eaf` merges) | - |
 | `f12-text-edge` | bidi, CJK wide characters, combining marks, emoji ZWJ, long wrap | - |
 
@@ -370,7 +370,8 @@ This spec adds no contract change. Rulings that bind the packages:
   prefixes the live tree references; a document replacement diffs its subscription
   set. An unsubscribed record's arrival changes nothing.
 - **Failure:** record absent → a typed `Absent` value rendered as the node's
-  declared empty text (the contract field), not an error; schema mismatch → error.
+  declared empty text (the contract field), not an error; a state `Bind` whose address holds a contract record → error.
+  State is addressed by (provider, schema, key): another schema's record at the same key is simply absent, not a mismatch.
 - **Test:** unit per rule on `f01`, `f06`, `f10` with scripted `MemState` feeds;
   pipeline smoke `bind → layout` checks dirty-node count; mutants: coerce a
   mismatched schema; drop the version gate; resubscribe every frame; reorder by

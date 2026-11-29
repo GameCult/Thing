@@ -213,42 +213,14 @@ fn members_empty_store_refuses_every_record() {
     assert!(!listing(tree).contains("Eureka") && !listing(tree).contains("0.42"));
 }
 
-/// A port that answers a read of any schema with the swarm state it holds at the key.
-struct Mislabel(MemState);
-
-impl StatePort for Mislabel {
-    fn read(&self, address: &Address) -> thing_core::port::Lookup {
-        self.0.read(&Address { schema: SchemaId::new(SWARM_SCHEMA), ..address.clone() })
-    }
-    fn list(&self, prefix: &Prefix) -> Vec<thing_core::port::Lookup> {
-        self.0.list(prefix)
-    }
-    fn subscribe(&mut self, interest: Interest) -> thing_core::port::SubscriptionId {
-        self.0.subscribe(interest)
-    }
-    fn unsubscribe(&mut self, id: thing_core::port::SubscriptionId) {
-        self.0.unsubscribe(id)
-    }
-    fn drain(&mut self) -> Vec<Change> {
-        self.0.drain()
-    }
-}
-
 #[test]
 fn schema_mismatch_missing_member_and_absence() {
-    // f10's schema-mismatch surface asks nowhere.v1 of a key that holds a swarm. A store keyed by
-    // address answers Absent there, so a port that answers any schema with the swarm it holds
-    // there is the fault the Binder refuses.
+    // f10's schema-mismatch surface asks provider state of an address that holds a contract record.
     let hostile = Fixture::F10Hostile.load();
     let surface = hostile.surfaces.iter().find(|s| s.label.as_str() == "schema-mismatch").unwrap();
-    let mut state = MemState::from_fixture(Fixture::F10Hostile);
-    state::script(Fixture::F10Hostile, &mut state);
-    let mut port = Mislabel(state);
-    let resolution = resolve(surface, &port, &Limits::default());
-    let tree = resolution.tree.unwrap();
-    let mut binder = Binder::new(Limits::default());
-    let applied = binder.bind(tree, &mut port, &mut Ledger::new());
-    assert_eq!(code(value(binder.tree(&surface.record_key()).unwrap(), "mismatch", Field::Content)), Code::BindSchemaMismatch);
+    let (mut rig, _) = Rig::fixture(Fixture::F10Hostile);
+    let applied = rig.bind(surface);
+    assert_eq!(code(value(rig.tree(surface), "mismatch", Field::Content)), Code::BindSchemaMismatch);
     assert_eq!(applied.diagnostics.len(), 1);
     assert_eq!(applied.diagnostics[0].code, Code::BindSchemaMismatch);
 

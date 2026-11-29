@@ -2,10 +2,10 @@
 //! store that published no member rows, and held one record per key as CultCache holds them.
 
 use cultcache_rs::DatabaseEntry;
-use thing_contract::{ProviderId, SchemaId};
+use thing_contract::{AssetCatalog, ProviderId, SchemaId};
 use thing_state::StateDecodeError;
 use thing_core::port::{Address, Change, Entry, Interest, Lookup, Prefix, Record, StatePort, StateValue};
-use thing_testkit::fixture::Fixture;
+use thing_testkit::fixture::{Fixture, hostile_catalog};
 use thing_testkit::mem_state::MemState;
 use thing_testkit::state::*;
 
@@ -89,16 +89,15 @@ fn a_script_and_a_store_hold_the_same_records() {
 }
 
 #[test]
-fn another_schema_at_the_key_answers_absent() {
+fn f10_holds_a_contract_record_where_its_bind_asks_for_state() {
     let mut state = MemState::new();
     script(Fixture::F10Hostile, &mut state);
-    // The swarm is held under its own schema: a state record is addressed by provider, schema and key.
-    let held = address("provider.hostile", SWARM_SCHEMA, "row-1");
+    // The catalog is held under its own schema: a record is addressed by provider, schema and key.
+    let catalog = hostile_catalog();
+    let held = address("provider.hostile", AssetCatalog::SCHEMA_NAME, &catalog.record_key());
     let Lookup::Present(entry) = state.read(&held) else { panic!("absent") };
-    let Record::State { schema, .. } = entry.record else { panic!("not state") };
-    assert_eq!(schema, SchemaId::new(SWARM_SCHEMA));
-    assert_eq!(state.read(&address("provider.hostile", NOWHERE, "row-1")), Lookup::Absent);
-    assert_eq!(state.read(&address("provider.hostile", NOWHERE, "row-2")), Lookup::Absent);
+    assert_eq!(entry.record, Record::Catalog(catalog.clone()));
+    assert_eq!(state.read(&address("provider.hostile", NOWHERE, &catalog.record_key())), Lookup::Absent);
     // A list names only the records of the schema asked for.
     let none = state.list(&Prefix {
         provider: ProviderId::new("provider.hostile"),

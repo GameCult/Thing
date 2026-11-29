@@ -1,5 +1,6 @@
 surface thing:surface:provider.hostile.duplicate-id refused DuplicateNodeId
 surface thing:surface:provider.hostile.schema-mismatch 100x37
+[                                                                                                  ]
                                                                                                     
                                                                                                     
                                                                                                     
@@ -36,8 +37,9 @@ surface thing:surface:provider.hostile.schema-mismatch 100x37
                                                                                                     
                                                                                                     
                                                                                                     
-                                                                                                    
-style 0 0 100 - - -
+style 0 0 1 #e5484d - -
+style 0 1 98 - - -
+style 0 99 1 #e5484d - -
 style 1 0 100 - - -
 style 2 0 100 - - -
 style 3 0 100 - - -

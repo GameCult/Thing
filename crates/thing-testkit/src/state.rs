@@ -167,9 +167,9 @@ pub fn script(fixture: Fixture, state: &mut MemState) {
             state.put_state(&ProviderId::new("provider.market"), "prices", &series);
         }
         Fixture::F10Hostile => {
-            // A swarm record where the hostile surface's Bind asks for nowhere.v1.
-            let swarm = Swarm { id: "row-1".into(), name: "Elsewhere".into(), load: 0.0 };
-            state.put_state(&ProviderId::new("provider.hostile"), "row-1", &swarm);
+            // A catalog where the hostile surface's Bind asks for provider state.
+            let catalog = crate::fixture::hostile_catalog();
+            state.put(&catalog.provider_id, &catalog);
         }
         _ => {}
     }
