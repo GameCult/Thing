@@ -669,7 +669,7 @@ fn a_toggle_flips_its_draft_and_fires_on_change_once_per_press() {
         // A second press is a change to a control with an invocation waiting: it is refused and says so, it
         // fires nothing more, and it leaves the draft that was sent (a busy control holds no unsent value).
         let said = rig.click(flag);
-        assert_eq!(said.iter().map(|d| (d.code, d.node.as_ref().map(NodeId::as_str))).collect::<Vec<_>>(), vec![(Code::ActivationRefused, Some("flag"))], "{mode:?}");
+        assert_eq!(said.iter().map(|d| (d.code, d.node.as_ref().map(NodeId::as_str))).collect::<Vec<_>>(), vec![(Code::ActivationBlocked, Some("flag"))], "{mode:?}");
         assert_eq!(rig.minted(), vec![], "{mode:?}");
         assert_eq!(rig.draft("flag"), Some(InputValue::Bool(BoolValue { value: true })), "{mode:?}");
     }
@@ -750,7 +750,7 @@ fn a_click_while_a_command_waits_for_confirmation_is_a_refusal_the_event_returns
         assert_eq!(rig.click(inside(rig.rect("a"))), vec![]);
         assert!(rig.commands.confirming().is_some() && rig.minted().is_empty(), "{mode:?}");
         let said = rig.click(inside(rig.rect("b")));
-        assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationRefused], "{mode:?}");
+        assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationBlocked], "{mode:?}");
         assert_eq!(said[0].node.as_ref().map(NodeId::as_str), Some("b"));
     }
 }
@@ -779,7 +779,7 @@ fn a_slider_that_waits_for_its_result_takes_no_press_or_drag_and_a_completion_le
         let sent = rig.minted().remove(0);
         assert_eq!(rig.draft("level"), value(30.0), "{mode:?}");
         // The slider waits: a second press and its drag are refused, say so, and write nothing.
-        assert_eq!(refusals(&rig.send(down(along(0.8)))), vec![(Code::ActivationRefused, Some("level"))], "{mode:?}");
+        assert_eq!(refusals(&rig.send(down(along(0.8)))), vec![(Code::ActivationBlocked, Some("level"))], "{mode:?}");
         assert_eq!(rig.draft("level"), value(30.0), "{mode:?}: the press wrote nothing");
         rig.send(mv(along(0.9)));
         assert_eq!(rig.draft("level"), value(30.0), "{mode:?}: a refused press starts no drag");
@@ -799,7 +799,7 @@ fn a_toggle_pressed_while_it_waits_is_refused_and_a_completion_leaves_the_provid
         let flag = inside(rig.rect("flag"));
         rig.click(flag);
         let sent = rig.minted().remove(0);
-        assert_eq!(refusals(&rig.click(flag)), vec![(Code::ActivationRefused, Some("flag"))], "{mode:?}");
+        assert_eq!(refusals(&rig.click(flag)), vec![(Code::ActivationBlocked, Some("flag"))], "{mode:?}");
         let tree = &rig.tree;
         rig.commands.apply(&result_change(&sent, true), Timestamp(5), &|_| Some(tree), &mut rig.drafts, &mut rig.state, &mut rig.ledger);
         assert_eq!(rig.draft("flag"), None, "{mode:?}: nothing survives to show a checked box the provider does not hold");
@@ -816,7 +816,7 @@ fn a_slider_press_while_a_command_waits_for_confirmation_writes_no_draft() {
         assert!(rig.commands.confirming().is_some(), "{mode:?}");
         let track = rig.rect("level");
         let said = rig.send(down((track.x + 0.5 * track.w, track.y + 0.5)));
-        assert_eq!(refusals(&said), vec![(Code::ActivationRefused, Some("level"))], "{mode:?}");
+        assert_eq!(refusals(&said), vec![(Code::ActivationBlocked, Some("level"))], "{mode:?}");
         assert_eq!((rig.draft("level"), rig.drafts.is_empty()), (None, true), "{mode:?}");
     }
 }

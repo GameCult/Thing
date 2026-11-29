@@ -59,10 +59,16 @@ pub enum Code {
     CaptureUnavailable,
     /// A command capture naming no node, or a node that holds no input value.
     CaptureUndeclared,
-    /// An activation core refused to act on: a kind the node does not take, a node nobody laid, a change
-    /// value outside what the input allows, a command blocked by a confirmation, or a resume that can no
-    /// longer run. Nothing was minted; the detail says which.
+    /// An activation core refused to act on because the caller was wrong: a kind the node does not take, a
+    /// node nobody laid, a change value outside what the input allows, no surface shown, or a resume that
+    /// can no longer run. Nothing was minted; the detail says which. A host logs it as a caller bug, as
+    /// it logs the other caller bugs of the activation path: `UndeclaredCommand` and `CaptureUnavailable`.
     ActivationRefused,
+    /// A well-formed activation a user state stopped: a command waits for confirmation (this one or
+    /// another), or a change reached a control that waits for its own result. Nothing was minted and no
+    /// draft was written; a host may show or drop it, and it is never a bug. A press on a disabled or busy
+    /// button says nothing at all.
+    ActivationBlocked,
 }
 
 impl Code {

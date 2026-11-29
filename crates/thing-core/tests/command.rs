@@ -1205,7 +1205,7 @@ fn a_change_to_a_node_that_waits_is_refused_writes_no_draft_and_the_completion_c
     let first = rig.commands.take_outbound().pop().expect("minted");
     // The node waits for its result: this edit is refused and mints nothing, and it is not a draft.
     let said = rig.act(&nid("t"), ActivationKind::Change(bool_value(false)), at(10), &mut ids);
-    assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationRefused]);
+    assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationBlocked]);
     assert!(rig.commands.take_outbound().is_empty());
     assert_eq!(rig.draft(&nid("t")), Some(bool_value(true)));
     rig.feed(&completed(&first, 1, true, None), at(20));
@@ -1283,12 +1283,85 @@ fn every_refusal_is_a_diagnostic_naming_the_surface_and_node() {
     // Waiting on a confirmation blocks every other activation, and says so.
     assert!(rig.press("after", PINNED_NOW, &mut ids).is_empty());
     let blocked = rig.press("go", at(1), &mut ids);
-    assert_eq!(codes(&blocked), vec![Code::ActivationRefused]);
+    assert_eq!(codes(&blocked), vec![Code::ActivationBlocked]);
     assert!(rig.commands.take_outbound().is_empty());
     // A busy button stays silent: it is a state the user sees, not a fault.
     let mut rig = Rig::new(MemState::new(), &go_surface());
     rig.press("go", PINNED_NOW, &mut ids);
     assert!(rig.press("go", at(1), &mut ids).is_empty());
+}
+
+#[test]
+fn each_refusal_site_says_its_code_a_user_state_is_blocked_a_caller_bug_is_refused() {
+    // Caller bugs: a node nobody laid, a kind the node does not take, a change value the input rejects.
+    let mut rig = Rig::new(MemState::new(), &range_surface());
+    let mut ids = SeqIds::new();
+    for (node, kind, site) in [
+        ("no-such-node", ActivationKind::Press, "not in the surface"),
+        ("vol", ActivationKind::Submit, "no command for this kind"),
+        ("vol", ActivationKind::Change(number_value(f64::NAN)), "bad change value"),
+    ] {
+        assert_eq!(codes(&rig.act(&nid(node), kind, PINNED_NOW, &mut ids)), vec![Code::ActivationRefused], "{site}");
+    }
+
+    // User states: a control that waits for its own result.
+    let mut rig = Rig::new(MemState::new(), &tg_surface());
+    rig.act(&nid("t"), ActivationKind::Change(bool_value(true)), PINNED_NOW, &mut ids);
+    assert_eq!(codes(&rig.act(&nid("t"), ActivationKind::Change(bool_value(false)), at(1), &mut ids)), vec![Code::ActivationBlocked], "busy control");
+
+    // User states: a command waits for confirmation, and another one that would ask waits behind it.
+    let mut document = go_surface();
+    document.commands[1] = decl("after", &[], Some("sure?"));
+    let mut rig = Rig::new(MemState::new(), &document);
+    assert!(rig.press("after", PINNED_NOW, &mut ids).is_empty());
+    assert_eq!(codes(&rig.press("go", at(1), &mut ids)), vec![Code::ActivationBlocked], "confirmation waiting");
+    let resume = Resume { surface_key: rig.surface.clone(), command: CommandId::new("after"), source: nid("after"), items: vec![] };
+    let tree = rig.binder.tree(&rig.surface.clone()).unwrap();
+    let behind = rig.commands.resume(&resume, tree, &rig.drafts, at(2), &mut ids, &mut rig.state, &mut rig.ledger);
+    assert_eq!(codes(&behind), vec![Code::ActivationBlocked], "another command waiting");
+
+    // Caller bugs at the host: no surface shown, a held resume dropped.
+    let provider = ProviderId::new(PROVIDER);
+    let document = go_surface();
+    let mut state = MemState::new();
+    state.put(&provider, &document);
+    let mut core = core();
+    core.activate(press("go"), PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
+    assert_eq!(codes(&frame_at(&mut core, &mut state, at(1)).diagnostics), vec![Code::ActivationRefused], "no surface shown");
+    core.show(provider, RecordKey::new(document.record_key()));
+    let held = Resume { surface_key: document.record_key(), command: CommandId::new("after"), source: nid("go"), items: vec![] };
+    core.resume(&held, at(2), Ports { state: &mut state, ids: &mut SeqIds::new() });
+    core.show(ProviderId::new(PROVIDER), RecordKey::new("thing:surface:provider.cmd.elsewhere"));
+    assert_eq!(codes(&frame_at(&mut core, &mut state, at(3)).diagnostics), vec![Code::ActivationRefused], "dropped resume");
+}
+
+#[test]
+fn a_caller_bug_is_refused_even_while_a_command_waits_for_confirmation_or_for_a_result() {
+    let bugs = || {
+        [
+            ("no-such-node", ActivationKind::Press, "not in the surface"),
+            ("go", ActivationKind::Submit, "no command for this kind"),
+            ("name", ActivationKind::Change(number_value(1.0)), "bad change value"),
+        ]
+    };
+    let mut ids = SeqIds::new();
+
+    // Another command waits for confirmation.
+    let mut document = go_surface();
+    document.commands[1] = decl("after", &[], Some("sure?"));
+    let mut rig = Rig::new(MemState::new(), &document);
+    assert!(rig.press("after", PINNED_NOW, &mut ids).is_empty());
+    for (node, kind, site) in bugs() {
+        assert_eq!(codes(&rig.act(&nid(node), kind, at(1), &mut ids)), vec![Code::ActivationRefused], "confirming: {site}");
+    }
+    assert_eq!(rig.draft(&nid("name")), None);
+
+    // A command waits for its result.
+    let mut rig = Rig::new(MemState::new(), &go_surface());
+    rig.press("go", PINNED_NOW, &mut ids);
+    for (node, kind, site) in bugs() {
+        assert_eq!(codes(&rig.act(&nid(node), kind, at(1), &mut ids)), vec![Code::ActivationRefused], "waiting: {site}");
+    }
 }
 
 #[test]
@@ -1339,7 +1412,7 @@ fn a_resumed_command_that_asks_for_confirmation_waits_for_it() {
     // One command waits at a time: a second resume that asks is refused, and the first still waits.
     let tree = rig.binder.tree(&rig.surface.clone()).unwrap();
     let blocked = rig.commands.resume(&resume, tree, &rig.drafts, at(1), &mut ids, &mut rig.state, &mut rig.ledger);
-    assert_eq!(codes(&blocked), vec![Code::ActivationRefused]);
+    assert_eq!(codes(&blocked), vec![Code::ActivationBlocked]);
     rig.commands.confirm(true, at(1), &mut ids, &mut rig.state, &mut rig.ledger);
     assert_eq!(rig.commands.take_outbound()[0].command, CommandId::new("after"));
 }

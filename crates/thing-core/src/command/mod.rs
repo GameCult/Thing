@@ -178,9 +178,17 @@ fn fault(surface: &str, node: Option<&NodeId>, code: Code, detail: impl Into<Str
     Diagnostic { code, surface: surface.to_string(), node: node.cloned(), detail: detail.into() }
 }
 
-/// An activation core did not act on; nothing was minted and no draft was written.
+/// An activation core did not act on because the caller asked for something invalid; nothing was
+/// minted and no draft was written. A host treats it as a bug in itself.
 fn refused(surface: &str, node: &NodeId, detail: &str) -> Diagnostic {
     fault(surface, Some(node), Code::ActivationRefused, detail)
+}
+
+/// An otherwise valid activation a user state stopped (a command waits for confirmation, or the control
+/// is disabled or waits for its result); nothing was minted and no draft was written. A host may show
+/// or drop it and never treats it as a bug.
+fn blocked(surface: &str, node: &NodeId, detail: &str) -> Diagnostic {
+    fault(surface, Some(node), Code::ActivationBlocked, detail)
 }
 
 /// A v4 UUID from 16 bytes: the version and variant bits are core's, so a minted id is always
@@ -236,9 +244,10 @@ impl Commands {
 
     /// The one commit primitive: the user acted on `act.node` of `tree`. Every path calls it. It
     /// mints one invocation, or nothing. A refusal (a node that is not a command source for this kind, a
-    /// node nobody laid, a change the input does not take, a command waiting on confirmation) answers with
-    /// a `Code::ActivationRefused` diagnostic. A disabled or busy button is not a refusal: the user sees
-    /// it, so it stays silent.
+    /// node nobody laid, a change the input does not take) answers with a `Code::ActivationRefused`
+    /// diagnostic, whatever the user is doing; a well-formed activation a user state stops (a command
+    /// waiting on confirmation, a change to a busy control) answers with `Code::ActivationBlocked`. A press
+    /// on a disabled or busy button is neither: the user sees it, so it stays silent.
     #[allow(clippy::too_many_arguments)]
     pub fn activate(
         &mut self,
@@ -251,9 +260,6 @@ impl Commands {
         ledger: &mut Ledger,
     ) -> Vec<Diagnostic> {
         let surface = tree.resolved().document().record_key();
-        if let Some(waiting) = self.confirming_refusal(&surface, &act.node) {
-            return vec![waiting];
-        }
         let Some(located) = tree.locate(&act.node) else {
             return vec![refused(&surface, &act.node, "the node is not in the surface")];
         };
@@ -261,15 +267,21 @@ impl Commands {
         let Some(CommandRef::Id(command)) = command_of(located.node, &act.kind) else {
             return vec![refused(&surface, &act.node, "the node fires no command for this activation")];
         };
-        if let ActivationKind::Change(value) = &act.kind {
-            // A control that takes no change holds no value the user did not send: the gate is before the draft.
-            if let Some(held) = self.refuses_change(tree, &act.node) {
-                return vec![held];
-            }
-            match capture::change(tree, &act.node, located.node, value) {
-                Ok(taken) => drafts.set(&surface, &act.node, taken),
+        // Caller bugs are told before user states: a malformed activation is a bug whatever the user is doing.
+        let taken = match &act.kind {
+            ActivationKind::Change(value) => match capture::change(tree, &act.node, located.node, value) {
+                Ok(taken) => Some(taken),
                 Err(detail) => return vec![refused(&surface, &act.node, detail)],
-            }
+            },
+            _ => None,
+        };
+        // A control that takes no change holds no value the user did not send: the gate is before the draft.
+        let stopped = if taken.is_some() { self.refuses_change(tree, &act.node) } else { self.confirming_refusal(&surface, &act.node) };
+        if let Some(stopped) = stopped {
+            return vec![stopped];
+        }
+        if let Some(taken) = taken {
+            drafts.set(&surface, &act.node, taken);
         }
         if self.holds(tree, &act.node) {
             return Vec::new();
@@ -290,20 +302,20 @@ impl Commands {
         self.begin(prepared, act.node, decl.confirm.as_ref(), now, ids, port, ledger)
     }
 
-    /// Why `node` takes no change now, said as a refusal: a command waits for confirmation, or the
-    /// control is disabled, or its own invocation waits for a result. A change that is refused writes
-    /// no draft, so a control that looks disabled never holds a value that was not sent. A press on
-    /// such a control stays silent (`activate`); a change is an edit the user made and is told.
+    /// Why `node` takes no change now, said as `Code::ActivationBlocked`: a command waits for confirmation,
+    /// or its own invocation waits for a result. A change that is blocked writes no draft, so a busy
+    /// control never holds a value that was not sent. A press on a disabled or busy button stays silent
+    /// (`activate`); a change is an edit the user made and is told.
     pub(crate) fn refuses_change(&self, tree: &BoundTree, node: &NodeId) -> Option<Diagnostic> {
         let surface = tree.resolved().document().record_key();
         if let Some(waiting) = self.confirming_refusal(&surface, node) {
             return Some(waiting);
         }
-        self.holds(tree, node).then(|| refused(&surface, node, "the control is disabled or waiting for a result"))
+        self.holds(tree, node).then(|| blocked(&surface, node, "the control is waiting for a result"))
     }
 
     fn confirming_refusal(&self, surface: &str, node: &NodeId) -> Option<Diagnostic> {
-        self.confirming.is_some().then(|| refused(surface, node, "a command is waiting for confirmation"))
+        self.confirming.is_some().then(|| blocked(surface, node, "a command is waiting for confirmation"))
     }
 
     /// Whether `node` is a disabled Button or has an invocation waiting for its result.
@@ -433,7 +445,7 @@ impl Commands {
             return Vec::new();
         };
         if self.confirming.is_some() {
-            return vec![refused(&prepared.surface, &node, "another command is waiting for confirmation")];
+            return vec![blocked(&prepared.surface, &node, "another command is waiting for confirmation")];
         }
         self.confirming = Some(Confirming { surface: prepared.surface.clone(), node, command: prepared.command.clone(), text: text.clone(), prepared });
         Vec::new()
