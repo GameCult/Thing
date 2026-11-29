@@ -48,6 +48,9 @@ pub(crate) fn admit_change(store: &mut RecordStore, provider: &ProviderId, schem
     match (change.kind, change.record) {
         (DatabaseChangeKind::Removed, _) if change.schema_id == schema.as_str() => store.remove(&at),
         (DatabaseChangeKind::Removed, _) => store.refuse(at, "a removal names another schema than the wire's".into()),
+        (_, Some(record)) if record.document.record_key != change.record_key => {
+            store.refuse(at, format!("{}: the change names another key than its document's", schema.as_str()))
+        }
         (_, Some(record)) => admit_record(store, provider, schema, record),
         (_, None) => store.refuse(at, "the change carries no document".into()),
     }
@@ -286,6 +289,28 @@ mod tests {
         assert_eq!(store.drain().len(), 2);
         refused(store.read(&at("p", STATE, "c")));
         refused(store.read(&at("p", STATE, "d")));
+    }
+
+    #[test]
+    fn a_change_whose_envelope_key_differs_from_its_documents_is_refused_not_admitted_under_the_document_key() {
+        let mut store = watching("p", STATE);
+        store.subscribe(Interest::Prefix(prefix("p", STATE)));
+        let (p, s) = (provider("p"), schema(STATE));
+        let addition = |envelope: &str| RowChange {
+            kind: DatabaseChangeKind::Added,
+            record_key: envelope.into(),
+            schema_id: STATE.into(),
+            record: Some(state("b", 1)),
+        };
+        admit_change(&mut store, &p, &s, addition("a"));
+        let refusal = refused(store.read(&at("p", STATE, "a")));
+        assert!(refusal.detail.contains("another key"), "{}", refusal.detail);
+        assert_eq!(store.read(&at("p", STATE, "b")), Lookup::Absent, "the document was not filed under its own key");
+        assert_eq!(store.drain(), vec![Change::Refused(refusal)]);
+
+        // The same document under its own key is admitted.
+        admit_change(&mut store, &p, &s, addition("b"));
+        assert!(matches!(store.read(&at("p", STATE, "b")), Lookup::Present(_)));
     }
 
     #[test]
