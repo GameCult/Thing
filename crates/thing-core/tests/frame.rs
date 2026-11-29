@@ -14,6 +14,7 @@ use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
 use thing_testkit::build::*;
 use thing_testkit::fixture::Fixture;
+use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::{Call, MemState};
 use thing_testkit::state::{self, Swarm};
@@ -28,7 +29,7 @@ fn measure(metrics: Metrics) -> FixedMeasure {
 }
 
 fn fresh(metrics: Metrics) -> Core {
-    Core::new(Config::new(metrics), Box::new(measure(metrics)))
+    Core::new(Config::new(metrics, "renderer.test"), Box::new(measure(metrics)))
 }
 
 fn input(viewport: (f32, f32), scale: f32) -> FrameInput {
@@ -36,7 +37,7 @@ fn input(viewport: (f32, f32), scale: f32) -> FrameInput {
 }
 
 fn run(core: &mut Core, state: &mut MemState, input: FrameInput) -> FrameOutput {
-    core.frame(input, Ports { state })
+    core.frame(input, Ports { state, ids: &mut SeqIds::new() })
 }
 
 fn show(core: &mut Core, document: &SurfaceDocument) {

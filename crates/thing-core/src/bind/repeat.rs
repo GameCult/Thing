@@ -159,20 +159,21 @@ impl Walker<'_> {
             let (key, prefix) = match &entry.item {
                 Item::Fault(_) => {
                     let record = entry.record_key.clone().unwrap_or_default();
-                    (format!("!{record}"), format!("{id}!{}:{record}/", record.len()))
+                    let prefix = Instance::scope_prefix(id, &record, true);
+                    (format!("!{record}"), prefix)
                 }
                 Item::Value(value) => {
                     let key = key_of(value, &repeat.key_member)?;
                     if !keys.insert(key.clone()) {
                         return Err(fault(Code::RepeatKeyDuplicate, format!("two items of {id} share one key")));
                     }
-                    let prefix = format!("{id}#{}:{key}/", key.len());
+                    let prefix = Instance::scope_prefix(id, &key, false);
                     (key, prefix)
                 }
             };
             let mut root = (*repeat.template).clone();
             rewrite(&mut root, &prefix, &inside);
-            built.push((Instance { key, root }, entry.item));
+            built.push((Instance { key, prefix, root }, entry.item));
         }
 
         let mut ids = Vec::new();

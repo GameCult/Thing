@@ -4,6 +4,7 @@
 pub mod build;
 pub mod fixture;
 pub mod golden;
+pub mod ids;
 pub mod measure;
 pub mod mem_state;
 pub mod state;

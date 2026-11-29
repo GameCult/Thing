@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use thing_contract::{Node, NodeId};
+use thing_contract::{CommandDecl, Node, NodeId};
 
 use super::Limits;
 use crate::diagnostic::{Code, Diagnostic};
@@ -44,8 +44,8 @@ pub(super) fn size(node: &Node) -> usize {
     super::grow(|| 1 + children(node).iter().map(size).sum::<usize>())
 }
 
-/// Faults of the finished tree, in pre-order: duplicate ids, then depth. A tree deeper than the limit is not walked further.
-pub(super) fn check(root: &Node, limits: &Limits, surface: &str) -> Vec<Diagnostic> {
+/// Faults of the finished tree, in pre-order: duplicate ids, then depth, then each command capture that is not an input node. A tree deeper than the limit is not walked further.
+pub(super) fn check(root: &Node, commands: &[CommandDecl], limits: &Limits, surface: &str) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let fault = |code, node: Option<&NodeId>, detail: String| Diagnostic {
         code,
@@ -54,6 +54,7 @@ pub(super) fn check(root: &Node, limits: &Limits, surface: &str) -> Vec<Diagnost
         detail,
     };
     let mut seen: HashSet<&NodeId> = HashSet::new();
+    let mut inputs: HashSet<&NodeId> = HashSet::new();
     let mut too_deep = false;
     let mut stack = vec![(root, 1usize)];
     while let Some((node, depth)) = stack.pop() {
@@ -62,6 +63,9 @@ pub(super) fn check(root: &Node, limits: &Limits, surface: &str) -> Vec<Diagnost
             continue;
         }
         if let Some(id) = id(node) {
+            if matches!(node, Node::Toggle(_) | Node::Slider(_) | Node::Select(_) | Node::TextInput(_)) {
+                inputs.insert(id);
+            }
             if !seen.insert(id) {
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{}' occurs twice", id.as_str())));
             }
@@ -70,6 +74,11 @@ pub(super) fn check(root: &Node, limits: &Limits, surface: &str) -> Vec<Diagnost
     }
     if too_deep {
         found.push(fault(Code::ExpansionLimit, None, format!("the tree is deeper than {} levels", limits.max_tree_depth)));
+    }
+    for capture in commands.iter().flat_map(|decl| &decl.captures) {
+        if !inputs.contains(capture) {
+            found.push(fault(Code::CaptureUndeclared, Some(capture), format!("capture '{}' is not an input node of the surface", capture.as_str())));
+        }
     }
     found
 }

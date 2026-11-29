@@ -2,6 +2,7 @@
 //! through ports; it reads no clock, spawns nothing and awaits nothing.
 
 pub mod bind;
+pub mod command;
 pub mod diagnostic;
 pub mod frame;
 pub mod input;

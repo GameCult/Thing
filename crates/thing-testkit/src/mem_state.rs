@@ -146,7 +146,10 @@ impl MemState {
         }
     }
 
-    /// A state holding every document of a fixture, each under the provider that publishes it.
+    /// A state holding every document of a fixture, each under the provider that publishes it. Invocations
+    /// and results are skipped: they are timeline data, not initial state. A test takes them from
+    /// `Fixture::load` and puts each result with `put` at its scripted step, after core minted its
+    /// invocation, and compares that invocation with the fixture's (the fixture is the expected output).
     pub fn from_fixture(fixture: crate::fixture::Fixture) -> Self {
         let set = fixture.load();
         let mut state = Self::new();

@@ -45,12 +45,30 @@ pub enum Code {
     OverlayAnchorMissing,
     /// A colour or text token the theme does not hold; it drew as the fallback colour.
     ThemeTokenUnknown,
+    /// A result that could not be taken: refused by decode, not a result, filed under another key than its
+    /// own, or carrying an effect core will not run. The invocation is Malformed.
+    MalformedResult,
+    /// A result under the result key space for an invocation core does not hold.
+    UnknownInvocation,
+    /// A result for an invocation already terminal; the state does not change.
+    ResultAfterTerminal,
+    /// An invocation with no result by its deadline; it is TimedOut.
+    InvocationTimedOut,
+    /// A capture whose input has no value to send (a bound error, absent, or a number that does not parse);
+    /// nothing was minted.
+    CaptureUnavailable,
+    /// A command capture naming no node, or a node that holds no input value.
+    CaptureUndeclared,
+    /// An activation core refused to act on: a kind the node does not take, a node nobody laid, a change
+    /// value outside what the input allows, a command blocked by a confirmation, or a resume that can no
+    /// longer run. Nothing was minted; the detail says which.
+    ActivationRefused,
 }
 
 impl Code {
     /// Whether the fault leaves no tree (the whole document is refused) or only a placeholder.
     pub fn refuses_document(self) -> bool {
-        matches!(self, Code::UndeclaredCommand | Code::DuplicateNodeId | Code::UnboundParam | Code::ExpansionLimit | Code::TooDeepToResolve)
+        matches!(self, Code::UndeclaredCommand | Code::DuplicateNodeId | Code::UnboundParam | Code::ExpansionLimit | Code::TooDeepToResolve | Code::CaptureUndeclared)
     }
 }
 

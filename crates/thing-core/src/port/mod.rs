@@ -111,6 +111,12 @@ pub trait StatePort {
     fn drain(&mut self) -> Vec<Change>;
 }
 
+/// Where core gets the 16 random bytes of an invocation id. Core sets the UUID version and
+/// variant bits itself, so a source need only be unpredictable; a test source is a script or a counter.
+pub trait IdSource {
+    fn fill(&mut self, bytes: &mut [u8; 16]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

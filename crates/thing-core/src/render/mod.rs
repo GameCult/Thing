@@ -20,7 +20,6 @@ pub use scroll::{ScrollOffsets, clamp};
 use crate::bind::{Bound, BoundTree, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::{ControlForm, LaidControl, LaidNode, LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
-use crate::resolve::grow;
 use crate::theme::{Theme, fallback};
 
 /// What a frame is drawn with. `viewport` is what layout was given (logical px or cells).
@@ -52,8 +51,7 @@ pub struct Rendered {
 }
 
 pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut dyn Measure) -> Rendered {
-    let mut nodes = HashMap::new();
-    index(tree, &tree.resolved().document().root, &mut nodes);
+    let nodes = tree.index();
     let k = match input.metrics {
         Metrics::Pixels if input.scale.is_finite() && input.scale > 0.0 => input.scale,
         _ => 1.0,
@@ -82,37 +80,6 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         painter.close(top);
     }
     painter.out
-}
-
-/// Every node of the document by id, Repeat instances included (ids are unique after resolve).
-fn index<'a>(tree: &'a BoundTree, node: &'a Node, out: &mut HashMap<&'a NodeId, &'a Node>) {
-    grow(|| {
-        let (id, children): (&NodeId, &[Node]) = match node {
-            Node::Box(n) => (&n.common.id, &n.children),
-            Node::Button(n) => (&n.common.id, &n.content),
-            Node::Overlay(n) => (&n.common.id, &n.children),
-            Node::Repeat(n) => {
-                for instance in tree.instances(&n.common.id) {
-                    index(tree, &instance.root, out);
-                }
-                (&n.common.id, &[])
-            }
-            Node::Text(n) => (&n.common.id, &[]),
-            Node::Image(n) => (&n.common.id, &[]),
-            Node::Toggle(n) => (&n.common.id, &[]),
-            Node::Slider(n) => (&n.common.id, &[]),
-            Node::TextInput(n) => (&n.common.id, &[]),
-            Node::Select(n) => (&n.common.id, &[]),
-            Node::Plot(n) => (&n.common.id, &[]),
-            Node::Embed(n) => (&n.common.id, &[]),
-            Node::Use(n) => (&n.common.id, &[]),
-            Node::Slot(_) => return,
-        };
-        out.insert(id, node);
-        for child in children {
-            index(tree, child, out);
-        }
-    })
 }
 
 struct Painter<'a> {

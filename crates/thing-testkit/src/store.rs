@@ -8,6 +8,9 @@ use thing_contract::ThingContract;
 
 pub const PINNED_CLOCK: &str = "2026-01-01T00:00:00Z";
 
+/// `PINNED_CLOCK` as core is told time: Unix milliseconds.
+pub const PINNED_NOW: thing_core::time::Timestamp = thing_core::time::Timestamp(1_767_225_600_000);
+
 /// A cache with the contract registered and no backing store.
 pub fn memory() -> CultCache {
     let mut cache = CultCache::new();

@@ -1,0 +1,183 @@
+//! The invocation lifecycle: `Issued -> Pending* -> Completed | Denied | Failed`, with the core-only
+//! terminal states `Malformed` and `TimedOut`. Terminal is final: a later result is a diagnostic,
+//! never a state change. Core decides every transition; a provider only offers results.
+
+use thing_contract::{CommandResult, DatabaseEntry, Outcome};
+
+use super::{Commands, HostEffect, Live, Mark, State, capture, fault, validate};
+use crate::bind::BoundTree;
+use crate::diagnostic::{Code, Diagnostic};
+use crate::input::Drafts;
+use crate::port::{Change, Ledger, Record, StatePort};
+use crate::time::Timestamp;
+
+/// What one drained change did: the effects for the host to run, and what core says about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answered {
+    pub effects: Vec<HostEffect>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Commands {
+    /// One drained change. Only a command result is this module's; any other address is not and
+    /// answers empty. A result under no held invocation is `UnknownInvocation`, logged only.
+    /// `trees` finds a surface's bound tree by record key.
+    pub fn apply<'t>(
+        &mut self,
+        change: &Change,
+        now: Timestamp,
+        trees: &dyn Fn(&str) -> Option<&'t BoundTree>,
+        drafts: &mut Drafts,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Answered {
+        let mut answered = Answered::default();
+        let address = match change {
+            Change::Upsert(entry) => &entry.address,
+            Change::Delete(address) => address,
+            Change::Refused(refusal) => &refusal.address,
+        };
+        if address.schema.as_str() != CommandResult::SCHEMA_NAME {
+            return answered;
+        }
+        self.expire(now);
+        let Some(at) = self.live.iter().position(|live| live.interest.matches(address)) else {
+            if !matches!(change, Change::Delete(_)) {
+                answered.diagnostics.push(fault(
+                    address.key.as_str(),
+                    None,
+                    Code::UnknownInvocation,
+                    "no invocation of this id is held",
+                ));
+            }
+            return answered;
+        };
+        if matches!(change, Change::Delete(_)) {
+            return answered;
+        }
+        let surface = self.live[at].surface.clone();
+        let issuing = self.live[at].issuing.clone();
+        if self.live[at].state.is_terminal() {
+            answered.diagnostics.push(fault(&surface, issuing.as_ref(), Code::ResultAfterTerminal, "the invocation is already terminal"));
+            return answered;
+        }
+        let result = match change {
+            Change::Upsert(entry) => match &entry.record {
+                // One equality catches a body naming another invocation, and a seq that is not the key's.
+                Record::Result(result) if result.record_key() == address.key.as_str() => result,
+                Record::Result(_) => {
+                    self.malformed(at, "the result is not the one its key names", now, &mut answered, port, ledger);
+                    return answered;
+                }
+                _ => {
+                    self.malformed(at, "the record at a result address is not a result", now, &mut answered, port, ledger);
+                    return answered;
+                }
+            },
+            _ => {
+                self.malformed(at, "the result was refused at decode", now, &mut answered, port, ledger);
+                return answered;
+            }
+        };
+        let seq = result.seq().get();
+        if seq <= self.live[at].highest {
+            return answered;
+        }
+        self.live[at].highest = seq;
+        match result.outcome() {
+            Outcome::Pending(pending) => {
+                self.live[at].state = State::Pending(pending.message.clone());
+                self.live[at].deadline = now.plus_ms(self.timeout_ms);
+            }
+            Outcome::Completed(completed) => {
+                let effect = match &completed.effect {
+                    None => None,
+                    Some(effect) => match validate::effect(effect, trees(&surface), &self.live[at]) {
+                        Ok(effect) => Some(effect),
+                        Err(detail) => {
+                            self.malformed(at, &detail, now, &mut answered, port, ledger);
+                            return answered;
+                        }
+                    },
+                };
+                if completed.clear_drafts {
+                    drafts.clear_held(&surface, &self.live[at].held);
+                }
+                answered.effects.extend(effect);
+                self.settle(at, State::Completed, None, now, port, ledger);
+            }
+            Outcome::Denied(denied) => {
+                let mut target = issuing.clone();
+                if let Some(declared) = &denied.node {
+                    let found = trees(&surface).and_then(|tree| capture::laid_id(&tree.index(), &self.live[at].scope, declared));
+                    match found {
+                        Some(laid) => target = Some(laid),
+                        None => answered.diagnostics.push(fault(
+                            &surface,
+                            issuing.as_ref(),
+                            Code::MalformedResult,
+                            "denied node not in the surface",
+                        )),
+                    }
+                }
+                self.settle(at, State::Denied, None, now, port, ledger);
+                if let Some(node) = target {
+                    self.marks.insert((surface, node), Mark::Denied { reason: denied.reason.clone() });
+                }
+            }
+            Outcome::Failed(failed) => {
+                self.settle(at, State::Failed, Some(Mark::Failed { reason: failed.reason.clone() }), now, port, ledger);
+            }
+        }
+        answered
+    }
+
+    /// Within a frame results apply before `tick` (`Core::frame` drains and applies, then ticks), so a
+    /// result queued for the frame its deadline passes wins over the timeout.
+    /// Move every non-terminal invocation whose deadline has come to `TimedOut`. A deadline is
+    /// compared with the time given: a wall clock that went backward delays a timeout, never fires one early.
+    pub fn tick(&mut self, now: Timestamp, port: &mut dyn StatePort, ledger: &mut Ledger) -> Vec<Diagnostic> {
+        self.expire(now);
+        let mut diagnostics = Vec::new();
+        for at in 0..self.live.len() {
+            let live = &self.live[at];
+            if !live.state.is_terminal() && live.deadline <= now {
+                diagnostics.push(fault(&live.surface, live.issuing.as_ref(), Code::InvocationTimedOut, "no result by the deadline"));
+                self.settle(at, State::TimedOut, Some(Mark::TimedOut), now, port, ledger);
+            }
+        }
+        diagnostics
+    }
+
+    /// The earliest deadline of an invocation still waiting; the frame's `next_wake`.
+    pub fn next_deadline(&self) -> Option<Timestamp> {
+        self.live.iter().filter(|live| !live.state.is_terminal()).map(|live: &Live| live.deadline).min()
+    }
+
+    /// A result core will not take: the invocation is `Malformed`, and nothing it carried runs.
+    fn malformed(&mut self, at: usize, detail: &str, now: Timestamp, answered: &mut Answered, port: &mut dyn StatePort, ledger: &mut Ledger) {
+        let live = &self.live[at];
+        answered.diagnostics.push(fault(&live.surface, live.issuing.as_ref(), Code::MalformedResult, detail));
+        self.settle(at, State::Malformed, Some(Mark::Malformed), now, port, ledger);
+    }
+
+    /// Forget the invocations that went terminal a whole timeout ago: a result after that is for an
+    /// invocation core no longer holds, so the table stays bounded by the work of one timeout. A
+    /// result inside the window is still judged against the invocation (`ResultAfterTerminal`).
+    fn expire(&mut self, now: Timestamp) {
+        let timeout = self.timeout_ms;
+        self.live.retain(|live| live.done.is_none_or(|done| now < done.plus_ms(timeout)));
+    }
+
+    /// Enter a terminal state: the interest in results is released in the same call, and the
+    /// issuing node shows the mark.
+    fn settle(&mut self, at: usize, state: State, mark: Option<Mark>, now: Timestamp, port: &mut dyn StatePort, ledger: &mut Ledger) {
+        let live = &mut self.live[at];
+        live.state = state;
+        live.done = Some(now);
+        ledger.release(port, &live.interest);
+        if let (Some(mark), Some(node)) = (mark, &live.issuing) {
+            self.marks.insert((live.surface.clone(), node.clone()), mark);
+        }
+    }
+}

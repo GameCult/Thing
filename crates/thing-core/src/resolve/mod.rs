@@ -93,7 +93,7 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
         key(a).cmp(&key(b))
     });
     let tree = root.and_then(|root| {
-        diagnostics.extend(validate::check(&root, limits, &document.record_key()));
+        diagnostics.extend(validate::check(&root, &document.commands, limits, &document.record_key()));
         let refused = diagnostics.iter().any(|diagnostic| diagnostic.code.refuses_document());
         // Field by field: `..document.clone()` would clone the whole input tree to discard it.
         (!refused).then(|| ResolvedTree {

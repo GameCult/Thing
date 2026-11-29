@@ -8,7 +8,10 @@
 
 mod format;
 mod repeat;
+mod scope;
 mod walk;
+
+pub use scope::Located;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -81,9 +84,14 @@ pub enum Bound {
 
 /// One instance of a Repeat's template: its key, and the template with derived ids, whose sites
 /// are in the same table. A refused item's key is `!` and its record key.
+///
+/// The one id scheme is `scope_prefix`: an id inside an instance is its prefix followed by the
+/// template's id, so a node in nested instances is the inner prefix, then the outer, then its declared id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
     pub key: String,
+    /// What `Instance::scope_prefix` derived for this instance: each of the template's ids is this followed by the template id.
+    pub prefix: String,
     pub root: thing_contract::Node,
 }
 
@@ -342,5 +350,19 @@ impl Binder {
 
     pub fn tree(&self, surface: &str) -> Option<&BoundTree> {
         self.surfaces.get(surface).map(|surface| &surface.bound)
+    }
+}
+
+impl Instance {
+    /// The prefix of every id of the instance of `repeat` (a laid id) whose key is `key`:
+    /// `<repeat>#<key byte length>:<key>/`; an item the port refused has no key to read, so its
+    /// identity is its record key in the distinct form `<repeat>!<length>:<record key>/`. Resolve's
+    /// instance ids and command captures both derive scope here, so there is one scheme.
+    pub fn scope_prefix(repeat: &str, key: &str, refused: bool) -> String {
+        if refused {
+            format!("{repeat}!{}:{key}/", key.len())
+        } else {
+            format!("{repeat}#{}:{key}/", key.len())
+        }
     }
 }
