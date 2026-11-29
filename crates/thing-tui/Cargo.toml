@@ -9,10 +9,13 @@ publish = false
 # unicode-segmentation or unicode-linebreak. Every width this crate advances by arrives in a
 # `CellText` from thing-core, and layout is thing-core's. (thing-core links those crates, so they
 # are in this crate's full tree; the rule is checked on `cargo tree -e normal --depth 1`.)
-# No terminal I/O either: paint and diff are pure, and the live writer is a later cut.
+# Terminal I/O is crossterm's alone, in `terminal` and `input`; paint and diff stay pure. crossterm
+# is pinned exactly, without its default features: no derive-more and no async event stream, because
+# core never awaits.
 [dependencies]
 thing-contract = { path = "../thing-contract" }
 thing-core = { path = "../thing-core" }
+crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows", "bracketed-paste"] }
 
 [dev-dependencies]
 thing-testkit = { path = "../thing-testkit" }
