@@ -5,16 +5,20 @@ use std::path::PathBuf;
 
 use thing_contract::*;
 use thing_core::bind::{Binder, BoundTree};
+use thing_core::command::{Activation, ActivationKind, Commands, Mark, NodeStates};
 use thing_core::diagnostic::Code;
+use thing_core::input::Drafts;
 use thing_core::layout::{LaidTree, LayoutFrame, Measure, Metrics, Run, layout};
-use thing_core::port::Ledger;
+use thing_core::port::{Address, Change, Entry, Ledger, Record};
 use thing_core::text::CellMeasure;
-use thing_core::render::{Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, balanced, clamp, render};
+use thing_core::render::{Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, balanced, clamp, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_testkit::build::*;
 use thing_testkit::fixture::Fixture;
 use thing_testkit::golden;
+use thing_core::time::Timestamp;
+use thing_testkit::ids::SeqIds;
 use thing_testkit::mem_state::MemState;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::state;
@@ -62,7 +66,7 @@ fn measure(frame: &LayoutFrame) -> Box<dyn Measure> {
 }
 
 fn input<'a>(frame: &LayoutFrame, scroll: &'a ScrollOffsets, theme: &'a Theme) -> RenderInput<'a> {
-    RenderInput { scale: frame.scale, metrics: frame.metrics, viewport: frame.viewport, scroll, theme }
+    RenderInput { scale: frame.scale, metrics: frame.metrics, viewport: frame.viewport, scroll, theme, session: Session::EMPTY }
 }
 
 fn draw(tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
@@ -1411,4 +1415,121 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
     });
     let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
     assert!(matches!(out.commands.last(), Some(RenderCommand::Text { origin, .. }) if origin.0 == 2.0), "{:?}", out.commands.last());
+}
+
+// ---- the session: drafts and node states draw over the bound tree ---------------------------
+
+fn session_text(fixture: Fixture, drafts: &Drafts, states: &NodeStates) -> (String, Rendered) {
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    let tree = bind(&mut state, &set.surfaces[0]).unwrap();
+    let frame = pixels(1.0);
+    let laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
+    let theme = Theme::std();
+    let none = ScrollOffsets::default();
+    let input = RenderInput { session: Session::new(drafts, states), ..input(&frame, &none, &theme) };
+    let rendered = render(&tree, &laid, &input, &mut *measure(&frame));
+    (format!("surface {} viewport 800x600 scale 1 pixels\n{}", set.surfaces[0].record_key(), text_form(&rendered)), rendered)
+}
+
+#[test]
+fn drafts_draw_over_the_bound_values_of_a_form() {
+    let set = Fixture::F04Form.load();
+    let surface = set.surfaces[0].record_key();
+    let Node::Box(root) = &set.surfaces[0].root else { panic!("a box root") };
+    let range = root.children.iter().find_map(|node| match node {
+        Node::Slider(slider) => Some((slider.min, slider.max)),
+        _ => None,
+    });
+    let (min, max) = range.expect("a slider");
+    let options = root.children.iter().find_map(|node| match node {
+        Node::Select(SelectNode { options: OptionList::Literal(literal), .. }) => Some(literal.options.clone()),
+        _ => None,
+    });
+    let chosen = options.expect("literal options").last().expect("an option").value.clone();
+    let mut drafts = Drafts::new();
+    drafts.set(&surface, &nid("enabled"), InputValue::Bool(BoolValue { value: false }));
+    drafts.set(&surface, &nid("volume"), InputValue::Number(NumberValue { value: min + (max - min) * 0.25 }));
+    drafts.set(&surface, &nid("theme"), InputValue::Choice(ChoiceValue { value: chosen }));
+    drafts.set(&surface, &nid("port"), InputValue::Number(NumberValue { value: 9999.0 }));
+    let (text, drawn) = session_text(Fixture::F04Form, &drafts, &NodeStates::default());
+    golden::check(&golden_dir(), "render-f04-form-session.txt", text.as_bytes());
+    // A number input's draft is its number or the text typed: both are drawn as the text they are.
+    drafts.set(&surface, &nid("port"), InputValue::Text(TextValue { value: "9999".into() }));
+    assert_eq!(session_text(Fixture::F04Form, &drafts, &NodeStates::default()).1.commands, drawn.commands);
+    let (_, plain) = session_text(Fixture::F04Form, &Drafts::new(), &NodeStates::default());
+    assert_ne!(drawn.commands, plain.commands);
+    assert_eq!(plain.commands, fixture_runs(Fixture::F04Form, &pixels(1.0), &ScrollOffsets::default())[0].1.as_ref().unwrap().commands, "no drafts, no states: the bound frame");
+}
+
+/// f02 with its sign-in button pressed: the commands that came of it, and the world they live in.
+struct Pressed {
+    commands: Commands,
+    binder: Binder,
+    state: MemState,
+    ledger: Ledger,
+    drafts: Drafts,
+    invocation: CommandInvocation,
+    surface: String,
+}
+
+fn pressed() -> Pressed {
+    let fixture = Fixture::F02LoginEffect;
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    let document = &set.surfaces[0];
+    state.put(&document.provider_id, document);
+    let limits = Limits::default();
+    let resolved = resolve(document, &state, &limits).tree.expect("resolves");
+    let mut ledger = Ledger::new();
+    let mut binder = Binder::new(limits);
+    binder.bind(resolved, &mut state, &mut ledger);
+    let surface = document.record_key();
+    let mut commands = Commands::new("renderer.test", 15_000);
+    let mut drafts = Drafts::new();
+    let tree = binder.tree(&surface).unwrap();
+    let act = Activation { node: nid("sign-in-button"), kind: ActivationKind::Press };
+    let said = commands.activate(act, tree, &mut drafts, Timestamp(0), &mut SeqIds::new(), &mut state, &mut ledger);
+    assert_eq!(said, vec![]);
+    let invocation = commands.take_outbound().pop().expect("minted");
+    Pressed { commands, binder, state, ledger, drafts, invocation, surface }
+}
+
+#[test]
+fn a_busy_button_is_drawn_disabled_and_an_idle_one_is_not() {
+    let world = pressed();
+    let states = world.commands.view(&world.surface);
+    assert!(states.get(&nid("sign-in-button")).busy);
+    let (text, busy) = session_text(Fixture::F02LoginEffect, &world.drafts, &states);
+    golden::check(&golden_dir(), "render-f02-login-effect-busy.txt", text.as_bytes());
+    let disabled = Theme::std().colors["thing.control.disabled"].clone();
+    let fills = |rendered: &Rendered| rendered.commands.iter().filter(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == disabled)).count();
+    let (_, idle) = session_text(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default());
+    assert_eq!((fills(&idle), fills(&busy)), (0, 1));
+}
+
+#[test]
+fn a_denied_mark_draws_one_error_stroke_over_the_marked_node() {
+    let mut world = pressed();
+    let result = CommandResult::denied(&world.invocation, seq(1), "no", None);
+    let provider = world.binder.tree(&world.surface).unwrap().resolved().document().provider_id.clone();
+    let address = Address { provider, schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(result.record_key()) };
+    let change = Change::Upsert(Entry { address, record: Record::Result(result) });
+    let binder = &world.binder;
+    world.commands.apply(&change, Timestamp(1), &|key| binder.tree(key), &mut world.drafts, &mut world.state, &mut world.ledger);
+    let states = world.commands.view(&world.surface);
+    assert_eq!(states.get(&nid("sign-in-button")).mark, Some(Mark::Denied { reason: "no".into() }));
+    let (_, marked) = session_text(Fixture::F02LoginEffect, &world.drafts, &states);
+    let (_, plain) = session_text(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default());
+    let error = Theme::std().colors["thing.error"].clone();
+    let strokes = |rendered: &Rendered| rendered.commands.iter().filter(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == error)).count();
+    assert_eq!((strokes(&plain), strokes(&marked)), (0, 1));
+    let button = xywh(placed(&marked, "sign-in-button"));
+    let stroke = marked.commands.iter().find_map(|c| match c {
+        RenderCommand::StrokeRect { rect, color, .. } if *color == error => Some((rect.x, rect.y, rect.w, rect.h)),
+        _ => None,
+    });
+    assert_eq!(stroke, Some(button));
 }

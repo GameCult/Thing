@@ -95,11 +95,11 @@ fn a_resize_is_the_next_frames_viewport() {
     assert_eq!(host.text().as_bytes(), golden.as_slice());
 }
 
-/// What it can observe today: a frame handed translated events draws the screen it draws without
-/// them, because `Core::frame` routes no input yet. The order translate gives is pinned in
-/// tests/input.rs, and what core does with it will be observable when it routes.
+/// What it can observe today: a frame handed translated key events draws the screen it draws without
+/// them, because `Core::frame` routes no keys yet (the focus cut's). The order translate gives is
+/// pinned in tests/input.rs; the pointer's effect is core's tests/input.rs.
 #[test]
-fn a_frame_carrying_events_draws_the_same_screen_while_core_routes_none() {
+fn a_frame_carrying_key_events_draws_the_same_screen_while_core_routes_no_keys() {
     let burst = [
         Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
         Event::Resize(100, 37),

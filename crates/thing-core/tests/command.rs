@@ -1198,20 +1198,18 @@ fn tg_surface() -> SurfaceDocument {
 }
 
 #[test]
-fn a_completion_clears_the_drafts_it_captured_and_a_newer_edit_survives() {
-    for newer in [Some(false), None] {
-        let mut rig = Rig::new(MemState::new(), &tg_surface());
-        let mut ids = SeqIds::new();
-        rig.act(&nid("t"), ActivationKind::Change(bool_value(true)), PINNED_NOW, &mut ids);
-        let first = rig.commands.take_outbound().pop().expect("minted");
-        if let Some(value) = newer {
-            // The node is busy: this edit mints nothing, and it is the draft now.
-            rig.act(&nid("t"), ActivationKind::Change(bool_value(value)), at(10), &mut ids);
-            assert!(rig.commands.take_outbound().is_empty());
-        }
-        rig.feed(&completed(&first, 1, true, None), at(20));
-        assert_eq!(rig.draft(&nid("t")), newer.map(bool_value), "newer edit {newer:?}");
-    }
+fn a_change_to_a_node_that_waits_is_refused_writes_no_draft_and_the_completion_clears_what_was_sent() {
+    let mut rig = Rig::new(MemState::new(), &tg_surface());
+    let mut ids = SeqIds::new();
+    rig.act(&nid("t"), ActivationKind::Change(bool_value(true)), PINNED_NOW, &mut ids);
+    let first = rig.commands.take_outbound().pop().expect("minted");
+    // The node waits for its result: this edit is refused and mints nothing, and it is not a draft.
+    let said = rig.act(&nid("t"), ActivationKind::Change(bool_value(false)), at(10), &mut ids);
+    assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationRefused]);
+    assert!(rig.commands.take_outbound().is_empty());
+    assert_eq!(rig.draft(&nid("t")), Some(bool_value(true)));
+    rig.feed(&completed(&first, 1, true, None), at(20));
+    assert_eq!(rig.draft(&nid("t")), None);
 }
 
 #[test]

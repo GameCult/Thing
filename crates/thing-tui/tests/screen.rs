@@ -14,7 +14,7 @@ use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::layout::{LayoutFrame, Metrics, layout};
 use thing_core::port::Ledger;
-use thing_core::render::{RenderInput, ScrollOffsets, render};
+use thing_core::render::{RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
@@ -44,7 +44,7 @@ fn screen_of(state: &mut MemState, document: &SurfaceDocument) -> Result<(Screen
     let laid = layout(&tree, &frame, &mut CellMeasure).unwrap();
     let scroll = ScrollOffsets::default();
     let theme = Theme::std();
-    let input = RenderInput { scale: 1.0, metrics: Metrics::Cells, viewport: frame.viewport, scroll: &scroll, theme: &theme };
+    let input = RenderInput { scale: 1.0, metrics: Metrics::Cells, viewport: frame.viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
     let rendered = render(&tree, &laid, &input, &mut CellMeasure);
     let mut screen = Screen::new(COLS, ROWS);
     let painted = paint(&rendered.commands, &mut screen);

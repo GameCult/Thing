@@ -251,8 +251,8 @@ impl Commands {
         ledger: &mut Ledger,
     ) -> Vec<Diagnostic> {
         let surface = tree.resolved().document().record_key();
-        if self.confirming.is_some() {
-            return vec![refused(&surface, &act.node, "a command is waiting for confirmation")];
+        if let Some(waiting) = self.confirming_refusal(&surface, &act.node) {
+            return vec![waiting];
         }
         let Some(located) = tree.locate(&act.node) else {
             return vec![refused(&surface, &act.node, "the node is not in the surface")];
@@ -262,15 +262,16 @@ impl Commands {
             return vec![refused(&surface, &act.node, "the node fires no command for this activation")];
         };
         if let ActivationKind::Change(value) = &act.kind {
+            // A control that takes no change holds no value the user did not send: the gate is before the draft.
+            if let Some(held) = self.refuses_change(tree, &act.node) {
+                return vec![held];
+            }
             match capture::change(tree, &act.node, located.node, value) {
                 Ok(taken) => drafts.set(&surface, &act.node, taken),
                 Err(detail) => return vec![refused(&surface, &act.node, detail)],
             }
         }
-        if matches!(located.node, Node::Button(_)) && tree.value(&act.node, Field::Enabled) == Some(&Bound::Bool(false)) {
-            return Vec::new();
-        }
-        if self.busy(&surface, &act.node) {
+        if self.holds(tree, &act.node) {
             return Vec::new();
         }
         let Some(decl) = tree.resolved().document().commands.iter().find(|decl| decl.id == command.id) else {
@@ -287,6 +288,28 @@ impl Commands {
             Err(diagnostic) => return vec![diagnostic],
         };
         self.begin(prepared, act.node, decl.confirm.as_ref(), now, ids, port, ledger)
+    }
+
+    /// Why `node` takes no change now, said as a refusal: a command waits for confirmation, or the
+    /// control is disabled, or its own invocation waits for a result. A change that is refused writes
+    /// no draft, so a control that looks disabled never holds a value that was not sent. A press on
+    /// such a control stays silent (`activate`); a change is an edit the user made and is told.
+    pub(crate) fn refuses_change(&self, tree: &BoundTree, node: &NodeId) -> Option<Diagnostic> {
+        let surface = tree.resolved().document().record_key();
+        if let Some(waiting) = self.confirming_refusal(&surface, node) {
+            return Some(waiting);
+        }
+        self.holds(tree, node).then(|| refused(&surface, node, "the control is disabled or waiting for a result"))
+    }
+
+    fn confirming_refusal(&self, surface: &str, node: &NodeId) -> Option<Diagnostic> {
+        self.confirming.is_some().then(|| refused(surface, node, "a command is waiting for confirmation"))
+    }
+
+    /// Whether `node` is a disabled Button or has an invocation waiting for its result.
+    fn holds(&self, tree: &BoundTree, node: &NodeId) -> bool {
+        let disabled = tree.value(node, Field::Enabled) == Some(&Bound::Bool(false));
+        disabled || self.busy(&tree.resolved().document().record_key(), node)
     }
 
     /// Answer the command waiting on confirmation. Accepting mints with the captures taken at the

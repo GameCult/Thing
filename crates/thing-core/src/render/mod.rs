@@ -18,7 +18,9 @@ pub use command::{RenderCommand, balanced};
 pub use scroll::{ScrollOffsets, clamp};
 
 use crate::bind::{Bound, BoundTree, Field};
+use crate::command::NodeStates;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::input::Drafts;
 use crate::layout::{ControlForm, LaidControl, LaidNode, LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
 use crate::theme::{Theme, fallback};
 
@@ -30,6 +32,26 @@ pub struct RenderInput<'a> {
     pub viewport: (f32, f32),
     pub scroll: &'a ScrollOffsets,
     pub theme: &'a Theme,
+    pub session: Session<'a>,
+}
+
+/// What the user has done that the documents and state do not say: the drafts that draw over bound
+/// values, and the node states (busy, marked) commands derived. `Session::EMPTY` is a surface nobody
+/// has touched; a frame drawn with it is the frame the bound tree alone gives.
+#[derive(Clone, Copy, Debug)]
+pub struct Session<'a> {
+    pub drafts: Option<&'a Drafts>,
+    pub states: Option<&'a NodeStates>,
+}
+
+impl Session<'static> {
+    pub const EMPTY: Session<'static> = Session { drafts: None, states: None };
+}
+
+impl<'a> Session<'a> {
+    pub fn new(drafts: &'a Drafts, states: &'a NodeStates) -> Self {
+        Self { drafts: Some(drafts), states: Some(states) }
+    }
 }
 
 /// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
@@ -50,12 +72,18 @@ pub struct Rendered {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Device px per logical px: the scale in Pixels when it is finite and positive, else 1; always 1 in
+/// Cells. The one owner of the rule: render divides by it, and input multiplies by it.
+pub(crate) fn device_scale(metrics: Metrics, scale: f32) -> f32 {
+    match metrics {
+        Metrics::Pixels if scale.is_finite() && scale > 0.0 => scale,
+        _ => 1.0,
+    }
+}
+
 pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut dyn Measure) -> Rendered {
     let nodes = tree.index();
-    let k = match input.metrics {
-        Metrics::Pixels if input.scale.is_finite() && input.scale > 0.0 => input.scale,
-        _ => 1.0,
-    };
+    let k = device_scale(input.metrics, input.scale);
     let mut ids = HashMap::new();
     for (i, node) in laid.nodes.iter().enumerate() {
         ids.entry(&node.id).or_insert(i);
@@ -195,6 +223,11 @@ impl<'a> Painter<'a> {
         let Some(node) = node else { return };
         let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift), ..c });
         self.paint(node, rect, control, text);
+        // A fault commands left on the node shows over its own paint, under what is inside it.
+        if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
+            let color = self.named(&laid.id, "thing.error");
+            self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+        }
         if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let border = self.border(b).map_or(0.0, |(_, width)| width);

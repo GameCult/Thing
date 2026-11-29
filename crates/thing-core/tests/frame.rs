@@ -7,7 +7,7 @@ use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Metrics, layout};
 use thing_core::port::{Address, Ledger};
-use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, render};
+use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -61,7 +61,7 @@ fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32)
     let laid = layout(bound, &frame, &mut measure(metrics)).unwrap();
     let scroll = ScrollOffsets::default();
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport, scroll: &scroll, theme: &theme };
+    let input = RenderInput { scale, metrics, viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
     render(bound, &laid, &input, &mut measure(metrics)).commands
 }
 
@@ -291,7 +291,7 @@ fn every_event() -> Vec<InputEvent> {
 }
 
 #[test]
-fn this_cut_routes_no_input_event() {
+fn keys_text_composition_and_focus_change_nothing_yet() {
     let document = Fixture::F06ScrollList.load().surfaces.remove(0);
     let at = (800.0, 600.0);
     let (mut quiet_state, mut busy_state) = (world(Fixture::F06ScrollList), world(Fixture::F06ScrollList));
@@ -300,7 +300,8 @@ fn this_cut_routes_no_input_event() {
     show(&mut busy, &document);
     let plain = run(&mut quiet, &mut quiet_state, input(at, 1.0));
     let mut with_events = input(at, 1.0);
-    with_events.events = every_event();
+    // The pointer is routed (tests/input.rs); keys, text, composition and focus are the focus cut's.
+    with_events.events = every_event().into_iter().filter(|event| !matches!(event, InputEvent::PointerDown { .. } | InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. } | InputEvent::PointerCancel | InputEvent::Wheel { .. })).collect();
     let output = run(&mut busy, &mut busy_state, with_events);
     assert_eq!(output, plain);
     assert_eq!(busy_state.calls(), quiet_state.calls());

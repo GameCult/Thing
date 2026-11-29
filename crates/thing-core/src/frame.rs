@@ -10,10 +10,10 @@ use std::collections::HashSet;
 use crate::bind::Binder;
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::input::{Drafts, InputEvent};
+use crate::input::{Drafts, Input, InputEvent, Owners, Seen};
 use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
-use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, render};
+use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
@@ -81,6 +81,8 @@ pub struct Core {
     theme: Theme,
     commands: Commands,
     drafts: Drafts,
+    /// The pointer's press in progress.
+    input: Input,
     /// What activations said since the last frame; the frame's diagnostics carry it out.
     notes: Vec<Diagnostic>,
     /// Resumes whose surface had not bound when the host handed them over; each runs at that surface's
@@ -105,6 +107,7 @@ impl Core {
             theme: Theme::std(),
             commands: Commands::new(config.client, config.invocation_timeout_ms),
             drafts: Drafts::new(),
+            input: Input::new(),
             notes: Vec::new(),
             held: Vec::new(),
             wanted: None,
@@ -119,9 +122,12 @@ impl Core {
     }
 
     pub fn frame(&mut self, input: FrameInput, ports: Ports<'_>) -> FrameOutput {
-        // Input routes only to owners that exist; none does yet, so events change nothing.
-        let FrameInput { now, viewport, scale, events: _ } = input;
+        let FrameInput { now, viewport, scale, events } = input;
         let port = ports.state;
+        // Input is judged entirely against the frame the user saw: its geometry and the values bound
+        // into it. Nothing of this frame (the surface it switches to, the provider updates it drains,
+        // the tree it binds) is in place yet, so no event reads a world the user did not look at.
+        let routed = self.route(&events, scale, now, ports.ids, port);
         let mut changes = Vec::new();
         if self.wanted != self.shown {
             self.switch(port, &mut changes);
@@ -129,6 +135,7 @@ impl Core {
         changes.extend(port.drain());
 
         let mut diagnostics = std::mem::take(&mut self.notes);
+        diagnostics.extend(routed);
         let mut effects = Vec::new();
         let mut rebound = false;
         for change in &changes {
@@ -218,6 +225,19 @@ impl Core {
         self.notes.extend(said);
     }
 
+    fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> Vec<Diagnostic> {
+        let mut said = Vec::new();
+        let (Some(shown), Some((laid, rendered))) = (&self.shown, &self.last) else { return said };
+        let Some(tree) = self.binder.tree(shown.key.as_str()) else { return said };
+        let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
+        let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
+        let mut owners = Owners { commands: &mut self.commands, drafts: &mut self.drafts, scroll: &mut self.scroll, ids, port, ledger: &mut self.ledger };
+        for event in events {
+            said.extend(self.input.event(event, &seen, &mut owners, now));
+        }
+        said
+    }
+
     /// Drop the drafts of nodes the shown surface no longer has.
     fn retain_drafts(&mut self) {
         let Some(shown) = &self.shown else { return };
@@ -243,6 +263,7 @@ impl Core {
             }
         }
         if let Some(old) = self.shown.take() {
+            self.input.cancel(old.key.as_str(), &mut self.drafts);
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
             self.binder.forget(old.key.as_str(), port, &mut self.ledger);
             self.commands.forget(old.key.as_str(), port, &mut self.ledger);
@@ -262,15 +283,20 @@ impl Core {
     }
 
     fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> Vec<RenderCommand> {
-        let tree = self.shown.as_ref().and_then(|address| self.binder.tree(address.key.as_str()));
-        let Some(tree) = tree else {
+        let Some(address) = &self.shown else {
+            self.last = None;
+            return Vec::new();
+        };
+        let Some(tree) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             return Vec::new();
         };
         let frame = LayoutFrame { viewport, scale, metrics: self.metrics };
         match layout(tree, &frame, self.measure.as_mut()) {
             Ok(laid) => {
-                let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme };
+                let states = self.commands.view(address.key.as_str());
+                let session = Session::new(&self.drafts, &states);
+                let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
                 let rendered = render(tree, &laid, &input, self.measure.as_mut());
                 diagnostics.extend(rendered.diagnostics.iter().cloned());
                 let commands = rendered.commands.clone();
