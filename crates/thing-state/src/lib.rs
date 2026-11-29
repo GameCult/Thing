@@ -1,12 +1,20 @@
-//! The one by-name decode of a provider record. A state port implementation (`MemState` now,
-//! thing-mesh next) calls `decode` with the record's payload and the catalog member rows of its
-//! schema; core never sees bytes. The catalog names only a document's top-level members, so below
-//! that level a payload decodes by its own shape.
+//! The one by-name decode of a provider record, and the store that holds what it admits. A state
+//! port implementation (`MemState` now, thing-mesh next) calls `decode` with the record's payload
+//! and the catalog member rows of its schema; core never sees bytes. The catalog names only a
+//! document's top-level members, so below that level a payload decodes by its own shape.
+//!
+//! [`RecordStore`] is the one place a `StatePort` implementation's records, refusals, interests
+//! and queued changes live, fed by the implementation's own source (a test script or a wire).
+//! `RecordStore::admit_value` bypasses the decode door and is for tests only.
 //!
 //! Registration contract: a provider's state record type must be registered with its entry type
 //! equal to its schema id (`TYPE == SCHEMA_NAME`). A CultCache store names a record's schema by
 //! its entry type, so the id a `Bind` names is the id the store holds only when the two are one
 //! string; the member rows a reader finds are the rows published under that id.
+
+mod store;
+
+pub use store::{RecordStore, is_contract};
 
 use std::cell::RefCell;
 use std::collections::HashSet;

@@ -98,7 +98,9 @@ pub enum Change {
 pub trait StatePort {
     fn read(&self, address: &Address) -> Lookup;
 
-    /// One lookup per record under the prefix, in key order.
+    /// One lookup per record under the prefix, in key order, refusals included. Every lookup is of
+    /// the prefix's one provider and schema: a record of another schema is never listed (the
+    /// `Binder` relies on this; its own other-schema refusal is only a guard).
     fn list(&self, prefix: &Prefix) -> Vec<Lookup>;
 
     fn subscribe(&mut self, interest: Interest) -> SubscriptionId;
