@@ -6,8 +6,9 @@
 //! A contract kind's records live per provider in a CultCache with the contract registered, so a
 //! typed value and a raw payload meet one decode door. A payload that door refuses is never
 //! stored: the address becomes refused, and stays refused until a record or a removal replaces
-//! it. A provider's own state (any schema outside the contract) is held per (provider, key), one
-//! record per key as CultCache holds them, already decoded by [`decode`] with the schema's catalog
+//! it. A provider's own state (any schema outside the contract) is held per full address (provider,
+//! schema, key), as CultCache keys by (type, key); two schemas of one provider may share a key.
+//! It is already decoded by [`decode`] with the schema's catalog
 //! member rows; a payload `decode` refuses is held as a refusal.
 
 use std::collections::HashMap;
@@ -79,23 +80,14 @@ pub fn is_contract(schema: &SchemaId) -> bool {
 /// What a provider key holds of provider state.
 #[derive(Clone)]
 enum Held {
-    Value { schema: SchemaId, value: StateValue },
+    Value(StateValue),
     Refused(Refusal),
-}
-
-impl Held {
-    fn schema(&self) -> &SchemaId {
-        match self {
-            Held::Value { schema, .. } => schema,
-            Held::Refused(refusal) => &refusal.kind,
-        }
-    }
 }
 
 #[derive(Default)]
 pub struct RecordStore {
     providers: HashMap<String, CultCache>,
-    state: HashMap<(String, String), Held>,
+    state: HashMap<Address, Held>,
     refused: HashMap<Address, Refusal>,
     interests: Vec<(SubscriptionId, Interest)>,
     next_subscription: u64,
@@ -168,7 +160,7 @@ impl RecordStore {
             return self.refuse(address, detail);
         }
         let schema = address.schema.clone();
-        self.state.insert(state_slot(&address), Held::Value { schema: schema.clone(), value: value.clone() });
+        self.state.insert(address.clone(), Held::Value(value.clone()));
         self.queue(Change::Upsert(Entry { address, record: Record::State { schema, value } }));
     }
 
@@ -185,7 +177,7 @@ impl RecordStore {
             }, else ());
             self.refused.insert(address, refusal.clone());
         } else {
-            self.state.insert(state_slot(&address), Held::Refused(refusal.clone()));
+            self.state.insert(address, Held::Refused(refusal.clone()));
         }
         self.queue(Change::Refused(refusal));
     }
@@ -193,9 +185,7 @@ impl RecordStore {
     /// Remove the record or the refusal at `address`; removing nothing is not a change.
     pub fn remove(&mut self, address: &Address) {
         if !is_contract(&address.schema) {
-            let slot = state_slot(address);
-            if self.state.get(&slot).is_some_and(|held| held.schema() == &address.schema) {
-                self.state.remove(&slot);
+            if self.state.remove(address).is_some() {
                 self.queue(Change::Delete(address.clone()));
             }
             return;
@@ -217,7 +207,7 @@ impl RecordStore {
     /// are untouched.
     pub fn purge(&mut self, provider: &ProviderId, schema: &SchemaId) {
         if !is_contract(schema) {
-            self.state.retain(|(held_provider, _), held| held_provider != provider.as_str() || held.schema() != schema);
+            self.state.retain(|address, _| &address.provider != provider || &address.schema != schema);
             return;
         }
         self.refused.retain(|address, _| &address.provider != provider || &address.schema != schema);
@@ -247,9 +237,9 @@ impl RecordStore {
             keys
         } else {
             self.state
-                .iter()
-                .filter(|((held_provider, _), held)| held_provider == provider.as_str() && held.schema() == schema)
-                .map(|((_, key), _)| key.clone())
+                .keys()
+                .filter(|address| &address.provider == provider && &address.schema == schema)
+                .map(|address| address.key.as_str().to_string())
                 .collect()
         };
         keys.sort();
@@ -281,17 +271,13 @@ impl RecordStore {
     }
 }
 
-fn state_slot(address: &Address) -> (String, String) {
-    (address.provider.as_str().to_string(), address.key.as_str().to_string())
-}
-
 impl StatePort for RecordStore {
     fn read(&self, address: &Address) -> Lookup {
         if !is_contract(&address.schema) {
-            return match self.state.get(&state_slot(address)) {
-                Some(Held::Value { schema, value }) => Lookup::Present(Entry {
+            return match self.state.get(address) {
+                Some(Held::Value(value)) => Lookup::Present(Entry {
                     address: address.clone(),
-                    record: Record::State { schema: schema.clone(), value: value.clone() },
+                    record: Record::State { schema: address.schema.clone(), value: value.clone() },
                 }),
                 Some(Held::Refused(refusal)) => Lookup::Refused(refusal.clone()),
                 None => Lookup::Absent,
@@ -322,19 +308,17 @@ impl StatePort for RecordStore {
             .map(|refusal| (refusal.address.key.as_str().to_string(), Lookup::Refused(refusal.clone())))
             .collect();
         if !is_contract(&prefix.schema) {
-            for ((provider, key), held) in &self.state {
-                if provider != prefix.provider.as_str() || !key.starts_with(&prefix.key_prefix) {
+            for (address, held) in &self.state {
+                if !prefix.matches(address) {
                     continue;
                 }
+                let key = address.key.as_str().to_string();
                 match held {
-                    Held::Value { schema, value } if schema == &prefix.schema => {
-                        let record = Record::State { schema: schema.clone(), value: value.clone() };
-                        found.push((key.clone(), Lookup::Present(Entry { address: at(key), record })));
+                    Held::Value(value) => {
+                        let record = Record::State { schema: address.schema.clone(), value: value.clone() };
+                        found.push((key, Lookup::Present(Entry { address: address.clone(), record })));
                     }
-                    Held::Refused(refusal) if refusal.kind == prefix.schema => {
-                        found.push((key.clone(), Lookup::Refused(refusal.clone())));
-                    }
-                    _ => {}
+                    Held::Refused(refusal) => found.push((key, Lookup::Refused(refusal.clone()))),
                 }
             }
         } else {

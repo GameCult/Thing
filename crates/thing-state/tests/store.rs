@@ -201,14 +201,26 @@ fn a_contract_schema_is_refused_at_the_state_doors() {
 }
 
 #[test]
-fn admit_value_bypasses_the_decode_and_a_read_of_another_schema_answers_the_held_one() {
+fn admit_value_bypasses_the_decode_and_state_is_keyed_by_the_full_address() {
     let mut store = RecordStore::new();
     let at = address("p", STATE, "row");
     store.admit_value(at.clone(), StateValue::Bytes(vec![1, 2].into()));
-    let asked = address("p", "gamecult.thing.other.v1", "row");
-    // The slot is the provider and key; the held schema rides in the record.
-    let Lookup::Present(entry) = store.read(&asked) else { panic!("absent") };
-    assert!(matches!(entry.record, Record::State { schema, .. } if schema == SchemaId::new(STATE)));
+    // A read of another schema at the same provider and key finds nothing.
+    let other = address("p", "gamecult.thing.other.v1", "row");
+    assert_eq!(store.read(&other), Lookup::Absent);
+    // Two state schemas of one provider may share a key; neither overwrites the other.
+    store.admit_value(other.clone(), StateValue::Bool(true));
+    let held = |address: &Address| {
+        let Lookup::Present(entry) = store.read(address) else { panic!("absent: {address:?}") };
+        entry.record
+    };
+    assert_eq!(held(&at), Record::State { schema: SchemaId::new(STATE), value: StateValue::Bytes(vec![1, 2].into()) });
+    assert_eq!(
+        held(&other),
+        Record::State { schema: SchemaId::new("gamecult.thing.other.v1"), value: StateValue::Bool(true) }
+    );
+    assert_eq!(store.list(&prefix("p", STATE, "")).len(), 1);
+    assert_eq!(store.keys(&ProviderId::new("p"), &SchemaId::new("gamecult.thing.other.v1")), vec![RecordKey::new("row")]);
 }
 
 #[test]
