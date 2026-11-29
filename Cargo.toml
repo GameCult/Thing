@@ -4,7 +4,9 @@ resolver = "2"
 
 [workspace.dependencies]
 anyhow = "1"
-cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "4c9af401ae33812d862dde4ff3131433fc73c7dc", package = "cultcache-rs" }
+cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "b2a10b833dd6eee8efd53c91013e36b3b69c0fda", package = "cultcache-rs" }
+cultmesh-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "b2a10b833dd6eee8efd53c91013e36b3b69c0fda", package = "cultmesh-rs" }
+cultnet-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "b2a10b833dd6eee8efd53c91013e36b3b69c0fda", package = "cultnet-rs" }
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }

@@ -636,16 +636,26 @@ This spec adds no contract change. Rulings that bind the packages:
   from the transport session and has no API to override it; decode needs no special thread once Eve pins CultLib `bbb98eaf`, which
   carries `cultlib-gaps:follow_up:decode-stack-safety` (Fixed); until that pin
   merges, decode runs on a thread with the stack it needs (P20).
-- **Test:** pipeline smoke: a real CultMesh in-process loopback publishes
-  `f01`'s state and a document; core with `thing-mesh` shows it; then a hostile
-  record (unknown arm) yields `Change::Refused`; an invocation sent through the
-  sender arrives at a fake provider with the transport's identity and not any value
-  the core supplied. End-to-end (per Verse contract): later, with Odin's discovery.
+- **Test:** pipeline smoke: a scripted loopback subscription peer (a real RUDP
+  session; cultnet-rs has no subscription server, `thing2:ruling:mesh-loopback-peer`)
+  serves `f01`'s records; core over `Mesh` draws what core over the same records in
+  memory draws; a hostile record yields `Change::Refused`. An invocation sent through
+  the sender arrives at a fake provider with the transport's identity and not any
+  value the core supplied (the send cut). End-to-end (per Verse contract): later, with
+  Odin's discovery.
 - **Prior art:** the doctrine itself (CultMesh is the state substrate;
   `doctrine/gamecult.md`); service registries are not owned by the UI toolkit
   (R-K §3: Consul, Kubernetes Services **[background]**; Teams manifests vs cards
-  **[background]**). Confidence high on shape, unknown on the CultMesh API surface
-  it must wrap: that API is read when the cut is specced (O4).
+  **[background]**). Confidence high on shape.
+- **Surface (cut 12b):** `Mesh::start(MeshOptions)` spawns one link thread that owns
+  every CultLib subscription client and blocks on CultLib's wake (no poll loop);
+  `Mesh` is the host's `StatePort` over a `RecordStore`, whose records change only
+  inside `drain()`. Routes are pushed with `Mesh::set_route(provider, Option<Route>)`
+  (`thing2:ruling:mesh-routes-push`; thing-mesh names no discovery type). One wire
+  subscription per (provider, schema), derived from core's interests at each drain.
+  Transport loss never deletes a record; a snapshot replaces what a provider held.
+  Hosts read `status`, `synced` and `on_wake`, and end it with `close`. Native only: a
+  wasm host gets its own port.
 
 ### Piece 13: consumer ports (template)
 
@@ -765,8 +775,9 @@ Each with a recommendation; none blocks cuts 1-8.
   `Polyline`/`Polygon` in core or becomes an `Embed`. Recommendation: lower in core
   (consumers expect charts; an `Embed` makes every host write one). Needs: a
   decision on D2 from the spec's reviewer.
-- **O4. CultMesh/CultNet surface for `thing-mesh` and how a browser reaches it**
-  (direct WebTransport/QUIC, or a gateway). Not read in this pass. Who owns the
+- **O4. How a browser reaches the mesh** (direct WebTransport/QUIC, or a gateway).
+  The CultMesh/CultNet half is closed by cut 12b (native `thing-mesh`); the
+  browser-gateway half stays open. Who owns the
   provider advertisement is ruled (`thing2:ruling:advertisement-owner`: discovery
   leaves Thing, its owner is CultMesh or Odin, follow-up
   `thing2:follow_up:discovery-owner-campaign`); the transport question stays open.

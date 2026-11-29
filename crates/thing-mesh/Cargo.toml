@@ -1,0 +1,22 @@
+[package]
+name = "thing-mesh"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+# One counter the no-poll tests read; off in every consumer build.
+test-hooks = []
+
+[dependencies]
+thing-contract = { path = "../thing-contract" }
+thing-core = { path = "../thing-core" }
+thing-state = { path = "../thing-state" }
+cultcache-rs = { workspace = true }
+cultmesh-rs = { workspace = true }
+cultnet-rs = { workspace = true }
+
+[dev-dependencies]
+thing-mesh = { path = ".", features = ["test-hooks"] }
+thing-testkit = { path = "../thing-testkit" }
