@@ -1,19 +1,12 @@
 //! Where a provider is comes from outside; the link blocks and the core thread never waits.
 
-mod support;
-
-use cultnet_rs::DatabaseChangeKind;
 use std::time::{Duration, Instant};
-use support::*;
+use crate::support::*;
 use thing_contract::SchemaId;
 use thing_core::port::{Change, Lookup, StatePort};
-use thing_mesh::LinkStatus;
+use crate::LinkStatus;
 
-fn idle(host: &Harness) {
-    while !host.mesh.link_idle() {
-        std::thread::yield_now();
-    }
-}
+use super::idle;
 
 #[test]
 fn an_interest_with_no_route_waits_and_a_route_pushed_later_connects_and_delivers() {
@@ -97,7 +90,7 @@ fn a_pending_backoff_wakes_the_link_at_its_deadline_and_not_before() {
     peer.refuse_connects();
     let mut options = options();
     options.connect_timeout = Duration::from_millis(100);
-    options.reconnect_base = Duration::from_millis(300); // the first wait is 600 ms
+    options.reconnect_base = Duration::from_millis(300); // the first wait is 300 ms
     options.reconnect_cap = Duration::from_secs(5);
     let mut host = Harness::new(options);
     host.mesh.set_route(&provider("p"), route(&peer));
@@ -110,23 +103,4 @@ fn a_pending_backoff_wakes_the_link_at_its_deadline_and_not_before() {
     assert_eq!(host.mesh.link_passes(), before, "the link woke before its deadline");
     host.until(|mesh, _| matches!(mesh.status(&provider("p")), LinkStatus::Offline { attempt: 2, .. }));
     assert!(host.mesh.link_passes() > before);
-}
-
-#[test]
-fn a_wake_that_lands_while_the_link_is_blocked_is_never_lost() {
-    let peer = Peer::start();
-    let mut host = Harness::new(options());
-    host.mesh.set_route(&provider("p"), route(&peer));
-    host.want("p", STATE);
-    let subscription = peer.answer_subscribe(vec![state_doc(STATE, "first", 0)]);
-    peer.serve_rows(Some(vec![member(0, "n")]));
-    host.until(|mesh, _| mesh.synced(&provider("p"), &SchemaId::new(STATE)));
-
-    for n in 0..200u32 {
-        // The event is released only once the link is blocked in its wait.
-        idle(&host);
-        let key = format!("row-{n}");
-        peer.commit(&subscription, DatabaseChangeKind::Added, &key, STATE, Some(state_doc(STATE, &key, 1)));
-        host.until(|mesh, _| matches!(mesh.read(&address("p", STATE, &key)), Lookup::Present(_)));
-    }
 }

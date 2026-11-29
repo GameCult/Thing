@@ -23,3 +23,12 @@ mod wire;
 pub use link::LinkStatus;
 pub use mesh::Mesh;
 pub use options::{MeshOptions, Route};
+
+// The tests that watch the link thread need seams no consumer should name, so they live in the crate.
+#[cfg(test)]
+extern crate self as thing_mesh;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+#[cfg(test)]
+mod tests;

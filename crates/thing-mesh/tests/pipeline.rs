@@ -56,6 +56,14 @@ fn serve(peer: &Peer, served: &Served, rows: &[CultNetSchemaMember], done: &Atom
     }
 }
 
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 fn swarm_rows() -> Vec<CultNetSchemaMember> {
     Swarm::schema_members().iter().map(|row| member(row.slot, &row.member_name)).collect()
 }
@@ -98,6 +106,9 @@ fn a_frame_over_the_mesh_draws_what_a_frame_over_the_same_records_in_memory_draw
 
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        // The serve threads stop when this scope body ends, however it ends: a failed assertion in it
+        // must not leave them spinning, or the scope never joins and the test hangs instead of failing.
+        let _stop = Stop(&done);
         let mut host = Harness::new(options());
         for (provider, served) in &served {
             let peer = Peer::start();
@@ -120,7 +131,6 @@ fn a_frame_over_the_mesh_draws_what_a_frame_over_the_same_records_in_memory_draw
         assert!(matches!(host.mesh.read(&at), Lookup::Present(_)));
         assert_eq!(host.mesh.read(&at), expected_state.read(&at));
         assert!(host.mesh.synced(&support::provider(state_provider), &at.schema));
-        done.store(true, Ordering::SeqCst);
     });
 }
 
@@ -161,6 +171,9 @@ fn one_wire_per_provider_and_schema_and_a_hold_released_in_the_same_drain_sends_
         CultNetMessage::DatabaseUnsubscribe { subscription_id, .. } => assert_eq!(subscription_id, STATE),
         other => panic!("expected an unsubscribe, got {other:?}"),
     }
+    // That was the last interest of the provider: its session ends too, and the peer takes the next one.
+    peer.expect(PeerEvent::Goodbye(b"subscription-closed".to_vec()));
+    peer.disconnect();
 
     // A hold and a release inside one drain send nothing: the next message the peer sees is the
     // subscribe of the wire asked for after it.

@@ -7,6 +7,7 @@ use crate::wire::selection;
 use cultmesh_rs::{CultMeshRudpSubscriptionClient, CultMeshRudpSubscriptionOptions, CultMeshSubscriptionEvent};
 use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,8 @@ use thing_contract::{ProviderId, SchemaId};
 /// How one provider's link stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkStatus {
-    /// Nothing is connecting for the provider: it has no route, or no interest wants it.
+    /// Nothing is connecting for the provider: it has no route, or no interest wants it (the client
+    /// is closed when the last interest lets go).
     NoRoute,
     Connecting,
     /// A snapshot arrived on the current session.
@@ -36,8 +38,8 @@ pub(crate) enum Cmd {
 
 pub(crate) enum LinkMsg {
     Cmd(Cmd),
-    /// A client has events waiting; `generation` names the route it was connected for.
-    Wake { provider: ProviderId, generation: u64 },
+    /// A client has events waiting. Stale or early, it costs one drain of whatever client is current.
+    Wake { provider: ProviderId },
     /// The Mesh drained, so the inbound weight may be under the bound again.
     Resume,
     Connected { provider: ProviderId, generation: u64, result: Result<CultMeshRudpSubscriptionClient, String> },
@@ -60,12 +62,12 @@ pub(crate) struct Shared {
     /// Set by the link when it stopped draining a client at the bound; cleared by the Mesh when it sends Resume.
     pub stalled: AtomicBool,
     pub notify: Mutex<Option<Notify>>,
-    #[cfg(feature = "test-hooks")]
+    #[cfg(test)]
     pub hooks: Hooks,
 }
 
 /// What the tests observe of the link thread. Off in every consumer build.
-#[cfg(feature = "test-hooks")]
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Hooks {
     /// Each time the thread leaves its wait.
@@ -74,6 +76,18 @@ pub(crate) struct Hooks {
     pub idle: AtomicBool,
     /// Told each time the link refused to drain a client at the inbound bound.
     pub stalls: Mutex<Option<Sender<()>>>,
+    /// Each time a client's wake closure ran, whether or not it sent a message.
+    pub wakes: Arc<std::sync::atomic::AtomicU64>,
+    /// The next connect one-shot reports it connected and waits here before it sends `Connected`.
+    pub connect_gate: Mutex<Option<ConnectGate>>,
+    /// Run on the link thread after each `Wake` has drained its client.
+    pub after_drain: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+#[cfg(test)]
+pub(crate) struct ConnectGate {
+    pub reached: Sender<()>,
+    pub release: Receiver<()>,
 }
 
 impl Shared {
@@ -83,7 +97,7 @@ impl Shared {
             weight: AtomicUsize::new(0),
             stalled: AtomicBool::new(false),
             notify: Mutex::new(None),
-            #[cfg(feature = "test-hooks")]
+            #[cfg(test)]
             hooks: Hooks::default(),
         }
     }
@@ -95,7 +109,13 @@ impl Shared {
     fn wake_host(&self) {
         let callback = self.notify.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(callback) = callback {
-            callback();
+            // The callback is the host's: a panic in it must not end the link, which serves every provider.
+            // The payload is dropped inside its own catch, as CultLib's pump does for its wake.
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback())) {
+                let what = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned());
+                eprintln!("thing-mesh: the on_wake callback panicked ({}); the link goes on", what.as_deref().unwrap_or("no message"));
+                let _ = catch_unwind(AssertUnwindSafe(move || drop(payload)));
+            }
         }
     }
 
@@ -158,7 +178,7 @@ impl Link {
     /// Runs until Shutdown; returns whether every client's peer acknowledged its close.
     pub fn run(mut self, rx: Receiver<LinkMsg>) -> bool {
         loop {
-            #[cfg(feature = "test-hooks")]
+            #[cfg(test)]
             self.shared.hooks.idle.store(true, Ordering::SeqCst);
             let message = match self.next_deadline() {
                 Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -168,7 +188,7 @@ impl Link {
                 },
                 None => Some(rx.recv().expect("the link holds a sender to its own channel")),
             };
-            #[cfg(feature = "test-hooks")]
+            #[cfg(test)]
             {
                 self.shared.hooks.idle.store(false, Ordering::SeqCst);
                 self.shared.hooks.passes.fetch_add(1, Ordering::SeqCst);
@@ -204,24 +224,45 @@ impl Link {
                     if let Some(client) = &peer.client {
                         let _ = client.unsubscribe(schema.as_str());
                     }
+                    if peer.wanted.is_empty() {
+                        // Nothing wants the provider: its session goes, and so does any pending reconnect.
+                        peer.client = None;
+                        peer.stopped = false;
+                        peer.attempt = 0;
+                        peer.deadline = None;
+                        self.shared.set_status(&provider, LinkStatus::NoRoute);
+                    }
                 }
             }
             LinkMsg::Cmd(Cmd::SetRoute(provider, route)) => {
                 let peer = self.peers.entry(provider.clone()).or_insert_with(Peer::new);
                 peer.route = route;
                 peer.generation += 1;
-                peer.client = None;
+                let had_session = peer.client.take().is_some();
                 peer.stopped = false;
                 peer.attempt = 0;
                 peer.deadline = None;
-                self.shared.set_status(&provider, LinkStatus::NoRoute);
+                // A connect for the old route may still be in flight: the new one waits for it (one per
+                // provider), and until then the provider is connecting, not routeless.
+                let status = if route.is_some() && !peer.wanted.is_empty() { LinkStatus::Connecting } else { LinkStatus::NoRoute };
+                if had_session {
+                    // The old session is gone: queued behind what it delivered, so the Mesh stops calling its
+                    // snapshots current.
+                    let gone = vec![CultMeshSubscriptionEvent::Disconnected { reason: "the route changed".into() }];
+                    Self::hand_over(&self.shared, &self.inbound, &provider, gone, 1);
+                }
+                self.shared.set_status(&provider, status);
                 self.connect(&provider);
             }
             LinkMsg::Cmd(Cmd::Shutdown { .. }) => unreachable!("handled by the loop"),
-            LinkMsg::Wake { provider, generation } => {
-                if let Some(peer) = self.peers.get(&provider).filter(|peer| peer.generation == generation) {
+            LinkMsg::Wake { provider } => {
+                if let Some(peer) = self.peers.get(&provider) {
                     peer.pending.store(false, Ordering::SeqCst);
                     self.drain(&provider);
+                    #[cfg(test)]
+                    if let Some(hook) = &*self.shared.hooks.after_drain.lock().unwrap_or_else(|p| p.into_inner()) {
+                        hook();
+                    }
                 }
             }
             LinkMsg::Resume => {
@@ -258,13 +299,22 @@ impl Link {
         // CultLib runs this on its pump thread, once per event; it carries no data and never blocks.
         // The flag coalesces: a wake is sent only when none is waiting, and the link clears the flag
         // before it drains, so an event that lands mid-drain sends a fresh one.
+        #[cfg(test)]
+        let (wakes, shared) = (self.shared.hooks.wakes.clone(), self.shared.clone());
         let wake = move || {
+            #[cfg(test)]
+            wakes.fetch_add(1, Ordering::SeqCst);
             if !pending.swap(true, Ordering::SeqCst) {
-                let _ = wake_tx.send(LinkMsg::Wake { provider: wake_who.clone(), generation });
+                let _ = wake_tx.send(LinkMsg::Wake { provider: wake_who.clone() });
             }
         };
         let spawned = std::thread::Builder::new().name("thing-mesh-connect".into()).spawn(move || {
             let result = CultMeshRudpSubscriptionClient::connect_with_wake(options, wake).map_err(|error| format!("{error:#}"));
+            #[cfg(test)]
+            if let Some(gate) = shared.hooks.connect_gate.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = gate.reached.send(());
+                let _ = gate.release.recv();
+            }
             let _ = tx.send(LinkMsg::Connected { provider: who, generation, result });
         });
         match spawned {
@@ -282,16 +332,26 @@ impl Link {
             let _ = handle.join();
         }
         if peer.generation != generation {
-            // The route changed while this was connecting: drop it and connect to the current one.
+            // The route changed while this was connecting: the client is for a route no longer set, so
+            // it is closed (dropped) and the current route connects.
             drop(result);
             return self.connect(&provider);
         }
         match result {
+            Ok(client) if peer.wanted.is_empty() => {
+                // Every interest let go while this was connecting.
+                drop(client);
+                self.shared.set_status(&provider, LinkStatus::NoRoute);
+            }
             Ok(client) => {
                 for schema in &peer.wanted {
                     let _ = client.subscribe(schema.as_str(), selection(schema));
                 }
                 peer.client = Some(client);
+                // Arm, then look: a wake that reached the link before the client was installed found
+                // nothing to drain and cleared the flag, so what it announced is read here.
+                peer.pending.store(false, Ordering::SeqCst);
+                self.drain(&provider);
             }
             Err(reason) => self.failed(&provider, reason),
         }
@@ -301,7 +361,7 @@ impl Link {
     fn failed(&mut self, provider: &ProviderId, reason: String) {
         let Some(peer) = self.peers.get_mut(provider) else { return };
         peer.attempt += 1;
-        peer.deadline = Some(Instant::now() + backoff(&self.options, peer.attempt));
+        peer.deadline = Some(Instant::now() + backoff(&self.options, peer.attempt, unit_sample()));
         self.shared.set_status(provider, LinkStatus::Offline { reason, attempt: peer.attempt });
     }
 
@@ -313,7 +373,7 @@ impl Link {
             if self.shared.weight.load(Ordering::SeqCst) >= self.options.max_queued {
                 peer.stopped = true;
                 self.shared.stalled.store(true, Ordering::SeqCst);
-                #[cfg(feature = "test-hooks")]
+                #[cfg(test)]
                 if let Some(stalls) = &*self.shared.hooks.stalls.lock().unwrap_or_else(|p| p.into_inner()) {
                     let _ = stalls.send(());
                 }
@@ -336,16 +396,21 @@ impl Link {
                     CultMeshSubscriptionEvent::Commit { changes, .. } => changes.len().max(1),
                     CultMeshSubscriptionEvent::Faulted { reason } | CultMeshSubscriptionEvent::Disconnected { reason } => {
                         peer.attempt += 1;
-                        peer.deadline = Some(Instant::now() + backoff(&self.options, peer.attempt));
+                        peer.deadline = Some(Instant::now() + backoff(&self.options, peer.attempt, unit_sample()));
                         self.shared.set_status(provider, LinkStatus::Offline { reason: reason.clone(), attempt: peer.attempt });
                         1
                     }
                 };
             }
-            self.shared.weight.fetch_add(weight, Ordering::SeqCst);
-            let _ = self.inbound.send(Inbound { provider: provider.clone(), events, weight });
-            self.shared.wake_host();
+            Self::hand_over(&self.shared, &self.inbound, provider, events, weight);
         }
+    }
+
+    /// Gives the Mesh `events` and tells the host.
+    fn hand_over(shared: &Shared, inbound: &Sender<Inbound>, provider: &ProviderId, events: Vec<CultMeshSubscriptionEvent>, weight: usize) {
+        shared.weight.fetch_add(weight, Ordering::SeqCst);
+        let _ = inbound.send(Inbound { provider: provider.clone(), events, weight });
+        shared.wake_host();
     }
 
     /// Runs every reconnect whose instant has come: `resubscribe_all` on a live client (CultLib
@@ -390,13 +455,63 @@ impl Link {
     }
 }
 
-/// `min(cap, base * 2^attempt)`, scaled by a random factor within `1 +- jitter`.
-fn backoff(options: &MeshOptions, attempt: u32) -> Duration {
-    let grown = options.reconnect_base.saturating_mul(2u32.saturating_pow(attempt));
+/// The wait after the `attempt`th failure in a row: `min(cap, base * 2^(attempt - 1))`, so the first
+/// retry waits `base`, scaled by a factor within `1 +- jitter` that `sample` (in 0..=1) picks.
+fn backoff(options: &MeshOptions, attempt: u32, sample: f64) -> Duration {
+    let grown = options.reconnect_base.saturating_mul(2u32.saturating_pow(attempt.saturating_sub(1)));
     let capped = grown.min(options.reconnect_cap);
     if options.reconnect_jitter <= 0.0 {
         return capped;
     }
-    let sample = std::collections::hash_map::RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64;
     capped.mul_f64((1.0 + options.reconnect_jitter * (2.0 * sample - 1.0)).max(0.0))
+}
+
+/// A number in 0..=1 from `RandomState`'s per-instance keys: no new dependency, no shared state.
+fn unit_sample() -> f64 {
+    std::collections::hash_map::RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> MeshOptions {
+        MeshOptions::new("t")
+    }
+
+    #[test]
+    fn the_first_retry_waits_base_and_each_failure_doubles_it_to_the_cap() {
+        let mut options = defaults();
+        options.reconnect_jitter = 0.0;
+        let ms = Duration::from_millis;
+        let waits: Vec<Duration> = (1..=5).map(|attempt| backoff(&options, attempt, 0.5)).collect();
+        assert_eq!(waits, [ms(250), ms(500), ms(1000), ms(2000), ms(4000)]);
+        assert_eq!(backoff(&options, 40, 0.5), options.reconnect_cap);
+    }
+
+    #[test]
+    fn the_default_jitter_scales_each_wait_within_a_fifth_either_way() {
+        let options = defaults();
+        assert_eq!(options.reconnect_jitter, 0.2);
+        let base = options.reconnect_base;
+        assert_eq!(backoff(&options, 1, 0.0), base.mul_f64(0.8));
+        assert_eq!(backoff(&options, 1, 0.5), base);
+        assert_eq!(backoff(&options, 1, 1.0), base.mul_f64(1.2));
+        // The cap bounds the growth, then the jitter scales the capped wait: it may pass the cap by the fraction.
+        assert_eq!(backoff(&options, 40, 1.0), options.reconnect_cap.mul_f64(1.2));
+        assert_eq!(backoff(&options, 40, 0.0), options.reconnect_cap.mul_f64(0.8));
+        // A jitter wider than 1 never makes a negative wait.
+        let mut wide = defaults();
+        wide.reconnect_jitter = 3.0;
+        assert_eq!(backoff(&wide, 1, 0.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_random_sample_is_a_unit_fraction_that_varies() {
+        let samples: Vec<f64> = (0..300).map(|_| unit_sample()).collect();
+        assert!(samples.iter().all(|sample| (0.0..=1.0).contains(sample)), "{samples:?}");
+        assert!(samples.iter().any(|sample| *sample != samples[0]), "every sample was the same");
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        assert!((0.3..0.7).contains(&mean), "{mean}");
+    }
 }

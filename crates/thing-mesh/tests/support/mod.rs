@@ -10,8 +10,8 @@ use cultnet_rs::{
     Selection, SelectionDocumentRecord,
 };
 pub use peer::{Peer, PeerEvent};
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 use thing_contract::{AssetCatalog, ProviderId, RecordKey, SchemaId, Segment, Version};
 use thing_core::port::{Address, Change, Interest, Prefix, StatePort};
 use thing_mesh::{Mesh, MeshOptions, Route};
@@ -182,37 +182,59 @@ impl Peer {
     }
 }
 
+/// How long a test waits for a fact before it fails: no test waits on a thread without a deadline.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
 /// A Mesh and the wake it signals: tests wait on the wake and never sleep to order threads.
 pub struct Harness {
     pub mesh: Mesh,
     woke: Receiver<()>,
+    wake: Sender<()>,
 }
 
 impl Harness {
     pub fn new(options: MeshOptions) -> Self {
         let mesh = Mesh::start(options).unwrap();
-        let (tx, woke) = mpsc::channel();
-        mesh.on_wake(move || {
-            let _ = tx.send(());
+        let (wake, woke) = mpsc::channel();
+        let host = Self { mesh, woke, wake };
+        host.mesh.on_wake({
+            let wake = host.wake.clone();
+            move || {
+                let _ = wake.send(());
+            }
         });
-        Self { mesh, woke }
+        host
+    }
+
+    /// Replaces the host's wake callback with `before`, run first, then the harness's own signal.
+    pub fn on_wake_first(&self, before: impl Fn() + Send + Sync + 'static) {
+        let wake = self.wake.clone();
+        self.mesh.on_wake(move || {
+            before();
+            let _ = wake.send(());
+        });
     }
 
     /// Hold a prefix interest on `provider`'s `schema` and drain once, which asks the link for the wire.
-    pub fn want(&mut self, provider: &str, schema: &str) {
-        self.mesh.subscribe(Interest::Prefix(prefix(provider, schema)));
+    pub fn want(&mut self, provider: &str, schema: &str) -> thing_core::port::SubscriptionId {
+        let id = self.mesh.subscribe(Interest::Prefix(prefix(provider, schema)));
         self.mesh.drain();
+        id
     }
 
-    /// Drain, and keep draining on each wake, until `done` accepts the changes drained so far.
+    /// Drain, and keep draining on each wake, until `done` accepts the changes drained so far. Fails
+    /// when `done` is not satisfied within `PATIENCE`.
     pub fn until(&mut self, mut done: impl FnMut(&Mesh, &[Change]) -> bool) -> Vec<Change> {
+        let deadline = Instant::now() + PATIENCE;
         let mut all = Vec::new();
         loop {
             all.extend(self.mesh.drain());
             if done(&self.mesh, &all) {
                 return all;
             }
-            self.woke.recv_timeout(Duration::from_secs(5)).expect("the Mesh woke its host");
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.woke.recv_timeout(left.min(Duration::from_secs(5))).expect("the Mesh woke its host before the deadline");
+            assert!(Instant::now() < deadline, "the awaited state never came; the host kept being woken");
         }
     }
 

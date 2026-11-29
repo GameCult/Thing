@@ -1210,7 +1210,6 @@ dependencies = [
  "cultnet-rs",
  "thing-contract",
  "thing-core",
- "thing-mesh",
  "thing-state",
  "thing-testkit",
 ]

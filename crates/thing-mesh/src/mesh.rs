@@ -69,7 +69,8 @@ impl Mesh {
     }
 
     /// `callback` runs on the link thread after inbound events were handed to the Mesh and after a
-    /// status change. It carries no data: the host drains on its own thread. It must not block.
+    /// status change. It carries no data: the host drains on its own thread. It must not block. A panic
+    /// in it is caught and reported on stderr; the link thread, which serves every provider, goes on.
     pub fn on_wake(&self, callback: impl Fn() + Send + Sync + 'static) {
         *self.shared.notify.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(callback));
     }
@@ -86,29 +87,35 @@ impl Mesh {
         thread.join().unwrap_or(false)
     }
 
-    /// The link thread's passes: how many times it left its wait. Only under `test-hooks`.
-    #[cfg(feature = "test-hooks")]
-    pub fn link_passes(&self) -> u64 {
+    /// The link thread's passes: how many times it left its wait. Test builds only.
+    #[cfg(test)]
+    pub(crate) fn link_passes(&self) -> u64 {
         self.shared.hooks.passes.load(Ordering::SeqCst)
     }
 
-    /// Whether the link thread is blocked in its wait right now. Only under `test-hooks`.
-    #[cfg(feature = "test-hooks")]
-    pub fn link_idle(&self) -> bool {
+    /// Whether the link thread is blocked in its wait right now. Test builds only.
+    #[cfg(test)]
+    pub(crate) fn link_idle(&self) -> bool {
         self.shared.hooks.idle.load(Ordering::SeqCst)
     }
 
-    /// A signal for each time the link refused to drain a client at the inbound bound. Only under `test-hooks`.
-    #[cfg(feature = "test-hooks")]
-    pub fn link_stalls(&self) -> Receiver<()> {
+    /// The seams of the link thread, for tests.
+    #[cfg(test)]
+    pub(crate) fn hooks(&self) -> &crate::link::Hooks {
+        &self.shared.hooks
+    }
+
+    /// A signal for each time the link refused to drain a client at the inbound bound. Test builds only.
+    #[cfg(test)]
+    pub(crate) fn link_stalls(&self) -> Receiver<()> {
         let (tx, rx) = mpsc::channel();
         *self.shared.hooks.stalls.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
         rx
     }
 
-    /// The unread inbound weight the link has handed over. Only under `test-hooks`.
-    #[cfg(feature = "test-hooks")]
-    pub fn inbound_weight(&self) -> usize {
+    /// The unread inbound weight the link has handed over. Test builds only.
+    #[cfg(test)]
+    pub(crate) fn inbound_weight(&self) -> usize {
         self.shared.weight.load(Ordering::SeqCst)
     }
 
@@ -201,5 +208,32 @@ impl StatePort for Mesh {
 impl Drop for Mesh {
     fn drop(&mut self) {
         self.stop(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::MeshOptions;
+
+    /// The link is told to resume when the unread weight is under the bound, and not at the bound.
+    #[test]
+    fn the_link_resumes_only_when_the_unread_weight_is_under_the_bound() {
+        let mut options = MeshOptions::new("t");
+        options.max_queued = 5;
+        let mut mesh = Mesh::start(options).unwrap();
+        let (watch, seen) = mpsc::channel();
+        let real = std::mem::replace(&mut mesh.link, watch);
+        let mut seen_resume = Vec::new();
+        for weight in [5, 6, 4] {
+            mesh.shared.weight.store(weight, Ordering::SeqCst);
+            mesh.shared.stalled.store(true, Ordering::SeqCst);
+            mesh.drain();
+            seen_resume.push((matches!(seen.try_recv(), Ok(LinkMsg::Resume)), mesh.shared.stalled.load(Ordering::SeqCst)));
+        }
+        // Put the real channel back before asserting: a failed assertion must not leave the Mesh joining a thread nobody tells to stop.
+        mesh.link = real;
+        // At the bound or over it, the link is not resumed and stays stalled; under it, it is resumed and the stall is cleared.
+        assert_eq!(seen_resume, [(false, true), (false, true), (true, false)]);
     }
 }

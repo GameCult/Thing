@@ -1,13 +1,11 @@
 //! Memory stays bounded from the peer to the host: the link stops reading at the bound, CultLib
 //! faults what the link leaves, and a drain lets both go on.
 
-mod support;
-
 use cultnet_rs::DatabaseChangeKind;
 use std::time::Duration;
-use support::*;
+use crate::support::*;
 use thing_core::port::{Lookup, StatePort};
-use thing_mesh::LinkStatus;
+use crate::LinkStatus;
 
 #[test]
 fn the_link_stops_at_the_inbound_bound_and_a_drain_resumes_it_with_no_timer() {

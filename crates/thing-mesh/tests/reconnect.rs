@@ -51,13 +51,13 @@ fn a_reconnect_waits_its_backoff_grows_it_to_the_cap_and_a_snapshot_resets_it() 
     peer.refuse_connects();
     host.until(offline(1));
     let first_loss = Instant::now();
-    // The first retry comes after base * 2^1; the lower bound has slack for the time the host took to see the loss.
+    // The first retry comes after `base`, and not before; the loss was seen no later than `first_loss`.
     loop {
         if peer.events.recv_timeout(Duration::from_secs(5)).expect("the peer saw a connect") == PeerEvent::ConnectSeen {
             break;
         }
     }
-    assert!(first_loss.elapsed() >= Duration::from_millis(150), "the retry came too soon: {:?}", first_loss.elapsed());
+    assert!(first_loss.elapsed() >= Duration::from_millis(100), "the retry came too soon: {:?}", first_loss.elapsed());
 
     // Each failed reconnect is another loss: the attempt grows.
     host.until(offline(2));

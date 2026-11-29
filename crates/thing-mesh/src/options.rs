@@ -22,10 +22,10 @@ pub struct MeshOptions {
     pub runtime_id: String,
     /// How long one connect waits for a peer to accept.
     pub connect_timeout: Duration,
-    /// The wait before the first retry is `reconnect_base * 2^attempt`, capped at `reconnect_cap`.
+    /// The wait before the first retry is `reconnect_base`; each failure in a row doubles it, up to `reconnect_cap`.
     pub reconnect_base: Duration,
     pub reconnect_cap: Duration,
-    /// Each wait is scaled by a random factor within `1 +- reconnect_jitter`; tests set 0.
+    /// Each wait (after the cap) is scaled by a random factor within `1 +- reconnect_jitter`.
     pub reconnect_jitter: f64,
     /// The most documents and changes the link hands the Mesh unread, a batch past it at most.
     pub max_queued: usize,

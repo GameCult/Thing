@@ -56,3 +56,12 @@ fn dropping_the_mesh_does_the_same_without_waiting_for_the_peer() {
 
     assert_eq!(unsubscribed(&peer), [CATALOG, STATE]);
 }
+
+#[test]
+fn close_reports_false_when_a_peer_never_acknowledges() {
+    let peer = Peer::start();
+    let host = live_on_two_wires(&peer);
+    peer.stall();
+
+    assert!(!host.mesh.close(), "the peer said nothing, so nothing was acknowledged");
+}
