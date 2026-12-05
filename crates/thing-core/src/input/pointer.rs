@@ -6,13 +6,15 @@ use thing_contract::{BoolValue, InputValue, Node, NodeId, NumberValue, SliderNod
 
 use super::drafts::{Drafts, current};
 use super::event::{InputEvent, PointerButton, WheelUnit};
+use super::focus::Focus;
 use super::hit::{Control, Reach, Target, reach, target};
+use super::keys;
 use crate::bind::{Bound, BoundTree, Field};
 use crate::command::{Activation, ActivationKind, Commands};
 use crate::diagnostic::Diagnostic;
 use crate::layout::{LaidTree, Metrics, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
-use crate::render::{Rendered, ScrollOffsets, clamp, device_scale};
+use crate::render::{FocusView, Rendered, ScrollOffsets, clamp, device_scale};
 use crate::time::Timestamp;
 
 /// The last good frame and how it was drawn: what every event is judged against.
@@ -30,7 +32,7 @@ pub(crate) struct Seen<'a> {
 
 impl Seen<'_> {
     /// Device px per logical px, which is what a pointer is multiplied by to land on laid pixels.
-    fn k(&self) -> f32 {
+    pub(super) fn k(&self) -> f32 {
         device_scale(self.metrics, self.scale)
     }
 }
@@ -58,22 +60,42 @@ struct Pointer {
     press: Option<Press>,
 }
 
-/// The routes every pointer and wheel event takes; it owns the `Pointer`.
+/// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer` and `Focus`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Input {
     pointer: Pointer,
+    focus: Focus,
+}
+
+/// Snap `raw` to `slider.step` from `slider.min`, held in `[min, max]`.
+/// None when the slider has no usable range or `raw` is not finite.
+pub(super) fn snap_slider(slider: &SliderNode, raw: f64) -> Option<f64> {
+    if !(slider.min.is_finite() && slider.max.is_finite() && slider.min < slider.max && raw.is_finite()) {
+        return None;
+    }
+    let snapped = if slider.step.is_finite() && slider.step > 0.0 {
+        slider.min + ((raw - slider.min) / slider.step).round() * slider.step
+    } else {
+        raw
+    };
+    Some(snapped.clamp(slider.min, slider.max))
 }
 
 /// The value a press at `x` on a Slider's track `rect` chooses: along `[min, max]`, snapped to `step`
 /// from `min`, held in range. None when the slider has no usable range or track.
 fn slider_value(slider: &SliderNode, rect: Rect, x: f32) -> Option<f64> {
-    if !(slider.min.is_finite() && slider.max.is_finite() && slider.min < slider.max && rect.w > 0.0 && x.is_finite()) {
+    if !(rect.w > 0.0 && x.is_finite()) {
         return None;
     }
     let along = f64::from((x - rect.x) / rect.w);
     let raw = slider.min + along * (slider.max - slider.min);
-    let snapped = if slider.step.is_finite() && slider.step > 0.0 { slider.min + ((raw - slider.min) / slider.step).round() * slider.step } else { raw };
-    Some(snapped.clamp(slider.min, slider.max))
+    snap_slider(slider, raw)
+}
+
+pub(super) fn toggle_activation(tree: &BoundTree, drafts: &Drafts, node: NodeId) -> Activation {
+    let shown = current(tree, Some(drafts), &node, Field::Checked);
+    let checked = matches!(shown.as_deref(), Some(Bound::Bool(true)));
+    Activation { node, kind: ActivationKind::Change(InputValue::Bool(BoolValue { value: !checked })) }
 }
 
 fn placed_rect(rendered: &Rendered, node: &NodeId) -> Option<Rect> {
@@ -85,6 +107,23 @@ impl Input {
         Self::default()
     }
 
+    pub(crate) fn clear_focus(&mut self) {
+        self.focus.clear();
+    }
+
+    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
+        self.focus.reconcile(tree, laid, scroll);
+    }
+
+    pub(crate) fn focus_view(&self) -> Option<FocusView<'_>> {
+        self.focus.view()
+    }
+
+    #[cfg(test)]
+    pub(super) fn focus(&self) -> &Focus {
+        &self.focus
+    }
+
     /// Drop the press in progress, as the platform taking the pointer does, and as leaving the
     /// surface does: a Slider draft the press wrote goes back to what it was.
     pub(crate) fn cancel(&mut self, surface: &str, drafts: &mut Drafts) {
@@ -93,8 +132,8 @@ impl Input {
         }
     }
 
-    /// Route one event. Keys, text, composition and the window gaining or losing the user are not pointer input and change nothing,
-    /// and only the primary button presses. The diagnostics are the activations' refusals.
+    /// Route one event: pointer, wheel, key and window-focus. Text and composition are not routed
+    /// yet, and only the primary button presses. The diagnostics are the activations' refusals.
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         let surface = seen.tree.resolved().document().record_key();
         match event {
@@ -103,7 +142,14 @@ impl Input {
             InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
             InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
             InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, seen, owners.scroll),
-            _ => {}
+            InputEvent::Key { key, modifiers, repeat } => return keys::key(&mut self.focus, *key, *modifiers, *repeat, seen, owners, now),
+            InputEvent::Focus(window) => {
+                self.focus.set_window(*window);
+                if !window {
+                    self.cancel(&surface, owners.drafts);
+                }
+            }
+            InputEvent::Text(_) | InputEvent::Compose { .. } | InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } => {}
         }
         Vec::new()
     }
@@ -113,7 +159,13 @@ impl Input {
         self.cancel(surface, owners.drafts);
         let index = seen.tree.index();
         let mut said = Vec::new();
-        self.pointer.press = target(seen.rendered, seen.laid, &index, at, seen.k()).and_then(|hit| match (hit.control, index.get(&hit.node)) {
+        let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
+        match &hit {
+            Some(t) if t.control == Control::Scrim => {}
+            Some(t) => self.focus.set(Some(t.node.clone()), false),
+            None => self.focus.set(None, false),
+        }
+        self.pointer.press = hit.and_then(|hit| match (hit.control, index.get(&hit.node)) {
             (Control::Slider, Some(Node::Slider(slider))) => {
                 let value = placed_rect(seen.rendered, &hit.node).and_then(|rect| slider_value(slider, rect, at.0))?;
                 // A slider that takes no change takes no press: nothing is drafted, so nothing is left unsent.
@@ -157,11 +209,7 @@ impl Input {
                 }
                 match pressed.control {
                     Control::Button | Control::Scrim => Activation { node: pressed.node, kind: ActivationKind::Press },
-                    Control::Toggle => {
-                        let shown = current(seen.tree, Some(owners.drafts), &pressed.node, Field::Checked);
-                        let checked = matches!(shown.as_deref(), Some(Bound::Bool(true)));
-                        Activation { node: pressed.node, kind: ActivationKind::Change(InputValue::Bool(BoolValue { value: !checked })) }
-                    }
+                    Control::Toggle => toggle_activation(seen.tree, owners.drafts, pressed.node),
                     // A Select's chooser and a TextInput's editing are not here: a press on them does nothing, and
                     // does not fall through to a control around them. A Slider's press is a `Drag`, never a target.
                     Control::Slider | Control::Select | Control::TextInput => return Vec::new(),
@@ -172,39 +220,69 @@ impl Input {
     }
 }
 
+pub(super) enum ScrollMove {
+    Delta(f32),
+    Page(f32),
+    Start,
+    End,
+}
+
+pub(super) fn line_px(seen: &Seen<'_>) -> f32 {
+    let line = match seen.metrics {
+        Metrics::Cells => 1.0,
+        Metrics::Pixels => seen.line,
+    };
+    line * seen.k()
+}
+
+pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &LaidTree, scroll: &mut ScrollOffsets) {
+    if let ScrollMove::Delta(d) = mv
+        && (!d.is_finite() || d == 0.0)
+    {
+        return;
+    }
+    let mut over = Some(start);
+    while let Some(i) = over {
+        let node = &laid.nodes[i];
+        if let Some(max) = node.max_scroll {
+            let held = scroll.of(node);
+            let cur = if axis == 0 { held.0 } else { held.1 };
+            let axis_max = if axis == 0 { max.0 } else { max.1 };
+            let target = match mv {
+                ScrollMove::Delta(d) => cur + d,
+                ScrollMove::Page(sign) => {
+                    let page = node.clip.map_or_else(
+                        || if axis == 0 { node.rect.w } else { node.rect.h },
+                        |clip| if axis == 0 { clip.w } else { clip.h },
+                    );
+                    cur + sign * page
+                }
+                ScrollMove::Start => 0.0,
+                ScrollMove::End => axis_max,
+            };
+            let want = if axis == 0 { (target, held.1) } else { (held.0, target) };
+            let next = clamp(want, max);
+            if next != held {
+                scroll.set(node.id.clone(), next);
+                break;
+            }
+        }
+        over = node.parent.map(|parent| parent as usize);
+    }
+}
+
 /// The wheel moves the nearest scroll node at or above what it is over, on the wheel's axis, that
 /// has room to move that way; at the end of its travel the next scroll ancestor takes it. Under a
 /// modal only the modal's own subtree is reachable. Offsets are held in device px (Pixels) or cells.
 fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit, seen: &Seen<'_>, scroll: &mut ScrollOffsets) {
     let index = seen.tree.index();
     let Some(Reach::Node(start) | Reach::Scrim(start)) = reach(seen.rendered, seen.laid, &index, at, seen.k()) else { return };
-    let to_device = seen.k();
-    let line = match seen.metrics {
-        Metrics::Cells => 1.0,
-        Metrics::Pixels => seen.line,
-    };
     let per = match unit {
-        WheelUnit::Units => to_device,
-        WheelUnit::Lines => line * to_device,
+        WheelUnit::Units => seen.k(),
+        WheelUnit::Lines => line_px(seen),
     };
     for axis in [0usize, 1] {
         let amount = [delta.0, delta.1][axis] * per;
-        if !amount.is_finite() || amount == 0.0 {
-            continue;
-        }
-        let mut over = Some(start);
-        while let Some(i) = over {
-            let node = &seen.laid.nodes[i];
-            if let Some(max) = node.max_scroll {
-                let held = scroll.of(node);
-                let want = if axis == 0 { (held.0 + amount, held.1) } else { (held.0, held.1 + amount) };
-                let next = clamp(want, max);
-                if next != held {
-                    scroll.set(node.id.clone(), next);
-                    break;
-                }
-            }
-            over = node.parent.map(|parent| parent as usize);
-        }
+        scroll_along(start, axis, ScrollMove::Delta(amount), seen.laid, scroll);
     }
 }

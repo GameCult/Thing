@@ -1,0 +1,608 @@
+//! Keyboard focus, traversal, modal trap, key activations, Slider keys, key scrolling,
+//! reveal and `:focus-visible` through `Core::frame` in Pixels (at 1.0 and 1.5) and Cells.
+
+mod support;
+
+use support::*;
+use thing_contract::*;
+use thing_core::bind::{Binder, Instance};
+use thing_core::diagnostic::Code;
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
+use thing_core::port::Ledger;
+use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::resolve::{Limits, resolve};
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_testkit::build::*;
+use thing_testkit::fixture::Fixture;
+use thing_testkit::ids::SeqIds;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::mem_state::MemState;
+use thing_testkit::state::{self, Item, Settings};
+
+const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+
+fn viewport(metrics: Metrics) -> (f32, f32) {
+    match metrics {
+        Metrics::Pixels => (800.0, 600.0),
+        Metrics::Cells => (80.0, 24.0),
+    }
+}
+
+fn measure(metrics: Metrics) -> FixedMeasure {
+    match metrics {
+        Metrics::Pixels => FixedMeasure::pixels(),
+        Metrics::Cells => FixedMeasure::cells(),
+    }
+}
+
+fn mods() -> Modifiers {
+    Modifiers::default()
+}
+
+fn key(k: Key) -> InputEvent {
+    InputEvent::Key { key: k, modifiers: mods(), repeat: false }
+}
+
+fn key_repeat(k: Key) -> InputEvent {
+    InputEvent::Key { key: k, modifiers: mods(), repeat: true }
+}
+
+fn shift_tab() -> InputEvent {
+    InputEvent::Key { key: Key::Tab, modifiers: Modifiers { shift: true, ..mods() }, repeat: false }
+}
+
+fn down(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers: mods() }
+}
+
+fn up(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers: mods() }
+}
+
+fn inside(rect: Rect) -> (f32, f32) {
+    (rect.x + 0.5, rect.y + 0.5)
+}
+
+fn row_id(item: &str, node: &str) -> NodeId {
+    NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
+}
+
+struct Placement(Vec<Placed>);
+
+fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Placement {
+    state.put(&document.provider_id, document);
+    let limits = Limits::default();
+    let resolved = resolve(document, &state, &limits).tree.expect("resolves");
+    let mut ledger = Ledger::new();
+    let mut binder = Binder::new(limits);
+    binder.bind(resolved, &mut state, &mut ledger);
+    let tree = binder.tree(&document.record_key()).expect("bound");
+    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, &mut measure(metrics)).expect("lays out");
+    let theme = Theme::std();
+    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    Placement(render(tree, &laid, &input, &mut measure(metrics)).placed)
+}
+
+impl Placement {
+    fn rect(&self, id: &str) -> Rect {
+        self.0.iter().find(|placed| placed.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}")).rect
+    }
+}
+
+struct Host {
+    core: Core,
+    state: MemState,
+    ids: SeqIds,
+    mode: (Metrics, f32),
+    now: i64,
+}
+
+impl Host {
+    fn new(mut state: MemState, document: &SurfaceDocument, mode: (Metrics, f32)) -> Self {
+        state.put(&document.provider_id, document);
+        let mut core = Core::new(Config::new(mode.0, "renderer.test"), Box::new(measure(mode.0)));
+        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        let mut host = Self { core, state, ids: SeqIds::new(), mode, now: 0 };
+        host.frame(vec![]);
+        host
+    }
+
+    fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
+        self.now += 1;
+        let input = FrameInput { now: Timestamp(self.now), viewport: viewport(self.mode.0), scale: self.mode.1, events };
+        self.core.frame(input, Ports { state: &mut self.state, ids: &mut self.ids })
+    }
+}
+
+fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
+    let color = Theme::std().color("thing.focus").unwrap();
+    output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::StrokeRect { rect, color: c, .. } if *c == color => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rect_approx(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3 && (a.w - b.w).abs() < 1e-3 && (a.h - b.h).abs() < 1e-3
+}
+
+fn feed(n: usize) -> MemState {
+    let mut state = MemState::new();
+    for i in 0..n {
+        let id = format!("item-{i:04}");
+        state.put_state(&ProviderId::new(FEED), &id, &Item { id: id.clone(), title: id.clone() });
+    }
+    state
+}
+
+fn complete_latest(host: &mut Host, invocation: &CommandInvocation) {
+    let provider = ProviderId::new(PROVIDER);
+    let result = CommandResult::completed(invocation, seq(1));
+    host.state.put(&provider, &result);
+}
+
+#[test]
+fn traversal_order_f04_and_disabled_vs_busy() {
+    for mode in MODES {
+        let fixture = Fixture::F04Form;
+        let mut state = MemState::from_fixture(fixture);
+        state::script(fixture, &mut state);
+        let document = fixture.load().surfaces.remove(0);
+        let mut rig_state = MemState::from_fixture(fixture);
+        state::script(fixture, &mut rig_state);
+        let rig = placement(rig_state, &document, mode);
+        let expected = [rig.rect("enabled"), rig.rect("volume"), rig.rect("theme"), rig.rect("port")];
+
+        let mut host = Host::new(state, &document, mode);
+        // Initially no focus ring on a surface without a modal.
+        assert_eq!(focus_rings(&host.frame(vec![])), vec![], "{mode:?}");
+
+        // Tab walks enabled -> volume -> theme -> port -> wraps to enabled.
+        for rect in expected.iter().chain(std::iter::once(&expected[0])) {
+            let out = host.frame(vec![key(Key::Tab)]);
+            let rings = focus_rings(&out);
+            assert_eq!(rings.len(), 1, "{mode:?}");
+            assert!(rect_approx(rings[0], *rect), "{mode:?}: got {:?}, expected {:?}", rings[0], rect);
+        }
+
+        // Shift+Tab reverses back to port -> theme -> volume -> enabled.
+        for rect in expected.iter().rev() {
+            let out = host.frame(vec![shift_tab()]);
+            let rings = focus_rings(&out);
+            assert_eq!(rings.len(), 1, "{mode:?}");
+            assert!(rect_approx(rings[0], *rect), "{mode:?}: got {:?}, expected {:?}", rings[0], rect);
+        }
+    }
+
+    // Disabled Button is skipped; busy Button is not skipped; newly disabled focused Button stays until next Tab.
+    let mut b_disabled = button("b", "go", 160.0, 48.0);
+    if let Node::Button(btn) = &mut b_disabled {
+        btn.enabled = BoolSource::Record(RecordBind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+                key: RecordKey::new("flag"),
+            }),
+            member: path(&["Enabled"]),
+        });
+    }
+    let doc = surface(
+        indented("root", vec![button("a", "go", 160.0, 48.0), b_disabled, button("c", "go", 160.0, 48.0)]),
+        vec![decl("go", &[])],
+    );
+    let addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+        key: RecordKey::new("flag"),
+    };
+    let put_enabled = |state: &mut MemState, enabled: bool| {
+        state.upsert(Entry {
+            address: addr.clone(),
+            record: Record::State {
+                schema: addr.schema.clone(),
+                value: StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]),
+            },
+        });
+    };
+    let mut state = MemState::new();
+    put_enabled(&mut state, false);
+    let rig = placement(state.clone(), &doc, MODES[0]);
+    let mut host = Host::new(state, &doc, MODES[0]);
+
+    // Focus a (and make a busy by activating it), then Tab skips disabled b and reaches c.
+    let out_a = host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    assert_eq!(out_a.outbound.len(), 1);
+    assert!(rect_approx(focus_rings(&out_a)[0], rig.rect("a")));
+    // Next Tab goes straight to c (skipping disabled b), and Tab again wraps to busy a (not skipped!).
+    assert!(rect_approx(focus_rings(&host.frame(vec![key(Key::Tab)]))[0], rig.rect("c")));
+    assert!(rect_approx(focus_rings(&host.frame(vec![key(Key::Tab)]))[0], rig.rect("a")));
+
+    // Enable b, Tab to b, then disable b: b keeps focus until next Tab, then Tab lands on c.
+    put_enabled(&mut host.state, true);
+    host.frame(vec![]);
+    let out_b = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&out_b)[0], rig.rect("b")));
+    put_enabled(&mut host.state, false);
+    let still_b = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&still_b)[0], rig.rect("b")));
+    let next_c = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&next_c)[0], rig.rect("c")));
+}
+
+#[test]
+fn modal_trap_f05_opener_restore_and_escape() {
+    for mode in MODES {
+        let fixture = Fixture::F05ModalOverlay;
+        let state = MemState::from_fixture(fixture);
+        let document = fixture.load().surfaces.remove(0);
+        let rig = placement(MemState::from_fixture(fixture), &document, mode);
+        let mut host = Host::new(state, &document, mode);
+
+        // Modal is open on first frame: first focusable (confirm) takes focus.
+        let initial = host.frame(vec![]);
+        assert_eq!(focus_rings(&initial).len(), 1, "{mode:?}");
+        assert!(rect_approx(focus_rings(&initial)[0], rig.rect("confirm")), "{mode:?}");
+
+        // Tab cycles inside the modal only: confirm -> cancel -> confirm.
+        assert!(rect_approx(focus_rings(&host.frame(vec![key(Key::Tab)]))[0], rig.rect("cancel")), "{mode:?}");
+        assert!(rect_approx(focus_rings(&host.frame(vec![key(Key::Tab)]))[0], rig.rect("confirm")), "{mode:?}");
+
+        // Escape mints dismiss whatever has focus inside the modal.
+        let esc = host.frame(vec![key(Key::Escape)]);
+        assert_eq!(esc.outbound.len(), 1, "{mode:?}");
+        assert_eq!(esc.outbound[0].command.as_str(), "cancel", "{mode:?}");
+    }
+
+    // Modal opening from a focused background button saves opener, traps focus, and closing returns to opener.
+    let mut modal_open = overlay("modal", true, vec![column("dialog", Some((160.0, 96.0)), Overflow::Visible, vec![button("confirm", "confirm", 160.0, 48.0)])]);
+    if let Node::Overlay(o) = &mut modal_open {
+        o.common.visible = Some(BoolSource::Record(RecordBind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.modal.v1"),
+                key: RecordKey::new("open"),
+            }),
+            member: path(&["Open"]),
+        }));
+    }
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![button("behind", "behind", 160.0, 48.0), button("other", "other", 160.0, 48.0), modal_open]),
+        vec![decl("behind", &[]), decl("other", &[]), decl("confirm", &[]), decl("dismiss", &[])],
+    );
+    let addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.modal.v1"),
+        key: RecordKey::new("open"),
+    };
+    let set_open = |state: &mut MemState, open: bool| {
+        state.upsert(Entry {
+            address: addr.clone(),
+            record: Record::State {
+                schema: addr.schema.clone(),
+                value: StateValue::Record(vec![("Open".into(), StateValue::Bool(open))]),
+            },
+        });
+    };
+    let mut open_state = MemState::new();
+    set_open(&mut open_state, true);
+    let rig_open = placement(open_state, &doc, MODES[0]);
+    let mut state = MemState::new();
+    set_open(&mut state, false);
+    let rig_closed = placement(state.clone(), &doc, MODES[0]);
+
+    let mut host = Host::new(state, &doc, MODES[0]);
+    // Focus "other" (second Tab).
+    host.frame(vec![key(Key::Tab)]);
+    let at_other = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&at_other)[0], rig_closed.rect("other")));
+
+    // Open modal: focus enters modal's confirm.
+    set_open(&mut host.state, true);
+    let opened = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&opened)[0], rig_open.rect("confirm")));
+
+    // Close modal: focus returns to opener ("other").
+    set_open(&mut host.state, false);
+    let closed = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&closed)[0], rig_closed.rect("other")));
+
+    // A modal with NO focusable content has no focus ring, yet Escape still mints dismiss.
+    let empty_modal = surface(
+        column("root", None, Overflow::Visible, vec![overlay("modal", true, vec![fixed("info", 160.0, 48.0)])]),
+        vec![decl("dismiss", &[])],
+    );
+    let mut empty_host = Host::new(MemState::new(), &empty_modal, MODES[0]);
+    assert_eq!(focus_rings(&empty_host.frame(vec![])), vec![]);
+    let esc = empty_host.frame(vec![key(Key::Escape)]);
+    assert_eq!(esc.outbound.len(), 1);
+    assert_eq!(esc.outbound[0].command.as_str(), "dismiss");
+}
+
+#[test]
+fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
+    // Keyed Repeat: focus on item-0001 survives reorder, and falls back to preceding (item-0000) then next on removal.
+    let doc = rows_surface();
+    let mut host = Host::new(feed(3), &doc, MODES[0]);
+    // Tab to item-0000, then Tab to item-0001.
+    host.frame(vec![key(Key::Tab)]);
+    host.frame(vec![key(Key::Tab)]);
+    // Reorder by deleting item-0000 and republishing? First check republish keeping id keeps focus.
+    host.state.put(&doc.provider_id, &doc);
+    assert_eq!(focus_rings(&host.frame(vec![])).len(), 1);
+    // Activating Enter fires on item-0001.
+    let out1 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(out1.outbound[0].items, vec!["item-0001"]);
+    complete_latest(&mut host, &out1.outbound[0]);
+
+    // Remove item-0001: fallback must move to nearest preceding focusable (item-0000).
+    host.state.delete(&Address {
+        provider: ProviderId::new(FEED),
+        schema: SchemaId::new("gamecult.thing.test.item.v1"),
+        key: RecordKey::new("item-0001"),
+    });
+    let after_del_1 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(after_del_1.outbound[0].items, vec!["item-0000"]);
+    complete_latest(&mut host, &after_del_1.outbound[0]);
+
+    // Remove item-0000 (first in order, no preceding): fallback must move to next (item-0002).
+    host.state.delete(&Address {
+        provider: ProviderId::new(FEED),
+        schema: SchemaId::new("gamecult.thing.test.item.v1"),
+        key: RecordKey::new("item-0000"),
+    });
+    let after_del_0 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(after_del_0.outbound[0].items, vec!["item-0002"]);
+
+    // Surface switch clears focus.
+    let mut second = controls_surface();
+    second.label = seg("second");
+    host.state.put(&second.provider_id, &second);
+    host.core.show(second.provider_id.clone(), RecordKey::new(second.record_key()));
+    let switched = host.frame(vec![]);
+    assert_eq!(focus_rings(&switched), vec![]);
+}
+
+#[test]
+fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
+    // Button: Enter and Space activate once; repeat activates nothing; Key+Text Space activates once; busy is silent.
+    let mut doc = controls_surface();
+    let confirm_decl = CommandDecl {
+        id: CommandId::new("ask"),
+        payload_schema: SchemaId::new("gamecult.thing.test.ask.v1"),
+        captures: vec![],
+        confirm: Some("sure?".into()),
+    };
+    if let Node::Box(root) = &mut doc.root {
+        root.children.push(button("ask-btn", "ask", 160.0, 48.0));
+    }
+    doc.commands.push(confirm_decl);
+
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    // Tab to "a", press Enter -> mints once.
+    let enter = host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    assert_eq!(enter.outbound.len(), 1);
+    assert_eq!(enter.outbound[0].command.as_str(), "go");
+
+    // Busy Button is silent on Enter/Space.
+    let busy_press = host.frame(vec![key(Key::Enter), key(Key::Char(' '))]);
+    assert!(busy_press.outbound.is_empty());
+    assert!(busy_press.diagnostics.is_empty());
+
+    // Tab to "b": repeat Space/Enter mints nothing; Key(' ') + Text(" ") mints once.
+    host.frame(vec![key(Key::Tab)]);
+    let rep = host.frame(vec![key_repeat(Key::Enter), key_repeat(Key::Char(' '))]);
+    assert!(rep.outbound.is_empty());
+    let space = host.frame(vec![key(Key::Char(' ')), InputEvent::Text(" ".into())]);
+    assert_eq!(space.outbound.len(), 1);
+    assert_eq!(space.outbound[0].command.as_str(), "go");
+
+    // Tab to Toggle "flag": Space flips false -> true and fires once; Enter flips true -> false.
+    host.frame(vec![key(Key::Tab)]);
+    let tog1 = host.frame(vec![key(Key::Char(' ')), InputEvent::Text(" ".into())]);
+    assert_eq!(tog1.outbound.len(), 1);
+    assert_eq!(tog1.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: true }));
+    complete_latest(&mut host, &tog1.outbound[0]);
+    let tog2 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(tog2.outbound.len(), 1);
+    assert_eq!(tog2.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: false }));
+    complete_latest(&mut host, &tog2.outbound[0]);
+
+    // Tab to "level" (skip) then "ask-btn", press Enter -> waits for confirmation; Space on "a" yields ActivationBlocked.
+    host.frame(vec![key(Key::Tab)]);
+    host.frame(vec![key(Key::Tab)]);
+    let ask = host.frame(vec![key(Key::Enter)]);
+    assert!(ask.outbound.is_empty());
+    assert!(host.core.confirming().is_some());
+
+    host.frame(vec![key(Key::Tab)]); // wraps to "a"
+    let blocked = host.frame(vec![key(Key::Char(' '))]);
+    assert!(blocked.outbound.is_empty());
+    assert_eq!(blocked.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), [Code::ActivationBlocked]);
+
+    // TextInput single-line submits on Enter; multiline does not.
+    let fields_doc = fields_surface();
+    let mut tf_host = Host::new(MemState::new(), &fields_doc, MODES[0]);
+    let sub = tf_host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    assert_eq!(sub.outbound.len(), 1);
+    assert_eq!(sub.outbound[0].command.as_str(), "go");
+
+    let mut multi_doc = fields_surface();
+    if let Node::Box(root) = &mut multi_doc.root
+        && let Node::TextInput(ti) = &mut root.children[0]
+    {
+        ti.multiline = true;
+    }
+    let mut m_host = Host::new(MemState::new(), &multi_doc, MODES[0]);
+    let m_sub = m_host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    assert!(m_sub.outbound.is_empty());
+}
+
+#[test]
+fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
+    let doc = lone_slider(20.0, 120.0, 5.0);
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+
+    let expect_num = |out: &FrameOutput, val: f64| {
+        assert_eq!(out.outbound.len(), 1);
+        assert_eq!(out.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: val }));
+    };
+
+    // Right: 20 -> 25
+    let o1 = host.frame(vec![key(Key::Right)]);
+    expect_num(&o1, 25.0);
+
+    // Second key while first is busy yields ActivationBlocked and writes no new draft (still 25).
+    let blocked = host.frame(vec![key(Key::Up)]);
+    assert!(blocked.outbound.is_empty());
+    assert_eq!(blocked.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), [Code::ActivationBlocked]);
+    complete_latest(&mut host, &o1.outbound[0]);
+
+    // PageUp (+10 steps = +50): 25 -> 75; Up: 75 -> 80; Left: 80 -> 75; Down: 75 -> 70; PageDown (-50): 70 -> 20; Left clamps at 20.
+    for (k, v) in [
+        (Key::PageUp, 75.0),
+        (Key::Up, 80.0),
+        (Key::Left, 75.0),
+        (Key::Down, 70.0),
+        (Key::PageDown, 20.0),
+        (Key::Left, 20.0),
+        (Key::End, 120.0),
+        (Key::Right, 120.0),
+        (Key::Home, 20.0),
+    ] {
+        let out = host.frame(vec![key(k)]);
+        expect_num(&out, v);
+        complete_latest(&mut host, &out.outbound[0]);
+    }
+}
+
+#[test]
+fn key_scroll_and_reveal_in_pixels_and_cells() {
+    // 1. f06-scroll-list: scroller with no focusables inside is a stop and takes Down/PageDown/End/Home.
+    for mode in MODES {
+        let fixture = Fixture::F06ScrollList;
+        let mut state = MemState::from_fixture(fixture);
+        state::script(fixture, &mut state);
+        let document = fixture.load().surfaces.remove(0);
+        let mut host = Host::new(state, &document, mode);
+
+        // Before Tab: no focus, Down scrolls nothing.
+        let before = host.frame(vec![]);
+        let no_focus_down = host.frame(vec![key(Key::Down)]);
+        assert_eq!(before.commands, no_focus_down.commands, "{mode:?}");
+
+        // Tab focuses root scroller (only stop), showing its clip ring.
+        let tabbed = host.frame(vec![key(Key::Tab)]);
+        assert_eq!(focus_rings(&tabbed).len(), 1, "{mode:?}");
+
+        // Down scrolls a line.
+        let after_down = host.frame(vec![key(Key::Down)]);
+        assert_ne!(tabbed.commands, after_down.commands, "{mode:?}");
+
+        // End clamps at max; another Down stays identical.
+        let at_end = host.frame(vec![key(Key::End)]);
+        let past_end = host.frame(vec![key(Key::Down)]);
+        assert_eq!(at_end.commands, past_end.commands, "{mode:?}");
+
+        // Home returns to top (same commands as tabbed).
+        let at_home = host.frame(vec![key(Key::Home)]);
+        assert_eq!(at_home.commands, tabbed.commands, "{mode:?}");
+    }
+
+    // 2. Tab to a row scrolled out brings it fully inside by the least offset.
+    for mode in MODES {
+        let document = rows_surface();
+        let rig = placement(feed(20), &document, mode);
+        let pane_rect = rig.rect("pane");
+        let r0 = rig.rect(row_id("item-0000", "row").as_str());
+        let r1 = rig.rect(row_id("item-0001", "row").as_str());
+        let step = r1.y - r0.y;
+        let mut host = Host::new(feed(20), &document, mode);
+
+        // Scroll pane down by 5 rows with wheel, then Tab to row 0 (scrolled out above!).
+        // Reveal must bring row 0 inside pane at offset 0 (least offset).
+        let scrolled = host.frame(vec![InputEvent::Wheel {
+            at: inside(pane_rect),
+            delta: (0.0, step * 5.0),
+            unit: WheelUnit::Units,
+            modifiers: mods(),
+        }]);
+        assert_ne!(scrolled.commands, host.frame(vec![]).commands);
+
+        let revealed = host.frame(vec![key(Key::Tab)]);
+        let rings = focus_rings(&revealed);
+        assert_eq!(rings.len(), 1, "{mode:?}");
+        assert!(rect_approx(rings[0], r0), "{mode:?}: row 0 brought back to top of pane, got {:?}", rings[0]);
+
+        // Now Shift+Tab to "below", then Shift+Tab to row 19 (scrolled out below!):
+        // row 19 must be revealed inside pane's clip (its bottom aligned with pane's bottom).
+        host.frame(vec![shift_tab()]);
+        let last_row = host.frame(vec![shift_tab()]);
+        let ring = focus_rings(&last_row)[0];
+        assert!(
+            ring.y >= pane_rect.y - 1e-3 && ring.y + ring.h <= pane_rect.y + pane_rect.h + 1e-3,
+            "{mode:?}: row 19 ring {:?} inside pane {:?}",
+            ring,
+            pane_rect
+        );
+    }
+}
+
+#[test]
+fn focus_visible_pointer_tab_and_window_focus() {
+    for mode in MODES {
+        let document = controls_surface();
+        let rig = placement(MemState::new(), &document, mode);
+        let mut host = Host::new(MemState::new(), &document, mode);
+
+        // Pointer down on control "a" focuses it without a ring (visible=false).
+        let a_pt = inside(rig.rect("a"));
+        let clicked = host.frame(vec![down(a_pt), up(a_pt)]);
+        assert_eq!(focus_rings(&clicked), vec![], "{mode:?}");
+
+        // Tab moves from "a" to "b" and shows the focus ring on "b".
+        let tabbed = host.frame(vec![key(Key::Tab)]);
+        let rings = focus_rings(&tabbed);
+        assert_eq!(rings.len(), 1, "{mode:?}");
+        assert!(rect_approx(rings[0], rig.rect("b")), "{mode:?}");
+
+        // Focus(false) hides the ring; Focus(true) shows it again.
+        let lost = host.frame(vec![InputEvent::Focus(false)]);
+        assert_eq!(focus_rings(&lost), vec![], "{mode:?}");
+        let gained = host.frame(vec![InputEvent::Focus(true)]);
+        assert_eq!(focus_rings(&gained).len(), 1, "{mode:?}");
+        assert!(rect_approx(focus_rings(&gained)[0], rig.rect("b")), "{mode:?}");
+
+        // Pointer down on empty space (outside any control) blurs.
+        let blurred = host.frame(vec![down((0.5, 0.5)), up((0.5, 0.5))]);
+        assert_eq!(focus_rings(&blurred), vec![], "{mode:?}");
+        // Next Tab starts at "a" again because focus was cleared.
+        let restarted = host.frame(vec![key(Key::Tab)]);
+        assert!(rect_approx(focus_rings(&restarted)[0], rig.rect("a")), "{mode:?}");
+    }
+
+    // Pointer down on a modal scrim leaves focus intact.
+    let doc = modal_surface();
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    let before = host.frame(vec![]);
+    assert_eq!(focus_rings(&before).len(), 1);
+    let scrim_hit = host.frame(vec![down((790.0, 590.0)), up((790.0, 590.0))]);
+    assert_eq!(focus_rings(&scrim_hit), focus_rings(&before));
+
+    // Focus(false) cancels an in-progress Slider drag and restores prior draft.
+    let slider_doc = lone_slider(0.0, 100.0, 10.0);
+    let rig = placement(MemState::new(), &slider_doc, MODES[0]);
+    let track = rig.rect("level");
+    let mut s_host = Host::new(MemState::new(), &slider_doc, MODES[0]);
+    s_host.frame(vec![down((track.x + 0.5 * track.w, track.y + 0.5))]);
+    s_host.frame(vec![InputEvent::Focus(false)]);
+    let stray_up = s_host.frame(vec![up((track.x + 0.5 * track.w, track.y + 0.5))]);
+    assert!(stray_up.outbound.is_empty());
+}

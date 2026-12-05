@@ -264,6 +264,7 @@ impl Core {
         }
         if let Some(old) = self.shown.take() {
             self.input.cancel(old.key.as_str(), &mut self.drafts);
+            self.input.clear_focus();
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
             self.binder.forget(old.key.as_str(), port, &mut self.ledger);
             self.commands.forget(old.key.as_str(), port, &mut self.ledger);
@@ -294,8 +295,9 @@ impl Core {
         let frame = LayoutFrame { viewport, scale, metrics: self.metrics };
         match layout(tree, &frame, self.measure.as_mut()) {
             Ok(laid) => {
+                self.input.reconcile(tree, &laid, &mut self.scroll);
                 let states = self.commands.view(address.key.as_str());
-                let session = Session::new(&self.drafts, &states);
+                let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
                 let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
                 let rendered = render(tree, &laid, &input, self.measure.as_mut());
                 diagnostics.extend(rendered.diagnostics.iter().cloned());
