@@ -416,9 +416,16 @@ fn sanitized_source() {
     assert_eq!(ctrl.lines[0].source, (0, 3));
     assert_eq!(ctrl.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 2.0 }, Stop { byte: 3, x: 3.0 }]);
 
-    let c1 = CellMeasure.text(&TextRequest { node: &node, text: "\u{85}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let c1 = CellMeasure.text(&TextRequest { node: &node, text: "\u{9b}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
     assert_eq!(c1.lines[0].source, (0, 3));
     assert_eq!(c1.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 2, x: 1.0 }, Stop { byte: 3, x: 2.0 }]);
+
+    let nel = CellMeasure.text(&TextRequest { node: &node, text: "\u{85}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(nel.lines.len(), 2);
+    assert_eq!(nel.lines[0].source, (0, 2));
+    assert_eq!(nel.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 2, x: 0.0 }]);
+    assert_eq!(nel.lines[1].source, (2, 3));
+    assert_eq!(nel.lines[1].stops, [Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 1.0 }]);
 
     let zwsp = CellMeasure.text(&TextRequest { node: &node, text: "a\u{200b}b", style_token: "body", wrap: true, max_lines: None, geometry: true }, 1.0);
     assert_eq!(zwsp.lines.len(), 2);
