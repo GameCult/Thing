@@ -3,7 +3,7 @@
 
 use thing_core::bind::Bound;
 use thing_core::text::CellText;
-use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
+use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest};
 
 /// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
 /// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing).
@@ -45,19 +45,28 @@ impl FixedMeasure {
 }
 
 impl FixedMeasure {
-    /// The lines a text breaks into at `width`: the chunks `text` sizes its height for, so the
-    /// measure and the layout of one Text leaf agree.
-    fn lines(&self, request: &TextRequest, width: f32) -> Vec<String> {
+    /// The lines a text breaks into at `width`, with their UTF-8 byte ranges in `request.text`:
+    /// the chunks `text` sizes its height for, so the measure and the layout of one Text leaf agree.
+    fn lines(&self, request: &TextRequest, width: f32) -> Vec<(String, (u32, u32))> {
         let cw = if self.cells { 1.0 } else { 8.0 };
-        let chars: Vec<char> = request.text.chars().collect();
         let capacity = (width / cw).floor().max(1.0) as usize;
-        let mut lines: Vec<String> = if request.wrap {
-            chars.chunks(capacity).map(|chunk| chunk.iter().collect()).collect()
+        let mut lines: Vec<(String, (u32, u32))> = if request.wrap {
+            let chars: Vec<(usize, char)> = request.text.char_indices().collect();
+            let len = request.text.len() as u32;
+            chars
+                .chunks(capacity)
+                .enumerate()
+                .map(|(i, chunk)| {
+                    let start = chunk[0].0 as u32;
+                    let end = chars.get((i + 1) * capacity).map_or(len, |&(b, _)| b as u32);
+                    (chunk.iter().map(|&(_, c)| c).collect(), (start, end))
+                })
+                .collect()
         } else {
-            vec![request.text.to_string()]
+            vec![(request.text.to_string(), (0, request.text.len() as u32))]
         };
         if lines.is_empty() {
-            lines.push(String::new());
+            lines.push((String::new(), (0, 0)));
         }
         if let Some(cap) = request.max_lines {
             lines.truncate(cap as usize);
@@ -68,25 +77,43 @@ impl FixedMeasure {
 
 impl Measure for FixedMeasure {
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        let height = if self.cells { 1.0 } else { 16.0 };
+        let (cw, height) = if self.cells { (1.0, 1.0) } else { (8.0, 16.0) };
         let lines = self.lines(request, width);
+        let text_len = request.text.len() as u32;
         TextLayout {
             lines: lines
                 .into_iter()
                 .enumerate()
-                .map(|(row, line)| TextLine {
-                    y: row as f32 * height,
-                    height,
-                    run: if self.cells {
-                        Run::Cells { text: CellText::new(&line), style: CellStyle::default() }
-                    } else {
-                        let glyphs = line
-                            .chars()
+                .map(|(row, (line, source))| {
+                    let stops = if request.geometry {
+                        let mut stops: Vec<Stop> = line
+                            .char_indices()
                             .enumerate()
-                            .map(|(column, c)| Glyph { id: c as u32, x: 8.0 * column as f32, y: 0.0 })
+                            .map(|(col, (rel, _))| Stop { byte: source.0 + rel as u32, x: cw * col as f32 })
                             .collect();
-                        Run::Glyphs { font: FontId(0), size: 16.0, glyphs }
-                    },
+                        if source.1 == text_len {
+                            stops.push(Stop { byte: source.1, x: cw * line.chars().count() as f32 });
+                        }
+                        stops
+                    } else {
+                        Vec::new()
+                    };
+                    TextLine {
+                        y: row as f32 * height,
+                        height,
+                        run: if self.cells {
+                            Run::Cells { text: CellText::new(&line), style: CellStyle::default() }
+                        } else {
+                            let glyphs = line
+                                .chars()
+                                .enumerate()
+                                .map(|(column, c)| Glyph { id: c as u32, x: 8.0 * column as f32, y: 0.0 })
+                                .collect();
+                            Run::Glyphs { font: FontId(0), size: 16.0, glyphs }
+                        },
+                        source,
+                        stops,
+                    }
                 })
                 .collect(),
         }

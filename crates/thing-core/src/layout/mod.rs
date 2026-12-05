@@ -18,7 +18,7 @@ use taffy::{AvailableSpace, Size, compute_leaf_layout};
 use measure::Device;
 use thing_contract::{NodeId, OverlayNode};
 
-pub use measure::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, TextLayout, TextLine, TextRequest};
+pub use measure::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest};
 pub(crate) use measure::{CELL_PX, MAX_DEVICE};
 
 use crate::bind::BoundTree;

@@ -64,7 +64,7 @@ impl<'a> Painter<'a> {
             Some(style) => style.color.clone(),
             None => self.fault(id, token),
         };
-        let request = TextRequest { node: id, text: content, style_token: token, wrap, max_lines };
+        let request = TextRequest { node: id, text: content, style_token: token, wrap, max_lines, geometry: false };
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
             self.out.commands.push(RenderCommand::Text { origin: (at.x, at.y + line.y), run: line.run, color: color.clone() });
         }

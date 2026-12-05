@@ -1,11 +1,16 @@
 //! The Cells text engine: pinned widths, sanitizing, wrapping, and that `measure` and `text`
 //! agree. Vectors were checked against unicode-width 0.2.3 (ambiguous width narrow).
 
-use thing_contract::{AssetEntry, NodeId};
+use std::collections::BTreeSet;
+
+use thing_contract::{AssetEntry, Node, NodeId, TextSource};
 use thing_core::bind::Bound;
-use thing_core::layout::{Avail, Constraint, Leaf, Measure, Run, TextRequest};
+use thing_core::layout::{Avail, Constraint, Leaf, Measure, Run, Stop, TextRequest};
 use thing_core::text::{CellMeasure, CellText};
 use thing_testkit::build::count;
+use thing_testkit::fixture::Fixture;
+use thing_testkit::measure::FixedMeasure;
+use unicode_segmentation::UnicodeSegmentation;
 
 fn widths(s: &str) -> Vec<u8> {
     CellText::new(s).clusters().map(|(_, w)| w).collect()
@@ -122,7 +127,7 @@ fn leaf_measure(text: &str, wrap: bool, max_lines: Option<u32>, room: Avail) -> 
 
 fn layout_lines(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<String> {
     let node = NodeId::new("n");
-    let request = TextRequest { node: &node, text, style_token: "body", wrap, max_lines };
+    let request = TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false };
     CellMeasure
         .text(&request, width)
         .lines
@@ -245,11 +250,15 @@ fn fuzz_never_emits_a_control() {
         }
         // What is emitted measures to what was recorded: measuring it again changes nothing.
         let node = NodeId::new("n");
-        let request = TextRequest { node: &node, text: &text, style_token: "body", wrap, max_lines: None };
+        let request = TextRequest { node: &node, text: &text, style_token: "body", wrap, max_lines: None, geometry: false };
         for line in CellMeasure.text(&request, width).lines {
+            assert!(line.stops.is_empty());
             let Run::Cells { text: emitted, .. } = line.run else { panic!() };
             assert_eq!(CellText::new(emitted.as_str()), emitted, "{text:?} at {width}");
             assert!(emitted.clusters().all(|(_, w)| w >= 1));
+        }
+        if round % 20 == 0 {
+            check_geometry(&text, wrap, None, width);
         }
         let lone = CellText::new(&text);
         assert_eq!(CellText::new(lone.as_str()), lone, "{text:?}");
@@ -257,4 +266,192 @@ fn fuzz_never_emits_a_control() {
         let _ = leaf_measure(&text, wrap, None, Avail::MinContent);
         assert!(!CellText::new(&text).as_str().chars().any(|c| c.is_control()));
     }
+}
+
+fn check_geometry(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
+    let node = NodeId::new("n");
+    let off = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false }, width);
+    let on = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: true }, width);
+    assert_eq!(off.lines.len(), on.lines.len(), "{text:?} at {width}");
+
+    let boundaries: BTreeSet<u32> = text.grapheme_indices(true).map(|(i, _)| i as u32).chain(std::iter::once(text.len() as u32)).collect();
+    let mut prev_end = 0u32;
+    for (idx, (lo, hi)) in off.lines.iter().zip(&on.lines).enumerate() {
+        assert_eq!((lo.y, lo.height, &lo.run, lo.source), (hi.y, hi.height, &hi.run, hi.source));
+        assert!(lo.stops.is_empty());
+        assert!(hi.source.0 <= hi.source.1 && hi.source.1 <= text.len() as u32, "{text:?}");
+        if idx == 0 {
+            assert_eq!(hi.source.0, 0, "{text:?}");
+        } else {
+            assert_eq!(hi.source.0, prev_end, "{text:?} line {idx}");
+        }
+        prev_end = hi.source.1;
+        let Run::Cells { text: emitted, .. } = &hi.run else { panic!() };
+        let max_x = emitted.width() as f32;
+        for s in &hi.stops {
+            assert!(boundaries.contains(&s.byte), "non-boundary {} in {text:?}", s.byte);
+            assert!(s.byte >= hi.source.0 && s.byte <= hi.source.1, "{text:?}");
+            assert!(s.x >= 0.0 && s.x <= max_x, "x={} > {max_x} in {text:?}", s.x);
+        }
+        for w in hi.stops.windows(2) {
+            assert!(w[0].byte < w[1].byte, "{text:?}");
+            assert!(w[0].x <= w[1].x, "{text:?}");
+        }
+    }
+    if max_lines.is_none() && !on.lines.is_empty() {
+        assert_eq!(prev_end, text.len() as u32, "{text:?}");
+    }
+}
+
+#[test]
+fn stops_corpus() {
+    let f12 = Fixture::F12TextEdge.build();
+    let mut corpus: Vec<String> = Vec::new();
+    let mut stack = vec![&f12.surfaces[0].root];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Text(t) => {
+                if let TextSource::Literal(lit) = &t.content {
+                    corpus.push(lit.value.clone());
+                }
+            }
+            Node::Box(b) => stack.extend(&b.children),
+            _ => {}
+        }
+    }
+    assert_eq!(corpus.len(), 5);
+    corpus.extend([
+        "".to_string(),
+        "   ".to_string(),
+        "hello world".to_string(),
+        "hello   world".to_string(),
+        "one\ttwo\t\tthree\nfour\r\nfive\u{2028}six".to_string(),
+        "a\u{1b}b\u{85}c".to_string(),
+        "a\u{200b}b\u{200b}c".to_string(),
+        "\u{200b}abc\u{200b}".to_string(),
+        "\u{1f469}\u{202c}\u{1f3fd}".to_string(),
+        "\u{1b}\u{301}".to_string(),
+        "\u{4e2d}\u{6587}\tx\u{1f600}\u{1f600}".to_string(),
+    ]);
+    for text in &corpus {
+        for width in [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 40.0, 120.0] {
+            for wrap in [false, true] {
+                for max_lines in [None, Some(2)] {
+                    check_geometry(text, wrap, max_lines, width);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_x_equals_width() {
+    let node = NodeId::new("n");
+    let cases = [
+        "hello",
+        "\u{4e2d}\u{6587}",
+        "e\u{301} a\u{308} o\u{302}\u{323}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} x",
+        "a\tb\tc",
+        "\u{4e2d}\tx",
+        "\t\t",
+        "a\u{1b}b",
+    ];
+    for text in cases {
+        let req = TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true };
+        let layout = CellMeasure.text(&req, 100.0);
+        assert_eq!(layout.lines.len(), 1, "{text:?}");
+        let line = &layout.lines[0];
+        let expected: Vec<Stop> = text
+            .grapheme_indices(true)
+            .map(|(b, _)| b)
+            .chain(std::iter::once(text.len()))
+            .map(|b| Stop { byte: b as u32, x: CellText::new(&text[..b]).width() as f32 })
+            .collect();
+        assert_eq!(line.stops, expected, "{text:?}");
+    }
+}
+
+#[test]
+fn affinity() {
+    let node = NodeId::new("n");
+    let layout = CellMeasure.text(&TextRequest { node: &node, text: "hello world", style_token: "body", wrap: true, max_lines: None, geometry: true }, 5.0);
+    assert_eq!(layout.lines.len(), 2);
+    assert_eq!(layout.lines[0].source, (0, 6));
+    assert_eq!(layout.lines[0].stops, [0, 1, 2, 3, 4, 5].map(|b| Stop { byte: b, x: b as f32 }));
+    assert_eq!(layout.lines[1].source, (6, 11));
+    assert_eq!(layout.lines[1].stops, [6, 7, 8, 9, 10, 11].map(|b| Stop { byte: b, x: (b - 6) as f32 }));
+
+    let hanging = CellMeasure.text(&TextRequest { node: &node, text: "hello   world", style_token: "body", wrap: true, max_lines: None, geometry: true }, 5.0);
+    assert_eq!(hanging.lines[0].source, (0, 8));
+    assert_eq!(
+        hanging.lines[0].stops,
+        [(0, 0.0), (1, 1.0), (2, 2.0), (3, 3.0), (4, 4.0), (5, 5.0), (6, 5.0), (7, 5.0)].map(|(byte, x)| Stop { byte, x })
+    );
+    assert_eq!(hanging.lines[1].source, (8, 13));
+    assert_eq!(hanging.lines[1].stops[0], Stop { byte: 8, x: 0.0 });
+
+    let para = CellMeasure.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(para.lines[0].source, (0, 2));
+    assert_eq!(para.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 1.0 }]);
+    assert_eq!(para.lines[1].source, (2, 3));
+    assert_eq!(para.lines[1].stops, [Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 1.0 }]);
+
+    let crlf = CellMeasure.text(&TextRequest { node: &node, text: "a\r\nb", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(crlf.lines[0].source, (0, 3));
+    assert_eq!(crlf.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 3, x: 1.0 }]);
+    assert_eq!(crlf.lines[1].source, (3, 4));
+    assert_eq!(crlf.lines[1].stops[0], Stop { byte: 3, x: 0.0 });
+
+    let trailing = CellMeasure.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(trailing.lines.len(), 1);
+    assert_eq!(trailing.lines[0].source, (0, 2));
+    assert_eq!(trailing.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 1.0 }]);
+}
+
+#[test]
+fn sanitized_source() {
+    let node = NodeId::new("n");
+    let ctrl = CellMeasure.text(&TextRequest { node: &node, text: "a\u{1b}b", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(ctrl.lines[0].source, (0, 3));
+    assert_eq!(ctrl.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 2.0 }, Stop { byte: 3, x: 3.0 }]);
+
+    let c1 = CellMeasure.text(&TextRequest { node: &node, text: "\u{85}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(c1.lines[0].source, (0, 3));
+    assert_eq!(c1.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 2, x: 1.0 }, Stop { byte: 3, x: 2.0 }]);
+
+    let zwsp = CellMeasure.text(&TextRequest { node: &node, text: "a\u{200b}b", style_token: "body", wrap: true, max_lines: None, geometry: true }, 1.0);
+    assert_eq!(zwsp.lines.len(), 2);
+    assert_eq!(zwsp.lines[0].source, (0, 4));
+    assert_eq!(zwsp.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }]);
+    assert_eq!(zwsp.lines[1].source, (4, 5));
+    assert_eq!(zwsp.lines[1].stops, [Stop { byte: 4, x: 0.0 }, Stop { byte: 5, x: 1.0 }]);
+
+    let merged = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f469}\u{202c}\u{1f3fd}", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(merged.lines[0].source, (0, 11));
+    assert_eq!(merged.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 2.0 }, Stop { byte: 7, x: 2.0 }, Stop { byte: 11, x: 2.0 }]);
+
+    let orphan = CellMeasure.text(&TextRequest { node: &node, text: "\u{1b}\u{301}", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(orphan.lines[0].source, (0, 3));
+    assert_eq!(orphan.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 3, x: 1.0 }]);
+}
+
+#[test]
+fn fixed_measure_geometry() {
+    let node = NodeId::new("n");
+    let px = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 24.0);
+    assert_eq!(px.lines.len(), 2);
+    assert_eq!(px.lines[0].source, (0, 3));
+    assert_eq!(px.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 8.0 }, Stop { byte: 2, x: 16.0 }]);
+    assert_eq!(px.lines[1].source, (3, 6));
+    assert_eq!(px.lines[1].stops, [Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 8.0 }, Stop { byte: 5, x: 16.0 }, Stop { byte: 6, x: 24.0 }]);
+
+    let cells = FixedMeasure::cells().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 3.0);
+    assert_eq!(cells.lines[0].source, (0, 3));
+    assert_eq!(cells.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 2.0 }]);
+    assert_eq!(cells.lines[1].source, (3, 6));
+    assert_eq!(cells.lines[1].stops, [Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 1.0 }, Stop { byte: 5, x: 2.0 }, Stop { byte: 6, x: 3.0 }]);
+
+    let off = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: false }, 24.0);
+    assert!(off.lines.iter().all(|l| l.stops.is_empty()));
 }

@@ -70,6 +70,15 @@ pub struct TextRequest<'a> {
     pub style_token: &'a str,
     pub wrap: bool,
     pub max_lines: Option<u32>,
+    pub geometry: bool,
+}
+
+/// One cluster boundary inside a laid `TextLine`: `byte` is its UTF-8 offset in `request.text`,
+/// and `x` is its distance from the line's origin in logical px (Pixels) or cells (Cells).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    pub byte: u32,
+    pub x: f32,
 }
 
 /// One line: `y` and `height` are measured from the top of the node, in logical px or cells.
@@ -78,6 +87,8 @@ pub struct TextLine {
     pub y: f32,
     pub height: f32,
     pub run: Run,
+    pub source: (u32, u32),
+    pub stops: Vec<Stop>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
