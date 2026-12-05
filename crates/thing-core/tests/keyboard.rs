@@ -9,7 +9,7 @@ use thing_core::bind::{Binder, Instance};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
-use thing_core::port::Ledger;
+use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
@@ -20,7 +20,7 @@ use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
-use thing_testkit::state::{self, Item, Settings};
+use thing_testkit::state::{self, Item};
 
 const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
 
@@ -144,7 +144,7 @@ fn feed(n: usize) -> MemState {
 
 fn complete_latest(host: &mut Host, invocation: &CommandInvocation) {
     let provider = ProviderId::new(PROVIDER);
-    let result = CommandResult::completed(invocation, seq(1));
+    let result = CommandResult::completed(invocation, seq(1), None, false, None);
     host.state.put(&provider, &result);
 }
 
@@ -184,13 +184,14 @@ fn traversal_order_f04_and_disabled_vs_busy() {
     // Disabled Button is skipped; busy Button is not skipped; newly disabled focused Button stays until next Tab.
     let mut b_disabled = button("b", "go", 160.0, 48.0);
     if let Node::Button(btn) = &mut b_disabled {
-        btn.enabled = BoolSource::Record(RecordBind {
+        btn.enabled = BoolSource::Bound(Bind {
             source: StateSource::Record(StateRef {
                 provider: Some(ProviderId::new(PROVIDER)),
                 schema: SchemaId::new("gamecult.thing.test.flag.v1"),
                 key: RecordKey::new("flag"),
             }),
             member: path(&["Enabled"]),
+            format: None,
         });
     }
     let doc = surface(
@@ -203,17 +204,13 @@ fn traversal_order_f04_and_disabled_vs_busy() {
         key: RecordKey::new("flag"),
     };
     let put_enabled = |state: &mut MemState, enabled: bool| {
-        state.upsert(Entry {
-            address: addr.clone(),
-            record: Record::State {
-                schema: addr.schema.clone(),
-                value: StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]),
-            },
-        });
+        state.put_value(addr.clone(), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]));
     };
+    let mut rig_state = MemState::new();
+    put_enabled(&mut rig_state, false);
+    let rig = placement(rig_state, &doc, MODES[0]);
     let mut state = MemState::new();
     put_enabled(&mut state, false);
-    let rig = placement(state.clone(), &doc, MODES[0]);
     let mut host = Host::new(state, &doc, MODES[0]);
 
     // Focus a (and make a busy by activating it), then Tab skips disabled b and reaches c.
@@ -232,6 +229,9 @@ fn traversal_order_f04_and_disabled_vs_busy() {
     put_enabled(&mut host.state, false);
     let still_b = host.frame(vec![]);
     assert!(rect_approx(focus_rings(&still_b)[0], rig.rect("b")));
+    let disabled_press = host.frame(vec![key(Key::Enter), key(Key::Char(' '))]);
+    assert!(disabled_press.outbound.is_empty());
+    assert!(disabled_press.diagnostics.is_empty());
     let next_c = host.frame(vec![key(Key::Tab)]);
     assert!(rect_approx(focus_rings(&next_c)[0], rig.rect("c")));
 }
@@ -263,14 +263,15 @@ fn modal_trap_f05_opener_restore_and_escape() {
     // Modal opening from a focused background button saves opener, traps focus, and closing returns to opener.
     let mut modal_open = overlay("modal", true, vec![column("dialog", Some((160.0, 96.0)), Overflow::Visible, vec![button("confirm", "confirm", 160.0, 48.0)])]);
     if let Node::Overlay(o) = &mut modal_open {
-        o.common.visible = Some(BoolSource::Record(RecordBind {
+        o.common.visible = BoolSource::Bound(Bind {
             source: StateSource::Record(StateRef {
                 provider: Some(ProviderId::new(PROVIDER)),
                 schema: SchemaId::new("gamecult.thing.test.modal.v1"),
                 key: RecordKey::new("open"),
             }),
             member: path(&["Open"]),
-        }));
+            format: None,
+        });
     }
     let doc = surface(
         column("root", None, Overflow::Visible, vec![button("behind", "behind", 160.0, 48.0), button("other", "other", 160.0, 48.0), modal_open]),
@@ -282,20 +283,16 @@ fn modal_trap_f05_opener_restore_and_escape() {
         key: RecordKey::new("open"),
     };
     let set_open = |state: &mut MemState, open: bool| {
-        state.upsert(Entry {
-            address: addr.clone(),
-            record: Record::State {
-                schema: addr.schema.clone(),
-                value: StateValue::Record(vec![("Open".into(), StateValue::Bool(open))]),
-            },
-        });
+        state.put_value(addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(open))]));
     };
     let mut open_state = MemState::new();
     set_open(&mut open_state, true);
     let rig_open = placement(open_state, &doc, MODES[0]);
+    let mut closed_state = MemState::new();
+    set_open(&mut closed_state, false);
+    let rig_closed = placement(closed_state, &doc, MODES[0]);
     let mut state = MemState::new();
     set_open(&mut state, false);
-    let rig_closed = placement(state.clone(), &doc, MODES[0]);
 
     let mut host = Host::new(state, &doc, MODES[0]);
     // Focus "other" (second Tab).
