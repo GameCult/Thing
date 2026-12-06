@@ -35,22 +35,35 @@ pub struct RenderInput<'a> {
     pub session: Session<'a>,
 }
 
+/// What render draws of keyboard focus: the focused laid node and whether its ring shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusView<'a> {
+    pub node: &'a NodeId,
+    pub visible: bool,
+}
+
 /// What the user has done that the documents and state do not say: the drafts that draw over bound
-/// values, and the node states (busy, marked) commands derived. `Session::EMPTY` is a surface nobody
-/// has touched; a frame drawn with it is the frame the bound tree alone gives.
+/// values, the node states (busy, marked) commands derived, and the keyboard focus ring.
+/// `Session::EMPTY` is a surface nobody has touched; a frame drawn with it is the frame the bound tree alone gives.
 #[derive(Clone, Copy, Debug)]
 pub struct Session<'a> {
     pub drafts: Option<&'a Drafts>,
     pub states: Option<&'a NodeStates>,
+    pub focus: Option<FocusView<'a>>,
 }
 
 impl Session<'static> {
-    pub const EMPTY: Session<'static> = Session { drafts: None, states: None };
+    pub const EMPTY: Session<'static> = Session { drafts: None, states: None, focus: None };
 }
 
 impl<'a> Session<'a> {
     pub fn new(drafts: &'a Drafts, states: &'a NodeStates) -> Self {
-        Self { drafts: Some(drafts), states: Some(states) }
+        Self { drafts: Some(drafts), states: Some(states), focus: None }
+    }
+
+    pub fn with_focus(mut self, focus: Option<FocusView<'a>>) -> Self {
+        self.focus = focus;
+        self
     }
 }
 
@@ -227,6 +240,15 @@ impl<'a> Painter<'a> {
         if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
             self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+        }
+        // Focus ring: after its own paint (and mark ring), before its children and own clip.
+        if self.input.session.focus.is_some_and(|focus| focus.visible && focus.node == &laid.id) {
+            let ring = match (laid.max_scroll, laid.clip) {
+                (Some(_), Some(padding)) => self.logical(padding, shift),
+                _ => rect,
+            };
+            let color = self.named(&laid.id, "thing.focus");
+            self.out.commands.push(RenderCommand::StrokeRect { rect: ring, radius: 0.0, width: 1.0, color });
         }
         if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);

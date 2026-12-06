@@ -53,14 +53,18 @@ fn covers(rect: Rect, (x, y): (f32, f32), k: f32) -> bool {
     x >= on_device(rect.x, k) && x < on_device(rect.x + rect.w, k) && y >= on_device(rect.y, k) && y < on_device(rect.y + rect.h, k)
 }
 
-pub(super) fn reach(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Reach> {
-    // The last modal overlay root in paint order: nothing painted before it is reachable, and what
-    // is painted after it (its own subtree, then any later overlay) is.
-    let modal = laid
-        .nodes
+/// First laid index reachable under the last modal overlay (`0` when none); `floor.checked_sub(1)`
+/// is that overlay root's own index. Pointer hit-testing and keyboard focus share this one floor.
+pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&NodeId, &Node>) -> usize {
+    laid.nodes
         .iter()
-        .rposition(|node| node.parent.is_none() && matches!(index.get(&node.id), Some(Node::Overlay(overlay)) if overlay.modal));
-    let floor = modal.map_or(0, |m| m + 1);
+        .rposition(|node| node.parent.is_none() && matches!(index.get(&node.id), Some(Node::Overlay(overlay)) if overlay.modal))
+        .map_or(0, |m| m + 1)
+}
+
+pub(super) fn reach(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Reach> {
+    let floor = modal_floor(laid, index);
+    let modal = floor.checked_sub(1);
     // A non-modal overlay's root is only where its content is anchored: it is the viewport or the
     // anchor's rect, not something drawn, so a press that misses the content goes on through it.
     let transparent = |i: usize| laid.nodes[i].parent.is_none() && matches!(index.get(&laid.nodes[i].id), Some(Node::Overlay(_)));
@@ -72,7 +76,7 @@ pub(super) fn reach(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeI
     }
 }
 
-fn control_of(node: &Node) -> Option<Control> {
+pub(super) fn control_of(node: &Node) -> Option<Control> {
     match node {
         Node::Button(_) => Some(Control::Button),
         Node::Toggle(_) => Some(Control::Toggle),

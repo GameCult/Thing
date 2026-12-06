@@ -49,6 +49,7 @@ impl Theme {
             ("thing.control.text", 0xeeeef4ff),
             ("thing.control.disabled", 0x3a3a48ff),
             ("thing.plot.mark", 0x7c9cffff),
+            ("thing.focus", 0xb4befeff),
         ]
         .into_iter()
         .map(|(name, hex)| (name.to_string(), rgba(hex)))

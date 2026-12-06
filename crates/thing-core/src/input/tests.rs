@@ -195,6 +195,7 @@ impl Rig {
     /// The frame the user sees: layout, then render over the scroll offsets, drafts and node states.
     fn draw(&mut self) {
         self.laid = layout(&self.tree, &self.frame(), &mut measure(self.metrics)).expect("lays out");
+        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll);
         let states = self.commands.view(&self.surface);
         let theme = Theme::std();
         let input = RenderInput {
@@ -203,7 +204,7 @@ impl Rig {
             viewport: viewport(self.metrics),
             scroll: &self.scroll,
             theme: &theme,
-            session: Session::new(&self.drafts, &states),
+            session: Session::new(&self.drafts, &states).with_focus(self.input.focus_view()),
         };
         self.rendered = render(&self.tree, &self.laid, &input, &mut measure(self.metrics));
     }
@@ -956,4 +957,179 @@ fn a_wheel_scrolls_the_horizontal_axis_by_its_own_delta() {
         rig.send(wheel(over, (-2.0, 0.0), WheelUnit::Units));
         assert_eq!(rig.offset("pane"), Some((6.0 * k, 4.0 * k)), "{mode:?}");
     }
+}
+
+fn tab(shift: bool) -> InputEvent {
+    InputEvent::Key {
+        key: crate::input::Key::Tab,
+        modifiers: Modifiers { shift, ..mods() },
+        repeat: false,
+    }
+}
+
+#[test]
+fn focus_order_follows_laid_order_respects_modal_floor_and_includes_empty_scrollers() {
+    // controls_surface: a, b, flag, level
+    for mode in MODES {
+        let rig = Rig::new(Port::new(), &controls_surface(), mode);
+        let order: Vec<_> = rig.input.focus().order().iter().map(|id| id.as_str()).collect();
+        assert_eq!(order, ["a", "b", "flag", "level"], "{mode:?}");
+    }
+
+    // nested_surface: inner scroller has no focusables under it (stop), outer has inner (not a stop)
+    let rig = Rig::new(Port::new(), &nested_surface(), MODES[0]);
+    let order: Vec<_> = rig.input.focus().order().iter().map(|id| id.as_str()).collect();
+    assert_eq!(order, ["inner"]);
+
+    // rows_surface: pane has focusable buttons under it, so pane is NOT a stop
+    let rig = Rig::new(feed(), &rows_surface(), MODES[0]);
+    let order: Vec<_> = rig.input.focus().order().iter().map(|id| id.as_str()).collect();
+    assert_eq!(order.len(), 21);
+    assert_eq!(order.first().copied(), Some(row_id("item-0000", "row").as_str()));
+    assert_eq!(order.last().copied(), Some("below"));
+
+    // modal_surface: order only includes nodes >= hit::modal_floor
+    let rig = Rig::new(Port::new(), &modal_surface(), MODES[0]);
+    let order: Vec<_> = rig.input.focus().order().iter().map(|id| id.as_str()).collect();
+    assert_eq!(order, ["confirm"]);
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("confirm"));
+
+    // Non-overflowing Overflow::Scroll box (max_scroll == (0, 0)) is NOT a focus stop.
+    let fit_scroll = surface(
+        column("root", None, Overflow::Visible, vec![column("fit", Some((160.0, 80.0)), Overflow::Scroll, vec![fixed("small", 40.0, 20.0)])]),
+        vec![],
+    );
+    let rig = Rig::new(Port::new(), &fit_scroll, MODES[0]);
+    assert!(rig.input.focus().order().is_empty());
+
+    // Horizontal-only empty scroller (max_scroll.0 > 0, max_scroll.1 == 0) IS a focus stop.
+    let horiz_scroll = surface(
+        column("root", None, Overflow::Visible, vec![column("h", Some((160.0, 80.0)), Overflow::Scroll, vec![fixed("wide", 400.0, 40.0)])]),
+        vec![],
+    );
+    let rig = Rig::new(Port::new(), &horiz_scroll, MODES[0]);
+    assert_eq!(rig.input.focus().order().iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["h"]);
+}
+
+#[test]
+fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
+    let mut b_disabled = button("b", "go", 160.0, 48.0);
+    if let Node::Button(btn) = &mut b_disabled {
+        btn.enabled = BoolSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+                key: RecordKey::new("flag"),
+            }),
+            member: path(&["Enabled"]),
+            format: None,
+        });
+    }
+    let doc = surface(
+        indented("root", vec![button("a", "go", 160.0, 48.0), b_disabled, button("c", "go", 160.0, 48.0)]),
+        vec![decl("go", &[])],
+    );
+    let mut port = Port::new();
+    let flag_addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+        key: RecordKey::new("flag"),
+    };
+    let put_enabled = |port: &mut Port, enabled: bool| {
+        let value = StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]);
+        let record = Record::State { schema: flag_addr.schema.clone(), value };
+        port.records.insert(flag_addr.clone(), Entry { address: flag_addr.clone(), record });
+    };
+    put_enabled(&mut port, true);
+    let mut rig = Rig::new(port, &doc, MODES[0]);
+    assert_eq!(rig.input.focus().order().iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+
+    // Focus b via Tab twice
+    rig.send(tab(false));
+    rig.send(tab(false));
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("b"));
+
+    // Disable b and rebind: b leaves order, but keeps focus until the next traversal
+    put_enabled(&mut rig.state, false);
+    let limits = Limits::default();
+    let resolved = resolve(&doc, &rig.state, &limits).tree.unwrap();
+    let mut binder = Binder::new(limits);
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    assert_eq!(rig.input.focus().order().iter().map(|id| id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("b"));
+
+    // Shift+Tab when unfocused lands on the last stop ("c").
+    let mut rig0 = Rig::new(Port::new(), &surface(indented("root", vec![button("a", "go", 160.0, 48.0), button("c", "go", 160.0, 48.0)]), vec![decl("go", &[])]), MODES[0]);
+    rig0.send(tab(true));
+    assert_eq!(rig0.input.focus().node().map(|n| n.as_str()), Some("c"));
+
+    // Next Tab steps from b's laid position forward to c; Shift+Tab from disabled b goes to a.
+    rig.send(tab(false));
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("c"));
+
+    put_enabled(&mut rig.state, true);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    rig.send(tab(true));
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("b"));
+    put_enabled(&mut rig.state, false);
+    let resolved = resolve(&doc, &rig.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig.state, &mut rig.ledger);
+    rig.tree = binder.tree(&rig.surface).unwrap().clone();
+    rig.draw();
+    rig.send(tab(true));
+    assert_eq!(rig.input.focus().node().map(|n| n.as_str()), Some("a"));
+
+    // Disabled first button ("a") wrapping backward on Shift+Tab lands on last ("c").
+    let mut a_disabled = button("a", "go", 160.0, 48.0);
+    if let Node::Button(btn) = &mut a_disabled {
+        btn.enabled = BoolSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+                key: RecordKey::new("flag"),
+            }),
+            member: path(&["Enabled"]),
+            format: None,
+        });
+    }
+    let doc_a = surface(
+        indented("root", vec![a_disabled, button("c", "go", 160.0, 48.0)]),
+        vec![decl("go", &[])],
+    );
+    let mut port_a = Port::new();
+    put_enabled(&mut port_a, true);
+    let mut rig_a = Rig::new(port_a, &doc_a, MODES[0]);
+    rig_a.send(tab(false));
+    assert_eq!(rig_a.input.focus().node().map(|n| n.as_str()), Some("a"));
+    put_enabled(&mut rig_a.state, false);
+    let resolved = resolve(&doc_a, &rig_a.state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(resolved, &mut rig_a.state, &mut rig_a.ledger);
+    rig_a.tree = binder.tree(&rig_a.surface).unwrap().clone();
+    rig_a.draw();
+    rig_a.send(tab(true));
+    assert_eq!(rig_a.input.focus().node().map(|n| n.as_str()), Some("c"));
+}
+
+#[test]
+fn slider_press_ignores_zero_width_track_and_nan_x() {
+    let slider = Node::Slider(SliderNode { common: common("level"), min: 0.0, max: 100.0, step: 10.0, value: lit_number(0.0), commit: command("set") });
+    let zero_doc = surface(column("root", Some((0.0, 40.0)), Overflow::Visible, vec![slider]), vec![decl("set", &["level"])]);
+    let mut zero_rig = Rig::new(Port::new(), &zero_doc, MODES[0]);
+    zero_rig.click((0.0, 5.0));
+    assert!(zero_rig.draft("level").is_none());
+    assert!(zero_rig.minted().is_empty());
+
+    let mut rig = Rig::new(Port::new(), &lone_slider(0.0, 100.0, 10.0), MODES[0]);
+    let y = rig.rect("level").y + 0.5;
+    rig.click((f32::NAN, y));
+    assert!(rig.draft("level").is_none());
+    assert!(rig.minted().is_empty());
 }

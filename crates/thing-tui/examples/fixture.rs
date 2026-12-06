@@ -2,11 +2,11 @@
 //!
 //!     cargo run -p thing-tui --example fixture -- f01-swarm-dashboard
 //!
-//! Quit with q or Ctrl+C. The loop is the host's, and so is the clock: the host reads the time,
+//! Quit with Ctrl+Q or Ctrl+C. The loop is the host's, and so is the clock: the host reads the time,
 //! the terminal size and the terminal's events, lends core its state port and ids, and draws what
 //! core hands back through `paint`, `diff` and `Terminal`. Core awaits nothing and reads no clock.
-//! Core routes the pointer: a click on a Button mints its command, a wheel scrolls, a drag on a
-//! Slider writes its draft. Keys are not routed yet. A resize is read as the next frame's viewport.
+//! Core routes the pointer and keyboard: a click or key on a Button mints its command, a wheel or
+//! key scrolls, a drag or key on a Slider writes its draft, Tab moves focus. A resize is read as the next frame's viewport.
 
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,8 +36,7 @@ fn now() -> Timestamp {
 /// The host's own key for leaving; core has no notion of quitting.
 fn quits(events: &[InputEvent]) -> bool {
     events.iter().any(|event| match event {
-        InputEvent::Key { key: Key::Char('c'), modifiers, .. } => modifiers.ctrl,
-        InputEvent::Key { key: Key::Char('q'), modifiers, .. } => !modifiers.ctrl && !modifiers.alt,
+        InputEvent::Key { key: Key::Char('c' | 'q'), modifiers, .. } => modifiers.ctrl,
         _ => false,
     })
 }

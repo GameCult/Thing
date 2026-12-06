@@ -11,7 +11,7 @@ use thing_core::input::Drafts;
 use thing_core::layout::{LaidTree, LayoutFrame, Measure, Metrics, Run, layout};
 use thing_core::port::{Address, Change, Entry, Ledger, Record};
 use thing_core::text::CellMeasure;
-use thing_core::render::{Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, balanced, clamp, render};
+use thing_core::render::{FocusView, Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, balanced, clamp, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_testkit::build::*;
@@ -1420,6 +1420,10 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
 // ---- the session: drafts and node states draw over the bound tree ---------------------------
 
 fn session_text(fixture: Fixture, drafts: &Drafts, states: &NodeStates) -> (String, Rendered) {
+    session_text_with_focus(fixture, drafts, states, None)
+}
+
+fn session_text_with_focus(fixture: Fixture, drafts: &Drafts, states: &NodeStates, focus: Option<FocusView<'_>>) -> (String, Rendered) {
     let set = fixture.load();
     let mut state = MemState::from_fixture(fixture);
     state::script(fixture, &mut state);
@@ -1428,7 +1432,7 @@ fn session_text(fixture: Fixture, drafts: &Drafts, states: &NodeStates) -> (Stri
     let laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
     let theme = Theme::std();
     let none = ScrollOffsets::default();
-    let input = RenderInput { session: Session::new(drafts, states), ..input(&frame, &none, &theme) };
+    let input = RenderInput { session: Session::new(drafts, states).with_focus(focus), ..input(&frame, &none, &theme) };
     let rendered = render(&tree, &laid, &input, &mut *measure(&frame));
     (format!("surface {} viewport 800x600 scale 1 pixels\n{}", set.surfaces[0].record_key(), text_form(&rendered)), rendered)
 }
@@ -1532,4 +1536,25 @@ fn a_denied_mark_draws_one_error_stroke_over_the_marked_node() {
         _ => None,
     });
     assert_eq!(stroke, Some(button));
+}
+
+#[test]
+fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
+    let drafts = Drafts::new();
+    let states = NodeStates::default();
+    let enabled = nid("enabled");
+    let (text_f04, drawn_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: true }));
+    golden::check(&golden_dir(), "render-f04-form-focus.txt", text_f04.as_bytes());
+    let (_, hidden_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: false }));
+    let (_, plain_f04) = session_text(Fixture::F04Form, &drafts, &states);
+    assert_eq!(hidden_f04.commands, plain_f04.commands);
+    assert_ne!(drawn_f04.commands, plain_f04.commands);
+
+    let confirm = nid("confirm");
+    let (text_f05, drawn_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: true }));
+    golden::check(&golden_dir(), "render-f05-modal-overlay-focus.txt", text_f05.as_bytes());
+    let (_, hidden_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: false }));
+    let (_, plain_f05) = session_text(Fixture::F05ModalOverlay, &drafts, &states);
+    assert_eq!(hidden_f05.commands, plain_f05.commands);
+    assert_ne!(drawn_f05.commands, plain_f05.commands);
 }
