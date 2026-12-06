@@ -817,3 +817,238 @@ fn focus_visible_pointer_tab_and_window_focus() {
     let stray_up = s_host.frame(vec![up((track.x + 0.5 * track.w, track.y + 0.5))]);
     assert!(stray_up.outbound.is_empty());
 }
+
+fn bound_flag(key: &str, field: &str) -> BoolSource {
+    BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.flags.v1"),
+            key: RecordKey::new(key),
+        }),
+        member: path(&[field]),
+        format: None,
+    })
+}
+
+#[test]
+fn nested_modal_trap_preserves_outer_opener_and_restores_across_dismissals() {
+    let mut other_btn = button("other_btn", "go", 160.0, 48.0);
+    let mut main_btn = button("main_btn", "go", 160.0, 48.0);
+    if let Node::Button(b) = &mut main_btn {
+        b.common.visible = bound_flag("nested", "MainVis");
+    }
+    let mut m1_a = button("m1_a", "go", 160.0, 48.0);
+    if let Node::Button(b) = &mut m1_a {
+        b.common.visible = bound_flag("nested", "M1aVis");
+    }
+    let mut m1_b = button("m1_b", "go", 160.0, 48.0);
+    if let Node::Button(b) = &mut m1_b {
+        b.common.visible = bound_flag("nested", "M1bVis");
+    }
+    let mut m2 = overlay(
+        "m2",
+        true,
+        vec![column("m2_dialog", Some((120.0, 60.0)), Overflow::Visible, vec![button("m2_btn", "go", 120.0, 48.0)])],
+    );
+    if let Node::Overlay(o) = &mut m2 {
+        o.common.visible = bound_flag("nested", "M2Open");
+    }
+    let mut m1 = overlay(
+        "m1",
+        true,
+        vec![column("m1_dialog", Some((160.0, 120.0)), Overflow::Visible, vec![m1_a, m1_b, m2])],
+    );
+    if let Node::Overlay(o) = &mut m1 {
+        o.common.visible = bound_flag("nested", "M1Open");
+    }
+    // Keep other_btn always visible; make it easy to check its rect.
+    if let Node::Button(b) = &mut other_btn {
+        b.common.visible = lit_bool(true);
+    }
+
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![other_btn, main_btn, m1]),
+        vec![decl("go", &[]), decl("dismiss", &[])],
+    );
+    let addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flags.v1"),
+        key: RecordKey::new("nested"),
+    };
+    let set_flags_vis = |state: &mut MemState, m1_open: bool, m2_open: bool, main_vis: bool, m1a_vis: bool, m1b_vis: bool| {
+        state.put_value(
+            addr.clone(),
+            StateValue::Record(vec![
+                ("M1Open".into(), StateValue::Bool(m1_open)),
+                ("M2Open".into(), StateValue::Bool(m2_open)),
+                ("MainVis".into(), StateValue::Bool(main_vis)),
+                ("M1aVis".into(), StateValue::Bool(m1a_vis)),
+                ("M1bVis".into(), StateValue::Bool(m1b_vis)),
+            ]),
+        );
+    };
+    let set_flags = |state: &mut MemState, m1_open: bool, m2_open: bool, main_vis: bool, m1b_vis: bool| {
+        set_flags_vis(state, m1_open, m2_open, main_vis, true, m1b_vis);
+    };
+
+    let mut s_root = MemState::new();
+    set_flags(&mut s_root, false, false, true, true);
+    let rig_root = placement(s_root, &doc, MODES[0]);
+
+    let mut s_m1 = MemState::new();
+    set_flags(&mut s_m1, true, false, true, true);
+    let rig_m1 = placement(s_m1, &doc, MODES[0]);
+
+    let mut s_m2 = MemState::new();
+    set_flags(&mut s_m2, true, true, true, true);
+    let rig_m2 = placement(s_m2, &doc, MODES[0]);
+
+    let mut state = MemState::new();
+    set_flags(&mut state, false, false, true, true);
+    let mut host = Host::new(state, &doc, MODES[0]);
+
+    // 1. Focus main_btn (second Tab), open M1 -> m1_a, Tab -> m1_b, open M2 -> m2_btn.
+    host.frame(vec![key(Key::Tab)]);
+    let at_main = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&at_main)[0], rig_root.rect("main_btn")));
+
+    set_flags(&mut host.state, true, false, true, true);
+    let in_m1_a = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&in_m1_a)[0], rig_m1.rect("m1_a")));
+    let in_m1_b = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&in_m1_b)[0], rig_m1.rect("m1_b")));
+
+    set_flags(&mut host.state, true, true, true, true);
+    let in_m2 = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&in_m2)[0], rig_m2.rect("m2_btn")));
+
+    // 2. Close M2 while M1 remains open: restores m1_b (not m1_a!).
+    set_flags(&mut host.state, true, false, true, true);
+    let back_m1_b = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&back_m1_b)[0], rig_m1.rect("m1_b")));
+
+    // 3. Close M1: restores main_btn (not None!).
+    set_flags(&mut host.state, false, false, true, true);
+    let back_main = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&back_main)[0], rig_root.rect("main_btn")));
+
+    // 4. Close outer M1 directly while M2 is open (both close at once): restores main_btn.
+    set_flags(&mut host.state, true, false, true, true);
+    host.frame(vec![]);
+    host.frame(vec![key(Key::Tab)]);
+    set_flags(&mut host.state, true, true, true, true);
+    assert!(rect_approx(focus_rings(&host.frame(vec![]))[0], rig_m2.rect("m2_btn")));
+    set_flags(&mut host.state, false, true, true, true);
+    let closed_both = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&closed_both)[0], rig_root.rect("main_btn")));
+
+    // 5. Saved opener vanishes while nested modal is open: falls back to first stop in remaining scope.
+    set_flags(&mut host.state, true, false, true, true);
+    host.frame(vec![]);
+    host.frame(vec![key(Key::Tab)]);
+    set_flags(&mut host.state, true, true, true, true);
+    host.frame(vec![]);
+    // Hide m1_b while M2 is open, then close M2 -> falls back to m1_a.
+    set_flags(&mut host.state, true, false, true, false);
+    let fallback_m1 = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&fallback_m1)[0], rig_m1.rect("m1_a")));
+    // Hide main_btn while M1 is open, then close M1 -> falls back to other_btn.
+    set_flags(&mut host.state, false, false, false, false);
+    let fallback_root = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&fallback_root)[0], rig_root.rect("other_btn")));
+
+    // 6. Opening modal with no root focus returns to no focus on close; empty M1 gaining a stop while M2 is open focuses M1's first stop on M2 close.
+    let mut idle_state = MemState::new();
+    set_flags(&mut idle_state, false, false, true, true);
+    let mut idle_host = Host::new(idle_state, &doc, MODES[0]);
+    assert_eq!(focus_rings(&idle_host.frame(vec![])), vec![]);
+    set_flags_vis(&mut idle_host.state, true, false, true, false, false);
+    assert_eq!(focus_rings(&idle_host.frame(vec![])), vec![]);
+    set_flags_vis(&mut idle_host.state, true, true, true, false, false);
+    assert!(rect_approx(focus_rings(&idle_host.frame(vec![]))[0], rig_m2.rect("m2_btn")));
+    set_flags_vis(&mut idle_host.state, true, false, true, true, false);
+    assert!(rect_approx(focus_rings(&idle_host.frame(vec![]))[0], rig_m1.rect("m1_a")));
+    set_flags(&mut idle_host.state, false, false, true, true);
+    assert_eq!(focus_rings(&idle_host.frame(vec![])), vec![]);
+
+    // 7. Surface switch while modal is open clears trap stack so new surface doesn't restore stale opener.
+    let mut alt = surface(
+        column("root", None, Overflow::Visible, vec![button("main_btn", "go", 160.0, 48.0)]),
+        vec![decl("go", &[])],
+    );
+    alt.label = seg("alt");
+    idle_host.state.put(&alt.provider_id, &alt);
+    set_flags(&mut idle_host.state, false, false, true, true);
+    idle_host.frame(vec![key(Key::Tab)]);
+    idle_host.frame(vec![key(Key::Tab)]); // main_btn focused
+    set_flags(&mut idle_host.state, true, false, true, true);
+    idle_host.frame(vec![]); // M1 open with main_btn saved on trap stack
+    idle_host.core.show(alt.provider_id.clone(), RecordKey::new(alt.record_key()));
+    assert_eq!(focus_rings(&idle_host.frame(vec![])), vec![]);
+}
+
+#[test]
+fn disabled_then_removed_fallback_moves_to_nearest_stop() {
+    let mut a = button("a", "go", 160.0, 48.0);
+    if let Node::Button(btn) = &mut a {
+        btn.enabled = bound_flag("disp", "AEn");
+        btn.common.visible = bound_flag("disp", "AVis");
+    }
+    let mut b = button("b", "go", 160.0, 48.0);
+    if let Node::Button(btn) = &mut b {
+        btn.enabled = bound_flag("disp", "BEn");
+        btn.common.visible = bound_flag("disp", "BVis");
+    }
+    let doc = surface(
+        indented("root", vec![a, b, button("c", "go", 160.0, 48.0)]),
+        vec![decl("go", &[])],
+    );
+    let addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flags.v1"),
+        key: RecordKey::new("disp"),
+    };
+    let set_disp = |state: &mut MemState, a_en: bool, a_vis: bool, b_en: bool, b_vis: bool| {
+        state.put_value(
+            addr.clone(),
+            StateValue::Record(vec![
+                ("AEn".into(), StateValue::Bool(a_en)),
+                ("AVis".into(), StateValue::Bool(a_vis)),
+                ("BEn".into(), StateValue::Bool(b_en)),
+                ("BVis".into(), StateValue::Bool(b_vis)),
+            ]),
+        );
+    };
+    let mut rig_state = MemState::new();
+    set_disp(&mut rig_state, true, true, true, true);
+    let rig = placement(rig_state, &doc, MODES[0]);
+
+    // Case 1: focus b between a and c, disable b on frame N (stays focused), hide b on frame N+1 -> falls back to a.
+    let mut state = MemState::new();
+    set_disp(&mut state, true, true, true, true);
+    let mut host = Host::new(state, &doc, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+    let at_b = host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&at_b)[0], rig.rect("b")));
+
+    set_disp(&mut host.state, true, true, false, true);
+    let still_b = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&still_b)[0], rig.rect("b")));
+
+    set_disp(&mut host.state, true, true, false, false);
+    let fallback_a = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&fallback_a)[0], rig.rect("a")));
+
+    // Case 2: focus first stop a, disable a on frame N, hide a on frame N+1 -> falls back forward to c (since b is hidden).
+    set_disp(&mut host.state, false, true, false, false);
+    let still_a = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&still_a)[0], rig.rect("a")));
+
+    let mut rig_c_state = MemState::new();
+    set_disp(&mut rig_c_state, false, false, false, false);
+    let rig_c = placement(rig_c_state, &doc, MODES[0]);
+
+    set_disp(&mut host.state, false, false, false, false);
+    let fallback_c = host.frame(vec![]);
+    assert!(rect_approx(focus_rings(&fallback_c)[0], rig_c.rect("c")));
+}

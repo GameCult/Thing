@@ -16,10 +16,11 @@ pub(crate) struct Focus {
     node: Option<NodeId>,
     visible: bool,
     window: bool,
-    opener: Option<NodeId>,
     order: Vec<NodeId>,
-    /// Active overlay trap root from the previous reconcile (`None` when the whole surface is in scope).
-    trap: Option<NodeId>,
+    /// Laid node ids in scope from the previous reconcile (used to locate a focused node absent from `order`).
+    prev_scope: Vec<NodeId>,
+    /// Active modal trap stack `(trap_root, saved_opener)` from outermost to innermost.
+    traps: Vec<(NodeId, Option<NodeId>)>,
     /// True after a keyboard or reconcile move until the next `reconcile` brings it into view.
     reveal: bool,
 }
@@ -30,9 +31,9 @@ impl Default for Focus {
             node: None,
             visible: false,
             window: true,
-            opener: None,
             order: Vec::new(),
-            trap: None,
+            prev_scope: Vec::new(),
+            traps: Vec::new(),
             reveal: false,
         }
     }
@@ -42,9 +43,9 @@ impl Focus {
     pub(crate) fn clear(&mut self) {
         self.node = None;
         self.visible = false;
-        self.opener = None;
         self.order.clear();
-        self.trap = None;
+        self.prev_scope.clear();
+        self.traps.clear();
         self.reveal = false;
     }
 
@@ -109,40 +110,59 @@ impl Focus {
         self.set(Some(next), true);
     }
 
+    fn restore_or_first(&mut self, opener: Option<NodeId>, in_scope: impl Fn(&NodeId) -> bool, force_first: bool) {
+        if let Some(op) = opener.as_ref().filter(|id| in_scope(id)).cloned() {
+            self.set(Some(op), true);
+        } else if opener.is_some() || force_first {
+            let first = self.order.first().cloned();
+            let show = first.is_some();
+            self.set(first, show);
+        } else {
+            self.set(None, false);
+        }
+    }
+
     /// Reconcile focus after layout and before render: rebuild the scoped traversal order, handle
     /// trap entry/exit, fall back if the focused id vanished, and reveal the focused rect.
     pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
         let index = tree.index();
         let floor = hit::modal_floor(laid, &index);
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
-        let order = compute_order(tree, laid, &index, floor);
-        let prev_order = std::mem::replace(&mut self.order, order);
+        self.order = compute_order(tree, laid, &index, floor);
+        let scope: Vec<NodeId> = laid.nodes[floor..].iter().map(|n| n.id.clone()).collect();
+        let prev_scope = std::mem::replace(&mut self.prev_scope, scope);
 
-        let in_scope = |id: &NodeId| laid.nodes[floor..].iter().any(|n| &n.id == id);
+        let in_scope = |id: &NodeId| self.prev_scope.iter().any(|n| n == id);
 
-        if trap.is_some() && trap != self.trap {
-            if self.node.as_ref().is_none_or(|id| !in_scope(id)) {
-                self.opener = self.node.take();
-                let first = self.order.first().cloned();
-                let show = first.is_some();
-                self.set(first, show);
+        match trap {
+            Some(t) => {
+                if let Some(pos) = self.traps.iter().position(|(root, _)| root == &t) {
+                    if pos + 1 < self.traps.len() {
+                        let opener = self.traps.drain(pos + 1..).next().and_then(|(_, op)| op);
+                        self.restore_or_first(opener, in_scope, true);
+                    }
+                } else {
+                    self.traps.push((t, self.node.take()));
+                    let first = self.order.first().cloned();
+                    let show = first.is_some();
+                    self.set(first, show);
+                }
             }
-        } else if trap.is_none() && self.trap.is_some()
-            && let Some(op) = self.opener.take()
-            && in_scope(&op)
-        {
-            self.set(Some(op), true);
+            None if !self.traps.is_empty() => {
+                let opener = self.traps.drain(..).next().and_then(|(_, op)| op);
+                self.restore_or_first(opener, in_scope, false);
+            }
+            None => {}
         }
-        self.trap = trap;
 
         if let Some(current) = self.node.as_ref()
             && !in_scope(current)
         {
-            let fallback = prev_order.iter().position(|id| id == current).and_then(|pos| {
-                prev_order[..pos]
+            let fallback = prev_scope.iter().position(|id| id == current).and_then(|pos| {
+                prev_scope[..pos]
                     .iter()
                     .rev()
-                    .chain(prev_order[pos + 1..].iter())
+                    .chain(prev_scope[pos..].iter().skip(1))
                     .find(|id| self.order.contains(id))
                     .cloned()
             });
