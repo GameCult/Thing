@@ -77,7 +77,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
             ..style()
         },
         paint: Paint {
-            background: Some(ColorRef::Token(TokenName { name: "thing.surface".into() })),
+            background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
             border: None,
             radius: 0.0,
         },
