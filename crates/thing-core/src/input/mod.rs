@@ -4,7 +4,8 @@
 //! a draft or a scroll offset.
 
 mod chooser;
-pub(crate) mod drafts;
+pub mod drafts;
+mod edit;
 pub mod event;
 mod focus;
 mod hit;
@@ -16,6 +17,7 @@ mod session;
 mod tests;
 
 pub use drafts::{Drafts, current};
+pub(crate) use edit::shown;
 pub use event::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 pub(crate) use pointer::{Input, Owners, Seen};
 #[cfg(test)]

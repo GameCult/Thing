@@ -151,12 +151,14 @@ impl<'a> Painter<'a> {
         let id = &n.common.id;
         let inner = control.content;
         self.chrome(id, rect, control.form);
-        let (content, token) = match self.shown_text(id, Field::Initial).filter(|t| !t.is_empty()) {
-            Some(initial) => (initial, "thing.text"),
-            None => match self.shown_text(id, Field::Placeholder) {
+        let initial = crate::input::shown(self.tree, self.input.session.drafts, id);
+        let (content, token) = if !initial.is_empty() {
+            (initial, "thing.text")
+        } else {
+            match self.shown_text(id, Field::Placeholder) {
                 Some(placeholder) => (placeholder, "thing.text.placeholder"),
                 None => return,
-            },
+            }
         };
         self.draw_text(id, &content, token, n.multiline, if n.multiline { None } else { Some(1) }, inner, inner.h, text);
     }

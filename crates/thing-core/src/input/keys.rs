@@ -1,10 +1,11 @@
 //! Keyboard routing against the seen frame: Tab traversal, Escape dismissal, key activation on
 //! the focused control, Slider stepping and key scrolling through `ScrollOffsets`.
 
-use thing_contract::{InputValue, Node, NumberValue};
+use thing_contract::{InputValue, Node, NodeId, NumberValue};
 
 use super::chooser;
 use super::drafts::current;
+use super::edit::{self, Dir, Op, Unit};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
@@ -26,24 +27,17 @@ pub(super) fn key(
     owners: &mut Owners<'_>,
     now: Timestamp,
 ) -> Vec<Diagnostic> {
-    if modifiers.ctrl || modifiers.meta {
-        return Vec::new();
-    }
-    if modifiers.alt {
-        if !modifiers.shift
-            && key == Key::Down
-            && session.is_none()
-            && !repeat
-            && let Some(focused) = focus.node().cloned()
-            && matches!(seen.tree.index().get(&focused).copied(), Some(Node::Select(_)))
-        {
-            return chooser::open(session, focused, seen, owners);
-        }
-        return Vec::new();
-    }
+    let surface = seen.tree.resolved().document().record_key();
     let index = seen.tree.index();
+    if let Some(focused) = focus.node()
+        && matches!(index.get(focused).copied(), Some(Node::TextInput(_)))
+        && owners.drafts.edit(&surface, focused).is_some_and(|e| e.compose.is_some())
+    {
+        return Vec::new();
+    }
+    let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let floor = hit::modal_floor(seen.laid, &index);
-    if key == Key::Escape {
+    if !has_cmd_mod && key == Key::Escape {
         if session.is_some() {
             if !repeat {
                 *session = None;
@@ -59,12 +53,21 @@ pub(super) fn key(
         }
         return Vec::new();
     }
-    if key == Key::Tab {
+    if !has_cmd_mod && key == Key::Tab {
         *session = None;
+        let old = focus.node().cloned();
         focus.step(modifiers.shift, seen.laid);
+        if let Some(old) = old
+            && focus.node() != Some(&old)
+        {
+            owners.drafts.end_compose(&surface, &old);
+        }
         return Vec::new();
     }
     if session.is_some() {
+        if has_cmd_mod {
+            return Vec::new();
+        }
         return chooser::key(session, key, repeat, seen, owners, now);
     }
     let Some(focused) = focus.node().cloned() else {
@@ -74,14 +77,14 @@ pub(super) fn key(
         return Vec::new();
     };
     match node {
-        Node::Button(_) if matches!(key, Key::Enter | Key::Char(' ')) => {
+        Node::Button(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
             if repeat {
                 return Vec::new();
             }
             let act = Activation { node: focused, kind: ActivationKind::Press };
             owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
         }
-        Node::Toggle(_) if matches!(key, Key::Enter | Key::Char(' ')) => {
+        Node::Toggle(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
             if repeat {
                 return Vec::new();
             }
@@ -89,10 +92,11 @@ pub(super) fn key(
             owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
         }
         Node::Slider(slider)
-            if matches!(
-                key,
-                Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
-            ) =>
+            if !has_cmd_mod
+                && matches!(
+                    key,
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
+                ) =>
         {
             if repeat {
                 return Vec::new();
@@ -121,29 +125,105 @@ pub(super) fn key(
             let act = Activation { node: focused, kind: ActivationKind::Change(InputValue::Number(NumberValue { value })) };
             owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
         }
-        Node::Select(_) if matches!(key, Key::Enter | Key::Char(' ') | Key::Down) => {
+        Node::Select(_)
+            if !modifiers.ctrl
+                && !modifiers.meta
+                && ((!modifiers.alt && matches!(key, Key::Enter | Key::Char(' ') | Key::Down))
+                    || (modifiers.alt && !modifiers.shift && key == Key::Down)) =>
+        {
             if repeat {
                 return Vec::new();
             }
             chooser::open(session, focused, seen, owners)
         }
-        Node::TextInput(input) if !input.multiline && key == Key::Enter => {
-            if repeat {
+        Node::TextInput(input) => {
+            if let Some(said) = text_input_key(focus, key, modifiers, repeat, input.multiline, &focused, seen, owners, now) {
+                return said;
+            }
+            if has_cmd_mod {
                 return Vec::new();
             }
-            let act = Activation { node: focused, kind: ActivationKind::Submit };
-            owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
+            scroll_focused(key, floor, &focused, seen, owners)
         }
         _ => {
-            let Some((axis, mv)) = scroll_move(key, line_px(seen)) else {
+            if has_cmd_mod {
                 return Vec::new();
-            };
-            if let Some(pos) = seen.laid.nodes[floor..].iter().position(|n| n.id == focused) {
-                scroll_along(floor + pos, axis, mv, seen.laid, owners.scroll);
             }
-            Vec::new()
+            scroll_focused(key, floor, &focused, seen, owners)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_input_key(
+    focus: &mut Focus,
+    key: Key,
+    modifiers: Modifiers,
+    repeat: bool,
+    multiline: bool,
+    focused: &NodeId,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+) -> Option<Vec<Diagnostic>> {
+    let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    let is_submit = if multiline {
+        key == Key::Enter && (modifiers.ctrl || modifiers.meta) && !modifiers.alt
+    } else {
+        key == Key::Enter && !has_cmd_mod
+    };
+    if is_submit {
+        focus.show_visible();
+        if repeat {
+            return Some(Vec::new());
+        }
+        let act = Activation { node: focused.clone(), kind: ActivationKind::Submit };
+        return Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger));
+    }
+    if multiline && key == Key::Enter && !has_cmd_mod {
+        focus.show_visible();
+        edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n"));
+        return Some(Vec::new());
+    }
+    let op = match key {
+        Key::Char('a' | 'A') if (modifiers.ctrl || modifiers.meta) && !modifiers.alt => Op::SelectAll,
+        Key::Backspace if !modifiers.meta => Op::Backspace { word: modifiers.ctrl || modifiers.alt },
+        Key::Delete if !modifiers.meta => Op::Delete { word: modifiers.ctrl || modifiers.alt },
+        Key::Left if !modifiers.meta => Op::Move {
+            unit: if modifiers.ctrl || modifiers.alt { Unit::Word } else { Unit::Cluster },
+            dir: Dir::Backward,
+            extend: modifiers.shift,
+        },
+        Key::Right if !modifiers.meta => Op::Move {
+            unit: if modifiers.ctrl || modifiers.alt { Unit::Word } else { Unit::Cluster },
+            dir: Dir::Forward,
+            extend: modifiers.shift,
+        },
+        Key::Home if !modifiers.alt && !modifiers.meta => Op::Move {
+            unit: if modifiers.ctrl { Unit::Document } else { Unit::LineEdge },
+            dir: Dir::Backward,
+            extend: modifiers.shift,
+        },
+        Key::End if !modifiers.alt && !modifiers.meta => Op::Move {
+            unit: if modifiers.ctrl { Unit::Document } else { Unit::LineEdge },
+            dir: Dir::Forward,
+            extend: modifiers.shift,
+        },
+        _ => return None,
+    };
+    focus.show_visible();
+    edit::apply_on_node(seen.tree, owners.drafts, focused, op);
+    Some(Vec::new())
+}
+
+fn scroll_focused(key: Key, floor: usize, focused: &NodeId, seen: &Seen<'_>, owners: &mut Owners<'_>) -> Vec<Diagnostic> {
+    let Some((axis, mv)) = scroll_move(key, line_px(seen)) else {
+        return Vec::new();
+    };
+    if let Some(pos) = seen.laid.nodes[floor..].iter().position(|n| &n.id == focused) {
+        scroll_along(floor + pos, axis, mv, seen.laid, owners.scroll);
+    }
+    Vec::new()
 }
 
 fn scroll_move(key: Key, line: f32) -> Option<(usize, ScrollMove)> {

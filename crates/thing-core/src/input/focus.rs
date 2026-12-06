@@ -73,6 +73,13 @@ impl Focus {
         self.visible = visible;
     }
 
+    /// Turn on the focus ring for keyboard editing on an already-focused node.
+    pub(crate) fn show_visible(&mut self) {
+        if self.node.is_some() {
+            self.visible = true;
+        }
+    }
+
     /// Move focus one stop forward or backward in the current traversal order, wrapping at the ends.
     pub(super) fn step(&mut self, backward: bool, laid: &LaidTree) {
         if self.order.is_empty() {
@@ -124,7 +131,9 @@ impl Focus {
 
     /// Reconcile focus after layout and before render: rebuild the scoped traversal order, handle
     /// trap entry/exit, fall back if the focused id vanished, and reveal the focused rect.
-    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
+    /// Returns the previously focused node if focus moved or dropped so active composition ends.
+    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) -> Option<NodeId> {
+        let before = self.node.clone();
         let index = tree.index();
         let floor = hit::modal_floor(laid, &index);
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
@@ -175,6 +184,8 @@ impl Focus {
         {
             reveal_node(laid, floor, id, scroll);
         }
+
+        before.filter(|id| self.node.as_ref() != Some(id))
     }
 }
 

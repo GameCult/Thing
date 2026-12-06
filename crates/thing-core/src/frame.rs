@@ -151,6 +151,11 @@ impl Core {
                     }
                 } else {
                     self.binder.forget(&key, port, &mut self.ledger);
+                    self.input.cancel(&key, &mut self.drafts);
+                    self.input.clear_focus(&key, &mut self.drafts);
+                    self.input.clear_session();
+                    self.scroll = ScrollOffsets::default();
+                    self.drafts.retain(&key, &HashSet::new());
                 }
             }
             let applied = self.binder.apply(change, port, &mut self.ledger);
@@ -265,7 +270,7 @@ impl Core {
         }
         if let Some(old) = self.shown.take() {
             self.input.cancel(old.key.as_str(), &mut self.drafts);
-            self.input.clear_focus();
+            self.input.clear_focus(old.key.as_str(), &mut self.drafts);
             self.input.clear_session();
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
             self.binder.forget(old.key.as_str(), port, &mut self.ledger);
@@ -328,7 +333,7 @@ impl Core {
             let candidate = spliced.as_ref().unwrap_or(bound);
             match layout(candidate, &frame, self.measure.as_mut()) {
                 Ok(laid) => {
-                    self.input.reconcile(candidate, &laid, &mut self.scroll);
+                    self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts);
                     if spliced.is_some() && self.input.session().is_none() {
                         spliced = None;
                         continue;

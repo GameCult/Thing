@@ -6,6 +6,7 @@ use thing_contract::{BoolValue, ChoiceValue, InputValue, Node, NodeId, NumberVal
 
 use super::chooser;
 use super::drafts::{Drafts, current};
+use super::edit;
 use super::event::{InputEvent, PointerButton, WheelUnit};
 use super::focus::Focus;
 use super::hit::{Control, Reach, Target, reach, target};
@@ -112,7 +113,10 @@ impl Input {
         Self::default()
     }
 
-    pub(crate) fn clear_focus(&mut self) {
+    pub(crate) fn clear_focus(&mut self, surface: &str, drafts: &mut Drafts) {
+        if let Some(focused) = self.focus.node() {
+            drafts.end_compose(surface, focused);
+        }
         self.focus.clear();
     }
 
@@ -132,8 +136,16 @@ impl Input {
         self.session = Some(session);
     }
 
-    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
-        self.focus.reconcile(tree, laid, scroll);
+    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets, drafts: &mut Drafts) {
+        let surface = tree.resolved().document().record_key();
+        if let Some(old) = self.focus.reconcile(tree, laid, scroll) {
+            drafts.end_compose(&surface, &old);
+        }
+        if let Some(focused) = self.focus.node()
+            && !matches!(tree.index().get(focused).copied(), Some(Node::TextInput(_)))
+        {
+            drafts.set_edit(&surface, focused, None);
+        }
         if let Some(session) = &mut self.session {
             if self.focus.node() != Some(&session.owner) {
                 self.session = None;
@@ -160,8 +172,8 @@ impl Input {
         }
     }
 
-    /// Route one event: pointer, wheel, key and window-focus. Text and composition are not routed
-    /// yet, and only the primary button presses. The diagnostics are the activations' refusals.
+    /// Route one event: pointer, wheel, key, window-focus, committed text and IME composition.
+    /// Only the primary button presses. The diagnostics are the activations' refusals.
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         let surface = seen.tree.resolved().document().record_key();
         match event {
@@ -175,11 +187,30 @@ impl Input {
                 self.focus.set_window(*window);
                 if !window {
                     self.cancel(&surface, owners.drafts);
+                    if let Some(focused) = self.focus.node() {
+                        owners.drafts.end_compose(&surface, focused);
+                    }
                 }
             }
-            InputEvent::Text(_) | InputEvent::Compose { .. } | InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } => {}
+            InputEvent::Text(text) => self.text(text, seen, owners),
+            InputEvent::Compose { text, cursor } => self.compose(text, *cursor, seen, owners),
+            InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } => {}
         }
         Vec::new()
+    }
+
+    fn text(&self, text: &str, seen: &Seen<'_>, owners: &mut Owners<'_>) {
+        let Some(focused) = self.focus.node() else { return };
+        let index = seen.tree.index();
+        let Some(Node::TextInput(input)) = index.get(focused).copied() else { return };
+        edit::insert_text(seen.tree, owners.drafts, focused, input.multiline, text);
+    }
+
+    fn compose(&self, text: &str, cursor: Option<(u32, u32)>, seen: &Seen<'_>, owners: &mut Owners<'_>) {
+        let Some(focused) = self.focus.node() else { return };
+        let index = seen.tree.index();
+        let Some(Node::TextInput(_)) = index.get(focused).copied() else { return };
+        edit::compose(seen.tree, owners.drafts, focused, text, cursor);
     }
 
     fn down(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
@@ -203,10 +234,16 @@ impl Input {
         }
         let mut said = Vec::new();
         let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
+        let old_focus = self.focus.node().cloned();
         match &hit {
             Some(t) if t.control == Control::Scrim => {}
             Some(t) => self.focus.set(Some(t.node.clone()), false),
             None => self.focus.set(None, false),
+        }
+        if let Some(old) = old_focus
+            && self.focus.node() != Some(&old)
+        {
+            owners.drafts.end_compose(surface, &old);
         }
         self.pointer.press = hit.and_then(|hit| match (hit.control, index.get(&hit.node)) {
             (Control::Slider, Some(Node::Slider(slider))) => {
