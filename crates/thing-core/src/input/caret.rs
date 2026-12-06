@@ -2,7 +2,7 @@
 //! coordinates (logical px in Pixels, cells in Cells). Nothing here shapes text or re-derives scale.
 
 use super::edit::Dir;
-use crate::layout::{Metrics, Rect, Stop, TextLine};
+use crate::layout::{Metrics, Rect, Run, Stop, TextLine};
 use crate::render::device_scale;
 
 /// Caret width in text-local units: 1 cell in Cells, 1 device pixel (`1 / device_scale`) in Pixels.
@@ -60,6 +60,25 @@ fn stop_x_at_or_before(stops: &[Stop], byte: usize) -> f32 {
         .rfind(|s| (s.byte as usize) <= byte)
         .or_else(|| stops.first())
         .map_or(0.0, |s| s.x)
+}
+
+fn line_end_x(line: &TextLine) -> f32 {
+    if line.stops.last().is_some_and(|s| s.byte == line.source.1) {
+        return line.stops.last().map_or(0.0, |s| s.x);
+    }
+    match &line.run {
+        Run::Cells { text, .. } => text.width() as f32,
+        Run::Glyphs { size, .. } => {
+            let last = line.stops.last().map_or(0.0, |s| s.x);
+            let advance = if line.stops.len() >= 2 {
+                let n = line.stops.len();
+                (line.stops[n - 1].x - line.stops[n - 2].x).max(0.0)
+            } else {
+                (*size * 0.5).max(0.0)
+            };
+            last + advance
+        }
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -124,7 +143,11 @@ pub(crate) fn selection_rects(lines: &[TextLine], from: usize, to: usize) -> Vec
             continue;
         }
         let x0 = stop_x_at_or_before(&line.stops, start);
-        let x1 = stop_x_at_or_before(&line.stops, end);
+        let x1 = if end >= line.source.1 as usize {
+            line_end_x(line)
+        } else {
+            stop_x_at_or_before(&line.stops, end)
+        };
         if x1 > x0 {
             rects.push(Rect { x: x0, y: line.y, w: x1 - x0, h: line.height });
         }
@@ -205,7 +228,7 @@ mod tests {
     use thing_contract::NodeId;
 
     use super::*;
-    use crate::layout::{CellStyle, FontId, Glyph, Measure, Run, TextRequest};
+    use crate::layout::{CellStyle, FontId, Glyph, Measure, TextRequest};
     use crate::text::CellMeasure;
 
     fn layout_cells(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {

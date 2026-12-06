@@ -603,8 +603,9 @@ mod tests {
         use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
         use crate::resolve::{Limits, resolve};
         use thing_contract::{
-            BoxNode, CommandId, CommandIdRef, CommandRef, InputKind, Node, NodeCommon, Paint,
-            ProviderId, Role, SurfaceDocument, TextInputNode, TextLiteral, TextSource,
+            BoxNode, CommandDecl, CommandId, CommandIdRef, CommandRef, InputKind, Node,
+            NodeCommon, Paint, ProviderId, Role, SchemaId, SurfaceDocument, TextInputNode,
+            TextLiteral, TextSource,
         };
         use thing_testkit::build::{lit_bool, seg, style, ver};
 
@@ -638,7 +639,12 @@ mod tests {
                     submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
                 })],
             }),
-            commands: vec![],
+            commands: vec![CommandDecl {
+                id: CommandId::new("go"),
+                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
         };
         let mut port = EmptyPort;
         let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
