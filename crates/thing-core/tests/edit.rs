@@ -136,7 +136,7 @@ fn two_inputs_and_button_doc() -> SurfaceDocument {
         initial: lit_text("two"),
         submit: command("go"),
     });
-    surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"])])
+    surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"]), decl("dismiss", &[])])
 }
 
 fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Vec<Placed> {
@@ -195,6 +195,8 @@ fn type_move_select_delete_across_clusters_and_words() {
         host.frame(vec![key(Key::Left), key(Key::Delete)]);
         let sub1 = host.frame(vec![key(Key::Enter)]);
         assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: zwj.into() }), "{mode:?}");
+        complete_latest(&mut host, &sub1.outbound[0], false);
+        host.frame(vec![]);
 
         // Home then Backspace does nothing; End then Delete does nothing; Shift+Left selects ZWJ and replaces it
         let out_noop = host.frame(vec![key(Key::Home), key(Key::Backspace), key(Key::End), key(Key::Delete)]);
@@ -218,6 +220,8 @@ fn type_move_select_delete_across_clusters_and_words() {
         ]);
         let sub2 = host.frame(vec![key(Key::Enter)]);
         assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "hello, big world!".into() }), "{mode:?}");
+        complete_latest(&mut host, &sub2.outbound[0], false);
+        host.frame(vec![]);
 
         // Word move & word delete skip punctuation and spaces: Ctrl+Shift+Left from end selects "world!", Backspace removes it, Ctrl+Left moves to "big", Alt+Backspace removes "hello, "
         host.frame(vec![ctrl_shift_left, key(Key::Backspace)]);
@@ -279,6 +283,8 @@ fn compose_lifecycle_update_cancel_and_selection_replace() {
     host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
     let sub1 = host.frame(vec![key(Key::Enter)]);
     assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcd".into() }));
+    complete_latest(&mut host, &sub1.outbound[0], false);
+    host.frame(vec![]);
 
     // Select "bc" (1..3): start Compose, update Compose, committed text and selection remain untouched until Text commits
     host.frame(vec![
@@ -344,7 +350,7 @@ fn all_keys_ignored_while_composing_even_inside_modal() {
         key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
     ]);
     assert!(ignored.outbound.is_empty(), "Escape, Tab, and Ctrl+Enter must not fire while composing");
-    assert_eq!(drawn_texts(&ignored), vec!["xy".to_string(), "cancel".to_string()]);
+    assert_eq!(drawn_texts(&ignored), vec!["xy".to_string()]);
 
     // End composition -> now keys act again (Backspace deletes 'y', Ctrl+Enter submits "x")
     host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
@@ -391,6 +397,8 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     ]);
     assert_eq!(sub.outbound.len(), 1);
     assert_eq!(sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abd\n\n".into() }));
+    complete_latest(&mut host, &sub.outbound[0], false);
+    host.frame(vec![]);
 
     // Ctrl+Home / Ctrl+End / Meta+A
     host.frame(vec![
@@ -401,8 +409,8 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     ]);
     let s2 = host.frame(vec![key_mod(Key::Enter, Modifiers { meta: true, ..mods() })]);
     assert_eq!(s2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "Zabd\n\nW".into() }));
-    complete_latest(&mut host, &sub.outbound[0], false);
     complete_latest(&mut host, &s2.outbound[0], false);
+    host.frame(vec![]);
     host.frame(vec![key_mod(Key::Char('a'), Modifiers { meta: true, ..mods() }), InputEvent::Text("only".into())]);
     let s3 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
     assert_eq!(s3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "only".into() }));
