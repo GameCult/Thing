@@ -5,11 +5,13 @@ mod support;
 
 use support::*;
 use thing_contract::*;
+use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{Metrics, Rect, Run};
-use thing_core::port::{Address, Change, Entry, Record};
-use thing_core::render::RenderCommand;
+use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::port::Ledger;
+use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
@@ -17,7 +19,6 @@ use thing_testkit::build::*;
 use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
-use thing_testkit::state::seq;
 
 const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
 
@@ -138,10 +139,38 @@ fn two_inputs_and_button_doc() -> SurfaceDocument {
     surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"])])
 }
 
+fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Vec<Placed> {
+    state.put(&document.provider_id, document);
+    let limits = Limits::default();
+    let resolved = resolve(document, &state, &limits).tree.expect("resolves");
+    let mut ledger = Ledger::new();
+    let mut binder = Binder::new(limits);
+    binder.bind(resolved, &mut state, &mut ledger);
+    let tree = binder.tree(&document.record_key()).expect("bound");
+    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, &mut measure(metrics)).expect("lays out");
+    let theme = Theme::std();
+    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    render(tree, &laid, &input, &mut measure(metrics)).placed
+}
+
+fn rect_of(placed: &[Placed], id: &str) -> Rect {
+    placed.iter().find(|p| p.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}")).rect
+}
+
+fn first_text_y(output: &FrameOutput) -> f32 {
+    output
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            RenderCommand::Text { origin, .. } => Some(origin.1),
+            _ => None,
+        })
+        .expect("a drawn text")
+}
+
 fn complete_latest(host: &mut Host, sent: &CommandInvocation, clear_drafts: bool) {
     let result = CommandResult::completed(sent, seq(1), None, clear_drafts, None);
-    let address = Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(result.record_key()) };
-    host.state.queue(Change::Upsert(Entry { address, record: Record::Result(result) }));
+    host.state.put(&ProviderId::new(PROVIDER), &result);
 }
 
 #[test]
@@ -341,9 +370,10 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     let pane = column("pane", Some((240.0, 120.0)), Overflow::Scroll, vec![ti, fixed("pad", 240.0, 400.0)]);
     let doc = surface(column("root", None, Overflow::Visible, vec![pane]), vec![decl("go", &["field"])]);
 
+    let placed = placement(MemState::new(), &doc, MODES[0]);
+    let rect = rect_of(&placed, "field");
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
     // Click TextInput -> focus ring hidden (visible = false)
-    let rect = host.frame(vec![]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect;
     let clicked = host.frame(vec![down((rect.x + 2.0, rect.y + 2.0))]);
     assert!(focus_rings(&clicked).is_empty());
 
@@ -378,8 +408,8 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     assert_eq!(s3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "only".into() }));
 
     // Down / PageDown fall through to key scroll
-    let before_y = host.frame(vec![]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect.y;
-    let after_y = host.frame(vec![key(Key::Down), key(Key::PageDown)]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect.y;
+    let before_y = first_text_y(&host.frame(vec![]));
+    let after_y = first_text_y(&host.frame(vec![key(Key::Down), key(Key::PageDown)]));
     assert!(after_y < before_y, "Down/PageDown on TextInput should scroll enclosing container");
 }
 
@@ -417,12 +447,9 @@ fn submit_pending_edit_keeps_newer_draft_and_confirming_does_not_block_typing() 
 
     // Cancel confirmation and replace with non-confirming doc to test pending edit + clear_held
     host.core.confirm(false, Timestamp(10), Ports { state: &mut host.state, ids: &mut host.ids });
-    let plain_doc = single_input_doc("field", "v1", false, InputKind::Text);
+    let mut plain_doc = single_input_doc("field", "v1", false, InputKind::Text);
+    plain_doc.version = ver(2);
     host.state.put(&plain_doc.provider_id, &plain_doc);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(plain_doc.record_key()) },
-        record: Record::Surface(plain_doc),
-    }));
     host.frame(vec![]);
 
     // Submit "v1!" -> pending; user types "2" while pending -> Completed(clear_drafts: true) must keep "v1!2"
@@ -448,14 +475,9 @@ fn republish_node_removal_and_bound_initial_shrink_reclamp_without_panic() {
     host.frame(vec![key(Key::End)]);
 
     // Republish shrinking Initial into mid-ZWJ/shorter text under the stored caret: must re-clamp without panic
-    let doc2 = single_input_doc("field", &format!("x{zwj}"), false, InputKind::Text);
-    let mut doc2_v2 = doc2;
+    let mut doc2_v2 = single_input_doc("field", &format!("x{zwj}"), false, InputKind::Text);
     doc2_v2.version = ver(2);
     host.state.put(&doc2_v2.provider_id, &doc2_v2);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(doc2_v2.record_key()) },
-        record: Record::Surface(doc2_v2),
-    }));
     let shrunk = host.frame(vec![]);
     assert_eq!(drawn_texts(&shrunk), vec![format!("x{zwj}")]);
     let after_bs = host.frame(vec![key(Key::Backspace)]);
@@ -465,19 +487,11 @@ fn republish_node_removal_and_bound_initial_shrink_reclamp_without_panic() {
     let mut gone = surface(indented("root", vec![button("b", "go", 160.0, 48.0)]), vec![decl("go", &[])]);
     gone.version = ver(3);
     host.state.put(&gone.provider_id, &gone);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(gone.record_key()) },
-        record: Record::Surface(gone),
-    }));
     host.frame(vec![]);
 
     let mut back = single_input_doc("field", "fresh", false, InputKind::Text);
     back.version = ver(4);
     host.state.put(&back.provider_id, &back);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(back.record_key()) },
-        record: Record::Surface(back),
-    }));
     let restored = host.frame(vec![]);
     assert_eq!(drawn_texts(&restored), vec!["fresh".to_string()]);
 }
@@ -486,10 +500,10 @@ fn republish_node_removal_and_bound_initial_shrink_reclamp_without_panic() {
 fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     // 1. PointerCancel keeps composition; PointerDown moving focus ends it; Focus(false) ends it
     let doc = two_inputs_and_button_doc();
+    let placed = placement(MemState::new(), &doc, MODES[0]);
+    let rect_first = rect_of(&placed, "first");
+    let rect_second = rect_of(&placed, "second");
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
-    let placed = host.frame(vec![]).placed;
-    let rect_first = placed.iter().find(|p| p.id.as_str() == "first").unwrap().rect;
-    let rect_second = placed.iter().find(|p| p.id.as_str() == "second").unwrap().rect;
 
     // Click first, start compose, send PointerCancel -> compose MUST remain active (Backspace still ignored)
     host.frame(vec![
@@ -525,19 +539,11 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
         root.children.push(overlay("modal", true, vec![button("ok", "go", 120.0, 40.0)]));
     }
     host.state.put(&with_modal.provider_id, &with_modal);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(with_modal.record_key()) },
-        record: Record::Surface(with_modal),
-    }));
     host.frame(vec![]); // modal traps focus, ending first's composition
     // Remove modal so focus restores to first; Backspace must act immediately because composition was ended!
     let mut without_modal = two_inputs_and_button_doc();
     without_modal.version = ver(3);
     host.state.put(&without_modal.provider_id, &without_modal);
-    host.state.queue(Change::Upsert(Entry {
-        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(without_modal.record_key()) },
-        record: Record::Surface(without_modal),
-    }));
     host.frame(vec![]);
     let after_modal = host.frame(vec![key(Key::Backspace)]);
     assert_eq!(drawn_texts(&after_modal), vec!["two".to_string()]);
