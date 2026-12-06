@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::thread;
 
 use thing_contract::{
-    AssetEntry, InputKind, LiteralOptions, Node, NodeId, OptionList, ProviderId, RecordKey, Rgba,
-    SchemaId, SelectNode, SelectOption, SurfaceDocument, TextInputNode, TextSource,
+    AssetEntry, CommandDecl, CommandId, InputKind, LiteralOptions, Node, NodeId, OptionList,
+    ProviderId, RecordKey, Rgba, SchemaId, SelectNode, SelectOption, SurfaceDocument,
+    TextInputNode, TextSource,
 };
 use thing_core::bind::Bound;
 use thing_core::layout::{
@@ -20,7 +21,7 @@ use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_testkit::build::{
-    boxed, command, common, count, lit_text, path, record_bind, seg, text as text_node, ver,
+    boxed, command, common, count, lit_text, nid, path, record_bind, seg, text as text_node, ver,
 };
 use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
@@ -505,7 +506,12 @@ fn core_frame_and_set_theme_round_trip() {
         version: ver(1),
         title: "pixels".into(),
         root: boxed("root", vec![text_node("greeting", "Hello Pixels")]),
-        commands: vec![],
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
+            confirm: None,
+        }],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -594,7 +600,12 @@ fn controls_and_text_never_clip_under_device_rounding() {
                 }),
             ],
         ),
-        commands: vec![],
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
+            confirm: None,
+        }],
     };
 
     for (font_label, bytes) in [("mono", mono), ("var", var)] {
@@ -626,6 +637,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
                     FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale, events: vec![] },
                     Ports { state: &mut state, ids: &mut SeqIds::new() },
                 );
+                assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
                 let text_count = out.commands.iter().filter(|c| matches!(c, RenderCommand::Text { .. })).count();
                 // 2 lines (Leaf::Text) + 1 (single TextInput) + 3 (multiline TextInput) + 1 (Select) = 7.
                 assert_eq!(text_count, 7, "font={font_label} size={size} scale={scale} clipped text: {:?}", out.commands);
