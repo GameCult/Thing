@@ -1698,17 +1698,18 @@ fn text_input_caret_selection_and_composition_decorations() {
 
     // 2. Multiline selection draws one FillRect per overlapping line UNDER Text and suppresses caret
     let mut ml_style = plain();
+    ml_style.direction = Direction::Column;
     ml_style.size = size2(px(80.0), px(96.0));
     let ml_node = Node::TextInput(TextInputNode {
-        common: Common { id: nid("ml"), style: ml_style },
+        common: common("ml"),
         multiline: true,
         input_kind: InputKind::Text,
         placeholder: lit_text(""),
         initial: lit_text("abc\ndef"),
-        submit: command("go"),
+        submit: command("dismiss"),
     });
     let mut ml_core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
-    let ml_doc = surface(flat("root", plain(), vec![ml_node]), vec![decl("go", &["ml"])]);
+    let ml_doc = surface_of(flat("root", ml_style, vec![ml_node]));
     let mut ml_state = MemState::new();
     ml_state.put(&ml_doc.provider_id, &ml_doc);
     ml_core.show(ml_doc.provider_id.clone(), RecordKey::new(ml_doc.record_key()));

@@ -602,30 +602,34 @@ mod tests {
         use crate::port::{MemPort, StatePort};
         use crate::resolve::{Limits, resolve};
         use thing_contract::{
-            BoxNode, BoxStyle, CommandBinding, CommandId, CommandRef, Common, Direction,
-            InputKind, Literal, Node, Overflow, ProviderId, Segment, SurfaceDocument,
-            TextInputNode, Version,
+            BoolLiteral, BoolSource, BoxNode, BoxStyle, CommandId, CommandIdRef, CommandRef,
+            Direction, InputKind, Node, NodeCommon, Overflow, Paint, ProviderId, Role, Segment,
+            SurfaceDocument, TextInputNode, TextLiteral, TextSource, Version,
         };
 
         let nid = NodeId::new("field");
+        let common_of = |id: NodeId| NodeCommon {
+            id,
+            visible: BoolSource::Literal(BoolLiteral { value: true }),
+            a11y_label: None,
+        };
         let doc = SurfaceDocument {
             provider_id: ProviderId::new("p.disp"),
             label: Segment::new("s"),
             version: Version(1),
+            title: "t".into(),
             root: Node::Box(BoxNode {
-                common: Common { id: NodeId::new("root"), style: BoxStyle::default() },
-                direction: Direction::Column,
-                overflow: Overflow::Visible,
+                common: common_of(NodeId::new("root")),
+                style: BoxStyle::default(),
+                paint: Paint { background: None, border: None, radius: 0.0 },
+                role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
-                    common: Common { id: nid.clone(), style: BoxStyle::default() },
+                    common: common_of(nid.clone()),
                     multiline: false,
                     input_kind: InputKind::Text,
-                    placeholder: Literal::Text("".into()),
-                    initial: Literal::Text("abcd".into()),
-                    submit: CommandBinding {
-                        command: CommandRef { provider: None, id: CommandId::new("go") },
-                        captures: vec![],
-                    },
+                    placeholder: TextSource::Literal(TextLiteral { value: String::new() }),
+                    initial: TextSource::Literal(TextLiteral { value: "abcd".into() }),
+                    submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
                 })],
             }),
             commands: vec![],

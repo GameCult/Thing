@@ -797,17 +797,16 @@ fn first_text_origin(output: &FrameOutput) -> (f32, f32) {
 }
 
 fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f64) -> SurfaceDocument {
-    let mut style = BoxStyle::default();
-    style.size = Size { width: Length::Px(w_px), height: Length::Px(h_px) };
     let ti = Node::TextInput(TextInputNode {
-        common: Common { id: NodeId::new(id), style },
+        common: common(id),
         multiline,
         input_kind: InputKind::Text,
         placeholder: lit_text(""),
         initial: lit_text(initial),
         submit: command("go"),
     });
-    surface(indented("root", vec![ti]), vec![decl("go", &[id])])
+    let wrap = column(&format!("{id}-wrap"), Some((w_px, h_px)), Overflow::Visible, vec![ti]);
+    surface(column("root", None, Overflow::Visible, vec![wrap]), vec![decl("go", &[id])])
 }
 
 #[test]

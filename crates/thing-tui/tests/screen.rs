@@ -10,9 +10,8 @@ use std::path::PathBuf;
 
 use common::well_formed;
 use thing_contract::{
-    BoxNode, BoxStyle, CommandDecl, CommandId, Common, ContentAlign, Dimension, InputKind, Node,
-    NodeId, Overflow, ProviderId, RecordKey, Role, Scalar, SchemaId, SurfaceDocument,
-    TextInputNode,
+    BoxNode, BoxStyle, CommandDecl, CommandId, ContentAlign, Dimension, InputKind, ItemAlign,
+    Node, Overflow, ProviderId, RecordKey, Role, Scalar, SchemaId, SurfaceDocument, TextInputNode,
 };
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
@@ -141,20 +140,33 @@ fn f04_chooser_screen_golden() {
 fn focused_and_clipped_text_input_cells_screen_golden() {
     use thing_testkit::build::{command, common, edges, lit_text, nid, plain_paint, px, seg, size2, style, ver};
 
-    let ti_node = |id: &str, w_px: f64, initial: &str| {
-        let mut s = style();
-        s.size = size2(px(w_px), px(48.0));
-        Node::TextInput(TextInputNode {
-            common: Common { id: NodeId::new(id), style: s },
+    let ti_box = |id: &str, w_px: f64, initial: &str| {
+        let s = BoxStyle {
+            size: size2(px(w_px), px(48.0)),
+            padding: edges(px(0.0)),
+            gap: size2(px(0.0), px(0.0)),
+            grow: 0.0,
+            align_items: ItemAlign::Stretch,
+            ..style()
+        };
+        let ti = Node::TextInput(TextInputNode {
+            common: common(id),
             multiline: false,
             input_kind: InputKind::Text,
             placeholder: lit_text(""),
             initial: lit_text(initial),
             submit: command("go"),
+        });
+        Node::Box(BoxNode {
+            common: common(&format!("{id}-wrap")),
+            style: s,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![ti],
         })
     };
-    let overlong = ti_node("overlong", 80.0, "0123456789ABCDEF"); // 10x3 cells (content 8x1)
-    let comp = ti_node("comp", 160.0, "ab"); // 20x3 cells
+    let overlong = ti_box("overlong", 80.0, "0123456789ABCDEF"); // 10x3 cells (content 8x1)
+    let comp = ti_box("comp", 160.0, "ab"); // 20x3 cells
     let root_style = BoxStyle {
         size: size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
         overflow: Overflow::Visible,

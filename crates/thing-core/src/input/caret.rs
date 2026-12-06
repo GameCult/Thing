@@ -62,6 +62,7 @@ fn stop_x_at_or_before(stops: &[Stop], byte: usize) -> f32 {
         .map_or(0.0, |s| s.x)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn line_index_at_y(lines: &[TextLine], y: f32) -> usize {
     if !y.is_finite() {
         return 0;
@@ -133,6 +134,7 @@ pub(crate) fn selection_rects(lines: &[TextLine], from: usize, to: usize) -> Vec
 
 /// UTF-8 byte offset nearest to text-local `point`: clamps line by `y` and picks the nearest stop,
 /// breaking ties toward smaller byte before terminators and hanging spaces.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn offset_at(lines: &[TextLine], point: (f32, f32)) -> usize {
     if lines.is_empty() {
         return 0;
