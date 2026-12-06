@@ -150,6 +150,10 @@ impl Core {
                     }
                 } else {
                     self.binder.forget(&key, port, &mut self.ledger);
+                    self.input.cancel(&key, &mut self.drafts);
+                    self.input.clear_focus(&key, &mut self.drafts);
+                    self.scroll = ScrollOffsets::default();
+                    self.drafts.retain(&key, &HashSet::new());
                 }
             }
             let applied = self.binder.apply(change, port, &mut self.ledger);
