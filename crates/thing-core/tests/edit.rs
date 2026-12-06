@@ -226,8 +226,18 @@ fn type_move_select_delete_across_clusters_and_words() {
         // Word move & word delete skip punctuation and spaces: from End, Ctrl+Shift+Left selects "world!", Backspace removes it, Ctrl+Left moves to "big", Alt+Backspace removes "hello, "
         host.frame(vec![key(Key::End), ctrl_shift_left, key(Key::Backspace)]);
         host.frame(vec![ctrl_left, key_mod(Key::Backspace, Modifiers { alt: true, ..mods() })]);
+        // Ctrl+Right moves to end of "big", Alt+Right moves to end of " ", Ctrl+Delete & Alt+Delete remove words forward
+        host.frame(vec![
+            key(Key::Home),
+            key_mod(Key::Right, Modifiers { ctrl: true, ..mods() }),
+            InputEvent::Text(" foo bar baz".into()),
+            key(Key::Home),
+            key_mod(Key::Right, Modifiers { alt: true, ..mods() }),
+            key_mod(Key::Delete, Modifiers { ctrl: true, ..mods() }),
+            key_mod(Key::Delete, Modifiers { alt: true, ..mods() }),
+        ]);
         let sub3 = host.frame(vec![key(Key::Enter)]);
-        assert_eq!(sub3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "big ".into() }), "{mode:?}");
+        assert_eq!(sub3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "big baz ".into() }), "{mode:?}");
     }
 }
 
@@ -415,10 +425,49 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     let s3 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
     assert_eq!(s3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "only".into() }));
 
+    // Plain Key::Char('a') + Text("a") on non-empty text appends rather than triggering SelectAll; Ctrl/Alt/Meta+Enter on single-line do not submit
+    let sl_doc = single_input_doc("field", "xyz", false, InputKind::Text);
+    let mut sl_host2 = Host::new(MemState::new(), &sl_doc, MODES[0]);
+    sl_host2.frame(vec![key(Key::Tab)]);
+    let sl_check = sl_host2.frame(vec![
+        key(Key::Char('a')),
+        InputEvent::Text("a".into()),
+        key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
+        key_mod(Key::Enter, Modifiers { alt: true, ..mods() }),
+        key_mod(Key::Enter, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Left, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Right, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Backspace, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Delete, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Home, Modifiers { alt: true, ..mods() }),
+        key_mod(Key::Home, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::End, Modifiers { alt: true, ..mods() }),
+        key_mod(Key::End, Modifiers { meta: true, ..mods() }),
+    ]);
+    assert!(sl_check.outbound.is_empty());
+    assert_eq!(drawn_texts(&sl_check), vec!["xyza".to_string()]);
+    // Also verify Alt+Home/Meta+Home/Meta+Left did not move caret from end, and Meta+Right/Alt+End/Meta+End/Meta+Delete do not act from Home
+    let after_bs = sl_host2.frame(vec![key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&after_bs), vec!["xyz".to_string()]);
+    let after_home_guards = sl_host2.frame(vec![
+        key(Key::Home),
+        key_mod(Key::Right, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::End, Modifiers { alt: true, ..mods() }),
+        key_mod(Key::End, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Delete, Modifiers { meta: true, ..mods() }),
+        key(Key::Delete),
+    ]);
+    assert_eq!(drawn_texts(&after_home_guards), vec!["yz".to_string()]);
+
     // Down / PageDown fall through to key scroll
     let before_y = first_text_y(&host.frame(vec![]));
     let after_y = first_text_y(&host.frame(vec![key(Key::Down), key(Key::PageDown)]));
     assert!(after_y < before_y, "Down/PageDown on TextInput should scroll enclosing container");
+
+    // Alt+Enter on multiline neither submits nor inserts a newline
+    let ml_check = host.frame(vec![key_mod(Key::Enter, Modifiers { alt: true, ..mods() })]);
+    assert!(ml_check.outbound.is_empty());
+    assert_eq!(drawn_texts(&ml_check), vec!["only".to_string()]);
 }
 
 #[test]

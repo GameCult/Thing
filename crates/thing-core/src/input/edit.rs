@@ -75,17 +75,7 @@ pub(crate) fn clamp_boundary(text: &str, offset: u32) -> usize {
     if raw >= text.len() {
         return text.len();
     }
-    let mut last = 0;
-    for (start, _) in text.grapheme_indices(true) {
-        if start == raw {
-            return start;
-        }
-        if start > raw {
-            return last;
-        }
-        last = start;
-    }
-    last
+    text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= raw).last().unwrap_or(0)
 }
 
 fn prev_cluster(text: &str, pos: usize) -> usize {
@@ -377,7 +367,15 @@ mod tests {
         assert_eq!(apply(text, &mut e_del2, Op::Delete { word: false }).as_deref(), Some("ad"));
         assert_eq!(e_del2, edit_at(1, 1));
 
-        // SelectAll + Insert replaces whole text
+        // SelectAll + Insert replaces whole text; empty Insert deletes selection or is a no-op
+        let mut e_empty_noop = edit_at(1, 1);
+        assert_eq!(apply(text, &mut e_empty_noop, Op::Insert("")), None);
+        assert_eq!(e_empty_noop, edit_at(1, 1));
+
+        let mut e_empty_sel = edit_at(1, 3);
+        assert_eq!(apply(text, &mut e_empty_sel, Op::Insert("")).as_deref(), Some("ad"));
+        assert_eq!(e_empty_sel, edit_at(1, 1));
+
         let mut e_all = edit_at(1, 1);
         apply(text, &mut e_all, Op::SelectAll);
         assert_eq!(e_all, edit_at(0, 4));
@@ -443,6 +441,8 @@ mod tests {
         let zwj = "👨\u{200d}👩\u{200d}👧";
         let comb = "e\u{0301}";
         let text = format!("a{zwj}{comb}z");
+        assert_eq!(clamp_boundary(&text, 5), 1);
+        assert_eq!(clamp_boundary(&text, 1 + zwj.len() as u32 + 1), 1 + zwj.len());
         // Test every possible byte offset from 0 up to text.len() + 20, plus u32::MAX
         for a in (0..=(text.len() as u32 + 20)).chain(std::iter::once(u32::MAX)) {
             let clamped = clamp_boundary(&text, a);
