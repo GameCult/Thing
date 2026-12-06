@@ -6,18 +6,22 @@ use std::path::PathBuf;
 use std::thread;
 
 use thing_contract::{
-    AssetEntry, Node, NodeId, ProviderId, RecordKey, Rgba, SurfaceDocument, TextSource,
+    AssetEntry, InputKind, LiteralOptions, Node, NodeId, OptionList, ProviderId, RecordKey, Rgba,
+    SchemaId, SelectNode, SelectOption, SurfaceDocument, TextInputNode, TextSource,
 };
 use thing_core::bind::Bound;
 use thing_core::layout::{
     Avail, CellStyle, Constraint, FontId, Leaf, Measure, Metrics, Run, Stop, TextRequest,
 };
+use thing_core::port::{Address, StateValue};
 use thing_core::render::RenderCommand;
 use thing_core::text::{FontError, PixelMeasure};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
-use thing_testkit::build::{boxed, count, seg, text as text_node, ver};
+use thing_testkit::build::{
+    boxed, command, common, count, lit_text, path, record_bind, seg, text as text_node, ver,
+};
 use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
 use thing_testkit::mem_state::MemState;
@@ -332,6 +336,45 @@ fn measure_agrees_with_text_and_controls() {
     let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].run else { panic!() };
     assert_eq!(s0, 16.0);
     assert_eq!(s1, 16.0);
+
+    // Control heights at 28px exceed the 24/72 floors with rounding headroom and bounded formula.
+    let mut big_theme = Theme::std();
+    big_theme.text.get_mut("thing.text").unwrap().size = 28.0;
+    m.set_theme(&big_theme);
+    let big_lh = m.text(&TextRequest { node: &node, text: "A", style_token: "thing.text", wrap: false, max_lines: Some(1), geometry: false }, 200.0).lines[0].height;
+    let big_single = m.measure(
+        &Leaf::TextInput { node: &node, multiline: false, placeholder: &Bound::Absent, value: &Bound::Absent },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    );
+    let big_multi = m.measure(
+        &Leaf::TextInput { node: &node, multiline: true, placeholder: &Bound::Absent, value: &Bound::Absent },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    );
+    let big_select = m.measure(
+        &Leaf::Select { node: &node, selected: &Bound::Absent },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    );
+    assert!(big_single.1 > 24.0 && big_single.1 >= big_lh + 4.5 && big_single.1 <= (big_lh + 5.0).ceil() + 1e-4, "single={big_single:?} lh={big_lh}");
+    assert!(big_multi.1 > 72.0 && big_multi.1 >= 3.0 * big_lh + 4.5 && big_multi.1 <= (3.0 * big_lh + 5.0).ceil() + 1e-4, "multi={big_multi:?} lh={big_lh}");
+    assert_eq!(big_select.1, big_single.1);
+
+    // Non-finite definite width with wrap=true must NOT collapse wrap to 0 width.
+    m.set_theme(&Theme::std());
+    let nan_sample = "hello world this wraps cleanly";
+    let max_m = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    );
+    let nan_m = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(nan_sample.into()), style_token: "body", wrap: true, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::Definite(f32::NAN), Avail::MaxContent] },
+    );
+    let nan_laid = m.text(
+        &TextRequest { node: &node, text: nan_sample, style_token: "body", wrap: true, max_lines: None, geometry: false },
+        f32::NAN,
+    );
+    assert_eq!(nan_m, max_m);
+    assert_eq!(nan_laid.lines.len(), 1);
 }
 
 fn check_stops_invariants(m: &mut PixelMeasure, text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
@@ -347,6 +390,7 @@ fn check_stops_invariants(m: &mut PixelMeasure, text: &str, wrap: bool, max_line
         .collect();
 
     let mut prev_end = 0u32;
+    let mut seen_stop_bytes = BTreeSet::new();
     for (idx, (lo, hi)) in off.lines.iter().zip(&on.lines).enumerate() {
         assert_eq!((lo.y, lo.height, &lo.run, lo.source), (hi.y, hi.height, &hi.run, hi.source));
         assert!(lo.stops.is_empty(), "geometry=false must emit empty stops");
@@ -362,7 +406,15 @@ fn check_stops_invariants(m: &mut PixelMeasure, text: &str, wrap: bool, max_line
         for s in &hi.stops {
             assert!(boundaries.contains(&s.byte), "non-grapheme stop {} in {text:?}", s.byte);
             assert!(s.byte >= hi.source.0 && s.byte <= hi.source.1, "stop {} out of {:?} in {text:?}", s.byte, hi.source);
-            assert!(s.x.is_finite(), "non-finite stop x in {text:?}");
+            assert!(s.x.is_finite() && s.x >= 0.0, "invalid stop x in {text:?}: {s:?}");
+            assert!(seen_stop_bytes.insert(s.byte), "duplicate stop byte {} across lines in {text:?}", s.byte);
+        }
+        if idx + 1 < on.lines.len() {
+            assert!(
+                hi.stops.iter().all(|s| s.byte < hi.source.1),
+                "non-final line emitted trailing source.1 stop in {text:?}: {:?}",
+                hi.stops
+            );
         }
         for w in hi.stops.windows(2) {
             assert!(w[0].byte < w[1].byte, "stops not strictly increasing in {text:?}: {:?}", hi.stops);
@@ -391,11 +443,20 @@ fn stops_invariants_over_f12_and_edges() {
     assert_eq!(wrapped.lines[1].stops.first().map(|s| s.byte), Some(wrapped.lines[1].source.0));
     assert_eq!(wrapped.lines[1].stops.last().map(|s| s.byte), Some(11));
 
-    // Paragraph ends before newline kept on line.
+    // Paragraph ends before newline kept on line; trailing newline keeps line 0 without duplicate stop 2.
     let para = m.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, geometry: true }, 200.0);
     assert_eq!(para.lines.len(), 2);
     assert_eq!(para.lines[0].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![0, 1]);
     assert_eq!(para.lines[1].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![2, 3]);
+    assert!(para.lines[1].stops[1].x > 0.0, "non-empty LTR end_x must be > 0");
+
+    let trailing_nl = m.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, geometry: true }, 200.0);
+    assert_eq!(trailing_nl.lines.len(), 2);
+    assert_eq!(trailing_nl.lines[0].source, (0, 2));
+    assert_eq!(trailing_nl.lines[0].stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![0, 1]);
+    assert!(trailing_nl.lines[0].stops[1].x > 0.0);
+    assert_eq!(trailing_nl.lines[1].source, (2, 2));
+    assert_eq!(trailing_nl.lines[1].stops, [Stop { byte: 2, x: 0.0 }]);
 
     let f12 = Fixture::F12TextEdge.build();
     let mut corpus: Vec<String> = Vec::new();
@@ -492,4 +553,227 @@ fn core_frame_and_set_theme_round_trip() {
     assert_eq!(text_cmds2[0].1, 22.0);
     assert_eq!(text_cmds2[0].3, custom_color);
     assert!(text_cmds2[0].2 > 0);
+}
+
+#[test]
+fn controls_and_text_never_clip_under_device_rounding() {
+    let mono = font_bytes("UbuntuSansMono.ttf");
+    let var = font_bytes("UbuntuSans[wdth,wght].ttf");
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new("provider.pixels"),
+        label: seg("controls"),
+        version: ver(1),
+        title: "controls".into(),
+        root: boxed(
+            "root",
+            vec![
+                text_node("leaf-text", "Line A\nLine B"),
+                Node::TextInput(TextInputNode {
+                    common: common("single-in"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("placeholder"),
+                    initial: lit_text("Single"),
+                    submit: command("go"),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("multi-in"),
+                    multiline: true,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("placeholder"),
+                    initial: lit_text("L1\nL2\nL3"),
+                    submit: command("go"),
+                }),
+                Node::Select(SelectNode {
+                    common: common("pick"),
+                    options: OptionList::Literal(LiteralOptions {
+                        options: vec![SelectOption { value: "dark".into(), label: "Dark".into() }],
+                    }),
+                    value: record_bind(path(&["Theme"]), None),
+                    on_change: command("go"),
+                }),
+            ],
+        ),
+        commands: vec![],
+    };
+
+    for (font_label, bytes) in [("mono", mono), ("var", var)] {
+        for size in [16.0, 21.0, 22.0, 24.0, 25.0, 28.0] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let mut m = PixelMeasure::new();
+                let fid = m.register_font(bytes.clone(), 400.0, 100.0, 0.0).unwrap();
+                let mut theme = Theme::std();
+                theme.text.get_mut("body").unwrap().font = Some(fid);
+                theme.text.get_mut("body").unwrap().size = size;
+                theme.text.get_mut("thing.text").unwrap().font = Some(fid);
+                theme.text.get_mut("thing.text").unwrap().size = size;
+
+                let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+                core.set_theme(theme);
+                let mut state = MemState::new();
+                state.put(&doc.provider_id, &doc);
+                state.put_value(
+                    Address {
+                        provider: ProviderId::new("provider.a"),
+                        schema: SchemaId::new("gamecult.thing.test.v1"),
+                        key: RecordKey::new("row-1"),
+                    },
+                    StateValue::Record(vec![("Theme".into(), StateValue::Text("dark".into()))]),
+                );
+                core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+
+                let out = core.frame(
+                    FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale, events: vec![] },
+                    Ports { state: &mut state, ids: &mut SeqIds::new() },
+                );
+                let text_count = out.commands.iter().filter(|c| matches!(c, RenderCommand::Text { .. })).count();
+                // 2 lines (Leaf::Text) + 1 (single TextInput) + 3 (multiline TextInput) + 1 (Select) = 7.
+                assert_eq!(text_count, 7, "font={font_label} size={size} scale={scale} clipped text: {:?}", out.commands);
+
+                if size >= 28.0 {
+                    let stroke_heights: Vec<f32> = out
+                        .commands
+                        .iter()
+                        .filter_map(|c| match c {
+                            RenderCommand::StrokeRect { rect, .. } => Some(rect.h),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(stroke_heights.len(), 3);
+                    assert!(stroke_heights[0] > 24.0, "single TextInput did not scale above 24.0: {:?}", stroke_heights);
+                    assert!(stroke_heights[1] > 72.0, "multi TextInput did not scale above 72.0: {:?}", stroke_heights);
+                    assert!(stroke_heights[2] > 24.0, "Select did not scale above 24.0: {:?}", stroke_heights);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rtl_and_mixed_bidi_stops_match_visual_edges() {
+    let (mut m, _, _) = measure_with_ubuntu();
+    let node = NodeId::new("n");
+
+    // Pure RTL: logical byte 0 sits at right edge (line width), descending to byte 8 at x = 0.0.
+    let rtl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let rtl_w = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(rtl.into()), style_token: "body", wrap: false, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    ).0;
+    let rtl_laid = m.text(
+        &TextRequest { node: &node, text: rtl, style_token: "body", wrap: false, max_lines: None, geometry: true },
+        400.0,
+    );
+    assert_eq!(rtl_laid.lines.len(), 1);
+    let rtl_stops = &rtl_laid.lines[0].stops;
+    assert_eq!(rtl_stops.iter().map(|s| s.byte).collect::<Vec<_>>(), vec![0, 2, 4, 6, 8]);
+    assert!((rtl_stops[0].x - rtl_w).abs() < 1e-3, "byte 0 should be at right edge {rtl_w}: {rtl_stops:?}");
+    assert_eq!(rtl_stops[4].x, 0.0, "trailing byte 8 of RTL must be at left edge 0.0: {rtl_stops:?}");
+    for w in rtl_stops.windows(2) {
+        assert!(w[0].x > w[1].x, "RTL visual stops must descend monotonically: {rtl_stops:?}");
+    }
+
+    // Mixed bidi: "Hello " (0..6) + RTL (6..14) + " end" (14..18).
+    // Byte 6 (logical start of RTL) and byte 14 (logical start of " end") share the LTR->RTL seam x.
+    let mixed = "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} end";
+    let mixed_laid = m.text(
+        &TextRequest { node: &node, text: mixed, style_token: "body", wrap: false, max_lines: None, geometry: true },
+        600.0,
+    );
+    assert_eq!(mixed_laid.lines.len(), 1);
+    let stop_x = |b: u32| mixed_laid.lines[0].stops.iter().find(|s| s.byte == b).unwrap().x;
+    assert!((stop_x(6) - stop_x(14)).abs() < 1e-3, "LTR->RTL seam mismatch: byte6={} byte14={}", stop_x(6), stop_x(14));
+    assert!(stop_x(6) > stop_x(8) && stop_x(8) > stop_x(10) && stop_x(10) > stop_x(12));
+    assert!(stop_x(12) > stop_x(5) && stop_x(5) > stop_x(0));
+    assert!(stop_x(18) > stop_x(14));
+
+    // Trailing RTL: "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd}" (0..14).
+    // Byte 14 sits at the left edge of the RTL run (< stop_x(12) and > stop_x(5)).
+    let tail_rtl = "Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let tail_laid = m.text(
+        &TextRequest { node: &node, text: tail_rtl, style_token: "body", wrap: false, max_lines: None, geometry: true },
+        600.0,
+    );
+    let tail_x = |b: u32| tail_laid.lines[0].stops.iter().find(|s| s.byte == b).unwrap().x;
+    assert!(tail_x(6) > tail_x(8) && tail_x(8) > tail_x(10) && tail_x(10) > tail_x(12));
+    assert!(tail_x(14) < tail_x(12) && tail_x(14) > tail_x(5));
+}
+
+#[test]
+fn unregistered_font_fallback_preserves_source_and_stops() {
+    let node = NodeId::new("n");
+    let mut empty_m = PixelMeasure::new();
+
+    let (mut unknown_m, _, _) = measure_with_ubuntu();
+    let mut bad_font_theme = Theme::std();
+    bad_font_theme.text.get_mut("body").unwrap().font = Some(FontId(99));
+    unknown_m.set_theme(&bad_font_theme);
+
+    for m in [&mut empty_m, &mut unknown_m] {
+        let meas_abc = m.measure(
+            &Leaf::Text { node: &node, content: &Bound::Text("abc".into()), style_token: "body", wrap: true, max_lines: None },
+            Constraint { known: [None, None], available: [Avail::Definite(200.0), Avail::MaxContent] },
+        );
+        assert_eq!(meas_abc, (0.0, 16.0));
+        let laid_abc = m.text(
+            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: None, geometry: true },
+            200.0,
+        );
+        assert_eq!(laid_abc.lines.len(), 1);
+        assert_eq!(laid_abc.lines[0].source, (0, 3));
+        assert_eq!(laid_abc.lines[0].height, 16.0);
+        assert_eq!(
+            laid_abc.lines[0].stops,
+            vec![
+                Stop { byte: 0, x: 0.0 },
+                Stop { byte: 1, x: 0.0 },
+                Stop { byte: 2, x: 0.0 },
+                Stop { byte: 3, x: 0.0 },
+            ]
+        );
+
+        let meas_para = m.measure(
+            &Leaf::Text { node: &node, content: &Bound::Text("a\nb".into()), style_token: "body", wrap: true, max_lines: None },
+            Constraint { known: [None, None], available: [Avail::Definite(200.0), Avail::MaxContent] },
+        );
+        assert_eq!(meas_para, (0.0, 32.0));
+        let laid_para = m.text(
+            &TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, geometry: true },
+            200.0,
+        );
+        assert_eq!(laid_para.lines.len(), 2);
+        assert_eq!(laid_para.lines[0].source, (0, 2));
+        assert_eq!(laid_para.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 0.0 }]);
+        assert_eq!(laid_para.lines[1].source, (2, 3));
+        assert_eq!(laid_para.lines[1].stops, vec![Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 0.0 }]);
+
+        let laid_crlf = m.text(
+            &TextRequest { node: &node, text: "a\r\nb", style_token: "body", wrap: true, max_lines: None, geometry: true },
+            200.0,
+        );
+        assert_eq!(laid_crlf.lines.len(), 2);
+        assert_eq!(laid_crlf.lines[0].source, (0, 3));
+        assert_eq!(laid_crlf.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 0.0 }]);
+        assert_eq!(laid_crlf.lines[1].source, (3, 4));
+        assert_eq!(laid_crlf.lines[1].stops, vec![Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 0.0 }]);
+
+        let laid_empty = m.text(
+            &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, geometry: true },
+            200.0,
+        );
+        assert_eq!(laid_empty.lines.len(), 1);
+        assert_eq!(laid_empty.lines[0].source, (0, 0));
+        assert_eq!(laid_empty.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }]);
+
+        let laid_cap0 = m.text(
+            &TextRequest { node: &node, text: "abc", style_token: "body", wrap: true, max_lines: Some(0), geometry: true },
+            200.0,
+        );
+        assert!(laid_cap0.lines.is_empty());
+
+        for sample in ["", "abc", "a\nb", "a\r\nb", "a\n"] {
+            check_stops_invariants(m, sample, true, None, 200.0);
+            check_stops_invariants(m, sample, false, Some(1), 200.0);
+        }
+    }
 }
