@@ -36,7 +36,6 @@ surface thing:surface:provider.settings.form 100x37
                                                                                                     
                                                                                                     
                                                                                                     
-                                                                                                    
 style 0 0 100 #4a4a60 - -
 style 1 0 1 #4a4a60 - -
 style 1 1 97 - - -
