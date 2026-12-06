@@ -129,10 +129,8 @@ impl Focus {
         let floor = hit::modal_floor(laid, &index);
         let trap = floor.checked_sub(1).map(|m| laid.nodes[m].id.clone());
         self.order = compute_order(tree, laid, &index, floor);
-        let scope: Vec<NodeId> = laid.nodes[floor..].iter().map(|n| n.id.clone()).collect();
-        let prev_scope = std::mem::replace(&mut self.prev_scope, scope);
 
-        let in_scope = |id: &NodeId| self.prev_scope.iter().any(|n| n == id);
+        let in_scope = |id: &NodeId| laid.nodes[floor..].iter().any(|n| &n.id == id);
 
         match trap {
             Some(t) => {
@@ -158,17 +156,19 @@ impl Focus {
         if let Some(current) = self.node.as_ref()
             && !in_scope(current)
         {
-            let fallback = prev_scope.iter().position(|id| id == current).and_then(|pos| {
-                prev_scope[..pos]
+            let fallback = self.prev_scope.iter().position(|id| id == current).and_then(|pos| {
+                self.prev_scope[..pos]
                     .iter()
                     .rev()
-                    .chain(prev_scope[pos..].iter().skip(1))
+                    .chain(self.prev_scope[pos..].iter().skip(1))
                     .find(|id| self.order.contains(id))
                     .cloned()
             });
             let show = fallback.is_some();
             self.set(fallback, show);
         }
+
+        self.prev_scope = laid.nodes[floor..].iter().map(|n| n.id.clone()).collect();
 
         if std::mem::take(&mut self.reveal)
             && let Some(id) = &self.node
