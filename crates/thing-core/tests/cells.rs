@@ -249,23 +249,32 @@ fn fuzz_never_emits_a_control() {
         for line in layout_lines(&text, wrap, None, width) {
             assert!(!line.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')), "{text:?} -> {line:?}");
         }
-        // What is emitted measures to what was recorded: measuring it again changes nothing.
+        // What is emitted is clean and each emitted cluster re-segments to itself with the same width.
         let node = NodeId::new("n");
         let request = TextRequest { node: &node, text: &text, style_token: "body", wrap, max_lines: None, geometry: false };
         for line in CellMeasure.text(&request, width).lines {
             assert!(line.stops.is_empty());
             let Run::Cells { text: emitted, .. } = line.run else { panic!() };
-            assert_eq!(CellText::new(emitted.as_str()), emitted, "{text:?} at {width}");
-            assert!(emitted.clusters().all(|(_, w)| w >= 1));
+            assert_clean_cell_text(&emitted, &text, width);
         }
         if round % 20 == 0 {
             check_geometry(&text, wrap, None, width);
         }
         let lone = CellText::new(&text);
-        assert_eq!(CellText::new(lone.as_str()), lone, "{text:?}");
+        assert_clean_cell_text(&lone, &text, width);
         let _ = leaf_measure(&text, wrap, Some(3), Avail::Definite(width));
         let _ = leaf_measure(&text, wrap, None, Avail::MinContent);
         assert!(!CellText::new(&text).as_str().chars().any(|c| c.is_control()));
+    }
+}
+
+fn assert_clean_cell_text(ct: &CellText, raw: &str, width: f32) {
+    let re = CellText::new(ct.as_str());
+    assert_eq!(re.as_str(), ct.as_str(), "{raw:?} at {width}");
+    assert_eq!(re.width(), ct.width(), "{raw:?} at {width}");
+    for (cluster, w) in ct.clusters() {
+        assert!(w >= 1, "{raw:?} at {width}");
+        assert_eq!(CellText::new(cluster).clusters().collect::<Vec<_>>(), [(cluster, w)], "{raw:?} at {width}");
     }
 }
 

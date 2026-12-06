@@ -2,9 +2,10 @@
 //! one `Measure` for Cells. Every width and every break a cell backend advances by is decided
 //! here, per extended grapheme cluster, and no backend computes either.
 //!
-//! Order is sanitize, then segment and measure: the text is cleaned (controls become U+FFFD,
-//! clusters without width are dropped) until segmenting it again changes nothing, so every width
-//! recorded is the width of exactly the text a terminal receives.
+//! Order is sanitize, then segment and measure: the text is cleaned once (controls become U+FFFD,
+//! zero-width clusters are dropped while coalescing non-RI extensions across dropped boundaries)
+//! and `emit` builds `CellText` directly from those kept clusters, so every width and break is
+//! owned once and every emitted cluster re-segments to itself.
 //!
 //! Breaking is CSS `white-space: pre-wrap` with `overflow-wrap: break-word`: mandatory breaks
 //! always break, soft breaks are UAX #14 Allowed positions on a cluster boundary, trailing spaces
