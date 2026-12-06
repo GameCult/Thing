@@ -506,12 +506,7 @@ fn core_frame_and_set_theme_round_trip() {
         version: ver(1),
         title: "pixels".into(),
         root: boxed("root", vec![text_node("greeting", "Hello Pixels")]),
-        commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
-            captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
-            confirm: None,
-        }],
+        commands: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
