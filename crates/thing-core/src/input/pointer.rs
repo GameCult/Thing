@@ -123,7 +123,7 @@ impl Input {
         if let Some(focused) = self.focus.node()
             && !matches!(tree.index().get(focused).copied(), Some(Node::TextInput(_)))
         {
-            drafts.end_compose(&surface, focused);
+            drafts.set_edit(&surface, focused, None);
         }
     }
 
