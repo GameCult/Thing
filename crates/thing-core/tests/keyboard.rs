@@ -321,13 +321,49 @@ fn modal_trap_f05_opener_restore_and_escape() {
     let esc = empty_host.frame(vec![key(Key::Escape)]);
     assert_eq!(esc.outbound.len(), 1);
     assert_eq!(esc.outbound[0].command.as_str(), "dismiss");
+
+    // A modal whose direct child (index == floor) is a scroll pane reveals rows inside it and scrolls on Down.
+    let modal_rows = Node::Repeat(RepeatNode {
+        common: common("rows"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(FEED)),
+            schema: SchemaId::new("gamecult.thing.test.item.v1"),
+            key_prefix: "item-".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(button("row", "pick", 160.0, 48.0)),
+    });
+    let scroll_modal = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                button("behind", "behind", 160.0, 48.0),
+                overlay("modal", true, vec![column("mpane", Some((160.0, 96.0)), Overflow::Scroll, vec![modal_rows])]),
+            ],
+        ),
+        vec![decl("behind", &[]), decl("pick", &[]), decl("dismiss", &[])],
+    );
+    let m_rig = placement(feed(6), &scroll_modal, MODES[0]);
+    let mpane_rect = m_rig.rect("mpane");
+    let mut m_host = Host::new(feed(6), &scroll_modal, MODES[0]);
+    // Wheel down on modal's pane, then Down key from row 0 scrolls the pane, then Shift+Tab reveals row 5 inside pane.
+    let before_m = m_host.frame(vec![]);
+    let after_m_down = m_host.frame(vec![key(Key::Down)]);
+    assert_ne!(before_m.commands, after_m_down.commands);
+    // Reset to top via Home, then Shift+Tab wraps to row 5 (scrolled out below), revealing it inside mpane.
+    m_host.frame(vec![key(Key::Home)]);
+    let revealed_m = m_host.frame(vec![shift_tab()]);
+    let m_ring = focus_rings(&revealed_m)[0];
+    assert!(m_ring.y >= mpane_rect.y - 1e-3 && m_ring.y + m_ring.h <= mpane_rect.y + mpane_rect.h + 1e-3);
 }
 
 #[test]
 fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
-    // Keyed Repeat: focus on item-0001 survives reorder, and falls back to preceding (item-0000) then next on removal.
+    // Keyed Repeat: focus on item-0001 survives reorder, and falls back to preceding then next on removal.
     let doc = rows_surface();
-    let mut host = Host::new(feed(3), &doc, MODES[0]);
+    let mut host = Host::new(feed(4), &doc, MODES[0]);
     // Tab to item-0000, then Tab to item-0001.
     host.frame(vec![key(Key::Tab)]);
     host.frame(vec![key(Key::Tab)]);
@@ -351,7 +387,9 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
     assert_eq!(after_del_1.outbound[0].items, vec!["item-0000a"]);
     complete_latest(&mut host, &after_del_1.outbound[0]);
 
-    // Remove item-0000a and item-0000 (first in order, no preceding): fallback must move to next (item-0002).
+    // Tab to item-0002 (after item-0000a), then delete both item-0000a and item-0002:
+    // fallback must move to nearest preceding surviving stop (item-0000), not forward to item-0003.
+    host.frame(vec![key(Key::Tab)]);
     host.state.delete(&Address {
         provider: ProviderId::new(FEED),
         schema: SchemaId::new("gamecult.thing.test.item.v1"),
@@ -360,18 +398,33 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
     host.state.delete(&Address {
         provider: ProviderId::new(FEED),
         schema: SchemaId::new("gamecult.thing.test.item.v1"),
+        key: RecordKey::new("item-0002"),
+    });
+    host.frame(vec![]);
+    let after_del_2 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(after_del_2.outbound[0].items, vec!["item-0000"]);
+    complete_latest(&mut host, &after_del_2.outbound[0]);
+
+    // Remove item-0000 (first in order, pos == 0): fallback must move to next (item-0003).
+    host.state.delete(&Address {
+        provider: ProviderId::new(FEED),
+        schema: SchemaId::new("gamecult.thing.test.item.v1"),
         key: RecordKey::new("item-0000"),
     });
     host.frame(vec![]);
     let after_del_0 = host.frame(vec![key(Key::Enter)]);
-    assert_eq!(after_del_0.outbound[0].items, vec!["item-0002"]);
+    assert_eq!(after_del_0.outbound[0].items, vec!["item-0003"]);
 
-    // Surface switch clears focus.
+    // Surface switch clears focus even when the new surface shares the same node id ("a").
+    let first = controls_surface();
     let mut second = controls_surface();
     second.label = seg("second");
-    host.state.put(&second.provider_id, &second);
-    host.core.show(second.provider_id.clone(), RecordKey::new(second.record_key()));
-    let switched = host.frame(vec![]);
+    let mut sw_state = MemState::new();
+    sw_state.put(&second.provider_id, &second);
+    let mut sw_host = Host::new(sw_state, &first, MODES[0]);
+    assert_eq!(focus_rings(&sw_host.frame(vec![key(Key::Tab)])).len(), 1);
+    sw_host.core.show(second.provider_id.clone(), RecordKey::new(second.record_key()));
+    let switched = sw_host.frame(vec![]);
     assert_eq!(focus_rings(&switched), vec![]);
 }
 
@@ -391,8 +444,16 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     doc.commands.push(confirm_decl);
 
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
-    // Tab to "a", press Enter -> mints once.
-    let enter = host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    // Tab to "a": Ctrl/Alt/Meta+Enter and non-activation keys do nothing; plain Enter mints once.
+    host.frame(vec![key(Key::Tab)]);
+    let modified_or_other = host.frame(vec![
+        InputEvent::Key { key: Key::Enter, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+        InputEvent::Key { key: Key::Enter, modifiers: Modifiers { alt: true, ..mods() }, repeat: false },
+        InputEvent::Key { key: Key::Enter, modifiers: Modifiers { meta: true, ..mods() }, repeat: false },
+        key(Key::Char('x')),
+    ]);
+    assert!(modified_or_other.outbound.is_empty());
+    let enter = host.frame(vec![key(Key::Enter)]);
     assert_eq!(enter.outbound.len(), 1);
     assert_eq!(enter.outbound[0].command.as_str(), "go");
 
@@ -409,8 +470,9 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     assert_eq!(space.outbound.len(), 1);
     assert_eq!(space.outbound[0].command.as_str(), "go");
 
-    // Tab to Toggle "flag": Space flips false -> true and fires once; Enter flips true -> false.
+    // Tab to Toggle "flag": non-activating key does nothing; Space flips false -> true; Enter flips true -> false.
     host.frame(vec![key(Key::Tab)]);
+    assert!(host.frame(vec![key(Key::Char('x'))]).outbound.is_empty());
     let tog1 = host.frame(vec![key(Key::Char(' ')), InputEvent::Text(" ".into())]);
     assert_eq!(tog1.outbound.len(), 1);
     assert_eq!(tog1.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: true }));
@@ -420,8 +482,9 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     assert_eq!(tog2.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: false }));
     complete_latest(&mut host, &tog2.outbound[0]);
 
-    // Tab to "level" (skip) then "ask-btn", press Enter -> waits for confirmation; Space on "a" yields ActivationBlocked.
+    // Tab to "level": Enter/other key does not activate Slider; Tab to "ask-btn", Enter -> confirms; Space on "a" yields ActivationBlocked.
     host.frame(vec![key(Key::Tab)]);
+    assert!(host.frame(vec![key(Key::Enter), key(Key::Char('x'))]).outbound.is_empty());
     host.frame(vec![key(Key::Tab)]);
     let ask = host.frame(vec![key(Key::Enter)]);
     assert!(ask.outbound.is_empty());
@@ -487,6 +550,44 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
         expect_num(&out, v);
         complete_latest(&mut host, &out.outbound[0]);
     }
+
+    // step <= 0 falls back to (max - min) / 100.0; non-finite bound value falls back to min.
+    let zero_step = lone_slider(20.0, 120.0, 0.0);
+    let mut z_host = Host::new(MemState::new(), &zero_step, MODES[0]);
+    z_host.frame(vec![key(Key::Tab)]);
+    let z_out = z_host.frame(vec![key(Key::Right)]);
+    expect_num(&z_out, 21.0);
+
+    let nan_slider = Node::Slider(SliderNode {
+        common: common("level"),
+        min: 20.0,
+        max: 120.0,
+        step: 5.0,
+        value: NumberSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.nan.v1"),
+                key: RecordKey::new("nan"),
+            }),
+            member: path(&["V"]),
+            format: None,
+        }),
+        commit: command("set"),
+    });
+    let nan_doc = surface(indented("root", vec![nan_slider]), vec![decl("set", &["level"])]);
+    let mut nan_state = MemState::new();
+    nan_state.put_value(
+        Address {
+            provider: ProviderId::new(PROVIDER),
+            schema: SchemaId::new("gamecult.thing.test.nan.v1"),
+            key: RecordKey::new("nan"),
+        },
+        StateValue::Record(vec![("V".into(), StateValue::Float(f64::NAN))]),
+    );
+    let mut n_host = Host::new(nan_state, &nan_doc, MODES[0]);
+    n_host.frame(vec![key(Key::Tab)]);
+    let n_out = n_host.frame(vec![key(Key::Right)]);
+    expect_num(&n_out, 25.0);
 }
 
 #[test]
@@ -508,9 +609,18 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
         let tabbed = host.frame(vec![key(Key::Tab)]);
         assert_eq!(focus_rings(&tabbed).len(), 1, "{mode:?}");
 
-        // Down scrolls a line.
+        // Down scrolls a line; Up returns to top.
         let after_down = host.frame(vec![key(Key::Down)]);
         assert_ne!(tabbed.commands, after_down.commands, "{mode:?}");
+        let back_up = host.frame(vec![key(Key::Up)]);
+        assert_eq!(tabbed.commands, back_up.commands, "{mode:?}");
+
+        // PageDown scrolls by clip height; PageUp returns to top.
+        let after_pgdn = host.frame(vec![key(Key::PageDown)]);
+        assert_ne!(tabbed.commands, after_pgdn.commands, "{mode:?}");
+        assert_ne!(after_down.commands, after_pgdn.commands, "{mode:?}");
+        let back_pgup = host.frame(vec![key(Key::PageUp)]);
+        assert_eq!(tabbed.commands, back_pgup.commands, "{mode:?}");
 
         // End clamps at max; another Down stays identical.
         let at_end = host.frame(vec![key(Key::End)]);
@@ -521,6 +631,55 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
         let at_home = host.frame(vec![key(Key::Home)]);
         assert_eq!(at_home.commands, tabbed.commands, "{mode:?}");
     }
+
+    // 1b. Padded horizontal-only scroller: ring strokes its clip rect (inset from border rect) and Right/Left scroll horizontally.
+    let mut hpane = column("hpane", Some((160.0, 80.0)), Overflow::Scroll, vec![fixed("wide", 400.0, 40.0)]);
+    if let Node::Box(b) = &mut hpane {
+        b.style.padding = edges(px(4.0));
+    }
+    let hdoc = surface(column("root", None, Overflow::Visible, vec![hpane]), vec![]);
+    let hrig = placement(MemState::new(), &hdoc, MODES[0]);
+    let hpane_rect = hrig.rect("hpane");
+    let mut h_host = Host::new(MemState::new(), &hdoc, MODES[0]);
+    let h_tabbed = h_host.frame(vec![key(Key::Tab)]);
+    let h_ring = focus_rings(&h_tabbed)[0];
+    assert_eq!(h_ring, Rect { x: hpane_rect.x + 4.0, y: hpane_rect.y + 4.0, w: hpane_rect.w - 8.0, h: hpane_rect.h - 8.0 });
+    let h_right = h_host.frame(vec![key(Key::Right)]);
+    assert_ne!(h_tabbed.commands, h_right.commands);
+    let h_left = h_host.frame(vec![key(Key::Left)]);
+    assert_eq!(h_tabbed.commands, h_left.commands);
+
+    // 1c. Nested scrollers with non-zero clip origin: revealing deep button updates inner x/y and preserves valid outer scroll.
+    let mut deep_row = column("deep-row", None, Overflow::Visible, vec![fixed("ix", 260.0, 30.0), button("deep", "go", 60.0, 30.0), fixed("ix_tail", 100.0, 30.0)]);
+    if let Node::Box(b) = &mut deep_row {
+        b.style.direction = Direction::Row;
+    }
+    let inner_pane = column("inner", Some((200.0, 100.0)), Overflow::Scroll, vec![fixed("iy", 10.0, 200.0), deep_row, fixed("iy_tail", 10.0, 100.0)]);
+    let mut outer_pane = column("outer", Some((240.0, 140.0)), Overflow::Scroll, vec![inner_pane, fixed("ospacer", 280.0, 180.0)]);
+    if let Node::Box(b) = &mut outer_pane {
+        b.style.padding = edges(px(8.0));
+    }
+    let nested_doc = surface(
+        column("root", None, Overflow::Visible, vec![fixed("hdr", 200.0, 20.0), outer_pane]),
+        vec![decl("go", &[])],
+    );
+    let nrig = placement(MemState::new(), &nested_doc, MODES[0]);
+    let outer_rect = nrig.rect("outer");
+    let mut n_host = Host::new(MemState::new(), &nested_doc, MODES[0]);
+    n_host.frame(vec![InputEvent::Wheel {
+        at: (outer_rect.x + outer_rect.w - 10.0, outer_rect.y + outer_rect.h - 10.0),
+        delta: (30.0, 30.0),
+        unit: WheelUnit::Units,
+        modifiers: mods(),
+    }]);
+    let deep_revealed = n_host.frame(vec![key(Key::Tab)]);
+    let n_ring = focus_rings(&deep_revealed)[0];
+    // inner_pane scrolled to (120, 130) leaving deep at (148, 98) in outer's unscrolled coords; outer stays at (30, 30) -> (118, 68).
+    assert!(
+        rect_approx(n_ring, Rect { x: 118.0, y: 68.0, w: 60.0, h: 30.0 }),
+        "expected deep ring at (118, 68, 60, 30), got {:?}",
+        n_ring
+    );
 
     // 2. Tab to a row scrolled out brings it fully inside by the least offset.
     for mode in MODES {
