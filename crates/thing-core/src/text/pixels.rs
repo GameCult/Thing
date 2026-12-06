@@ -168,22 +168,23 @@ impl PixelMeasure {
         }
         let mut spans = Vec::new();
         let bytes = text.as_bytes();
-        let mut start = 0usize;
-        let mut i = 0usize;
-        while i < bytes.len() {
-            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                spans.push((start, i + 2, true));
-                i += 2;
-                start = i;
-            } else if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                spans.push((start, i + 1, true));
-                i += 1;
-                start = i;
-            } else {
-                i += 1;
+        let mut line_start = 0usize;
+        let mut skip_until = 0usize;
+        for (i, &b) in bytes.iter().enumerate() {
+            if i < skip_until {
+                continue;
+            }
+            if bytes[i..].starts_with(b"\r\n") {
+                spans.push((line_start, i + 2, true));
+                line_start = i + 2;
+                skip_until = line_start;
+            } else if b == b'\n' || b == b'\r' {
+                spans.push((line_start, i + 1, true));
+                line_start = i + 1;
+                skip_until = line_start;
             }
         }
-        spans.push((start, text.len(), false));
+        spans.push((line_start, text.len(), false));
 
         let count = spans.len().min(cap);
         let total_h = count as f32 * font_size;
@@ -198,7 +199,7 @@ impl PixelMeasure {
                             .range(start_u32..end_u32)
                             .map(|&byte| Stop { byte, x: 0.0 })
                             .collect();
-                        if !explicit && e == text.len() && out.last().is_none_or(|stop| stop.byte < end_u32) {
+                        if !explicit && e == text.len() {
                             out.push(Stop { byte: end_u32, x: 0.0 });
                         }
                         out
@@ -277,7 +278,6 @@ impl PixelMeasure {
                 let stops = match &boundaries {
                     Some(boundaries) => {
                         let mut by_byte = BTreeMap::<u32, f32>::new();
-                        let start = range.start as u32;
                         let end = range.end as u32;
                         let mut last_cluster: Option<(usize, f32, f32, bool)> = None;
                         for run in line.runs() {
@@ -290,7 +290,7 @@ impl PixelMeasure {
                                     last_cluster = Some((c_range.end, left, adv, rtl));
                                 }
                                 let byte = c_range.start as u32;
-                                if byte >= start && byte <= end && boundaries.contains(&byte) {
+                                if boundaries.contains(&byte) {
                                     let x = if rtl { left + adv } else { left };
                                     by_byte.entry(byte).or_insert(x);
                                 }

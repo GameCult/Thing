@@ -749,20 +749,26 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
             200.0,
         );
         assert_eq!(laid_para.lines.len(), 2);
+        assert_eq!(laid_para.lines[0].y, 0.0);
         assert_eq!(laid_para.lines[0].source, (0, 2));
         assert_eq!(laid_para.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 0.0 }]);
+        assert_eq!(laid_para.lines[1].y, 16.0);
         assert_eq!(laid_para.lines[1].source, (2, 3));
         assert_eq!(laid_para.lines[1].stops, vec![Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 0.0 }]);
 
         let laid_crlf = m.text(
-            &TextRequest { node: &node, text: "a\r\nb", style_token: "body", wrap: true, max_lines: None, geometry: true },
+            &TextRequest { node: &node, text: "a\r\n\nb", style_token: "body", wrap: true, max_lines: None, geometry: true },
             200.0,
         );
-        assert_eq!(laid_crlf.lines.len(), 2);
+        assert_eq!(laid_crlf.lines.len(), 3);
         assert_eq!(laid_crlf.lines[0].source, (0, 3));
         assert_eq!(laid_crlf.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 0.0 }]);
+        assert_eq!(laid_crlf.lines[1].y, 16.0);
         assert_eq!(laid_crlf.lines[1].source, (3, 4));
-        assert_eq!(laid_crlf.lines[1].stops, vec![Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 0.0 }]);
+        assert_eq!(laid_crlf.lines[1].stops, vec![Stop { byte: 3, x: 0.0 }]);
+        assert_eq!(laid_crlf.lines[2].y, 32.0);
+        assert_eq!(laid_crlf.lines[2].source, (4, 5));
+        assert_eq!(laid_crlf.lines[2].stops, vec![Stop { byte: 4, x: 0.0 }, Stop { byte: 5, x: 0.0 }]);
 
         let laid_empty = m.text(
             &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, geometry: true },
