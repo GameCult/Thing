@@ -203,10 +203,9 @@ mod tests {
     use std::collections::HashSet;
 
     use thing_contract::NodeId;
-    use thing_testkit::measure::FixedMeasure;
 
     use super::*;
-    use crate::layout::{Measure, TextRequest};
+    use crate::layout::{CellStyle, FontId, Glyph, Measure, Run, TextRequest};
     use crate::text::CellMeasure;
 
     fn layout_cells(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
@@ -217,10 +216,72 @@ mod tests {
     }
 
     fn layout_pixels(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
-        let node = NodeId::new("n");
-        FixedMeasure::pixels()
-            .text(&TextRequest { node: &node, text, style_token: "thing.text", wrap, max_lines, geometry: true }, width)
-            .lines
+        let cw = 8.0;
+        let height = 16.0;
+        let capacity = (width / cw).floor().max(1.0) as usize;
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        let mut paras = Vec::new();
+        for (idx, _) in text.match_indices('\n') {
+            let end = idx + 1;
+            if end < text.len() {
+                paras.push((from, &text[from..idx], end));
+                from = end;
+            }
+        }
+        let rest = &text[from..];
+        paras.push((from, rest.strip_suffix('\n').unwrap_or(rest), text.len()));
+        for (p_start, p_content, p_end) in paras {
+            let content_end = (p_start + p_content.len()) as u32;
+            let para_end = p_end as u32;
+            let chars: Vec<(usize, char)> = p_content.char_indices().collect();
+            let chunks: Vec<(String, (u32, u32), bool)> = if !wrap || chars.is_empty() {
+                vec![(p_content.to_string(), (p_start as u32, para_end), true)]
+            } else {
+                let num = chars.len().div_ceil(capacity);
+                chars
+                    .chunks(capacity)
+                    .enumerate()
+                    .map(|(i, chunk)| {
+                        let start = (p_start + chunk[0].0) as u32;
+                        let is_last = i + 1 == num;
+                        let end = if is_last { para_end } else { (p_start + chars[(i + 1) * capacity].0) as u32 };
+                        (chunk.iter().map(|&(_, c)| c).collect(), (start, end), is_last)
+                    })
+                    .collect()
+            };
+            for (line_text, source, is_last) in chunks {
+                let mut stops: Vec<Stop> = line_text
+                    .char_indices()
+                    .enumerate()
+                    .map(|(col, (rel, _))| Stop { byte: source.0 + rel as u32, x: cw * col as f32 })
+                    .collect();
+                if is_last {
+                    let end_x = cw * line_text.chars().count() as f32;
+                    stops.push(Stop { byte: content_end, x: end_x });
+                    if para_end > content_end {
+                        stops.push(Stop { byte: para_end, x: end_x });
+                    }
+                }
+                let glyphs = line_text
+                    .chars()
+                    .enumerate()
+                    .map(|(col, c)| Glyph { id: c as u32, x: cw * col as f32, y: 0.0 })
+                    .collect();
+                out.push(TextLine {
+                    y: out.len() as f32 * height,
+                    height,
+                    run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs },
+                    source,
+                    stops,
+                });
+                let _ = CellStyle::default();
+            }
+        }
+        if let Some(cap) = max_lines {
+            out.truncate(cap as usize);
+        }
+        out
     }
 
     #[test]
@@ -330,7 +391,7 @@ mod tests {
             let lines = layout_cells(text, wrap, None, width);
             // Collect non-collapsed boundary bytes: unique x per line (skipping hanging/post-terminator ties)
             let mut seen_pos = HashSet::new();
-            for (li, line) in lines.iter().enumerate() {
+            for (li, _line) in lines.iter().enumerate() {
                 for stop in usable_stops(&lines, li) {
                     let key = (li, stop.x.to_bits());
                     if seen_pos.insert(key) {

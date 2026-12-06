@@ -612,4 +612,16 @@ fn fixed_measure_geometry() {
 
     let off = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: false }, 24.0);
     assert!(off.lines.iter().all(|l| l.stops.is_empty()));
+
+    // Mandatory \n paragraph breaks match CellMeasure source & stops
+    let para = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "a\n\nbcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 24.0);
+    assert_eq!(para.lines.len(), 4);
+    assert_eq!(para.lines[0].source, (0, 2));
+    assert_eq!(para.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 8.0 }, Stop { byte: 2, x: 8.0 }]);
+    assert_eq!(para.lines[1].source, (2, 3));
+    assert_eq!(para.lines[1].stops, [Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 0.0 }]);
+    assert_eq!(para.lines[2].source, (3, 6));
+    assert_eq!(para.lines[2].stops, [Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 8.0 }, Stop { byte: 5, x: 16.0 }]);
+    assert_eq!(para.lines[3].source, (6, 8));
+    assert_eq!(para.lines[3].stops, [Stop { byte: 6, x: 0.0 }, Stop { byte: 7, x: 8.0 }, Stop { byte: 8, x: 16.0 }]);
 }

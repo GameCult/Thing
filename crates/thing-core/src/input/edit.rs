@@ -599,28 +599,34 @@ mod tests {
 
     #[test]
     fn display_splices_compose_and_separates_selection() {
-        use crate::port::{MemPort, StatePort};
+        use crate::bind::Binder;
+        use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
         use crate::resolve::{Limits, resolve};
         use thing_contract::{
-            BoolLiteral, BoolSource, BoxNode, BoxStyle, CommandId, CommandIdRef, CommandRef,
-            Direction, InputKind, Node, NodeCommon, Overflow, Paint, ProviderId, Role, Segment,
-            SurfaceDocument, TextInputNode, TextLiteral, TextSource, Version,
+            BoxNode, CommandId, CommandIdRef, CommandRef, InputKind, Node, NodeCommon, Paint,
+            ProviderId, Role, SurfaceDocument, TextInputNode, TextLiteral, TextSource,
         };
+        use thing_testkit::build::{lit_bool, seg, style, ver};
+
+        struct EmptyPort;
+        impl StatePort for EmptyPort {
+            fn read(&self, _: &Address) -> Lookup { Lookup::Absent }
+            fn list(&self, _: &Prefix) -> Vec<Lookup> { Vec::new() }
+            fn subscribe(&mut self, _: Interest) -> SubscriptionId { SubscriptionId(0) }
+            fn unsubscribe(&mut self, _: SubscriptionId) {}
+            fn drain(&mut self) -> Vec<Change> { Vec::new() }
+        }
 
         let nid = NodeId::new("field");
-        let common_of = |id: NodeId| NodeCommon {
-            id,
-            visible: BoolSource::Literal(BoolLiteral { value: true }),
-            a11y_label: None,
-        };
+        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None };
         let doc = SurfaceDocument {
             provider_id: ProviderId::new("p.disp"),
-            label: Segment::new("s"),
-            version: Version(1),
+            label: seg("s"),
+            version: ver(1),
             title: "t".into(),
             root: Node::Box(BoxNode {
                 common: common_of(NodeId::new("root")),
-                style: BoxStyle::default(),
+                style: style(),
                 paint: Paint { background: None, border: None, radius: 0.0 },
                 role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
@@ -634,9 +640,11 @@ mod tests {
             }),
             commands: vec![],
         };
-        let state = MemPort::default();
-        let resolved = resolve(&doc, &state as &dyn StatePort, &Limits::default()).tree.unwrap();
-        let tree = BoundTree::from_resolved(resolved);
+        let mut port = EmptyPort;
+        let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
+        let mut binder = Binder::new(Limits::default());
+        binder.bind(resolved, &mut port, &mut Ledger::new());
+        let tree = binder.tree(&doc.record_key()).unwrap();
         let surface = tree.resolved().document().record_key();
 
         let mut drafts = Drafts::new();
