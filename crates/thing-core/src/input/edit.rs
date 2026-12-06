@@ -370,7 +370,7 @@ mod tests {
 
         // Backspace/Delete with selection removes only the selection
         let mut e_del = e_ext.clone();
-        assert_eq!(apply(text, &mut e_del, Op::Backspace { word: false }).as_deref(), Some("ad"));
+        assert_eq!(apply(text, &mut e_del, Op::Backspace { word: false }).as_deref(), Some("abd"));
         assert_eq!(e_del, edit_at(2, 2));
 
         let mut e_del2 = edit_at(3, 1);
