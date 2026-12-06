@@ -515,6 +515,43 @@ fn ri_does_not_re_pair_across_dropped_cluster() {
     assert_eq!(pair_wrapped.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
     assert_eq!(pair_wrapped.lines[1].source, (7, 11));
     assert_eq!(pair_wrapped.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 11, x: 1.0 }]);
+
+    assert_eq!(&CellText::new(text), full);
+}
+
+#[test]
+fn zwj_coalesces_across_dropped_cluster() {
+    let node = NodeId::new("n");
+    let cases = [
+        ("\u{1f469}\u{200b}\u{1f3fd}\u{200d}\u{1f469}", "\u{1f469}\u{1f3fd}\u{200d}\u{1f469}"),
+        ("\u{1f469}\u{202c}\u{1f3fd}\u{200d}\u{1f469}", "\u{1f469}\u{1f3fd}\u{200d}\u{1f469}"),
+        ("\u{1f469}\u{200b}\u{1f3fb}\u{200d}\u{1f468}\u{200d}\u{1f467}", "\u{1f469}\u{1f3fb}\u{200d}\u{1f468}\u{200d}\u{1f467}"),
+    ];
+    for (text, expected) in cases {
+        check_geometry(text, false, None, 80.0);
+        check_geometry(text, true, None, 2.0);
+
+        let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+        assert_eq!(unwrapped.lines.len(), 1, "{text:?}");
+        let Run::Cells { text: emitted, .. } = &unwrapped.lines[0].run else { panic!() };
+        assert_eq!(emitted.as_str(), expected, "{text:?}");
+        assert_eq!(emitted.width(), 2, "{text:?}");
+        assert_eq!(&CellText::new(text), emitted, "{text:?}");
+        for stop in &unwrapped.lines[0].stops {
+            assert_eq!(stop.x, CellText::new(&text[..stop.byte as usize]).width() as f32, "{text:?} at {}", stop.byte);
+        }
+
+        let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+        assert_eq!(wrapped.lines.len(), 1, "{text:?}");
+        let Run::Cells { text: w_emitted, .. } = &wrapped.lines[0].run else { panic!() };
+        assert_eq!(w_emitted, emitted, "{text:?}");
+
+        let min = leaf_measure(text, true, None, Avail::MinContent);
+        let max = leaf_measure(text, true, None, Avail::MaxContent);
+        assert!(min.0 <= max.0, "{text:?}: min={min:?} max={max:?}");
+        assert_eq!(min, (2.0, 1.0), "{text:?}");
+        assert_eq!(max, (2.0, 1.0), "{text:?}");
+    }
 }
 
 #[test]

@@ -99,10 +99,14 @@ struct Cleaned {
 
 /// Sanitize each source extended-grapheme cluster without re-segmenting across dropped zero-width
 /// clusters: every control (a tab excepted) becomes U+FFFD and every zero-width cluster is dropped
-/// (its soft-break opportunity rides on the next kept cluster). A following cluster merges into the
-/// previous kept one only when concatenating them collapses their width into a single cluster
-/// (e.g. a modifier across a dropped bidi control), never splitting or re-pairing Regional
-/// Indicators across a dropped boundary.
+/// (its soft-break opportunity rides on the next kept cluster). A following cluster coalesces into
+/// the previous kept one when separated by a dropped cluster and concatenating them forms one
+/// extended grapheme cluster (e.g. a modifier or ZWJ sequence across a dropped bidi control), never
+/// pairing Regional Indicators across a dropped boundary.
+fn is_ri_cluster(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c))
+}
+
 fn clean(paragraph: &str) -> Cleaned {
     let mut open = vec![false; paragraph.len() + 1];
     for (at, kind) in linebreaks(paragraph) {
@@ -133,16 +137,18 @@ fn clean(paragraph: &str) -> Cleaned {
         let merged = if dropped {
             if let Some(prev) = entries.last_mut() {
                 let prev_slice = &buf[prev.start..prev.end];
-                let prev_width = prev_slice.width();
-                let piece_width = piece.width();
-                buf.push_str(piece);
-                let combined = &buf[prev.start..];
-                if combined.graphemes(true).count() == 1 && combined.width() != prev_width + piece_width {
-                    prev.end = buf.len();
-                    prev.orig_end = orig_end;
-                    true
+                if !(is_ri_cluster(prev_slice) && is_ri_cluster(piece)) {
+                    buf.push_str(piece);
+                    let combined = &buf[prev.start..];
+                    if combined.graphemes(true).count() == 1 {
+                        prev.end = buf.len();
+                        prev.orig_end = orig_end;
+                        true
+                    } else {
+                        buf.truncate(prev.end);
+                        false
+                    }
                 } else {
-                    buf.truncate(prev.end);
                     false
                 }
             } else {
@@ -162,8 +168,8 @@ fn clean(paragraph: &str) -> Cleaned {
                 orig_start: start as u32,
                 orig_end,
             });
+            dropped = false;
         }
-        dropped = false;
     }
     if let Some(first) = entries.first_mut() {
         first.open = false;
@@ -192,25 +198,23 @@ fn atoms(cleaned: &Cleaned, base: usize) -> Vec<Atom<'_>> {
         .collect()
 }
 
-/// One line as terminal text: tabs become spaces to the next stop from the line's start, and the
-/// result is cleaned and segmented once more, so its recorded widths are those of the emitted text.
+/// One line as terminal text: tabs become spaces to the next stop from the line's start, and each
+/// kept atom carries the cluster and width already decided by `clean`.
 fn emit(line: &[Atom]) -> CellText {
-    let mut text = String::new();
+    let mut out = CellText::default();
     let mut column = 0;
     for atom in line {
         let cols = atom.cols(column);
         if atom.tab {
-            text.extend(std::iter::repeat_n(' ', cols as usize));
+            for _ in 0..cols {
+                out.text.push(' ');
+                out.clusters.push((out.text.len() as u32, 1));
+            }
         } else {
-            text.push_str(atom.text);
+            out.text.push_str(atom.text);
+            out.clusters.push((out.text.len() as u32, atom.width));
         }
         column += cols;
-    }
-    let cleaned = clean(&text);
-    let mut out = CellText::default();
-    for cluster in cleaned.buf.graphemes(true) {
-        out.text.push_str(cluster);
-        out.clusters.push((out.text.len() as u32, cluster.width().min(255) as u8));
     }
     out
 }
