@@ -306,7 +306,7 @@ impl Core {
                         self.input.clear_session();
                         diagnostics.push(Diagnostic {
                             code: Code::DuplicateNodeId,
-                            surface: address.key.clone(),
+                            surface: address.key.as_str().to_string(),
                             node: Some(colliding),
                             detail: "session overlay node id collides with surface tree".into(),
                         });
