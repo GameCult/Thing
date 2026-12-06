@@ -12,6 +12,7 @@ publish = false
 thing-contract = { path = "../thing-contract" }
 stacker = "0.1.25"
 taffy.workspace = true
+parley.workspace = true
 unicode-width.workspace = true
 unicode-segmentation.workspace = true
 unicode-linebreak.workspace = true
