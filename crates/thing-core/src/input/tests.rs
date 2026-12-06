@@ -732,12 +732,11 @@ fn a_cancelled_slider_press_leaves_the_draft_it_found_and_fires_nothing() {
 }
 
 #[test]
-fn a_press_on_a_select_or_a_text_input_does_nothing_yet() {
+fn a_press_on_a_text_input_does_nothing_yet() {
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &fields_surface(), mode);
-        for id in ["field", "choice"] {
-            assert_eq!(rig.click(inside(rig.rect(id))), vec![], "{mode:?} {id}");
-        }
+        assert_eq!(rig.click(inside(rig.rect("field"))), vec![], "{mode:?} field");
+        assert!(rig.input.session().is_none(), "{mode:?}");
         assert_eq!((rig.minted(), rig.drafts.is_empty()), (vec![], true), "{mode:?}");
     }
 }
@@ -916,7 +915,10 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
             assert_eq!(rig.click(inside(r)), vec![], "{mode:?} {id}");
         }
         assert_eq!(rig.minted(), vec![], "{mode:?}: the card around them was not pressed");
-        // The card itself still is.
+        // Clicking "choice" opened its chooser; the first click on "pad" light-dismisses it without
+        // activating "card", and the second click presses "card".
+        rig.click(inside(rig.rect("pad")));
+        assert_eq!(rig.minted(), vec![], "{mode:?}: light dismiss must not click through");
         rig.click(inside(rig.rect("pad")));
         assert_eq!(commands_of(&rig.minted()), ["go"], "{mode:?}");
     }
@@ -1209,18 +1211,24 @@ fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismis
         assert_eq!(commands_of(&rig.minted()), ["choose"], "{mode:?}");
         assert_eq!(rig.draft("pick"), Some(InputValue::Choice(ChoiceValue { value: "b".into() })), "{mode:?}");
 
-        // Re-open session: clicking outside (bottom of blank, below the overlay) light-dismisses and clears focus.
+        // Re-open session: clicking outside (bottom of blank, below the overlay) light-dismisses
+        // without clicking through; a second click outside clears focus.
         rig.input.open_session(select_session("pick"));
         let blank = rig.rect("blank");
         rig.click((blank.x + 0.5, blank.y + blank.h - 0.5));
         assert!(rig.input.session().is_none(), "{mode:?}");
+        assert_eq!(rig.input.focus().node(), Some(&nid("pick")), "{mode:?}");
+        rig.click((blank.x + 0.5, blank.y + blank.h - 0.5));
         assert!(rig.input.focus().node().is_none(), "{mode:?}");
 
-        // Re-open session: clicking outside on another button light-dismisses and activates that button.
+        // Re-open session: clicking outside on another button light-dismisses without activating
+        // that button; a second click activates it.
         rig.input.open_session(select_session("pick"));
         let other = rig.rect("other");
         rig.click((other.x + 0.5, other.y + other.h - 0.5));
         assert!(rig.input.session().is_none(), "{mode:?}");
+        assert_eq!(rig.minted(), vec![], "{mode:?}: light dismiss must not click through");
+        rig.click((other.x + 0.5, other.y + other.h - 0.5));
         assert_eq!(rig.input.focus().node(), Some(&nid("other")), "{mode:?}");
         assert_eq!(commands_of(&rig.minted()), ["other"], "{mode:?}");
     }

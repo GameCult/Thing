@@ -7,17 +7,15 @@ use thing_contract::*;
 use thing_core::bind::{Binder, BoundTree};
 use thing_core::command::{Activation, ActivationKind, Commands, Mark, NodeStates};
 use thing_core::diagnostic::Code;
-use thing_core::input::Drafts;
+use thing_core::input::{Drafts, InputEvent, Key, Modifiers};
 use thing_core::layout::{LaidTree, LayoutFrame, Measure, Metrics, Run, layout};
 use thing_core::port::{Address, Change, Entry, Ledger, Record};
 use thing_core::text::CellMeasure;
 use thing_core::render::{FocusView, Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, balanced, clamp, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
-use thing_testkit::build::*;
-use thing_testkit::fixture::Fixture;
-use thing_testkit::golden;
 use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, Ports};
 use thing_testkit::ids::SeqIds;
 use thing_testkit::mem_state::MemState;
 use thing_testkit::measure::FixedMeasure;
@@ -1557,4 +1555,35 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     let (_, plain_f05) = session_text(Fixture::F05ModalOverlay, &drafts, &states);
     assert_eq!(hidden_f05.commands, plain_f05.commands);
     assert_ne!(drawn_f05.commands, plain_f05.commands);
+}
+
+#[test]
+fn f04_chooser_open_golden() {
+    let fixture = Fixture::F04Form;
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    let document = &set.surfaces[0];
+    state.put(&document.provider_id, document);
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    let mut ids = SeqIds::new();
+    core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
+
+    let key = |k| InputEvent::Key { key: k, modifiers: Modifiers::default(), repeat: false };
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (800.0, 600.0),
+            scale: 1.0,
+            events: vec![key(Key::Tab), key(Key::Tab), key(Key::Tab), key(Key::Enter)],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert!(balanced(&out.commands));
+    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
+    golden::check(&golden_dir(), "render-f04-form-chooser.txt", text.as_bytes());
 }

@@ -11,7 +11,7 @@ use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, Input, InputEvent, Owners, Seen};
-use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
+use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, render};
 use crate::resolve::{Limits, Resolver};
@@ -299,7 +299,16 @@ impl Core {
             if bound.locate(&session.owner).is_none() {
                 self.input.clear_session();
             } else {
-                let (overlay, texts) = session.build_overlay();
+                let room_below = self.last.as_ref().and_then(|(_, _, rendered)| {
+                    rendered.placed.iter().find(|p| p.id == session.owner).map(|p| {
+                        let units = (viewport.1 - p.rect.y.max(0.0)).max(0.0);
+                        match self.metrics {
+                            Metrics::Pixels => units,
+                            Metrics::Cells => units * CELL_PX.1,
+                        }
+                    })
+                });
+                let (overlay, texts) = session.build_overlay_in(room_below, self.metrics);
                 match bound.with_overlay(overlay, texts) {
                     Ok(with) => spliced = Some(with),
                     Err(colliding) => {

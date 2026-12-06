@@ -4,6 +4,7 @@
 
 use thing_contract::{BoolValue, ChoiceValue, InputValue, Node, NodeId, NumberValue, SliderNode};
 
+use super::chooser;
 use super::drafts::{Drafts, current};
 use super::event::{InputEvent, PointerButton, WheelUnit};
 use super::focus::Focus;
@@ -133,10 +134,12 @@ impl Input {
 
     pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
         self.focus.reconcile(tree, laid, scroll);
-        if let Some(session) = &self.session
-            && self.focus.node() != Some(&session.owner)
-        {
-            self.session = None;
+        if let Some(session) = &mut self.session {
+            if self.focus.node() != Some(&session.owner) {
+                self.session = None;
+            } else {
+                chooser::reveal(session, laid, scroll);
+            }
         }
     }
 
@@ -166,7 +169,7 @@ impl Input {
             InputEvent::PointerMove { at, .. } => return self.drag(*at, seen, owners, &surface),
             InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
             InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
-            InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, seen, owners.scroll),
+            InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, self.session.as_ref(), seen, owners.scroll),
             InputEvent::Key { key, modifiers, repeat } => return keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now),
             InputEvent::Focus(window) => {
                 self.focus.set_window(*window);
@@ -183,16 +186,20 @@ impl Input {
         // A press never starts over another: the one in progress ends first.
         self.cancel(surface, owners.drafts);
         let index = seen.tree.index();
-        if let Some(session) = &self.session {
+        if let Some(session) = &mut self.session {
             if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, at, seen.k())
                 && session.contains(seen.laid, i)
             {
-                if let Some((row_id, _)) = session.target(seen.laid, i) {
-                    self.pointer.press = Some(Press::SessionRow(row_id.clone()));
+                if let Some(idx) = session.row_index(seen.laid, i) {
+                    session.highlight = idx;
+                    session.reveal = false;
+                    let row_id = session.rows[idx].0.clone();
+                    self.pointer.press = Some(Press::SessionRow(row_id));
                 }
                 return Vec::new();
             }
             self.session = None;
+            return Vec::new();
         }
         let mut said = Vec::new();
         let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
@@ -246,9 +253,10 @@ impl Input {
                 match pressed.control {
                     Control::Button | Control::Scrim => Activation { node: pressed.node, kind: ActivationKind::Press },
                     Control::Toggle => toggle_activation(seen.tree, owners.drafts, pressed.node),
-                    // A Select's chooser and a TextInput's editing are not here: a press on them does nothing, and
-                    // does not fall through to a control around them. A Slider's press is a `Drag`, never a target.
-                    Control::Slider | Control::Select | Control::TextInput => return Vec::new(),
+                    Control::Select => return chooser::open(&mut self.session, pressed.node, seen, owners),
+                    // A TextInput's editing is not here: a press on it does nothing, and does not
+                    // fall through to a control around it. A Slider's press is a `Drag`, never a target.
+                    Control::Slider | Control::TextInput => return Vec::new(),
                 }
             }
             Some(Press::SessionRow(row_id)) => {
@@ -331,9 +339,14 @@ pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &Lai
 /// The wheel moves the nearest scroll node at or above what it is over, on the wheel's axis, that
 /// has room to move that way; at the end of its travel the next scroll ancestor takes it. Under a
 /// modal only the modal's own subtree is reachable. Offsets are held in device px (Pixels) or cells.
-fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit, seen: &Seen<'_>, scroll: &mut ScrollOffsets) {
+fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit, session: Option<&SessionOverlay>, seen: &Seen<'_>, scroll: &mut ScrollOffsets) {
     let index = seen.tree.index();
     let Some(Reach::Node(start) | Reach::Scrim(start)) = reach(seen.rendered, seen.laid, &index, at, seen.k()) else { return };
+    if let Some(session) = session
+        && !session.contains(seen.laid, start)
+    {
+        return;
+    }
     let per = match unit {
         WheelUnit::Units => seen.k(),
         WheelUnit::Lines => line_px(seen),

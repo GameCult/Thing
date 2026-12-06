@@ -3,7 +3,8 @@
 //! user saw, keyboard focus, and the pointer and key routes that turn an event into an activation,
 //! a draft or a scroll offset.
 
-pub mod drafts;
+pub mod chooser;
+mod drafts;
 pub mod event;
 mod focus;
 mod hit;

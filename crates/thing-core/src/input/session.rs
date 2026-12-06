@@ -9,7 +9,7 @@ use thing_contract::{
     TextSource, ThemeToken, Wrap,
 };
 
-use crate::layout::LaidTree;
+use crate::layout::{CELL_PX, LaidTree, Metrics};
 
 /// What kind of core-owned transient overlay is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +30,9 @@ pub(crate) struct SessionOverlay {
     pub(crate) owner: NodeId,
     pub(crate) kind: SessionKind,
     pub(crate) rows: Vec<(NodeId, Row)>,
+    pub(crate) highlight: usize,
+    pub(crate) selected: Option<usize>,
+    pub(crate) reveal: bool,
 }
 
 fn px(value: f64) -> Dimension {
@@ -74,11 +77,13 @@ fn column_style(size: Size2, min_size: Size2, position: Position, inset: Edges, 
     }
 }
 
+const ROW_HEIGHT_PX: f64 = 16.0;
+
 impl SessionOverlay {
-    /// Construct a Select chooser overlay for `owner` with `(value, label)` options.
-    #[cfg(test)]
-    pub(crate) fn select(owner: NodeId, options: Vec<(String, String)>) -> Self {
-        let rows = options
+    /// Construct a Select chooser overlay for `owner` with `(value, label)` options and optional
+    /// pre-selected row index.
+    pub(crate) fn select_with(owner: NodeId, options: Vec<(String, String)>, selected: Option<usize>) -> Self {
+        let rows: Vec<_> = options
             .into_iter()
             .enumerate()
             .map(|(idx, (value, label))| {
@@ -86,7 +91,16 @@ impl SessionOverlay {
                 (row_id, Row { value, label })
             })
             .collect();
-        Self { owner, kind: SessionKind::Select, rows }
+        let selected = selected.filter(|&i| i < rows.len());
+        let highlight = selected.unwrap_or(0);
+        let reveal = !rows.is_empty();
+        Self { owner, kind: SessionKind::Select, rows, highlight, selected, reveal }
+    }
+
+    /// Construct a Select chooser overlay for `owner` with `(value, label)` options.
+    #[cfg(test)]
+    pub(crate) fn select(owner: NodeId, options: Vec<(String, String)>) -> Self {
+        Self::select_with(owner, options, None)
     }
 
     /// The core-minted id of this overlay's root `OverlayNode`.
@@ -94,38 +108,66 @@ impl SessionOverlay {
         NodeId::new(format!("{}/session/0", self.owner.as_str()))
     }
 
-    /// Build the non-modal `OverlayNode` and `(NodeId, String)` content pairs for `BoundTree::with_overlay`.
+    /// The core-minted id of the list container for `owner`.
+    pub(crate) fn list_id_for(owner: &NodeId) -> NodeId {
+        NodeId::new(format!("{}/session/1", owner.as_str()))
+    }
+
+    /// Build the non-modal `OverlayNode` and `(NodeId, String)` content pairs for `BoundTree::with_overlay`,
+    /// unconstrained by viewport room.
+    #[cfg(test)]
     pub(crate) fn build_overlay(&self) -> (OverlayNode, Vec<(NodeId, String)>) {
+        self.build_overlay_in(None, Metrics::Pixels)
+    }
+
+    /// Build the non-modal `OverlayNode` and `(NodeId, String)` content pairs for `BoundTree::with_overlay`,
+    /// bounding height to `room_below` (authored logical px) with `Overflow::Scroll` when rows exceed it.
+    pub(crate) fn build_overlay_in(&self, room_below: Option<f32>, metrics: Metrics) -> (OverlayNode, Vec<(NodeId, String)>) {
         let mut children = Vec::with_capacity(self.rows.len());
         let mut texts = Vec::with_capacity(self.rows.len());
         for (idx, (row_id, row)) in self.rows.iter().enumerate() {
             let text_id = NodeId::new(format!("{}/session/{}", self.owner.as_str(), 2 + idx * 2 + 1));
-            texts.push((text_id.clone(), row.label.clone()));
+            let display = if self.selected == Some(idx) {
+                format!("{} *", row.label)
+            } else {
+                row.label.clone()
+            };
+            texts.push((text_id.clone(), display.clone()));
             let text = Node::Text(TextNode {
                 common: common(text_id),
-                content: TextSource::Literal(TextLiteral { value: row.label.clone() }),
+                content: TextSource::Literal(TextLiteral { value: display }),
                 style_token: "thing.text".into(),
                 wrap: false,
                 max_lines: None,
                 selectable: false,
             });
+            let background = (idx == self.highlight).then(|| ColorRef::Token(ThemeToken { name: "thing.selection".into() }));
             children.push(Node::Box(BoxNode {
                 common: common(row_id.clone()),
                 style: column_style(
                     size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
-                    size2(px(0.0), px(16.0)),
+                    size2(px(0.0), px(ROW_HEIGHT_PX)),
                     Position::Relative,
                     edges(Dimension::Auto),
                     Overflow::Visible,
                 ),
-                paint: Paint { background: None, border: None, radius: 0.0 },
+                paint: Paint { background, border: None, radius: 0.0 },
                 role: Role::ListItem,
                 children: vec![text],
             }));
         }
-        let list_id = NodeId::new(format!("{}/session/1", self.owner.as_str()));
+        let border_h = match metrics {
+            Metrics::Pixels => 2.0,
+            Metrics::Cells => 2.0 * f64::from(CELL_PX.1),
+        };
+        let content_h = self.rows.len() as f64 * ROW_HEIGHT_PX + border_h;
+        let (height, overflow) = match room_below {
+            Some(room) if content_h > f64::from(room) => (px(f64::from(room).max(0.0)), Overflow::Scroll),
+            _ => (Dimension::Content, Overflow::Visible),
+        };
+        let list_id = Self::list_id_for(&self.owner);
         let inset = Edges {
-            top: Dimension::Percent(Scalar { value: 100.0 }),
+            top: px(0.0),
             left: px(0.0),
             right: Dimension::Auto,
             bottom: Dimension::Auto,
@@ -133,11 +175,11 @@ impl SessionOverlay {
         let list = Node::Box(BoxNode {
             common: common(list_id),
             style: column_style(
-                size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
+                size2(Dimension::Percent(Scalar { value: 100.0 }), height),
                 size2(px(0.0), px(0.0)),
                 Position::Absolute,
                 inset,
-                Overflow::Scroll,
+                overflow,
             ),
             paint: Paint {
                 background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
@@ -157,17 +199,22 @@ impl SessionOverlay {
         (overlay, texts)
     }
 
-    /// Resolve a laid node index (e.g. a row's Text child) to its enclosing session row, if any.
-    pub(crate) fn target(&self, laid: &LaidTree, index: usize) -> Option<&(NodeId, Row)> {
+    /// Resolve a laid node index (e.g. a row's Text child) to its row index in `self.rows`, if any.
+    pub(crate) fn row_index(&self, laid: &LaidTree, index: usize) -> Option<usize> {
         let mut at = Some(index);
         while let Some(i) = at {
             let laid_node = laid.nodes.get(i)?;
-            if let Some(found) = self.rows.iter().find(|(id, _)| id == &laid_node.id) {
+            if let Some(found) = self.rows.iter().position(|(id, _)| id == &laid_node.id) {
                 return Some(found);
             }
             at = laid_node.parent.map(|p| p as usize);
         }
         None
+    }
+
+    /// Resolve a laid node index (e.g. a row's Text child) to its enclosing session row, if any.
+    pub(crate) fn target(&self, laid: &LaidTree, index: usize) -> Option<&(NodeId, Row)> {
+        self.row_index(laid, index).map(|idx| &self.rows[idx])
     }
 
     /// Whether laid node `index` sits inside this session overlay.

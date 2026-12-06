@@ -214,7 +214,7 @@ fn reveal_axis(start: f32, len: f32, clip_start: f32, clip_len: f32, offset: f32
     offset.clamp(lo.min(hi), lo.max(hi))
 }
 
-fn reveal_node(laid: &LaidTree, floor: usize, id: &NodeId, scroll: &mut ScrollOffsets) {
+pub(super) fn reveal_node(laid: &LaidTree, floor: usize, id: &NodeId, scroll: &mut ScrollOffsets) {
     let Some(pos) = laid.nodes[floor..].iter().position(|n| &n.id == id) else { return };
     let mut rect = laid.nodes[floor + pos].rect;
     let mut parent = laid.nodes[floor + pos].parent.map(|p| p as usize);
