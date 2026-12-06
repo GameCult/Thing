@@ -105,7 +105,7 @@ struct Cleaned {
 /// extended grapheme cluster (e.g. a modifier or ZWJ sequence across a dropped bidi control), never
 /// pairing Regional Indicators across a dropped boundary.
 fn is_ri_cluster(s: &str) -> bool {
-    s.chars().next().is_some_and(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c))
+    s.chars().any(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c))
 }
 
 fn clean(paragraph: &str) -> Cleaned {
