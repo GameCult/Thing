@@ -91,7 +91,6 @@ impl SessionOverlay {
                 (row_id, Row { value, label })
             })
             .collect();
-        let selected = selected.filter(|&i| i < rows.len());
         let highlight = selected.unwrap_or(0);
         let reveal = !rows.is_empty();
         Self { owner, kind: SessionKind::Select, rows, highlight, selected, reveal }

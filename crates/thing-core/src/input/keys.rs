@@ -26,13 +26,24 @@ pub(super) fn key(
     owners: &mut Owners<'_>,
     now: Timestamp,
 ) -> Vec<Diagnostic> {
-    let allow_alt_down = modifiers.alt && !modifiers.ctrl && !modifiers.meta && !modifiers.shift && key == Key::Down;
-    if modifiers.ctrl || modifiers.meta || (modifiers.alt && !allow_alt_down) {
+    if modifiers.ctrl || modifiers.meta {
+        return Vec::new();
+    }
+    if modifiers.alt {
+        if !modifiers.shift
+            && key == Key::Down
+            && session.is_none()
+            && !repeat
+            && let Some(focused) = focus.node().cloned()
+            && matches!(seen.tree.index().get(&focused).copied(), Some(Node::Select(_)))
+        {
+            return chooser::open(session, focused, seen, owners);
+        }
         return Vec::new();
     }
     let index = seen.tree.index();
     let floor = hit::modal_floor(seen.laid, &index);
-    if key == Key::Escape && !modifiers.alt {
+    if key == Key::Escape {
         if session.is_some() {
             if !repeat {
                 *session = None;
@@ -48,15 +59,12 @@ pub(super) fn key(
         }
         return Vec::new();
     }
-    if key == Key::Tab && !modifiers.alt {
+    if key == Key::Tab {
         *session = None;
         focus.step(modifiers.shift, seen.laid);
         return Vec::new();
     }
     if session.is_some() {
-        if modifiers.alt {
-            return Vec::new();
-        }
         return chooser::key(session, key, repeat, seen, owners, now);
     }
     let Some(focused) = focus.node().cloned() else {
@@ -65,12 +73,6 @@ pub(super) fn key(
     let Some(node) = index.get(&focused).copied() else {
         return Vec::new();
     };
-    if modifiers.alt {
-        if matches!(node, Node::Select(_)) && !repeat {
-            return chooser::open(session, focused, seen, owners);
-        }
-        return Vec::new();
-    }
     match node {
         Node::Button(_) if matches!(key, Key::Enter | Key::Char(' ')) => {
             if repeat {
