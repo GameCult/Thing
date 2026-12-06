@@ -665,21 +665,23 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     );
     let nrig = placement(MemState::new(), &nested_doc, MODES[0]);
     let outer_rect = nrig.rect("outer");
+    let inner_rect = nrig.rect("inner");
+    let deep_rect = nrig.rect("deep");
     let mut n_host = Host::new(MemState::new(), &nested_doc, MODES[0]);
-    n_host.frame(vec![InputEvent::Wheel {
+    let before_wheel = n_host.frame(vec![]);
+    let after_wheel = n_host.frame(vec![InputEvent::Wheel {
         at: (outer_rect.x + outer_rect.w - 10.0, outer_rect.y + outer_rect.h - 10.0),
-        delta: (30.0, 30.0),
+        delta: (20.0, 20.0),
         unit: WheelUnit::Units,
         modifiers: mods(),
     }]);
+    assert_ne!(before_wheel.commands, after_wheel.commands);
     let deep_revealed = n_host.frame(vec![key(Key::Tab)]);
     let n_ring = focus_rings(&deep_revealed)[0];
-    // inner_pane scrolled to (120, 130) leaving deep at (148, 98) in outer's unscrolled coords; outer stays at (30, 30) -> (118, 68).
-    assert!(
-        rect_approx(n_ring, Rect { x: 118.0, y: 68.0, w: 60.0, h: 30.0 }),
-        "expected deep ring at (118, 68, 60, 30), got {:?}",
-        n_ring
-    );
+    let inner_dx = (deep_rect.x + deep_rect.w) - (inner_rect.x + inner_rect.w);
+    let inner_dy = (deep_rect.y + deep_rect.h) - (inner_rect.y + inner_rect.h);
+    let expected = Rect { x: deep_rect.x - inner_dx - 20.0, y: deep_rect.y - inner_dy - 20.0, w: deep_rect.w, h: deep_rect.h };
+    assert!(rect_approx(n_ring, expected), "expected deep ring {:?}, got {:?}", expected, n_ring);
 
     // 2. Tab to a row scrolled out brings it fully inside by the least offset.
     for mode in MODES {
