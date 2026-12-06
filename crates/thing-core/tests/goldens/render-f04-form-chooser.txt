@@ -1,0 +1,15 @@
+surface thing:surface:provider.settings.form viewport 800x600 scale 1 pixels
+stroke 2 2 796 20 r0 w1 #4a4a60ff
+fill 780 4 16 16 r0 #7c9cffff
+fill 2 37.5 796 5 r0 #4a4a60ff
+fill 778 30 20 20 r0 #7c9cffff
+stroke 2 58 796 24 r0 w1 #4a4a60ff
+text 4 60 #eeeef4ff font0 size16 [68@0,0 97@8,0 114@16,0 107@24,0]
+stroke 2 58 796 24 r0 w1 #b4befeff
+stroke 2 90 796 24 r0 w1 #4a4a60ff
+text 4 92 #eeeef4ff font0 size16 [56@0,0 48@8,0 56@16,0 48@24,0]
+fill 2 58 796 34 r0 #1e1e2eff
+stroke 2 58 796 34 r0 w1 #4a4a60ff
+fill 3 59 794 16 r0 #3b4261ff
+text 3 59 #eeeef4ff font0 size16 [68@0,0 97@8,0 114@16,0 107@24,0 32@32,0 42@40,0]
+text 3 75 #eeeef4ff font0 size16 [76@0,0 105@8,0 103@16,0 104@24,0 116@32,0]

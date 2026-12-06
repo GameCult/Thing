@@ -204,8 +204,10 @@ fn open_and_choose_by_pointer_on_f04() {
         let fixture = Fixture::F04Form;
         let mut state = MemState::from_fixture(fixture);
         state::script(fixture, &mut state);
+        let mut seen = MemState::from_fixture(fixture);
+        state::script(fixture, &mut seen);
         let doc = fixture.load().surfaces.remove(0);
-        let select_rect = placed_rect(&placement(state.clone(), &doc, mode), "theme");
+        let select_rect = placed_rect(&placement(seen, &doc, mode), "theme");
 
         let mut host = Host::new(state, &doc, mode);
         // Closed initially: no selection fill or surface popup.
@@ -272,7 +274,6 @@ fn opening_another_select_replaces_any_prior_session_and_drag_off_row_does_not_c
     let mode = MODES[0];
     let placed = placement(MemState::new(), &doc, mode);
     let r1 = placed_rect(&placed, "s1");
-    let r2 = placed_rect(&placed, "s2");
     let mut host = Host::new(MemState::new(), &doc, mode);
 
     // Open s1.
