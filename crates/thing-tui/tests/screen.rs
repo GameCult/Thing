@@ -144,6 +144,7 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
         let s = BoxStyle {
             size: size2(px(w_px), px(48.0)),
             padding: edges(px(0.0)),
+            margin: edges(px(0.0)),
             gap: size2(px(0.0), px(0.0)),
             grow: 0.0,
             align_items: ItemAlign::Stretch,
@@ -171,6 +172,7 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
         size: size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
         overflow: Overflow::Visible,
         padding: edges(px(0.0)),
+        margin: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
         grow: 0.0,
         justify_content: ContentAlign::Start,
