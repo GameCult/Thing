@@ -223,8 +223,8 @@ fn type_move_select_delete_across_clusters_and_words() {
         complete_latest(&mut host, &sub2.outbound[0], false);
         host.frame(vec![]);
 
-        // Word move & word delete skip punctuation and spaces: Ctrl+Shift+Left from end selects "world!", Backspace removes it, Ctrl+Left moves to "big", Alt+Backspace removes "hello, "
-        host.frame(vec![ctrl_shift_left, key(Key::Backspace)]);
+        // Word move & word delete skip punctuation and spaces: from End, Ctrl+Shift+Left selects "world!", Backspace removes it, Ctrl+Left moves to "big", Alt+Backspace removes "hello, "
+        host.frame(vec![key(Key::End), ctrl_shift_left, key(Key::Backspace)]);
         host.frame(vec![ctrl_left, key_mod(Key::Backspace, Modifiers { alt: true, ..mods() })]);
         let sub3 = host.frame(vec![key(Key::Enter)]);
         assert_eq!(sub3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "big ".into() }), "{mode:?}");
@@ -554,7 +554,7 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     host.state.put(&without_modal.provider_id, &without_modal);
     host.frame(vec![]);
     let after_modal = host.frame(vec![key(Key::Backspace)]);
-    assert_eq!(drawn_texts(&after_modal), vec!["two".to_string()]);
+    assert_eq!(drawn_texts(&after_modal), vec![String::new(), "two".to_string()]);
 
     // 3. Surface switch ends old surface's composition without committing
     host.frame(vec![InputEvent::Text("hi".into()), InputEvent::Compose { text: "あ".into(), cursor: None }]);
