@@ -1,0 +1,557 @@
+//! TextInput editing, selection, sanitization, IME composition lifecycle, focus loss,
+//! keyboard edit/nav chords, repeat, Submit and pending drafts through `Core::frame`.
+
+mod support;
+
+use support::*;
+use thing_contract::*;
+use thing_core::diagnostic::Code;
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use thing_core::layout::{Metrics, Rect, Run};
+use thing_core::port::{Address, Change, Entry, Record};
+use thing_core::render::RenderCommand;
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_testkit::build::*;
+use thing_testkit::ids::SeqIds;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::mem_state::MemState;
+use thing_testkit::state::seq;
+
+const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+
+fn viewport(metrics: Metrics) -> (f32, f32) {
+    match metrics {
+        Metrics::Pixels => (800.0, 600.0),
+        Metrics::Cells => (80.0, 24.0),
+    }
+}
+
+fn measure(metrics: Metrics) -> FixedMeasure {
+    match metrics {
+        Metrics::Pixels => FixedMeasure::pixels(),
+        Metrics::Cells => FixedMeasure::cells(),
+    }
+}
+
+fn mods() -> Modifiers {
+    Modifiers::default()
+}
+
+fn key(k: Key) -> InputEvent {
+    InputEvent::Key { key: k, modifiers: mods(), repeat: false }
+}
+
+fn key_mod(k: Key, modifiers: Modifiers) -> InputEvent {
+    InputEvent::Key { key: k, modifiers, repeat: false }
+}
+
+fn key_rep(k: Key) -> InputEvent {
+    InputEvent::Key { key: k, modifiers: mods(), repeat: true }
+}
+
+fn down(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers: mods() }
+}
+
+fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
+    let color = Theme::std().colors["thing.focus"].clone();
+    output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::StrokeRect { rect, color: c, .. } if *c == color => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn drawn_texts(output: &FrameOutput) -> Vec<String> {
+    output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::Text { run, .. } => Some(match run {
+                Run::Cells { text, .. } => text.as_str().to_string(),
+                Run::Glyphs { glyphs, .. } => glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+struct Host {
+    core: Core,
+    state: MemState,
+    ids: SeqIds,
+    mode: (Metrics, f32),
+    now: i64,
+}
+
+impl Host {
+    fn new(mut state: MemState, document: &SurfaceDocument, mode: (Metrics, f32)) -> Self {
+        state.put(&document.provider_id, document);
+        let mut core = Core::new(Config::new(mode.0, "renderer.test"), Box::new(measure(mode.0)));
+        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        let mut host = Self { core, state, ids: SeqIds::new(), mode, now: 0 };
+        host.frame(vec![]);
+        host
+    }
+
+    fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
+        self.now += 1;
+        let input = FrameInput { now: Timestamp(self.now), viewport: viewport(self.mode.0), scale: self.mode.1, events };
+        self.core.frame(input, Ports { state: &mut self.state, ids: &mut self.ids })
+    }
+}
+
+fn single_input_doc(id: &str, initial: &str, multiline: bool, input_kind: InputKind) -> SurfaceDocument {
+    let ti = Node::TextInput(TextInputNode {
+        common: common(id),
+        multiline,
+        input_kind,
+        placeholder: lit_text("empty"),
+        initial: lit_text(initial),
+        submit: command("go"),
+    });
+    surface(indented("root", vec![ti]), vec![decl("go", &[id])])
+}
+
+fn two_inputs_and_button_doc() -> SurfaceDocument {
+    let first = Node::TextInput(TextInputNode {
+        common: common("first"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("one"),
+        submit: command("go"),
+    });
+    let second = Node::TextInput(TextInputNode {
+        common: common("second"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("two"),
+        submit: command("go"),
+    });
+    surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"])])
+}
+
+fn complete_latest(host: &mut Host, sent: &CommandInvocation, clear_drafts: bool) {
+    let result = CommandResult::completed(sent, seq(1), None, clear_drafts, None);
+    let address = Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(result.record_key()) };
+    host.state.queue(Change::Upsert(Entry { address, record: Record::Result(result) }));
+}
+
+#[test]
+fn type_move_select_delete_across_clusters_and_words() {
+    let zwj = "👨\u{200d}👩\u{200d}👧";
+    let cjk = "漢";
+    let comb = "e\u{0301}";
+    for mode in MODES {
+        let doc = single_input_doc("field", "", false, InputKind::Text);
+        let mut host = Host::new(MemState::new(), &doc, mode);
+        host.frame(vec![key(Key::Tab)]);
+
+        // Type ZWJ + CJK + combining mark; Backspace removes exactly one cluster at a time
+        let typed = format!("{zwj}{cjk}{comb}");
+        let out = host.frame(vec![InputEvent::Text(typed.clone())]);
+        assert_eq!(drawn_texts(&out), vec![typed.clone()], "{mode:?}");
+
+        let out_bs1 = host.frame(vec![key(Key::Backspace)]);
+        assert_eq!(drawn_texts(&out_bs1), vec![format!("{zwj}{cjk}")], "{mode:?}");
+
+        // Move Left past CJK, Delete removes CJK, leaving ZWJ; Backspace at 0 does nothing; Delete at end does nothing
+        host.frame(vec![key(Key::Left), key(Key::Delete)]);
+        let sub1 = host.frame(vec![key(Key::Enter)]);
+        assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: zwj.into() }), "{mode:?}");
+
+        // Home then Backspace does nothing; End then Delete does nothing; Shift+Left selects ZWJ and replaces it
+        let out_noop = host.frame(vec![key(Key::Home), key(Key::Backspace), key(Key::End), key(Key::Delete)]);
+        assert_eq!(drawn_texts(&out_noop), vec![zwj.to_string()], "{mode:?}");
+
+        let out_repl = host.frame(vec![
+            key_mod(Key::Left, Modifiers { shift: true, ..mods() }),
+            InputEvent::Text("hello, world!".into()),
+        ]);
+        assert_eq!(drawn_texts(&out_repl), vec!["hello, world!".to_string()], "{mode:?}");
+
+        // Left/Right with a selection collapse to its edge instead of moving past
+        // Select "world!" from end (7..13), Left collapses to 7 (before "world!"), Insert "big " -> "hello, big world!"
+        let ctrl_left = key_mod(Key::Left, Modifiers { ctrl: true, ..mods() });
+        let ctrl_shift_left = key_mod(Key::Left, Modifiers { ctrl: true, shift: true, ..mods() });
+        host.frame(vec![
+            ctrl_left.clone(),
+            key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+            key(Key::Left),
+            InputEvent::Text("big ".into()),
+        ]);
+        let sub2 = host.frame(vec![key(Key::Enter)]);
+        assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "hello, big world!".into() }), "{mode:?}");
+
+        // Word move & word delete skip punctuation and spaces: Ctrl+Shift+Left from end selects "world!", Backspace removes it, Ctrl+Left moves to "big", Alt+Backspace removes "hello, "
+        host.frame(vec![ctrl_shift_left, key(Key::Backspace)]);
+        host.frame(vec![ctrl_left, key_mod(Key::Backspace, Modifiers { alt: true, ..mods() })]);
+        let sub3 = host.frame(vec![key(Key::Enter)]);
+        assert_eq!(sub3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "big ".into() }), "{mode:?}");
+    }
+}
+
+#[test]
+fn insert_sanitization_and_number_kind_text_draft() {
+    // Single-line strips terminators and drops controls other than tab
+    let sl_doc = single_input_doc("field", "", false, InputKind::Text);
+    let mut sl_host = Host::new(MemState::new(), &sl_doc, MODES[0]);
+    sl_host.frame(vec![key(Key::Tab)]);
+    sl_host.frame(vec![InputEvent::Text("a\nb\rc\r\nd\x00\x1b\td".into())]);
+    let sl_sub = sl_host.frame(vec![key(Key::Enter)]);
+    assert_eq!(sl_sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcd\td".into() }));
+
+    // Multiline keeps \n, normalizes \r\n and \r, drops controls other than \t and \n
+    let ml_doc = single_input_doc("field", "", true, InputKind::Text);
+    let mut ml_host = Host::new(MemState::new(), &ml_doc, MODES[0]);
+    ml_host.frame(vec![key(Key::Tab)]);
+    ml_host.frame(vec![InputEvent::Text("a\r\nb\rc\x00\x07\td".into())]);
+    let ml_sub = ml_host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+    assert_eq!(ml_sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a\nb\nc\td".into() }));
+
+    // Number-kind TextInput accepts any text and shows it, while unparsable value produces CaptureUnavailable on Submit
+    let num_doc = single_input_doc("num", "12", false, InputKind::Number);
+    let mut num_host = Host::new(MemState::new(), &num_doc, MODES[0]);
+    num_host.frame(vec![key(Key::Tab)]);
+    let typed = num_host.frame(vec![InputEvent::Text("abc".into())]);
+    assert_eq!(drawn_texts(&typed), vec!["12abc".to_string()]);
+    let bad_sub = num_host.frame(vec![key(Key::Enter)]);
+    assert!(bad_sub.outbound.is_empty());
+    assert_eq!(bad_sub.diagnostics.len(), 1);
+    assert_eq!(bad_sub.diagnostics[0].code, Code::CaptureUnavailable);
+    assert_eq!(bad_sub.diagnostics[0].node.as_ref().map(NodeId::as_str), Some("num"));
+
+    // Replacing with a valid number parses and submits
+    num_host.frame(vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }), InputEvent::Text("42.5".into())]);
+    let ok_sub = num_host.frame(vec![key(Key::Enter)]);
+    assert_eq!(ok_sub.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: 42.5 }));
+}
+
+#[test]
+fn compose_lifecycle_update_cancel_and_selection_replace() {
+    let doc = single_input_doc("field", "abcd", false, InputKind::Text);
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+
+    // Compose update never commits or rewrites committed text
+    let up1 = host.frame(vec![InputEvent::Compose { text: "k".into(), cursor: Some((1, 1)) }]);
+    let up2 = host.frame(vec![InputEvent::Compose { text: "か".into(), cursor: Some((99, 1)) }]); // out-of-range/mid-cluster cursor clamped
+    assert_eq!(drawn_texts(&up1), vec!["abcd".to_string()]);
+    assert_eq!(drawn_texts(&up2), vec!["abcd".to_string()]);
+
+    // Cancel composition with empty text: committed value stays "abcd", keys act again
+    host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
+    let sub1 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcd".into() }));
+
+    // Select "bc" (1..3): start Compose, update Compose, committed text and selection remain untouched until Text commits
+    host.frame(vec![
+        key(Key::Home),
+        key(Key::Right),
+        key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+        key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+        InputEvent::Compose { text: "か".into(), cursor: Some((0, 3)) },
+    ]);
+    let during = host.frame(vec![InputEvent::Compose { text: "漢".into(), cursor: Some((2, 2)) }]);
+    assert_eq!(drawn_texts(&during), vec!["abcd".to_string()]);
+
+    // Commit replaces the selection ("bc" -> "漢") -> "a漢d"
+    let committed = host.frame(vec![InputEvent::Text("漢".into())]);
+    assert_eq!(drawn_texts(&committed), vec!["a漢d".to_string()]);
+    let sub2 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a漢d".into() }));
+}
+
+#[test]
+fn all_keys_ignored_while_composing_even_inside_modal() {
+    let modal_doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                button("behind", "behind", 160.0, 48.0),
+                overlay(
+                    "modal",
+                    true,
+                    vec![
+                        Node::TextInput(TextInputNode {
+                            common: common("mfield"),
+                            multiline: true,
+                            input_kind: InputKind::Text,
+                            placeholder: lit_text(""),
+                            initial: lit_text("xy"),
+                            submit: command("go"),
+                        }),
+                        button("cancel", "cancel", 160.0, 48.0),
+                    ],
+                ),
+            ],
+        ),
+        vec![decl("behind", &[]), decl("go", &["mfield"]), decl("cancel", &[]), decl("dismiss", &[])],
+    );
+    let mut host = Host::new(MemState::new(), &modal_doc, MODES[0]);
+    // Modal starts focused on mfield; start composition
+    host.frame(vec![InputEvent::Compose { text: "あ".into(), cursor: Some((3, 3)) }]);
+
+    // Every Key event must be ignored while composing
+    let ignored = host.frame(vec![
+        key(Key::Backspace),
+        key(Key::Left),
+        key(Key::Right),
+        key(Key::Home),
+        key(Key::End),
+        key(Key::Enter),
+        key(Key::Escape),
+        key(Key::Tab),
+        key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }),
+        key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
+    ]);
+    assert!(ignored.outbound.is_empty(), "Escape, Tab, and Ctrl+Enter must not fire while composing");
+    assert_eq!(drawn_texts(&ignored), vec!["xy".to_string(), "cancel".to_string()]);
+
+    // End composition -> now keys act again (Backspace deletes 'y', Ctrl+Enter submits "x")
+    host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
+    let after = host.frame(vec![
+        key(Key::Backspace),
+        key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
+    ]);
+    assert_eq!(after.outbound.len(), 1);
+    assert_eq!(after.outbound[0].command.as_str(), "go");
+    assert_eq!(after.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "x".into() }));
+}
+
+#[test]
+fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
+    let ti = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: true,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abcd"),
+        submit: command("go"),
+    });
+    let pane = column("pane", Some((240.0, 120.0)), Overflow::Scroll, vec![ti, fixed("pad", 240.0, 400.0)]);
+    let doc = surface(column("root", None, Overflow::Visible, vec![pane]), vec![decl("go", &["field"])]);
+
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    // Click TextInput -> focus ring hidden (visible = false)
+    let rect = host.frame(vec![]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect;
+    let clicked = host.frame(vec![down((rect.x + 2.0, rect.y + 2.0))]);
+    assert!(focus_rings(&clicked).is_empty());
+
+    // Edit/nav key turns focus.visible = true; held Backspace/Left/multiline Enter repeat
+    let moved = host.frame(vec![key_rep(Key::Left), key_rep(Key::Backspace)]);
+    assert_eq!(focus_rings(&moved).len(), 1, "edit key must show focus ring");
+    assert_eq!(drawn_texts(&moved), vec!["abd".to_string()]);
+
+    // Held multiline Enter repeats inserting \n
+    host.frame(vec![key(Key::End), key_rep(Key::Enter), key_rep(Key::Enter)]);
+    // Held Ctrl+Enter Submit ignores repeat (only first non-repeat submits)
+    let sub = host.frame(vec![
+        key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
+        InputEvent::Key { key: Key::Enter, modifiers: Modifiers { ctrl: true, ..mods() }, repeat: true },
+    ]);
+    assert_eq!(sub.outbound.len(), 1);
+    assert_eq!(sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abd\n\n".into() }));
+
+    // Ctrl+Home / Ctrl+End / Meta+A
+    host.frame(vec![
+        key_mod(Key::Home, Modifiers { ctrl: true, ..mods() }),
+        InputEvent::Text("Z".into()),
+        key_mod(Key::End, Modifiers { ctrl: true, ..mods() }),
+        InputEvent::Text("W".into()),
+    ]);
+    let s2 = host.frame(vec![key_mod(Key::Enter, Modifiers { meta: true, ..mods() })]);
+    assert_eq!(s2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "Zabd\n\nW".into() }));
+    complete_latest(&mut host, &sub.outbound[0], false);
+    complete_latest(&mut host, &s2.outbound[0], false);
+    host.frame(vec![key_mod(Key::Char('a'), Modifiers { meta: true, ..mods() }), InputEvent::Text("only".into())]);
+    let s3 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+    assert_eq!(s3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "only".into() }));
+
+    // Down / PageDown fall through to key scroll
+    let before_y = host.frame(vec![]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect.y;
+    let after_y = host.frame(vec![key(Key::Down), key(Key::PageDown)]).placed.into_iter().find(|p| p.id.as_str() == "field").unwrap().rect.y;
+    assert!(after_y < before_y, "Down/PageDown on TextInput should scroll enclosing container");
+}
+
+#[test]
+fn one_insert_per_typed_char_never_from_key_char() {
+    let doc = single_input_doc("field", "", false, InputKind::Text);
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+
+    // Key::Char alone inserts nothing; Key::Char followed by Text inserts once; Ctrl+B chord inserts nothing
+    let out = host.frame(vec![
+        key(Key::Char('z')),
+        key(Key::Char('a')),
+        InputEvent::Text("a".into()),
+        key_mod(Key::Char('b'), Modifiers { ctrl: true, ..mods() }),
+    ]);
+    assert_eq!(drawn_texts(&out), vec!["a".to_string()]);
+}
+
+#[test]
+fn submit_pending_edit_keeps_newer_draft_and_confirming_does_not_block_typing() {
+    let mut doc = single_input_doc("field", "v1", false, InputKind::Text);
+    doc.commands[0].confirm = Some("Send?".into());
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+
+    // Confirming command: typing stays open, Submit is blocked with ActivationBlocked
+    let ask = host.frame(vec![key(Key::Enter)]);
+    assert!(ask.outbound.is_empty());
+    assert!(host.core.confirming().is_some());
+
+    let while_confirming = host.frame(vec![InputEvent::Text("!".into()), key(Key::Enter)]);
+    assert!(while_confirming.diagnostics.iter().any(|d| d.code == Code::ActivationBlocked));
+    assert_eq!(drawn_texts(&while_confirming), vec!["v1!".to_string()]);
+
+    // Cancel confirmation and replace with non-confirming doc to test pending edit + clear_held
+    host.core.confirm(false, Timestamp(10), Ports { state: &mut host.state, ids: &mut host.ids });
+    let plain_doc = single_input_doc("field", "v1", false, InputKind::Text);
+    host.state.put(&plain_doc.provider_id, &plain_doc);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(plain_doc.record_key()) },
+        record: Record::Surface(plain_doc),
+    }));
+    host.frame(vec![]);
+
+    // Submit "v1!" -> pending; user types "2" while pending -> Completed(clear_drafts: true) must keep "v1!2"
+    let sub = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(sub.outbound.len(), 1);
+    assert_eq!(sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "v1!".into() }));
+
+    let during_pending = host.frame(vec![InputEvent::Text("2".into())]);
+    assert_eq!(drawn_texts(&during_pending), vec!["v1!2".to_string()]);
+
+    complete_latest(&mut host, &sub.outbound[0], true);
+    let after_complete = host.frame(vec![]);
+    assert_eq!(drawn_texts(&after_complete), vec!["v1!2".to_string()]);
+}
+
+#[test]
+fn republish_node_removal_and_bound_initial_shrink_reclamp_without_panic() {
+    let zwj = "👨\u{200d}👩\u{200d}👧";
+    let doc1 = single_input_doc("field", &format!("ab{zwj}"), false, InputKind::Text);
+    let mut host = Host::new(MemState::new(), &doc1, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+    // Move caret to end of ZWJ (no draft written, edit-only row)
+    host.frame(vec![key(Key::End)]);
+
+    // Republish shrinking Initial into mid-ZWJ/shorter text under the stored caret: must re-clamp without panic
+    let doc2 = single_input_doc("field", &format!("x{zwj}"), false, InputKind::Text);
+    let mut doc2_v2 = doc2;
+    doc2_v2.version = ver(2);
+    host.state.put(&doc2_v2.provider_id, &doc2_v2);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(doc2_v2.record_key()) },
+        record: Record::Surface(doc2_v2),
+    }));
+    let shrunk = host.frame(vec![]);
+    assert_eq!(drawn_texts(&shrunk), vec![format!("x{zwj}")]);
+    let after_bs = host.frame(vec![key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&after_bs), vec!["x".to_string()]);
+
+    // Republish removing the node drops its row (draft + edit); re-adding starts clean from Initial
+    let mut gone = surface(indented("root", vec![button("b", "go", 160.0, 48.0)]), vec![decl("go", &[])]);
+    gone.version = ver(3);
+    host.state.put(&gone.provider_id, &gone);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(gone.record_key()) },
+        record: Record::Surface(gone),
+    }));
+    host.frame(vec![]);
+
+    let mut back = single_input_doc("field", "fresh", false, InputKind::Text);
+    back.version = ver(4);
+    host.state.put(&back.provider_id, &back);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(back.record_key()) },
+        record: Record::Surface(back),
+    }));
+    let restored = host.frame(vec![]);
+    assert_eq!(drawn_texts(&restored), vec!["fresh".to_string()]);
+}
+
+#[test]
+fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
+    // 1. PointerCancel keeps composition; PointerDown moving focus ends it; Focus(false) ends it
+    let doc = two_inputs_and_button_doc();
+    let mut host = Host::new(MemState::new(), &doc, MODES[0]);
+    let placed = host.frame(vec![]).placed;
+    let rect_first = placed.iter().find(|p| p.id.as_str() == "first").unwrap().rect;
+    let rect_second = placed.iter().find(|p| p.id.as_str() == "second").unwrap().rect;
+
+    // Click first, start compose, send PointerCancel -> compose MUST remain active (Backspace still ignored)
+    host.frame(vec![
+        down((rect_first.x + 2.0, rect_first.y + 2.0)),
+        InputEvent::Compose { text: "か".into(), cursor: None },
+        InputEvent::PointerCancel,
+        key(Key::Backspace),
+    ]);
+    assert_eq!(drawn_texts(&host.frame(vec![])), vec!["one".to_string(), "two".to_string()]);
+
+    // PointerDown moving focus to second ends first's composition without committing; returning to first allows Backspace immediately
+    host.frame(vec![
+        down((rect_second.x + 2.0, rect_second.y + 2.0)),
+        down((rect_first.x + 2.0, rect_first.y + 2.0)),
+        key(Key::Backspace),
+    ]);
+    assert_eq!(drawn_texts(&host.frame(vec![])), vec!["on".to_string(), "two".to_string()]);
+
+    // Focus(false) ends composition without committing
+    host.frame(vec![
+        InputEvent::Compose { text: "あ".into(), cursor: None },
+        InputEvent::Focus(false),
+        InputEvent::Focus(true),
+        key(Key::Backspace),
+    ]);
+    assert_eq!(drawn_texts(&host.frame(vec![])), vec!["o".to_string(), "two".to_string()]);
+
+    // 2. Modal trapping focus ends old node's composition
+    host.frame(vec![InputEvent::Compose { text: "あ".into(), cursor: None }]);
+    let mut with_modal = two_inputs_and_button_doc();
+    with_modal.version = ver(2);
+    if let Node::Box(root) = &mut with_modal.root {
+        root.children.push(overlay("modal", true, vec![button("ok", "go", 120.0, 40.0)]));
+    }
+    host.state.put(&with_modal.provider_id, &with_modal);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(with_modal.record_key()) },
+        record: Record::Surface(with_modal),
+    }));
+    host.frame(vec![]); // modal traps focus, ending first's composition
+    // Remove modal so focus restores to first; Backspace must act immediately because composition was ended!
+    let mut without_modal = two_inputs_and_button_doc();
+    without_modal.version = ver(3);
+    host.state.put(&without_modal.provider_id, &without_modal);
+    host.state.queue(Change::Upsert(Entry {
+        address: Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(without_modal.record_key()) },
+        record: Record::Surface(without_modal),
+    }));
+    host.frame(vec![]);
+    let after_modal = host.frame(vec![key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&after_modal), vec!["two".to_string()]);
+
+    // 3. Surface switch ends old surface's composition without committing
+    host.frame(vec![InputEvent::Text("hi".into()), InputEvent::Compose { text: "あ".into(), cursor: None }]);
+    let mut other = single_input_doc("other", "zzz", false, InputKind::Text);
+    other.label = seg("other");
+    host.state.put(&other.provider_id, &other);
+    host.core.show(other.provider_id.clone(), RecordKey::new(other.record_key()));
+    host.frame(vec![]);
+    // Switch back to first surface; focus is cleared, click first and Backspace -> deletes 'i' because compose was ended
+    host.core.show(ProviderId::new(PROVIDER), RecordKey::new(two_inputs_and_button_doc().record_key()));
+    host.frame(vec![]);
+    let back = host.frame(vec![down((rect_first.x + 2.0, rect_first.y + 2.0)), key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&back), vec!["h".to_string(), "two".to_string()]);
+}

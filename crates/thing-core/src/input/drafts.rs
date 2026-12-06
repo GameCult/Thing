@@ -9,9 +9,35 @@ use thing_contract::{InputValue, NodeId};
 
 use crate::bind::{Bound, BoundTree, Field};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Compose {
+    pub(crate) text: String,
+    pub(crate) cursor: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Edit {
+    pub(crate) anchor: u32,
+    pub(crate) focus: u32,
+    pub(crate) compose: Option<Compose>,
+}
+
+impl Edit {
+    pub(crate) fn at_end(text: &str) -> Self {
+        let end = text.len() as u32;
+        Self { anchor: end, focus: end, compose: None }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Row {
+    value: Option<InputValue>,
+    edit: Option<Edit>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drafts {
-    values: HashMap<(String, NodeId), InputValue>,
+    rows: HashMap<(String, NodeId), Row>,
 }
 
 impl Drafts {
@@ -20,20 +46,29 @@ impl Drafts {
     }
 
     pub fn set(&mut self, surface: &str, node: &NodeId, value: InputValue) {
-        self.values.insert((surface.to_string(), node.clone()), value);
+        self.rows.entry((surface.to_string(), node.clone())).or_default().value = Some(value);
     }
 
     pub fn get(&self, surface: &str, node: &NodeId) -> Option<&InputValue> {
-        self.values.get(&(surface.to_string(), node.clone()))
+        self.rows.get(&(surface.to_string(), node.clone())).and_then(|row| row.value.as_ref())
     }
 
     /// Put `node`'s draft back to what it was before a press wrote it: `None` leaves it with none.
     pub fn restore(&mut self, surface: &str, node: &NodeId, prior: Option<InputValue>) {
         let key = (surface.to_string(), node.clone());
         match prior {
-            Some(value) => self.values.insert(key, value),
-            None => self.values.remove(&key),
-        };
+            Some(value) => {
+                self.rows.entry(key).or_default().value = Some(value);
+            }
+            None => {
+                if let Some(row) = self.rows.get_mut(&key) {
+                    row.value = None;
+                    if row.edit.is_none() {
+                        self.rows.remove(&key);
+                    }
+                }
+            }
+        }
     }
 
     /// Drop each draft in `held` that the table still holds with that value. A draft edited since it
@@ -41,8 +76,13 @@ impl Drafts {
     pub fn clear_held(&mut self, surface: &str, held: &[(NodeId, InputValue)]) {
         for (node, value) in held {
             let key = (surface.to_string(), node.clone());
-            if self.values.get(&key) == Some(value) {
-                self.values.remove(&key);
+            if let Some(row) = self.rows.get_mut(&key)
+                && row.value.as_ref() == Some(value)
+            {
+                row.value = None;
+                if row.edit.is_none() {
+                    self.rows.remove(&key);
+                }
             }
         }
     }
@@ -50,15 +90,46 @@ impl Drafts {
     /// Keep only the drafts of `surface` whose node is in `live` (the ids of the republished tree);
     /// other surfaces' drafts stay.
     pub fn retain(&mut self, surface: &str, live: &HashSet<NodeId>) {
-        self.values.retain(|(held, node), _| held != surface || live.contains(node));
+        self.rows.retain(|(held, node), _| held != surface || live.contains(node));
     }
 
     pub fn len(&self) -> usize {
-        self.values.len()
+        self.rows.values().filter(|row| row.value.is_some()).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.len() == 0
+    }
+
+    pub(crate) fn edit(&self, surface: &str, node: &NodeId) -> Option<&Edit> {
+        self.rows.get(&(surface.to_string(), node.clone())).and_then(|row| row.edit.as_ref())
+    }
+
+    pub(crate) fn edit_mut(&mut self, surface: &str, node: &NodeId) -> Option<&mut Edit> {
+        self.rows.get_mut(&(surface.to_string(), node.clone())).and_then(|row| row.edit.as_mut())
+    }
+
+    pub(crate) fn set_edit(&mut self, surface: &str, node: &NodeId, edit: Option<Edit>) {
+        let key = (surface.to_string(), node.clone());
+        match edit {
+            Some(edit) => {
+                self.rows.entry(key).or_default().edit = Some(edit);
+            }
+            None => {
+                if let Some(row) = self.rows.get_mut(&key) {
+                    row.edit = None;
+                    if row.value.is_none() {
+                        self.rows.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn end_compose(&mut self, surface: &str, node: &NodeId) {
+        if let Some(edit) = self.edit_mut(surface, node) {
+            edit.compose = None;
+        }
     }
 }
 

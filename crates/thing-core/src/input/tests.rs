@@ -195,7 +195,7 @@ impl Rig {
     /// The frame the user sees: layout, then render over the scroll offsets, drafts and node states.
     fn draw(&mut self) {
         self.laid = layout(&self.tree, &self.frame(), &mut measure(self.metrics)).expect("lays out");
-        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll);
+        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts);
         let states = self.commands.view(&self.surface);
         let theme = Theme::std();
         let input = RenderInput {
