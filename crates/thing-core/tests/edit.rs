@@ -9,7 +9,7 @@ use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
-use thing_core::port::Ledger;
+use thing_core::port::{Address, Ledger};
 use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
@@ -617,4 +617,136 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     host.frame(vec![]);
     let back = host.frame(vec![down((rect_first.x + 2.0, rect_first.y + 2.0)), key(Key::Backspace)]);
     assert_eq!(drawn_texts(&back), vec!["h".to_string(), "two".to_string()]);
+}
+
+#[test]
+fn prepend_format_ctrl_right_and_ctrl_delete_do_not_stall_or_write_spurious_draft() {
+    let doc1 = single_input_doc("field", "a\u{0600}.", false, InputKind::Text);
+    let mut host = Host::new(MemState::new(), &doc1, MODES[0]);
+    host.frame(vec![key(Key::Tab)]);
+
+    // Home -> Right lands at byte 1 (between "a" and "\u{0600}."); Ctrl+Right must advance past "\u{0600}." to end
+    host.frame(vec![
+        key(Key::Home),
+        key(Key::Right),
+        key_mod(Key::Right, Modifiers { ctrl: true, ..mods() }),
+        InputEvent::Text("X".into()),
+    ]);
+    let sub = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a\u{0600}.X".into() }));
+
+    // Fresh host: Ctrl+Delete at byte 1 deletes "\u{0600}." leaving "a"; Ctrl+Delete at End writes no spurious draft
+    let mut host2 = Host::new(MemState::new(), &doc1, MODES[0]);
+    host2.frame(vec![key(Key::Tab)]);
+    let del1 = host2.frame(vec![key(Key::Home), key(Key::Right), key_mod(Key::Delete, Modifiers { ctrl: true, ..mods() })]);
+    assert_eq!(drawn_texts(&del1), vec!["a".to_string()]);
+
+    let mut host3 = Host::new(MemState::new(), &doc1, MODES[0]);
+    host3.frame(vec![key(Key::Tab)]);
+    host3.frame(vec![key(Key::End), key_mod(Key::Delete, Modifiers { ctrl: true, ..mods() })]);
+    let mut doc2 = single_input_doc("field", "updated", false, InputKind::Text);
+    doc2.version = ver(2);
+    host3.state.put(&doc2.provider_id, &doc2);
+    let repub = host3.frame(vec![]);
+    assert_eq!(drawn_texts(&repub), vec!["updated".to_string()]);
+}
+
+#[test]
+fn node_kind_change_same_id_clears_stale_compose_and_unblocks_keys() {
+    let ti = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abc"),
+        submit: command("go"),
+    });
+    let doc1 = surface(
+        indented("root", vec![ti, button("b2", "act2", 160.0, 48.0)]),
+        vec![decl("go", &["field"]), decl("act2", &[])],
+    );
+    let mut host = Host::new(MemState::new(), &doc1, MODES[0]);
+    host.frame(vec![key(Key::Tab), InputEvent::Compose { text: "あ".into(), cursor: None }]);
+
+    // Confirm compose blocks Enter while node is TextInput
+    let blocked = host.frame(vec![key(Key::Enter)]);
+    assert!(blocked.outbound.is_empty());
+
+    // Republish v2 replacing TextInput "field" with Button "field" (same NodeId)
+    let mut doc2 = surface(
+        indented("root", vec![button("field", "act1", 160.0, 48.0), button("b2", "act2", 160.0, 48.0)]),
+        vec![decl("act1", &[]), decl("act2", &[])],
+    );
+    doc2.version = ver(2);
+    host.state.put(&doc2.provider_id, &doc2);
+    host.frame(vec![]);
+
+    // Enter activates Button "field" immediately; Tab moves to "b2" and Enter activates "act2"
+    let act1 = host.frame(vec![key(Key::Enter)]);
+    assert_eq!(act1.outbound.len(), 1);
+    assert_eq!(act1.outbound[0].command.as_str(), "act1");
+
+    let act2 = host.frame(vec![key(Key::Tab), key(Key::Enter)]);
+    assert_eq!(act2.outbound.len(), 1);
+    assert_eq!(act2.outbound[0].command.as_str(), "act2");
+
+    // Round-trip: republish v3 turning "field" back into TextInput; stale compose must stay cleared
+    let mut doc3 = surface(
+        indented(
+            "root",
+            vec![
+                Node::TextInput(TextInputNode {
+                    common: common("field"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("back"),
+                    submit: command("go"),
+                }),
+                button("b2", "act2", 160.0, 48.0),
+            ],
+        ),
+        vec![decl("go", &["field"]), decl("act2", &[])],
+    );
+    doc3.version = ver(3);
+    host.state.put(&doc3.provider_id, &doc3);
+    host.frame(vec![]);
+    let bs = host.frame(vec![key(Key::Tab), key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&bs), vec!["bac".to_string()]);
+}
+
+#[test]
+fn surface_delete_and_republish_clears_draft_focus_and_compose() {
+    let doc1 = single_input_doc("field", "abc", false, InputKind::Text);
+    let mut host = Host::new(MemState::new(), &doc1, MODES[0]);
+    host.frame(vec![
+        key(Key::Tab),
+        InputEvent::Text("xyz".into()),
+        InputEvent::Compose { text: "あ".into(), cursor: Some((0, 3)) },
+    ]);
+
+    // Delete the shown surface
+    let addr = Address {
+        provider: doc1.provider_id.clone(),
+        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+        key: RecordKey::new(doc1.record_key()),
+    };
+    host.state.delete(&addr);
+    let deleted = host.frame(vec![]);
+    assert!(deleted.commands.is_empty());
+
+    // Republish at v2 with fresh Initial: must draw "fresh" (no resurrected draft) and have no focus ring
+    let mut doc2 = single_input_doc("field", "fresh", false, InputKind::Text);
+    doc2.version = ver(2);
+    host.state.put(&doc2.provider_id, &doc2);
+    let repub = host.frame(vec![]);
+    assert_eq!(drawn_texts(&repub), vec!["fresh".to_string()]);
+    assert!(focus_rings(&repub).is_empty(), "focus must be cleared on surface delete");
+
+    // Backspace without focus does nothing; after Tab focuses "field", Backspace deletes 'h' (no stale compose)
+    let unfocused_bs = host.frame(vec![key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&unfocused_bs), vec!["fresh".to_string()]);
+
+    let after_bs = host.frame(vec![key(Key::Tab), key(Key::Backspace)]);
+    assert_eq!(drawn_texts(&after_bs), vec!["fres".to_string()]);
 }
