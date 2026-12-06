@@ -283,11 +283,11 @@ fn compose_lifecycle_update_cancel_and_selection_replace() {
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
     host.frame(vec![key(Key::Tab)]);
 
-    // Compose update never commits or rewrites committed text
+    // Compose update splices preedit into display without rewriting committed text
     let up1 = host.frame(vec![InputEvent::Compose { text: "k".into(), cursor: Some((1, 1)) }]);
     let up2 = host.frame(vec![InputEvent::Compose { text: "か".into(), cursor: Some((99, 1)) }]); // out-of-range/mid-cluster cursor clamped
-    assert_eq!(drawn_texts(&up1), vec!["abcd".to_string()]);
-    assert_eq!(drawn_texts(&up2), vec!["abcd".to_string()]);
+    assert_eq!(drawn_texts(&up1), vec!["abcdk".to_string()]);
+    assert_eq!(drawn_texts(&up2), vec!["abcdか".to_string()]);
 
     // Cancel composition with empty text: committed value stays "abcd", keys act again
     host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
@@ -305,7 +305,7 @@ fn compose_lifecycle_update_cancel_and_selection_replace() {
         InputEvent::Compose { text: "か".into(), cursor: Some((0, 3)) },
     ]);
     let during = host.frame(vec![InputEvent::Compose { text: "漢".into(), cursor: Some((2, 2)) }]);
-    assert_eq!(drawn_texts(&during), vec!["abcd".to_string()]);
+    assert_eq!(drawn_texts(&during), vec!["a漢bcd".to_string()]);
 
     // Commit replaces the selection ("bc" -> "漢") -> "a漢d"
     let committed = host.frame(vec![InputEvent::Text("漢".into())]);
@@ -360,7 +360,7 @@ fn all_keys_ignored_while_composing_even_inside_modal() {
         key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() }),
     ]);
     assert!(ignored.outbound.is_empty(), "Escape, Tab, and Ctrl+Enter must not fire while composing");
-    assert_eq!(drawn_texts(&ignored), vec!["xy".to_string()]);
+    assert_eq!(drawn_texts(&ignored), vec!["xyあ".to_string()]);
 
     // End composition -> now keys act again (Backspace deletes 'y', Ctrl+Enter submits "x")
     host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
@@ -459,15 +459,37 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     ]);
     assert_eq!(drawn_texts(&after_home_guards), vec!["yz".to_string()]);
 
-    // Down / PageDown fall through to key scroll
-    let before_y = first_text_y(&host.frame(vec![]));
-    let after_y = first_text_y(&host.frame(vec![key(Key::Down), key(Key::PageDown)]));
-    assert!(after_y < before_y, "Down/PageDown on TextInput should scroll enclosing container");
+    // Multiline consumes Up/Down/PageUp/PageDown without scrolling the enclosing pane
+    let ml_before_y = first_text_y(&host.frame(vec![]));
+    let ml_after_y = first_text_y(&host.frame(vec![
+        key(Key::Up),
+        key(Key::Down),
+        key(Key::PageUp),
+        key(Key::PageDown),
+    ]));
+    assert_eq!(ml_after_y, ml_before_y, "multiline TextInput must consume vertical nav keys");
 
     // Alt+Enter on multiline neither submits nor inserts a newline
     let ml_check = host.frame(vec![key_mod(Key::Enter, Modifiers { alt: true, ..mods() })]);
     assert!(ml_check.outbound.is_empty());
     assert_eq!(drawn_texts(&ml_check), vec!["only".to_string()]);
+
+    // Single-line Down / PageDown fall through to key scroll
+    let sl_ti = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abcd"),
+        submit: command("go"),
+    });
+    let sl_pane = column("pane", Some((240.0, 120.0)), Overflow::Scroll, vec![sl_ti, fixed("pad", 240.0, 400.0)]);
+    let sl_scroll_doc = surface(column("root", None, Overflow::Visible, vec![sl_pane]), vec![decl("go", &["field"])]);
+    let mut sl_scroll_host = Host::new(MemState::new(), &sl_scroll_doc, MODES[0]);
+    sl_scroll_host.frame(vec![key(Key::Tab)]);
+    let before_y = first_text_y(&sl_scroll_host.frame(vec![]));
+    let after_y = first_text_y(&sl_scroll_host.frame(vec![key(Key::Down), key(Key::PageDown)]));
+    assert!(after_y < before_y, "Down/PageDown on single-line TextInput should scroll enclosing container");
 }
 
 #[test]
@@ -569,7 +591,7 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
         InputEvent::PointerCancel,
         key(Key::Backspace),
     ]);
-    assert_eq!(drawn_texts(&host.frame(vec![])), vec!["one".to_string(), "two".to_string()]);
+    assert_eq!(drawn_texts(&host.frame(vec![])), vec!["oneか".to_string(), "two".to_string()]);
 
     // PointerDown moving focus to second ends first's composition without committing; returning to first allows Backspace immediately
     host.frame(vec![
@@ -749,4 +771,160 @@ fn surface_delete_and_republish_clears_draft_focus_and_compose() {
 
     let after_bs = host.frame(vec![key(Key::Tab), key(Key::Backspace)]);
     assert_eq!(drawn_texts(&after_bs), vec!["fres".to_string()]);
+}
+
+fn caret_rects(output: &FrameOutput) -> Vec<Rect> {
+    let color = Theme::std().colors["thing.caret"].clone();
+    output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn first_text_origin(output: &FrameOutput) -> (f32, f32) {
+    output
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            RenderCommand::Text { origin, .. } => Some(*origin),
+            _ => None,
+        })
+        .expect("a drawn text")
+}
+
+fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f64) -> SurfaceDocument {
+    let mut style = BoxStyle::default();
+    style.size = Size { width: Length::Px(w_px), height: Length::Px(h_px) };
+    let ti = Node::TextInput(TextInputNode {
+        common: Common { id: NodeId::new(id), style },
+        multiline,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(initial),
+        submit: command("go"),
+    });
+    surface(indented("root", vec![ti]), vec![decl("go", &[id])])
+}
+
+#[test]
+fn reveal_keeps_caret_inside_content_rect_across_modes() {
+    // 1. Single-line overflowing initial text with NO Edit row yet reveals on the very frame Tab focuses it
+    for mode in MODES {
+        let (w_px, h_px) = (80.0, 48.0); // 10x3 cells in Cells, 80x48 px in Pixels (content 8 cells / 76 px)
+        let long = "0123456789ABCDEFGHIJ";
+        let doc = sized_input_doc("field", long, false, w_px, h_px);
+        let placed = placement(MemState::new(), &doc, mode);
+        let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content rect");
+
+        let mut host = Host::new(MemState::new(), &doc, mode);
+        let out = host.frame(vec![key(Key::Tab)]);
+        let carets = caret_rects(&out);
+        assert_eq!(carets.len(), 1, "{mode:?}");
+        let c = carets[0];
+        assert!(c.x >= content.x && c.x + c.w <= content.x + content.w + 1e-4, "{mode:?}: caret {c:?} outside {content:?}");
+        let origin = first_text_origin(&out);
+        assert!(origin.0 < content.x, "{mode:?}: overflowing text must already shift left on frame 1 (origin={origin:?}, content={content:?})");
+
+        // Moving to Home shifts view back to 0 so origin.0 == content.x
+        let at_home = host.frame(vec![key(Key::Home)]);
+        let c_home = caret_rects(&at_home)[0];
+        assert!((c_home.x - content.x).abs() < 1e-4, "{mode:?}: {c_home:?}");
+        assert!((first_text_origin(&at_home).0 - content.x).abs() < 1e-4, "{mode:?}");
+
+        // Typing past right edge scrolls by the least amount; deleting pulls view back
+        host.frame(vec![key(Key::End)]);
+        let before_del = first_text_origin(&host.frame(vec![InputEvent::Text("K".into())])).0;
+        let after_del = first_text_origin(&host.frame(vec![key(Key::Backspace)])).0;
+        assert!(after_del > before_del, "{mode:?}: deleting at right edge must pull view back: {before_del} -> {after_del}");
+    }
+
+    // 2. Multiline caret on hidden row scrolls vertically inside content rect (Cells & Pixels)
+    for mode in MODES {
+        let doc = sized_input_doc("ml", "l0\nl1\nl2\nl3\nl4\nl5", true, 160.0, 48.0); // 3 rows in Cells (1 content row), 48px in Pixels (44px content = 2 lines)
+        let placed = placement(MemState::new(), &doc, mode);
+        let content = placed.iter().find(|p| p.id.as_str() == "ml").and_then(|p| p.content).expect("content rect");
+
+        let mut host = Host::new(MemState::new(), &doc, mode);
+        // Tab focuses ml with caret at end (l5), which is off-screen vertically -> must reveal on frame 1
+        let at_end = host.frame(vec![key(Key::Tab)]);
+        let c_end = caret_rects(&at_end)[0];
+        assert!(c_end.y >= content.y && c_end.y + c_end.h <= content.y + content.h + 1e-4, "{mode:?}: {c_end:?} outside {content:?}");
+
+        // Ctrl+Home moves to line 0 -> scrolls back up so line 0 sits at content.y
+        let at_top = host.frame(vec![key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
+        let c_top = caret_rects(&at_top)[0];
+        assert!((c_top.y - content.y).abs() < 1e-4, "{mode:?}: {c_top:?}");
+        assert!((first_text_origin(&at_top).1 - content.y).abs() < 1e-4, "{mode:?}");
+    }
+}
+
+#[test]
+fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
+    // Line 0: "abcdef" (6), Line 1: "" (empty), Line 2: "0123456789" (10), wrapped in 8-cell / 64px width ->
+    // 0: "abcdef" (0..7)
+    // 1: ""       (7..8)
+    // 2: "012345" (8..14) [or 8 chars at width 8: "01234567" (8..16), "89" (16..18)]
+    for mode in MODES {
+        let initial = "abcdef\n\n0123456789";
+        let doc = sized_input_doc("ml", initial, true, 80.0, 96.0); // 10x6 cells (8-cell content) or 80x96px (76px -> 9 chars per line)
+        let mut host = Host::new(MemState::new(), &doc, mode);
+        host.frame(vec![key(Key::Tab), key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
+        // Move to col 4 on line 0 ("abcd|ef"), then Down -> empty line 1 (byte 7), then Down -> line 2 col 4 ("0123|456789")
+        host.frame(vec![
+            key(Key::Right),
+            key(Key::Right),
+            key(Key::Right),
+            key(Key::Right),
+            key(Key::Down),
+            key(Key::Down),
+            InputEvent::Text("X".into()),
+        ]);
+        let sub1 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcdef\n\n0123X456789".into() }), "{mode:?}");
+        complete_latest(&mut host, &sub1.outbound[0], false);
+        host.frame(vec![]);
+
+        // Visual Home/End on wrapped line vs Ctrl+Home/Ctrl+End
+        host.frame(vec![
+            key_mod(Key::Home, Modifiers { ctrl: true, ..mods() }),
+            key(Key::End), // end of paragraph line 0 ("abcdef|"), NOT line 1
+            InputEvent::Text("Y".into()),
+        ]);
+        let sub2 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcdefY\n\n0123X456789".into() }), "{mode:?}");
+        complete_latest(&mut host, &sub2.outbound[0], false);
+        host.frame(vec![]);
+
+        // Non-vertical op (Left) clears goal_x: at end of "abcdefY" (col 7), Left moves to col 6, then Down -> empty line -> Down -> col 6
+        host.frame(vec![
+            key(Key::Left),
+            key(Key::Down),
+            key(Key::Down),
+            InputEvent::Text("Z".into()),
+        ]);
+        let sub3 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        assert_eq!(sub3.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "abcdefY\n\n0123X4Z56789".into() }), "{mode:?}");
+        complete_latest(&mut host, &sub3.outbound[0], false);
+        host.frame(vec![]);
+
+        // PageUp jumps back to line 0; Shift+Home extends selection to start of line 0; PageDown jumps to last line
+        host.frame(vec![
+            key(Key::PageUp),
+            key_mod(Key::Home, Modifiers { shift: true, ..mods() }),
+            key(Key::Backspace),
+            key(Key::PageDown),
+            key(Key::End),
+            InputEvent::Text("!".into()),
+        ]);
+        let sub4 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        assert_eq!(
+            sub4.outbound[0].captured[0].value,
+            InputValue::Text(TextValue { value: "\n\n0123X4Z56789!".into() }),
+            "{mode:?}"
+        );
+    }
 }

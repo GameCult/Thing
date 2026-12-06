@@ -216,6 +216,7 @@ impl Rig {
     fn send(&mut self, event: InputEvent) -> Vec<Diagnostic> {
         let theme = Theme::std();
         let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, metrics: self.metrics, scale: self.scale, line: theme.text["body"].size };
+        let mut text_measure = measure(self.metrics);
         let mut owners = Owners {
             commands: &mut self.commands,
             drafts: &mut self.drafts,
@@ -223,6 +224,7 @@ impl Rig {
             ids: &mut self.ids,
             port: &mut self.state,
             ledger: &mut self.ledger,
+            measure: &mut text_measure,
         };
         self.input.event(&event, &seen, &mut owners, self.now)
     }

@@ -3,9 +3,10 @@
 //! user saw, keyboard focus, and the pointer and key routes that turn an event into an activation,
 //! a draft or a scroll offset.
 
+pub(crate) mod caret;
 mod chooser;
 pub mod drafts;
-mod edit;
+pub(crate) mod edit;
 pub mod event;
 mod focus;
 mod hit;
@@ -17,7 +18,6 @@ mod session;
 mod tests;
 
 pub use drafts::{Drafts, current};
-pub(crate) use edit::shown;
 pub use event::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 pub(crate) use pointer::{Input, Owners, Seen};
 #[cfg(test)]

@@ -15,17 +15,19 @@ pub(crate) struct Compose {
     pub(crate) cursor: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Edit {
     pub(crate) anchor: u32,
     pub(crate) focus: u32,
     pub(crate) compose: Option<Compose>,
+    pub(crate) view: (f32, f32),
+    pub(crate) goal_x: Option<f32>,
 }
 
 impl Edit {
     pub(crate) fn at_end(text: &str) -> Self {
         let end = text.len() as u32;
-        Self { anchor: end, focus: end, compose: None }
+        Self { anchor: end, focus: end, compose: None, view: (0.0, 0.0), goal_x: None }
     }
 }
 

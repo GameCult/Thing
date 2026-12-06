@@ -1288,7 +1288,8 @@ fn cells_content_keeps_clear_of_every_bordered_controls_border() {
         submit: command("dismiss"),
     });
     let r = rendered(flat("root", plain(), vec![pixels_input]));
-    assert!(matches!(r.commands.last(), Some(RenderCommand::Text { origin, .. }) if origin.0 == 2.0));
+    assert!(balanced(&r.commands));
+    assert!(r.commands.iter().any(|c| matches!(c, RenderCommand::Text { origin, .. } if origin.0 == 2.0)));
 }
 
 #[test]
@@ -1415,7 +1416,8 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
         submit: command("dismiss"),
     });
     let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
-    assert!(matches!(out.commands.last(), Some(RenderCommand::Text { origin, .. }) if origin.0 == 2.0), "{:?}", out.commands.last());
+    assert!(balanced(&out.commands));
+    assert!(out.commands.iter().any(|c| matches!(c, RenderCommand::Text { origin, .. } if origin.0 == 2.0)), "{:?}", out.commands);
 }
 
 // ---- the session: drafts and node states draw over the bound tree ---------------------------
@@ -1544,17 +1546,19 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     let drafts = Drafts::new();
     let states = NodeStates::default();
     let enabled = nid("enabled");
-    let (text_f04, drawn_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: true }));
+    let (text_f04, drawn_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: true, window: true }));
     golden::check(&golden_dir(), "render-f04-form-focus.txt", text_f04.as_bytes());
-    let (_, hidden_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: false }));
+    let (_, hidden_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: false, window: true }));
+    let (_, unfocused_win_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: true, window: false }));
     let (_, plain_f04) = session_text(Fixture::F04Form, &drafts, &states);
     assert_eq!(hidden_f04.commands, plain_f04.commands);
+    assert_eq!(unfocused_win_f04.commands, plain_f04.commands);
     assert_ne!(drawn_f04.commands, plain_f04.commands);
 
     let confirm = nid("confirm");
-    let (text_f05, drawn_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: true }));
+    let (text_f05, drawn_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: true, window: true }));
     golden::check(&golden_dir(), "render-f05-modal-overlay-focus.txt", text_f05.as_bytes());
-    let (_, hidden_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: false }));
+    let (_, hidden_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: false, window: true }));
     let (_, plain_f05) = session_text(Fixture::F05ModalOverlay, &drafts, &states);
     assert_eq!(hidden_f05.commands, plain_f05.commands);
     assert_ne!(drawn_f05.commands, plain_f05.commands);
@@ -1589,4 +1593,155 @@ fn f04_chooser_open_golden() {
     let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-chooser.txt", text.as_bytes());
+}
+
+#[test]
+fn f02_edit_golden() {
+    let fixture = Fixture::F02LoginEffect;
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    let document = &set.surfaces[0];
+    state.put(&document.provider_id, document);
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    let mut ids = SeqIds::new();
+    core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
+
+    let key = |k| InputEvent::Key { key: k, modifiers: Modifiers::default(), repeat: false };
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (800.0, 600.0),
+            scale: 1.0,
+            events: vec![
+                key(Key::Tab),
+                InputEvent::Text("ali".into()),
+                InputEvent::Compose { text: "か".into(), cursor: Some((3, 3)) },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert!(balanced(&out.commands));
+    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
+    golden::check(&golden_dir(), "render-f02-login-effect-edit.txt", text.as_bytes());
+}
+
+#[test]
+fn f04_edit_golden() {
+    let fixture = Fixture::F04Form;
+    let set = fixture.load();
+    let mut state = MemState::from_fixture(fixture);
+    state::script(fixture, &mut state);
+    let document = &set.surfaces[0];
+    state.put(&document.provider_id, document);
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    let mut ids = SeqIds::new();
+    core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
+
+    let key = |k| InputEvent::Key { key: k, modifiers: Modifiers::default(), repeat: false };
+    let shift_right = InputEvent::Key { key: Key::Right, modifiers: Modifiers { shift: true, ..Modifiers::default() }, repeat: false };
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (800.0, 600.0),
+            scale: 1.0,
+            events: vec![key(Key::Tab), key(Key::Tab), key(Key::Tab), key(Key::Tab), key(Key::Home), shift_right.clone(), shift_right],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert!(balanced(&out.commands));
+    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
+    golden::check(&golden_dir(), "render-f04-form-edit.txt", text.as_bytes());
+}
+
+#[test]
+fn text_input_caret_selection_and_composition_decorations() {
+    let theme = Theme::std();
+    let caret_color = theme.color("thing.caret").unwrap();
+    let comp_color = theme.color("thing.composition").unwrap();
+    let sel_color = theme.color("thing.selection").unwrap();
+    let focus_color = theme.color("thing.focus").unwrap();
+    assert!(caret_color.a < 255, "thing.caret must be translucent so paint::tint preserves glyphs");
+    assert!(comp_color.a < 255, "thing.composition must be translucent so paint::tint preserves glyphs");
+
+    // 1. Caret draws on pointer focus (visible=false, window=true), hides on window=false and unfocused
+    let set = Fixture::F04Form.load();
+    let mut state = MemState::from_fixture(Fixture::F04Form);
+    state::script(Fixture::F04Form, &mut state);
+    let port_id = nid("port");
+    let count_color = |rendered: &Rendered, c: &Rgba| {
+        rendered.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::FillRect { color, .. } if color == c)).count()
+    };
+    let count_stroke = |rendered: &Rendered, c: &Rgba| {
+        rendered.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::StrokeRect { color, .. } if color == c)).count()
+    };
+
+    let (_, base) = session_text(Fixture::F04Form, &Drafts::new(), &NodeStates::default());
+    assert_eq!(count_color(&base, &caret_color), 0);
+
+    let (_, ptr_focus) = session_text_with_focus(Fixture::F04Form, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &port_id, visible: false, window: true }));
+    assert_eq!(count_color(&ptr_focus, &caret_color), 1, "pointer focus must draw caret");
+    assert_eq!(count_stroke(&ptr_focus, &focus_color), 0, "pointer focus must not draw focus ring");
+    assert!(balanced(&ptr_focus.commands));
+
+    let (_, win_unfocused) = session_text_with_focus(Fixture::F04Form, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &port_id, visible: true, window: false }));
+    assert_eq!(count_color(&win_unfocused, &caret_color), 0, "unfocused window must hide caret");
+    assert_eq!(count_stroke(&win_unfocused, &focus_color), 0, "unfocused window must hide focus ring");
+
+    // 2. Multiline selection draws one FillRect per overlapping line UNDER Text and suppresses caret
+    let mut ml_style = plain();
+    ml_style.size = size2(px(80.0), px(96.0));
+    let ml_node = Node::TextInput(TextInputNode {
+        common: Common { id: nid("ml"), style: ml_style },
+        multiline: true,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abc\ndef"),
+        submit: command("go"),
+    });
+    let mut ml_core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let ml_doc = surface(flat("root", plain(), vec![ml_node]), vec![decl("go", &["ml"])]);
+    let mut ml_state = MemState::new();
+    ml_state.put(&ml_doc.provider_id, &ml_doc);
+    ml_core.show(ml_doc.provider_id.clone(), RecordKey::new(ml_doc.record_key()));
+    let mut ids = SeqIds::new();
+    ml_core.frame(FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] }, Ports { state: &mut ml_state, ids: &mut ids });
+    let sel_out = ml_core.frame(
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false },
+                InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers { ctrl: true, ..Modifiers::default() }, repeat: false },
+            ],
+        },
+        Ports { state: &mut ml_state, ids: &mut ids },
+    );
+    assert!(balanced(&sel_out.commands));
+    let sel_indices: Vec<usize> = sel_out
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cmd)| matches!(cmd, RenderCommand::FillRect { color, .. } if *color == sel_color).then_some(i))
+        .collect();
+    let text_indices: Vec<usize> = sel_out
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cmd)| matches!(cmd, RenderCommand::Text { .. }).then_some(i))
+        .collect();
+    assert_eq!(sel_indices.len(), 2, "two-line selection must emit two FillRects");
+    assert_eq!(text_indices.len(), 2);
+    assert!(*sel_indices.iter().max().unwrap() < *text_indices.iter().min().unwrap(), "selection must draw under text");
+    assert!(!sel_out.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == caret_color)), "non-collapsed selection hides caret");
+    let _ = set;
 }

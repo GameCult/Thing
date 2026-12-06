@@ -63,7 +63,7 @@ impl Focus {
     }
 
     pub(crate) fn view(&self) -> Option<FocusView<'_>> {
-        self.node.as_ref().map(|node| FocusView { node, visible: self.visible && self.window })
+        self.node.as_ref().map(|node| FocusView { node, visible: self.visible, window: self.window })
     }
 
     /// The one setter every focus change passes through (pointer down, Tab, reconcile).

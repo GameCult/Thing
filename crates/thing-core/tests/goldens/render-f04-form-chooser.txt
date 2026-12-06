@@ -7,7 +7,9 @@ stroke 2 58 796 24 r0 w1 #4a4a60ff
 text 4 60 #eeeef4ff font0 size16 [68@0,0 97@8,0 114@16,0 107@24,0]
 stroke 2 58 796 24 r0 w1 #b4befeff
 stroke 2 90 796 24 r0 w1 #4a4a60ff
+clip+ 4 92 792 20 r0
 text 4 92 #eeeef4ff font0 size16 [56@0,0 48@8,0 56@16,0 48@24,0]
+clip-
 fill 2 58 796 34 r0 #1e1e2eff
 stroke 2 58 796 34 r0 w1 #4a4a60ff
 fill 3 59 794 16 r0 #3b4261ff
