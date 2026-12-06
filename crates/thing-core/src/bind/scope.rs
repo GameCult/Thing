@@ -103,9 +103,31 @@ impl BoundTree {
         found
     }
 
+    pub(crate) fn session_ids(&self) -> std::collections::HashSet<&NodeId> {
+        fn visit<'a>(node: &'a Node, out: &mut std::collections::HashSet<&'a NodeId>) {
+            grow(|| {
+                if let Some(common) = common(node) {
+                    out.insert(&common.id);
+                }
+                for child in children(node) {
+                    visit(child, out);
+                }
+            })
+        }
+        let mut out = std::collections::HashSet::new();
+        if let Some(overlay) = &self.session_overlay {
+            visit(overlay, &mut out);
+        }
+        out
+    }
+
     fn walk<'a>(&'a self, visit: &mut dyn FnMut(Located<'a>) -> bool) {
         let mut walk = Walk { tree: self, prefixes: Vec::new(), items: Vec::new(), visit };
-        walk.node(&self.resolved().document().root);
+        if !walk.node(&self.resolved().document().root)
+            && let Some(overlay) = &self.session_overlay
+        {
+            walk.node(overlay);
+        }
     }
 }
 

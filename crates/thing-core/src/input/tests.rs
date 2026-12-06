@@ -1133,3 +1133,128 @@ fn slider_press_ignores_zero_width_track_and_nan_x() {
     assert!(rig.draft("level").is_none());
     assert!(rig.minted().is_empty());
 }
+
+fn select_control(id: &str, cmd: &str) -> Node {
+    Node::Select(SelectNode {
+        common: common(id),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![
+                SelectOption { value: "a".into(), label: "Alpha".into() },
+                SelectOption { value: "b".into(), label: "Beta".into() },
+            ],
+        }),
+        value: record_bind(path(&["Choice"]), None),
+        on_change: command(cmd),
+    })
+}
+
+fn select_session(owner: &str) -> crate::input::SessionOverlay {
+    crate::input::SessionOverlay::select(
+        nid(owner),
+        vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())],
+    )
+}
+
+#[test]
+fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismisses() {
+    let document = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![select_control("pick", "choose"), button("other", "other", 160.0, 32.0), fixed("blank", 160.0, 64.0)],
+        ),
+        vec![decl("choose", &[]), decl("other", &[])],
+    );
+    for mode in MODES {
+        let mut rig = Rig::new(Port::new(), &document, mode);
+        let session = select_session("pick");
+        let (overlay, texts) = session.build_overlay();
+        rig.input.open_session(session);
+        rig.tree = rig.tree.with_overlay(overlay, texts).expect("splices");
+        rig.draw();
+
+        // Focus stays on owner, and no session node (including the scrollable list box) enters Focus::order.
+        assert_eq!(rig.input.focus().node(), Some(&nid("pick")), "{mode:?}");
+        let order: Vec<_> = rig.input.focus().order().iter().map(|id| id.as_str()).collect();
+        assert_eq!(order, ["pick", "other"], "{mode:?}");
+
+        // Also check a scrollable session Box with max_scroll > 0 is absent from Focus::order.
+        let scroll_overlay = OverlayNode {
+            common: common("pick/session/0"),
+            anchor: Anchor::Node(AnchorNode { node: nid("pick") }),
+            modal: false,
+            dismiss: CommandRef::Param(param("__session_dismiss")),
+            children: vec![column("pick/session/scroll", Some((160.0, 16.0)), Overflow::Scroll, vec![fixed("pick/session/tall", 160.0, 128.0)])],
+        };
+        let scroll_tree = rig.tree.resolved();
+        let _ = scroll_tree;
+        let base_tree = {
+            let mut b = Binder::new(Limits::default());
+            b.bind(rig.tree.resolved().clone(), &mut rig.state, &mut rig.ledger);
+            b.tree(&rig.surface).unwrap().clone()
+        };
+        let with_scroll = base_tree.with_overlay(scroll_overlay, vec![]).unwrap();
+        let laid_scroll = layout(&with_scroll, &rig.frame(), &mut measure(rig.metrics)).unwrap();
+        assert!(laid_scroll.nodes.iter().find(|n| n.id.as_str() == "pick/session/scroll").unwrap().max_scroll.unwrap().1 > 0.0, "{mode:?}");
+        let mut scroll_focus = super::focus::Focus::default();
+        scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default());
+        assert!(!scroll_focus.order().iter().any(|id| id.as_str().contains("/session/")), "{mode:?}");
+
+        // Clicking row 1 ("Beta") resolves to Choice("b"), keeps focus on owner, and closes session.
+        let row1 = rig.rect("pick/session/4");
+        assert_eq!(rig.click(inside(row1)), vec![], "{mode:?}");
+        assert!(rig.input.session().is_none(), "{mode:?}");
+        assert_eq!(rig.input.focus().node(), Some(&nid("pick")), "{mode:?}: focus stays on owner");
+        assert_eq!(commands_of(&rig.minted()), ["choose"], "{mode:?}");
+        assert_eq!(rig.draft("pick"), Some(&InputValue::Choice(ChoiceValue { value: "b".into() })), "{mode:?}");
+
+        // Re-open session: clicking outside (on blank background) light-dismisses and clears focus.
+        rig.input.open_session(select_session("pick"));
+        let blank = rig.rect("blank");
+        rig.click(inside(blank));
+        assert!(rig.input.session().is_none(), "{mode:?}");
+        assert!(rig.input.focus().node().is_none(), "{mode:?}");
+    }
+}
+
+#[test]
+fn session_overlay_escape_closes_before_modal_floor_and_tab_closes_when_owner_is_sole_stop() {
+    // Inside a modal: Escape closes session without dismissing the modal.
+    let dialog = column("dialog", Some((200.0, 96.0)), Overflow::Visible, vec![select_control("pick", "choose")]);
+    let modal_doc = surface(
+        column("root", None, Overflow::Visible, vec![button("behind", "behind", 200.0, 32.0), overlay("modal", true, vec![dialog])]),
+        vec![decl("behind", &[]), decl("choose", &[]), decl("dismiss", &[])],
+    );
+    let mut rig = Rig::new(Port::new(), &modal_doc, MODES[0]);
+    let session = select_session("pick");
+    let (overlay_node, texts) = session.build_overlay();
+    rig.input.open_session(session);
+    rig.tree = rig.tree.with_overlay(overlay_node, texts).unwrap();
+    rig.draw();
+    assert_eq!(rig.input.focus().node(), Some(&nid("pick")));
+
+    // First Escape closes only the session overlay, leaving the modal open.
+    let esc = InputEvent::Key { key: crate::input::Key::Escape, modifiers: mods(), repeat: false };
+    assert_eq!(rig.send(esc.clone()), vec![]);
+    assert!(rig.input.session().is_none());
+    assert!(rig.minted().is_empty(), "modal dismiss must not fire on first Escape");
+    assert_eq!(rig.input.focus().node(), Some(&nid("pick")));
+
+    // Second Escape dismisses the modal.
+    assert_eq!(rig.send(esc), vec![]);
+    assert_eq!(commands_of(&rig.minted()), ["dismiss"]);
+
+    // Tab closes session even when owner is the sole stop in Focus::order.
+    let sole_doc = surface(column("root", None, Overflow::Visible, vec![select_control("pick", "choose")]), vec![decl("choose", &[])]);
+    let mut sole = Rig::new(Port::new(), &sole_doc, MODES[0]);
+    let session = select_session("pick");
+    let (overlay_node, texts) = session.build_overlay();
+    sole.input.open_session(session);
+    sole.tree = sole.tree.with_overlay(overlay_node, texts).unwrap();
+    sole.draw();
+    assert_eq!(sole.input.focus().order(), &[nid("pick")]);
+    sole.send(tab(false));
+    assert!(sole.input.session().is_none(), "Tab must close session even when owner is sole stop");
+    assert_eq!(sole.input.focus().node(), Some(&nid("pick")));
+}

@@ -179,10 +179,14 @@ impl Focus {
 }
 
 fn compute_order(tree: &BoundTree, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, floor: usize) -> Vec<NodeId> {
+    let session_ids = tree.session_ids();
     let mut has_focusable = vec![false; laid.nodes.len()];
     let mut stops = Vec::new();
     for i in (floor..laid.nodes.len()).rev() {
         let laid_node = &laid.nodes[i];
+        if session_ids.contains(&laid_node.id) {
+            continue;
+        }
         let is_control = index
             .get(&laid_node.id)
             .copied()

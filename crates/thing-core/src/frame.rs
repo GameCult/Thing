@@ -7,7 +7,7 @@ use thing_contract::{CommandInvocation, DatabaseEntry, ProviderId, RecordKey, Sc
 
 use std::collections::HashSet;
 
-use crate::bind::Binder;
+use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, Input, InputEvent, Owners, Seen};
@@ -91,8 +91,9 @@ pub struct Core {
     /// The surface `show` named, and the one whose interest and trees are held.
     wanted: Option<Address>,
     shown: Option<Address>,
-    /// The last good frame: what the user saw, which hit-test reads.
-    last: Option<(LaidTree, Rendered)>,
+    /// The last good frame: what the user saw, which hit-test reads. Holds a spliced `BoundTree`
+    /// only while a session overlay was drawn, so the common case clones nothing.
+    last: Option<(Option<BoundTree>, LaidTree, Rendered)>,
 }
 
 impl Core {
@@ -227,8 +228,8 @@ impl Core {
 
     fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> Vec<Diagnostic> {
         let mut said = Vec::new();
-        let (Some(shown), Some((laid, rendered))) = (&self.shown, &self.last) else { return said };
-        let Some(tree) = self.binder.tree(shown.key.as_str()) else { return said };
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return said };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return said };
         let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
         let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
         let mut owners = Owners { commands: &mut self.commands, drafts: &mut self.drafts, scroll: &mut self.scroll, ids, port, ledger: &mut self.ledger };
@@ -265,6 +266,7 @@ impl Core {
         if let Some(old) = self.shown.take() {
             self.input.cancel(old.key.as_str(), &mut self.drafts);
             self.input.clear_focus();
+            self.input.clear_session();
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
             self.binder.forget(old.key.as_str(), port, &mut self.ledger);
             self.commands.forget(old.key.as_str(), port, &mut self.ledger);
@@ -288,29 +290,382 @@ impl Core {
             self.last = None;
             return Vec::new();
         };
-        let Some(tree) = self.binder.tree(address.key.as_str()) else {
+        let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             return Vec::new();
         };
-        let frame = LayoutFrame { viewport, scale, metrics: self.metrics };
-        match layout(tree, &frame, self.measure.as_mut()) {
-            Ok(laid) => {
-                self.input.reconcile(tree, &laid, &mut self.scroll);
-                let states = self.commands.view(address.key.as_str());
-                let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
-                let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
-                let rendered = render(tree, &laid, &input, self.measure.as_mut());
-                diagnostics.extend(rendered.diagnostics.iter().cloned());
-                let commands = rendered.commands.clone();
-                self.last = Some((laid, rendered));
-                commands
+        let mut spliced = None;
+        if let Some(session) = self.input.session() {
+            if bound.locate(&session.owner).is_none() {
+                self.input.clear_session();
+            } else {
+                let (overlay, texts) = session.build_overlay();
+                match bound.with_overlay(overlay, texts) {
+                    Ok(with) => spliced = Some(with),
+                    Err(colliding) => {
+                        self.input.clear_session();
+                        diagnostics.push(Diagnostic {
+                            code: Code::DuplicateNodeId,
+                            surface: address.key.clone(),
+                            node: Some(colliding),
+                            detail: "session overlay node id collides with surface tree".into(),
+                        });
+                    }
+                }
             }
-            Err(LayoutError::OutOfRange(diagnostic)) => {
-                diagnostics.push(diagnostic);
-                self.last.as_ref().map(|(_, rendered)| rendered.commands.clone()).unwrap_or_default()
-            }
-            // The host's room, not a document fault: nothing is drawn and the last good frame stays.
-            Err(LayoutError::Frame(_)) => Vec::new(),
         }
+        let frame = LayoutFrame { viewport, scale, metrics: self.metrics };
+        let (drawn_tree, laid) = loop {
+            let candidate = spliced.as_ref().unwrap_or(bound);
+            match layout(candidate, &frame, self.measure.as_mut()) {
+                Ok(laid) => {
+                    self.input.reconcile(candidate, &laid, &mut self.scroll);
+                    if spliced.is_some() && self.input.session().is_none() {
+                        spliced = None;
+                        continue;
+                    }
+                    break (spliced, laid);
+                }
+                Err(LayoutError::OutOfRange(diagnostic)) => {
+                    diagnostics.push(diagnostic);
+                    return self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default();
+                }
+                // The host's room, not a document fault: nothing is drawn and the last good frame stays.
+                Err(LayoutError::Frame(_)) => return Vec::new(),
+            }
+        };
+        let active = drawn_tree.as_ref().unwrap_or(bound);
+        let states = self.commands.view(address.key.as_str());
+        let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
+        let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
+        let rendered = render(active, &laid, &input, self.measure.as_mut());
+        diagnostics.extend(rendered.diagnostics.iter().cloned());
+        let commands = rendered.commands.clone();
+        self.last = Some((drawn_tree, laid, rendered));
+        commands
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use thing_contract::*;
+    use thing_testkit::build::*;
+
+    use super::*;
+    use crate::input::{InputEvent, PointerButton, SessionOverlay};
+    use crate::layout::{Constraint, Leaf, TextLayout, TextRequest};
+    use crate::port::{Entry, Prefix, Record, StateValue, SubscriptionId};
+
+    const PROVIDER: &str = "provider.frame.session";
+
+    #[derive(Default)]
+    struct Port {
+        records: HashMap<Address, Entry>,
+        queue: Vec<Change>,
+        subs: u64,
+    }
+
+    impl Port {
+        fn put_surface(&mut self, doc: &SurfaceDocument) {
+            let addr = Address {
+                provider: doc.provider_id.clone(),
+                schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+                key: RecordKey::new(doc.record_key()),
+            };
+            self.records.insert(addr.clone(), Entry { address: addr, record: Record::Surface(doc.clone()) });
+        }
+
+        fn push_surface(&mut self, doc: &SurfaceDocument) {
+            self.put_surface(doc);
+            let addr = Address {
+                provider: doc.provider_id.clone(),
+                schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+                key: RecordKey::new(doc.record_key()),
+            };
+            self.queue.push(Change::Upsert(Entry { address: addr, record: Record::Surface(doc.clone()) }));
+        }
+
+        fn put_flag(&mut self, key: &str, field: &str, value: bool) {
+            let addr = Address {
+                provider: ProviderId::new(PROVIDER),
+                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+                key: RecordKey::new(key),
+            };
+            let entry = Entry {
+                address: addr.clone(),
+                record: Record::State {
+                    schema: addr.schema,
+                    value: StateValue::Record(vec![(field.into(), StateValue::Bool(value))]),
+                },
+            };
+            self.records.insert(addr, entry.clone());
+            self.queue.push(Change::Upsert(entry));
+        }
+    }
+
+    impl StatePort for Port {
+        fn read(&self, address: &Address) -> Lookup {
+            self.records.get(address).map_or(Lookup::Absent, |e| Lookup::Present(e.clone()))
+        }
+
+        fn list(&self, prefix: &Prefix) -> Vec<Lookup> {
+            self.records
+                .values()
+                .filter(|e| prefix.matches(&e.address))
+                .cloned()
+                .map(Lookup::Present)
+                .collect()
+        }
+
+        fn subscribe(&mut self, _: Interest) -> SubscriptionId {
+            self.subs += 1;
+            SubscriptionId(self.subs)
+        }
+
+        fn unsubscribe(&mut self, _: SubscriptionId) {}
+
+        fn drain(&mut self) -> Vec<Change> {
+            std::mem::take(&mut self.queue)
+        }
+    }
+
+    #[derive(Default)]
+    struct Counter(u128);
+
+    impl IdSource for Counter {
+        fn fill(&mut self, bytes: &mut [u8; 16]) {
+            self.0 += 1;
+            *bytes = self.0.to_be_bytes();
+        }
+    }
+
+    struct StubMeasure;
+
+    impl Measure for StubMeasure {
+        fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
+            match leaf {
+                Leaf::Select { .. } => (160.0, 24.0),
+                Leaf::Text { content, .. } => match content {
+                    crate::bind::Bound::Text(s) => (s.chars().count() as f32 * 8.0, 16.0),
+                    _ => (0.0, 16.0),
+                },
+                Leaf::Toggle { .. } => (40.0, 20.0),
+                Leaf::Slider { .. } => (160.0, 20.0),
+                Leaf::TextInput { .. } => (200.0, 24.0),
+                Leaf::Image { .. } => (0.0, 0.0),
+            }
+        }
+
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout { lines: vec![] }
+        }
+    }
+
+    fn select_node(id: &str, visible: BoolSource) -> Node {
+        Node::Select(SelectNode {
+            common: NodeCommon { id: nid(id), visible, a11y_label: None },
+            options: OptionList::Literal(LiteralOptions {
+                options: vec![
+                    SelectOption { value: "a".into(), label: "Alpha".into() },
+                    SelectOption { value: "b".into(), label: "Beta".into() },
+                ],
+            }),
+            value: record_bind(path(&["Choice"]), None),
+            on_change: command("choose"),
+        })
+    }
+
+    fn flag_bind(key: &str, field: &str) -> BoolSource {
+        BoolSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+                key: RecordKey::new(key),
+            }),
+            member: path(&[field]),
+            format: None,
+        })
+    }
+
+    fn doc(label: &str, version: i64, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
+        SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg(label),
+            version: ver(version),
+            title: "session-frame".into(),
+            root,
+            commands,
+        }
+    }
+
+    fn decl(id: &str) -> CommandDecl {
+        CommandDecl {
+            id: CommandId::new(id),
+            payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+            captures: vec![],
+            confirm: None,
+        }
+    }
+
+    fn button(id: &str, cmd: &str) -> Node {
+        Node::Button(ButtonNode {
+            common: common(id),
+            content: vec![text(&format!("{id}-txt"), id)],
+            on_activate: command(cmd),
+            enabled: lit_bool(true),
+        })
+    }
+
+    fn frame_in(events: Vec<InputEvent>) -> FrameInput {
+        FrameInput { now: Timestamp(1), viewport: (400.0, 320.0), scale: 1.0, events }
+    }
+
+    #[test]
+    fn session_overlay_seen_is_drawn_and_switch_clears_state() {
+        let doc_a = doc(
+            "a",
+            1,
+            boxed("root", vec![select_node("pick", lit_bool(true)), button("other", "other")]),
+            vec![decl("choose"), decl("other")],
+        );
+        let doc_b = doc("b", 1, boxed("root-b", vec![button("b-btn", "other")]), vec![decl("other")]);
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        port.put_surface(&doc_b);
+
+        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        // With no session overlay open, Core.last stores None for the spliced tree.
+        assert!(core.last.as_ref().expect("drawn").0.is_none());
+
+        // Open session overlay and draw: Core.last holds Some(spliced).
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())]));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        let (spliced, _, rendered) = core.last.as_ref().expect("drawn");
+        assert!(spliced.is_some());
+        let row0 = rendered.placed.iter().find(|p| p.id.as_str() == "pick/session/2").expect("row 0 placed").rect;
+        let click_at = (row0.x + row0.w * 0.5, row0.y + row0.h * 0.5);
+
+        // Replace the binder's tree on port (removing "pick") and click row 0 in the same frame:
+        // route() reads Core.last's drawn spliced tree, so the click still hits row 0 and fires "choose".
+        let doc_a_v2 = doc("a", 2, boxed("root", vec![button("only", "other")]), vec![decl("other")]);
+        port.push_surface(&doc_a_v2);
+        let out = core.frame(
+            frame_in(vec![
+                InputEvent::PointerDown { at: click_at, button: PointerButton::Primary, modifiers: Default::default() },
+                InputEvent::PointerUp { at: click_at, button: PointerButton::Primary, modifiers: Default::default() },
+            ]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(out.outbound.len(), 1);
+        assert_eq!(out.outbound[0].command, CommandId::new("choose"));
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().expect("drawn").0.is_none());
+
+        // Surface switch clears Input.session and leaves no state behind.
+        let doc_a_v3 = doc("a", 3, boxed("root", vec![select_node("pick", lit_bool(true))]), vec![decl("choose")]);
+        port.push_surface(&doc_a_v3);
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.input.session().is_some());
+
+        core.show(doc_b.provider_id.clone(), RecordKey::new(doc_b.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().expect("drawn").0.is_none());
+    }
+
+    #[test]
+    fn session_overlay_duplicate_node_id_emits_once_and_leaves_document_untouched() {
+        let colliding = boxed("root", vec![select_node("pick", lit_bool(true)), button("pick/session/1", "other")]);
+        let doc_a = doc("dup", 1, colliding, vec![decl("choose"), decl("other")]);
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+
+        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
+        let out1 = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(out1.diagnostics.len(), 1);
+        assert_eq!(out1.diagnostics[0].code, Code::DuplicateNodeId);
+        assert_eq!(out1.diagnostics[0].node, Some(nid("pick/session/1")));
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().expect("drawn").0.is_none());
+        assert!(core.last.as_ref().unwrap().2.placed.iter().any(|p| p.id.as_str() == "pick/session/1"));
+
+        // Second frame does not repeat DuplicateNodeId.
+        let out2 = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out2.diagnostics.is_empty(), "{:?}", out2.diagnostics);
+    }
+
+    #[test]
+    fn session_overlay_closes_cleanly_on_modal_trap_owner_hide_and_owner_leave() {
+        let modal = Node::Overlay(OverlayNode {
+            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None },
+            anchor: Anchor::Viewport,
+            modal: true,
+            dismiss: command("dismiss"),
+            children: vec![button("in-modal", "other")],
+        });
+        let root = boxed("root", vec![select_node("pick", flag_bind("pick", "Show")), modal]);
+        let doc_a = doc("life", 1, root, vec![decl("choose"), decl("other"), decl("dismiss")]);
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        port.put_flag("modal", "Open", false);
+        port.put_flag("pick", "Show", true);
+
+        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        // 1. Modal opens and traps owner: session closes cleanly without OverlayAnchorMissing or dead overlay.
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
+        let out_open = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out_open.diagnostics.is_empty());
+        assert!(core.last.as_ref().unwrap().0.is_some());
+
+        port.put_flag("modal", "Open", true);
+        let out_trap = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out_trap.diagnostics.is_empty(), "{:?}", out_trap.diagnostics);
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().unwrap().0.is_none());
+        assert!(!core.last.as_ref().unwrap().2.placed.iter().any(|p| p.id.as_str().contains("/session/")));
+
+        // 2. Owner hides while session is open: closes cleanly with no OverlayAnchorMissing.
+        port.put_flag("modal", "Open", false);
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.input.session().is_some());
+
+        port.put_flag("pick", "Show", false);
+        let out_hide = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out_hide.diagnostics.is_empty(), "{:?}", out_hide.diagnostics);
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().unwrap().0.is_none());
+
+        // 3. Owner leaves the tree while session is open: closes cleanly before with_overlay.
+        port.put_flag("pick", "Show", true);
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(core.input.session().is_some());
+
+        let doc_v2 = doc("life", 2, boxed("root", vec![button("alone", "other")]), vec![decl("other")]);
+        port.push_surface(&doc_v2);
+        let out_leave = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(out_leave.diagnostics.is_empty(), "{:?}", out_leave.diagnostics);
+        assert!(core.input.session().is_none());
+        assert!(core.last.as_ref().unwrap().0.is_none());
     }
 }

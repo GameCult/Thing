@@ -8,13 +8,16 @@ use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
 use super::pointer::{Owners, ScrollMove, Seen, line_px, scroll_along, snap_slider, toggle_activation};
+use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
 use crate::command::{Activation, ActivationKind};
 use crate::diagnostic::Diagnostic;
 use crate::time::Timestamp;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn key(
     focus: &mut Focus,
+    session: &mut Option<SessionOverlay>,
     key: Key,
     modifiers: Modifiers,
     repeat: bool,
@@ -28,6 +31,12 @@ pub(super) fn key(
     let index = seen.tree.index();
     let floor = hit::modal_floor(seen.laid, &index);
     if key == Key::Escape {
+        if session.is_some() {
+            if !repeat {
+                *session = None;
+            }
+            return Vec::new();
+        }
         if let Some(m) = floor.checked_sub(1) {
             if repeat {
                 return Vec::new();
@@ -38,6 +47,7 @@ pub(super) fn key(
         return Vec::new();
     }
     if key == Key::Tab {
+        *session = None;
         focus.step(modifiers.shift, seen.laid);
         return Vec::new();
     }

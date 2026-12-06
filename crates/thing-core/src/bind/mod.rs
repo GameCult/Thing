@@ -102,6 +102,7 @@ pub struct BoundTree {
     values: HashMap<(NodeId, Field), Bound>,
     instances: HashMap<NodeId, Vec<Instance>>,
     repeat_errors: HashMap<NodeId, BindError>,
+    session_overlay: Option<thing_contract::Node>,
 }
 
 impl BoundTree {
@@ -128,6 +129,50 @@ impl BoundTree {
         let mut sites: Vec<_> = self.values.iter().map(|((node, field), bound)| (node, *field, bound)).collect();
         sites.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
         sites
+    }
+
+    /// The core-owned session overlay spliced into this frame's copy of the tree, if any.
+    pub fn session_overlay(&self) -> Option<&thing_contract::OverlayNode> {
+        match &self.session_overlay {
+            Some(thing_contract::Node::Overlay(overlay)) => Some(overlay),
+            _ => None,
+        }
+    }
+
+    /// Return a copy of this tree with one core-owned session overlay spliced in and its text
+    /// content values populated. Fails with the first colliding or duplicate node id without
+    /// modifying `self`.
+    pub fn with_overlay(&self, overlay: thing_contract::OverlayNode, texts: Vec<(NodeId, String)>) -> Result<BoundTree, NodeId> {
+        fn check(
+            node: &thing_contract::Node,
+            existing: &HashMap<&NodeId, &thing_contract::Node>,
+            seen: &mut HashSet<NodeId>,
+        ) -> Result<(), NodeId> {
+            crate::resolve::grow(|| {
+                if let Some(common) = walk::common(node)
+                    && (existing.contains_key(&common.id) || !seen.insert(common.id.clone()))
+                {
+                    return Err(common.id.clone());
+                }
+                if let thing_contract::Node::Repeat(repeat) = node {
+                    check(&repeat.template, existing, seen)?;
+                }
+                for child in walk::children(node) {
+                    check(child, existing, seen)?;
+                }
+                Ok(())
+            })
+        }
+        let existing = self.index();
+        let mut seen = HashSet::new();
+        let overlay_node = thing_contract::Node::Overlay(overlay);
+        check(&overlay_node, &existing, &mut seen)?;
+        let mut next = self.clone();
+        next.session_overlay = Some(overlay_node);
+        for (node, text) in texts {
+            next.values.insert((node, Field::Content), Bound::Text(text));
+        }
+        Ok(next)
     }
 }
 
@@ -305,6 +350,7 @@ impl Binder {
                 values: HashMap::new(),
                 instances: HashMap::new(),
                 repeat_errors: HashMap::new(),
+                session_overlay: None,
             },
             tree_ids: HashSet::new(),
             parts: HashMap::new(),

@@ -2,13 +2,14 @@
 //! to `Drafts` (a Slider drag) and to `ScrollOffsets` (the wheel). Input decides which node an
 //! event reaches and nothing about what a command does: every commit ends in `Commands::activate`.
 
-use thing_contract::{BoolValue, InputValue, Node, NodeId, NumberValue, SliderNode};
+use thing_contract::{BoolValue, ChoiceValue, InputValue, Node, NodeId, NumberValue, SliderNode};
 
 use super::drafts::{Drafts, current};
 use super::event::{InputEvent, PointerButton, WheelUnit};
 use super::focus::Focus;
 use super::hit::{Control, Reach, Target, reach, target};
 use super::keys;
+use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};
 use crate::command::{Activation, ActivationKind, Commands};
 use crate::diagnostic::Diagnostic;
@@ -52,6 +53,7 @@ pub(crate) struct Owners<'a> {
 enum Press {
     Target(Target),
     Drag { node: NodeId, prior: Option<InputValue> },
+    SessionRow(NodeId),
 }
 
 /// The owner of press state. No node holds a pressed or hover flag.
@@ -60,11 +62,13 @@ struct Pointer {
     press: Option<Press>,
 }
 
-/// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer` and `Focus`.
+/// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer`, `Focus`,
+/// and any open core-owned `SessionOverlay`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Input {
     pointer: Pointer,
     focus: Focus,
+    session: Option<SessionOverlay>,
 }
 
 /// Snap `raw` to `slider.step` from `slider.min`, held in `[min, max]`.
@@ -111,8 +115,29 @@ impl Input {
         self.focus.clear();
     }
 
+    pub(crate) fn session(&self) -> Option<&SessionOverlay> {
+        self.session.as_ref()
+    }
+
+    pub(crate) fn clear_session(&mut self) {
+        self.session = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_session(&mut self, session: SessionOverlay) {
+        if self.focus.node() != Some(&session.owner) {
+            self.focus.set(Some(session.owner.clone()), false);
+        }
+        self.session = Some(session);
+    }
+
     pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets) {
         self.focus.reconcile(tree, laid, scroll);
+        if let Some(session) = &self.session
+            && self.focus.node() != Some(&session.owner)
+        {
+            self.session = None;
+        }
     }
 
     pub(crate) fn focus_view(&self) -> Option<FocusView<'_>> {
@@ -142,7 +167,7 @@ impl Input {
             InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
             InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
             InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, seen, owners.scroll),
-            InputEvent::Key { key, modifiers, repeat } => return keys::key(&mut self.focus, *key, *modifiers, *repeat, seen, owners, now),
+            InputEvent::Key { key, modifiers, repeat } => return keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now),
             InputEvent::Focus(window) => {
                 self.focus.set_window(*window);
                 if !window {
@@ -158,6 +183,17 @@ impl Input {
         // A press never starts over another: the one in progress ends first.
         self.cancel(surface, owners.drafts);
         let index = seen.tree.index();
+        if let Some(session) = &self.session {
+            if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, at, seen.k())
+                && session.contains(seen.laid, i)
+            {
+                if let Some((row_id, _)) = session.target(seen.laid, i) {
+                    self.pointer.press = Some(Press::SessionRow(row_id.clone()));
+                }
+                return Vec::new();
+            }
+            self.session = None;
+        }
         let mut said = Vec::new();
         let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
         match &hit {
@@ -214,6 +250,27 @@ impl Input {
                     // does not fall through to a control around them. A Slider's press is a `Drag`, never a target.
                     Control::Slider | Control::Select | Control::TextInput => return Vec::new(),
                 }
+            }
+            Some(Press::SessionRow(row_id)) => {
+                let Some(session) = &self.session else { return Vec::new() };
+                let index = seen.tree.index();
+                let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, at, seen.k()) else {
+                    return Vec::new();
+                };
+                let Some((hit_id, row)) = session.target(seen.laid, i) else {
+                    return Vec::new();
+                };
+                if hit_id != &row_id {
+                    return Vec::new();
+                }
+                let act = match session.kind {
+                    SessionKind::Select => Activation {
+                        node: session.owner.clone(),
+                        kind: ActivationKind::Change(InputValue::Choice(ChoiceValue { value: row.value.clone() })),
+                    },
+                };
+                self.session = None;
+                return owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger);
             }
         };
         owners.commands.activate(activation, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)

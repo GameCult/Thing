@@ -9,6 +9,7 @@ mod focus;
 mod hit;
 mod keys;
 mod pointer;
+mod session;
 
 #[cfg(test)]
 mod tests;
@@ -16,3 +17,5 @@ mod tests;
 pub use drafts::{Drafts, current};
 pub use event::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 pub(crate) use pointer::{Input, Owners, Seen};
+#[cfg(test)]
+pub(crate) use session::SessionOverlay;

@@ -97,6 +97,11 @@ pub(super) fn build<'a>(
     let overlay = match top {
         Top::Document => {
             builder.visit(&document.root, None, &mut kids);
+            if let Some(overlay) = tree.session_overlay()
+                && !builder.hidden(&overlay.common.id)
+            {
+                builder.overlays.push(overlay);
+            }
             style.display = taffy::Display::Block;
             style.position = taffy::Position::Relative;
             None
