@@ -110,19 +110,25 @@ fn word_runs(text: &str) -> Vec<(usize, usize)> {
     runs
 }
 
+fn ceil_boundary(text: &str, offset: usize) -> usize {
+    text.grapheme_indices(true).map(|(i, _)| i).find(|&i| i >= offset).unwrap_or(text.len())
+}
+
 fn prev_word(text: &str, pos: usize) -> usize {
     word_runs(text)
         .into_iter()
-        .filter(|&(start, _)| start < pos)
+        .map(|(start, _)| clamp_boundary(text, start as u32))
+        .filter(|&start| start < pos)
         .next_back()
-        .map_or(0, |(start, _)| clamp_boundary(text, start as u32))
+        .unwrap_or(0)
 }
 
 fn next_word(text: &str, pos: usize) -> usize {
     word_runs(text)
         .into_iter()
-        .find(|&(_, end)| end > pos)
-        .map_or(text.len(), |(_, end)| clamp_boundary(text, end as u32))
+        .map(|(_, end)| ceil_boundary(text, end))
+        .find(|&end| end > pos)
+        .unwrap_or(text.len())
 }
 
 fn line_start(text: &str, pos: usize) -> usize {
@@ -193,6 +199,11 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
                 return None;
             }
             let del_start = if word { prev_word(text, focus) } else { prev_cluster(text, focus) };
+            if del_start == focus {
+                edit.anchor = focus as u32;
+                edit.focus = focus as u32;
+                return None;
+            }
             let out = delete_range(text, del_start, focus);
             edit.anchor = del_start as u32;
             edit.focus = del_start as u32;
@@ -212,6 +223,11 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
                 return None;
             }
             let del_end = if word { next_word(text, focus) } else { next_cluster(text, focus) };
+            if del_end == focus {
+                edit.anchor = focus as u32;
+                edit.focus = focus as u32;
+                return None;
+            }
             let out = delete_range(text, focus, del_end);
             edit.anchor = focus as u32;
             edit.focus = focus as u32;
@@ -499,5 +515,76 @@ mod tests {
         drafts.retain("s", &live);
         assert_eq!(drafts.edit("s", &node), None);
         assert_eq!(drafts.len(), 1);
+    }
+
+    #[test]
+    fn word_moves_and_deletes_prepend_format_and_bounds() {
+        let prepend_dot = "a\u{0600}.";
+        // "a" [0..1], "\u{0600}." [1..4]
+        assert_eq!(next_word(prepend_dot, 0), 4);
+        assert_eq!(next_word(prepend_dot, 1), 4);
+        assert_eq!(next_word(prepend_dot, 4), 4);
+        assert_eq!(prev_word(prepend_dot, 4), 0);
+        assert_eq!(prev_word(prepend_dot, 1), 0);
+        assert_eq!(prev_word(prepend_dot, 0), 0);
+
+        let mut e_del = edit_at(1, 1);
+        assert_eq!(apply(prepend_dot, &mut e_del, Op::Delete { word: true }).as_deref(), Some("a"));
+        assert_eq!(e_del, edit_at(1, 1));
+
+        let mut e_end_del = edit_at(4, 4);
+        assert_eq!(apply(prepend_dot, &mut e_end_del, Op::Delete { word: true }), None);
+
+        let mut e_bs = edit_at(4, 4);
+        assert_eq!(apply(prepend_dot, &mut e_bs, Op::Backspace { word: true }).as_deref(), Some(""));
+        assert_eq!(e_bs, edit_at(0, 0));
+
+        // Symmetric Prepend+Format word-start check: "!\u{0600}a" -> [0..1 "!", 1..4 "\u{0600}a"]
+        let prepend_start = "!\u{0600}a";
+        assert_eq!(prev_word(prepend_start, 4), 1);
+        assert_eq!(prev_word(prepend_start, 1), 0);
+        assert_eq!(next_word(prepend_start, 0), 4);
+        assert_eq!(next_word(prepend_start, 1), 4);
+
+        let samples = [
+            "a\u{0600}.",
+            "a\u{0600} ",
+            "a\u{06dd}.",
+            "!\u{0600}a",
+            "foo \u{0600}a",
+            "a\u{0600}. b",
+            "👨\u{200d}👩\u{200d}👧a",
+            "🇺🇸🇨🇦",
+            "e\u{0301}a\u{0600}.b",
+        ];
+        for text in samples {
+            let mut bounds: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+            bounds.push(text.len());
+            let bound_set: HashSet<usize> = bounds.iter().copied().collect();
+            for &pos in &bounds {
+                let nw = next_word(text, pos);
+                let pw = prev_word(text, pos);
+                assert!(bound_set.contains(&nw), "next_word({text:?}, {pos}) = {nw} not a grapheme boundary");
+                assert!(bound_set.contains(&pw), "prev_word({text:?}, {pos}) = {pw} not a grapheme boundary");
+                if pos < text.len() {
+                    assert!(nw > pos, "next_word({text:?}, {pos}) stalled at {nw}");
+                    let mut ed = edit_at(pos as u32, pos as u32);
+                    let out = apply(text, &mut ed, Op::Delete { word: true });
+                    assert_ne!(out.as_deref(), Some(text), "word delete at {pos} returned unchanged text");
+                    assert!(out.is_some());
+                } else {
+                    assert_eq!(nw, text.len());
+                }
+                if pos > 0 {
+                    assert!(pw < pos, "prev_word({text:?}, {pos}) stalled at {pw}");
+                    let mut ed = edit_at(pos as u32, pos as u32);
+                    let out = apply(text, &mut ed, Op::Backspace { word: true });
+                    assert_ne!(out.as_deref(), Some(text), "word backspace at {pos} returned unchanged text");
+                    assert!(out.is_some());
+                } else {
+                    assert_eq!(pw, 0);
+                }
+            }
+        }
     }
 }
