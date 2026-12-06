@@ -655,7 +655,7 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
         b.style.direction = Direction::Row;
     }
     let inner_pane = column("inner", Some((200.0, 100.0)), Overflow::Scroll, vec![fixed("iy", 10.0, 200.0), deep_row, fixed("iy_tail", 10.0, 100.0)]);
-    let mut outer_pane = column("outer", Some((240.0, 140.0)), Overflow::Scroll, vec![inner_pane, fixed("ospacer", 280.0, 180.0)]);
+    let mut outer_pane = column("outer", Some((240.0, 140.0)), Overflow::Scroll, vec![inner_pane, fixed("ospacer", 400.0, 300.0)]);
     if let Node::Box(b) = &mut outer_pane {
         b.style.padding = edges(px(8.0));
     }
@@ -671,7 +671,7 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     let before_wheel = n_host.frame(vec![]);
     let after_wheel = n_host.frame(vec![InputEvent::Wheel {
         at: (outer_rect.x + outer_rect.w - 10.0, outer_rect.y + outer_rect.h - 10.0),
-        delta: (20.0, 20.0),
+        delta: (10.0, 10.0),
         unit: WheelUnit::Units,
         modifiers: mods(),
     }]);
@@ -680,8 +680,51 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     let n_ring = focus_rings(&deep_revealed)[0];
     let inner_dx = (deep_rect.x + deep_rect.w) - (inner_rect.x + inner_rect.w);
     let inner_dy = (deep_rect.y + deep_rect.h) - (inner_rect.y + inner_rect.h);
-    let expected = Rect { x: deep_rect.x - inner_dx - 20.0, y: deep_rect.y - inner_dy - 20.0, w: deep_rect.w, h: deep_rect.h };
+    let expected = Rect { x: deep_rect.x - inner_dx - 10.0, y: deep_rect.y - inner_dy - 10.0, w: deep_rect.w, h: deep_rect.h };
     assert!(rect_approx(n_ring, expected), "expected deep ring {:?}, got {:?}", expected, n_ring);
+
+    // 1d. PageDown scrolls by clip.h (100), not clip.w (400).
+    let marker_color = Rgba { r: 1, g: 2, b: 3, a: 255 };
+    let marker = Node::Box(BoxNode {
+        common: common("marker"),
+        style: BoxStyle { size: size2(px(100.0), px(100.0)), ..style() },
+        paint: Paint { background: Some(ColorRef::Rgba(marker_color.clone())), border: None, radius: 0.0 },
+        role: Role::Group,
+        children: vec![],
+    });
+    let tall_doc = surface(
+        column("root", None, Overflow::Visible, vec![column("tpane", Some((400.0, 100.0)), Overflow::Scroll, vec![fixed("t0", 100.0, 200.0), marker, fixed("t1", 100.0, 700.0)])]),
+        vec![],
+    );
+    let mut t_host = Host::new(MemState::new(), &tall_doc, MODES[0]);
+    t_host.frame(vec![key(Key::Tab)]);
+    let after_page = t_host.frame(vec![key(Key::PageDown)]);
+    let marker_y = after_page.commands.iter().find_map(|c| match c {
+        RenderCommand::FillRect { rect, color, .. } if *color == marker_color => Some(rect.y),
+        _ => None,
+    });
+    assert_eq!(marker_y, Some(100.0));
+
+    // 1e. Reveal above clip_start > 0 brings scrolled-above button back to clip_start.
+    let top_doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                fixed("hdr", 200.0, 100.0),
+                column("opane", Some((200.0, 100.0)), Overflow::Scroll, vec![button("top_btn", "go", 100.0, 40.0), fixed("tail", 100.0, 300.0)]),
+            ],
+        ),
+        vec![decl("go", &[])],
+    );
+    let trig = placement(MemState::new(), &top_doc, MODES[0]);
+    let opane_rect = trig.rect("opane");
+    let top_rect = trig.rect("top_btn");
+    let mut top_host = Host::new(MemState::new(), &top_doc, MODES[0]);
+    top_host.frame(vec![InputEvent::Wheel { at: inside(opane_rect), delta: (0.0, 150.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    let top_revealed = top_host.frame(vec![key(Key::Tab)]);
+    assert!(rect_approx(focus_rings(&top_revealed)[0], top_rect));
 
     // 2. Tab to a row scrolled out brings it fully inside by the least offset.
     for mode in MODES {
