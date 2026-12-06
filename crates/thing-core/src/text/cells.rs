@@ -37,8 +37,8 @@ impl CellText {
     /// every control character, line terminators included, becomes U+FFFD (width 1); a cluster
     /// without width is dropped.
     pub fn new(text: &str) -> Self {
-        let (clean, open, origin) = clean(text);
-        emit(&atoms(&clean, &open, &origin, text, 0))
+        let cleaned = clean(text);
+        emit(&atoms(&cleaned, 0))
     }
 
     pub fn as_str(&self) -> &str {
@@ -84,95 +84,112 @@ fn is_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
-/// Sanitize, to a fixpoint: every control (a tab excepted) becomes U+FFFD and every cluster
-/// without width is dropped, and since either can change how the rest segments, the result is
-/// segmented again until nothing more changes. Returns the text, by byte offset where a soft
-/// break may fall (the opportunity at a dropped cluster rides on the next kept one), and for each
-/// byte of the cleaned text the byte of `paragraph` it came from.
-fn clean(paragraph: &str) -> (String, Vec<bool>, Vec<usize>) {
+struct CleanEntry {
+    start: usize,
+    end: usize,
+    open: bool,
+    orig_start: u32,
+    orig_end: u32,
+}
+
+struct Cleaned {
+    buf: String,
+    entries: Vec<CleanEntry>,
+}
+
+/// Sanitize each source extended-grapheme cluster without re-segmenting across dropped zero-width
+/// clusters: every control (a tab excepted) becomes U+FFFD and every zero-width cluster is dropped
+/// (its soft-break opportunity rides on the next kept cluster). A following cluster merges into the
+/// previous kept one only when concatenating them collapses their width into a single cluster
+/// (e.g. a modifier across a dropped bidi control), never splitting or re-pairing Regional
+/// Indicators across a dropped boundary.
+fn clean(paragraph: &str) -> Cleaned {
     let mut open = vec![false; paragraph.len() + 1];
     for (at, kind) in linebreaks(paragraph) {
         if kind == BreakOpportunity::Allowed {
             open[at] = true;
         }
     }
-    let mut text = paragraph.to_owned();
-    let mut origin: Vec<usize> = (0..paragraph.len()).collect();
-    loop {
-        let mut out = String::with_capacity(text.len());
-        let mut out_origin = Vec::with_capacity(text.len());
-        let mut marks = Vec::new();
-        let (mut pending, mut changed) = (false, false);
-        for (start, cluster) in text.grapheme_indices(true) {
-            let here = open[start] || pending;
-            pending = false;
-            let first = cluster.chars().next().expect("a cluster has a scalar");
-            if cluster == "\t" {
-                if here {
-                    marks.push(out.len());
+    let mut buf = String::with_capacity(paragraph.len());
+    let mut entries: Vec<CleanEntry> = Vec::new();
+    let (mut pending, mut dropped) = (false, false);
+    for (start, cluster) in paragraph.grapheme_indices(true) {
+        let orig_end = (start + cluster.len()) as u32;
+        let here = open[start] || pending;
+        pending = false;
+        let first = cluster.chars().next().expect("a cluster has a scalar");
+        let piece = if cluster == "\t" {
+            "\t"
+        } else if first.is_control() || is_terminator(first) {
+            "\u{fffd}"
+        } else if cluster.width() == 0 {
+            pending = here;
+            dropped = true;
+            continue;
+        } else {
+            cluster
+        };
+
+        let merged = if dropped {
+            if let Some(prev) = entries.last_mut() {
+                let prev_slice = &buf[prev.start..prev.end];
+                let prev_width = prev_slice.width();
+                let piece_width = piece.width();
+                buf.push_str(piece);
+                let combined = &buf[prev.start..];
+                if combined.graphemes(true).count() == 1 && combined.width() != prev_width + piece_width {
+                    prev.end = buf.len();
+                    prev.orig_end = orig_end;
+                    true
+                } else {
+                    buf.truncate(prev.end);
+                    false
                 }
-                out.push_str(cluster);
-                out_origin.extend_from_slice(&origin[start..start + cluster.len()]);
-            } else if first.is_control() || is_terminator(first) {
-                changed = true;
-                if here {
-                    marks.push(out.len());
-                }
-                let orig = origin[start];
-                out.push('\u{fffd}');
-                out_origin.extend([orig, orig, orig]);
-            } else if cluster.width() == 0 {
-                (pending, changed) = (here, true);
-                continue;
             } else {
-                if here {
-                    marks.push(out.len());
-                }
-                out.push_str(cluster);
-                out_origin.extend_from_slice(&origin[start..start + cluster.len()]);
+                false
             }
+        } else {
+            false
+        };
+
+        if !merged {
+            let buf_start = buf.len();
+            buf.push_str(piece);
+            entries.push(CleanEntry {
+                start: buf_start,
+                end: buf.len(),
+                open: here,
+                orig_start: start as u32,
+                orig_end,
+            });
         }
-        if !changed {
-            return (text, open, origin);
-        }
-        open = vec![false; out.len() + 1];
-        for mark in marks {
-            open[mark] = true;
-        }
-        origin = out_origin;
-        text = out;
+        dropped = false;
     }
+    if let Some(first) = entries.first_mut() {
+        first.open = false;
+    }
+    Cleaned { buf, entries }
 }
 
 /// The clusters of cleaned text, carrying their byte ranges in the original text.
-fn atoms<'a>(text: &'a str, open: &[bool], origin: &[usize], raw: &str, base: usize) -> Vec<Atom<'a>> {
-    let mut out: Vec<Atom> = text
-        .grapheme_indices(true)
-        .map(|(start, cluster)| {
-            let end = start + cluster.len();
-            let orig_start = origin[start];
-            let last_orig = origin[end - 1];
-            let orig_end = if raw.is_char_boundary(last_orig + 1) && (cluster.len() < 3 || origin[end - 2] != last_orig) {
-                last_orig + 1
-            } else {
-                last_orig + raw[last_orig..].graphemes(true).next().map_or(1, str::len)
-            };
+fn atoms(cleaned: &Cleaned, base: usize) -> Vec<Atom<'_>> {
+    cleaned
+        .entries
+        .iter()
+        .map(|entry| {
+            let cluster = &cleaned.buf[entry.start..entry.end];
             let tab = cluster == "\t";
             Atom {
                 text: cluster,
                 width: if tab { 0 } else { cluster.width().min(255) as u8 },
                 tab,
                 space: tab || cluster == " ",
-                open: open[start],
-                orig_start: (base + orig_start) as u32,
-                orig_end: (base + orig_end) as u32,
+                open: entry.open,
+                orig_start: base as u32 + entry.orig_start,
+                orig_end: base as u32 + entry.orig_end,
             }
         })
-        .collect();
-    if let Some(first) = out.first_mut() {
-        first.open = false;
-    }
-    out
+        .collect()
 }
 
 /// One line as terminal text: tabs become spaces to the next stop from the line's start, and the
@@ -189,9 +206,9 @@ fn emit(line: &[Atom]) -> CellText {
         }
         column += cols;
     }
-    let (text, _, _) = clean(&text);
+    let cleaned = clean(&text);
     let mut out = CellText::default();
-    for cluster in text.graphemes(true) {
+    for cluster in cleaned.buf.graphemes(true) {
         out.text.push_str(cluster);
         out.clusters.push((out.text.len() as u32, cluster.width().min(255) as u8));
     }
@@ -276,8 +293,8 @@ fn break_lines(text: &str, wrap: bool, max_lines: Option<u32>, cols: u32, geomet
     let mut b_cursor = 0usize;
     let mut lines = Vec::new();
     for paragraph in paragraphs(text) {
-        let (clean, open, origin) = clean(paragraph.content);
-        let atoms = atoms(&clean, &open, &origin, paragraph.content, paragraph.start);
+        let cleaned = clean(paragraph.content);
+        let atoms = atoms(&cleaned, paragraph.start);
         let mut start = 0;
         loop {
             if lines.len() >= cap {
@@ -337,9 +354,9 @@ fn fit(atoms: &[Atom], start: usize, cols: u32) -> usize {
 fn longest_segment(text: &str) -> u32 {
     let mut widest = 0;
     for paragraph in paragraphs(text) {
-        let (clean, open, origin) = clean(paragraph.content);
+        let cleaned = clean(paragraph.content);
         let (mut column, mut from, mut shown) = (0, 0, 0);
-        for atom in atoms(&clean, &open, &origin, paragraph.content, paragraph.start) {
+        for atom in atoms(&cleaned, paragraph.start) {
             if atom.open {
                 widest = widest.max(shown - from);
                 (from, shown) = (column, column);

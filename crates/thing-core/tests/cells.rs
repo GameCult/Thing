@@ -10,6 +10,7 @@ use thing_core::text::{CellMeasure, CellText};
 use thing_testkit::build::count;
 use thing_testkit::fixture::Fixture;
 use thing_testkit::measure::FixedMeasure;
+use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
 fn widths(s: &str) -> Vec<u8> {
@@ -275,11 +276,18 @@ fn check_geometry(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
     assert_eq!(off.lines.len(), on.lines.len(), "{text:?} at {width}");
 
     let boundaries: BTreeSet<u32> = text.grapheme_indices(true).map(|(i, _)| i as u32).chain(std::iter::once(text.len() as u32)).collect();
+    let mut para_ends: BTreeSet<u32> = linebreaks(text)
+        .filter(|&(_, kind)| kind == BreakOpportunity::Mandatory)
+        .map(|(at, _)| at as u32)
+        .collect();
+    para_ends.insert(text.len() as u32);
     let mut prev_end = 0u32;
     for (idx, (lo, hi)) in off.lines.iter().zip(&on.lines).enumerate() {
         assert_eq!((lo.y, lo.height, &lo.run, lo.source), (hi.y, hi.height, &hi.run, hi.source));
         assert!(lo.stops.is_empty());
         assert!(hi.source.0 <= hi.source.1 && hi.source.1 <= text.len() as u32, "{text:?}");
+        assert!(boundaries.contains(&hi.source.0), "source.0 {} not a boundary in {text:?}", hi.source.0);
+        assert!(boundaries.contains(&hi.source.1), "source.1 {} not a boundary in {text:?}", hi.source.1);
         if idx == 0 {
             assert_eq!(hi.source.0, 0, "{text:?}");
         } else {
@@ -297,6 +305,14 @@ fn check_geometry(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
             assert!(w[0].byte < w[1].byte, "{text:?}");
             assert!(w[0].x <= w[1].x, "{text:?}");
         }
+        let include_end = para_ends.contains(&hi.source.1);
+        let expected_bytes: Vec<u32> = boundaries
+            .iter()
+            .copied()
+            .filter(|&b| b >= hi.source.0 && (b < hi.source.1 || (include_end && b == hi.source.1)))
+            .collect();
+        let actual_bytes: Vec<u32> = hi.stops.iter().map(|s| s.byte).collect();
+        assert_eq!(actual_bytes, expected_bytes, "{text:?} line {idx} source={:?}", hi.source);
     }
     if max_lines.is_none() && !on.lines.is_empty() {
         assert_eq!(prev_end, text.len() as u32, "{text:?}");
@@ -332,6 +348,10 @@ fn stops_corpus() {
         "\u{1f469}\u{202c}\u{1f3fd}".to_string(),
         "\u{1b}\u{301}".to_string(),
         "\u{4e2d}\u{6587}\tx\u{1f600}\u{1f600}".to_string(),
+        "\u{1f1ef}\u{200b}\u{1f1f5}\u{1f1f5}".to_string(),
+        "\u{1f1ef}\u{200b}\u{1f1f5}".to_string(),
+        "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}".to_string(),
+        "\u{1f1ef}\u{200b}\u{1f1f5}\u{1f1f5}\u{1f1fa}".to_string(),
     ]);
     for text in &corpus {
         for width in [0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 40.0, 120.0] {
@@ -356,6 +376,9 @@ fn stop_x_equals_width() {
         "\u{4e2d}\tx",
         "\t\t",
         "a\u{1b}b",
+        "\u{1f1ef}\u{200b}\u{1f1f5}\u{1f1f5}",
+        "\u{1f1ef}\u{200b}\u{1f1f5}",
+        "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}",
     ];
     for text in cases {
         let req = TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true };
@@ -441,6 +464,57 @@ fn sanitized_source() {
     let orphan = CellMeasure.text(&TextRequest { node: &node, text: "\u{1b}\u{301}", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
     assert_eq!(orphan.lines[0].source, (0, 3));
     assert_eq!(orphan.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 3, x: 1.0 }]);
+}
+
+#[test]
+fn ri_does_not_re_pair_across_dropped_cluster() {
+    let node = NodeId::new("n");
+    let text = "\u{1f1ef}\u{200b}\u{1f1f5}\u{1f1f5}";
+
+    let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+    assert_eq!(wrapped.lines.len(), 2);
+    assert_eq!(wrapped.lines[0].source, (0, 7));
+    assert_eq!(wrapped.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
+    let Run::Cells { text: line0, .. } = &wrapped.lines[0].run else { panic!() };
+    assert_eq!(line0.as_str(), "\u{1f1ef}");
+    assert_eq!(wrapped.lines[1].source, (7, 15));
+    assert_eq!(wrapped.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 15, x: 2.0 }]);
+    let Run::Cells { text: line1, .. } = &wrapped.lines[1].run else { panic!() };
+    assert_eq!(line1.as_str(), "\u{1f1f5}\u{1f1f5}");
+
+    let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    assert_eq!(unwrapped.lines.len(), 1);
+    assert_eq!(unwrapped.lines[0].source, (0, 15));
+    assert_eq!(
+        unwrapped.lines[0].stops,
+        [
+            Stop { byte: 0, x: 0.0 },
+            Stop { byte: 4, x: 1.0 },
+            Stop { byte: 7, x: 1.0 },
+            Stop { byte: 15, x: 3.0 },
+        ]
+    );
+    for stop in &unwrapped.lines[0].stops {
+        assert_eq!(stop.x, CellText::new(&text[..stop.byte as usize]).width() as f32);
+    }
+    let Run::Cells { text: full, .. } = &unwrapped.lines[0].run else { panic!() };
+    assert_eq!(full.width(), 3);
+    assert_eq!(CellText::new(text).width(), 3);
+
+    let no_break = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}", style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+    assert_eq!(no_break.lines.len(), 2);
+    assert_eq!(no_break.lines[0].source, (0, 7));
+    assert_eq!(no_break.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
+    assert_eq!(no_break.lines[1].source, (7, 15));
+    assert_eq!(no_break.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 15, x: 2.0 }]);
+
+    let pair = "\u{1f1ef}\u{200b}\u{1f1f5}";
+    let pair_wrapped = CellMeasure.text(&TextRequest { node: &node, text: pair, style_token: "body", wrap: true, max_lines: None, geometry: true }, 1.0);
+    assert_eq!(pair_wrapped.lines.len(), 2);
+    assert_eq!(pair_wrapped.lines[0].source, (0, 7));
+    assert_eq!(pair_wrapped.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
+    assert_eq!(pair_wrapped.lines[1].source, (7, 11));
+    assert_eq!(pair_wrapped.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 11, x: 1.0 }]);
 }
 
 #[test]
