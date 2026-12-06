@@ -805,7 +805,27 @@ fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f6
         initial: lit_text(initial),
         submit: command("go"),
     });
-    let wrap = column(&format!("{id}-wrap"), Some((w_px, h_px)), Overflow::Visible, vec![ti]);
+    let mut wrap_style = BoxStyle {
+        display: Display::Flex,
+        direction: Direction::Row,
+        size: size2(px(w_px), px(h_px)),
+        overflow: Overflow::Visible,
+        padding: edges(px(0.0)),
+        margin: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: 0.0,
+        align_items: ItemAlign::Stretch,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    wrap_style.min_size = size2(px(w_px), px(h_px));
+    let wrap = Node::Box(BoxNode {
+        common: common(&format!("{id}-wrap")),
+        style: wrap_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![ti],
+    });
     surface(column("root", None, Overflow::Visible, vec![wrap]), vec![decl("go", &[id])])
 }
 
@@ -813,8 +833,8 @@ fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f6
 fn reveal_keeps_caret_inside_content_rect_across_modes() {
     // 1. Single-line overflowing initial text with NO Edit row yet reveals on the very frame Tab focuses it
     for mode in MODES {
-        let (w_px, h_px) = (80.0, 48.0); // 10x3 cells in Cells, 80x48 px in Pixels (content 8 cells / 76 px)
-        let long = "0123456789ABCDEFGHIJ";
+        let (w_px, h_px) = (80.0, 48.0); // 10x3 cells in Cells, 80x48 px in Pixels (at most 25 cells / 200px)
+        let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         let doc = sized_input_doc("field", long, false, w_px, h_px);
         let placed = placement(MemState::new(), &doc, mode);
         let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content rect");
@@ -843,7 +863,7 @@ fn reveal_keeps_caret_inside_content_rect_across_modes() {
 
     // 2. Multiline caret on hidden row scrolls vertically inside content rect (Cells & Pixels)
     for mode in MODES {
-        let doc = sized_input_doc("ml", "l0\nl1\nl2\nl3\nl4\nl5", true, 160.0, 48.0); // 3 rows in Cells (1 content row), 48px in Pixels (44px content = 2 lines)
+        let doc = sized_input_doc("ml", "l0\nl1\nl2\nl3\nl4\nl5", true, 200.0, 48.0);
         let placed = placement(MemState::new(), &doc, mode);
         let content = placed.iter().find(|p| p.id.as_str() == "ml").and_then(|p| p.content).expect("content rect");
 
@@ -863,13 +883,9 @@ fn reveal_keeps_caret_inside_content_rect_across_modes() {
 
 #[test]
 fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
-    // Line 0: "abcdef" (6), Line 1: "" (empty), Line 2: "0123456789" (10), wrapped in 8-cell / 64px width ->
-    // 0: "abcdef" (0..7)
-    // 1: ""       (7..8)
-    // 2: "012345" (8..14) [or 8 chars at width 8: "01234567" (8..16), "89" (16..18)]
     for mode in MODES {
         let initial = "abcdef\n\n0123456789";
-        let doc = sized_input_doc("ml", initial, true, 80.0, 96.0); // 10x6 cells (8-cell content) or 80x96px (76px -> 9 chars per line)
+        let doc = sized_input_doc("ml", initial, true, 200.0, 96.0);
         let mut host = Host::new(MemState::new(), &doc, mode);
         host.frame(vec![key(Key::Tab), key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
         // Move to col 4 on line 0 ("abcd|ef"), then Down -> empty line 1 (byte 7), then Down -> line 2 col 4 ("0123|456789")
@@ -887,7 +903,7 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
         complete_latest(&mut host, &sub1.outbound[0], false);
         host.frame(vec![]);
 
-        // Visual Home/End on wrapped line vs Ctrl+Home/Ctrl+End
+        // Visual Home/End on paragraph line 0 vs Ctrl+Home/Ctrl+End
         host.frame(vec![
             key_mod(Key::Home, Modifiers { ctrl: true, ..mods() }),
             key(Key::End), // end of paragraph line 0 ("abcdef|"), NOT line 1
@@ -910,7 +926,7 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
         complete_latest(&mut host, &sub3.outbound[0], false);
         host.frame(vec![]);
 
-        // PageUp jumps back to line 0; Shift+Home extends selection to start of line 0; PageDown jumps to last line
+        // PageUp jumps back to line 0; Shift+Home extends selection to start of line 0; PageDown jumps to last line; End reaches end of line 2
         host.frame(vec![
             key(Key::PageUp),
             key_mod(Key::Home, Modifiers { shift: true, ..mods() }),
@@ -925,5 +941,22 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
             InputValue::Text(TextValue { value: "\n\n0123X4Z56789!".into() }),
             "{mode:?}"
         );
+        complete_latest(&mut host, &sub4.outbound[0], false);
+        host.frame(vec![]);
+
+        // Visual Home/End on a soft-wrapped line (30 chars wraps past 23 cells / 24 chars)
+        host.frame(vec![
+            key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }),
+            InputEvent::Text("0123456789abcdefghij0123456789".into()),
+            key_mod(Key::Home, Modifiers { ctrl: true, ..mods() }),
+            key(Key::End),
+            InputEvent::Text("|".into()),
+        ]);
+        let sub5 = host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        let wrapped_val = match &sub5.outbound[0].captured[0].value {
+            InputValue::Text(v) => v.value.as_str(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(wrapped_val.contains('|') && !wrapped_val.ends_with('|'), "{mode:?}: End on wrapped line 0 must stay on line 0: {wrapped_val:?}");
     }
 }
