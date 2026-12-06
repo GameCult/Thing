@@ -1207,7 +1207,7 @@ fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismis
         assert!(rig.input.session().is_none(), "{mode:?}");
         assert_eq!(rig.input.focus().node(), Some(&nid("pick")), "{mode:?}: focus stays on owner");
         assert_eq!(commands_of(&rig.minted()), ["choose"], "{mode:?}");
-        assert_eq!(rig.draft("pick"), Some(&InputValue::Choice(ChoiceValue { value: "b".into() })), "{mode:?}");
+        assert_eq!(rig.draft("pick"), Some(InputValue::Choice(ChoiceValue { value: "b".into() })), "{mode:?}");
 
         // Re-open session: clicking outside (on blank background) light-dismisses and clears focus.
         rig.input.open_session(select_session("pick"));

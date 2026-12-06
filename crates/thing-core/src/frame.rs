@@ -396,7 +396,7 @@ mod tests {
             let entry = Entry {
                 address: addr.clone(),
                 record: Record::State {
-                    schema: addr.schema,
+                    schema: addr.schema.clone(),
                     value: StateValue::Record(vec![(field.into(), StateValue::Bool(value))]),
                 },
             };
