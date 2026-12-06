@@ -24,13 +24,14 @@ pub(super) fn key(
     now: Timestamp,
 ) -> Vec<Diagnostic> {
     let surface = seen.tree.resolved().document().record_key();
+    let index = seen.tree.index();
     if let Some(focused) = focus.node()
+        && matches!(index.get(focused).copied(), Some(Node::TextInput(_)))
         && owners.drafts.edit(&surface, focused).is_some_and(|e| e.compose.is_some())
     {
         return Vec::new();
     }
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
-    let index = seen.tree.index();
     let floor = hit::modal_floor(seen.laid, &index);
     if !has_cmd_mod && key == Key::Escape {
         if let Some(m) = floor.checked_sub(1) {

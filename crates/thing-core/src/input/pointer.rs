@@ -116,9 +116,14 @@ impl Input {
     }
 
     pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets, drafts: &mut Drafts) {
+        let surface = tree.resolved().document().record_key();
         if let Some(old) = self.focus.reconcile(tree, laid, scroll) {
-            let surface = tree.resolved().document().record_key();
             drafts.end_compose(&surface, &old);
+        }
+        if let Some(focused) = self.focus.node()
+            && !matches!(tree.index().get(focused).copied(), Some(Node::TextInput(_)))
+        {
+            drafts.end_compose(&surface, focused);
         }
     }
 
