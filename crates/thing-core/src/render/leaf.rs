@@ -167,7 +167,7 @@ impl<'a> Painter<'a> {
                 if let Some(cbox) = caret::caret_box(&layout.lines, 0, caret_w) {
                     let color = self.named(id, "thing.caret");
                     self.out.commands.push(RenderCommand::FillRect {
-                        rect: Rect { x: inner.x + cbox.x, y: inner.y + cbox.y, w: cbox.w, h: cbox.h },
+                        rect: Rect { x: inner.x, y: inner.y, w: cbox.w, h: cbox.h },
                         radius: 0.0,
                         color,
                     });

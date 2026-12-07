@@ -83,33 +83,13 @@ fn line_end_x(line: &TextLine) -> f32 {
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn line_index_at_y(lines: &[TextLine], y: f32) -> usize {
-    if !y.is_finite() {
+    if !y.is_finite() || y < lines[0].y {
         return 0;
-    }
-    if let Some(i) = lines.iter().position(|l| y >= l.y && y < l.y + l.height) {
-        return i;
     }
     lines
         .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            let da = if y < a.y {
-                a.y - y
-            } else if y >= a.y + a.height {
-                y - (a.y + a.height)
-            } else {
-                0.0
-            };
-            let db = if y < b.y {
-                b.y - y
-            } else if y >= b.y + b.height {
-                y - (b.y + b.height)
-            } else {
-                0.0
-            };
-            da.total_cmp(&db)
-        })
-        .map_or(0, |(i, _)| i)
+        .position(|l| y < l.y + l.height)
+        .unwrap_or(lines.len() - 1)
 }
 
 /// Caret rectangle in text-local coordinates for UTF-8 `byte`. Picks the last line matching `byte`
@@ -387,6 +367,22 @@ mod tests {
                     Rect { x: 0.0, y: 16.0, w: 16.0, h: 16.0 },
                 ]
             );
+            let px_wrap2 = layout_pixels("abcd", true, None, 16.0);
+            assert_eq!(
+                selection_rects(&px_wrap2, 0, 3),
+                vec![
+                    Rect { x: 0.0, y: 0.0, w: 16.0, h: 16.0 },
+                    Rect { x: 0.0, y: 16.0, w: 8.0, h: 16.0 },
+                ]
+            );
+            let px_wrap1 = layout_pixels("ab", true, None, 8.0);
+            assert_eq!(
+                selection_rects(&px_wrap1, 0, 2),
+                vec![
+                    Rect { x: 0.0, y: 0.0, w: 8.0, h: 16.0 },
+                    Rect { x: 0.0, y: 16.0, w: 8.0, h: 16.0 },
+                ]
+            );
         }
 
         // Empty lines and max_lines=1 fallback
@@ -451,6 +447,11 @@ mod tests {
                 }
             }
         }
+
+        let two = layout_cells("abcde\nfghij", true, None, 10.0);
+        assert_eq!(offset_at(&two, (2.5, -5.0)), 2);
+        assert_eq!(offset_at(&two, (2.5, 999.0)), 8);
+        assert_eq!(offset_at(&two, (2.5, 1.0)), 8);
     }
 
     #[test]
@@ -490,5 +491,7 @@ mod tests {
         let max2 = max_view(&shrunk, (10.0, 1.0), 1.0);
         assert_eq!(max2, (0.0, 0.0));
         assert_eq!((v1.0.clamp(0.0, max2.0), v1.1.clamp(0.0, max2.1)), (0.0, 0.0));
+        assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 1.0)), (0.0, 4.0));
+        assert_eq!(reveal((3.0, 4.0), cbox, (10.0, f32::NAN)), (3.0, 0.0));
     }
 }

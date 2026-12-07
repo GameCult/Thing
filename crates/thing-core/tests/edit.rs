@@ -958,5 +958,32 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
             other => panic!("unexpected {other:?}"),
         };
         assert!(wrapped_val.contains('|') && !wrapped_val.ends_with('|'), "{mode:?}: End on wrapped line 0 must stay on line 0: {wrapped_val:?}");
+
+        // Up moves up, Ctrl/Alt vertical chords do not move caret, and PageDown/PageUp step by page height (< doc lines)
+        let ten_lines = "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9";
+        let page_doc = sized_input_doc("ml", ten_lines, true, 200.0, 80.0); // Cells: 3 content rows (step=3); Pixels: 76px content (step=4)
+        let mut page_host = Host::new(MemState::new(), &page_doc, mode);
+        page_host.frame(vec![key(Key::Tab), key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
+        // From line 0, Ctrl/Alt+Down/Up/PageDown/PageUp are ignored; PageDown lands mid-document (l3 in Cells, l4 in Pixels), then Up moves one line up
+        page_host.frame(vec![
+            key_mod(Key::Down, Modifiers { ctrl: true, ..mods() }),
+            key_mod(Key::Down, Modifiers { alt: true, ..mods() }),
+            key_mod(Key::PageDown, Modifiers { ctrl: true, ..mods() }),
+            key_mod(Key::PageDown, Modifiers { alt: true, ..mods() }),
+            key(Key::PageDown),
+            key_mod(Key::Up, Modifiers { ctrl: true, ..mods() }),
+            key_mod(Key::Up, Modifiers { alt: true, ..mods() }),
+            key_mod(Key::PageUp, Modifiers { ctrl: true, ..mods() }),
+            key_mod(Key::PageUp, Modifiers { alt: true, ..mods() }),
+            key(Key::Up),
+            InputEvent::Text("*".into()),
+        ]);
+        let page_sub = page_host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
+        let expected_line = if mode.0 == Metrics::Cells { "*l2" } else { "*l3" };
+        let page_val = match &page_sub.outbound[0].captured[0].value {
+            InputValue::Text(v) => v.value.as_str(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(page_val.contains(expected_line), "{mode:?}: expected {expected_line} in {page_val:?}");
     }
 }

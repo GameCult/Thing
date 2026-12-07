@@ -1744,5 +1744,92 @@ fn text_input_caret_selection_and_composition_decorations() {
     assert_eq!(text_indices.len(), 2);
     assert!(*sel_indices.iter().max().unwrap() < *text_indices.iter().min().unwrap(), "selection must draw under text");
     assert!(!sel_out.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == caret_color)), "non-collapsed selection hides caret");
+
+    // 3. Focused empty TextInput draws caret at (inner.x, inner.y)
+    let f02_set = Fixture::F02LoginEffect.load();
+    let mut f02_state = MemState::from_fixture(Fixture::F02LoginEffect);
+    state::script(Fixture::F02LoginEffect, &mut f02_state);
+    let user_id = nid("username");
+    let (_, empty_focused) = session_text_with_focus(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &user_id, visible: true, window: true }));
+    let user_content = placed(&empty_focused, "username").content.expect("content rect");
+    let empty_caret = empty_focused
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, color, .. } if *color == caret_color => Some(*rect),
+            _ => None,
+        })
+        .expect("empty focused TextInput must draw caret");
+    assert_eq!((empty_caret.x, empty_caret.y), (user_content.x, user_content.y));
+    let _ = f02_set;
+
+    // 4. Vertically scrolled multiline TextInput culls off-screen lines/selection/caret and translates by -view
+    let mut scroll_style = plain();
+    scroll_style.direction = Direction::Row;
+    scroll_style.size = size2(px(100.0), px(36.0)); // content height 32px = exact 2 lines (y=0..16, 16..32)
+    scroll_style.min_size = size2(px(100.0), px(36.0));
+    let sc_node = Node::TextInput(TextInputNode {
+        common: common("sc"),
+        multiline: true,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("l0\nl1\nl2\nl3\nl4"),
+        submit: command("dismiss"),
+    });
+    let sc_doc = surface_of(flat("root", scroll_style, vec![sc_node]));
+    let mut sc_state = MemState::new();
+    sc_state.put(&sc_doc.provider_id, &sc_doc);
+    let mut sc_core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    sc_core.show(sc_doc.provider_id.clone(), RecordKey::new(sc_doc.record_key()));
+    let mut sc_ids = SeqIds::new();
+    sc_core.frame(FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] }, Ports { state: &mut sc_state, ids: &mut sc_ids });
+    // Tab focuses `sc` at end (l4) -> view.1 scrolls to 48px (showing lines l3 and l4, culling l0..l2)
+    let key = |k| InputEvent::Key { key: k, modifiers: Modifiers::default(), repeat: false };
+    let scrolled = sc_core.frame(
+        FrameInput { now: Timestamp(2), viewport: (400.0, 300.0), scale: 1.0, events: vec![key(Key::Tab)] },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    let drawn_lines: Vec<(f32, String)> = scrolled
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
+                Some((origin.1, glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drawn_lines, vec![(2.0, "l3".to_string()), (18.0, "l4".to_string())]);
+    let sc_caret = scrolled
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, color, .. } if *color == caret_color => Some(*rect),
+            _ => None,
+        })
+        .expect("scrolled caret");
+    assert_eq!(sc_caret.y, 18.0);
+
+    // Ctrl+Home scrolls view.1 back to 0: l0 and l1 draw, l2 (starting at y == inner.h) is culled
+    let at_top = sc_core.frame(
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Home, modifiers: Modifiers { ctrl: true, ..Modifiers::default() }, repeat: false }],
+        },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    let top_lines: Vec<(f32, String)> = at_top
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
+                Some((origin.1, glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(top_lines, vec![(2.0, "l0".to_string()), (18.0, "l1".to_string())]);
     let _ = set;
 }

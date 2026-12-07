@@ -298,10 +298,6 @@ pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, raw:
     drafts.set_edit(&surface, node, Some(edit));
 }
 
-fn map_offset(offset: usize, splice: usize, preedit_len: usize) -> usize {
-    if offset > splice { offset + preedit_len } else { offset }
-}
-
 /// The single display builder for `TextInput`: reads `shown`, splices active `Edit.compose` at
 /// `sel_start`, and maps `Edit` offsets into display byte offsets so selection and composition spans
 /// never collide.
@@ -321,10 +317,7 @@ pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) 
             out.push_str(&c.text);
             out.push_str(&text[splice..]);
             let composition = Some((splice, splice + preedit_len));
-            let selection = (sel_start != sel_end).then_some((
-                map_offset(sel_start + 1, splice, preedit_len) - 1,
-                map_offset(sel_end, splice, preedit_len),
-            ));
+            let selection = (sel_start != sel_end).then_some((sel_start + preedit_len, sel_end + preedit_len));
             let caret = c.cursor.map_or(splice + preedit_len, |(_, b)| splice + clamp_boundary(&c.text, b));
             Display { text: out, caret, selection, composition }
         }
@@ -677,6 +670,13 @@ mod tests {
             d3,
             Display { text: "a漢bcd".into(), caret: 4, selection: Some((4, 6)), composition: Some((1, 4)) }
         );
+
+        // Empty compose stored on Edit emits no composition span
+        let mut empty_comp = edit_at(1, 3);
+        empty_comp.compose = Some(Compose { text: String::new(), cursor: None });
+        drafts.set_edit(&surface, &nid, Some(empty_comp));
+        let d4 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(d4, Display { text: "abcd".into(), caret: 3, selection: Some((1, 3)), composition: None });
     }
 
     #[test]
