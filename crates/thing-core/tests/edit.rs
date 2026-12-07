@@ -1270,13 +1270,13 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     // (c2) Viewport widens/tallens while unfocused (multiline)
     let narrow_ml = match metrics {
         Metrics::Pixels => (200.0, 56.0),
-        Metrics::Cells => (30.0, 8.0),
+        Metrics::Cells => (30.0, 5.0),
     };
     let wide_ml = match metrics {
         Metrics::Pixels => (400.0, 240.0),
         Metrics::Cells => (50.0, 24.0),
     };
-    let doc_c2 = flex_input_doc("field", "l0\nl1\nl2\nl3\nl4\nl5", true);
+    let doc_c2 = flex_input_doc("field", "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9", true);
     let wide_content_c2 = placed_content(&doc_c2, wide_ml);
     let mut st_c2 = MemState::new();
     st_c2.put(&doc_c2.provider_id, &doc_c2);
@@ -1295,15 +1295,17 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     );
 
     // (d) Focused delete shrink: deleting overflowing suffix pulls view back to 0 cleanly
-    let doc_d1 = sized_input_with_submit_doc("field", "0123456789ABCDEF", false, 80.0, 48.0);
+    let doc_d1 = sized_input_with_submit_doc("field", long, false, 80.0, 48.0);
     let content_d1 = placed_content(&doc_d1, vp);
     let mut st_d1 = MemState::new();
     st_d1.put(&doc_d1.provider_id, &doc_d1);
     let mut core_d1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_d1.show(doc_d1.provider_id.clone(), RecordKey::new(doc_d1.record_key()));
     step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![]);
-    let mut evs = vec![key(Key::Tab)];
-    for _ in 0..12 {
+    let foc_d1 = step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![key(Key::Tab)]);
+    assert!(text_origin_for(&foc_d1, long).0 < content_d1.x, "{metrics:?}@{scale}: focused long text must overflow first");
+    let mut evs = Vec::new();
+    for _ in 0..32 {
         evs.push(key_mod(Key::Left, Modifiers { shift: true, ..mods() }));
     }
     evs.push(key(Key::Backspace));
@@ -1359,7 +1361,7 @@ fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_
     }
 
     let calls = Rc::new(Cell::new(0));
-    let doc = sized_input_doc("field", "0123456789ABCDEF", false, 80.0, 12.0); // content height 8px < 16px line_h
+    let doc = sized_input_doc("field", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", false, 80.0, 48.0);
     let placed = placement(MemState::new(), &doc, (Metrics::Pixels, 1.0));
     let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content");
 
