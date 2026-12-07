@@ -91,7 +91,7 @@ fn core_frame_plus_paint_ime_caret_cell_matches_painted_caret_and_clears_on_blur
     let ime1 = out1.ime.as_ref().expect("focused ime");
     let cell1 = (ime1.caret.x as usize, ime1.caret.y as usize);
     assert_eq!(painted_caret_cell(&out1), Some(cell1));
-    assert_ne!(scr1.cell(cell1.0, cell1.1).bg, scr0.cell(cell1.0, cell1.1).bg, "painted caret cell bg must match screen");
+    assert_ne!(scr1.cell(cell1.0, cell1.1).unwrap().bg, scr0.cell(cell1.0, cell1.1).unwrap().bg, "painted caret cell bg must match screen");
 
     // Type CJK wide char ("漢", 2 cells): caret moves right by 2 cells and matches Screen
     let (out2, scr2) = step(3, vec![InputEvent::Text("漢".into())]);
@@ -99,7 +99,7 @@ fn core_frame_plus_paint_ime_caret_cell_matches_painted_caret_and_clears_on_blur
     let cell2 = (ime2.caret.x as usize, ime2.caret.y as usize);
     assert_eq!(cell2, (cell1.0 + 2, cell1.1));
     assert_eq!(painted_caret_cell(&out2), Some(cell2));
-    assert_ne!(scr2.cell(cell2.0, cell2.1).bg, scr0.cell(cell2.0, cell2.1).bg);
+    assert_ne!(scr2.cell(cell2.0, cell2.1).unwrap().bg, scr0.cell(cell2.0, cell2.1).unwrap().bg);
 
     // Focus(false): ime is None and painted caret is gone
     let (out3, _) = step(4, vec![InputEvent::Focus(false)]);
