@@ -1257,7 +1257,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let v_doc_ref = &*fv;
         let doc_diags = slice::from_raw_parts(v_doc_ref.diagnostics_ptr, v_doc_ref.diagnostics_len as usize);
         let doc_ref_diag = doc_diags.iter().find(|d| d.code == 0 && d.has_node == 0).expect("surface DecodeRefused");
-        assert_eq!(doc_ref_diag.node, ThingSpan::EMPTY);
+        assert_eq!(doc_ref_diag.node, ThingSpan::default());
         assert_eq!(span_str(v_doc_ref, doc_ref_diag.surface), doc_key);
         assert_eq!(span_str(v_doc_ref, doc_ref_diag.detail), "doc-broken");
 
