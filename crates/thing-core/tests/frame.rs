@@ -1072,7 +1072,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             }),
             Node::Use(UseNode {
                 common: common("missing-use"),
-                composition: CompositionRef { provider: Some(ProviderId::new(PROVIDER)), label: seg("absent"), version: None },
+                composition: CompositionRef { publisher: "nobody".into(), name: seg("absent"), version: ver(1) },
                 args: vec![],
             }),
             Node::Toggle(ToggleNode {
@@ -1123,8 +1123,8 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             id: "logo".into(),
             media_type: "image/png".into(),
             uri: "asset://logo.png".into(),
-            width: count(32),
-            height: count(24),
+            width: thing_testkit::build::count(32),
+            height: thing_testkit::build::count(24),
         }],
     };
     let mut state = MemState::new();
