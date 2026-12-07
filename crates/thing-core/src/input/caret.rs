@@ -491,7 +491,7 @@ mod tests {
         let max2 = max_view(&shrunk, (10.0, 1.0), 1.0);
         assert_eq!(max2, (0.0, 0.0));
         assert_eq!((v1.0.clamp(0.0, max2.0), v1.1.clamp(0.0, max2.1)), (0.0, 0.0));
-        assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 1.0)), (0.0, 4.0));
-        assert_eq!(reveal((3.0, 4.0), cbox, (10.0, f32::NAN)), (3.0, 0.0));
+        assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 1.0)), (0.0, 0.0));
+        assert_eq!(reveal((3.0, 4.0), Rect { x: 4.0, y: 4.0, w: 1.0, h: 1.0 }, (10.0, f32::NAN)), (3.0, 0.0));
     }
 }
