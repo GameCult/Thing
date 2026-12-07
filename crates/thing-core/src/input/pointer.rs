@@ -120,6 +120,9 @@ impl Input {
             drafts.end_compose(surface, focused);
         }
         self.focus.clear();
+        if matches!(self.pointer.press, Some(Press::Select { .. })) {
+            self.pointer.press = None;
+        }
     }
 
     pub(crate) fn session(&self) -> Option<&SessionOverlay> {
@@ -136,6 +139,19 @@ impl Input {
             self.focus.set(Some(session.owner.clone()), false);
         }
         self.session = Some(session);
+        if matches!(self.pointer.press, Some(Press::Select { .. })) {
+            self.pointer.press = None;
+        }
+    }
+
+    fn drop_stale_select(&mut self, tree: &BoundTree) {
+        if let Some(Press::Select { node, .. }) = &self.pointer.press
+            && (self.session.is_some()
+                || self.focus.node() != Some(node)
+                || !matches!(tree.index().get(node).copied(), Some(Node::TextInput(_))))
+        {
+            self.pointer.press = None;
+        }
     }
 
     pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets, drafts: &mut Drafts) {
@@ -155,6 +171,7 @@ impl Input {
                 chooser::reveal(session, laid, scroll);
             }
         }
+        self.drop_stale_select(tree);
     }
 
     pub(crate) fn focus_view(&self) -> Option<FocusView<'_>> {
@@ -185,7 +202,11 @@ impl Input {
             InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
             InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
             InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, self.session.as_ref(), seen, owners.scroll),
-            InputEvent::Key { key, modifiers, repeat } => return keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now),
+            InputEvent::Key { key, modifiers, repeat } => {
+                let said = keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now);
+                self.drop_stale_select(seen.tree);
+                return said;
+            }
             InputEvent::Focus(window) => {
                 self.focus.set_window(*window);
                 if !window {
@@ -296,6 +317,8 @@ impl Input {
                     && let Some(Node::TextInput(ti)) = index.get(node).copied()
                 {
                     edit::drag_to(seen.tree, seen.rendered, owners.drafts, node, ti.multiline, *anchor, at, owners.measure);
+                } else {
+                    self.pointer.press = None;
                 }
             }
             _ => {}

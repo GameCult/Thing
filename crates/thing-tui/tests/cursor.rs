@@ -1,7 +1,7 @@
 //! Cut 9b-2d: Core::frame + paint ime.caret cell parity on Screen in Cells mode.
 
 use thing_contract::*;
-use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::Metrics;
 use thing_core::render::RenderCommand;
 use thing_core::text::CellMeasure;
@@ -129,4 +129,106 @@ fn core_frame_plus_paint_ime_caret_cell_matches_painted_caret_and_clears_on_blur
     let ime6 = out6.ime.as_ref().expect("pointer-focused ime");
     assert_eq!((ime6.caret.x as usize, ime6.caret.y as usize), (cell1.0 - 1, cell1.1));
     assert_eq!(painted_caret_cell(&out6), Some((cell1.0 - 1, cell1.1)));
+}
+
+#[test]
+fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_when_scrolled_back() {
+    let field = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("ab"),
+        submit: command("go"),
+    });
+    let fixed_box = |id: &str, h: f64| {
+        let mut s = style();
+        s.size = size2(px(160.0), px(h));
+        Node::Box(BoxNode { common: common(id), style: s, paint: plain_paint(), role: Role::Group, children: vec![] })
+    };
+    let mut pane_style = style();
+    pane_style.size = size2(px(320.0), px(80.0)); // 40x5 cells
+    pane_style.overflow = Overflow::Scroll;
+    let pane = Node::Box(BoxNode {
+        common: common("pane"),
+        style: pane_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![fixed_box("top-pad", 144.0), field, fixed_box("bot-pad", 144.0)],
+    });
+    let footer = Node::Button(ButtonNode {
+        common: common("footer"),
+        content: vec![text("footer-lbl", "Footer")],
+        on_activate: command("go"),
+        enabled: lit_bool(true),
+    });
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: style(),
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![pane, footer],
+    });
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("cursor-scroll"),
+        version: ver(1),
+        title: "cursor-scroll".into(),
+        root,
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![],
+            confirm: None,
+        }],
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut ids = SeqIds::new();
+    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.tui"), Box::new(CellMeasure));
+    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+
+    let mut step = |now: i64, events: Vec<InputEvent>| -> (FrameOutput, Screen) {
+        let out = core.frame(
+            FrameInput { now: Timestamp(now), viewport: (80.0, 24.0), scale: 1.0, events },
+            Ports { state: &mut state, ids: &mut ids },
+        );
+        let mut screen = Screen::new(80, 24);
+        paint(&out.commands, &mut screen);
+        (out, screen)
+    };
+
+    // Frame 1: Tab focuses "field" -> Focus::reconcile reveals it inside 5-row pane
+    let (out1, _) = step(1, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
+    let ime1 = out1.ime.as_ref().expect("focused field inside pane must emit ime");
+    assert!(ime1.caret.y < 5.0, "caret {:?} must be inside 5-row pane", ime1.caret);
+    assert_eq!(painted_caret_cell(&out1), Some((ime1.caret.x as usize, ime1.caret.y as usize)));
+
+    // Frame 2: wheel-scroll pane back to top -> field is at row >= 9 (below 0..5 pane clip, inside 80x24 screen)
+    let (out2, _) = step(
+        2,
+        vec![InputEvent::Wheel {
+            at: (5.0, 2.0),
+            delta: (0.0, -20.0),
+            unit: WheelUnit::Lines,
+            modifiers: Modifiers::default(),
+        }],
+    );
+    assert_eq!(out2.ime, None, "clipped-out TextInput must emit ime == None instead of parking cursor over footer/unrelated UI");
+    assert_eq!(painted_caret_cell(&out2), None, "clipped-out TextInput must have no painted caret");
+
+    // Frame 3: wheel-scroll pane back down -> field returns into 0..5 pane and ime + painted caret resume
+    let (out3, _) = step(
+        3,
+        vec![InputEvent::Wheel {
+            at: (5.0, 2.0),
+            delta: (0.0, 9.0),
+            unit: WheelUnit::Lines,
+            modifiers: Modifiers::default(),
+        }],
+    );
+    let ime3 = out3.ime.as_ref().expect("scrolled-back field must resume ime");
+    assert!(ime3.caret.y < 5.0, "caret {:?} must be back inside 5-row pane", ime3.caret);
+    assert_eq!(painted_caret_cell(&out3), Some((ime3.caret.x as usize, ime3.caret.y as usize)));
 }

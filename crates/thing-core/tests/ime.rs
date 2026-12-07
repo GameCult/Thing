@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use support::*;
 use thing_contract::*;
 use thing_core::bind::Binder;
-use thing_core::input::{IME_WINDOW, ImeRequest, InputEvent, Key, Modifiers, PointerButton};
+use thing_core::input::{IME_WINDOW, ImeRequest, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextRequest, layout};
 use thing_core::port::Ledger;
 use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
@@ -321,6 +321,16 @@ fn press_on_border_padding_places_at_nearest_end_ends_compose_and_respects_selec
     assert_eq!(ime.window.text, "hello");
     assert_eq!(ime.window.selection, (1, 1));
 
+    // Compose at byte 0 ("あいうhello") then click at byte 4 of "hello" (content.x + 32.0):
+    // must end composition BEFORE byte_at so click lands at byte 4, not byte 5 from stale preedit offsets.
+    host.frame(vec![down(left_pad), up(left_pad)]);
+    host.frame(vec![InputEvent::Compose { text: "あいう".into(), cursor: None }]);
+    let after_mid_click = host.frame(vec![down((content.x + 32.0, content.y + 4.0)), up((content.x + 32.0, content.y + 4.0))]);
+    let ime2 = after_mid_click.ime.unwrap();
+    assert_eq!(ime2.window.composition, None);
+    assert_eq!(ime2.window.text, "hello");
+    assert_eq!(ime2.window.selection, (4, 4));
+
     // Open Select chooser, then click inside TextInput -> light-dismisses chooser without placing caret or focusing TextInput
     let choice_mid = (p_choice.rect.x + p_choice.rect.w * 0.5, p_choice.rect.y + p_choice.rect.h * 0.5);
     let opened = host.frame(vec![down(choice_mid), up(choice_mid)]);
@@ -422,9 +432,11 @@ fn ime_request_lifecycle_and_none_cases() {
 
 #[test]
 fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
-    // Construct a >100 kB value packed with multi-byte ZWJ emoji and combining marks so windowing
-    // boundaries at offset +/- IME_WINDOW straddle multi-byte clusters.
-    let unit = "a👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{0301}漢";
+    // Construct a >100 kB value packed with multi-byte ZWJ emoji and combining marks using a
+    // non-divisor 37-byte unit so span +/- IME_WINDOW straddles multi-byte clusters (pinning
+    // ceil_boundary on start and floor_boundary on end).
+    let unit = "a👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{0301}漢bcdef";
+    assert_eq!(unit.len(), 37);
     let mut big = String::with_capacity(110_000);
     while big.len() < 102_000 {
         big.push_str(unit);
@@ -436,32 +448,46 @@ fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
     let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
     host.frame(vec![key(Key::Tab)]);
 
-    // Move caret to middle of the 100 kB text via repeated word/cluster moves or Home + jumps
-    // Actually: Select all -> Ctrl+A spans full text
+    // Select all -> Ctrl+A spans full text
     let all = host.frame(vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() })]);
     let ime_all = all.ime.as_ref().expect("ime on Ctrl+A");
     assert_eq!(ime_all.window.start, 0);
     assert_eq!(ime_all.window.text.len(), full_len);
     assert_eq!(ime_all.window.selection, (0, full_len as u32));
 
-    // Click near middle of the window? Even cleaner: move Home, type marker or move forward N units
-    // Move Home, then step right 1500 clusters (past 256 bytes, ~10 kB into the string)
+    // Step 135 clusters (15 units = 555 bytes): 555 - 256 = 299 = 8*37 + 3 lands inside 25-byte ZWJ cluster.
     let mut moves = vec![key(Key::Home)];
-    for _ in 0..400 {
+    for _ in 0..135 {
         moves.push(key(Key::Right));
     }
     let mid = host.frame(moves);
     let ime_mid: ImeRequest = mid.ime.expect("ime in middle");
-    assert!(ime_mid.window.start > 0, "window must not start at 0 in middle of 100 kB text");
+    let start = ime_mid.window.start as usize;
+    let end = start + ime_mid.window.text.len();
+    let span_lo = start + ime_mid.window.selection.0 as usize;
+    let span_hi = start + ime_mid.window.selection.1 as usize;
+    assert!(start > 0, "window must not start at 0 in middle of 100 kB text");
+    assert!(
+        span_lo - start <= IME_WINDOW && end - span_hi <= IME_WINDOW,
+        "window [{start}..{end}] must stay within IME_WINDOW={IME_WINDOW} of [{span_lo}..{span_hi}]"
+    );
     assert!(
         ime_mid.window.text.len() <= 2 * IME_WINDOW,
         "collapsed selection window len {} must be <= 2 * IME_WINDOW ({})",
         ime_mid.window.text.len(),
         2 * IME_WINDOW
     );
-    let start = ime_mid.window.start as usize;
-    let end = start + ime_mid.window.text.len();
     assert_eq!(ime_mid.window.text, &big[start..end]);
+
+    // Step 2 more clusters (byte 581): 581 + 256 = 837 = 22*37 + 23 also lands inside 25-byte ZWJ cluster.
+    let mid2 = host.frame(vec![key(Key::Right), key(Key::Right)]);
+    let ime_mid2 = mid2.ime.expect("ime at byte 581");
+    let s2 = ime_mid2.window.start as usize;
+    let e2 = s2 + ime_mid2.window.text.len();
+    let lo2 = s2 + ime_mid2.window.selection.0 as usize;
+    let hi2 = s2 + ime_mid2.window.selection.1 as usize;
+    assert!(lo2 - s2 <= IME_WINDOW && e2 - hi2 <= IME_WINDOW);
+    assert!(ime_mid2.window.text.len() <= 2 * IME_WINDOW);
 
     // Verify start and end are exact extended grapheme cluster boundaries of `big`
     let boundaries: std::collections::HashSet<usize> = big
@@ -471,6 +497,8 @@ fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
         .collect();
     assert!(boundaries.contains(&start), "window start {start} is not a grapheme boundary");
     assert!(boundaries.contains(&end), "window end {end} is not a grapheme boundary");
+    assert!(boundaries.contains(&s2), "window start {s2} is not a grapheme boundary");
+    assert!(boundaries.contains(&e2), "window end {e2} is not a grapheme boundary");
 
     // Selection and composition offsets are valid relative to start
     let (s0, s1) = ime_mid.window.selection;
@@ -616,4 +644,207 @@ fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
     host.state.put(&doc.provider_id, &doc);
     let back = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
     assert_eq!(back.ime, None);
+}
+
+#[test]
+fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_removal() {
+    let field_node = || {
+        Node::TextInput(TextInputNode {
+            common: common("field"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("abcdefghij"),
+            submit: command("go"),
+        })
+    };
+    let doc = surface(
+        indented("root", vec![field_node(), button("btn", "go", 120.0, 40.0)]),
+        vec![decl("go", &["field"])],
+    );
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let content = placed_node(&placed, "field").content.expect("content");
+    let at_2 = (content.x + 16.0, content.y + 4.0);
+    let at_8 = (content.x + 64.0, content.y + 4.0);
+
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+
+    // 1. Modal trap + return: opening modal while dragging must drop Press::Select so return + PointerMove does not drag
+    let f_down = host.frame(vec![down(at_2)]);
+    assert_eq!(f_down.ime.as_ref().unwrap().window.selection, (2, 2));
+
+    let mut with_modal = doc.clone();
+    with_modal.version = ver(2);
+    if let Node::Box(root) = &mut with_modal.root {
+        let dialog = column("dialog", Some((160.0, 80.0)), Overflow::Visible, vec![button("ok", "go", 120.0, 40.0)]);
+        root.children.push(overlay("modal", true, vec![dialog]));
+    }
+    host.state.put(&with_modal.provider_id, &with_modal);
+    let f_modal = host.frame(vec![]);
+    assert_eq!(f_modal.ime, None, "modal trap focuses modal button, leaving field");
+
+    let mut closed_modal = doc.clone();
+    closed_modal.version = ver(3);
+    host.state.put(&closed_modal.provider_id, &closed_modal);
+    let f_returned = host.frame(vec![]);
+    assert_eq!(f_returned.ime.as_ref().unwrap().window.selection, (2, 2));
+    let f_move_after_modal = host.frame(vec![move_to(at_8)]);
+    assert_eq!(
+        f_move_after_modal.ime.as_ref().unwrap().window.selection,
+        (2, 2),
+        "PointerMove after modal trap return must not resume stale Press::Select"
+    );
+
+    // 2a. Tab away + Shift+Tab back across frames drops Press::Select
+    host.frame(vec![down(at_2)]);
+    let f_tab = host.frame(vec![key(Key::Tab)]);
+    assert_eq!(f_tab.ime, None);
+    let f_back = host.frame(vec![key_mod(Key::Tab, Modifiers { shift: true, ..mods() })]);
+    assert_eq!(f_back.ime.as_ref().unwrap().window.selection, (2, 2));
+    let f_move_after_tab = host.frame(vec![move_to(at_8)]);
+    assert_eq!(
+        f_move_after_tab.ime.as_ref().unwrap().window.selection,
+        (2, 2),
+        "PointerMove after Tab + Shift+Tab across frames must not resume stale Press::Select"
+    );
+
+    // 2b. Tab away + Shift+Tab back + PointerMove within a single frame batch drops Press::Select
+    let f_same_frame = host.frame(vec![
+        down(at_2),
+        key(Key::Tab),
+        key_mod(Key::Tab, Modifiers { shift: true, ..mods() }),
+        move_to(at_8),
+    ]);
+    assert_eq!(
+        f_same_frame.ime.as_ref().unwrap().window.selection,
+        (2, 2),
+        "same-frame Tab + Shift+Tab + PointerMove must drop Press::Select immediately on Tab"
+    );
+
+    // 3. Node kind change (`field` becomes Button) -> restored (`field` becomes TextInput) drops Press::Select
+    host.frame(vec![down(at_2)]);
+    let mut kind_changed = surface(
+        indented("root", vec![button("field", "go", 120.0, 40.0), button("btn", "go", 120.0, 40.0)]),
+        vec![decl("go", &[])],
+    );
+    kind_changed.version = ver(4);
+    host.state.put(&kind_changed.provider_id, &kind_changed);
+    let f_kind = host.frame(vec![]);
+    assert_eq!(f_kind.ime, None);
+
+    let mut kind_restored = doc.clone();
+    kind_restored.version = ver(5);
+    host.state.put(&kind_restored.provider_id, &kind_restored);
+    host.frame(vec![]);
+    let f_move_after_kind = host.frame(vec![move_to(at_8)]);
+    assert_eq!(
+        f_move_after_kind.ime.as_ref().unwrap().window.selection,
+        (10, 10),
+        "PointerMove after node kind change + restore must not drag from stale anchor"
+    );
+
+    // 4. Node removal -> restore -> refocus drops Press::Select
+    host.frame(vec![down(at_2)]);
+    let mut removed = surface(indented("root", vec![button("btn", "go", 120.0, 40.0)]), vec![decl("go", &[])]);
+    removed.version = ver(6);
+    host.state.put(&removed.provider_id, &removed);
+    let f_removed = host.frame(vec![]);
+    assert_eq!(f_removed.ime, None);
+
+    let mut restored = doc.clone();
+    restored.version = ver(7);
+    host.state.put(&restored.provider_id, &restored);
+    host.frame(vec![key(Key::Tab)]);
+    let f_move_after_remove = host.frame(vec![move_to(at_8)]);
+    assert_eq!(
+        f_move_after_remove.ime.as_ref().unwrap().window.selection,
+        (10, 10),
+        "PointerMove after node removal + restore must not drag from stale anchor"
+    );
+}
+
+#[test]
+fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scroll_back() {
+    // 1. Vertical Overflow::Scroll pane (160x64) with spacer(80) + TextInput("field") + spacer(160) + footer
+    let ti = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("hello"),
+        submit: command("go"),
+    });
+    let pane = column(
+        "pane",
+        Some((160.0, 64.0)),
+        Overflow::Scroll,
+        vec![fixed("top", 160.0, 80.0), ti, fixed("bot", 160.0, 160.0)],
+    );
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![pane, button("footer", "go", 160.0, 48.0)]),
+        vec![decl("go", &["field"])],
+    );
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+
+    // Tab focuses "field" and auto-scrolls it into "pane" (0..64)
+    let focused = host.frame(vec![key(Key::Tab)]);
+    let ime_visible = focused.ime.as_ref().expect("focused field inside scroller emits ImeRequest");
+    assert!(ime_visible.caret.y >= 0.0 && ime_visible.caret.y < 64.0);
+
+    // Wheel-scroll "pane" back to top (scroll.y = 0) so "field" sits below pane's 0..64 clip (placed.visible == None)
+    let wheel_up = InputEvent::Wheel {
+        at: (40.0, 32.0),
+        delta: (0.0, -200.0),
+        unit: WheelUnit::Units,
+        modifiers: mods(),
+    };
+    let clipped_out = host.frame(vec![wheel_up]);
+    assert_eq!(clipped_out.ime, None, "TextInput scrolled completely out of ancestor scroller must emit ime == None");
+
+    // Scroll back into view -> ImeRequest resumes
+    let wheel_down = InputEvent::Wheel {
+        at: (40.0, 32.0),
+        delta: (0.0, 80.0),
+        unit: WheelUnit::Units,
+        modifiers: mods(),
+    };
+    let back_in = host.frame(vec![wheel_down]);
+    assert!(back_in.ime.is_some(), "TextInput scrolled back into ancestor scroller must resume ImeRequest");
+
+    // 2. Partial clip where placed.visible == Some(vis) (top line visible, caret on line 3 clipped below)
+    let multi = Node::TextInput(TextInputNode {
+        common: common("multi"),
+        multiline: true,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("L0\nL1\nL2\nL3"),
+        submit: command("go"),
+    });
+    let clip_box = column("clip_box", Some((160.0, 20.0)), Overflow::Clip, vec![multi]);
+    let doc_clip_y = surface(column("root", None, Overflow::Visible, vec![clip_box]), vec![decl("go", &["multi"])]);
+    let mut h_y = Host::new(MemState::new(), &doc_clip_y, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let f_y = h_y.frame(vec![key(Key::Tab)]);
+    // Edit::at_end puts caret on L3 (y >= 48 > 20), while top 20px of multi is visible in clip_box -> ime == None
+    assert_eq!(f_y.ime, None, "partially visible TextInput whose caret is clipped below must emit ime == None");
+    // Move Home -> caret on L0 (y = 0..16, overlapping 0..20) -> ime == Some
+    let f_y_home = h_y.frame(vec![key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
+    assert!(f_y_home.ime.is_some(), "caret inside partial visible rect must emit ImeRequest");
+
+    // 3. Partial horizontal Overflow::Clip (left part visible, caret at end clipped to the right)
+    let wide = Node::TextInput(TextInputNode {
+        common: common("wide"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("0123456789ABCDEF"),
+        submit: command("go"),
+    });
+    let wide_wrap = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide]);
+    let clip_x = column("clip_x", Some((40.0, 48.0)), Overflow::Clip, vec![wide_wrap]);
+    let doc_clip_x = surface(column("root", None, Overflow::Visible, vec![clip_x]), vec![decl("go", &["wide"])]);
+    let mut h_x = Host::new(MemState::new(), &doc_clip_x, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let f_x = h_x.frame(vec![key(Key::Tab)]);
+    assert_eq!(f_x.ime, None, "partially visible TextInput whose caret is clipped to the right must emit ime == None");
+    let f_x_home = h_x.frame(vec![key(Key::Home)]);
+    assert!(f_x_home.ime.is_some(), "caret at start inside horizontal clip must emit ImeRequest");
 }

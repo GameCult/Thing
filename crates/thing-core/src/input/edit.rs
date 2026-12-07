@@ -522,11 +522,19 @@ pub(crate) fn ime_window(disp: &Display) -> ImeWindow {
     }
 }
 
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    let x0 = a.x.max(b.x);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y0 = a.y.max(b.y);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    x1 > x0 && y1 > y0
+}
+
 /// Reconcile `Edit.view` across laid `TextInput`s after rendering: reveal the focused caret (if
 /// any) and clamp every non-zero `Edit.view` to `[0, max_view]` so shrunk text or widened
 /// viewports never leave stale scroll offsets on focused or unfocused inputs.
-/// Also builds `ImeRequest` for the focused `TextInput` when `focus.window` is true, reusing the
-/// same `TextLayout` pass. Returns `(changed, ime)`.
+/// Also builds `ImeRequest` for the focused `TextInput` when `focus.window` is true and the caret
+/// overlaps `placed.visible`, reusing the same `TextLayout` pass. Returns `(changed, ime)`.
 pub(crate) fn reconcile_views(
     tree: &BoundTree,
     rendered: &Rendered,
@@ -578,6 +586,7 @@ pub(crate) fn reconcile_views(
         if is_focused
             && focus.is_some_and(|f| f.window)
             && let Some(cbox) = cbox
+            && let Some(visible) = placed.visible
         {
             let caret = Rect {
                 x: content.x + cbox.x - next.0,
@@ -585,12 +594,14 @@ pub(crate) fn reconcile_views(
                 w: cbox.w,
                 h: cbox.h,
             };
-            ime = Some(ImeRequest {
-                node: placed.id.clone(),
-                multiline: ti.multiline,
-                caret,
-                window: ime_window(&disp),
-            });
+            if rects_overlap(caret, visible) {
+                ime = Some(ImeRequest {
+                    node: placed.id.clone(),
+                    multiline: ti.multiline,
+                    caret,
+                    window: ime_window(&disp),
+                });
+            }
         }
     }
     (changed, ime)

@@ -211,6 +211,48 @@ fn set_cursor_writes_move_and_show_or_hide_outside_sync_even_after_empty_draw() 
 }
 
 #[test]
+fn set_cursor_updates_owning_thread_for_panic_restore() {
+    let _one = one_at_a_time();
+    // 1. Calling set_cursor on a moved-to worker thread transfers panic ownership to that thread.
+    let out1 = Shared::default();
+    let mut terminal1 = guard(&out1);
+    let terminal1 = std::thread::spawn(move || {
+        terminal1.set_cursor(Some((2, 1))).unwrap();
+        terminal1
+    })
+    .join()
+    .unwrap();
+    let caught = catch_unwind(AssertUnwindSafe(move || {
+        let _terminal = terminal1;
+        panic!("forced on the builder thread after worker set_cursor");
+    }));
+    assert!(caught.is_err());
+    let seen = at_hand_over().expect("the previous hook was reached");
+    assert_eq!(count(&seen, LEAVE), 0, "the worker thread that called set_cursor owns it now");
+    assert_eq!(count(&out1.bytes(), LEAVE), 1);
+
+    // 2. A panic on the worker thread that called set_cursor restores via the panic hook.
+    let out2 = Shared::default();
+    let terminal2 = guard(&out2);
+    let watched2 = out2.clone();
+    let at_hook = std::thread::spawn(move || {
+        WATCH.with(|watch| *watch.borrow_mut() = Some(watched2));
+        AT_HAND_OVER.with(|seen| *seen.borrow_mut() = None);
+        let mut terminal = terminal2;
+        terminal.set_cursor(None).unwrap();
+        let _ = catch_unwind(AssertUnwindSafe(move || {
+            let _terminal = terminal;
+            panic!("forced on the worker thread after set_cursor");
+        }));
+        at_hand_over()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(count(&at_hook.expect("the previous hook was reached"), LEAVE), 1);
+    assert_eq!(count(&out2.bytes(), LEAVE), 1);
+}
+
+#[test]
 fn a_move_beyond_the_terminal_addressing_saturates() {
     let _one = one_at_a_time();
     let bytes = drawn(&[Op::MoveTo(70_000, 1)]);
