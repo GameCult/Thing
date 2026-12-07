@@ -3,11 +3,61 @@
 //! removes its node. Nothing else in core, and no host, keeps a second copy.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use thing_contract::{InputValue, NodeId};
 
 use crate::bind::{Bound, BoundTree, Field};
+
+/// Maximum number of undo (and redo) snapshots kept per `TextInput` row.
+pub(crate) const HISTORY_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub(crate) value: Option<String>,
+    pub(crate) anchor: u32,
+    pub(crate) focus: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunKind {
+    Insert,
+    Backspace,
+    Delete,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct History {
+    pub(crate) undo: VecDeque<Snapshot>,
+    pub(crate) redo: VecDeque<Snapshot>,
+    pub(crate) run: Option<RunKind>,
+}
+
+impl History {
+    pub(crate) fn push_undo(&mut self, snap: Snapshot) {
+        self.undo.push_back(snap);
+        while self.undo.len() > HISTORY_LIMIT {
+            self.undo.pop_front();
+        }
+    }
+
+    pub(crate) fn push_redo(&mut self, snap: Snapshot) {
+        self.redo.push_back(snap);
+        while self.redo.len() > HISTORY_LIMIT {
+            self.redo.pop_front();
+        }
+    }
+
+    pub(crate) fn break_run(&mut self) {
+        self.run = None;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.run = None;
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Compose {
@@ -22,12 +72,13 @@ pub(crate) struct Edit {
     pub(crate) compose: Option<Compose>,
     pub(crate) view: (f32, f32),
     pub(crate) goal_x: Option<f32>,
+    pub(crate) history: History,
 }
 
 impl Edit {
     pub(crate) fn at_end(text: &str) -> Self {
         let end = text.len() as u32;
-        Self { anchor: end, focus: end, compose: None, view: (0.0, 0.0), goal_x: None }
+        Self { anchor: end, focus: end, compose: None, view: (0.0, 0.0), goal_x: None, history: History::default() }
     }
 }
 
@@ -55,7 +106,7 @@ impl Drafts {
         self.rows.get(&(surface.to_string(), node.clone())).and_then(|row| row.value.as_ref())
     }
 
-    /// Put `node`'s draft back to what it was before a press wrote it: `None` leaves it with none.
+    /// Put `node`'s draft back to an earlier value (from a cancelled press, undo, or redo): `None` leaves it with none.
     pub fn restore(&mut self, surface: &str, node: &NodeId, prior: Option<InputValue>) {
         let key = (surface.to_string(), node.clone());
         match prior {
@@ -75,6 +126,7 @@ impl Drafts {
 
     /// Drop each draft in `held` that the table still holds with that value. A draft edited since it
     /// was held is newer than what was sent, and stays; a node with no draft is untouched.
+    /// Clearing a matching draft also clears its edit history so undo cannot resurrect sent state.
     pub fn clear_held(&mut self, surface: &str, held: &[(NodeId, InputValue)]) {
         for (node, value) in held {
             let key = (surface.to_string(), node.clone());
@@ -82,6 +134,9 @@ impl Drafts {
                 && row.value.as_ref() == Some(value)
             {
                 row.value = None;
+                if let Some(edit) = &mut row.edit {
+                    edit.history.clear();
+                }
                 if row.edit.is_none() {
                     self.rows.remove(&key);
                 }
@@ -93,6 +148,18 @@ impl Drafts {
     /// other surfaces' drafts stay.
     pub fn retain(&mut self, surface: &str, live: &HashSet<NodeId>) {
         self.rows.retain(|(held, node), _| held != surface || live.contains(node));
+    }
+
+    /// Drop `Edit` (and its history) on any row of `surface` where `keep(node)` is false (e.g. a
+    /// node whose kind changed away from `TextInput`), removing the row if no draft value remains.
+    pub(crate) fn retain_edits(&mut self, surface: &str, mut keep: impl FnMut(&NodeId) -> bool) {
+        self.rows.retain(|(held, node), row| {
+            if held != surface || keep(node) {
+                return true;
+            }
+            row.edit = None;
+            row.value.is_some()
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -131,6 +198,7 @@ impl Drafts {
     pub(crate) fn end_compose(&mut self, surface: &str, node: &NodeId) {
         if let Some(edit) = self.edit_mut(surface, node) {
             edit.compose = None;
+            edit.history.break_run();
         }
     }
 }

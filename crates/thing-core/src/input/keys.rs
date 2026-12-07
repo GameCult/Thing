@@ -167,8 +167,9 @@ fn text_input_key(
     now: Timestamp,
 ) -> Option<Vec<Diagnostic>> {
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    let cmd = (modifiers.ctrl || modifiers.meta) && !modifiers.alt;
     let is_submit = if multiline {
-        key == Key::Enter && (modifiers.ctrl || modifiers.meta) && !modifiers.alt
+        key == Key::Enter && cmd
     } else {
         key == Key::Enter && !has_cmd_mod
     };
@@ -177,12 +178,37 @@ fn text_input_key(
         if repeat {
             return Some(Vec::new());
         }
+        edit::break_run(seen.tree, owners.drafts, focused);
         let act = Activation { node: focused.clone(), kind: ActivationKind::Submit };
         return Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger));
     }
     if multiline && key == Key::Enter && !has_cmd_mod {
         focus.show_visible();
         edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n"));
+        return Some(Vec::new());
+    }
+    if cmd && !modifiers.shift && matches!(key, Key::Char('z' | 'Z')) {
+        focus.show_visible();
+        edit::undo(seen.tree, owners.drafts, focused);
+        return Some(Vec::new());
+    }
+    if (cmd && !modifiers.shift && matches!(key, Key::Char('y' | 'Y')))
+        || (cmd && modifiers.shift && matches!(key, Key::Char('z' | 'Z')))
+    {
+        focus.show_visible();
+        edit::redo(seen.tree, owners.drafts, focused);
+        return Some(Vec::new());
+    }
+    if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
+        let copied = edit::copy(seen.tree, owners.drafts, focused)?;
+        focus.show_visible();
+        *owners.clipboard = Some(copied);
+        return Some(Vec::new());
+    }
+    if cmd && !modifiers.shift && matches!(key, Key::Char('x' | 'X')) {
+        let cut = edit::cut(seen.tree, owners.drafts, focused)?;
+        focus.show_visible();
+        *owners.clipboard = Some(cut);
         return Some(Vec::new());
     }
     let visual = match key {
@@ -200,7 +226,7 @@ fn text_input_key(
         return Some(Vec::new());
     }
     let op = match key {
-        Key::Char('a' | 'A') if (modifiers.ctrl || modifiers.meta) && !modifiers.alt => Op::SelectAll,
+        Key::Char('a' | 'A') if cmd => Op::SelectAll,
         Key::Backspace if !modifiers.meta => Op::Backspace { word: modifiers.ctrl || modifiers.alt },
         Key::Delete if !modifiers.meta => Op::Delete { word: modifiers.ctrl || modifiers.alt },
         Key::Left if !modifiers.meta => Op::Move {

@@ -217,6 +217,7 @@ impl Rig {
         let theme = Theme::std();
         let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, metrics: self.metrics, scale: self.scale, line: theme.text["body"].size };
         let mut text_measure = measure(self.metrics);
+        let mut clipboard = None;
         let mut owners = Owners {
             commands: &mut self.commands,
             drafts: &mut self.drafts,
@@ -225,6 +226,7 @@ impl Rig {
             port: &mut self.state,
             ledger: &mut self.ledger,
             measure: &mut text_measure,
+            clipboard: &mut clipboard,
         };
         self.input.event(&event, &seen, &mut owners, self.now)
     }

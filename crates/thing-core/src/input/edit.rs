@@ -6,7 +6,7 @@ use thing_contract::{InputValue, Node, NodeId, TextValue};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::caret;
-use super::drafts::{Compose, Drafts, Edit, current};
+use super::drafts::{Compose, Drafts, Edit, RunKind, Snapshot, current};
 use crate::bind::{Bound, BoundTree, Field};
 use crate::layout::{Measure, Metrics, Rect, TextRequest};
 use crate::render::{FocusView, Rendered};
@@ -291,14 +291,122 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
     }
 }
 
+fn draft_string(drafts: &Drafts, surface: &str, node: &NodeId) -> Option<String> {
+    match drafts.get(surface, node) {
+        Some(InputValue::Text(t)) => Some(t.value.clone()),
+        Some(InputValue::Number(n)) => Some(n.value.to_string()),
+        _ => None,
+    }
+}
+
 pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, op: Op<'_>) {
     let surface = tree.resolved().document().record_key();
     let text = shown(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
+    let prior_anchor = clamp_boundary(&text, edit.anchor) as u32;
+    let prior_focus = clamp_boundary(&text, edit.focus) as u32;
+    let has_selection = prior_anchor != prior_focus;
+    let was_composing = edit.compose.is_some();
+    let run_kind = match &op {
+        Op::Insert(ins) if !has_selection && !was_composing && ins.graphemes(true).count() == 1 => Some(RunKind::Insert),
+        Op::Backspace { word: false } if !has_selection => Some(RunKind::Backspace),
+        Op::Delete { word: false } if !has_selection => Some(RunKind::Delete),
+        _ => None,
+    };
+    let is_break = matches!(op, Op::Move { .. } | Op::SelectAll);
     if let Some(next) = apply(&text, &mut edit, op) {
+        let coalesces = matches!((run_kind, edit.history.run), (Some(a), Some(b)) if a == b);
+        if !coalesces {
+            edit.history.push_undo(Snapshot {
+                value: draft_string(drafts, &surface, node),
+                anchor: prior_anchor,
+                focus: prior_focus,
+            });
+        }
+        edit.history.redo.clear();
+        edit.history.run = run_kind;
         drafts.set(&surface, node, InputValue::Text(TextValue { value: next }));
+    } else if is_break {
+        edit.history.break_run();
     }
     drafts.set_edit(&surface, node, Some(edit));
+}
+
+pub(crate) fn break_run(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+    let surface = tree.resolved().document().record_key();
+    if let Some(edit) = drafts.edit_mut(&surface, node) {
+        edit.history.break_run();
+    }
+}
+
+pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &NodeId) -> Option<String> {
+    let text = shown(tree, Some(drafts), node);
+    let surface = tree.resolved().document().record_key();
+    let edit = drafts.edit(&surface, node)?;
+    let anchor = clamp_boundary(&text, edit.anchor);
+    let focus = clamp_boundary(&text, edit.focus);
+    let (sel_start, sel_end) = (anchor.min(focus), anchor.max(focus));
+    (sel_start != sel_end).then(|| text[sel_start..sel_end].to_string())
+}
+
+pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) -> Option<String> {
+    let surface = tree.resolved().document().record_key();
+    let text = shown(tree, Some(drafts), node);
+    let mut edit = drafts.edit(&surface, node)?.clone();
+    let anchor = clamp_boundary(&text, edit.anchor);
+    let focus = clamp_boundary(&text, edit.focus);
+    let (sel_start, sel_end) = (anchor.min(focus), anchor.max(focus));
+    if sel_start == sel_end {
+        return None;
+    }
+    let copied = text[sel_start..sel_end].to_string();
+    let prior_value = draft_string(drafts, &surface, node);
+    let next = apply(&text, &mut edit, Op::Delete { word: false })?;
+    edit.compose = None;
+    edit.history.push_undo(Snapshot {
+        value: prior_value,
+        anchor: anchor as u32,
+        focus: focus as u32,
+    });
+    edit.history.redo.clear();
+    edit.history.run = None;
+    drafts.set(&surface, node, InputValue::Text(TextValue { value: next }));
+    drafts.set_edit(&surface, node, Some(edit));
+    Some(copied)
+}
+
+fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, redo: bool) {
+    let surface = tree.resolved().document().record_key();
+    let Some(mut edit) = drafts.edit(&surface, node).cloned() else { return };
+    let snap = if redo { edit.history.redo.pop_back() } else { edit.history.undo.pop_back() };
+    let Some(snap) = snap else { return };
+    let cur_text = shown(tree, Some(drafts), node);
+    let cur_snap = Snapshot {
+        value: draft_string(drafts, &surface, node),
+        anchor: clamp_boundary(&cur_text, edit.anchor) as u32,
+        focus: clamp_boundary(&cur_text, edit.focus) as u32,
+    };
+    if redo {
+        edit.history.push_undo(cur_snap);
+    } else {
+        edit.history.push_redo(cur_snap);
+    }
+    drafts.restore(&surface, node, snap.value.map(|value| InputValue::Text(TextValue { value })));
+    let next_text = shown(tree, Some(drafts), node);
+    edit.anchor = clamp_boundary(&next_text, snap.anchor) as u32;
+    edit.focus = clamp_boundary(&next_text, snap.focus) as u32;
+    edit.compose = None;
+    edit.goal_x = None;
+    edit.history.break_run();
+    drafts.set_edit(&surface, node, Some(edit));
+}
+
+pub(crate) fn undo(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+    step_history(tree, drafts, node, false);
+}
+
+pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+    step_history(tree, drafts, node, true);
 }
 
 pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, multiline: bool, raw: &str) {
@@ -320,6 +428,7 @@ pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, raw:
     let cursor = cursor.map(|(a, b)| (clamp_boundary(raw, a) as u32, clamp_boundary(raw, b) as u32));
     edit.compose = Some(Compose { text: raw.to_string(), cursor });
     edit.goal_x = None;
+    edit.history.break_run();
     drafts.set_edit(&surface, node, Some(edit));
 }
 
@@ -418,6 +527,7 @@ pub(crate) fn move_visual(
         edit.anchor = next;
         edit.focus = next;
     }
+    edit.history.break_run();
     drafts.set_edit(&surface, node, Some(edit));
 }
 
@@ -466,7 +576,14 @@ pub(crate) fn place_at(
         byte
     } as u32;
     let focus = byte as u32;
-    drafts.set_edit(&surface, node, Some(Edit { anchor, focus, compose: None, view, goal_x: None }));
+    let mut edit = old_edit.unwrap_or_else(|| Edit::at_end(&text));
+    edit.anchor = anchor;
+    edit.focus = focus;
+    edit.compose = None;
+    edit.view = view;
+    edit.goal_x = None;
+    edit.history.break_run();
+    drafts.set_edit(&surface, node, Some(edit));
     Some(anchor)
 }
 
@@ -485,13 +602,19 @@ pub(crate) fn drag_to(
     let surface = tree.resolved().document().record_key();
     drafts.end_compose(&surface, node);
     let text = shown(tree, Some(drafts), node);
-    let view = drafts.edit(&surface, node).map_or((0.0, 0.0), |e| e.view);
+    let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
+    let view = edit.view;
     let Some(byte) = byte_at(tree, rendered, drafts, node, multiline, at, view, measure) else {
         return;
     };
     let anchor = clamp_boundary(&text, anchor) as u32;
     let focus = byte as u32;
-    drafts.set_edit(&surface, node, Some(Edit { anchor, focus, compose: None, view, goal_x: None }));
+    edit.anchor = anchor;
+    edit.focus = focus;
+    edit.compose = None;
+    edit.goal_x = None;
+    edit.history.break_run();
+    drafts.set_edit(&surface, node, Some(edit));
 }
 
 /// Window `disp.text` to at most `IME_WINDOW` bytes on each side of the active span (caret,
@@ -615,8 +738,10 @@ mod tests {
 
     use super::*;
 
+    use crate::input::drafts::{HISTORY_LIMIT, History};
+
     fn edit_at(anchor: u32, focus: u32) -> Edit {
-        Edit { anchor, focus, compose: None, view: (0.0, 0.0), goal_x: None }
+        Edit { anchor, focus, compose: None, view: (0.0, 0.0), goal_x: None, history: History::default() }
     }
 
     #[test]
@@ -989,5 +1114,149 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn bound_single_input(initial: &str) -> (BoundTree, NodeId, String) {
+        use crate::bind::Binder;
+        use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
+        use crate::resolve::{Limits, resolve};
+        use thing_contract::{
+            BoxNode, CommandDecl, CommandId, CommandIdRef, CommandRef, InputKind, Node, NodeCommon, Paint, ProviderId, Role, SchemaId,
+            SurfaceDocument, TextInputNode, TextLiteral, TextSource,
+        };
+        use thing_testkit::build::{lit_bool, seg, style, ver};
+
+        struct EmptyPort;
+        impl StatePort for EmptyPort {
+            fn read(&self, _: &Address) -> Lookup { Lookup::Absent }
+            fn list(&self, _: &Prefix) -> Vec<Lookup> { Vec::new() }
+            fn subscribe(&mut self, _: Interest) -> SubscriptionId { SubscriptionId(0) }
+            fn unsubscribe(&mut self, _: SubscriptionId) {}
+            fn drain(&mut self) -> Vec<Change> { Vec::new() }
+        }
+
+        let nid = NodeId::new("field");
+        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None };
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("p.hist"),
+            label: seg("s"),
+            version: ver(1),
+            title: "t".into(),
+            root: Node::Box(BoxNode {
+                common: common_of(NodeId::new("root")),
+                style: style(),
+                paint: Paint { background: None, border: None, radius: 0.0 },
+                role: Role::Group,
+                children: vec![Node::TextInput(TextInputNode {
+                    common: common_of(nid.clone()),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: TextSource::Literal(TextLiteral { value: String::new() }),
+                    initial: TextSource::Literal(TextLiteral { value: initial.into() }),
+                    submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
+                })],
+            }),
+            commands: vec![CommandDecl {
+                id: CommandId::new("go"),
+                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
+        };
+        let mut port = EmptyPort;
+        let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
+        let mut binder = Binder::new(Limits::default());
+        binder.bind(resolved, &mut port, &mut Ledger::new());
+        let tree = binder.tree(&doc.record_key()).unwrap().clone();
+        let surface = tree.resolved().document().record_key();
+        (tree, nid, surface)
+    }
+
+    #[test]
+    fn history_coalesces_runs_and_caps_at_100() {
+        let (tree, nid, surface) = bound_single_input("init");
+        let mut drafts = Drafts::new();
+
+        // Single-cluster insert run coalesces into one Snapshot with value: None
+        apply_on_node(&tree, &mut drafts, &nid, Op::Insert("a"));
+        apply_on_node(&tree, &mut drafts, &nid, Op::Insert("b"));
+        apply_on_node(&tree, &mut drafts, &nid, Op::Insert("c"));
+        let edit = drafts.edit(&surface, &nid).unwrap();
+        assert_eq!(edit.history.undo.len(), 1);
+        assert_eq!(edit.history.undo[0], Snapshot { value: None, anchor: 4, focus: 4 });
+        assert_eq!(edit.history.run, Some(RunKind::Insert));
+
+        // Backspace run breaks Insert run and coalesces consecutive single-cluster backspaces
+        apply_on_node(&tree, &mut drafts, &nid, Op::Backspace { word: false });
+        apply_on_node(&tree, &mut drafts, &nid, Op::Backspace { word: false });
+        let edit = drafts.edit(&surface, &nid).unwrap();
+        assert_eq!(edit.history.undo.len(), 2);
+        assert_eq!(edit.history.undo[1], Snapshot { value: Some("initabc".into()), anchor: 7, focus: 7 });
+        assert_eq!(edit.history.run, Some(RunKind::Backspace));
+
+        // Move breaks run
+        apply_on_node(&tree, &mut drafts, &nid, Op::Move { unit: Unit::Cluster, dir: Dir::Backward, extend: false });
+        assert_eq!(drafts.edit(&surface, &nid).unwrap().history.run, None);
+
+        // Delete run coalesces consecutive single-cluster deletes
+        apply_on_node(&tree, &mut drafts, &nid, Op::Delete { word: false });
+        assert_eq!(drafts.edit(&surface, &nid).unwrap().history.undo.len(), 3);
+        assert_eq!(drafts.edit(&surface, &nid).unwrap().history.run, Some(RunKind::Delete));
+
+        // Undo restores back through snapshots and clears drafts to None on first edit
+        undo(&tree, &mut drafts, &nid);
+        assert_eq!(shown(&tree, Some(&drafts), &nid), "inita");
+        undo(&tree, &mut drafts, &nid);
+        assert_eq!(shown(&tree, Some(&drafts), &nid), "initabc");
+        undo(&tree, &mut drafts, &nid);
+        assert_eq!(shown(&tree, Some(&drafts), &nid), "init");
+        assert!(drafts.is_empty());
+
+        // 101 separate non-coalescing edits cap undo stack at HISTORY_LIMIT (100), dropping oldest
+        let mut drafts2 = Drafts::new();
+        for i in 0..=HISTORY_LIMIT {
+            apply_on_node(&tree, &mut drafts2, &nid, Op::Insert(&format!("{i:02}")));
+        }
+        let edit2 = drafts2.edit(&surface, &nid).unwrap();
+        assert_eq!(edit2.history.undo.len(), HISTORY_LIMIT);
+        assert_eq!(edit2.history.undo[0].value.as_deref(), Some("init00"));
+        for _ in 0..HISTORY_LIMIT {
+            undo(&tree, &mut drafts2, &nid);
+        }
+        assert_eq!(shown(&tree, Some(&drafts2), &nid), "init00");
+        assert_eq!(drafts2.edit(&surface, &nid).unwrap().history.redo.len(), HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn clear_held_and_retain_edits_manage_history_lifecycle() {
+        let (tree, nid, surface) = bound_single_input("a");
+        let mut drafts = Drafts::new();
+        apply_on_node(&tree, &mut drafts, &nid, Op::Insert("b"));
+        let sent_val = drafts.get(&surface, &nid).unwrap().clone();
+
+        // Non-matching clear_held leaves newer draft and history intact
+        apply_on_node(&tree, &mut drafts, &nid, Op::Move { unit: Unit::Cluster, dir: Dir::Backward, extend: false });
+        apply_on_node(&tree, &mut drafts, &nid, Op::Insert("c"));
+        drafts.clear_held(&surface, &[(nid.clone(), sent_val)]);
+        assert!(!drafts.is_empty());
+        assert_eq!(drafts.edit(&surface, &nid).unwrap().history.undo.len(), 2);
+
+        // Matching clear_held clears draft value AND history while keeping Edit geometry
+        let current_val = drafts.get(&surface, &nid).unwrap().clone();
+        drafts.clear_held(&surface, &[(nid.clone(), current_val)]);
+        assert!(drafts.is_empty());
+        let edit = drafts.edit(&surface, &nid).unwrap();
+        assert!(edit.history.undo.is_empty());
+        assert!(edit.history.redo.is_empty());
+        assert_eq!(edit.history.run, None);
+
+        // retain_edits drops Edit + history for non-TextInput rows while preserving kept rows
+        let other = NodeId::new("other");
+        drafts.set(&surface, &other, InputValue::Text(TextValue { value: "keep-val".into() }));
+        drafts.set_edit(&surface, &other, Some(Edit::at_end("keep-val")));
+        drafts.retain_edits(&surface, |id| id == &nid);
+        assert!(drafts.edit(&surface, &nid).is_some());
+        assert!(drafts.edit(&surface, &other).is_none());
+        assert_eq!(drafts.get(&surface, &other), Some(&InputValue::Text(TextValue { value: "keep-val".into() })));
     }
 }

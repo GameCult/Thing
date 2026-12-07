@@ -40,7 +40,8 @@ impl Seen<'_> {
     }
 }
 
-/// The owners an event writes through: activation, drafts, scroll positions, and text measurement.
+/// The owners an event writes through: activation, drafts, scroll positions, text measurement,
+/// and the frame's outbound clipboard text.
 pub(crate) struct Owners<'a> {
     pub(crate) commands: &'a mut Commands,
     pub(crate) drafts: &'a mut Drafts,
@@ -49,6 +50,7 @@ pub(crate) struct Owners<'a> {
     pub(crate) port: &'a mut dyn StatePort,
     pub(crate) ledger: &'a mut Ledger,
     pub(crate) measure: &'a mut dyn Measure,
+    pub(crate) clipboard: &'a mut Option<String>,
 }
 
 /// The one press in progress. A Slider's press also holds the draft it replaced, so a cancel can put it back.
@@ -159,11 +161,8 @@ impl Input {
         if let Some(old) = self.focus.reconcile(tree, laid, scroll) {
             drafts.end_compose(&surface, &old);
         }
-        if let Some(focused) = self.focus.node()
-            && !matches!(tree.index().get(focused).copied(), Some(Node::TextInput(_)))
-        {
-            drafts.set_edit(&surface, focused, None);
-        }
+        let index = tree.index();
+        drafts.retain_edits(&surface, |id| matches!(index.get(id).copied(), Some(Node::TextInput(_))));
         if let Some(session) = &mut self.session {
             if self.focus.node() != Some(&session.owner) {
                 self.session = None;

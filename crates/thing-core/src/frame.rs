@@ -71,6 +71,8 @@ pub struct FrameOutput {
     pub effects: Vec<HostEffect>,
     /// Platform IME caret geometry and windowed text for the focused `TextInput`, if any.
     pub ime: Option<ImeRequest>,
+    /// Text copied or cut during this frame, if any (last non-empty copy/cut wins).
+    pub clipboard: Option<String>,
 }
 
 pub struct Core {
@@ -139,7 +141,7 @@ impl Core {
         // Input is judged entirely against the frame the user saw: its geometry and the values bound
         // into it. Nothing of this frame (the surface it switches to, the provider updates it drains,
         // the tree it binds) is in place yet, so no event reads a world the user did not look at.
-        let routed = self.route(&events, scale, now, ports.ids, port);
+        let (routed, clipboard) = self.route(&events, scale, now, ports.ids, port);
         let mut changes = Vec::new();
         if self.wanted != self.shown {
             self.switch(port, &mut changes);
@@ -201,6 +203,7 @@ impl Core {
             outbound: self.commands.take_outbound(),
             effects,
             ime,
+            clipboard,
         }
     }
 
@@ -243,17 +246,27 @@ impl Core {
         self.notes.extend(said);
     }
 
-    fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> Vec<Diagnostic> {
+    fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> (Vec<Diagnostic>, Option<String>) {
         let mut said = Vec::new();
-        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return said };
-        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return said };
+        let mut clipboard = None;
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
         let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
         let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
-        let mut owners = Owners { commands: &mut self.commands, drafts: &mut self.drafts, scroll: &mut self.scroll, ids, port, ledger: &mut self.ledger, measure: self.measure.as_mut() };
+        let mut owners = Owners {
+            commands: &mut self.commands,
+            drafts: &mut self.drafts,
+            scroll: &mut self.scroll,
+            ids,
+            port,
+            ledger: &mut self.ledger,
+            measure: self.measure.as_mut(),
+            clipboard: &mut clipboard,
+        };
         for event in events {
             said.extend(self.input.event(event, &seen, &mut owners, now));
         }
-        said
+        (said, clipboard)
     }
 
     /// Drop the drafts of nodes the shown surface no longer has.
