@@ -9,7 +9,7 @@ use super::drafts::{Drafts, current};
 use super::edit;
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
-use super::hit::{self, Control, CursorShape, HostHints, Reach, Target, reach, target};
+use super::hit::{self, Control, HostHints, Reach, Target, reach, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};

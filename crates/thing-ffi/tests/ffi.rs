@@ -356,7 +356,7 @@ fn null_and_error_boundary_safety() {
         assert!(!host_err(host).is_empty());
         assert_eq!(thing_host_register_schema(host, ptr::null(), 0, ptr::null(), 0), THING_ERR_INVALID_ARG);
         assert!(!host_err(host).is_empty());
-        let bad_member = ThingStateMember { name_ptr: b"x".as_ptr(), name_len: 1, slot: u32::MAX };
+        let bad_member = ThingStateMember { name_ptr: ptr::null(), name_len: 0, slot: 0 };
         assert_eq!(thing_host_register_schema(host, b"s".as_ptr(), 1, &bad_member, 1), THING_ERR_INVALID_ARG);
         assert!(!host_err(host).is_empty());
 

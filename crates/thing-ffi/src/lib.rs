@@ -375,6 +375,13 @@ impl IdSource for SeqIds {
     }
 }
 
+#[derive(Default)]
+struct FrameCache(ThingFrameView);
+
+// SAFETY: Every pointer inside `ThingFrameView` borrows only `ThingHost`'s own heap-allocated
+// `Vec` arenas (never thread-local state), and all other `ThingHost` fields are `Send`.
+unsafe impl Send for FrameCache {}
+
 pub struct ThingHost {
     core: Core,
     pixels: SharedPixels,
@@ -389,7 +396,7 @@ pub struct ThingHost {
     outbound: Vec<ThingSpan>,
     effects: Vec<ThingEffect>,
     diagnostics: Vec<ThingDiagnostic>,
-    frame_view: ThingFrameView,
+    frame_view: FrameCache,
     last_error: String,
 }
 
@@ -687,7 +694,7 @@ impl ThingHost {
             outbound: Vec::new(),
             effects: Vec::new(),
             diagnostics: Vec::new(),
-            frame_view: ThingFrameView::default(),
+            frame_view: FrameCache::default(),
             last_error: String::new(),
         }
     }
@@ -916,7 +923,7 @@ impl ThingHost {
             None => (0, 0),
         };
 
-        self.frame_view = ThingFrameView {
+        self.frame_view.0 = ThingFrameView {
             commands_ptr: slice_ptr(&self.commands),
             glyphs_ptr: slice_ptr(&self.glyphs),
             points_ptr: slice_ptr(&self.points),
@@ -942,7 +949,7 @@ impl ThingHost {
             _pad: 0,
             ime,
         };
-        Ok(&self.frame_view as *const ThingFrameView)
+        Ok(&self.frame_view.0 as *const ThingFrameView)
     }
 }
 
@@ -1116,10 +1123,18 @@ pub unsafe extern "C" fn thing_host_register_schema(
         let mut catalog = Vec::with_capacity(members.len());
         for m in members {
             let name = unsafe { utf8_from_raw(m.name_ptr, m.name_len, "member name_ptr is null")? };
-            let slot = i32::try_from(m.slot).map_err(|_| FfiError::InvalidArg("member slot exceeds i32::MAX".into()))?;
+            if name.is_empty() {
+                return Err(FfiError::InvalidArg("member name cannot be empty".into()));
+            }
             catalog.push(SchemaCatalogMember {
+                slot: m.slot,
                 member_name: name.to_string(),
-                slot,
+                type_name: "System.Object".into(),
+                is_reference: false,
+                is_many: false,
+                target_schema_name: None,
+                is_name: false,
+                index_alias: None,
             });
         }
         host.schemas.insert(SchemaId::new(schema), catalog);
