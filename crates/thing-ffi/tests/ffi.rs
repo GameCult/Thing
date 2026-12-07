@@ -725,6 +725,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         on_activate: command("open_ext"),
                         enabled: lit_bool(true),
                     }),
+                    Node::Embed(EmbedNode {
+                        common: common("emb"),
+                        slot_kind: "canvas".into(),
+                        slot_id: "c1".into(),
+                        width: 40.0,
+                        height: 20.0,
+                    }),
                     Node::Image(ImageNode {
                         common: common("img"),
                         catalog: "icons".into(),
@@ -733,29 +740,22 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         alt: lit_text("Icon"),
                     }),
                     Node::Plot(PlotNode {
-                        common: common("plot-line"),
-                        series: series_bind.clone(),
-                        mark: PlotMark::Line,
-                        x_min: None,
-                        x_max: None,
-                        y_min: None,
-                        y_max: None,
-                    }),
-                    Node::Plot(PlotNode {
                         common: common("plot-area"),
-                        series: series_bind,
+                        series: series_bind.clone(),
                         mark: PlotMark::Area,
                         x_min: None,
                         x_max: None,
                         y_min: None,
                         y_max: None,
                     }),
-                    Node::Embed(EmbedNode {
-                        common: common("emb"),
-                        slot_kind: "canvas".into(),
-                        slot_id: "c1".into(),
-                        width: 40.0,
-                        height: 20.0,
+                    Node::Plot(PlotNode {
+                        common: common("plot-line"),
+                        series: series_bind,
+                        mark: PlotMark::Line,
+                        x_min: None,
+                        x_max: None,
+                        y_min: None,
+                        y_max: None,
                     }),
                 ],
             }),
@@ -842,7 +842,10 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert!((panel_stroke.radius_or_size - 6.0).abs() < 0.01);
         assert!((panel_stroke.stroke_width - 2.0).abs() < 0.01);
 
-        // Verify ClipPush (panel clip).
+        // Verify ClipPush and balanced ClipPop count.
+        let clip_pushes = cmds1.iter().filter(|c| c.kind == THING_CMD_CLIP_PUSH).count();
+        let clip_pops = cmds1.iter().filter(|c| c.kind == THING_CMD_CLIP_POP).count();
+        assert!(clip_pushes >= 2 && clip_pushes == clip_pops);
         let clip0 = cmds1.iter().find(|c| c.kind == THING_CMD_CLIP_PUSH).unwrap();
         assert_eq!(clip0.kind, THING_CMD_CLIP_PUSH);
         assert!(clip0.x > 0.0 && clip0.y > 0.0 && clip0.w > 0.0 && clip0.h > 0.0);
@@ -861,29 +864,30 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert!(g0.y > 0.0 && g0.y < 28.0, "baseline-relative Y-down glyph y={}", g0.y);
         assert!(text_cmds[2].off1 > 0, "later Text run must advance glyph offset");
 
-        // Verify Image, Polyline, Polygon, Embed commands.
-        let img = cmds1.iter().find(|c| c.kind == THING_CMD_IMAGE).unwrap();
-        assert!(img.x > 0.0 && img.y > 0.0 && img.w > 0.0 && img.h > 0.0);
-        assert_eq!(span_str(v1, ThingSpan { off: img.off1, len: img.len1 }), "asset://icon.png");
-        assert_eq!(span_str(v1, ThingSpan { off: img.off2, len: img.len2 }), "Icon");
-
-        let poly = cmds1.iter().find(|c| c.kind == THING_CMD_POLYLINE).unwrap();
-        assert_eq!(poly.off1, 0);
-        assert_eq!(poly.len1, 3);
-        assert!(poly.stroke_width > 0.0);
-        assert_ne!(poly.color, ThingRgba::default());
-        assert_eq!(points1.len() >= 3, true);
-
-        let area = cmds1.iter().find(|c| c.kind == THING_CMD_POLYGON).unwrap();
-        assert_eq!(area.off1, poly.len1);
-        assert!(area.len1 >= 4);
-        assert_ne!(area.color, ThingRgba::default());
-
+        // Verify Embed, Image (with non-zero bytes offset), Polygon, Polyline (with non-zero points offset).
         let emb = cmds1.iter().find(|c| c.kind == THING_CMD_EMBED).unwrap();
         assert!(emb.x > 0.0 && emb.y > 0.0);
         assert!((emb.w - 40.0).abs() < 0.01 && (emb.h - 20.0).abs() < 0.01);
         assert_eq!(span_str(v1, ThingSpan { off: emb.off1, len: emb.len1 }), "canvas");
         assert_eq!(span_str(v1, ThingSpan { off: emb.off2, len: emb.len2 }), "c1");
+
+        let img = cmds1.iter().find(|c| c.kind == THING_CMD_IMAGE).unwrap();
+        assert!(img.x > 0.0 && img.y > 0.0 && img.w > 0.0 && img.h > 0.0);
+        assert!(img.off1 > 0, "Image uri offset must advance past Embed strings");
+        assert_eq!(span_str(v1, ThingSpan { off: img.off1, len: img.len1 }), "asset://icon.png");
+        assert_eq!(span_str(v1, ThingSpan { off: img.off2, len: img.len2 }), "Icon");
+
+        let area = cmds1.iter().find(|c| c.kind == THING_CMD_POLYGON).unwrap();
+        assert_eq!(area.off1, 0);
+        assert!(area.len1 >= 4);
+        assert_ne!(area.color, ThingRgba::default());
+
+        let poly = cmds1.iter().find(|c| c.kind == THING_CMD_POLYLINE).unwrap();
+        assert_eq!(poly.off1, area.len1);
+        assert_eq!(poly.len1, 3);
+        assert!(poly.stroke_width > 0.0);
+        assert_ne!(poly.color, ThingRgba::default());
+        assert!(points1.len() >= (area.len1 + poly.len1) as usize);
 
         // Extract control coordinates from StrokeRect commands:
         // StrokeRect[0]=panel, StrokeRect[1]=TextInput, StrokeRect[2]=Select, StrokeRect[3]=btn, StrokeRect[4]=btn-ext
