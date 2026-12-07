@@ -1846,6 +1846,7 @@ fn text_input_caret_selection_and_composition_decorations() {
             .collect()
     };
     let shift_up = InputEvent::Key { key: Key::Up, modifiers: Modifiers { shift: true, ..Modifiers::default() }, repeat: false };
+    let shift_home = InputEvent::Key { key: Key::Home, modifiers: Modifiers { shift: true, ..Modifiers::default() }, repeat: false };
     let ctrl_shift_end = InputEvent::Key { key: Key::End, modifiers: Modifiers { ctrl: true, shift: true, ..Modifiers::default() }, repeat: false };
     // Currently at l0 (view.1 = 0); move down to l2 (view.1 = 16), then Ctrl+Shift+End (anchor=l2, focus=l4, view.1=48):
     // l2 (r.y + r.h == 48 == view.1) MUST be culled above; only l3 and l4 emit selection FillRects.
@@ -1860,14 +1861,14 @@ fn text_input_caret_selection_and_composition_decorations() {
     );
     assert_eq!(sel_rect_ys(&sel_top_culled), vec![2.0, 18.0], "l2 at r.y+r.h == view.1 must be culled");
 
-    // Move to end of l3 (Up from l4 -> l3, End), then Shift+Up twice -> anchor=end(l3), focus=l1, view.1=16:
+    // Move to end of l3 (Up from l4 -> l3, End), then Shift+Up twice + Shift+Home -> anchor=end(l3), focus=start(l1), view.1=16:
     // l3 (r.y == 48 == view.1 + inner.h) MUST be culled below; only l1 and l2 emit selection FillRects.
     let sel_bot_culled = sc_core.frame(
         FrameInput {
             now: Timestamp(5),
             viewport: (400.0, 300.0),
             scale: 1.0,
-            events: vec![key(Key::Up), key(Key::End), shift_up.clone(), shift_up],
+            events: vec![key(Key::Up), key(Key::End), shift_up.clone(), shift_up, shift_home],
         },
         Ports { state: &mut sc_state, ids: &mut sc_ids },
     );
