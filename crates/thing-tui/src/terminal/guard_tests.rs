@@ -182,6 +182,35 @@ fn no_ops_write_nothing() {
 }
 
 #[test]
+fn set_cursor_writes_move_and_show_or_hide_outside_sync_even_after_empty_draw() {
+    let _one = one_at_a_time();
+    let out = Shared::default();
+    let mut terminal = guard(&out);
+
+    let before = out.bytes().len();
+    terminal.draw(&[]).unwrap();
+    assert_eq!(&out.bytes()[before..], b"");
+
+    let start = out.bytes().len();
+    terminal.set_cursor(Some((4, 2))).unwrap();
+    let shown = &out.bytes()[start..];
+    assert!(has(shown, "\x1b[3;5H"), "expected 1-based MoveTo(row=3,col=5) in {shown:?}");
+    assert!(has(shown, "\x1b[?25h"), "expected Show in {shown:?}");
+    assert!(!has(shown, "\x1b[?2026h") && !has(shown, "\x1b[?2026l"), "must not wrap in synchronized update");
+
+    let clamp_start = out.bytes().len();
+    terminal.set_cursor(Some((u16::MAX, u16::MAX))).unwrap();
+    let clamped = &out.bytes()[clamp_start..];
+    assert!(has(clamped, "\x1b[65535;65535H"), "expected clamped MoveTo in {clamped:?}");
+
+    let hide_start = out.bytes().len();
+    terminal.set_cursor(None).unwrap();
+    let hidden = &out.bytes()[hide_start..];
+    assert!(has(hidden, "\x1b[?25l"), "expected Hide in {hidden:?}");
+    assert!(!has(hidden, "\x1b[?2026h") && !has(hidden, "\x1b[?2026l"), "must not wrap in synchronized update");
+}
+
+#[test]
 fn a_move_beyond_the_terminal_addressing_saturates() {
     let _one = one_at_a_time();
     let bytes = drawn(&[Op::MoveTo(70_000, 1)]);

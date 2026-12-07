@@ -8,8 +8,30 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::caret;
 use super::drafts::{Compose, Drafts, Edit, current};
 use crate::bind::{Bound, BoundTree, Field};
-use crate::layout::{Measure, Metrics, TextRequest};
-use crate::render::Rendered;
+use crate::layout::{Measure, Metrics, Rect, TextRequest};
+use crate::render::{FocusView, Rendered};
+
+/// Maximum UTF-8 bytes mirrored on each side of the active span in [`ImeWindow`].
+pub const IME_WINDOW: usize = 256;
+
+/// Windowed display text and cluster-aligned ranges for a platform IME connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImeWindow {
+    pub text: String,
+    pub start: u32,
+    pub selection: (u32, u32),
+    pub composition: Option<(u32, u32)>,
+}
+
+/// Platform IME state for the focused `TextInput` of one frame: caret rectangle in logical px
+/// (or cells) and a bounded UTF-8 window around the caret, selection, and composition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImeRequest {
+    pub node: NodeId,
+    pub multiline: bool,
+    pub caret: Rect,
+    pub window: ImeWindow,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dir {
@@ -86,13 +108,16 @@ pub(crate) fn sanitize(input: &str, multiline: bool) -> String {
     out
 }
 
-/// Clamp a UTF-8 byte offset down to a valid extended grapheme cluster boundary of `text`.
-pub(crate) fn clamp_boundary(text: &str, offset: u32) -> usize {
-    let raw = offset as usize;
-    if raw >= text.len() {
+fn floor_boundary(text: &str, offset: usize) -> usize {
+    if offset >= text.len() {
         return text.len();
     }
-    text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= raw).last().unwrap_or(0)
+    text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= offset).last().unwrap_or(0)
+}
+
+/// Clamp a UTF-8 byte offset down to a valid extended grapheme cluster boundary of `text`.
+pub(crate) fn clamp_boundary(text: &str, offset: u32) -> usize {
+    floor_boundary(text, offset as usize)
 }
 
 fn prev_cluster(text: &str, pos: usize) -> usize {
@@ -396,25 +421,128 @@ pub(crate) fn move_visual(
     drafts.set_edit(&surface, node, Some(edit));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn byte_at(
+    tree: &BoundTree,
+    rendered: &Rendered,
+    drafts: &Drafts,
+    node: &NodeId,
+    multiline: bool,
+    at: (f32, f32),
+    view: (f32, f32),
+    measure: &mut dyn Measure,
+) -> Option<usize> {
+    let content = rendered.placed.iter().find(|p| &p.id == node).and_then(|p| p.content)?;
+    let text = shown(tree, Some(drafts), node);
+    let disp = display(tree, Some(drafts), node);
+    let req = request(node, multiline, &disp);
+    let layout = measure.text(&req, content.w);
+    let local = (at.0 - content.x + view.0, at.1 - content.y + view.1);
+    Some(clamp_boundary(&text, caret::offset_at(&layout.lines, local) as u32))
+}
+
+/// Place the caret on pointer press at `at`, extending from the existing anchor when `extend` is true.
+/// Ends any active composition without committing and clears `goal_x`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn place_at(
+    tree: &BoundTree,
+    rendered: &Rendered,
+    drafts: &mut Drafts,
+    node: &NodeId,
+    multiline: bool,
+    at: (f32, f32),
+    extend: bool,
+    measure: &mut dyn Measure,
+) -> Option<u32> {
+    let surface = tree.resolved().document().record_key();
+    drafts.end_compose(&surface, node);
+    let text = shown(tree, Some(drafts), node);
+    let old_edit = drafts.edit(&surface, node).cloned();
+    let view = old_edit.as_ref().map_or((0.0, 0.0), |e| e.view);
+    let byte = byte_at(tree, rendered, drafts, node, multiline, at, view, measure)?;
+    let anchor = if extend {
+        old_edit.as_ref().map_or(text.len(), |e| clamp_boundary(&text, e.anchor))
+    } else {
+        byte
+    } as u32;
+    let focus = byte as u32;
+    drafts.set_edit(&surface, node, Some(Edit { anchor, focus, compose: None, view, goal_x: None }));
+    Some(anchor)
+}
+
+/// Extend selection on pointer drag from `anchor` to `at`, ending any composition and clearing `goal_x`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drag_to(
+    tree: &BoundTree,
+    rendered: &Rendered,
+    drafts: &mut Drafts,
+    node: &NodeId,
+    multiline: bool,
+    anchor: u32,
+    at: (f32, f32),
+    measure: &mut dyn Measure,
+) {
+    let surface = tree.resolved().document().record_key();
+    drafts.end_compose(&surface, node);
+    let text = shown(tree, Some(drafts), node);
+    let view = drafts.edit(&surface, node).map_or((0.0, 0.0), |e| e.view);
+    let Some(byte) = byte_at(tree, rendered, drafts, node, multiline, at, view, measure) else {
+        return;
+    };
+    let anchor = clamp_boundary(&text, anchor) as u32;
+    let focus = byte as u32;
+    drafts.set_edit(&surface, node, Some(Edit { anchor, focus, compose: None, view, goal_x: None }));
+}
+
+/// Window `disp.text` to at most `IME_WINDOW` bytes on each side of the active span (caret,
+/// selection, composition), snapped inward to extended grapheme cluster boundaries.
+pub(crate) fn ime_window(disp: &Display) -> ImeWindow {
+    let mut span_lo = disp.caret;
+    let mut span_hi = disp.caret;
+    if let Some((a, b)) = disp.selection {
+        span_lo = span_lo.min(a);
+        span_hi = span_hi.max(b);
+    }
+    if let Some((a, b)) = disp.composition {
+        span_lo = span_lo.min(a);
+        span_hi = span_hi.max(b);
+    }
+    let start = ceil_boundary(&disp.text, span_lo.saturating_sub(IME_WINDOW)).min(span_lo);
+    let end = floor_boundary(&disp.text, span_hi.saturating_add(IME_WINDOW).min(disp.text.len())).max(span_hi);
+    let selection = match disp.selection {
+        Some((a, b)) => ((a - start) as u32, (b - start) as u32),
+        None => ((disp.caret - start) as u32, (disp.caret - start) as u32),
+    };
+    let composition = disp.composition.map(|(a, b)| ((a - start) as u32, (b - start) as u32));
+    ImeWindow {
+        text: disp.text[start..end].to_string(),
+        start: start as u32,
+        selection,
+        composition,
+    }
+}
+
 /// Reconcile `Edit.view` across laid `TextInput`s after rendering: reveal the focused caret (if
 /// any) and clamp every non-zero `Edit.view` to `[0, max_view]` so shrunk text or widened
 /// viewports never leave stale scroll offsets on focused or unfocused inputs.
-/// Returns `true` only when at least one `Edit.view` changed.
+/// Also builds `ImeRequest` for the focused `TextInput` when `focus.window` is true, reusing the
+/// same `TextLayout` pass. Returns `(changed, ime)`.
 pub(crate) fn reconcile_views(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &mut Drafts,
-    focused: Option<&NodeId>,
+    focus: Option<FocusView<'_>>,
     metrics: Metrics,
     scale: f32,
     measure: &mut dyn Measure,
-) -> bool {
+) -> (bool, Option<ImeRequest>) {
     let surface = tree.resolved().document().record_key();
     let caret_w = caret::caret_width(metrics, scale);
     let mut changed = false;
+    let mut ime = None;
     for placed in &rendered.placed {
         let Some(content) = placed.content else { continue };
-        let is_focused = focused == Some(&placed.id);
+        let is_focused = focus.is_some_and(|f| f.node == &placed.id);
         let existing = drafts.edit(&surface, &placed.id);
         if !is_focused && existing.is_none_or(|e| e.view == (0.0, 0.0)) {
             continue;
@@ -429,13 +557,14 @@ pub(crate) fn reconcile_views(
         let mut edit = existing
             .cloned()
             .unwrap_or_else(|| Edit::at_end(&shown(tree, Some(drafts), &placed.id)));
-        let target = if is_focused {
-            match caret::caret_box(&layout.lines, disp.caret, caret_w) {
-                Some(cbox) => caret::reveal(edit.view, cbox, (content.w, content.h)),
-                None => edit.view,
-            }
+        let cbox = if is_focused {
+            caret::caret_box(&layout.lines, disp.caret, caret_w)
         } else {
-            edit.view
+            None
+        };
+        let target = match cbox {
+            Some(cbox) => caret::reveal(edit.view, cbox, (content.w, content.h)),
+            None => edit.view,
         };
         let next = (
             target.0.clamp(0.0, max.0),
@@ -446,8 +575,25 @@ pub(crate) fn reconcile_views(
             drafts.set_edit(&surface, &placed.id, Some(edit));
             changed = true;
         }
+        if is_focused
+            && focus.is_some_and(|f| f.window)
+            && let Some(cbox) = cbox
+        {
+            let caret = Rect {
+                x: content.x + cbox.x - next.0,
+                y: content.y + cbox.y - next.1,
+                w: cbox.w,
+                h: cbox.h,
+            };
+            ime = Some(ImeRequest {
+                node: placed.id.clone(),
+                multiline: ti.multiline,
+                caret,
+                window: ime_window(&disp),
+            });
+        }
     }
-    changed
+    (changed, ime)
 }
 
 #[cfg(test)]

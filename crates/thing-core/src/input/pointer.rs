@@ -7,7 +7,7 @@ use thing_contract::{BoolValue, ChoiceValue, InputValue, Node, NodeId, NumberVal
 use super::chooser;
 use super::drafts::{Drafts, current};
 use super::edit;
-use super::event::{InputEvent, PointerButton, WheelUnit};
+use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
 use super::hit::{Control, Reach, Target, reach, target};
 use super::keys;
@@ -56,6 +56,7 @@ pub(crate) struct Owners<'a> {
 enum Press {
     Target(Target),
     Drag { node: NodeId, prior: Option<InputValue> },
+    Select { node: NodeId, anchor: u32 },
     SessionRow(NodeId),
 }
 
@@ -166,7 +167,8 @@ impl Input {
     }
 
     /// Drop the press in progress, as the platform taking the pointer does, and as leaving the
-    /// surface does: a Slider draft the press wrote goes back to what it was.
+    /// surface does: a Slider draft the press wrote goes back to what it was, and any `Press::Select`
+    /// is dropped without changing selection.
     pub(crate) fn cancel(&mut self, surface: &str, drafts: &mut Drafts) {
         if let Some(Press::Drag { node, prior }) = self.pointer.press.take() {
             drafts.restore(surface, &node, prior);
@@ -178,7 +180,7 @@ impl Input {
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         let surface = seen.tree.resolved().document().record_key();
         match event {
-            InputEvent::PointerDown { at, button: PointerButton::Primary, .. } => return self.down(*at, seen, owners, &surface),
+            InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers } => return self.down(*at, *modifiers, seen, owners, &surface),
             InputEvent::PointerMove { at, .. } => return self.drag(*at, seen, owners, &surface),
             InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
             InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
@@ -214,7 +216,7 @@ impl Input {
         edit::compose(seen.tree, owners.drafts, focused, text, cursor);
     }
 
-    fn down(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
+    fn down(&mut self, at: (f32, f32), modifiers: Modifiers, seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
         // A press never starts over another: the one in progress ends first.
         self.cancel(surface, owners.drafts);
         let index = seen.tree.index();
@@ -235,6 +237,7 @@ impl Input {
         }
         let mut said = Vec::new();
         let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
+        let was_focused = hit.as_ref().is_some_and(|t| self.focus.node() == Some(&t.node));
         let old_focus = self.focus.node().cloned();
         match &hit {
             Some(t) if t.control == Control::Scrim => {}
@@ -258,27 +261,51 @@ impl Input {
                 owners.drafts.set(surface, &hit.node, InputValue::Number(NumberValue { value }));
                 Some(Press::Drag { node: hit.node, prior })
             }
+            (Control::TextInput, Some(Node::TextInput(ti))) => {
+                let anchor = edit::place_at(
+                    seen.tree,
+                    seen.rendered,
+                    owners.drafts,
+                    &hit.node,
+                    ti.multiline,
+                    at,
+                    was_focused && modifiers.shift,
+                    owners.measure,
+                )?;
+                Some(Press::Select { node: hit.node, anchor })
+            }
             _ => Some(Press::Target(hit)),
         });
         said
     }
 
     fn drag(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
-        let Some(Press::Drag { node, .. }) = &self.pointer.press else { return Vec::new() };
         let index = seen.tree.index();
-        let Some(Node::Slider(slider)) = index.get(node) else { return Vec::new() };
-        if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
-            return vec![held];
-        }
-        if let Some(value) = placed_rect(seen.rendered, node).and_then(|rect| slider_value(slider, rect, at.0)) {
-            owners.drafts.set(surface, node, InputValue::Number(NumberValue { value }));
+        match &self.pointer.press {
+            Some(Press::Drag { node, .. }) => {
+                let Some(Node::Slider(slider)) = index.get(node) else { return Vec::new() };
+                if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
+                    return vec![held];
+                }
+                if let Some(value) = placed_rect(seen.rendered, node).and_then(|rect| slider_value(slider, rect, at.0)) {
+                    owners.drafts.set(surface, node, InputValue::Number(NumberValue { value }));
+                }
+            }
+            Some(Press::Select { node, anchor }) => {
+                if self.session.is_none() && self.focus.node() == Some(node)
+                    && let Some(Node::TextInput(ti)) = index.get(node).copied()
+                {
+                    edit::drag_to(seen.tree, seen.rendered, owners.drafts, node, ti.multiline, *anchor, at, owners.measure);
+                }
+            }
+            _ => {}
         }
         Vec::new()
     }
 
     fn up(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp, surface: &str) -> Vec<Diagnostic> {
         let activation = match self.pointer.press.take() {
-            None => return Vec::new(),
+            None | Some(Press::Select { .. }) => return Vec::new(),
             // A drag commits the draft it wrote, wherever the pointer is let go.
             Some(Press::Drag { node, .. }) => match owners.drafts.get(surface, &node) {
                 Some(value) => Activation { node, kind: ActivationKind::Change(value.clone()) },
@@ -292,8 +319,7 @@ impl Input {
                     Control::Button | Control::Scrim => Activation { node: pressed.node, kind: ActivationKind::Press },
                     Control::Toggle => toggle_activation(seen.tree, owners.drafts, pressed.node),
                     Control::Select => return chooser::open(&mut self.session, pressed.node, seen, owners),
-                    // A TextInput's editing is not here: a press on it does nothing, and does not
-                    // fall through to a control around it. A Slider's press is a `Drag`, never a target.
+                    // A Slider's press is a `Drag` and a TextInput's is `Select`, never a `Target`.
                     Control::Slider | Control::TextInput => return Vec::new(),
                 }
             }

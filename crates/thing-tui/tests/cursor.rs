@@ -1,0 +1,132 @@
+//! Cut 9b-2d: Core::frame + paint ime.caret cell parity on Screen in Cells mode.
+
+use thing_contract::*;
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use thing_core::layout::Metrics;
+use thing_core::render::RenderCommand;
+use thing_core::text::CellMeasure;
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_testkit::build::*;
+use thing_testkit::ids::SeqIds;
+use thing_testkit::mem_state::MemState;
+use thing_tui::{Screen, paint};
+
+const PROVIDER: &str = "provider.tui.cursor";
+
+fn text_input_surface() -> SurfaceDocument {
+    let field = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("ab"),
+        submit: command("go"),
+    });
+    let btn = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![text("btn-lbl", "OK")],
+        on_activate: command("go"),
+        enabled: lit_bool(true),
+    });
+    let mut root_style = style();
+    root_style.padding = edges(px(16.0));
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: root_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![field, btn],
+    });
+    SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("cursor"),
+        version: ver(1),
+        title: "cursor".into(),
+        root,
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![],
+            confirm: None,
+        }],
+    }
+}
+
+fn painted_caret_cell(output: &FrameOutput) -> Option<(usize, usize)> {
+    let color = Theme::std().colors["thing.caret"].clone();
+    output.commands.iter().find_map(|cmd| match cmd {
+        RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some((rect.x as usize, rect.y as usize)),
+        _ => None,
+    })
+}
+
+#[test]
+fn core_frame_plus_paint_ime_caret_cell_matches_painted_caret_and_clears_on_blur() {
+    let doc = text_input_surface();
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut ids = SeqIds::new();
+    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.tui"), Box::new(CellMeasure));
+    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+
+    let mut step = |now: i64, events: Vec<InputEvent>| -> (FrameOutput, Screen) {
+        let out = core.frame(
+            FrameInput { now: Timestamp(now), viewport: (80.0, 24.0), scale: 1.0, events },
+            Ports { state: &mut state, ids: &mut ids },
+        );
+        let mut screen = Screen::new(80, 24);
+        paint(&out.commands, &mut screen);
+        (out, screen)
+    };
+
+    // Unfocused: ime is None and no painted caret
+    let (out0, scr0) = step(1, vec![]);
+    assert_eq!(out0.ime, None);
+    assert_eq!(painted_caret_cell(&out0), None);
+
+    // Tab focuses TextInput: ime.caret top-left cell matches painted caret cell on Screen
+    let (out1, scr1) = step(2, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
+    let ime1 = out1.ime.as_ref().expect("focused ime");
+    let cell1 = (ime1.caret.x as usize, ime1.caret.y as usize);
+    assert_eq!(painted_caret_cell(&out1), Some(cell1));
+    assert_ne!(scr1.cell(cell1.0, cell1.1).bg, scr0.cell(cell1.0, cell1.1).bg, "painted caret cell bg must match screen");
+
+    // Type CJK wide char ("漢", 2 cells): caret moves right by 2 cells and matches Screen
+    let (out2, scr2) = step(3, vec![InputEvent::Text("漢".into())]);
+    let ime2 = out2.ime.as_ref().expect("ime after wide char");
+    let cell2 = (ime2.caret.x as usize, ime2.caret.y as usize);
+    assert_eq!(cell2, (cell1.0 + 2, cell1.1));
+    assert_eq!(painted_caret_cell(&out2), Some(cell2));
+    assert_ne!(scr2.cell(cell2.0, cell2.1).bg, scr0.cell(cell2.0, cell2.1).bg);
+
+    // Focus(false): ime is None and painted caret is gone
+    let (out3, _) = step(4, vec![InputEvent::Focus(false)]);
+    assert_eq!(out3.ime, None);
+    assert_eq!(painted_caret_cell(&out3), None);
+
+    // Focus(true): ime and painted caret restored
+    let (out4, _) = step(5, vec![InputEvent::Focus(true)]);
+    let ime4 = out4.ime.as_ref().expect("ime restored");
+    assert_eq!((ime4.caret.x as usize, ime4.caret.y as usize), cell2);
+    assert_eq!(painted_caret_cell(&out4), Some(cell2));
+
+    // Tab to Button -> unfocused TextInput -> ime is None
+    let (out5, _) = step(6, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
+    assert_eq!(out5.ime, None);
+
+    // Pointer click on TextInput restores ime at clicked cell
+    let click_x = ime1.caret.x - 1.0 + 0.5;
+    let click_y = ime1.caret.y + 0.5;
+    let (out6, _) = step(
+        7,
+        vec![
+            InputEvent::PointerDown { at: (click_x, click_y), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerUp { at: (click_x, click_y), button: PointerButton::Primary, modifiers: Modifiers::default() },
+        ],
+    );
+    let ime6 = out6.ime.as_ref().expect("pointer-focused ime");
+    assert_eq!((ime6.caret.x as usize, ime6.caret.y as usize), (cell1.0 - 1, cell1.1));
+    assert_eq!(painted_caret_cell(&out6), Some((cell1.0 - 1, cell1.1)));
+}

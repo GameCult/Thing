@@ -18,6 +18,7 @@ mod session;
 mod tests;
 
 pub use drafts::{Drafts, current};
+pub use edit::{IME_WINDOW, ImeRequest, ImeWindow};
 pub use event::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 pub(crate) use pointer::{Input, Owners, Seen};
 #[cfg(test)]

@@ -91,6 +91,15 @@ fn main() -> io::Result<()> {
         let mut next = Screen::new(usize::from(cols), usize::from(rows));
         paint(&output.commands, &mut next);
         terminal.draw(&diff(&prev, &next))?;
+        let cursor = output.ime.and_then(|ime| {
+            let (x, y) = (ime.caret.x, ime.caret.y);
+            if x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0 && x < f32::from(cols) && y < f32::from(rows) {
+                Some((x as u16, y as u16))
+            } else {
+                None
+            }
+        });
+        terminal.set_cursor(cursor)?;
         prev = next;
         next_wake = output.next_wake;
     }

@@ -171,6 +171,18 @@ impl<W: Write + Send + 'static> Terminal<W> {
         queue!(out, EndSynchronizedUpdate)?;
         out.flush()
     }
+
+    /// Park and show the hardware cursor at `(col, row)`, or hide it when `None`.
+    /// Flushes outside synchronized updates so cursor updates work even after `draw(&[])`.
+    pub fn set_cursor(&mut self, pos: Option<(u16, u16)>) -> io::Result<()> {
+        *self.shared.owner.lock().unwrap_or_else(PoisonError::into_inner) = thread::current().id();
+        let mut out = self.out();
+        match pos {
+            Some((col, row)) => queue!(out, MoveTo(col.min(u16::MAX - 1), row.min(u16::MAX - 1)), Show)?,
+            None => queue!(out, Hide)?,
+        }
+        out.flush()
+    }
 }
 
 impl<W: Write + Send + 'static> Drop for Terminal<W> {

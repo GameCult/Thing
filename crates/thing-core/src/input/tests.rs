@@ -734,11 +734,14 @@ fn a_cancelled_slider_press_leaves_the_draft_it_found_and_fires_nothing() {
 }
 
 #[test]
-fn a_press_on_a_text_input_does_nothing_yet() {
+fn a_press_on_a_text_input_focuses_and_writes_edit_caret_without_minting() {
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &fields_surface(), mode);
         assert_eq!(rig.click(inside(rig.rect("field"))), vec![], "{mode:?} field");
         assert!(rig.input.session().is_none(), "{mode:?}");
+        assert_eq!(rig.input.focus().node().map(NodeId::as_str), Some("field"), "{mode:?}");
+        let edit = rig.drafts.edit(&rig.surface, &NodeId::new("field")).expect("edit row");
+        assert_eq!((edit.anchor, edit.focus, edit.compose.as_ref()), (0, 0, None), "{mode:?}");
         assert_eq!((rig.minted(), rig.drafts.is_empty()), (vec![], true), "{mode:?}");
     }
 }

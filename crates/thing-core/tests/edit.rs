@@ -389,8 +389,8 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     let placed = placement(MemState::new(), &doc, MODES[0]);
     let rect = rect_of(&placed, "field");
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
-    // Click TextInput -> focus ring hidden (visible = false)
-    let clicked = host.frame(vec![down((rect.x + 2.0, rect.y + 2.0))]);
+    // Click near right edge of TextInput -> caret lands at end, focus ring hidden (visible = false)
+    let clicked = host.frame(vec![down((rect.x + rect.w - 4.0, rect.y + 2.0))]);
     assert!(focus_rings(&clicked).is_empty());
 
     // Edit/nav key turns focus.visible = true; held Backspace/Left/multiline Enter repeat
@@ -596,9 +596,9 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     let rect_second = rect_of(&placed, "second");
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
 
-    // Click first, start compose, send PointerCancel -> compose MUST remain active (Backspace still ignored)
+    // Click first near right edge, start compose, send PointerCancel -> compose MUST remain active (Backspace still ignored)
     host.frame(vec![
-        down((rect_first.x + 2.0, rect_first.y + 2.0)),
+        down((rect_first.x + rect_first.w - 4.0, rect_first.y + 2.0)),
         InputEvent::Compose { text: "か".into(), cursor: None },
         InputEvent::PointerCancel,
         key(Key::Backspace),
@@ -608,7 +608,7 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     // PointerDown moving focus to second ends first's composition without committing; returning to first allows Backspace immediately
     host.frame(vec![
         down((rect_second.x + 2.0, rect_second.y + 2.0)),
-        down((rect_first.x + 2.0, rect_first.y + 2.0)),
+        down((rect_first.x + rect_first.w - 4.0, rect_first.y + 2.0)),
         key(Key::Backspace),
     ]);
     assert_eq!(drawn_texts(&host.frame(vec![])), vec!["on".to_string(), "two".to_string()]);
@@ -649,7 +649,7 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     // Switch back to first surface; focus is cleared, click first and Backspace -> deletes 'i' because compose was ended
     host.core.show(ProviderId::new(PROVIDER), RecordKey::new(two_inputs_and_button_doc().record_key()));
     host.frame(vec![]);
-    let back = host.frame(vec![down((rect_first.x + 2.0, rect_first.y + 2.0)), key(Key::Backspace)]);
+    let back = host.frame(vec![down((rect_first.x + rect_first.w - 4.0, rect_first.y + 2.0)), key(Key::Backspace)]);
     assert_eq!(drawn_texts(&back), vec!["h".to_string(), "two".to_string()]);
 }
 

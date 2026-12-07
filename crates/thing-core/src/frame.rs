@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::input::{Drafts, Input, InputEvent, Owners, Seen, edit};
+use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, Seen, edit};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, render};
@@ -69,6 +69,8 @@ pub struct FrameOutput {
     pub outbound: Vec<CommandInvocation>,
     /// What the host runs for the results taken this frame.
     pub effects: Vec<HostEffect>,
+    /// Platform IME caret geometry and windowed text for the focused `TextInput`, if any.
+    pub ime: Option<ImeRequest>,
 }
 
 pub struct Core {
@@ -191,13 +193,14 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let commands = self.draw(viewport, scale, &mut diagnostics);
+        let (commands, ime) = self.draw(viewport, scale, &mut diagnostics);
         FrameOutput {
             commands,
             diagnostics,
             next_wake: self.commands.next_deadline(),
             outbound: self.commands.take_outbound(),
             effects,
+            ime,
         }
     }
 
@@ -299,14 +302,14 @@ impl Core {
         self.shown = self.wanted.clone();
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> Vec<RenderCommand> {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (Vec<RenderCommand>, Option<ImeRequest>) {
         let Some(address) = &self.shown else {
             self.last = None;
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let mut spliced = None;
         if let Some(session) = self.input.session() {
@@ -351,10 +354,10 @@ impl Core {
                 }
                 Err(LayoutError::OutOfRange(diagnostic)) => {
                     diagnostics.push(diagnostic);
-                    return self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default();
+                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default(), None);
                 }
                 // The host's room, not a document fault: nothing is drawn and the last good frame stays.
-                Err(LayoutError::Frame(_)) => return Vec::new(),
+                Err(LayoutError::Frame(_)) => return (Vec::new(), None),
             }
         };
         let active = drawn_tree.as_ref().unwrap_or(bound);
@@ -362,15 +365,16 @@ impl Core {
         let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
         let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
-        if edit::reconcile_views(
+        let (changed, ime) = edit::reconcile_views(
             active,
             &rendered,
             &mut self.drafts,
-            self.input.focus_view().map(|f| f.node),
+            self.input.focus_view(),
             self.metrics,
             scale,
             self.measure.as_mut(),
-        ) {
+        );
+        if changed {
             let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
             let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());
@@ -378,7 +382,7 @@ impl Core {
         diagnostics.extend(rendered.diagnostics.iter().cloned());
         let commands = rendered.commands.clone();
         self.last = Some((drawn_tree, laid, rendered));
-        commands
+        (commands, ime)
     }
 }
 

@@ -1,0 +1,542 @@
+//! Cut 9b-2d: TextInput pointer press/drag/Shift+click, SessionOverlay interaction,
+//! FrameOutput.ime (caret rect, ImeWindow 100 kB cluster bounds, zero-extra-shaping),
+//! cancel/focus-loss/surface-switch/delete across FixedMeasure, PixelMeasure, and CellMeasure.
+
+mod support;
+
+use std::path::PathBuf;
+
+use support::*;
+use thing_contract::*;
+use thing_core::bind::Binder;
+use thing_core::input::{IME_WINDOW, ImeRequest, InputEvent, Key, Modifiers, PointerButton};
+use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextRequest, layout};
+use thing_core::port::Ledger;
+use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::resolve::{Limits, resolve};
+use thing_core::text::{CellMeasure, PixelMeasure};
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_testkit::build::*;
+use thing_testkit::ids::SeqIds;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::mem_state::MemState;
+use unicode_segmentation::UnicodeSegmentation;
+
+fn font_bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../Resources/Fonts")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+fn pixel_measure() -> PixelMeasure {
+    let mut m = PixelMeasure::new();
+    m.register_font(font_bytes("UbuntuSansMono.ttf"), 400.0, 100.0, 0.0).unwrap();
+    m
+}
+
+fn viewport(metrics: Metrics) -> (f32, f32) {
+    match metrics {
+        Metrics::Pixels => (800.0, 600.0),
+        Metrics::Cells => (80.0, 24.0),
+    }
+}
+
+fn mods() -> Modifiers {
+    Modifiers::default()
+}
+
+fn down(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers: mods() }
+}
+
+fn shift_down(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerDown {
+        at,
+        button: PointerButton::Primary,
+        modifiers: Modifiers { shift: true, ..mods() },
+    }
+}
+
+fn move_to(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerMove { at }
+}
+
+fn up(at: (f32, f32)) -> InputEvent {
+    InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers: mods() }
+}
+
+fn key(k: Key) -> InputEvent {
+    InputEvent::Key { key: k, modifiers: mods(), repeat: false }
+}
+
+fn key_mod(k: Key, modifiers: Modifiers) -> InputEvent {
+    InputEvent::Key { key: k, modifiers, repeat: false }
+}
+
+struct Host {
+    core: Core,
+    state: MemState,
+    ids: SeqIds,
+    metrics: Metrics,
+    scale: f32,
+    now: i64,
+}
+
+impl Host {
+    fn new(mut state: MemState, doc: &SurfaceDocument, metrics: Metrics, scale: f32, measure: Box<dyn Measure>) -> Self {
+        state.put(&doc.provider_id, doc);
+        let mut core = Core::new(Config::new(metrics, "renderer.test"), measure);
+        core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+        let mut host = Self { core, state, ids: SeqIds::new(), metrics, scale, now: 0 };
+        host.frame(vec![]);
+        host
+    }
+
+    fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
+        self.now += 1;
+        self.core.frame(
+            FrameInput { now: Timestamp(self.now), viewport: viewport(self.metrics), scale: self.scale, events },
+            Ports { state: &mut self.state, ids: &mut self.ids },
+        )
+    }
+}
+
+fn placed_for(doc: &SurfaceDocument, metrics: Metrics, scale: f32, mut measure: Box<dyn Measure>) -> Vec<Placed> {
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, doc);
+    let limits = Limits::default();
+    let resolved = resolve(doc, &state, &limits).tree.expect("resolves");
+    let mut ledger = Ledger::new();
+    let mut binder = Binder::new(limits);
+    binder.bind(resolved, &mut state, &mut ledger);
+    let tree = binder.tree(&doc.record_key()).expect("bound");
+    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, measure.as_mut()).expect("lays out");
+    let theme = Theme::std();
+    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    render(tree, &laid, &input, measure.as_mut()).placed
+}
+
+fn placed_node<'a>(placed: &'a [Placed], id: &str) -> &'a Placed {
+    placed.iter().find(|p| p.id.as_str() == id).unwrap_or_else(|| panic!("no node {id}"))
+}
+
+fn caret_rects(output: &FrameOutput) -> Vec<Rect> {
+    let color = Theme::std().colors["thing.caret"].clone();
+    output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
+    let ti = Node::TextInput(TextInputNode {
+        common: common(id),
+        multiline,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(initial),
+        submit: command("go"),
+    });
+    surface(indented("root", vec![ti]), vec![decl("go", &[id])])
+}
+
+fn assert_rect_close(a: Rect, b: Rect, ctx: &str) {
+    assert!(
+        (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3 && (a.w - b.w).abs() < 1e-3 && (a.h - b.h).abs() < 1e-3,
+        "{ctx}: {a:?} != {b:?}"
+    );
+}
+
+#[test]
+fn press_places_caret_across_fixed_pixel_and_cell_measures() {
+    let samples = [
+        ("Fixed@1.0", Metrics::Pixels, 1.0_f32, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>),
+        ("Fixed@1.5", Metrics::Pixels, 1.5_f32, Box::new(FixedMeasure::pixels()), Box::new(FixedMeasure::pixels())),
+        ("Pixel@1.0", Metrics::Pixels, 1.0_f32, Box::new(pixel_measure()), Box::new(pixel_measure())),
+        ("Pixel@1.5", Metrics::Pixels, 1.5_f32, Box::new(pixel_measure()), Box::new(pixel_measure())),
+        ("Cells", Metrics::Cells, 1.0_f32, Box::new(CellMeasure), Box::new(CellMeasure)),
+    ];
+
+    let text = "a漢e\u{0301}z";
+    for (label, metrics, scale, mut layout_m, mut host_m) in samples {
+        let doc = single_input_doc("field", text, false);
+        let placed = placed_for(&doc, metrics, scale, layout_m);
+        let p = placed_node(&placed, "field");
+        let content = p.content.expect("content");
+
+        // Compute stop x positions using the same Measure as Core
+        let mut stop_m: Box<dyn Measure> = match label {
+            "Fixed@1.0" | "Fixed@1.5" => Box::new(FixedMeasure::pixels()),
+            "Pixel@1.0" | "Pixel@1.5" => Box::new(pixel_measure()),
+            _ => Box::new(CellMeasure),
+        };
+        stop_m.set_theme(&Theme::std());
+        let id = NodeId::new("field");
+        let tl = stop_m.text(
+            &TextRequest { node: &id, text, style_token: "thing.text", wrap: false, max_lines: Some(1), geometry: true },
+            content.w,
+        );
+        let stops = &tl.lines[0].stops;
+        // Pick the middle stop after "a漢" (byte 4: 'a'=1, '漢'=3 -> 4)
+        let target_byte = 4_u32;
+        let stop = stops.iter().find(|s| s.byte == target_byte).expect("stop at byte 4");
+        let mid_y = content.y + tl.lines[0].height * 0.5;
+
+        let _ = &mut host_m;
+        let mut host = Host::new(MemState::new(), &doc, metrics, scale, host_m);
+        let clicked = host.frame(vec![down((content.x + stop.x, mid_y)), up((content.x + stop.x, mid_y))]);
+        let ime = clicked.ime.as_ref().expect("ime after click");
+        assert_eq!(ime.window.selection, (target_byte, target_byte), "{label}");
+        assert_eq!(caret_rects(&clicked), vec![ime.caret], "{label}");
+
+        // Typing inserts at the clicked cluster boundary
+        host.frame(vec![InputEvent::Text("!".into())]);
+        let sub = host.frame(vec![key(Key::Enter)]);
+        assert_eq!(sub.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "a漢!e\u{0301}z".into() }), "{label}");
+    }
+}
+
+#[test]
+fn multiline_press_selects_correct_line() {
+    let doc = single_input_doc("field", "first\nsecond", true);
+    for (metrics, scale, m1, m2) in [
+        (Metrics::Pixels, 1.0_f32, Box::new(pixel_measure()) as Box<dyn Measure>, Box::new(pixel_measure()) as Box<dyn Measure>),
+        (Metrics::Cells, 1.0_f32, Box::new(CellMeasure) as Box<dyn Measure>, Box::new(CellMeasure) as Box<dyn Measure>),
+    ] {
+        let placed = placed_for(&doc, metrics, scale, m1);
+        let content = placed_node(&placed, "field").content.expect("content");
+        let mut m = if metrics == Metrics::Cells { Box::new(CellMeasure) as Box<dyn Measure> } else { Box::new(pixel_measure()) };
+        m.set_theme(&Theme::std());
+        let id = NodeId::new("field");
+        let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true }, content.w);
+        assert!(tl.lines.len() >= 2);
+        let line1 = &tl.lines[1];
+        let stop = line1.stops.iter().find(|s| s.byte == 8).expect("byte 8 on line 1");
+        let click_pt = (content.x + stop.x, content.y + line1.y + line1.height * 0.5);
+
+        let mut host = Host::new(MemState::new(), &doc, metrics, scale, m2);
+        let out = host.frame(vec![down(click_pt), up(click_pt)]);
+        let ime = out.ime.expect("ime");
+        assert!(ime.multiline);
+        assert_eq!(ime.window.selection, (8, 8));
+    }
+}
+
+#[test]
+fn drag_selects_and_reveals_past_bounds_and_shift_click_extends() {
+    let text = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let ti = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(text),
+        submit: command("go"),
+    });
+    let mut box_node = column("wrap", Some((100.0, 48.0)), Overflow::Visible, vec![ti]);
+    if let Node::Box(b) = &mut box_node {
+        b.style.size = size2(px(80.0), px(48.0));
+    }
+    let doc = surface(indented("root", vec![box_node]), vec![decl("go", &["field"])]);
+
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let content = placed_node(&placed, "field").content.expect("content");
+
+    // 1. Drag from byte 2 (x = 16) past right edge (content.x + content.w + 80.0) -> selects and reveals
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let dragged = host.frame(vec![
+        down((content.x + 16.0, content.y + 4.0)),
+        move_to((content.x + content.w + 80.0, content.y + 4.0)),
+    ]);
+    let ime = dragged.ime.as_ref().expect("ime during drag");
+    assert!(ime.window.selection.1 > ime.window.selection.0 + 4, "drag must select multiple chars: {:?}", ime.window.selection);
+    assert!(ime.caret.x <= content.x + content.w + 1e-3, "reconcile_views must reveal dragged caret inside content: {:?}", ime.caret);
+
+    // 2. PointerUp drops Press::Select without minting; later PointerMove does not change selection
+    let released = host.frame(vec![up((content.x + content.w + 80.0, content.y + 4.0))]);
+    assert!(released.outbound.is_empty());
+    let sel_after_up = released.ime.as_ref().unwrap().window.selection;
+    let moved_after_up = host.frame(vec![move_to((content.x + 8.0, content.y + 4.0))]);
+    assert_eq!(moved_after_up.ime.as_ref().unwrap().window.selection, sel_after_up);
+
+    // 3. Shift+click while ALREADY focused extends from old anchor (not focus)
+    let doc2 = single_input_doc("field", "abcdef", false);
+    let p2 = placed_for(&doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let c2 = placed_node(&p2, "field").content.expect("content");
+    let mut host2 = Host::new(MemState::new(), &doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    // Unfocused Shift+click at byte 4 (4 * 8 = 32) collapses to (4, 4)
+    let unfocused_shift = host2.frame(vec![shift_down((c2.x + 32.0, c2.y + 4.0)), up((c2.x + 32.0, c2.y + 4.0))]);
+    assert_eq!(unfocused_shift.ime.unwrap().window.selection, (4, 4), "unfocused Shift+click must collapse");
+    // Focused Shift+click at byte 1 (8 px) extends from anchor 4 -> selection (1, 4)
+    let focused_shift = host2.frame(vec![shift_down((c2.x + 8.0, c2.y + 4.0)), up((c2.x + 8.0, c2.y + 4.0))]);
+    assert_eq!(focused_shift.ime.unwrap().window.selection, (1, 4), "focused Shift+click must extend from old anchor");
+}
+
+#[test]
+fn press_on_border_padding_places_at_nearest_end_ends_compose_and_respects_select_overlay() {
+    let field = Node::TextInput(TextInputNode {
+        common: common("field"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("hello"),
+        submit: command("go"),
+    });
+    let choice = Node::Select(SelectNode {
+        common: common("choice"),
+        options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] }),
+        value: lit_text("a"),
+        on_change: command("go"),
+    });
+    let doc = surface(indented("root", vec![field, choice]), vec![decl("go", &["field"])]);
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p_field = placed_node(&placed, "field");
+    let p_choice = placed_node(&placed, "choice");
+    let content = p_field.content.expect("content");
+    // Ensure border/padding exists outside content
+    assert!(p_field.rect.x < content.x && p_field.rect.x + p_field.rect.w > content.x + content.w);
+
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    // Click left border/padding -> places at byte 0
+    let left_pad = (p_field.rect.x + 1.0, content.y + 4.0);
+    let out_left = host.frame(vec![down(left_pad), up(left_pad)]);
+    assert_eq!(out_left.ime.unwrap().window.selection, (0, 0));
+
+    // Click right border/padding -> places at end (5)
+    let right_pad = (p_field.rect.x + p_field.rect.w - 1.0, content.y + 4.0);
+    let out_right = host.frame(vec![down(right_pad), up(right_pad)]);
+    assert_eq!(out_right.ime.unwrap().window.selection, (5, 5));
+
+    // Compose then click byte 1 -> ends composition without committing
+    host.frame(vec![InputEvent::Compose { text: "か".into(), cursor: None }]);
+    let after_click = host.frame(vec![down((content.x + 8.0, content.y + 4.0)), up((content.x + 8.0, content.y + 4.0))]);
+    let ime = after_click.ime.unwrap();
+    assert_eq!(ime.window.composition, None);
+    assert_eq!(ime.window.text, "hello");
+    assert_eq!(ime.window.selection, (1, 1));
+
+    // Open Select chooser, then click inside TextInput -> light-dismisses chooser without placing caret or focusing TextInput
+    let choice_mid = (p_choice.rect.x + p_choice.rect.w * 0.5, p_choice.rect.y + p_choice.rect.h * 0.5);
+    let opened = host.frame(vec![down(choice_mid), up(choice_mid)]);
+    assert_eq!(opened.ime, None, "open Select chooser must have ime = None");
+    let dismissed = host.frame(vec![down((content.x + 24.0, content.y + 4.0)), up((content.x + 24.0, content.y + 4.0))]);
+    assert_eq!(dismissed.ime, None, "light-dismiss must not click through to place caret on TextInput");
+}
+
+#[test]
+fn ime_request_lifecycle_and_none_cases() {
+    let doc = surface(
+        indented(
+            "root",
+            vec![
+                Node::TextInput(TextInputNode {
+                    common: common("field"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("type here"),
+                    initial: lit_text(""),
+                    submit: command("go"),
+                }),
+                button("btn", "go", 120.0, 40.0),
+            ],
+        ),
+        vec![decl("go", &["field"])],
+    );
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p_field = placed_node(&placed, "field");
+    let content = p_field.content.expect("content");
+    let p_btn = placed_node(&placed, "btn");
+
+    // 1. Unshown/unbound core -> ime = None
+    let mut unbound = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut st = MemState::new();
+    let mut ids = SeqIds::new();
+    let out_unshown = unbound.frame(
+        FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut st, ids: &mut ids },
+    );
+    assert_eq!(out_unshown.ime, None);
+
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    // 2. Unfocused -> None
+    let f0 = host.frame(vec![]);
+    assert_eq!(f0.ime, None);
+
+    // 3. Pointer-focused while empty -> Some(ImeRequest) matching painted caret rect
+    let f1 = host.frame(vec![down((content.x + 2.0, content.y + 4.0)), up((content.x + 2.0, content.y + 4.0))]);
+    let ime1 = f1.ime.as_ref().expect("empty pointer-focused input must emit ImeRequest");
+    assert_eq!(ime1.node.as_str(), "field");
+    assert!(!ime1.multiline);
+    assert_eq!(ime1.window.text, "");
+    assert_eq!(ime1.window.selection, (0, 0));
+    assert_eq!(caret_rects(&f1).len(), 1);
+    assert_rect_close(ime1.caret, caret_rects(&f1)[0], "empty caret parity");
+
+    // 4. Type -> Move -> Select -> Compose -> Commit
+    let f2 = host.frame(vec![InputEvent::Text("abc".into())]);
+    let ime2 = f2.ime.as_ref().unwrap();
+    assert_eq!(ime2.window.text, "abc");
+    assert_eq!(ime2.window.selection, (3, 3));
+    assert_rect_close(ime2.caret, caret_rects(&f2)[0], "after type");
+
+    let f3 = host.frame(vec![key(Key::Left)]);
+    let ime3 = f3.ime.as_ref().unwrap();
+    assert_eq!(ime3.window.selection, (2, 2));
+    assert_rect_close(ime3.caret, caret_rects(&f3)[0], "after move");
+
+    let f4 = host.frame(vec![key_mod(Key::Left, Modifiers { shift: true, ..mods() })]);
+    let ime4 = f4.ime.as_ref().unwrap();
+    assert_eq!(ime4.window.selection, (1, 2));
+    assert!(caret_rects(&f4).is_empty(), "selection hides painted caret while keeping ImeRequest");
+
+    let f5 = host.frame(vec![InputEvent::Compose { text: "かな".into(), cursor: Some((0, 3)) }]);
+    let ime5 = f5.ime.as_ref().unwrap();
+    assert_eq!(ime5.window.text, "aかなbc");
+    assert_eq!(ime5.window.composition, Some((1, 7)));
+    assert_eq!(ime5.window.selection, (7, 8));
+
+    let f6 = host.frame(vec![InputEvent::Text("漢".into())]);
+    let ime6 = f6.ime.as_ref().unwrap();
+    assert_eq!(ime6.window.text, "a漢c");
+    assert_eq!(ime6.window.composition, None);
+    assert_eq!(ime6.window.selection, (4, 4));
+    assert_rect_close(ime6.caret, caret_rects(&f6)[0], "after commit");
+
+    // 5. LayoutError::Frame (0, 0) -> ime = None
+    let err_frame = host.core.frame(
+        FrameInput { now: Timestamp(99), viewport: (0.0, 0.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut host.state, ids: &mut host.ids },
+    );
+    assert_eq!(err_frame.ime, None);
+
+    // 6. Focus on non-TextInput (Button) -> ime = None
+    let f_btn = host.frame(vec![down((p_btn.rect.x + 4.0, p_btn.rect.y + 4.0)), up((p_btn.rect.x + 4.0, p_btn.rect.y + 4.0))]);
+    assert_eq!(f_btn.ime, None);
+}
+
+#[test]
+fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
+    // Construct a >100 kB value packed with multi-byte ZWJ emoji and combining marks so windowing
+    // boundaries at offset +/- IME_WINDOW straddle multi-byte clusters.
+    let unit = "a👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{0301}漢";
+    let mut big = String::with_capacity(110_000);
+    while big.len() < 102_000 {
+        big.push_str(unit);
+    }
+    let full_len = big.len();
+    assert!(full_len > 100_000);
+
+    let doc = single_input_doc("field", &big, false);
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    host.frame(vec![key(Key::Tab)]);
+
+    // Move caret to middle of the 100 kB text via repeated word/cluster moves or Home + jumps
+    // Actually: Select all -> Ctrl+A spans full text
+    let all = host.frame(vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() })]);
+    let ime_all = all.ime.as_ref().expect("ime on Ctrl+A");
+    assert_eq!(ime_all.window.start, 0);
+    assert_eq!(ime_all.window.text.len(), full_len);
+    assert_eq!(ime_all.window.selection, (0, full_len as u32));
+
+    // Click near middle of the window? Even cleaner: move Home, type marker or move forward N units
+    // Move Home, then step right 1500 clusters (past 256 bytes, ~10 kB into the string)
+    let mut moves = vec![key(Key::Home)];
+    for _ in 0..400 {
+        moves.push(key(Key::Right));
+    }
+    let mid = host.frame(moves);
+    let ime_mid: ImeRequest = mid.ime.expect("ime in middle");
+    assert!(ime_mid.window.start > 0, "window must not start at 0 in middle of 100 kB text");
+    assert!(
+        ime_mid.window.text.len() <= 2 * IME_WINDOW,
+        "collapsed selection window len {} must be <= 2 * IME_WINDOW ({})",
+        ime_mid.window.text.len(),
+        2 * IME_WINDOW
+    );
+    let start = ime_mid.window.start as usize;
+    let end = start + ime_mid.window.text.len();
+    assert_eq!(ime_mid.window.text, &big[start..end]);
+
+    // Verify start and end are exact extended grapheme cluster boundaries of `big`
+    let boundaries: std::collections::HashSet<usize> = big
+        .grapheme_indices(true)
+        .map(|(i, _)| i)
+        .chain(std::iter::once(big.len()))
+        .collect();
+    assert!(boundaries.contains(&start), "window start {start} is not a grapheme boundary");
+    assert!(boundaries.contains(&end), "window end {end} is not a grapheme boundary");
+
+    // Selection and composition offsets are valid relative to start
+    let (s0, s1) = ime_mid.window.selection;
+    assert_eq!(s0, s1);
+    assert!((s1 as usize) <= ime_mid.window.text.len());
+    assert!(ime_mid.window.text.is_char_boundary(s0 as usize));
+
+    let comp = host.frame(vec![InputEvent::Compose { text: "あいう".into(), cursor: Some((0, 6)) }]);
+    let ime_comp = comp.ime.expect("ime composing in middle");
+    let (c0, c1) = ime_comp.window.composition.expect("composition range");
+    assert_eq!(&ime_comp.window.text[c0 as usize..c1 as usize], "あいう");
+    assert!(ime_comp.window.text.len() <= 2 * IME_WINDOW + "あいう".len());
+}
+
+#[test]
+fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
+    let doc = single_input_doc("field", "abcdefghij", false);
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let content = placed_node(&placed, "field").content.expect("content");
+
+    // 1. PointerCancel drops Press::Select so later PointerMove does not select
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    host.frame(vec![down((content.x + 16.0, content.y + 4.0)), InputEvent::PointerCancel]);
+    let after_cancel_move = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
+    assert_eq!(after_cancel_move.ime.unwrap().window.selection, (2, 2));
+
+    // 2. Focus(false) sets ime = None, ends composition, drops Press::Select; Focus(true) restores ime
+    host.frame(vec![
+        down((content.x + 16.0, content.y + 4.0)),
+        InputEvent::Compose { text: "か".into(), cursor: None },
+    ]);
+    let blurred = host.frame(vec![InputEvent::Focus(false), move_to((content.x + 64.0, content.y + 4.0))]);
+    assert_eq!(blurred.ime, None);
+    let refocused = host.frame(vec![InputEvent::Focus(true), move_to((content.x + 64.0, content.y + 4.0))]);
+    let ime_re = refocused.ime.expect("Focus(true) restores FrameOutput.ime");
+    assert_eq!(ime_re.window.composition, None);
+    assert_eq!(ime_re.window.text, "abcdefghij");
+    assert_eq!(ime_re.window.selection, (2, 2));
+
+    // 3. Surface switch drops Press::Select
+    host.frame(vec![down((content.x + 16.0, content.y + 4.0))]);
+    let mut other = single_input_doc("other", "zzz", false);
+    other.label = seg("other");
+    host.state.put(&other.provider_id, &other);
+    host.core.show(other.provider_id.clone(), RecordKey::new(other.record_key()));
+    host.frame(vec![]);
+    host.core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    host.frame(vec![]);
+    let after_switch = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
+    assert_eq!(after_switch.ime, None);
+
+    // 4. Surface delete drops Press::Select
+    host.frame(vec![down((content.x + 16.0, content.y + 4.0))]);
+    let mut gone = doc.clone();
+    gone.version = ver(2);
+    // Remove surface record from state port
+    let addr = thing_core::port::Address {
+        provider: gone.provider_id.clone(),
+        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+        key: RecordKey::new(gone.record_key()),
+    };
+    host.state.remove(&addr);
+    let after_del = host.frame(vec![]);
+    assert_eq!(after_del.ime, None);
+    host.state.put(&doc.provider_id, &doc);
+    let back = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
+    assert_eq!(back.ime, None);
+}
