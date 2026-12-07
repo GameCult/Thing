@@ -405,6 +405,7 @@ const _: fn() = || {
     assert_send::<ThingHost>();
 };
 
+#[derive(Debug)]
 enum FfiError {
     Null(&'static str),
     InvalidArg(String),
