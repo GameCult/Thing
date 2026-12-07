@@ -570,7 +570,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
             }),
             Node::TextInput(TextInputNode {
                 common: common("ti"),
-                kind: InputKind::Text,
+                input_kind: InputKind::Text,
                 placeholder: lit_text(""),
                 initial: lit_text("abc"),
                 multiline: false,
@@ -578,7 +578,6 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
             }),
             Node::Toggle(ToggleNode {
                 common: common("tog"),
-                label: lit_text("T"),
                 checked: lit_bool(false),
                 on_change: command("toggle"),
             }),
@@ -598,7 +597,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                         SelectOption { value: "b".into(), label: "Beta".into() },
                     ],
                 }),
-                value: ChoiceSource::Literal(ChoiceLiteral { value: "a".into() }),
+                value: record_bind(path(&["Choice"]), None),
                 on_change: command("pick"),
             }),
             sized_box(

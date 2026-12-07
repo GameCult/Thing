@@ -538,15 +538,17 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         // Register schema and admit provider state via MessagePack.
         let m_title = b"Title";
         let m_count = b"Count";
+        let m_choice = b"Choice";
         let members = [
             ThingStateMember { name_ptr: m_title.as_ptr(), name_len: m_title.len() as u32, slot: 0 },
             ThingStateMember { name_ptr: m_count.as_ptr(), name_len: m_count.len() as u32, slot: 1 },
+            ThingStateMember { name_ptr: m_choice.as_ptr(), name_len: m_choice.len() as u32, slot: 2 },
         ];
         assert_eq!(
             thing_host_register_schema(host, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32, members.as_ptr(), members.len() as u32),
             THING_OK
         );
-        let state_bytes = rmp_serde::to_vec(&("Hello FFI", 7i64)).unwrap();
+        let state_bytes = rmp_serde::to_vec(&("Hello FFI", 7i64, "a")).unwrap();
         assert_eq!(
             thing_host_admit_state(
                 host,
@@ -589,7 +591,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     }),
                     Node::TextInput(TextInputNode {
                         common: common("ti"),
-                        kind: InputKind::Text,
+                        input_kind: InputKind::Text,
                         placeholder: lit_text(""),
                         initial: lit_text("hello"),
                         multiline: false,
@@ -603,7 +605,15 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                                 SelectOption { value: "b".into(), label: "Beta".into() },
                             ],
                         }),
-                        value: ChoiceSource::Literal(ChoiceLiteral { value: "a".into() }),
+                        value: Bind {
+                            source: StateSource::Record(StateRef {
+                                provider: Some(ProviderId::new(PROVIDER)),
+                                schema: SchemaId::new(STATE_SCHEMA),
+                                key: RecordKey::new("state-1"),
+                            }),
+                            member: path(&["Choice"]),
+                            format: None,
+                        },
                         on_change: command("pick_opt"),
                     }),
                     Node::Button(ButtonNode {
