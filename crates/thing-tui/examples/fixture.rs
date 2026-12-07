@@ -2,7 +2,7 @@
 //!
 //!     cargo run -p thing-tui --example fixture -- f01-swarm-dashboard
 //!
-//! Quit with Ctrl+Q or Ctrl+C. The loop is the host's, and so is the clock: the host reads the time,
+//! Quit with Ctrl+Q, or Ctrl+C when nothing is selected to copy. The loop is the host's, and so is the clock: the host reads the time,
 //! the terminal size and the terminal's events, lends core its state port and ids, and draws what
 //! core hands back through `paint`, `diff` and `Terminal`. Core awaits nothing and reads no clock.
 //! Core routes the pointer and keyboard: a click or key on a Button mints its command, a wheel or
@@ -33,11 +33,16 @@ fn now() -> Timestamp {
     Timestamp(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The host's own key for leaving; core has no notion of quitting.
+/// The host's unconditional key for leaving; core has no notion of quitting.
 fn quits(events: &[InputEvent]) -> bool {
-    events.iter().any(|event| match event {
-        InputEvent::Key { key: Key::Char('c' | 'q'), modifiers, .. } => modifiers.ctrl,
-        _ => false,
+    events
+        .iter()
+        .any(|event| matches!(event, InputEvent::Key { key: Key::Char('q' | 'Q'), modifiers, .. } if modifiers.ctrl && !modifiers.alt))
+}
+
+fn ctrl_c(events: &[InputEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(event, InputEvent::Key { key: Key::Char('c' | 'C'), modifiers, .. } if modifiers.ctrl && !modifiers.alt && !modifiers.shift)
     })
 }
 
@@ -83,11 +88,18 @@ fn main() -> io::Result<()> {
         }
         first = false;
 
+        let frame_events = std::mem::take(&mut events);
+        let has_ctrl_c = ctrl_c(&frame_events);
         let (cols, rows) = crossterm::terminal::size()?;
         let output = core.frame(
-            FrameInput { now: now(), viewport: (f32::from(cols), f32::from(rows)), scale: 1.0, events: std::mem::take(&mut events) },
+            FrameInput { now: now(), viewport: (f32::from(cols), f32::from(rows)), scale: 1.0, events: frame_events },
             Ports { state: &mut mem, ids: &mut ids },
         );
+        if let Some(text) = &output.clipboard {
+            terminal.copy(text)?;
+        } else if has_ctrl_c {
+            return Ok(());
+        }
         let mut next = Screen::new(usize::from(cols), usize::from(rows));
         paint(&output.commands, &mut next);
         terminal.draw(&diff(&prev, &next))?;

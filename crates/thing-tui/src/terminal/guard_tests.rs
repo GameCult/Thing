@@ -253,6 +253,78 @@ fn set_cursor_updates_owning_thread_for_panic_restore() {
 }
 
 #[test]
+fn copy_writes_osc52_base64_outside_sync_even_after_empty_draw() {
+    let _one = one_at_a_time();
+    let out = Shared::default();
+    let mut terminal = guard(&out);
+
+    let before = out.bytes().len();
+    terminal.draw(&[]).unwrap();
+    assert_eq!(&out.bytes()[before..], b"");
+
+    let cases = [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("a\u{e9}\u{1f980}", "YcOp8J+mgA=="),
+        ("\x1b[31mhi\x1b\\", "G1szMW1oaRtc"),
+    ];
+    for (input, b64) in cases {
+        let start = out.bytes().len();
+        terminal.copy(input).unwrap();
+        let slice = &out.bytes()[start..];
+        let expected = format!("\x1b]52;c;{b64}\x1b\\");
+        assert_eq!(slice, expected.as_bytes(), "input={input:?}");
+        assert!(!has(slice, "\x1b[?2026h") && !has(slice, "\x1b[?2026l"), "must not wrap in synchronized update");
+        let payload = &slice["\x1b]52;c;".len()..slice.len() - "\x1b\\".len()];
+        assert!(!payload.contains(&0x1b), "OSC 52 payload must not contain raw ESC: {payload:?}");
+    }
+}
+
+#[test]
+fn copy_updates_owning_thread_for_panic_restore() {
+    let _one = one_at_a_time();
+    // 1. Calling copy on a moved-to worker thread transfers panic ownership to that thread.
+    let out1 = Shared::default();
+    let mut terminal1 = guard(&out1);
+    let terminal1 = std::thread::spawn(move || {
+        terminal1.copy("hi").unwrap();
+        terminal1
+    })
+    .join()
+    .unwrap();
+    let caught = catch_unwind(AssertUnwindSafe(move || {
+        let _terminal = terminal1;
+        panic!("forced on the builder thread after worker copy");
+    }));
+    assert!(caught.is_err());
+    let seen = at_hand_over().expect("the previous hook was reached");
+    assert_eq!(count(&seen, LEAVE), 0, "the worker thread that called copy owns it now");
+    assert_eq!(count(&out1.bytes(), LEAVE), 1);
+
+    // 2. A panic on the worker thread that called copy restores via the panic hook.
+    let out2 = Shared::default();
+    let terminal2 = guard(&out2);
+    let watched2 = out2.clone();
+    let at_hook = std::thread::spawn(move || {
+        WATCH.with(|watch| *watch.borrow_mut() = Some(watched2));
+        AT_HAND_OVER.with(|seen| *seen.borrow_mut() = None);
+        let mut terminal = terminal2;
+        terminal.copy("hi").unwrap();
+        let _ = catch_unwind(AssertUnwindSafe(move || {
+            let _terminal = terminal;
+            panic!("forced on the worker thread after copy");
+        }));
+        at_hand_over()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(count(&at_hook.expect("the previous hook was reached"), LEAVE), 1);
+    assert_eq!(count(&out2.bytes(), LEAVE), 1);
+}
+
+#[test]
 fn a_move_beyond_the_terminal_addressing_saturates() {
     let _one = one_at_a_time();
     let bytes = drawn(&[Op::MoveTo(70_000, 1)]);

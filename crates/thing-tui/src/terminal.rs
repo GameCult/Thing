@@ -183,6 +183,31 @@ impl<W: Write + Send + 'static> Terminal<W> {
         }
         out.flush()
     }
+
+    /// Write `text` to the terminal clipboard via OSC 52 (`\x1b]52;c;<base64>\x1b\\`).
+    /// Flushes outside synchronized updates so clipboard writes work even after `draw(&[])`.
+    pub fn copy(&mut self, text: &str) -> io::Result<()> {
+        *self.shared.owner.lock().unwrap_or_else(PoisonError::into_inner) = thread::current().id();
+        let mut out = self.out();
+        write!(out, "\x1b]52;c;{}\x1b\\", encode_base64(text.as_bytes()))?;
+        out.flush()
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
 }
 
 impl<W: Write + Send + 'static> Drop for Terminal<W> {
