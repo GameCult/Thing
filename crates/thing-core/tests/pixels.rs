@@ -11,13 +11,14 @@ use thing_contract::{
     ProviderId, RecordKey, Rgba, Role, SchemaId, SelectNode, SelectOption, SurfaceDocument,
     TextInputNode, TextNode, TextSource,
 };
-use thing_core::bind::Bound;
+use thing_core::bind::{Binder, Bound};
 use thing_core::layout::{
-    Avail, CellStyle, Constraint, FontId, Leaf, Measure, Metrics, Run, Stop, TextLayout,
-    TextRequest,
+    layout, Avail, CellStyle, Constraint, FontId, LayoutFrame, Leaf, Measure, Metrics, Run, Stop,
+    TextLayout, TextRequest,
 };
-use thing_core::port::{Address, StateValue};
+use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::RenderCommand;
+use thing_core::resolve::{resolve, Limits};
 use thing_core::text::{FontError, PixelMeasure};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
@@ -1026,22 +1027,26 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
         }),
         commands: vec![],
     };
+    let st = MemState::new();
+    let limits = Limits::default();
+    let res = resolve(&frac_doc, &st, &limits);
+    let mut binder = Binder::new(limits);
+    binder.bind(res.tree.unwrap(), &st, &mut Ledger::new());
+    let frac_tree = binder.tree(&frac_doc.record_key()).unwrap();
     for (scale, w, h) in [
         (0.75f32, 6.666667f32, 13.333334f32),
         (1.25f32, 14.400001f32, 15.200001f32),
         (1.5f32, 11.333334f32, 6.666667f32),
     ] {
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(ExactFrac(w, h)));
-        let mut st = MemState::new();
-        st.put(&frac_doc.provider_id, &frac_doc);
-        core.show(frac_doc.provider_id.clone(), RecordKey::new(frac_doc.record_key()));
-        let out = core.frame(
-            FrameInput { now: Timestamp(0), viewport: (400.0, 400.0), scale, events: vec![] },
-            Ports { state: &mut st, ids: &mut SeqIds::new() },
-        );
-        let lbl = out.placed.iter().find(|p| p.id.as_str() == "lbl").unwrap();
-        assert!(lbl.rect.w >= w, "scale={scale}: {} < {w}", lbl.rect.w);
-        assert!(lbl.rect.h >= h, "scale={scale}: {} < {h}", lbl.rect.h);
+        let laid = layout(
+            frac_tree,
+            &LayoutFrame { viewport: (400.0, 400.0), scale, metrics: Metrics::Pixels },
+            &mut ExactFrac(w, h),
+        )
+        .unwrap();
+        let lbl = laid.nodes.iter().find(|n| n.id.as_str() == "lbl").unwrap();
+        assert!(lbl.rect.w / scale >= w, "scale={scale}: {}/{} < {w}", lbl.rect.w, scale);
+        assert!(lbl.rect.h / scale >= h, "scale={scale}: {}/{} < {h}", lbl.rect.h, scale);
     }
 }
 
