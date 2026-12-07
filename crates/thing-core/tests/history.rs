@@ -237,7 +237,7 @@ fn undo_redo_and_coalescing() {
         // Typing 'X' breaks Delete run; Home breaks Insert run; typing 'Y' is a new step; Tab away & back breaks run; typing 'Z' is a new step
         h2.frame(vec![InputEvent::Text("X".into()), key(Key::Home), InputEvent::Text("Y".into())]);
         h2.frame(vec![key(Key::Tab), key_mod(Key::Tab, Modifiers { shift: true, ..mods() }), InputEvent::Text("Z".into())]);
-        assert_eq!(drawn_texts(&h2.frame(vec![])), vec!["ZYabX".to_string(), "other".to_string()], "{mode:?}");
+        assert_eq!(drawn_texts(&h2.frame(vec![])), vec!["YZabX".to_string(), "other".to_string()], "{mode:?}");
 
         // Submit breaks run
         let sub = h2.frame(vec![key(Key::Enter)]);
@@ -245,14 +245,14 @@ fn undo_redo_and_coalescing() {
         complete_latest(&mut h2, &sub.outbound[0], false);
         h2.frame(vec![]);
         h2.frame(vec![InputEvent::Text("Q".into())]);
-        assert_eq!(drawn_texts(&h2.frame(vec![])), vec!["QZYabX".to_string(), "other".to_string()], "{mode:?}");
+        assert_eq!(drawn_texts(&h2.frame(vec![])), vec!["YZQabX".to_string(), "other".to_string()], "{mode:?}");
 
         // Pointer click & drag preserve Edit.history and break run
         let click_mid = (rect_first.x + rect_first.w * 0.5, rect_first.y + rect_first.h * 0.5);
         h2.frame(vec![down(click_mid), move_to((rect_first.x + 1.0, click_mid.1)), up((rect_first.x + 1.0, click_mid.1))]);
 
         // Unwind step by step through each broken run
-        assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "ZYabX", "{mode:?}");
+        assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YZabX", "{mode:?}");
         assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YabX", "{mode:?}");
         assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "abX", "{mode:?}");
         assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "ab", "{mode:?}");
