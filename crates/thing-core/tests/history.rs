@@ -251,6 +251,18 @@ fn undo_redo_and_coalescing() {
         let click_mid = (rect_first.x + rect_first.w * 0.5, rect_first.y + rect_first.h * 0.5);
         h2.frame(vec![down(click_mid), move_to((rect_first.x + 1.0, click_mid.1)), up((rect_first.x + 1.0, click_mid.1))]);
 
+        // Selection-replace Backspace/Delete do NOT coalesce with subsequent Backspace/Delete
+        h2.frame(vec![
+            key(Key::Home),
+            key(Key::Right),
+            key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+            key(Key::Backspace),
+            key(Key::Backspace),
+        ]);
+        assert_eq!(drawn_texts(&h2.frame(vec![]))[0], "QabX", "{mode:?}");
+        assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YQabX", "{mode:?}");
+        assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YZQabX", "{mode:?}");
+
         // Unwind step by step through each broken run
         assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YZabX", "{mode:?}");
         assert_eq!(drawn_texts(&h2.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "YabX", "{mode:?}");

@@ -1225,6 +1225,65 @@ mod tests {
         }
         assert_eq!(shown(&tree, Some(&drafts2), &nid), "init00");
         assert_eq!(drafts2.edit(&surface, &nid).unwrap().history.redo.len(), HISTORY_LIMIT);
+
+        // 101st undo (after an extra edit) caps redo stack at HISTORY_LIMIT too, dropping oldest redo
+        apply_on_node(&tree, &mut drafts2, &nid, Op::Insert("x"));
+        assert_eq!(drafts2.edit(&surface, &nid).unwrap().history.redo.len(), 0);
+        // Push 101 entries via undo: first add 101 edits and undo all 101 -> redo keeps newest 100
+        let mut drafts3 = Drafts::new();
+        for i in 0..=HISTORY_LIMIT {
+            apply_on_node(&tree, &mut drafts3, &nid, Op::Insert(&format!("{i:02}")));
+        }
+        for _ in 0..HISTORY_LIMIT {
+            undo(&tree, &mut drafts3, &nid);
+        }
+        assert_eq!(drafts3.edit(&surface, &nid).unwrap().history.redo.len(), HISTORY_LIMIT);
+        for _ in 0..HISTORY_LIMIT {
+            redo(&tree, &mut drafts3, &nid);
+        }
+        assert_eq!(drafts3.edit(&surface, &nid).unwrap().history.redo.len(), 0);
+    }
+
+    #[test]
+    fn selection_backspace_delete_do_not_coalesce_and_number_draft_snapshot_restores() {
+        use thing_contract::NumberValue;
+
+        let (tree, nid, surface) = bound_single_input("abcdef");
+
+        // Selection Backspace followed by single-cluster Backspace must be 2 separate undo steps
+        let mut d_bs = Drafts::new();
+        d_bs.set_edit(&surface, &nid, Some(edit_at(2, 4)));
+        apply_on_node(&tree, &mut d_bs, &nid, Op::Backspace { word: false });
+        assert_eq!(shown(&tree, Some(&d_bs), &nid), "abef");
+        assert_eq!(d_bs.edit(&surface, &nid).unwrap().history.run, None);
+        apply_on_node(&tree, &mut d_bs, &nid, Op::Backspace { word: false });
+        assert_eq!(shown(&tree, Some(&d_bs), &nid), "aef");
+        undo(&tree, &mut d_bs, &nid);
+        assert_eq!(shown(&tree, Some(&d_bs), &nid), "abef");
+        undo(&tree, &mut d_bs, &nid);
+        assert_eq!(shown(&tree, Some(&d_bs), &nid), "abcdef");
+
+        // Selection Delete followed by single-cluster Delete must be 2 separate undo steps
+        let mut d_del = Drafts::new();
+        d_del.set_edit(&surface, &nid, Some(edit_at(2, 4)));
+        apply_on_node(&tree, &mut d_del, &nid, Op::Delete { word: false });
+        assert_eq!(shown(&tree, Some(&d_del), &nid), "abef");
+        assert_eq!(d_del.edit(&surface, &nid).unwrap().history.run, None);
+        apply_on_node(&tree, &mut d_del, &nid, Op::Delete { word: false });
+        assert_eq!(shown(&tree, Some(&d_del), &nid), "abf");
+        undo(&tree, &mut d_del, &nid);
+        assert_eq!(shown(&tree, Some(&d_del), &nid), "abef");
+        undo(&tree, &mut d_del, &nid);
+        assert_eq!(shown(&tree, Some(&d_del), &nid), "abcdef");
+
+        // Pre-existing Number draft in Drafts is snapshotted as String and restored on undo
+        let mut d_num = Drafts::new();
+        d_num.set(&surface, &nid, InputValue::Number(NumberValue { value: 42.0 }));
+        apply_on_node(&tree, &mut d_num, &nid, Op::Insert("x"));
+        assert_eq!(shown(&tree, Some(&d_num), &nid), "42x");
+        undo(&tree, &mut d_num, &nid);
+        assert_eq!(shown(&tree, Some(&d_num), &nid), "42");
+        assert_eq!(d_num.get(&surface, &nid), Some(&InputValue::Text(TextValue { value: "42".into() })));
     }
 
     #[test]

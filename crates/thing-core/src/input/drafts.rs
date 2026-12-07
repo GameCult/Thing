@@ -36,14 +36,14 @@ pub(crate) struct History {
 impl History {
     pub(crate) fn push_undo(&mut self, snap: Snapshot) {
         self.undo.push_back(snap);
-        while self.undo.len() > HISTORY_LIMIT {
+        if self.undo.len() > HISTORY_LIMIT {
             self.undo.pop_front();
         }
     }
 
     pub(crate) fn push_redo(&mut self, snap: Snapshot) {
         self.redo.push_back(snap);
-        while self.redo.len() > HISTORY_LIMIT {
+        if self.redo.len() > HISTORY_LIMIT {
             self.redo.pop_front();
         }
     }
