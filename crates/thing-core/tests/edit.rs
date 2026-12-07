@@ -1342,25 +1342,25 @@ fn unfocused_edit_view_clamps_on_shrink_and_widen_across_cells_and_pixels() {
 
 #[test]
 fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_changes() {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use thing_core::layout::{Constraint, Leaf, Measure, TextLayout, TextRequest};
 
     struct CountingMeasure {
         inner: FixedMeasure,
-        text_calls: Rc<Cell<usize>>,
+        text_calls: Arc<AtomicUsize>,
     }
     impl Measure for CountingMeasure {
         fn measure(&mut self, leaf: &Leaf<'_>, c: Constraint) -> (f32, f32) {
             self.inner.measure(leaf, c)
         }
         fn text(&mut self, request: &TextRequest<'_>, width: f32) -> TextLayout {
-            self.text_calls.set(self.text_calls.get() + 1);
+            self.text_calls.fetch_add(1, Ordering::Relaxed);
             self.inner.text(request, width)
         }
     }
 
-    let calls = Rc::new(Cell::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let doc = sized_input_doc("field", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", false, 80.0, 48.0);
     let placed = placement(MemState::new(), &doc, (Metrics::Pixels, 1.0));
     let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content");
@@ -1375,21 +1375,21 @@ fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_
     let mut ids = SeqIds::new();
 
     // Frame 1: unfocused, no Edit row -> 1 render (1 text call)
-    calls.set(0);
+    calls.store(0, Ordering::Relaxed);
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut st, ids: &mut ids });
-    assert_eq!(calls.get(), 1, "unfocused clean frame must render once");
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "unfocused clean frame must render once");
 
     // Frame 2: Tab focuses overflowing input -> view.0 changes -> render (1) + reconcile (1) + rerender (1) = 3 calls; view.1 stays 0.0
-    calls.set(0);
+    calls.store(0, Ordering::Relaxed);
     let out2 = core.frame(
         FrameInput { now: Timestamp(2), viewport: (800.0, 600.0), scale: 1.0, events: vec![key(Key::Tab)] },
         Ports { state: &mut st, ids: &mut ids },
     );
-    assert_eq!(calls.get(), 3, "view-changing frame must re-render once");
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "view-changing frame must re-render once");
     assert!((first_text_origin(&out2).1 - content.y).abs() < 1e-4, "single-line view.1 must remain 0.0 even when content.h < line_h");
 
     // Frame 3: focused no-op -> render (1) + reconcile (1) = 2 calls (NO second render)
-    calls.set(0);
+    calls.store(0, Ordering::Relaxed);
     core.frame(FrameInput { now: Timestamp(3), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut st, ids: &mut ids });
-    assert_eq!(calls.get(), 2, "unchanged view must not trigger second render");
+    assert_eq!(calls.load(Ordering::Relaxed), 2, "unchanged view must not trigger second render");
 }
