@@ -494,6 +494,12 @@ fn a_switch_leaves_the_old_surface_holding_no_interest() {
 fn sized_box(id: &str, w: f64, h: f64, paint: Paint, overflow: Overflow, children: Vec<Node>) -> Node {
     let mut s = style();
     s.size = Size2 { width: px(w), height: px(h) };
+    s.margin = edges(px(0.0));
+    s.padding = edges(px(0.0));
+    s.gap = size2(px(0.0), px(0.0));
+    s.grow = 0.0;
+    s.align_items = ItemAlign::Start;
+    s.justify_content = ContentAlign::Start;
     s.overflow = overflow;
     Node::Box(BoxNode {
         common: common(id),
@@ -549,6 +555,11 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     };
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(320.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
     let root = Node::Box(BoxNode {
         common: common("root"),
         style: root_style,
