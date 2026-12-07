@@ -31,7 +31,7 @@ The repository's live workspace implements Thing across six Rust crates and two 
 | `thing-contract` | [`crates/thing-contract`](crates/thing-contract) | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain checks, key helpers, and golden binary test fixtures. |
 | `thing-core` | [`crates/thing-core`](crates/thing-core) | Pure frame engine: composition expansion, data binding, Flexbox/Grid layout via Taffy, pixel text shaping via Parley, terminal cell text breaking, input/IME/editing state, command lifecycle, and a 9-variant `RenderCommand` output list. |
 | `thing-state` | [`crates/thing-state`](crates/thing-state) | MessagePack decoder (`decode`) that maps positional provider records by schema member rows into `StateValue` trees, plus `RecordStore`, an in-memory `StatePort`. |
-| `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99 dynamic/static library (`crates/thing-ffi/include/thing_ffi.h`) exposing isolated `ThingHost` instances with zero global mutable state. |
+| `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99 shared (dynamic) library (`cdylib`, [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h)) exposing isolated `ThingHost` instances with zero global mutable state. |
 | `thing-tui` | [`crates/thing-tui`](crates/thing-tui) | Thin terminal renderer built with `crossterm` that paints `RenderCommand`s onto a cell grid and translates terminal events into `InputEvent`s. |
 | `thing-testkit` | [`crates/thing-testkit`](crates/thing-testkit) | Test builders, 12 committed `.surface.cc` fixtures, in-memory `MemState`, deterministic IDs, and golden comparison helpers. |
 
@@ -55,9 +55,11 @@ When building or testing inside this repository, the C# and TypeScript packages 
 
 If you depend on Thing from a separate project:
 
-- **Rust (`Cargo.toml`):** Rust providers and hosts also import `cultcache-rs` directly for `CultCache`, `DatabaseEntry`, `SchemaCatalogMember`, and `decode_payload`:
+- **Rust (`Cargo.toml`):** Rust providers depend on `thing-contract` and `cultcache-rs`, while Rust hosts also depend on `thing-core` and `thing-state` (both sides import `cultcache_rs` directly for `CultCache`, `DatabaseEntry`, `SchemaCatalogMember`, and `decode_payload`):
   ```toml
-  thing-contract = { git = "https://github.com/GameCult/Eve.git" }
+  thing-contract = { git = "https://github.com/GameCult/Thing.git" }
+  thing-core = { git = "https://github.com/GameCult/Thing.git" }   # for Rust hosts
+  thing-state = { git = "https://github.com/GameCult/Thing.git" }  # for Rust hosts
   cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "4c9af401ae33812d862dde4ff3131433fc73c7dc" }
   ```
 - **C# (`.csproj`):** Reference both `GameCult.Thing.Contract.csproj` and `CultLib`'s `GameCult.Caching.MessagePack.csproj`:

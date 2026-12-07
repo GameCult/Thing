@@ -419,7 +419,7 @@ You always construct a `CommandResult` from the incoming `CommandInvocation` usi
 
 1. **`Pending(invocation, seq, message)`** — non-terminal progress update. Core resets the invocation's timeout clock (default `15_000` ms) and shows pending status on the issuing node. If you send `Pending` at `seq = 1`, send your final outcome at `seq = 2`.
 2. **`Completed(invocation, seq, source_version, clear_drafts, effect)`** — terminal success.
-   - `source_version`: optional provider state revision (`Some(version)`) you updated when handling the command, recorded by Core for host diagnostics (pass `None` when no state record changed).
+   - `source_version`: optional wire field (`Some(version)` in Rust, `long?` in C#, `number | null` in TypeScript) recording the provider state revision produced by handling the command (pass `None` / `null` when no state record changed; `thing-core` currently ignores it and never inspects or emits it).
    - `clear_drafts: true` clears captured drafts in Core that still match what was sent (newer keystrokes typed while waiting stay intact).
    - `effect` optionally triggers a host navigation:
      - `OpenSurface { key }`: asks the host to open another surface (`key` must start with `"thing:surface:"`).
@@ -430,6 +430,7 @@ You always construct a `CommandResult` from the incoming `CommandInvocation` usi
 ### Rust handler example
 
 ```rust
+use cultcache_rs::{CultCache, CultCacheRegistry};
 use thing_contract::*;
 
 pub fn handle_command(
@@ -495,6 +496,8 @@ pub fn handle_wire_invocation(
 
 ```csharp
 using System;
+using GameCult.Caching;
+using GameCult.Caching.MessagePack;
 using GameCult.Thing.Contract;
 
 public static class ProfileCommandHandler
@@ -591,16 +594,21 @@ const surfaceBytes: Uint8Array = documentPayloadBytes(encodeDocumentPayload(surf
 const surfaceRecordKey = surfaceKey(doc.providerId, doc.label);
 
 // Decode an incoming CommandInvocation and encode a Completed reply:
-const inv = decodeDocumentPayload(commandInvocationDocument, documentPayloadFromBytes(incomingBytes));
-const res = CommandResult.completed(inv, 1, null, true, null);
-const resultBytes: Uint8Array = documentPayloadBytes(encodeDocumentPayload(commandResultDocument, res));
-const replyKey = resultKey(res.invocationId, res.seq);
+export function handleWireInvocation(incomingBytes: Uint8Array): {
+  replyKey: string;
+  resultBytes: Uint8Array;
+} {
+  const inv = decodeDocumentPayload(commandInvocationDocument, documentPayloadFromBytes(incomingBytes));
+  const res = CommandResult.completed(inv, 1, null, true, null);
+  const resultBytes = documentPayloadBytes(encodeDocumentPayload(commandResultDocument, res));
+  return { replyKey: resultKey(res.invocationId, res.seq), resultBytes };
+}
 ```
 
 See [`packages/thing-contract/src/`](../../packages/thing-contract/src/), [`packages/thing-contract/test/store.test.ts`](../../packages/thing-contract/test/store.test.ts), and [`packages/thing-contract/test/builders.ts`](../../packages/thing-contract/test/builders.ts) for full `SurfaceDocument`, `CommandInvocation`, and `AssetCatalog` TypeScript builders.
 
 ## Step 4: Dynamic lists (`Repeat`), reusable compositions (`Use`), and images (`AssetCatalog`)
 
-- **Dynamic lists (`RepeatNode`):** Point `collection` at either a `RecordsSource` (all records of a schema matching `key_prefix`) or a `CollectionSource::Member` (a list field inside a state record). Inside `template`, bind fields using `StateSource::Item`. Every item must produce a unique string or integer key at `key_member`. Working examples: [`crates/thing-testkit/fixtures/f01-swarm-dashboard.surface.cc`](../../crates/thing-testkit/fixtures/f01-swarm-dashboard.surface.cc) and [`packages/thing-contract/test/builders.ts`](../../packages/thing-contract/test/builders.ts).
-- **Reusable subtrees (`CompositionDocument` and `UseNode`):** Core compiles in two standard compositions under publisher `"thing.std"` at version `1`: `stat` (parameters `label: Text`, `value: Bind`) and `card` (parameters `title: Text`, `body: Slot`). You can also publish your own `CompositionDocument`s containing `ParamDecl` parameters and `SlotNode` insertion points; `thing-core` expands `Use` nodes by substituting parameters and prefixing child node IDs as `<use-id>/<body-node-id>` (nodes passed inside a `SlotArg` keep their caller IDs). Compositions cannot declare their own commands: pass a `CommandRef` parameter so the outer surface declares and handles the command. Working examples: [`crates/thing-testkit/fixtures/f09-composition-stack.surface.cc`](../../crates/thing-testkit/fixtures/f09-composition-stack.surface.cc) and [`crates/thing-testkit/src/fixture.rs`](../../crates/thing-testkit/src/fixture.rs).
-- **Images (`AssetCatalog`):** Publish an `AssetCatalog` mapping asset IDs to `uri`, `media_type`, `width`, and `height`, then point an `ImageNode` at `(catalog_id, asset_id)`. Core uses `width` and `height` during layout before the host loads or draws the texture at `uri`. Working example: [`crates/thing-testkit/fixtures/f03-input-target.surface.cc`](../../crates/thing-testkit/fixtures/f03-input-target.surface.cc).
+- **Dynamic lists (`RepeatNode`):** Point `collection` at either a `RecordsSource` (all records of a schema matching `key_prefix`) or a `CollectionSource::Member` (a list field inside a state record). Inside `template`, bind fields using `StateSource::Item`. Every item must produce a unique string or integer key at `key_member`. Working source examples: `swarm_dashboard()` in [`crates/thing-testkit/src/fixture.rs`](../../crates/thing-testkit/src/fixture.rs) and `fullSurface()` in [`packages/thing-contract/test/builders.ts`](../../packages/thing-contract/test/builders.ts).
+- **Reusable subtrees (`CompositionDocument` and `UseNode`):** Core compiles in two standard compositions under publisher `"thing.std"` at version `1`: `stat` (parameters `label: Text`, `value: Bind`) and `card` (parameters `title: Text`, `body: Slot`). You can also publish your own `CompositionDocument`s containing `ParamDecl` parameters and `SlotNode` insertion points; `thing-core` expands `Use` nodes by substituting parameters and prefixing child node IDs as `<use-id>/<body-node-id>` (nodes passed inside a `SlotArg` keep their caller IDs). Compositions cannot declare their own commands: pass a `CommandRef` parameter so the outer surface declares and handles the command. Working source examples: `composition_stack()` and `stack_card()` in [`crates/thing-testkit/src/fixture.rs`](../../crates/thing-testkit/src/fixture.rs).
+- **Images (`AssetCatalog`):** Publish an `AssetCatalog` mapping asset IDs to `uri`, `media_type`, `width`, and `height`, then point an `ImageNode` at `(catalog_id, asset_id)`. Core uses `width` and `height` during layout before the host loads or draws the texture at `uri`. Working source example: `input_target()` in [`crates/thing-testkit/src/fixture.rs`](../../crates/thing-testkit/src/fixture.rs).

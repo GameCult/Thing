@@ -5,7 +5,7 @@ Thing runs inside your terminal, window, or game loop through a **Host** that fe
 You can embed Thing in two ways:
 
 - **Path A (Rust):** Depend directly on `thing-core` and `thing-state` (for graphical pixel hosts or monospace terminal cell hosts).
-- **Path B (C / C++ / C# / Zig / game engines):** Link against the C99 shared or static library built from `thing-ffi` (`crates/thing-ffi/include/thing_ffi.h`).
+- **Path B (C / C++ / C# / Zig / game engines):** Link against the C99 shared (dynamic) library (`cdylib`) built from `thing-ffi` (`crates/thing-ffi/include/thing_ffi.h`).
 
 ## Path A: Rust host using `thing-core` and `thing-state`
 
@@ -14,6 +14,7 @@ You can embed Thing in two ways:
 In graphical mode (`Metrics::Pixels`), `PixelMeasure` shapes text using Parley 0.13 and **disables operating-system font discovery**. Register at least one TTF or OTF font file before creating `Core`. In terminal mode (`Metrics::Cells`), pass `Box::new(CellMeasure)`.
 
 ```rust
+use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
 use thing_contract::{CommandResult, ProviderId, RecordKey, SchemaId, SurfaceDocument};
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{Metrics, Run};
@@ -59,8 +60,6 @@ pub fn create_pixel_core(font_bytes: Vec<u8>) -> anyhow::Result<Core> {
 In `admit_contract`, `stored_at_rfc3339` sets the CultCache envelope timestamp (such as `"2026-01-01T00:00:00Z"`), and the fourth argument is a transport validation closure (`impl FnOnce(&Record) -> Result<(), String>`) run after decoding—passing `|_| Ok(())` accepts every record that validly decodes under the address's schema:
 
 ```rust
-use cultcache_rs::SchemaCatalogMember;
-
 pub fn load_records(
     store: &mut RecordStore,
     provider: &ProviderId,
@@ -103,21 +102,22 @@ To clear the screen later, call `core.clear_surface()`.
 On each tick or whenever OS events arrive, build `InputEvent` values for user actions and pass `Timestamp(now_ms)` in **Unix epoch milliseconds** (matching the UTC clock used for `issued_at`):
 
 ```rust
-// Example pointer click and typing events:
-let sample_events = vec![
-    InputEvent::PointerDown {
-        at: (120.0, 48.0),
-        button: PointerButton::Primary,
-        modifiers: Modifiers::default(),
-    },
-    InputEvent::PointerUp {
-        at: (120.0, 48.0),
-        button: PointerButton::Primary,
-        modifiers: Modifiers::default(),
-    },
-    InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers::default(), repeat: false },
-    InputEvent::Text("a".into()),
-];
+pub fn sample_events() -> Vec<InputEvent> {
+    vec![
+        InputEvent::PointerDown {
+            at: (120.0, 48.0),
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        },
+        InputEvent::PointerUp {
+            at: (120.0, 48.0),
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        },
+        InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers::default(), repeat: false },
+        InputEvent::Text("a".into()),
+    ]
+}
 
 pub fn step_frame(
     core: &mut Core,

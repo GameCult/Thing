@@ -6,7 +6,7 @@ This guide introduces every core concept in Thing and walks through a single exa
 
 Before looking at Thing's pieces, here are three foundational terms used throughout these guides:
 
-- **Retained UI tree:** A persistent hierarchy of UI elements (boxes, labels, buttons, inputs) kept in memory by the rendering engine. In Thing, the tree structure lives in `SurfaceDocument` while changing values live in separate state records, so updating data refreshes the affected controls without rebuilding the whole tree.
+- **Retained UI tree:** A persistent hierarchy of UI elements (boxes, labels, buttons, inputs) kept in memory by Core. In Thing, the tree structure lives in `SurfaceDocument` while changing values live in separate state records, so updating data refreshes the affected controls without rebuilding the whole tree.
 - **MessagePack:** A compact binary serialization format similar in purpose to JSON. Thing packs struct fields into numbered array positions (for example, `["Aria", "scout", 5]` in slots `[0]`, `[1]`, `[2]` without repeating field keys like `"Name"` or `"Class"` on every record) to stay compact.
 - **Logical pixels vs. device pixels:** Logical pixels measure UI size independent of monitor zoom, while device pixels are physical pixels on the display hardware. On a 200% DPI monitor (`scale = 2.0`), a box `100` logical pixels wide spans `200` physical device pixels.
 
@@ -84,7 +84,7 @@ The host forwards the `CommandInvocation` bytes from `FrameOutput.outbound` to t
 Inside the provider's handler for `"save_profile"`:
 1. It checks `invocation.captured` to extract `"Lyra"` and `"engineer"`.
 2. Suppose `"Lyra"` passes validation. The provider updates its own database / store so record `"hero-1"` now holds `{ Name: "Lyra", Class: "engineer" }`.
-3. It builds a `CommandResult` using the contract's `Completed` constructor with `seq = 1`, `source_version = Some(2)`, `clear_drafts = true`, and `effect = None`.
+3. It builds a `CommandResult` using the contract's `Completed` constructor with `seq = 1`, `source_version = 2`, `clear_drafts = true`, and no `effect`.
 
 ### Step 6: Host feeds the reply back into Core
 

@@ -26,18 +26,18 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
    - `AssetCatalog` (`gamecult.thing.asset_catalog.v1`): image metadata (`uri`, `width`, `height`, `media_type`) referenced by `Image` nodes.
 
 2. **`thing-state`:**
-   Provider data records (like a player profile or server metrics) use custom schemas defined by each provider. `thing-state` decodes those positional MessagePack arrays into named `StateValue` trees using the schema's published member rows, and holds both contract documents and decoded provider state inside `RecordStore`.
+   Provider data records (like a player profile or server metrics) use custom schemas defined by each provider. `thing-state` decodes those positional MessagePack arrays into named `StateValue` trees using the schema's published field-slot descriptors, and holds both contract documents and decoded provider state inside `RecordStore`.
 
 3. **`thing-core`:**
    The heart of Thing is a pure frame function (`Core::frame`) with zero threads, sockets, or system clock reads. Given incoming state changes, input events, a viewport size, a display scale factor, and the current timestamp, one call to `Core::frame` runs the pipeline:
    - **Resolve** expands `Use` compositions (including built-in `thing.std` components) and checks node ID uniqueness and command declarations.
-   - **Bind** evaluates data links (`Bind`), formats numbers/durations/timestamps/affixes, and stamps out `Repeat` list items.
+   - **Bind** evaluates data links (`Bind`), formats numbers, durations, timestamps, and prefixes/suffixes, and stamps out `Repeat` list items.
    - **Layout** solves Flexbox and Grid geometry and measures text or controls through a `Measure` trait (`PixelMeasure` for graphics, or `CellMeasure` for monospace terminals).
-   - **Input & Command** routes pointer clicks, dragging, scrolling, `Tab` focus traversal, grapheme-aware text editing, 100-step undo/redo, Input Method Editor (IME) preedit windows (used for East Asian and accented-character composition), dropdown chooser overlays, confirmation prompts, and command timeouts.
+   - **Input & Command** routes pointer and keyboard events, maintains focus, text editing (including Input Method Editor (IME) composition for East Asian and accented characters), and undo history, and manages the in-flight command lifecycle and timeouts.
    - **Render** emits a flat, ordered list of 9 `RenderCommand` variants plus optional IME, clipboard, diagnostic, and host effect outputs.
 
 4. **`thing-ffi`:**
-   A C99 shared and static library (`crates/thing-ffi/include/thing_ffi.h`) that bundles `Core` (configured in pixel mode with Parley text shaping), `RecordStore`, and sequential ID generation into an opaque `ThingHost*` handle. Languages such as C, C++, C#, Zig, or Rust game engines can embed Thing without writing Rust bindings for internal types.
+   A C99 shared (dynamic) library (`cdylib`, `crates/thing-ffi/include/thing_ffi.h`) that bundles `Core` (configured in pixel mode with Parley text shaping), `RecordStore`, and sequential ID generation into an opaque `ThingHost*` handle. Languages such as C, C++, C#, Zig, or Rust game engines can embed Thing without writing Rust bindings for internal types.
 
 5. **Thin hosts (`thing-tui` or your own app):**
    The host owns the OS window or terminal, reads the system clock, loads font files and image textures, fetches records over whatever storage or network layer it chooses, feeds those records into `StatePort` / `RecordStore` (or `thing_host_admit_*`), passes input events in, sends `outbound` `CommandInvocation`s to providers, and paints the resulting `RenderCommand`s.
@@ -72,7 +72,7 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
   `Core::frame` is a deterministic function of its inputs (`now`, `viewport`, `scale`, `events`, and `StatePort`). `PixelMeasure` shapes text using only the font bytes and variation axes (`wght`, `wdth`, `slnt`) you explicitly register, without scanning OS fonts. `CellMeasure` pins exact Unicode width and line-breaking tables so terminal layouts remain reproducible across operating systems.
 
 - **Core-owned focus, editing, drafts, and interaction state:**
-  Hosts never re-implement text caret math, multi-line selection, word-boundary cursor movement, undo/redo stacks, IME composition ranges, slider step snapping, `Select` dropdown overlays, scroll clamping, or modal focus trapping. `thing-core` maintains uncommitted user edits in `Drafts`, tracks in-flight commands per control, and tells the host whether it wants keyboard or pointer focus (`HostHints`).
+  Hosts never re-implement text caret math, multi-line selection, word-boundary cursor movement, undo/redo stacks, IME composition ranges, slider step snapping, dropdown chooser overlays, scroll clamping, or modal focus trapping. `thing-core` maintains uncommitted user edits in `Drafts`, tracks in-flight commands per control, and tells the host whether it wants keyboard or pointer focus (`HostHints`).
 
 - **Host-private rendering and transport:**
   `thing-core` has zero dependency on networking, windowing, GPUs, or filesystem I/O. It emits resolved literal RGBA colors and positioned `RenderCommand`s (including OpenType glyph IDs and baseline-relative coordinates in pixel mode, or sanitized cell runs in cell mode), leaving your host free to render with Direct2D, Vulkan, Metal, WebGL, Skia, or a terminal.

@@ -6,7 +6,7 @@ You do not need prior knowledge of GameCult internals or specialized UI engines 
 
 ## Prerequisites
 
-- **Required to run the demo and Rust examples:** A current Rust toolchain (`cargo` and `rustc`, supporting Rust edition 2024 as configured in [`Cargo.toml`](../../Cargo.toml)).
+- **Required to run the demo and Rust examples:** A current Rust toolchain (`cargo` and `rustc`, supporting Rust edition 2024 as configured in each crate's `Cargo.toml`, such as [`crates/thing-contract/Cargo.toml`](../../crates/thing-contract/Cargo.toml)).
 - **Required if building `thing-ffi`'s ABI test:** A C99 compiler named `cc` on your `PATH`.
 - **Optional (C# providers):** .NET SDK (`netstandard2.1` target for [`GameCult.Thing.Contract`](../../packages/GameCult.Thing.Contract), `net10.0` for tests) and a sibling `CultLib` checkout at `..\CultLib`.
 - **Optional (TypeScript providers):** Node.js 24+ and a sibling `CultLib` checkout at `..\..\..\CultLib\packages\cultcache-ts` relative to `packages/thing-contract`.
