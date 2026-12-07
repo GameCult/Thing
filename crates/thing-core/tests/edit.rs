@@ -1112,9 +1112,9 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let vp = viewport(metrics);
     let mut ids = SeqIds::new();
     let mut now = 0i64;
-    let mut step = |core: &mut Core, state: &mut MemState, events: Vec<InputEvent>| -> FrameOutput {
+    let mut step_vp = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, frame_vp: (f32, f32), events: Vec<InputEvent>| -> FrameOutput {
         now += 1;
-        core.frame(FrameInput { now: Timestamp(now), viewport: vp, scale, events }, Ports { state, ids: &mut ids })
+        core.frame(FrameInput { now: Timestamp(now), viewport: frame_vp, scale, events }, Ports { state, ids })
     };
 
     // Helper to obtain Placed.content of "field" from a MemState doc
@@ -1146,14 +1146,14 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_a1.put(&doc_a1.provider_id, &doc_a1);
     let mut core_a1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_a1.show(doc_a1.provider_id.clone(), RecordKey::new(doc_a1.record_key()));
-    step(&mut core_a1, &mut st_a1, vec![]);
+    step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![]);
     let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    let typed_a1 = step(&mut core_a1, &mut st_a1, vec![key(Key::Tab), InputEvent::Text(long.into())]);
+    let typed_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![key(Key::Tab), InputEvent::Text(long.into())]);
     assert!(text_origin_for(&typed_a1, &format!("OK{long}")).0 < content_a1.x);
-    let sub_a1 = step(&mut core_a1, &mut st_a1, vec![key(Key::Tab), key(Key::Enter)]);
+    let sub_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![key(Key::Tab), key(Key::Enter)]);
     assert_eq!(sub_a1.outbound.len(), 1);
     st_a1.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a1.outbound[0], seq(1), None, true, None));
-    let cleared_a1 = step(&mut core_a1, &mut st_a1, vec![]);
+    let cleared_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![]);
     let orig_a1 = text_origin_for(&cleared_a1, "OK");
     assert!(
         (orig_a1.0 - content_a1.x).abs() < 1e-4 && (orig_a1.1 - content_a1.y).abs() < 1e-4,
@@ -1169,11 +1169,11 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_a2.put(&doc_a2.provider_id, &doc_a2);
     let mut core_a2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_a2.show(doc_a2.provider_id.clone(), RecordKey::new(doc_a2.record_key()));
-    step(&mut core_a2, &mut st_a2, vec![]);
-    step(&mut core_a2, &mut st_a2, vec![key(Key::Tab), InputEvent::Text("\nl1\nl2\nl3\nl4\nl5".into())]);
-    let sub_a2 = step(&mut core_a2, &mut st_a2, vec![key(Key::Tab), key(Key::Enter)]);
+    step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![]);
+    step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![key(Key::Tab), InputEvent::Text("\nl1\nl2\nl3\nl4\nl5".into())]);
+    let sub_a2 = step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![key(Key::Tab), key(Key::Enter)]);
     st_a2.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a2.outbound[0], seq(2), None, true, None));
-    let cleared_a2 = step(&mut core_a2, &mut st_a2, vec![]);
+    let cleared_a2 = step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![]);
     let orig_a2 = text_origin_for(&cleared_a2, "top");
     assert!(
         (orig_a2.0 - content_a2.x).abs() < 1e-4 && (orig_a2.1 - content_a2.y).abs() < 1e-4,
@@ -1189,15 +1189,15 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_b1.put(&doc_b1.provider_id, &doc_b1);
     let mut core_b1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_b1.show(doc_b1.provider_id.clone(), RecordKey::new(doc_b1.record_key()));
-    step(&mut core_b1, &mut st_b1, vec![]);
-    let foc_b1 = step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]);
+    step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
+    let foc_b1 = step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![key(Key::Tab)]);
     assert!(text_origin_for(&foc_b1, long).0 < content_b1.x);
     // Move focus to submit button (unfocus field)
-    step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]);
+    step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![key(Key::Tab)]);
     let mut doc_b1_v2 = sized_input_with_submit_doc("field", "xy", false, 80.0, 48.0);
     doc_b1_v2.version = ver(2);
     st_b1.put(&doc_b1_v2.provider_id, &doc_b1_v2);
-    let shrunk_b1 = step(&mut core_b1, &mut st_b1, vec![]);
+    let shrunk_b1 = step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
     let orig_b1 = text_origin_for(&shrunk_b1, "xy");
     assert!(
         (orig_b1.0 - content_b1.x).abs() < 1e-4 && (orig_b1.1 - content_b1.y).abs() < 1e-4,
@@ -1206,16 +1206,15 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
         content_b1.y
     );
     // Shrink all the way to "" (empty) and then grow to "ab" while focus is cleared (None)
-    step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]); // focus wraps? Wait: 2 focusables, click background clears focus
-    step(&mut core_b1, &mut st_b1, vec![down((vp.0 - 1.0, vp.1 - 1.0))]);
+    step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![down((vp.0 - 1.0, vp.1 - 1.0))]);
     let mut doc_b1_v3 = sized_input_with_submit_doc("field", "", false, 80.0, 48.0);
     doc_b1_v3.version = ver(3);
     st_b1.put(&doc_b1_v3.provider_id, &doc_b1_v3);
-    step(&mut core_b1, &mut st_b1, vec![]);
+    step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
     let mut doc_b1_v4 = sized_input_with_submit_doc("field", "ab", false, 80.0, 48.0);
     doc_b1_v4.version = ver(4);
     st_b1.put(&doc_b1_v4.provider_id, &doc_b1_v4);
-    let restored_b1 = step(&mut core_b1, &mut st_b1, vec![]);
+    let restored_b1 = step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
     assert!((text_origin_for(&restored_b1, "ab").0 - content_b1.x).abs() < 1e-4);
 
     // (b2) Provider updates Initial to shorter text while unfocused (multiline)
@@ -1225,13 +1224,13 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_b2.put(&doc_b2.provider_id, &doc_b2);
     let mut core_b2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_b2.show(doc_b2.provider_id.clone(), RecordKey::new(doc_b2.record_key()));
-    step(&mut core_b2, &mut st_b2, vec![]);
+    step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![]);
     // Tab to field (scrolls to l5), then Tab to submit (unfocused), then shrink Initial to "ok"
-    step(&mut core_b2, &mut st_b2, vec![key(Key::Tab), key(Key::Tab)]);
+    step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![key(Key::Tab), key(Key::Tab)]);
     let mut doc_b2_v2 = sized_input_with_submit_doc("field", "ok", true, 120.0, 48.0);
     doc_b2_v2.version = ver(2);
     st_b2.put(&doc_b2_v2.provider_id, &doc_b2_v2);
-    let shrunk_b2 = step(&mut core_b2, &mut st_b2, vec![]);
+    let shrunk_b2 = step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![]);
     let orig_b2 = text_origin_for(&shrunk_b2, "ok");
     assert!(
         (orig_b2.0 - content_b2.x).abs() < 1e-4 && (orig_b2.1 - content_b2.y).abs() < 1e-4,
@@ -1256,20 +1255,11 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_c1.put(&doc_c1.provider_id, &doc_c1);
     let mut core_c1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_c1.show(doc_c1.provider_id.clone(), RecordKey::new(doc_c1.record_key()));
-    core_c1.frame(FrameInput { now: Timestamp(1), viewport: narrow_sl, scale, events: vec![] }, Ports { state: &mut st_c1, ids: &mut ids });
-    let foc_c1 = core_c1.frame(
-        FrameInput { now: Timestamp(2), viewport: narrow_sl, scale, events: vec![key(Key::Tab)] },
-        Ports { state: &mut st_c1, ids: &mut ids },
-    );
+    step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![]);
+    let foc_c1 = step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![key(Key::Tab)]);
     assert!(text_origin_for(&foc_c1, "0123456789ABCDEF").0 < narrow_content_c1.x);
-    core_c1.frame(
-        FrameInput { now: Timestamp(3), viewport: narrow_sl, scale, events: vec![key(Key::Tab)] },
-        Ports { state: &mut st_c1, ids: &mut ids },
-    );
-    let widened_c1 = core_c1.frame(
-        FrameInput { now: Timestamp(4), viewport: wide_sl, scale, events: vec![] },
-        Ports { state: &mut st_c1, ids: &mut ids },
-    );
+    step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![key(Key::Tab)]);
+    let widened_c1 = step_vp(&mut core_c1, &mut st_c1, &mut ids, wide_sl, vec![]);
     let orig_c1 = text_origin_for(&widened_c1, "0123456789ABCDEF");
     assert!(
         (orig_c1.0 - wide_content_c1.x).abs() < 1e-4,
@@ -1292,20 +1282,11 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_c2.put(&doc_c2.provider_id, &doc_c2);
     let mut core_c2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_c2.show(doc_c2.provider_id.clone(), RecordKey::new(doc_c2.record_key()));
-    core_c2.frame(FrameInput { now: Timestamp(1), viewport: narrow_ml, scale, events: vec![] }, Ports { state: &mut st_c2, ids: &mut ids });
-    let foc_c2 = core_c2.frame(
-        FrameInput { now: Timestamp(2), viewport: narrow_ml, scale, events: vec![key(Key::Tab)] },
-        Ports { state: &mut st_c2, ids: &mut ids },
-    );
+    step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![]);
+    let foc_c2 = step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![key(Key::Tab)]);
     assert!(!drawn_texts(&foc_c2).iter().any(|t| t == "l0"), "{metrics:?}@{scale}: l0 should be scrolled off at narrow height");
-    core_c2.frame(
-        FrameInput { now: Timestamp(3), viewport: narrow_ml, scale, events: vec![key(Key::Tab)] },
-        Ports { state: &mut st_c2, ids: &mut ids },
-    );
-    let widened_c2 = core_c2.frame(
-        FrameInput { now: Timestamp(4), viewport: wide_ml, scale, events: vec![] },
-        Ports { state: &mut st_c2, ids: &mut ids },
-    );
+    step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![key(Key::Tab)]);
+    let widened_c2 = step_vp(&mut core_c2, &mut st_c2, &mut ids, wide_ml, vec![]);
     let orig_c2 = text_origin_for(&widened_c2, "l0");
     assert!(
         (orig_c2.1 - wide_content_c2.y).abs() < 1e-4,
@@ -1320,13 +1301,13 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_d1.put(&doc_d1.provider_id, &doc_d1);
     let mut core_d1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_d1.show(doc_d1.provider_id.clone(), RecordKey::new(doc_d1.record_key()));
-    step(&mut core_d1, &mut st_d1, vec![]);
+    step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![]);
     let mut evs = vec![key(Key::Tab)];
     for _ in 0..12 {
         evs.push(key_mod(Key::Left, Modifiers { shift: true, ..mods() }));
     }
     evs.push(key(Key::Backspace));
-    let del_d1 = step(&mut core_d1, &mut st_d1, evs);
+    let del_d1 = step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, evs);
     assert!((text_origin_for(&del_d1, "0123").0 - content_d1.x).abs() < 1e-4);
 
     // Multiline focused delete: deleting bottom lines shrinks view.1 so remaining lines stay visible without dead air
@@ -1336,12 +1317,14 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     st_d2.put(&doc_d2.provider_id, &doc_d2);
     let mut core_d2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
     core_d2.show(doc_d2.provider_id.clone(), RecordKey::new(doc_d2.record_key()));
-    step(&mut core_d2, &mut st_d2, vec![]);
-    step(&mut core_d2, &mut st_d2, vec![key(Key::Tab)]);
+    step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![]);
+    step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![key(Key::Tab)]);
     // Delete all 6 lines down to just "l0" -> view.1 must snap back to 0 so "l0" sits at content.y
-    let del_d2 = step(
+    let del_d2 = step_vp(
         &mut core_d2,
         &mut st_d2,
+        &mut ids,
+        vp,
         vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }), InputEvent::Text("l0".into())],
     );
     assert!((text_origin_for(&del_d2, "l0").1 - content_d2.y).abs() < 1e-4);
@@ -1366,8 +1349,8 @@ fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_
         text_calls: Rc<Cell<usize>>,
     }
     impl Measure for CountingMeasure {
-        fn leaf(&mut self, leaf: &Leaf<'_>, c: &Constraint) -> (f32, f32) {
-            self.inner.leaf(leaf, c)
+        fn measure(&mut self, leaf: &Leaf<'_>, c: Constraint) -> (f32, f32) {
+            self.inner.measure(leaf, c)
         }
         fn text(&mut self, request: &TextRequest<'_>, width: f32) -> TextLayout {
             self.text_calls.set(self.text_calls.get() + 1);
