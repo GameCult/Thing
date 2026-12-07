@@ -8,7 +8,7 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, layout};
-use thing_core::port::{Address, Change, Ledger};
+use thing_core::port::{Address, Ledger};
 use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::text::CellMeasure;
@@ -326,7 +326,7 @@ fn history_bounds_and_lifecycle() {
         schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
         key: RecordKey::new(doc.record_key()),
     };
-    h_del.state.queue(Change::Delete(surf_addr));
+    h_del.state.delete(&surf_addr);
     h_del.frame(vec![]);
     let mut doc_reborn = single_input_doc("field", "fresh", false, InputKind::Text);
     doc_reborn.version = ver(2);
@@ -370,7 +370,7 @@ fn history_bounds_and_lifecycle() {
         b.enabled = lit_bool(false);
     }
     let mut kind_changed = surface(
-        indented("root", vec![disabled_btn, Node::Text(TextNode { common: common("second"), value: lit_text("b"), style: None })]),
+        indented("root", vec![disabled_btn, text("second", "b")]),
         vec![decl("go", &[])],
     );
     kind_changed.version = ver(2);
