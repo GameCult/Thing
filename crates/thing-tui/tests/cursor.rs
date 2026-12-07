@@ -144,12 +144,20 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
     let fixed_box = |id: &str, h: f64| {
         let mut s = style();
         s.size = size2(px(160.0), px(h));
+        s.margin = edges(px(0.0));
+        s.padding = edges(px(0.0));
+        s.gap = size2(px(0.0), px(0.0));
+        s.grow = 0.0;
+        s.justify_content = ContentAlign::Start;
         Node::Box(BoxNode { common: common(id), style: s, paint: plain_paint(), role: Role::Group, children: vec![] })
     };
     let mut pane_style = style();
     pane_style.size = size2(px(320.0), px(80.0)); // 40x5 cells
     pane_style.margin = edges(px(0.0));
     pane_style.padding = edges(px(0.0));
+    pane_style.gap = size2(px(0.0), px(0.0));
+    pane_style.grow = 0.0;
+    pane_style.justify_content = ContentAlign::Start;
     pane_style.overflow = Overflow::Scroll;
     let pane = Node::Box(BoxNode {
         common: common("pane"),
@@ -204,6 +212,10 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         paint(&out.commands, &mut screen);
         (out, screen)
     };
+
+    // Frame 0: initial draw before input routing
+    let (out0, _) = step(0, vec![]);
+    assert_eq!(out0.ime, None);
 
     // Frame 1: Tab focuses "field" -> Focus::reconcile reveals it inside 5-row pane
     let (out1, _) = step(1, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
