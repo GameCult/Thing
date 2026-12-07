@@ -52,6 +52,8 @@ impl Theme {
             ("thing.plot.mark", 0x7c9cffff),
             ("thing.focus", 0xb4befeff),
             ("thing.selection", 0x3b4261ff),
+            ("thing.caret", 0xeeeef4cc),
+            ("thing.composition", 0x7c9cff55),
         ]
         .into_iter()
         .map(|(name, hex)| (name.to_string(), rgba(hex)))

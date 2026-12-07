@@ -11,6 +11,7 @@ use super::command::RenderCommand;
 use crate::bind::{Bound, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
+use crate::input::{caret, edit};
 use crate::layout::{ControlForm, LaidControl, Measure, Metrics, Rect, TextRequest};
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
@@ -151,16 +152,78 @@ impl<'a> Painter<'a> {
         let id = &n.common.id;
         let inner = control.content;
         self.chrome(id, rect, control.form);
-        let initial = crate::input::shown(self.tree, self.input.session.drafts, id);
-        let (content, token) = if !initial.is_empty() {
-            (initial, "thing.text")
-        } else {
-            match self.shown_text(id, Field::Placeholder) {
-                Some(placeholder) => (placeholder, "thing.text.placeholder"),
-                None => return,
+        self.out.commands.push(RenderCommand::ClipPush { rect: inner, radius: 0.0 });
+        let disp = edit::display(self.tree, self.input.session.drafts, id);
+        let view = edit::view(self.tree, self.input.session.drafts, id);
+        let focused = self.input.session.focus.is_some_and(|focus| focus.window && focus.node == id);
+        if disp.text.is_empty() {
+            if let Some(placeholder) = self.shown_text(id, Field::Placeholder) {
+                self.draw_text(id, &placeholder, "thing.text.placeholder", n.multiline, if n.multiline { None } else { Some(1) }, inner, inner.h, text);
             }
-        };
-        self.draw_text(id, &content, token, n.multiline, if n.multiline { None } else { Some(1) }, inner, inner.h, text);
+            if focused {
+                let req = edit::request(id, n.multiline, &disp);
+                let layout = text.text(&req, inner.w);
+                let caret_w = caret::caret_width(self.input.metrics, self.input.scale);
+                if let Some(cbox) = caret::caret_box(&layout.lines, 0, caret_w) {
+                    let color = self.named(id, "thing.caret");
+                    self.out.commands.push(RenderCommand::FillRect {
+                        rect: Rect { x: inner.x, y: inner.y, w: cbox.w, h: cbox.h },
+                        radius: 0.0,
+                        color,
+                    });
+                }
+            }
+        } else {
+            let text_color = match self.input.theme.text.get("thing.text") {
+                Some(style) => style.color.clone(),
+                None => self.fault(id, "thing.text"),
+            };
+            let req = edit::request(id, n.multiline, &disp);
+            let layout = text.text(&req, inner.w);
+            let place = |r: Rect| Rect { x: inner.x + r.x - view.0, y: inner.y + r.y - view.1, w: r.w, h: r.h };
+            let visible_rect = |r: &Rect| r.y + r.h > view.1 && r.y < view.1 + inner.h;
+            if let Some((from, to)) = disp.selection {
+                let rects = caret::selection_rects(&layout.lines, from, to);
+                if !rects.is_empty() {
+                    let color = self.named(id, "thing.selection");
+                    for r in rects {
+                        if visible_rect(&r) {
+                            self.out.commands.push(RenderCommand::FillRect { rect: place(r), radius: 0.0, color: color.clone() });
+                        }
+                    }
+                }
+            }
+            for line in &layout.lines {
+                if line.y + line.height > view.1 && line.y < view.1 + inner.h {
+                    self.out.commands.push(RenderCommand::Text {
+                        origin: (inner.x - view.0, inner.y + line.y - view.1),
+                        run: line.run.clone(),
+                        color: text_color.clone(),
+                    });
+                }
+            }
+            if let Some((from, to)) = disp.composition {
+                let rects = caret::selection_rects(&layout.lines, from, to);
+                if !rects.is_empty() {
+                    let color = self.named(id, "thing.composition");
+                    for r in rects {
+                        if visible_rect(&r) {
+                            self.out.commands.push(RenderCommand::FillRect { rect: place(r), radius: 0.0, color: color.clone() });
+                        }
+                    }
+                }
+            }
+            if focused && disp.selection.is_none() {
+                let caret_w = caret::caret_width(self.input.metrics, self.input.scale);
+                if let Some(cbox) = caret::caret_box(&layout.lines, disp.caret, caret_w)
+                    && visible_rect(&cbox)
+                {
+                    let color = self.named(id, "thing.caret");
+                    self.out.commands.push(RenderCommand::FillRect { rect: place(cbox), radius: 0.0, color });
+                }
+            }
+        }
+        self.out.commands.push(RenderCommand::ClipPop);
     }
 
     pub(super) fn image(&mut self, n: &ImageNode, rect: Rect, text: &mut dyn Measure) {

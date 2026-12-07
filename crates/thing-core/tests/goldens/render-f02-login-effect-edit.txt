@@ -1,0 +1,11 @@
+surface thing:surface:provider.login.login viewport 800x600 scale 1 pixels
+stroke 2 2 796 24 r0 w1 #4a4a60ff
+clip-push 4 4 792 20 r0
+text 4 4 #eeeef4ff font0 size16 [97@0,0 108@8,0 105@16,0 12363@24,0]
+fill 28 4 8 16 r0 #7c9cff55
+fill 36 4 1 16 r0 #eeeef4cc
+clip-pop
+stroke 2 2 796 24 r0 w1 #b4befeff
+fill 2 34 796 16 r0 #2c2c3eff
+stroke 2 34 796 16 r0 w1 #4a4a60ff
+text 2 34 #eeeef4ff font0 size16 [83@0,0 105@8,0 103@16,0 110@24,0 32@32,0 105@40,0 110@48,0]

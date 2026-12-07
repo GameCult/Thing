@@ -1,6 +1,8 @@
 surface thing:surface:provider.login.login viewport 800x600 scale 1 pixels
 stroke 2 2 796 24 r0 w1 #4a4a60ff
+clip-push 4 4 792 20 r0
 text 4 4 #6e6e80ff font0 size16 [117@0,0 115@8,0 101@16,0 114@24,0 110@32,0 97@40,0 109@48,0 101@56,0]
+clip-pop
 fill 2 34 796 16 r0 #3a3a48ff
 stroke 2 34 796 16 r0 w1 #4a4a60ff
 text 2 34 #eeeef4ff font0 size16 [83@0,0 105@8,0 103@16,0 110@24,0 32@32,0 105@40,0 110@48,0]

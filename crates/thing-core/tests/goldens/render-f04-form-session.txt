@@ -6,4 +6,6 @@ fill 196 30 20 20 r0 #7c9cffff
 stroke 2 58 796 24 r0 w1 #4a4a60ff
 text 4 60 #eeeef4ff font0 size16 [76@0,0 105@8,0 103@16,0 104@24,0 116@32,0]
 stroke 2 90 796 24 r0 w1 #4a4a60ff
+clip-push 4 92 792 20 r0
 text 4 92 #eeeef4ff font0 size16 [57@0,0 57@8,0 57@16,0 57@24,0]
+clip-pop

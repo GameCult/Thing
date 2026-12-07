@@ -11,6 +11,28 @@ pub struct FixedMeasure {
     cells: bool,
 }
 
+struct Paragraph<'a> {
+    start: usize,
+    content: &'a str,
+    end: usize,
+}
+
+fn paragraphs(text: &str) -> Vec<Paragraph<'_>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (idx, _) in text.match_indices('\n') {
+        let end = idx + 1;
+        if end < text.len() {
+            out.push(Paragraph { start: from, content: &text[from..idx], end });
+            from = end;
+        }
+    }
+    let rest = &text[from..];
+    let content = rest.strip_suffix('\n').unwrap_or(rest);
+    out.push(Paragraph { start: from, content, end: text.len() });
+    out
+}
+
 impl FixedMeasure {
     pub fn pixels() -> Self {
         Self { cells: false }
@@ -26,47 +48,94 @@ impl FixedMeasure {
             Bound::Text(text) => text.as_str(),
             _ => "",
         };
-        let chars = text.chars().count() as f32;
+        let paras = paragraphs(text);
         let room = c.known[0].map(Avail::Definite).unwrap_or(c.available[0]);
         let (width, lines) = match (wrap, room) {
             (true, Avail::Definite(w)) => {
                 let capacity = (w / cw).floor().max(1.0);
-                (chars.min(capacity), (chars / capacity).ceil().max(1.0))
+                let width = paras
+                    .iter()
+                    .map(|p| (p.content.chars().count() as f32).min(capacity))
+                    .fold(0.0_f32, f32::max);
+                let lines = paras
+                    .iter()
+                    .map(|p| ((p.content.chars().count() as f32) / capacity).ceil().max(1.0))
+                    .sum();
+                (width, lines)
             }
             (true, Avail::MinContent) => {
                 let word = text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0) as f32;
-                (word, (chars / word.max(1.0)).ceil().max(1.0))
+                let lines = paras
+                    .iter()
+                    .map(|p| ((p.content.chars().count() as f32) / word.max(1.0)).ceil().max(1.0))
+                    .sum();
+                (word, lines)
             }
-            _ => (chars, 1.0),
+            _ => {
+                let width = paras
+                    .iter()
+                    .map(|p| p.content.chars().count() as f32)
+                    .fold(0.0_f32, f32::max);
+                (width, paras.len() as f32)
+            }
         };
         let lines = max_lines.map_or(lines, |cap| lines.min(cap as f32));
         (width * cw, lines * ch)
     }
 }
 
+struct MeasuredLine {
+    text: String,
+    source: (u32, u32),
+    content_end: u32,
+    para_end: Option<u32>,
+}
+
 impl FixedMeasure {
     /// The lines a text breaks into at `width`, with their UTF-8 byte ranges in `request.text`:
     /// the chunks `text` sizes its height for, so the measure and the layout of one Text leaf agree.
-    fn lines(&self, request: &TextRequest, width: f32) -> Vec<(String, (u32, u32))> {
+    fn lines(&self, request: &TextRequest, width: f32) -> Vec<MeasuredLine> {
         let cw = if self.cells { 1.0 } else { 8.0 };
         let capacity = (width / cw).floor().max(1.0) as usize;
-        let mut lines: Vec<(String, (u32, u32))> = if request.wrap {
-            let chars: Vec<(usize, char)> = request.text.char_indices().collect();
-            let len = request.text.len() as u32;
-            chars
-                .chunks(capacity)
-                .enumerate()
-                .map(|(i, chunk)| {
-                    let start = chunk[0].0 as u32;
-                    let end = chars.get((i + 1) * capacity).map_or(len, |&(b, _)| b as u32);
-                    (chunk.iter().map(|&(_, c)| c).collect(), (start, end))
-                })
-                .collect()
-        } else {
-            vec![(request.text.to_string(), (0, request.text.len() as u32))]
-        };
-        if lines.is_empty() {
-            lines.push((String::new(), (0, 0)));
+        let mut lines = Vec::new();
+        for p in paragraphs(request.text) {
+            let content_end = (p.start + p.content.len()) as u32;
+            let para_end = p.end as u32;
+            if request.wrap {
+                let chars: Vec<(usize, char)> = p.content.char_indices().collect();
+                if chars.is_empty() {
+                    lines.push(MeasuredLine {
+                        text: String::new(),
+                        source: (p.start as u32, para_end),
+                        content_end,
+                        para_end: Some(para_end),
+                    });
+                } else {
+                    let num_chunks = chars.len().div_ceil(capacity);
+                    for (i, chunk) in chars.chunks(capacity).enumerate() {
+                        let start = (p.start + chunk[0].0) as u32;
+                        let is_last = i + 1 == num_chunks;
+                        let end = if is_last {
+                            para_end
+                        } else {
+                            (p.start + chars[(i + 1) * capacity].0) as u32
+                        };
+                        lines.push(MeasuredLine {
+                            text: chunk.iter().map(|&(_, c)| c).collect(),
+                            source: (start, end),
+                            content_end,
+                            para_end: is_last.then_some(para_end),
+                        });
+                    }
+                }
+            } else {
+                lines.push(MeasuredLine {
+                    text: p.content.to_string(),
+                    source: (p.start as u32, para_end),
+                    content_end,
+                    para_end: Some(para_end),
+                });
+            }
         }
         if let Some(cap) = request.max_lines {
             lines.truncate(cap as usize);
@@ -79,20 +148,24 @@ impl Measure for FixedMeasure {
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
         let (cw, height) = if self.cells { (1.0, 1.0) } else { (8.0, 16.0) };
         let lines = self.lines(request, width);
-        let text_len = request.text.len() as u32;
         TextLayout {
             lines: lines
                 .into_iter()
                 .enumerate()
-                .map(|(row, (line, source))| {
+                .map(|(row, line)| {
                     let stops = if request.geometry {
                         let mut stops: Vec<Stop> = line
+                            .text
                             .char_indices()
                             .enumerate()
-                            .map(|(col, (rel, _))| Stop { byte: source.0 + rel as u32, x: cw * col as f32 })
+                            .map(|(col, (rel, _))| Stop { byte: line.source.0 + rel as u32, x: cw * col as f32 })
                             .collect();
-                        if source.1 == text_len {
-                            stops.push(Stop { byte: source.1, x: cw * line.chars().count() as f32 });
+                        if let Some(pe) = line.para_end {
+                            let end_x = cw * line.text.chars().count() as f32;
+                            stops.push(Stop { byte: line.content_end, x: end_x });
+                            if pe > line.content_end {
+                                stops.push(Stop { byte: pe, x: end_x });
+                            }
                         }
                         stops
                     } else {
@@ -102,16 +175,17 @@ impl Measure for FixedMeasure {
                         y: row as f32 * height,
                         height,
                         run: if self.cells {
-                            Run::Cells { text: CellText::new(&line), style: CellStyle::default() }
+                            Run::Cells { text: CellText::new(&line.text), style: CellStyle::default() }
                         } else {
                             let glyphs = line
+                                .text
                                 .chars()
                                 .enumerate()
                                 .map(|(column, c)| Glyph { id: c as u32, x: 8.0 * column as f32, y: 0.0 })
                                 .collect();
                             Run::Glyphs { font: FontId(0), size: 16.0, glyphs }
                         },
-                        source,
+                        source: line.source,
                         stops,
                     }
                 })

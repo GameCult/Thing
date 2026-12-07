@@ -15,7 +15,7 @@ use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};
 use crate::command::{Activation, ActivationKind, Commands};
 use crate::diagnostic::Diagnostic;
-use crate::layout::{LaidTree, Metrics, Rect};
+use crate::layout::{LaidTree, Measure, Metrics, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
 use crate::render::{FocusView, Rendered, ScrollOffsets, clamp, device_scale};
 use crate::time::Timestamp;
@@ -40,7 +40,7 @@ impl Seen<'_> {
     }
 }
 
-/// The owners an event writes through: activation, drafts and scroll positions.
+/// The owners an event writes through: activation, drafts, scroll positions, and text measurement.
 pub(crate) struct Owners<'a> {
     pub(crate) commands: &'a mut Commands,
     pub(crate) drafts: &'a mut Drafts,
@@ -48,6 +48,7 @@ pub(crate) struct Owners<'a> {
     pub(crate) ids: &'a mut dyn IdSource,
     pub(crate) port: &'a mut dyn StatePort,
     pub(crate) ledger: &'a mut Ledger,
+    pub(crate) measure: &'a mut dyn Measure,
 }
 
 /// The one press in progress. A Slider's press also holds the draft it replaced, so a cancel can put it back.

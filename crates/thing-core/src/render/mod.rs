@@ -35,11 +35,13 @@ pub struct RenderInput<'a> {
     pub session: Session<'a>,
 }
 
-/// What render draws of keyboard focus: the focused laid node and whether its ring shows.
+/// What render draws of keyboard focus: the focused laid node, whether its ring shows, and
+/// whether the host window has focus (so pointer-focused inputs draw a caret without a focus ring).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusView<'a> {
     pub node: &'a NodeId,
     pub visible: bool,
+    pub window: bool,
 }
 
 /// What the user has done that the documents and state do not say: the drafts that draw over bound
@@ -68,12 +70,14 @@ impl<'a> Session<'a> {
 }
 
 /// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
-/// `visible` is `rect` cut by the clips open around it, `None` when nothing of it shows.
+/// `visible` is `rect` cut by the clips open around it, `None` when nothing of it shows;
+/// `content` is a laid control's logical content box (`None` for non-controls and Slider).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub id: NodeId,
     pub rect: Rect,
     pub visible: Option<Rect>,
+    pub content: Option<Rect>,
 }
 
 /// The frame: commands in paint order, `placed` in the same order, and the diagnostics of the
@@ -231,10 +235,10 @@ impl<'a> Painter<'a> {
 
         let rect = self.logical(laid.rect, shift);
         let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
-        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible });
+        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift), ..c });
+        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content) });
         self.stack.push(i);
         let Some(node) = node else { return };
-        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift), ..c });
         self.paint(node, rect, control, text);
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
@@ -242,7 +246,7 @@ impl<'a> Painter<'a> {
             self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
         }
         // Focus ring: after its own paint (and mark ring), before its children and own clip.
-        if self.input.session.focus.is_some_and(|focus| focus.visible && focus.node == &laid.id) {
+        if self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && focus.node == &laid.id) {
             let ring = match (laid.max_scroll, laid.clip) {
                 (Some(_), Some(padding)) => self.logical(padding, shift),
                 _ => rect,

@@ -2,11 +2,14 @@
 //! No text copy lives here: `shown` reads `Drafts` over bound `Initial`, and `apply` mutates an
 //! `Edit` row (selection and composition) while returning any replacement text for `Drafts`.
 
-use thing_contract::{InputValue, NodeId, TextValue};
+use thing_contract::{InputValue, Node, NodeId, TextValue};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::caret;
 use super::drafts::{Compose, Drafts, Edit, current};
 use crate::bind::{Bound, BoundTree, Field};
+use crate::layout::{Measure, Metrics, TextRequest};
+use crate::render::Rendered;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dir {
@@ -18,8 +21,22 @@ pub(crate) enum Dir {
 pub(crate) enum Unit {
     Cluster,
     Word,
-    LineEdge,
     Document,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VisualMove {
+    LineEdge(Dir),
+    Lines(isize),
+    Page(isize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Display {
+    pub(crate) text: String,
+    pub(crate) caret: usize,
+    pub(crate) selection: Option<(usize, usize)>,
+    pub(crate) composition: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,24 +148,12 @@ fn next_word(text: &str, pos: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn line_start(text: &str, pos: usize) -> usize {
-    let start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
-    clamp_boundary(text, start as u32)
-}
-
-fn line_end(text: &str, pos: usize) -> usize {
-    let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
-    clamp_boundary(text, end as u32)
-}
-
 fn move_target(text: &str, pos: usize, unit: Unit, dir: Dir) -> usize {
     match (unit, dir) {
         (Unit::Cluster, Dir::Backward) => prev_cluster(text, pos),
         (Unit::Cluster, Dir::Forward) => next_cluster(text, pos),
         (Unit::Word, Dir::Backward) => prev_word(text, pos),
         (Unit::Word, Dir::Forward) => next_word(text, pos),
-        (Unit::LineEdge, Dir::Backward) => line_start(text, pos),
-        (Unit::LineEdge, Dir::Forward) => line_end(text, pos),
         (Unit::Document, Dir::Backward) => 0,
         (Unit::Document, Dir::Forward) => text.len(),
     }
@@ -164,6 +169,7 @@ fn delete_range(text: &str, start: usize, end: usize) -> String {
 /// Apply one editing operation against `text`, updating `edit` in place.
 /// Returns `Some(new_text)` only when the committed text changed.
 pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
+    edit.goal_x = None;
     let anchor = clamp_boundary(text, edit.anchor);
     let focus = clamp_boundary(text, edit.focus);
     let (sel_start, sel_end) = (anchor.min(focus), anchor.max(focus));
@@ -279,13 +285,169 @@ pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, raw:
     let surface = tree.resolved().document().record_key();
     if raw.is_empty() {
         drafts.end_compose(&surface, node);
+        if let Some(edit) = drafts.edit_mut(&surface, node) {
+            edit.goal_x = None;
+        }
         return;
     }
     let text = shown(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
     let cursor = cursor.map(|(a, b)| (clamp_boundary(raw, a) as u32, clamp_boundary(raw, b) as u32));
     edit.compose = Some(Compose { text: raw.to_string(), cursor });
+    edit.goal_x = None;
     drafts.set_edit(&surface, node, Some(edit));
+}
+
+/// The single display builder for `TextInput`: reads `shown`, splices active `Edit.compose` at
+/// `sel_start`, and maps `Edit` offsets into display byte offsets so selection and composition spans
+/// never collide.
+pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) -> Display {
+    let text = shown(tree, drafts, node);
+    let surface = tree.resolved().document().record_key();
+    let edit = drafts.and_then(|d| d.edit(&surface, node)).cloned().unwrap_or_else(|| Edit::at_end(&text));
+    let anchor = clamp_boundary(&text, edit.anchor);
+    let focus = clamp_boundary(&text, edit.focus);
+    let (sel_start, sel_end) = (anchor.min(focus), anchor.max(focus));
+    match &edit.compose {
+        Some(c) if !c.text.is_empty() => {
+            let splice = sel_start;
+            let preedit_len = c.text.len();
+            let mut out = String::with_capacity(text.len() + preedit_len);
+            out.push_str(&text[..splice]);
+            out.push_str(&c.text);
+            out.push_str(&text[splice..]);
+            let composition = Some((splice, splice + preedit_len));
+            let selection = (sel_start != sel_end).then_some((sel_start + preedit_len, sel_end + preedit_len));
+            let caret = c.cursor.map_or(splice + preedit_len, |(_, b)| splice + clamp_boundary(&c.text, b));
+            Display { text: out, caret, selection, composition }
+        }
+        _ => {
+            let selection = (sel_start != sel_end).then_some((sel_start, sel_end));
+            Display { text, caret: focus, selection, composition: None }
+        }
+    }
+}
+
+pub(crate) fn view(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) -> (f32, f32) {
+    let surface = tree.resolved().document().record_key();
+    drafts.and_then(|d| d.edit(&surface, node)).map_or((0.0, 0.0), |e| e.view)
+}
+
+/// The single `TextRequest` builder for `TextInput` rendering, reveal, and visual key moves.
+pub(crate) fn request<'a>(node: &'a NodeId, multiline: bool, disp: &'a Display) -> TextRequest<'a> {
+    TextRequest {
+        node,
+        text: &disp.text,
+        style_token: "thing.text",
+        wrap: multiline,
+        max_lines: if multiline { None } else { Some(1) },
+        geometry: true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn move_visual(
+    tree: &BoundTree,
+    rendered: &Rendered,
+    drafts: &mut Drafts,
+    node: &NodeId,
+    multiline: bool,
+    mv: VisualMove,
+    extend: bool,
+    measure: &mut dyn Measure,
+) {
+    let Some(content) = rendered.placed.iter().find(|p| &p.id == node).and_then(|p| p.content) else {
+        return;
+    };
+    let surface = tree.resolved().document().record_key();
+    let text = shown(tree, Some(drafts), node);
+    let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
+    let anchor = clamp_boundary(&text, edit.anchor);
+    let focus = clamp_boundary(&text, edit.focus);
+    let disp = display(tree, Some(drafts), node);
+    let req = request(node, multiline, &disp);
+    let layout = measure.text(&req, content.w);
+    let next_focus = match mv {
+        VisualMove::LineEdge(dir) => {
+            edit.goal_x = None;
+            caret::line_edge(&layout.lines, focus, dir)
+        }
+        VisualMove::Lines(delta) => {
+            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, focus, 0.0).map_or(0.0, |r| r.x));
+            edit.goal_x = Some(gx);
+            caret::step_line(&layout.lines, focus, delta, gx)
+        }
+        VisualMove::Page(sign) => {
+            let gx = edit.goal_x.unwrap_or_else(|| caret::caret_box(&layout.lines, focus, 0.0).map_or(0.0, |r| r.x));
+            edit.goal_x = Some(gx);
+            let line_h = layout.lines.first().map_or(1.0, |l| l.height);
+            let step = if line_h > 0.0 { (content.h / line_h).floor().max(1.0) as isize } else { 1 };
+            caret::step_line(&layout.lines, focus, step * sign, gx)
+        }
+    };
+    let next = clamp_boundary(&text, next_focus as u32) as u32;
+    if extend {
+        edit.anchor = anchor as u32;
+        edit.focus = next;
+    } else {
+        edit.anchor = next;
+        edit.focus = next;
+    }
+    drafts.set_edit(&surface, node, Some(edit));
+}
+
+/// Reconcile `Edit.view` across laid `TextInput`s after rendering: reveal the focused caret (if
+/// any) and clamp every non-zero `Edit.view` to `[0, max_view]` so shrunk text or widened
+/// viewports never leave stale scroll offsets on focused or unfocused inputs.
+/// Returns `true` only when at least one `Edit.view` changed.
+pub(crate) fn reconcile_views(
+    tree: &BoundTree,
+    rendered: &Rendered,
+    drafts: &mut Drafts,
+    focused: Option<&NodeId>,
+    metrics: Metrics,
+    scale: f32,
+    measure: &mut dyn Measure,
+) -> bool {
+    let surface = tree.resolved().document().record_key();
+    let caret_w = caret::caret_width(metrics, scale);
+    let mut changed = false;
+    for placed in &rendered.placed {
+        let Some(content) = placed.content else { continue };
+        let is_focused = focused == Some(&placed.id);
+        let existing = drafts.edit(&surface, &placed.id);
+        if !is_focused && existing.is_none_or(|e| e.view == (0.0, 0.0)) {
+            continue;
+        }
+        let Some(Node::TextInput(ti)) = tree.index().get(&placed.id).copied() else {
+            continue;
+        };
+        let disp = display(tree, Some(drafts), &placed.id);
+        let req = request(&placed.id, ti.multiline, &disp);
+        let layout = measure.text(&req, content.w);
+        let max = caret::max_view(&layout.lines, (content.w, content.h), caret_w);
+        let mut edit = existing
+            .cloned()
+            .unwrap_or_else(|| Edit::at_end(&shown(tree, Some(drafts), &placed.id)));
+        let target = if is_focused {
+            match caret::caret_box(&layout.lines, disp.caret, caret_w) {
+                Some(cbox) => caret::reveal(edit.view, cbox, (content.w, content.h)),
+                None => edit.view,
+            }
+        } else {
+            edit.view
+        };
+        let next = (
+            target.0.clamp(0.0, max.0),
+            if ti.multiline { target.1.clamp(0.0, max.1) } else { 0.0 },
+        );
+        if next != edit.view {
+            edit.view = next;
+            drafts.set_edit(&surface, &placed.id, Some(edit));
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -297,7 +459,7 @@ mod tests {
     use super::*;
 
     fn edit_at(anchor: u32, focus: u32) -> Edit {
-        Edit { anchor, focus, compose: None }
+        Edit { anchor, focus, compose: None, view: (0.0, 0.0), goal_x: None }
     }
 
     #[test]
@@ -431,18 +593,102 @@ mod tests {
     }
 
     #[test]
-    fn line_and_document_edges() {
+    fn document_edges() {
         let text = "one\ntwo\nthree";
         let mut edit = edit_at(5, 5); // inside "two"
-        apply(text, &mut edit, Op::Move { unit: Unit::LineEdge, dir: Dir::Backward, extend: false });
-        assert_eq!(edit, edit_at(4, 4));
-        apply(text, &mut edit, Op::Move { unit: Unit::LineEdge, dir: Dir::Forward, extend: false });
-        assert_eq!(edit, edit_at(7, 7));
-
         apply(text, &mut edit, Op::Move { unit: Unit::Document, dir: Dir::Forward, extend: true });
-        assert_eq!(edit, edit_at(7, 13));
+        assert_eq!(edit, edit_at(5, 13));
         apply(text, &mut edit, Op::Move { unit: Unit::Document, dir: Dir::Backward, extend: false });
         assert_eq!(edit, edit_at(0, 0));
+    }
+
+    #[test]
+    fn display_splices_compose_and_separates_selection() {
+        use crate::bind::Binder;
+        use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
+        use crate::resolve::{Limits, resolve};
+        use thing_contract::{
+            BoxNode, CommandDecl, CommandId, CommandIdRef, CommandRef, InputKind, Node,
+            NodeCommon, Paint, ProviderId, Role, SchemaId, SurfaceDocument, TextInputNode,
+            TextLiteral, TextSource,
+        };
+        use thing_testkit::build::{lit_bool, seg, style, ver};
+
+        struct EmptyPort;
+        impl StatePort for EmptyPort {
+            fn read(&self, _: &Address) -> Lookup { Lookup::Absent }
+            fn list(&self, _: &Prefix) -> Vec<Lookup> { Vec::new() }
+            fn subscribe(&mut self, _: Interest) -> SubscriptionId { SubscriptionId(0) }
+            fn unsubscribe(&mut self, _: SubscriptionId) {}
+            fn drain(&mut self) -> Vec<Change> { Vec::new() }
+        }
+
+        let nid = NodeId::new("field");
+        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None };
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("p.disp"),
+            label: seg("s"),
+            version: ver(1),
+            title: "t".into(),
+            root: Node::Box(BoxNode {
+                common: common_of(NodeId::new("root")),
+                style: style(),
+                paint: Paint { background: None, border: None, radius: 0.0 },
+                role: Role::Group,
+                children: vec![Node::TextInput(TextInputNode {
+                    common: common_of(nid.clone()),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: TextSource::Literal(TextLiteral { value: String::new() }),
+                    initial: TextSource::Literal(TextLiteral { value: "abcd".into() }),
+                    submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
+                })],
+            }),
+            commands: vec![CommandDecl {
+                id: CommandId::new("go"),
+                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
+        };
+        let mut port = EmptyPort;
+        let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
+        let mut binder = Binder::new(Limits::default());
+        binder.bind(resolved, &mut port, &mut Ledger::new());
+        let tree = binder.tree(&doc.record_key()).unwrap();
+        let surface = tree.resolved().document().record_key();
+
+        let mut drafts = Drafts::new();
+        // Default Edit at end
+        let d0 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(d0, Display { text: "abcd".into(), caret: 4, selection: None, composition: None });
+
+        // Collapsed caret at 2 with compose "か" and cursor None -> caret at end of preedit (5)
+        drafts.set_edit(&surface, &nid, Some(edit_at(2, 2)));
+        compose(&tree, &mut drafts, &nid, "か", None);
+        let d1 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(d1, Display { text: "abかcd".into(), caret: 5, selection: None, composition: Some((2, 5)) });
+
+        // Collapsed caret at 2 with cursor inside preedit
+        compose(&tree, &mut drafts, &nid, "漢", Some((0, 0)));
+        let d2 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(d2, Display { text: "ab漢cd".into(), caret: 2, selection: None, composition: Some((2, 5)) });
+
+        // Non-empty selection "bc" (1..3) with compose "漢" -> composition (1,4), selection (4,6), no collision
+        drafts.set_edit(&surface, &nid, Some(edit_at(1, 3)));
+        compose(&tree, &mut drafts, &nid, "漢", Some((3, 3)));
+        let d3 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(
+            d3,
+            Display { text: "a漢bcd".into(), caret: 4, selection: Some((4, 6)), composition: Some((1, 4)) }
+        );
+
+        // Empty compose stored on Edit emits no composition span
+        let mut empty_comp = edit_at(1, 3);
+        empty_comp.compose = Some(Compose { text: String::new(), cursor: None });
+        drafts.set_edit(&surface, &nid, Some(empty_comp));
+        let d4 = display(&tree, Some(&drafts), &nid);
+        assert_eq!(d4, Display { text: "abcd".into(), caret: 3, selection: Some((1, 3)), composition: None });
     }
 
     #[test]

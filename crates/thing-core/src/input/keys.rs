@@ -5,7 +5,7 @@ use thing_contract::{InputValue, Node, NodeId, NumberValue};
 
 use super::chooser;
 use super::drafts::current;
-use super::edit::{self, Dir, Op, Unit};
+use super::edit::{self, Dir, Op, Unit, VisualMove};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
@@ -185,6 +185,20 @@ fn text_input_key(
         edit::apply_on_node(seen.tree, owners.drafts, focused, Op::Insert("\n"));
         return Some(Vec::new());
     }
+    let visual = match key {
+        Key::Home if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => Some(VisualMove::LineEdge(Dir::Backward)),
+        Key::End if !modifiers.ctrl && !modifiers.alt && !modifiers.meta => Some(VisualMove::LineEdge(Dir::Forward)),
+        Key::Up if multiline && !has_cmd_mod => Some(VisualMove::Lines(-1)),
+        Key::Down if multiline && !has_cmd_mod => Some(VisualMove::Lines(1)),
+        Key::PageUp if multiline && !has_cmd_mod => Some(VisualMove::Page(-1)),
+        Key::PageDown if multiline && !has_cmd_mod => Some(VisualMove::Page(1)),
+        _ => None,
+    };
+    if let Some(mv) = visual {
+        focus.show_visible();
+        edit::move_visual(seen.tree, seen.rendered, owners.drafts, focused, multiline, mv, modifiers.shift, owners.measure);
+        return Some(Vec::new());
+    }
     let op = match key {
         Key::Char('a' | 'A') if (modifiers.ctrl || modifiers.meta) && !modifiers.alt => Op::SelectAll,
         Key::Backspace if !modifiers.meta => Op::Backspace { word: modifiers.ctrl || modifiers.alt },
@@ -199,13 +213,13 @@ fn text_input_key(
             dir: Dir::Forward,
             extend: modifiers.shift,
         },
-        Key::Home if !modifiers.alt && !modifiers.meta => Op::Move {
-            unit: if modifiers.ctrl { Unit::Document } else { Unit::LineEdge },
+        Key::Home if modifiers.ctrl && !modifiers.alt && !modifiers.meta => Op::Move {
+            unit: Unit::Document,
             dir: Dir::Backward,
             extend: modifiers.shift,
         },
-        Key::End if !modifiers.alt && !modifiers.meta => Op::Move {
-            unit: if modifiers.ctrl { Unit::Document } else { Unit::LineEdge },
+        Key::End if modifiers.ctrl && !modifiers.alt && !modifiers.meta => Op::Move {
+            unit: Unit::Document,
             dir: Dir::Forward,
             extend: modifiers.shift,
         },

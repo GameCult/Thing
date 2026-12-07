@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::input::{Drafts, Input, InputEvent, Owners, Seen};
+use crate::input::{Drafts, Input, InputEvent, Owners, Seen, edit};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, render};
@@ -246,7 +246,7 @@ impl Core {
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return said };
         let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
         let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
-        let mut owners = Owners { commands: &mut self.commands, drafts: &mut self.drafts, scroll: &mut self.scroll, ids, port, ledger: &mut self.ledger };
+        let mut owners = Owners { commands: &mut self.commands, drafts: &mut self.drafts, scroll: &mut self.scroll, ids, port, ledger: &mut self.ledger, measure: self.measure.as_mut() };
         for event in events {
             said.extend(self.input.event(event, &seen, &mut owners, now));
         }
@@ -361,7 +361,20 @@ impl Core {
         let states = self.commands.view(address.key.as_str());
         let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
         let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
-        let rendered = render(active, &laid, &input, self.measure.as_mut());
+        let mut rendered = render(active, &laid, &input, self.measure.as_mut());
+        if edit::reconcile_views(
+            active,
+            &rendered,
+            &mut self.drafts,
+            self.input.focus_view().map(|f| f.node),
+            self.metrics,
+            scale,
+            self.measure.as_mut(),
+        ) {
+            let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
+            let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
+            rendered = render(active, &laid, &input, self.measure.as_mut());
+        }
         diagnostics.extend(rendered.diagnostics.iter().cloned());
         let commands = rendered.commands.clone();
         self.last = Some((drawn_tree, laid, rendered));
