@@ -14,4 +14,4 @@ pub mod text;
 pub mod theme;
 pub mod time;
 
-pub use frame::{Config, Core, FrameInput, FrameOutput, Ports};
+pub use frame::{Config, Core, CursorShape, FrameInput, FrameOutput, HostHints, Ports};

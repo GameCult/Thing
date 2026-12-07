@@ -9,8 +9,32 @@ use std::collections::HashMap;
 
 use thing_contract::{Node, NodeId};
 
+use super::pointer::Press;
+use super::session::SessionOverlay;
+use crate::bind::{Bound, BoundTree, Field};
+use crate::command::Commands;
 use crate::layout::{LaidTree, Rect};
-use crate::render::Rendered;
+use crate::render::{FocusView, Rendered};
+
+/// The pointer cursor shape core asks the host to display.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorShape {
+    #[default]
+    Default = 0,
+    Pointer = 1,
+    Text = 2,
+    EwResize = 3,
+    NsResize = 4,
+}
+
+/// Host input-routing and cursor hints derived from the last drawn frame and live input state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostHints {
+    pub wants_pointer: bool,
+    pub wants_keyboard: bool,
+    pub cursor_shape: CursorShape,
+}
 
 /// What a press can activate: a control, or a modal's scrim (its dismissal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,14 +111,8 @@ pub(super) fn control_of(node: &Node) -> Option<Control> {
     }
 }
 
-/// The node `point` activates: the nearest activatable node at or above the topmost one under it
-/// (a Button's label hits the Button), or a modal's scrim. A point on a Box, on text outside a
-/// control or on a non-modal overlay's root targets nothing.
-pub(super) fn target(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Target> {
-    let mut at = match reach(rendered, laid, index, point, k)? {
-        Reach::Scrim(m) => return Some(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim }),
-        Reach::Node(i) => Some(i),
-    };
+fn nearest_control(laid: &LaidTree, index: &HashMap<&NodeId, &Node>, start: usize) -> Option<Target> {
+    let mut at = Some(start);
     while let Some(i) = at {
         let laid_node = laid.nodes.get(i)?;
         if let Some(control) = index.get(&laid_node.id).copied().and_then(control_of) {
@@ -103,4 +121,109 @@ pub(super) fn target(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&Node
         at = laid_node.parent.map(|parent| parent as usize);
     }
     None
+}
+
+/// The node `point` activates: the nearest activatable node at or above the topmost one under it
+/// (a Button's label hits the Button), or a modal's scrim. A point on a Box, on text outside a
+/// control or on a non-modal overlay's root targets nothing.
+pub(super) fn target(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Target> {
+    match reach(rendered, laid, index, point, k)? {
+        Reach::Scrim(m) => Some(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim }),
+        Reach::Node(i) => nearest_control(laid, index, i),
+    }
+}
+
+fn control_cursor(control: Control, node: &NodeId, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
+    match control {
+        Control::TextInput => CursorShape::Text,
+        Control::Button => {
+            let enabled = tree.value(node, Field::Enabled) != Some(&Bound::Bool(false));
+            if enabled && !commands.busy(surface, node) {
+                CursorShape::Pointer
+            } else {
+                CursorShape::Default
+            }
+        }
+        Control::Toggle | Control::Slider | Control::Select => {
+            if !commands.busy(surface, node) {
+                CursorShape::Pointer
+            } else {
+                CursorShape::Default
+            }
+        }
+        Control::Scrim => CursorShape::Default,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hints(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    tree: &BoundTree,
+    k: f32,
+    point: Option<(f32, f32)>,
+    press: Option<&Press>,
+    session: Option<&SessionOverlay>,
+    focus: Option<FocusView<'_>>,
+    surface: &str,
+    commands: &Commands,
+) -> HostHints {
+    let index = tree.index();
+    let floor = modal_floor(laid, &index);
+    let wants_keyboard = session.is_some()
+        || floor > 0
+        || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
+
+    let (wants_pointer, cursor_shape) = if let Some(press) = press {
+        let cursor = match press {
+            Press::Select { .. } => CursorShape::Text,
+            Press::Drag { .. } | Press::SessionRow(_) => CursorShape::Pointer,
+            Press::Target(t) => control_cursor(t.control, &t.node, tree, surface, commands),
+        };
+        (true, cursor)
+    } else if let Some(session) = session {
+        let cursor = match point.and_then(|at| reach(rendered, laid, &index, at, k)) {
+            Some(Reach::Node(i)) if session.contains(laid, i) && session.row_index(laid, i).is_some() => CursorShape::Pointer,
+            _ => CursorShape::Default,
+        };
+        (true, cursor)
+    } else {
+        match point {
+            None => (floor > 0, CursorShape::Default),
+            Some(at) => match reach(rendered, laid, &index, at, k) {
+                None => (false, CursorShape::Default),
+                Some(Reach::Scrim(_)) => (true, CursorShape::Default),
+                Some(Reach::Node(i)) => {
+                    let mut wants = false;
+                    let mut cur = Some(i);
+                    while let Some(idx) = cur {
+                        if idx < floor {
+                            break;
+                        }
+                        let laid_node = &laid.nodes[idx];
+                        let scrollable = laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0);
+                        let node_wants = index.get(&laid_node.id).copied().is_some_and(|node| {
+                            control_of(node).is_some()
+                                || match node {
+                                    Node::Box(b) => b.paint.background.is_some() || b.paint.border.is_some(),
+                                    Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
+                                    Node::Text(t) => t.selectable,
+                                    _ => false,
+                                }
+                        });
+                        if scrollable || node_wants {
+                            wants = true;
+                            break;
+                        }
+                        cur = laid_node.parent.map(|p| p as usize);
+                    }
+                    let cursor = nearest_control(laid, &index, i)
+                        .map_or(CursorShape::Default, |t| control_cursor(t.control, &t.node, tree, surface, commands));
+                    (wants, cursor)
+                }
+            },
+        }
+    };
+
+    HostHints { wants_pointer, wants_keyboard, cursor_shape }
 }

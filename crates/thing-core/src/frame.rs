@@ -11,9 +11,10 @@ use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, Seen, edit};
+pub use crate::input::{CursorShape, HostHints};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
-use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, render};
+use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, device_scale, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
@@ -98,6 +99,7 @@ pub struct Core {
     /// The last good frame: what the user saw, which hit-test reads. Holds a spliced `BoundTree`
     /// only while a session overlay was drawn, so the common case clones nothing.
     last: Option<(Option<BoundTree>, LaidTree, Rendered)>,
+    last_scale: f32,
 }
 
 impl Core {
@@ -120,6 +122,7 @@ impl Core {
             wanted: None,
             shown: None,
             last: None,
+            last_scale: 1.0,
         }
     }
 
@@ -133,6 +136,25 @@ impl Core {
     /// Name the one surface displayed. It takes effect at the next frame.
     pub fn show(&mut self, provider: ProviderId, key: RecordKey) {
         self.wanted = Some(Address { provider, schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key });
+    }
+
+    /// Clear the displayed surface. It takes effect at the next frame.
+    pub fn clear_surface(&mut self) {
+        self.wanted = None;
+    }
+
+    /// Host input-routing and cursor hints derived from the last drawn frame, live input state,
+    /// and live command busyness.
+    pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
+            return HostHints::default();
+        };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
+            return HostHints::default();
+        };
+        let k = device_scale(self.metrics, self.last_scale);
+        let point = pointer_at.or_else(|| self.input.pointer_at());
+        self.input.hints(rendered, laid, tree, k, point, shown.key.as_str(), &self.commands)
     }
 
     pub fn frame(&mut self, input: FrameInput, ports: Ports<'_>) -> FrameOutput {
@@ -249,6 +271,7 @@ impl Core {
     fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> (Vec<Diagnostic>, Option<String>) {
         let mut said = Vec::new();
         let mut clipboard = None;
+        self.input.track_pointer(events);
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
         let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
@@ -395,6 +418,7 @@ impl Core {
         diagnostics.extend(rendered.diagnostics.iter().cloned());
         let commands = rendered.commands.clone();
         self.last = Some((drawn_tree, laid, rendered));
+        self.last_scale = scale;
         (commands, ime)
     }
 }

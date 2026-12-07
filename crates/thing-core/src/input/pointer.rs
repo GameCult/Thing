@@ -9,7 +9,7 @@ use super::drafts::{Drafts, current};
 use super::edit;
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
-use super::hit::{Control, Reach, Target, reach, target};
+use super::hit::{self, Control, CursorShape, HostHints, Reach, Target, reach, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};
@@ -55,7 +55,7 @@ pub(crate) struct Owners<'a> {
 
 /// The one press in progress. A Slider's press also holds the draft it replaced, so a cancel can put it back.
 #[derive(Clone, Debug, PartialEq)]
-enum Press {
+pub(super) enum Press {
     Target(Target),
     Drag { node: NodeId, prior: Option<InputValue> },
     Select { node: NodeId, anchor: u32 },
@@ -73,6 +73,7 @@ struct Pointer {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Input {
     pointer: Pointer,
+    pointer_at: Option<(f32, f32)>,
     focus: Focus,
     session: Option<SessionOverlay>,
 }
@@ -115,6 +116,41 @@ fn placed_rect(rendered: &Rendered, node: &NodeId) -> Option<Rect> {
 impl Input {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn pointer_at(&self) -> Option<(f32, f32)> {
+        self.pointer_at
+    }
+
+    pub(crate) fn track_pointer(&mut self, events: &[InputEvent]) {
+        for event in events {
+            self.record_pointer(event);
+        }
+    }
+
+    fn record_pointer(&mut self, event: &InputEvent) {
+        match event {
+            InputEvent::PointerDown { at, .. }
+            | InputEvent::PointerMove { at, .. }
+            | InputEvent::PointerUp { at, .. }
+            | InputEvent::Wheel { at, .. } => self.pointer_at = Some(*at),
+            InputEvent::PointerCancel => self.pointer_at = None,
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hints(
+        &self,
+        rendered: &Rendered,
+        laid: &LaidTree,
+        tree: &BoundTree,
+        k: f32,
+        point: Option<(f32, f32)>,
+        surface: &str,
+        commands: &Commands,
+    ) -> HostHints {
+        hit::hints(rendered, laid, tree, k, point, self.pointer.press.as_ref(), self.session.as_ref(), self.focus.view(), surface, commands)
     }
 
     pub(crate) fn clear_focus(&mut self, surface: &str, drafts: &mut Drafts) {
@@ -194,6 +230,7 @@ impl Input {
     /// Route one event: pointer, wheel, key, window-focus, committed text and IME composition.
     /// Only the primary button presses. The diagnostics are the activations' refusals.
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
+        self.record_pointer(event);
         let surface = seen.tree.resolved().document().record_key();
         match event {
             InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers } => return self.down(*at, *modifiers, seen, owners, &surface),

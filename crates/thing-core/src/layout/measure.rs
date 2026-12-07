@@ -100,7 +100,7 @@ pub struct TextLayout {
 /// answer is taken as zero. `text` is the same engine's answer for a Text leaf at its final
 /// width: the lines `measure` sized the leaf for, broken and shaped. Wrap and `max_lines` are the
 /// engine's; render never breaks a line.
-pub trait Measure {
+pub trait Measure: Send {
     fn set_theme(&mut self, _theme: &crate::theme::Theme) {}
     fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32);
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout;

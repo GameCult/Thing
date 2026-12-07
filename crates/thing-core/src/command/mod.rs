@@ -402,7 +402,7 @@ impl Commands {
         }
     }
 
-    fn busy(&self, surface: &str, node: &NodeId) -> bool {
+    pub(crate) fn busy(&self, surface: &str, node: &NodeId) -> bool {
         self.live.iter().any(|live| !live.state.is_terminal() && live.surface == surface && live.issuing.as_ref() == Some(node))
     }
 

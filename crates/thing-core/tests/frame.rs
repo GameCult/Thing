@@ -6,12 +6,12 @@ use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Metrics, layout};
-use thing_core::port::{Address, Ledger};
+use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
-use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
+use thing_core::{Config, Core, CursorShape, FrameInput, FrameOutput, HostHints, Ports};
 use thing_testkit::build::*;
 use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
@@ -489,4 +489,446 @@ fn a_switch_leaves_the_old_surface_holding_no_interest() {
     let before = state.calls().len();
     run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(state.calls()[before..], [Call::Drain]);
+}
+
+fn sized_box(id: &str, w: f64, h: f64, paint: Paint, overflow: Overflow, children: Vec<Node>) -> Node {
+    let mut s = style();
+    s.size = Size2 { width: px(w), height: px(h) };
+    s.overflow = overflow;
+    Node::Box(BoxNode {
+        common: common(id),
+        style: s,
+        paint,
+        role: Role::Group,
+        children,
+    })
+}
+
+#[test]
+fn clear_surface_drops_shown_interest_and_last_frame() {
+    let doc = say(1, "hello");
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh(Metrics::Pixels);
+
+    // Before first draw, host_hints is default.
+    assert_eq!(core.host_hints(Some((10.0, 10.0))), HostHints::default());
+
+    show(&mut core, &doc);
+    let first = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
+    assert!(!first.commands.is_empty());
+
+    core.clear_surface();
+    let cleared = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
+    assert!(cleared.commands.is_empty());
+    assert_eq!(core.host_hints(Some((10.0, 10.0))), HostHints::default());
+
+    // Subsequent updates to the cleared surface no longer trigger reads.
+    state.put(&doc.provider_id, &say(2, "updated"));
+    let before = state.calls().len();
+    let idle = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
+    assert!(idle.commands.is_empty());
+    assert_eq!(state.calls()[before..], [Call::Drain]);
+}
+
+#[test]
+fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
+    let modal_flag = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+            key: RecordKey::new("modal"),
+        }),
+        member: path(&["Open"]),
+        format: None,
+    });
+    let painted = Paint {
+        background: Some(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 })),
+        border: None,
+        radius: 0.0,
+    };
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(320.0) };
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: root_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![
+            sized_box("panel", 100.0, 20.0, painted, Overflow::Visible, vec![]),
+            Node::Button(ButtonNode {
+                common: common("btn-ok"),
+                content: vec![text("btn-ok-txt", "OK")],
+                on_activate: command("go"),
+                enabled: lit_bool(true),
+            }),
+            Node::Button(ButtonNode {
+                common: common("btn-dis"),
+                content: vec![text("btn-dis-txt", "NO")],
+                on_activate: command("go"),
+                enabled: lit_bool(false),
+            }),
+            Node::TextInput(TextInputNode {
+                common: common("ti"),
+                kind: InputKind::Text,
+                placeholder: lit_text(""),
+                initial: lit_text("abc"),
+                multiline: false,
+                submit: command("go"),
+            }),
+            Node::Toggle(ToggleNode {
+                common: common("tog"),
+                label: lit_text("T"),
+                checked: lit_bool(false),
+                on_change: command("toggle"),
+            }),
+            Node::Slider(SliderNode {
+                common: common("sld"),
+                min: 0.0,
+                max: 10.0,
+                step: 1.0,
+                value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                commit: command("slide"),
+            }),
+            Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions {
+                    options: vec![
+                        SelectOption { value: "a".into(), label: "Alpha".into() },
+                        SelectOption { value: "b".into(), label: "Beta".into() },
+                    ],
+                }),
+                value: ChoiceSource::Literal(ChoiceLiteral { value: "a".into() }),
+                on_change: command("pick"),
+            }),
+            sized_box(
+                "scroller",
+                100.0,
+                20.0,
+                plain_paint(),
+                Overflow::Scroll,
+                vec![sized_box("scroll-inner", 100.0, 60.0, plain_paint(), Overflow::Visible, vec![])],
+            ),
+            Node::Text(TextNode {
+                common: common("sel-text"),
+                content: lit_text("copy me"),
+                style_token: "body".into(),
+                wrap: false,
+                max_lines: None,
+                selectable: true,
+            }),
+            Node::Text(TextNode {
+                common: common("plain-text"),
+                content: lit_text("plain"),
+                style_token: "body".into(),
+                wrap: false,
+                max_lines: None,
+                selectable: false,
+            }),
+            Node::Overlay(OverlayNode {
+                common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
+                anchor: Anchor::Viewport,
+                modal: true,
+                dismiss: command("dismiss"),
+                children: vec![Node::Button(ButtonNode {
+                    common: common("modal-btn"),
+                    content: vec![text("modal-btn-txt", "Close")],
+                    on_activate: command("go"),
+                    enabled: lit_bool(true),
+                })],
+            }),
+        ],
+    });
+
+    let decl = |id: &str| CommandDecl {
+        id: CommandId::new(id),
+        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        captures: vec![],
+        confirm: None,
+    };
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("hints"),
+        version: ver(1),
+        title: "hints".into(),
+        root,
+        commands: vec![decl("go"), decl("toggle"), decl("slide"), decl("pick"), decl("dismiss")],
+    };
+
+    let flag_addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+        key: RecordKey::new("modal"),
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+
+    // Pre-first-frame PointerMove is tracked even before Core::last exists.
+    let pre = FrameInput {
+        now: Timestamp(1),
+        viewport: (400.0, 320.0),
+        scale: 1.0,
+        events: vec![InputEvent::PointerMove { at: (50.0, 10.0), modifiers: Modifiers::default() }],
+    };
+    let first = run(&mut core, &mut state, pre);
+
+    // Extract laid rects directly from rendered FillRect/StrokeRect/Text commands.
+    let fills: Vec<_> = first
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let strokes: Vec<_> = first
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let texts: Vec<_> = first
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { origin, .. } => Some(*origin),
+            _ => None,
+        })
+        .collect();
+    let panel_rect = fills[0];
+    let btn_ok_rect = strokes[0];
+    let btn_dis_rect = strokes[1];
+    let ti_rect = strokes[2];
+    let tog_rect = strokes[3];
+    let sld_rect = thing_core::layout::Rect { x: fills[4].x, y: fills[5].y, w: fills[4].w, h: fills[5].h };
+    let sel_rect = strokes[4];
+    let scroller_pt = (20.0, sel_rect.y + sel_rect.h + 10.0);
+    let sel_text_origin = texts[texts.len() - 2];
+    let plain_text_origin = texts[texts.len() - 1];
+
+    // (50, 10) is inside the painted panel.
+    assert_eq!(
+        core.host_hints(None),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    let _ = panel_rect;
+
+    // Transparent root area (300, 300) passes through.
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: false, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    // Non-selectable text over transparent root passes through.
+    assert_eq!(
+        core.host_hints(Some((plain_text_origin.0 + 4.0, plain_text_origin.1 + 4.0))),
+        HostHints { wants_pointer: false, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    // Selectable text wants pointer.
+    assert_eq!(
+        core.host_hints(Some((sel_text_origin.0 + 4.0, sel_text_origin.1 + 4.0))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    // Scrollable transparent box wants pointer.
+    assert_eq!(
+        core.host_hints(Some(scroller_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+
+    // Controls: enabled Button -> Pointer, disabled Button -> Default, TextInput -> Text, Toggle/Slider/Select -> Pointer.
+    let mid = |r: thing_core::layout::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let btn_ok_pt = mid(btn_ok_rect);
+    let btn_dis_pt = mid(btn_dis_rect);
+    let ti_pt = mid(ti_rect);
+    let tog_pt = mid(tog_rect);
+    let sld_pt = mid(sld_rect);
+    let sel_pt = mid(sel_rect);
+    assert_eq!(
+        core.host_hints(Some(btn_ok_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    assert_eq!(
+        core.host_hints(Some(btn_dis_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some(ti_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Text }
+    );
+    assert_eq!(
+        core.host_hints(Some(tog_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    assert_eq!(
+        core.host_hints(Some(sld_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    assert_eq!(
+        core.host_hints(Some(sel_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+
+    // PointerDown on enabled Button sets Press::Target and focus.visible=false -> wants_keyboard stays false.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown { at: btn_ok_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    // PointerUp activates btn-ok -> now busy! CursorShape on btn-ok becomes Default while busy.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: btn_ok_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert_eq!(
+        core.host_hints(Some(btn_ok_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+
+    // Tab sets focus.visible=true -> wants_keyboard becomes true even on non-TextInput focus.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }],
+        },
+    );
+    assert!(core.host_hints(Some((300.0, 300.0))).wants_keyboard);
+
+    // Clicking TextInput keeps focus.visible=false yet wants_keyboard=true, and active Press::Select gives Text cursor.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown { at: ti_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Text }
+    );
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerCancel],
+        },
+    );
+    // PointerCancel cleared tracked pointer_at -> None -> wants_pointer=false, wants_keyboard=true (TextInput focused).
+    assert_eq!(
+        core.host_hints(None),
+        HostHints { wants_pointer: false, wants_keyboard: true, cursor_shape: CursorShape::Default }
+    );
+
+    // Active Slider drag -> (true, Pointer).
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown { at: sld_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerCancel],
+        },
+    );
+
+    // Open Select chooser session overlay -> wants_pointer=true, wants_keyboard=true, Pointer on row else Default.
+    let session_out = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(9),
+            viewport: (400.0, 320.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: sel_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: sel_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let sel_color = Theme::std().color("thing.selection").unwrap();
+    let row0 = session_out
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(*rect),
+            _ => None,
+        })
+        .expect("highlighted session row");
+    assert_eq!(
+        core.host_hints(Some((row0.x + 4.0, row0.y + 4.0))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Default }
+    );
+
+    // Modal overlay open: point=None -> (true, true, Default), scrim -> (true, true, Default), modal button -> (true, true, Pointer).
+    state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
+    let modal_out = run(&mut core, &mut state, input((400.0, 320.0), 1.0));
+    let modal_btn = modal_out
+        .commands
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("modal button fill");
+    assert_eq!(
+        core.host_hints(None),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some((300.0, 300.0))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some((modal_btn.x + 4.0, modal_btn.y + 4.0))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
 }

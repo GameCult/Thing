@@ -20,6 +20,7 @@ mod tests;
 pub use drafts::{Drafts, current};
 pub use edit::{IME_WINDOW, ImeRequest, ImeWindow};
 pub use event::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
+pub use hit::{CursorShape, HostHints};
 pub(crate) use pointer::{Input, Owners, Seen};
 #[cfg(test)]
 pub(crate) use session::SessionOverlay;
