@@ -2,5 +2,7 @@
 //! line break (Pixels text is the shaper's, behind the same `Measure` seam).
 
 mod cells;
+mod pixels;
 
 pub use cells::{CellMeasure, CellText};
+pub use pixels::{FontError, PixelMeasure};

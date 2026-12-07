@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 
 use thing_contract::{ColorRef, Rgba};
 
-use crate::layout::CellStyle;
+use crate::layout::{CellStyle, FontId};
 
-/// What a text style token draws as: the colour render emits, and the size and cell attributes
-/// the text engine reads when it shapes the line.
+/// What a text style token draws as: the colour render emits, and the font, size and cell
+/// attributes the text engine reads when it shapes the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub color: Rgba,
+    pub font: Option<FontId>,
     pub size: f32,
     pub cells: CellStyle,
 }
@@ -57,6 +58,7 @@ impl Theme {
         .collect();
         let style = |hex: u32, size: f32, bold: bool| TextStyle {
             color: rgba(hex),
+            font: None,
             size,
             cells: CellStyle { bold, ..CellStyle::default() },
         };

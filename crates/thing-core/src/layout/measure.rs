@@ -101,6 +101,7 @@ pub struct TextLayout {
 /// width: the lines `measure` sized the leaf for, broken and shaped. Wrap and `max_lines` are the
 /// engine's; render never breaks a line.
 pub trait Measure {
+    fn set_theme(&mut self, _theme: &crate::theme::Theme) {}
     fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32);
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout;
 }
@@ -222,9 +223,16 @@ impl Device {
         }
     }
 
+    /// Round a positive logical extent up to whole device units so Taffy's edge rounding never
+    /// shrinks a measured leaf below its logical size after dividing back by the scale.
+    fn ceil_device(self, v: f32) -> f32 {
+        let dev = self.px(v).ceil().min(MAX_DEVICE);
+        if self.logical(dev) < v { (dev + 1.0).min(MAX_DEVICE) } else { dev }
+    }
+
     /// A measure's answer as a device size: non-finite or negative is zero, huge is the bound.
     fn size(self, (w, h): (f32, f32)) -> Size<f32> {
-        let side = |v: f32| if v.is_finite() && v > 0.0 { self.px(v).min(MAX_DEVICE) } else { 0.0 };
+        let side = |v: f32| if v.is_finite() && v > 0.0 { self.ceil_device(v) } else { 0.0 };
         Size { width: side(w), height: side(h) }
     }
 }

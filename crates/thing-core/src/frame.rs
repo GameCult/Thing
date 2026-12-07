@@ -97,7 +97,9 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(config: Config, measure: Box<dyn Measure>) -> Self {
+    pub fn new(config: Config, mut measure: Box<dyn Measure>) -> Self {
+        let theme = Theme::std();
+        measure.set_theme(&theme);
         Self {
             metrics: config.metrics,
             measure,
@@ -105,7 +107,7 @@ impl Core {
             binder: Binder::new(config.limits),
             ledger: Ledger::new(),
             scroll: ScrollOffsets::default(),
-            theme: Theme::std(),
+            theme,
             commands: Commands::new(config.client, config.invocation_timeout_ms),
             drafts: Drafts::new(),
             input: Input::new(),
@@ -115,6 +117,13 @@ impl Core {
             shown: None,
             last: None,
         }
+    }
+
+    /// Replace the active theme and forward it to the text measure so render colours and text
+    /// metrics share one commit path.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.measure.set_theme(&self.theme);
     }
 
     /// Name the one surface displayed. It takes effect at the next frame.
