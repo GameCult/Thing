@@ -695,7 +695,17 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
         "PointerMove after modal trap return must not resume stale Press::Select"
     );
 
-    // 2a. Tab away + Shift+Tab back across frames drops Press::Select
+    // 2a. Normal multi-frame drag (reconcile runs between PointerDown and PointerMove) keeps Press::Select alive
+    host.frame(vec![down(at_2)]);
+    let f_multi_frame_drag = host.frame(vec![move_to(at_8)]);
+    assert_eq!(
+        f_multi_frame_drag.ime.as_ref().unwrap().window.selection,
+        (2, 8),
+        "multi-frame drag must keep Press::Select across reconcile"
+    );
+    host.frame(vec![up(at_8)]);
+
+    // 2b. Tab away + Shift+Tab back across frames drops Press::Select
     host.frame(vec![down(at_2)]);
     let f_tab = host.frame(vec![key(Key::Tab)]);
     assert_eq!(f_tab.ime, None);
@@ -820,7 +830,8 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
     let back_in = host.frame(vec![wheel_down]);
     assert!(back_in.ime.is_some(), "TextInput scrolled back into ancestor scroller must resume ImeRequest");
 
-    // 2. Partial clip where placed.visible == Some(vis) (top line visible, caret on line 3 clipped below)
+    // 2. Partial clip where placed.visible == Some(vis) (top line visible, caret on line 3 clipped below,
+    //    plus exact edge-touching y1 == y0 where caret.y == vis.y + vis.h)
     let multi = Node::TextInput(TextInputNode {
         common: common("multi"),
         multiline: true,
@@ -829,17 +840,35 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         initial: lit_text("L0\nL1\nL2\nL3"),
         submit: command("go"),
     });
-    let clip_box = column("clip_box", Some((160.0, 20.0)), Overflow::Clip, vec![multi]);
-    let doc_clip_y = surface(column("root", None, Overflow::Visible, vec![clip_box]), vec![decl("go", &["multi"])]);
+    let mut root_y = column("root", None, Overflow::Visible, vec![column("clip_box", Some((160.0, 200.0)), Overflow::Clip, vec![multi.clone()])]);
+    if let Node::Box(b) = &mut root_y {
+        b.style.margin = edges(px(0.0));
+    }
+    let p_y = placed_for(&surface(root_y, vec![decl("go", &["multi"])]), Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let c_multi = placed_node(&p_y, "multi").content.expect("multi content");
+    let edge_h = f64::from(c_multi.y + 16.0);
+    let mut clip_box = column("clip_box", Some((160.0, edge_h)), Overflow::Clip, vec![multi]);
+    if let Node::Box(b) = &mut clip_box {
+        b.style.margin = edges(px(0.0));
+    }
+    let mut root_clip_y = column("root", None, Overflow::Visible, vec![clip_box]);
+    if let Node::Box(b) = &mut root_clip_y {
+        b.style.margin = edges(px(0.0));
+    }
+    let doc_clip_y = surface(root_clip_y, vec![decl("go", &["multi"])]);
     let mut h_y = Host::new(MemState::new(), &doc_clip_y, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
     let f_y = h_y.frame(vec![key(Key::Tab)]);
-    // Edit::at_end puts caret on L3 (y >= 48 > 20), while top 20px of multi is visible in clip_box -> ime == None
+    // Edit::at_end puts caret on L3 (below clip), while top of multi is visible -> ime == None
     assert_eq!(f_y.ime, None, "partially visible TextInput whose caret is clipped below must emit ime == None");
-    // Move Home -> caret on L0 (y = 0..16, overlapping 0..20) -> ime == Some
+    // Move to L1 (caret.y == c_multi.y + 16.0 == vis.y + vis.h): edge-touching zero-area overlap must also be None
+    let f_y_edge = h_y.frame(vec![key_mod(Key::Home, Modifiers { ctrl: true, ..mods() }), key(Key::Down)]);
+    assert_eq!(f_y_edge.ime, None, "caret touching bottom clip edge (y1 == y0) must emit ime == None");
+    // Move Home -> caret on L0 (overlapping clip) -> ime == Some
     let f_y_home = h_y.frame(vec![key_mod(Key::Home, Modifiers { ctrl: true, ..mods() })]);
     assert!(f_y_home.ime.is_some(), "caret inside partial visible rect must emit ImeRequest");
 
-    // 3. Partial horizontal Overflow::Clip (left part visible, caret at end clipped to the right)
+    // 3. Partial horizontal Overflow::Clip (left part visible, caret at end clipped to the right,
+    //    plus exact edge-touching x1 == x0 where caret.x == vis.x + vis.w)
     let wide = Node::TextInput(TextInputNode {
         common: common("wide"),
         multiline: false,
@@ -848,18 +877,36 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         initial: lit_text("0123456789ABCDEF"),
         submit: command("go"),
     });
+    let mut wide_wrap_probe = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide.clone()]);
+    if let Node::Box(b) = &mut wide_wrap_probe {
+        b.style.margin = edges(px(0.0));
+    }
+    let mut root_x_probe = column("root", None, Overflow::Visible, vec![wide_wrap_probe]);
+    if let Node::Box(b) = &mut root_x_probe {
+        b.style.margin = edges(px(0.0));
+    }
+    let p_x = placed_for(&surface(root_x_probe, vec![decl("go", &["wide"])]), Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let c_wide = placed_node(&p_x, "wide").content.expect("wide content");
+    let edge_w = f64::from(c_wide.x + 16.0);
     let mut wide_wrap = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide]);
     if let Node::Box(b) = &mut wide_wrap {
         b.style.margin = edges(px(0.0));
     }
-    let mut clip_x = column("clip_x", Some((40.0, 48.0)), Overflow::Clip, vec![wide_wrap]);
+    let mut clip_x = column("clip_x", Some((edge_w, 48.0)), Overflow::Clip, vec![wide_wrap]);
     if let Node::Box(b) = &mut clip_x {
         b.style.margin = edges(px(0.0));
     }
-    let doc_clip_x = surface(column("root", None, Overflow::Visible, vec![clip_x]), vec![decl("go", &["wide"])]);
+    let mut root_clip_x = column("root", None, Overflow::Visible, vec![clip_x]);
+    if let Node::Box(b) = &mut root_clip_x {
+        b.style.margin = edges(px(0.0));
+    }
+    let doc_clip_x = surface(root_clip_x, vec![decl("go", &["wide"])]);
     let mut h_x = Host::new(MemState::new(), &doc_clip_x, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
     let f_x = h_x.frame(vec![key(Key::Tab)]);
     assert_eq!(f_x.ime, None, "partially visible TextInput whose caret is clipped to the right must emit ime == None");
+    // Move to byte 2 (caret.x == c_wide.x + 16.0 == vis.x + vis.w): edge-touching zero-area overlap must also be None
+    let f_x_edge = h_x.frame(vec![key(Key::Home), key(Key::Right), key(Key::Right)]);
+    assert_eq!(f_x_edge.ime, None, "caret touching right clip edge (x1 == x0) must emit ime == None");
     let f_x_home = h_x.frame(vec![key(Key::Home)]);
     assert!(f_x_home.ime.is_some(), "caret at start inside horizontal clip must emit ImeRequest");
 }
