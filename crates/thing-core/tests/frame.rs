@@ -1312,7 +1312,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
         label: seg("err"),
         version: ver(1),
         title: "err".into(),
-        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal] }),
+        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()] }),
         commands: vec![CommandDecl {
             id: CommandId::new("go"),
             payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
