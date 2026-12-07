@@ -706,10 +706,10 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         // Extract control coordinates from StrokeRect/FillRect commands:
         // StrokeRect[0]=TextInput, StrokeRect[1]=Select, StrokeRect[2]=btn, StrokeRect[3]=btn-ext
         let strokes: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_STROKE_RECT).collect();
-        let ti_cmd = strokes[0];
-        let sel_cmd = strokes[1];
-        let btn_cmd = strokes[2];
-        let ext_cmd = strokes[3];
+        let ti_cmd = *strokes[0];
+        let sel_cmd = *strokes[1];
+        let btn_cmd = *strokes[2];
+        let ext_cmd = *strokes[3];
 
         // Hover over TextInput -> wants_pointer=1, cursor_shape=Text.
         let mut mv = make_input(THING_INPUT_POINTER_MOVE);
@@ -759,7 +759,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!((v_edit.ime.selection_start, v_edit.ime.selection_end), (0, 6));
         assert!(v_edit.ime.caret_w > 0.0 && v_edit.ime.caret_h > 0.0);
 
-        // IME preedit compose & end.
+        // Collapse selection at end before IME preedit compose & cancel so "hello!" stays intact.
+        assert_eq!(thing_host_push_input(host, &end_key), THING_OK);
         let mut cmp = make_input(THING_INPUT_COMPOSE);
         cmp.text_ptr = b"ka".as_ptr();
         cmp.text_len = 2;
@@ -789,7 +790,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(v_sel.wants_keyboard, 1);
         // Highlighted row 0 has FillRect after select; row 1 ("Beta") sits 16px below row 0.
         let sel_cmds = slice::from_raw_parts(v_sel.commands_ptr, v_sel.commands_len as usize);
-        let row0_fill = sel_cmds.iter().rev().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
+        let row0_fill = *sel_cmds.iter().rev().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
         let mut r1_down = make_input(THING_INPUT_POINTER_DOWN);
         r1_down.x = row0_fill.x + 8.0;
         r1_down.y = row0_fill.y + row0_fill.h + 4.0;
