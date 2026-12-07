@@ -1027,11 +1027,11 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
         }),
         commands: vec![],
     };
-    let st = MemState::new();
+    let mut st = MemState::new();
     let limits = Limits::default();
     let res = resolve(&frac_doc, &st, &limits);
     let mut binder = Binder::new(limits);
-    binder.bind(res.tree.unwrap(), &st, &mut Ledger::new());
+    binder.bind(res.tree.unwrap(), &mut st, &mut Ledger::new());
     let frac_tree = binder.tree(&frac_doc.record_key()).unwrap();
     for (scale, w, h) in [
         (0.75f32, 6.666667f32, 13.333334f32),
