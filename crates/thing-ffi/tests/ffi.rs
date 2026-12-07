@@ -757,6 +757,36 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         y_min: None,
                         y_max: None,
                     }),
+                    Node::Box(BoxNode {
+                        common: common("scroll-box"),
+                        style: BoxStyle {
+                            size: Size2 { width: px(100.0), height: px(20.0) },
+                            margin: edges(px(0.0)),
+                            padding: edges(px(0.0)),
+                            gap: size2(px(0.0), px(0.0)),
+                            overflow: Overflow::Scroll,
+                            ..style()
+                        },
+                        paint: plain_paint(),
+                        role: Role::Group,
+                        children: vec![Node::Box(BoxNode {
+                            common: common("scroll-inner"),
+                            style: BoxStyle {
+                                size: Size2 { width: px(100.0), height: px(60.0) },
+                                margin: edges(px(0.0)),
+                                padding: edges(px(0.0)),
+                                gap: size2(px(0.0), px(0.0)),
+                                ..style()
+                            },
+                            paint: Paint {
+                                background: Some(ColorRef::Rgba(Rgba { r: 12, g: 34, b: 56, a: 255 })),
+                                border: None,
+                                radius: 0.0,
+                            },
+                            role: Role::Group,
+                            children: vec![],
+                        })],
+                    }),
                 ],
             }),
             commands: vec![
@@ -819,10 +849,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert!(v1.effects_ptr.is_null(), "empty arena pointer must be NULL");
         assert_eq!(v1.outbound_len, 0);
         assert!(v1.outbound_ptr.is_null());
-        // ThemeTokenUnknown (code 18) emitted once for "unknown.style".
+        // ThemeTokenUnknown (code 18) emitted once for "unknown.style" on node "title-txt".
         assert!(v1.diagnostics_len >= 1);
         let v1_diags = slice::from_raw_parts(v1.diagnostics_ptr, v1.diagnostics_len as usize);
-        assert!(v1_diags.iter().any(|d| d.code == 18));
+        let tok_diag = v1_diags.iter().find(|d| d.code == 18).expect("ThemeTokenUnknown diagnostic");
+        assert_eq!(tok_diag.has_node, 1);
+        assert_eq!(span_str(v1, tok_diag.node), "title-txt");
+        assert_eq!(span_str(v1, tok_diag.surface), doc_key);
 
         let cmds1 = slice::from_raw_parts(v1.commands_ptr, v1.commands_len as usize);
         let glyphs1 = slice::from_raw_parts(v1.glyphs_ptr, v1.glyphs_len as usize);
@@ -955,10 +988,63 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(thing_host_push_input(host, &cmp), THING_OK);
         assert_eq!(thing_host_frame(host, 1003, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).ime.has_composition, 1);
+        assert_eq!(((*fv).ime.composition_start, (*fv).ime.composition_end), (6, 8));
+        assert!((*fv).ime.composition_start > 0 && (*fv).ime.composition_end > (*fv).ime.composition_start);
         let end_cmp = make_input(THING_INPUT_COMPOSE);
         assert_eq!(thing_host_push_input(host, &end_cmp), THING_OK);
         assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).ime.has_composition, 0);
+
+        // THING_INPUT_FOCUS polarity: false clears active IME/window focus; true restores it.
+        let mut blur = make_input(THING_INPUT_FOCUS);
+        blur.focused = 0;
+        assert_eq!(thing_host_push_input(host, &blur), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.active, 0);
+        let mut unblur = make_input(THING_INPUT_FOCUS);
+        unblur.focused = 1;
+        assert_eq!(thing_host_push_input(host, &unblur), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.active, 1);
+
+        // THING_INPUT_WHEEL positive dy scrolls the scrollable box downward (moving child FillRect upward).
+        let scroll_color = ThingRgba { r: 12, g: 34, b: 56, a: 255 };
+        let scroll_before = slice::from_raw_parts((*fv).commands_ptr, (*fv).commands_len as usize)
+            .iter()
+            .find(|c| c.kind == THING_CMD_FILL_RECT && c.color == scroll_color)
+            .copied()
+            .expect("scroll-inner fill");
+        let mut wheel = make_input(THING_INPUT_WHEEL);
+        wheel.x = scroll_before.x + 10.0;
+        wheel.y = scroll_before.y + 4.0;
+        wheel.dy = 12.0;
+        wheel.wheel_unit = THING_WHEEL_UNITS;
+        assert_eq!(thing_host_push_input(host, &wheel), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        let scroll_after = slice::from_raw_parts((*fv).commands_ptr, (*fv).commands_len as usize)
+            .iter()
+            .find(|c| c.kind == THING_CMD_FILL_RECT && c.color == scroll_color)
+            .copied()
+            .expect("scroll-inner fill after wheel");
+        assert!((scroll_before.y - scroll_after.y - 12.0).abs() < 0.01, "before={} after={}", scroll_before.y, scroll_after.y);
+
+        // LayoutError::Frame (viewport_w = 0.0 and invalid scale) clears commands AND resets hints, then recovers.
+        assert_eq!(thing_host_push_input(host, &mv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert!((*fv).commands_len > 0);
+        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (1, 1, THING_CURSOR_TEXT));
+
+        assert_eq!(thing_host_frame(host, 1004, 0.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).commands_len, 0);
+        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (0, 0, THING_CURSOR_DEFAULT));
+
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 0.0, &mut fv), THING_OK);
+        assert_eq!((*fv).commands_len, 0);
+        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (0, 0, THING_CURSOR_DEFAULT));
+
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert!((*fv).commands_len > 0);
+        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (1, 1, THING_CURSOR_TEXT));
 
         // Open Select chooser and pick "Beta" (second row).
         let mut s_down = make_input(THING_INPUT_POINTER_DOWN);
@@ -1005,6 +1091,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let mut conf = ThingConfirming::default();
         assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
         assert_eq!(conf.active, 1);
+        assert!(!conf.surface_ptr.is_null());
+        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.surface_ptr, conf.surface_len as usize)).unwrap(), doc_key);
         assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.node_ptr, conf.node_len as usize)).unwrap(), "btn");
         assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.command_ptr, conf.command_len as usize)).unwrap(), "do_action");
         assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.text_ptr, conf.text_len as usize)).unwrap(), "Proceed?");
@@ -1144,7 +1232,32 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert!(v_ref.diagnostics_len > 0);
         let diags = slice::from_raw_parts(v_ref.diagnostics_ptr, v_ref.diagnostics_len as usize);
         assert_eq!(diags[0].code, 0); // Code::DecodeRefused
+        assert_eq!(diags[0].has_node, 1);
+        assert_eq!(span_str(v_ref, diags[0].surface), doc_key);
         assert_eq!(span_str(v_ref, diags[0].detail), "broken");
+
+        // Refusing SurfaceDocument itself emits DecodeRefused with has_node=0 and surface=doc_key.
+        assert_eq!(
+            thing_host_refuse_record(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                b"doc-broken".as_ptr(),
+                10,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_frame(host, 1017, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        let v_doc_ref = &*fv;
+        let doc_diags = slice::from_raw_parts(v_doc_ref.diagnostics_ptr, v_doc_ref.diagnostics_len as usize);
+        let doc_ref_diag = doc_diags.iter().find(|d| d.code == 0 && d.has_node == 0).expect("surface DecodeRefused");
+        assert_eq!(doc_ref_diag.node, ThingSpan::EMPTY);
+        assert_eq!(span_str(v_doc_ref, doc_ref_diag.surface), doc_key);
+        assert_eq!(span_str(v_doc_ref, doc_ref_diag.detail), "doc-broken");
 
         assert_eq!(
             thing_host_delete_record(
