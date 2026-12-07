@@ -1013,3 +1013,363 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     assert!(core.host_hints(Some((300.0, 300.0))).wants_keyboard);
 }
+
+#[test]
+fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
+    let border_paint = |width: f64| Paint {
+        background: None,
+        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 }), width }),
+        radius: 0.0,
+    };
+    let series_addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.series.v1"),
+        key: RecordKey::new("s1"),
+    };
+    let series_bind = Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.series.v1"),
+            key: RecordKey::new("s1"),
+        }),
+        member: path(&["Series"]),
+        format: None,
+    };
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(500.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
+
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: root_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![
+            sized_box("b-vis", 100.0, 20.0, border_paint(1.0), Overflow::Visible, vec![]),
+            sized_box("b-zero", 100.0, 20.0, border_paint(0.0), Overflow::Visible, vec![]),
+            sized_box("b-neg", 100.0, 20.0, border_paint(-1.0), Overflow::Visible, vec![]),
+            sized_box("b-nan", 100.0, 20.0, border_paint(f64::NAN), Overflow::Visible, vec![]),
+            sized_box("b-huge", 100.0, 20.0, border_paint(1_000_001.0), Overflow::Visible, vec![]),
+            Node::Image(ImageNode {
+                common: common("img"),
+                catalog: "icons".into(),
+                asset: "logo".into(),
+                fit: ImageFit::Unscaled,
+                alt: lit_text("Logo"),
+            }),
+            Node::Plot(PlotNode {
+                common: common("plot"),
+                series: series_bind,
+                mark: PlotMark::Line,
+                x_min: None,
+                x_max: None,
+                y_min: None,
+                y_max: None,
+            }),
+            Node::Use(UseNode {
+                common: common("missing-use"),
+                composition: CompositionRef { provider: Some(ProviderId::new(PROVIDER)), label: seg("absent"), version: None },
+                args: vec![],
+            }),
+            Node::Toggle(ToggleNode {
+                common: common("tog"),
+                checked: lit_bool(false),
+                on_change: command("toggle"),
+            }),
+            Node::Slider(SliderNode {
+                common: common("sld"),
+                min: 0.0,
+                max: 10.0,
+                step: 1.0,
+                value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                commit: command("slide"),
+            }),
+            Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions {
+                    options: vec![
+                        SelectOption { value: "a".into(), label: "Alpha".into() },
+                        SelectOption { value: "b".into(), label: "Beta".into() },
+                    ],
+                }),
+                value: record_bind(path(&["Choice"]), None),
+                on_change: command("pick"),
+            }),
+        ],
+    });
+    let decl = |id: &str| CommandDecl {
+        id: CommandId::new(id),
+        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        captures: vec![],
+        confirm: None,
+    };
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("cov"),
+        version: ver(1),
+        title: "cov".into(),
+        root,
+        commands: vec![decl("toggle"), decl("slide"), decl("pick")],
+    };
+    let catalog = AssetCatalog {
+        provider_id: ProviderId::new(PROVIDER),
+        catalog_id: seg("icons"),
+        version: ver(1),
+        assets: vec![AssetEntry {
+            id: "logo".into(),
+            media_type: "image/png".into(),
+            uri: "asset://logo.png".into(),
+            width: count(32),
+            height: count(24),
+        }],
+    };
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put(&catalog.provider_id, &catalog);
+    state.put_value(
+        series_addr,
+        StateValue::Record(vec![("Series".into(), StateValue::List(vec![StateValue::Float(1.0), StateValue::Float(2.0)]))]),
+    );
+
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+    let out = run(&mut core, &mut state, input((400.0, 500.0), 1.0));
+
+    let img_rect = out
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::Image { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("image command");
+    let poly_pt = out
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::Polyline { points, .. } => Some(points[0]),
+            _ => None,
+        })
+        .expect("plot polyline");
+    let strokes: Vec<_> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    // StrokeRect order: [0]=b-vis, [1]=missing-use, [2]=tog, [3]=sel; Slider uses FillRects after b-vis/img/plot.
+    let vis_rect = strokes[0];
+    let use_rect = strokes[1];
+    let tog_rect = strokes[2];
+    let sel_rect = strokes[3];
+    let sld_pt = (20.0, (tog_rect.y + tog_rect.h + sel_rect.y) * 0.5);
+    let mid = |r: thing_core::layout::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    // Border-only Box: width 1.0 wants pointer; width 0.0 / -1.0 / NaN / >MAX_DEVICE pass through.
+    assert_eq!(
+        core.host_hints(Some(mid(vis_rect))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    for (idx, label) in [(1, "zero"), (2, "neg"), (3, "nan"), (4, "huge")] {
+        let y = 20.0 * idx as f32 + 10.0;
+        assert_eq!(
+            core.host_hints(Some((20.0, y))),
+            HostHints { wants_pointer: false, wants_keyboard: false, cursor_shape: CursorShape::Default },
+            "border box {label} at y={y} must pass through"
+        );
+    }
+
+    // Individual media/placeholder arms: Image, Plot, and Use each report wants_pointer=true.
+    assert_eq!(
+        core.host_hints(Some(mid(img_rect))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some(poly_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some(mid(use_rect))),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+
+    // Toggle, Slider, and Select start non-busy (Pointer) and drop to Default while busy.
+    let tog_pt = mid(tog_rect);
+    let sel_pt = mid(sel_rect);
+    assert_eq!(core.host_hints(Some(tog_pt)).cursor_shape, CursorShape::Pointer);
+    assert_eq!(core.host_hints(Some(sld_pt)).cursor_shape, CursorShape::Pointer);
+    assert_eq!(core.host_hints(Some(sel_pt)).cursor_shape, CursorShape::Pointer);
+
+    // Activate Toggle -> busy.
+    let tog_act = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: tog_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: tog_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(tog_act.outbound.len(), 1);
+    assert_eq!(
+        core.host_hints(Some(tog_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+
+    // Drag & release Slider -> busy.
+    let sld_act = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: sld_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_pt.0 + 30.0, sld_pt.1), modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (sld_pt.0 + 30.0, sld_pt.1), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sld_act.outbound.len(), 1);
+    assert_eq!(
+        core.host_hints(Some(sld_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+
+    // Open Select and pick row 0 -> busy.
+    let sel_open = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: sel_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: sel_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let sel_color = Theme::std().color("thing.selection").unwrap();
+    let row0 = sel_open
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(*rect),
+            _ => None,
+        })
+        .expect("session row");
+    let sel_act = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 500.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(row0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(row0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sel_act.outbound.len(), 1);
+    assert_eq!(
+        core.host_hints(Some(sel_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+}
+
+#[test]
+fn host_hints_reset_on_frame_error_and_recover() {
+    let btn = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![text("btn-txt", "OK")],
+        on_activate: command("go"),
+        enabled: lit_bool(true),
+    });
+    let modal = Node::Overlay(OverlayNode {
+        common: common("modal"),
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("go"),
+        children: vec![btn],
+    });
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("err"),
+        version: ver(1),
+        title: "err".into(),
+        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal] }),
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![],
+            confirm: None,
+        }],
+    };
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+
+    let first = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    assert!(!first.commands.is_empty());
+    let btn_rect = first
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("modal button stroke");
+    let btn_pt = (btn_rect.x + btn_rect.w * 0.5, btn_rect.y + btn_rect.h * 0.5);
+    assert_eq!(
+        core.host_hints(Some(btn_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+
+    // Every LayoutError::Frame case draws 0 commands and resets host_hints to default.
+    for (viewport, scale) in [((0.0, 300.0), 1.0), ((400.0, 0.0), 1.0), ((400.0, 300.0), 0.0), ((400.0, 300.0), 2048.0)] {
+        let out = run(&mut core, &mut state, input(viewport, scale));
+        assert!(out.commands.is_empty());
+        assert_eq!(core.host_hints(None), HostHints::default());
+        assert_eq!(core.host_hints(Some(btn_pt)), HostHints::default());
+    }
+
+    // Valid viewport restores commands and hints cleanly.
+    let recovered = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    assert_eq!(recovered.commands, first.commands);
+    assert_eq!(
+        core.host_hints(Some(btn_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+
+    // Frame error followed by LayoutOutOfRange falls back to drawing the last good frame and keeps matching hints.
+    let err_out = run(&mut core, &mut state, input((0.0, 300.0), 1.0));
+    assert!(err_out.commands.is_empty());
+    assert_eq!(core.host_hints(Some(btn_pt)), HostHints::default());
+
+    let mut huge_doc = wide(2);
+    huge_doc.label = seg("err");
+    state.put(&doc.provider_id, &huge_doc);
+    let fallback = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    assert_eq!(fallback.commands, first.commands);
+    assert_eq!(codes(&fallback), vec![Code::LayoutOutOfRange]);
+    assert_eq!(
+        core.host_hints(Some(btn_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+}

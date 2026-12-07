@@ -200,9 +200,7 @@ impl<'a> Painter<'a> {
 
     /// The border a Box draws: its colour and width, when it has a legal width.
     fn border(&self, b: &'a BoxNode) -> Option<(&'a ColorRef, f32)> {
-        let border = b.paint.border.as_ref()?;
-        let width = border.width as f32;
-        (width.is_finite() && width > 0.0 && width * self.k <= MAX_DEVICE).then_some((&border.color, width))
+        box_border(b, self.k)
     }
 
     fn enter(&mut self, i: usize, text: &mut dyn Measure) {
@@ -358,5 +356,44 @@ impl<'a> Painter<'a> {
             let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
             self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb });
         }
+    }
+}
+
+/// The border a Box draws: its colour and width, when it has a legal width.
+pub(crate) fn box_border(b: &BoxNode, k: f32) -> Option<(&ColorRef, f32)> {
+    let border = b.paint.border.as_ref()?;
+    let width = border.width as f32;
+    (width.is_finite() && width > 0.0 && width * k <= MAX_DEVICE).then_some((&border.color, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use thing_contract::{Border, BoxNode, BoxStyle, ColorRef, NodeCommon, NodeId, Paint, Rgba, Role};
+
+    use super::*;
+
+    fn border_box(width: f64) -> BoxNode {
+        BoxNode {
+            common: NodeCommon { id: NodeId::new("b"), visible: thing_contract::BoolSource::Literal(true), a11y_label: None },
+            style: BoxStyle::default(),
+            paint: Paint {
+                background: None,
+                border: Some(Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }), width }),
+                radius: 0.0,
+            },
+            role: Role::Group,
+            children: vec![],
+        }
+    }
+
+    #[test]
+    fn box_border_checks_finite_positive_and_max_device() {
+        assert!(box_border(&border_box(0.0), 1.0).is_none());
+        assert!(box_border(&border_box(-1.0), 1.0).is_none());
+        assert!(box_border(&border_box(f64::NAN), 1.0).is_none());
+        assert!(box_border(&border_box(MAX_DEVICE as f64), 1.0).is_some());
+        assert!(box_border(&border_box(MAX_DEVICE as f64 + 1.0), 1.0).is_none());
+        assert!(box_border(&border_box(600_000.0), 2.0).is_none());
+        assert!(box_border(&border_box(1.0), 2.0).is_some());
     }
 }

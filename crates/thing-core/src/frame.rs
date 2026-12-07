@@ -100,6 +100,9 @@ pub struct Core {
     /// only while a session overlay was drawn, so the common case clones nothing.
     last: Option<(Option<BoundTree>, LaidTree, Rendered)>,
     last_scale: f32,
+    /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
+    /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
+    last_drawn: bool,
 }
 
 impl Core {
@@ -123,6 +126,7 @@ impl Core {
             shown: None,
             last: None,
             last_scale: 1.0,
+            last_drawn: false,
         }
     }
 
@@ -146,6 +150,9 @@ impl Core {
     /// Host input-routing and cursor hints derived from the last drawn frame, live input state,
     /// and live command busyness.
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
+        if !self.last_drawn {
+            return HostHints::default();
+        }
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
             return HostHints::default();
         };
@@ -326,6 +333,7 @@ impl Core {
             self.ledger.release(port, &Interest::Record(old));
             self.scroll = ScrollOffsets::default();
             self.last = None;
+            self.last_drawn = false;
         }
         if let Some(new) = self.wanted.clone() {
             self.ledger.hold(port, &Interest::Record(new.clone()));
@@ -341,10 +349,12 @@ impl Core {
     fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (Vec<RenderCommand>, Option<ImeRequest>) {
         let Some(address) = &self.shown else {
             self.last = None;
+            self.last_drawn = false;
             return (Vec::new(), None);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
+            self.last_drawn = false;
             return (Vec::new(), None);
         };
         let mut spliced = None;
@@ -390,10 +400,14 @@ impl Core {
                 }
                 Err(LayoutError::OutOfRange(diagnostic)) => {
                     diagnostics.push(diagnostic);
+                    self.last_drawn = self.last.is_some();
                     return (self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default(), None);
                 }
                 // The host's room, not a document fault: nothing is drawn and the last good frame stays.
-                Err(LayoutError::Frame(_)) => return (Vec::new(), None),
+                Err(LayoutError::Frame(_)) => {
+                    self.last_drawn = false;
+                    return (Vec::new(), None);
+                }
             }
         };
         let active = drawn_tree.as_ref().unwrap_or(bound);
@@ -419,6 +433,7 @@ impl Core {
         let commands = rendered.commands.clone();
         self.last = Some((drawn_tree, laid, rendered));
         self.last_scale = scale;
+        self.last_drawn = true;
         (commands, ime)
     }
 }
