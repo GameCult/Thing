@@ -353,9 +353,15 @@ impl Core {
         let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
         let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
-        if let Some(focused) = self.input.focus_view().map(|f| f.node.clone())
-            && edit::reveal_focused(active, &rendered, &mut self.drafts, &focused, self.metrics, scale, self.measure.as_mut())
-        {
+        if edit::reconcile_views(
+            active,
+            &rendered,
+            &mut self.drafts,
+            self.input.focus_view().map(|f| f.node),
+            self.metrics,
+            scale,
+            self.measure.as_mut(),
+        ) {
             let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
             let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());

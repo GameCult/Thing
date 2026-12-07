@@ -452,6 +452,9 @@ mod tests {
         assert_eq!(offset_at(&two, (2.5, -5.0)), 2);
         assert_eq!(offset_at(&two, (2.5, 999.0)), 8);
         assert_eq!(offset_at(&two, (2.5, 1.0)), 8);
+        assert_eq!(offset_at(&two, (2.5, f32::NAN)), 2);
+        assert_eq!(offset_at(&two, (2.5, f32::INFINITY)), 2);
+        assert_eq!(offset_at(&two, (2.5, f32::NEG_INFINITY)), 2);
     }
 
     #[test]
@@ -493,5 +496,7 @@ mod tests {
         assert_eq!((v1.0.clamp(0.0, max2.0), v1.1.clamp(0.0, max2.1)), (0.0, 0.0));
         assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 1.0)), (0.0, 0.0));
         assert_eq!(reveal((3.0, 4.0), Rect { x: 4.0, y: 4.0, w: 1.0, h: 1.0 }, (10.0, f32::NAN)), (3.0, 0.0));
+        // When 0 < room < len, lo > hi and reveal clamps cleanly without panicking
+        assert_eq!(reveal((0.0, 0.0), Rect { x: 2.0, y: 3.0, w: 1.0, h: 2.0 }, (0.5, 1.0)), (2.0, 3.0));
     }
 }

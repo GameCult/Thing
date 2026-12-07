@@ -396,46 +396,58 @@ pub(crate) fn move_visual(
     drafts.set_edit(&surface, node, Some(edit));
 }
 
-/// Reveal the focused `TextInput`'s caret inside its content box; returns `true` only when `Edit.view` changed.
-pub(crate) fn reveal_focused(
+/// Reconcile `Edit.view` across laid `TextInput`s after rendering: reveal the focused caret (if
+/// any) and clamp every non-zero `Edit.view` to `[0, max_view]` so shrunk text or widened
+/// viewports never leave stale scroll offsets on focused or unfocused inputs.
+/// Returns `true` only when at least one `Edit.view` changed.
+pub(crate) fn reconcile_views(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &mut Drafts,
-    focused: &NodeId,
+    focused: Option<&NodeId>,
     metrics: Metrics,
     scale: f32,
     measure: &mut dyn Measure,
 ) -> bool {
-    let Some(Node::TextInput(ti)) = tree.index().get(focused).copied() else {
-        return false;
-    };
-    let Some(content) = rendered.placed.iter().find(|p| &p.id == focused).and_then(|p| p.content) else {
-        return false;
-    };
-    let disp = display(tree, Some(drafts), focused);
-    let req = request(focused, ti.multiline, &disp);
-    let layout = measure.text(&req, content.w);
-    let caret_w = caret::caret_width(metrics, scale);
-    let Some(cbox) = caret::caret_box(&layout.lines, disp.caret, caret_w) else {
-        return false;
-    };
     let surface = tree.resolved().document().record_key();
-    let mut edit = drafts
-        .edit(&surface, focused)
-        .cloned()
-        .unwrap_or_else(|| Edit::at_end(&shown(tree, Some(drafts), focused)));
-    let revealed = caret::reveal(edit.view, cbox, (content.w, content.h));
-    let max = caret::max_view(&layout.lines, (content.w, content.h), caret_w);
-    let next = (
-        revealed.0.clamp(0.0, max.0),
-        if ti.multiline { revealed.1.clamp(0.0, max.1) } else { 0.0 },
-    );
-    if next == edit.view {
-        return false;
+    let caret_w = caret::caret_width(metrics, scale);
+    let mut changed = false;
+    for placed in &rendered.placed {
+        let Some(content) = placed.content else { continue };
+        let is_focused = focused == Some(&placed.id);
+        let existing = drafts.edit(&surface, &placed.id);
+        if !is_focused && existing.is_none_or(|e| e.view == (0.0, 0.0)) {
+            continue;
+        }
+        let Some(Node::TextInput(ti)) = tree.index().get(&placed.id).copied() else {
+            continue;
+        };
+        let disp = display(tree, Some(drafts), &placed.id);
+        let req = request(&placed.id, ti.multiline, &disp);
+        let layout = measure.text(&req, content.w);
+        let max = caret::max_view(&layout.lines, (content.w, content.h), caret_w);
+        let mut edit = existing
+            .cloned()
+            .unwrap_or_else(|| Edit::at_end(&shown(tree, Some(drafts), &placed.id)));
+        let target = if is_focused {
+            match caret::caret_box(&layout.lines, disp.caret, caret_w) {
+                Some(cbox) => caret::reveal(edit.view, cbox, (content.w, content.h)),
+                None => edit.view,
+            }
+        } else {
+            edit.view
+        };
+        let next = (
+            target.0.clamp(0.0, max.0),
+            if ti.multiline { target.1.clamp(0.0, max.1) } else { 0.0 },
+        );
+        if next != edit.view {
+            edit.view = next;
+            drafts.set_edit(&surface, &placed.id, Some(edit));
+            changed = true;
+        }
     }
-    edit.view = next;
-    drafts.set_edit(&surface, focused, Some(edit));
-    true
+    changed
 }
 
 #[cfg(test)]

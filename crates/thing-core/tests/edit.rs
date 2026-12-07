@@ -454,10 +454,22 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
         key_mod(Key::Right, Modifiers { meta: true, ..mods() }),
         key_mod(Key::End, Modifiers { alt: true, ..mods() }),
         key_mod(Key::End, Modifiers { meta: true, ..mods() }),
+        key_mod(Key::Home, Modifiers { ctrl: true, alt: true, ..mods() }),
+        key_mod(Key::End, Modifiers { ctrl: true, alt: true, ..mods() }),
         key_mod(Key::Delete, Modifiers { meta: true, ..mods() }),
         key(Key::Delete),
     ]);
     assert_eq!(drawn_texts(&after_home_guards), vec!["yz".to_string()]);
+
+    // Ctrl+Alt+Home and Ctrl+Alt+End are ignored even from the middle of text (never execute Document move)
+    let mut guard_host = Host::new(MemState::new(), &single_input_doc("field", "abcdef", false, InputKind::Text), MODES[0]);
+    guard_host.frame(vec![key(Key::Tab), key(Key::Home), key(Key::Right), key(Key::Right)]);
+    let guarded = guard_host.frame(vec![
+        key_mod(Key::Home, Modifiers { ctrl: true, alt: true, ..mods() }),
+        key_mod(Key::End, Modifiers { ctrl: true, alt: true, ..mods() }),
+        InputEvent::Text("X".into()),
+    ]);
+    assert_eq!(drawn_texts(&guarded), vec!["abXcdef".to_string()]);
 
     // Multiline consumes Up/Down/PageUp/PageDown without scrolling the enclosing pane
     let ml_before_y = first_text_y(&host.frame(vec![]));
@@ -986,4 +998,413 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
         };
         assert!(page_val.contains(expected_line), "{mode:?}: expected {expected_line} in {page_val:?}");
     }
+}
+
+fn sized_input_with_submit_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f64) -> SurfaceDocument {
+    let ti = Node::TextInput(TextInputNode {
+        common: common(id),
+        multiline,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(initial),
+        submit: command("go"),
+    });
+    let mut wrap_style = BoxStyle {
+        display: Display::Flex,
+        direction: Direction::Row,
+        size: size2(px(w_px), px(h_px)),
+        overflow: Overflow::Visible,
+        padding: edges(px(0.0)),
+        margin: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: 0.0,
+        align_items: ItemAlign::Stretch,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    wrap_style.min_size = size2(px(w_px), px(h_px));
+    let wrap = Node::Box(BoxNode {
+        common: common(&format!("{id}-wrap")),
+        style: wrap_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![ti],
+    });
+    surface(
+        column("root", None, Overflow::Visible, vec![wrap, button("submit", "go", 80.0, 32.0)]),
+        vec![decl("go", &[id])],
+    )
+}
+
+fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
+    let ti = Node::TextInput(TextInputNode {
+        common: common(id),
+        multiline,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(initial),
+        submit: command("go"),
+    });
+    let (container_dir, container_h, root_h) = if multiline {
+        (Direction::Row, Dimension::Percent(Scalar { value: 100.0 }), Dimension::Percent(Scalar { value: 100.0 }))
+    } else {
+        (Direction::Column, Dimension::Content, Dimension::Content)
+    };
+    let wrap_style = BoxStyle {
+        display: Display::Flex,
+        direction: container_dir,
+        size: size2(Dimension::Percent(Scalar { value: 100.0 }), container_h),
+        overflow: Overflow::Visible,
+        padding: edges(px(0.0)),
+        margin: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: if multiline { 1.0 } else { 0.0 },
+        align_items: ItemAlign::Stretch,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    let wrap = Node::Box(BoxNode {
+        common: common(&format!("{id}-wrap")),
+        style: wrap_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![ti],
+    });
+    let root_style = BoxStyle {
+        size: size2(Dimension::Percent(Scalar { value: 100.0 }), root_h),
+        overflow: Overflow::Visible,
+        padding: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        grow: 0.0,
+        justify_content: ContentAlign::Start,
+        ..style()
+    };
+    surface(
+        Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![wrap, button("submit", "go", 80.0, 16.0)],
+        }),
+        vec![decl("go", &[id])],
+    )
+}
+
+fn text_origin_for(output: &FrameOutput, needle: &str) -> (f32, f32) {
+    output
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            RenderCommand::Text { origin, run, .. } => {
+                let txt: String = match run {
+                    Run::Cells { text, .. } => text.as_str().to_string(),
+                    Run::Glyphs { glyphs, .. } => glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect(),
+                };
+                (txt == needle).then_some(*origin)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected drawn text {needle:?} in {:?}", drawn_texts(output)))
+}
+
+fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> Box<dyn thing_core::layout::Measure>) {
+    let vp = viewport(metrics);
+    let mut ids = SeqIds::new();
+    let mut now = 0i64;
+    let mut step = |core: &mut Core, state: &mut MemState, events: Vec<InputEvent>| -> FrameOutput {
+        now += 1;
+        core.frame(FrameInput { now: Timestamp(now), viewport: vp, scale, events }, Ports { state, ids: &mut ids })
+    };
+
+    // Helper to obtain Placed.content of "field" from a MemState doc
+    let placed_content = |doc: &SurfaceDocument, frame_vp: (f32, f32)| -> Rect {
+        let mut st = MemState::new();
+        st.put(&doc.provider_id, doc);
+        let limits = Limits::default();
+        let resolved = resolve(doc, &st, &limits).tree.expect("resolves");
+        let mut ledger = Ledger::new();
+        let mut binder = Binder::new(limits);
+        binder.bind(resolved, &mut st, &mut ledger);
+        let tree = binder.tree(&doc.record_key()).expect("bound");
+        let mut m = make_measure();
+        let laid = layout(tree, &LayoutFrame { viewport: frame_vp, scale, metrics }, m.as_mut()).expect("lays out");
+        let theme = Theme::std();
+        let input = RenderInput { scale, metrics, viewport: frame_vp, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+        render(tree, &laid, &input, m.as_mut())
+            .placed
+            .into_iter()
+            .find(|p| p.id.as_str() == "field")
+            .and_then(|p| p.content)
+            .expect("field content rect")
+    };
+
+    // (a1) Single-line CommandResult clear_drafts: true while unfocused
+    let doc_a1 = sized_input_with_submit_doc("field", "OK", false, 80.0, 48.0);
+    let content_a1 = placed_content(&doc_a1, vp);
+    let mut st_a1 = MemState::new();
+    st_a1.put(&doc_a1.provider_id, &doc_a1);
+    let mut core_a1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_a1.show(doc_a1.provider_id.clone(), RecordKey::new(doc_a1.record_key()));
+    step(&mut core_a1, &mut st_a1, vec![]);
+    let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let typed_a1 = step(&mut core_a1, &mut st_a1, vec![key(Key::Tab), InputEvent::Text(long.into())]);
+    assert!(text_origin_for(&typed_a1, &format!("OK{long}")).0 < content_a1.x);
+    let sub_a1 = step(&mut core_a1, &mut st_a1, vec![key(Key::Tab), key(Key::Enter)]);
+    assert_eq!(sub_a1.outbound.len(), 1);
+    st_a1.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a1.outbound[0], seq(1), None, true, None));
+    let cleared_a1 = step(&mut core_a1, &mut st_a1, vec![]);
+    let orig_a1 = text_origin_for(&cleared_a1, "OK");
+    assert!(
+        (orig_a1.0 - content_a1.x).abs() < 1e-4 && (orig_a1.1 - content_a1.y).abs() < 1e-4,
+        "{metrics:?}@{scale}: clear_drafts single-line origin {orig_a1:?} != content ({}, {})",
+        content_a1.x,
+        content_a1.y
+    );
+
+    // (a2) Multiline CommandResult clear_drafts: true while unfocused
+    let doc_a2 = sized_input_with_submit_doc("field", "top", true, 120.0, 48.0);
+    let content_a2 = placed_content(&doc_a2, vp);
+    let mut st_a2 = MemState::new();
+    st_a2.put(&doc_a2.provider_id, &doc_a2);
+    let mut core_a2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_a2.show(doc_a2.provider_id.clone(), RecordKey::new(doc_a2.record_key()));
+    step(&mut core_a2, &mut st_a2, vec![]);
+    step(&mut core_a2, &mut st_a2, vec![key(Key::Tab), InputEvent::Text("\nl1\nl2\nl3\nl4\nl5".into())]);
+    let sub_a2 = step(&mut core_a2, &mut st_a2, vec![key(Key::Tab), key(Key::Enter)]);
+    st_a2.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a2.outbound[0], seq(2), None, true, None));
+    let cleared_a2 = step(&mut core_a2, &mut st_a2, vec![]);
+    let orig_a2 = text_origin_for(&cleared_a2, "top");
+    assert!(
+        (orig_a2.0 - content_a2.x).abs() < 1e-4 && (orig_a2.1 - content_a2.y).abs() < 1e-4,
+        "{metrics:?}@{scale}: clear_drafts multiline origin {orig_a2:?} != content ({}, {})",
+        content_a2.x,
+        content_a2.y
+    );
+
+    // (b1) Provider updates Initial to shorter text ("xy", then "", then "ab") while unfocused (single-line)
+    let doc_b1 = sized_input_with_submit_doc("field", long, false, 80.0, 48.0);
+    let content_b1 = placed_content(&doc_b1, vp);
+    let mut st_b1 = MemState::new();
+    st_b1.put(&doc_b1.provider_id, &doc_b1);
+    let mut core_b1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_b1.show(doc_b1.provider_id.clone(), RecordKey::new(doc_b1.record_key()));
+    step(&mut core_b1, &mut st_b1, vec![]);
+    let foc_b1 = step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]);
+    assert!(text_origin_for(&foc_b1, long).0 < content_b1.x);
+    // Move focus to submit button (unfocus field)
+    step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]);
+    let mut doc_b1_v2 = sized_input_with_submit_doc("field", "xy", false, 80.0, 48.0);
+    doc_b1_v2.version = ver(2);
+    st_b1.put(&doc_b1_v2.provider_id, &doc_b1_v2);
+    let shrunk_b1 = step(&mut core_b1, &mut st_b1, vec![]);
+    let orig_b1 = text_origin_for(&shrunk_b1, "xy");
+    assert!(
+        (orig_b1.0 - content_b1.x).abs() < 1e-4 && (orig_b1.1 - content_b1.y).abs() < 1e-4,
+        "{metrics:?}@{scale}: Initial shrink single-line origin {orig_b1:?} != content ({}, {})",
+        content_b1.x,
+        content_b1.y
+    );
+    // Shrink all the way to "" (empty) and then grow to "ab" while focus is cleared (None)
+    step(&mut core_b1, &mut st_b1, vec![key(Key::Tab)]); // focus wraps? Wait: 2 focusables, click background clears focus
+    step(&mut core_b1, &mut st_b1, vec![down((vp.0 - 1.0, vp.1 - 1.0))]);
+    let mut doc_b1_v3 = sized_input_with_submit_doc("field", "", false, 80.0, 48.0);
+    doc_b1_v3.version = ver(3);
+    st_b1.put(&doc_b1_v3.provider_id, &doc_b1_v3);
+    step(&mut core_b1, &mut st_b1, vec![]);
+    let mut doc_b1_v4 = sized_input_with_submit_doc("field", "ab", false, 80.0, 48.0);
+    doc_b1_v4.version = ver(4);
+    st_b1.put(&doc_b1_v4.provider_id, &doc_b1_v4);
+    let restored_b1 = step(&mut core_b1, &mut st_b1, vec![]);
+    assert!((text_origin_for(&restored_b1, "ab").0 - content_b1.x).abs() < 1e-4);
+
+    // (b2) Provider updates Initial to shorter text while unfocused (multiline)
+    let doc_b2 = sized_input_with_submit_doc("field", "l0\nl1\nl2\nl3\nl4\nl5", true, 120.0, 48.0);
+    let content_b2 = placed_content(&doc_b2, vp);
+    let mut st_b2 = MemState::new();
+    st_b2.put(&doc_b2.provider_id, &doc_b2);
+    let mut core_b2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_b2.show(doc_b2.provider_id.clone(), RecordKey::new(doc_b2.record_key()));
+    step(&mut core_b2, &mut st_b2, vec![]);
+    // Tab to field (scrolls to l5), then Tab to submit (unfocused), then shrink Initial to "ok"
+    step(&mut core_b2, &mut st_b2, vec![key(Key::Tab), key(Key::Tab)]);
+    let mut doc_b2_v2 = sized_input_with_submit_doc("field", "ok", true, 120.0, 48.0);
+    doc_b2_v2.version = ver(2);
+    st_b2.put(&doc_b2_v2.provider_id, &doc_b2_v2);
+    let shrunk_b2 = step(&mut core_b2, &mut st_b2, vec![]);
+    let orig_b2 = text_origin_for(&shrunk_b2, "ok");
+    assert!(
+        (orig_b2.0 - content_b2.x).abs() < 1e-4 && (orig_b2.1 - content_b2.y).abs() < 1e-4,
+        "{metrics:?}@{scale}: Initial shrink multiline origin {orig_b2:?} != content ({}, {})",
+        content_b2.x,
+        content_b2.y
+    );
+
+    // (c1) Viewport widens while unfocused (single-line)
+    let narrow_sl = match metrics {
+        Metrics::Pixels => (120.0, 200.0),
+        Metrics::Cells => (15.0, 12.0),
+    };
+    let wide_sl = match metrics {
+        Metrics::Pixels => (400.0, 200.0),
+        Metrics::Cells => (50.0, 12.0),
+    };
+    let doc_c1 = flex_input_doc("field", "0123456789ABCDEF", false);
+    let narrow_content_c1 = placed_content(&doc_c1, narrow_sl);
+    let wide_content_c1 = placed_content(&doc_c1, wide_sl);
+    let mut st_c1 = MemState::new();
+    st_c1.put(&doc_c1.provider_id, &doc_c1);
+    let mut core_c1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_c1.show(doc_c1.provider_id.clone(), RecordKey::new(doc_c1.record_key()));
+    core_c1.frame(FrameInput { now: Timestamp(1), viewport: narrow_sl, scale, events: vec![] }, Ports { state: &mut st_c1, ids: &mut ids });
+    let foc_c1 = core_c1.frame(
+        FrameInput { now: Timestamp(2), viewport: narrow_sl, scale, events: vec![key(Key::Tab)] },
+        Ports { state: &mut st_c1, ids: &mut ids },
+    );
+    assert!(text_origin_for(&foc_c1, "0123456789ABCDEF").0 < narrow_content_c1.x);
+    core_c1.frame(
+        FrameInput { now: Timestamp(3), viewport: narrow_sl, scale, events: vec![key(Key::Tab)] },
+        Ports { state: &mut st_c1, ids: &mut ids },
+    );
+    let widened_c1 = core_c1.frame(
+        FrameInput { now: Timestamp(4), viewport: wide_sl, scale, events: vec![] },
+        Ports { state: &mut st_c1, ids: &mut ids },
+    );
+    let orig_c1 = text_origin_for(&widened_c1, "0123456789ABCDEF");
+    assert!(
+        (orig_c1.0 - wide_content_c1.x).abs() < 1e-4,
+        "{metrics:?}@{scale}: widened single-line origin {orig_c1:?} != wide content.x {}",
+        wide_content_c1.x
+    );
+
+    // (c2) Viewport widens/tallens while unfocused (multiline)
+    let narrow_ml = match metrics {
+        Metrics::Pixels => (200.0, 56.0),
+        Metrics::Cells => (30.0, 8.0),
+    };
+    let wide_ml = match metrics {
+        Metrics::Pixels => (400.0, 240.0),
+        Metrics::Cells => (50.0, 24.0),
+    };
+    let doc_c2 = flex_input_doc("field", "l0\nl1\nl2\nl3\nl4\nl5", true);
+    let wide_content_c2 = placed_content(&doc_c2, wide_ml);
+    let mut st_c2 = MemState::new();
+    st_c2.put(&doc_c2.provider_id, &doc_c2);
+    let mut core_c2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_c2.show(doc_c2.provider_id.clone(), RecordKey::new(doc_c2.record_key()));
+    core_c2.frame(FrameInput { now: Timestamp(1), viewport: narrow_ml, scale, events: vec![] }, Ports { state: &mut st_c2, ids: &mut ids });
+    let foc_c2 = core_c2.frame(
+        FrameInput { now: Timestamp(2), viewport: narrow_ml, scale, events: vec![key(Key::Tab)] },
+        Ports { state: &mut st_c2, ids: &mut ids },
+    );
+    assert!(!drawn_texts(&foc_c2).iter().any(|t| t == "l0"), "{metrics:?}@{scale}: l0 should be scrolled off at narrow height");
+    core_c2.frame(
+        FrameInput { now: Timestamp(3), viewport: narrow_ml, scale, events: vec![key(Key::Tab)] },
+        Ports { state: &mut st_c2, ids: &mut ids },
+    );
+    let widened_c2 = core_c2.frame(
+        FrameInput { now: Timestamp(4), viewport: wide_ml, scale, events: vec![] },
+        Ports { state: &mut st_c2, ids: &mut ids },
+    );
+    let orig_c2 = text_origin_for(&widened_c2, "l0");
+    assert!(
+        (orig_c2.1 - wide_content_c2.y).abs() < 1e-4,
+        "{metrics:?}@{scale}: widened multiline l0 origin {orig_c2:?} != wide content.y {}",
+        wide_content_c2.y
+    );
+
+    // (d) Focused delete shrink: deleting overflowing suffix pulls view back to 0 cleanly
+    let doc_d1 = sized_input_with_submit_doc("field", "0123456789ABCDEF", false, 80.0, 48.0);
+    let content_d1 = placed_content(&doc_d1, vp);
+    let mut st_d1 = MemState::new();
+    st_d1.put(&doc_d1.provider_id, &doc_d1);
+    let mut core_d1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_d1.show(doc_d1.provider_id.clone(), RecordKey::new(doc_d1.record_key()));
+    step(&mut core_d1, &mut st_d1, vec![]);
+    let mut evs = vec![key(Key::Tab)];
+    for _ in 0..12 {
+        evs.push(key_mod(Key::Left, Modifiers { shift: true, ..mods() }));
+    }
+    evs.push(key(Key::Backspace));
+    let del_d1 = step(&mut core_d1, &mut st_d1, evs);
+    assert!((text_origin_for(&del_d1, "0123").0 - content_d1.x).abs() < 1e-4);
+
+    // Multiline focused delete: deleting bottom lines shrinks view.1 so remaining lines stay visible without dead air
+    let doc_d2 = sized_input_with_submit_doc("field", "l0\nl1\nl2\nl3\nl4\nl5", true, 120.0, 48.0);
+    let content_d2 = placed_content(&doc_d2, vp);
+    let mut st_d2 = MemState::new();
+    st_d2.put(&doc_d2.provider_id, &doc_d2);
+    let mut core_d2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    core_d2.show(doc_d2.provider_id.clone(), RecordKey::new(doc_d2.record_key()));
+    step(&mut core_d2, &mut st_d2, vec![]);
+    step(&mut core_d2, &mut st_d2, vec![key(Key::Tab)]);
+    // Delete all 6 lines down to just "l0" -> view.1 must snap back to 0 so "l0" sits at content.y
+    let del_d2 = step(
+        &mut core_d2,
+        &mut st_d2,
+        vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }), InputEvent::Text("l0".into())],
+    );
+    assert!((text_origin_for(&del_d2, "l0").1 - content_d2.y).abs() < 1e-4);
+}
+
+#[test]
+fn unfocused_edit_view_clamps_on_shrink_and_widen_across_cells_and_pixels() {
+    run_unfocused_shrink_for(Metrics::Pixels, 1.0, || Box::new(FixedMeasure::pixels()));
+    run_unfocused_shrink_for(Metrics::Pixels, 1.5, || Box::new(FixedMeasure::pixels()));
+    run_unfocused_shrink_for(Metrics::Cells, 1.0, || Box::new(FixedMeasure::cells()));
+    run_unfocused_shrink_for(Metrics::Cells, 1.0, || Box::new(thing_core::text::CellMeasure));
+}
+
+#[test]
+fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_changes() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use thing_core::layout::{Constraint, Leaf, Measure, TextLayout, TextRequest};
+
+    struct CountingMeasure {
+        inner: FixedMeasure,
+        text_calls: Rc<Cell<usize>>,
+    }
+    impl Measure for CountingMeasure {
+        fn leaf(&mut self, leaf: &Leaf<'_>, c: &Constraint) -> (f32, f32) {
+            self.inner.leaf(leaf, c)
+        }
+        fn text(&mut self, request: &TextRequest<'_>, width: f32) -> TextLayout {
+            self.text_calls.set(self.text_calls.get() + 1);
+            self.inner.text(request, width)
+        }
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let doc = sized_input_doc("field", "0123456789ABCDEF", false, 80.0, 12.0); // content height 8px < 16px line_h
+    let placed = placement(MemState::new(), &doc, (Metrics::Pixels, 1.0));
+    let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content");
+
+    let mut st = MemState::new();
+    st.put(&doc.provider_id, &doc);
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.test"),
+        Box::new(CountingMeasure { inner: FixedMeasure::pixels(), text_calls: calls.clone() }),
+    );
+    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    let mut ids = SeqIds::new();
+
+    // Frame 1: unfocused, no Edit row -> 1 render (1 text call)
+    calls.set(0);
+    core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut st, ids: &mut ids });
+    assert_eq!(calls.get(), 1, "unfocused clean frame must render once");
+
+    // Frame 2: Tab focuses overflowing input -> view.0 changes -> render (1) + reconcile (1) + rerender (1) = 3 calls; view.1 stays 0.0
+    calls.set(0);
+    let out2 = core.frame(
+        FrameInput { now: Timestamp(2), viewport: (800.0, 600.0), scale: 1.0, events: vec![key(Key::Tab)] },
+        Ports { state: &mut st, ids: &mut ids },
+    );
+    assert_eq!(calls.get(), 3, "view-changing frame must re-render once");
+    assert!((first_text_origin(&out2).1 - content.y).abs() < 1e-4, "single-line view.1 must remain 0.0 even when content.h < line_h");
+
+    // Frame 3: focused no-op -> render (1) + reconcile (1) = 2 calls (NO second render)
+    calls.set(0);
+    core.frame(FrameInput { now: Timestamp(3), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut st, ids: &mut ids });
+    assert_eq!(calls.get(), 2, "unchanged view must not trigger second render");
 }

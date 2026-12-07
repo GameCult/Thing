@@ -1831,5 +1831,75 @@ fn text_input_caret_selection_and_composition_decorations() {
         })
         .collect();
     assert_eq!(top_lines, vec![(2.0, "l0".to_string()), (18.0, "l1".to_string())]);
+
+    // 5. Scrolled selection & multi-line composition cull off-screen rects at exact view boundaries
+    let count_color_in = |out: &thing_core::FrameOutput, c: &Rgba| {
+        out.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::FillRect { color, .. } if *color == *c)).count()
+    };
+    let sel_rect_ys = |out: &thing_core::FrameOutput| -> Vec<f32> {
+        out.commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(rect.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let shift_up = InputEvent::Key { key: Key::Up, modifiers: Modifiers { shift: true, ..Modifiers::default() }, repeat: false };
+    let ctrl_shift_end = InputEvent::Key { key: Key::End, modifiers: Modifiers { ctrl: true, shift: true, ..Modifiers::default() }, repeat: false };
+    // Currently at l0 (view.1 = 0); move down to l2 (view.1 = 16), then Ctrl+Shift+End (anchor=l2, focus=l4, view.1=48):
+    // l2 (r.y + r.h == 48 == view.1) MUST be culled above; only l3 and l4 emit selection FillRects.
+    let sel_top_culled = sc_core.frame(
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![key(Key::Down), key(Key::Down), ctrl_shift_end],
+        },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    assert_eq!(sel_rect_ys(&sel_top_culled), vec![2.0, 18.0], "l2 at r.y+r.h == view.1 must be culled");
+
+    // Move to end of l3 (Up from l4 -> l3, End), then Shift+Up twice -> anchor=end(l3), focus=l1, view.1=16:
+    // l3 (r.y == 48 == view.1 + inner.h) MUST be culled below; only l1 and l2 emit selection FillRects.
+    let sel_bot_culled = sc_core.frame(
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![key(Key::Up), key(Key::End), shift_up.clone(), shift_up],
+        },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    assert_eq!(sel_rect_ys(&sel_bot_culled), vec![2.0, 18.0], "l3 at r.y == view.1+inner.h must be culled");
+
+    // Multi-line composition spanning 4 lines in a 2-line box:
+    // cursor=None reveals c3 (view.1=32): c0 and c1 (r.y+r.h == 32 == view.1) are culled; only c2 and c3 emit FillRects.
+    let comp_top_culled = sc_core.frame(
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers { ctrl: true, ..Modifiers::default() }, repeat: false },
+                key(Key::Backspace),
+                InputEvent::Compose { text: "c0\nc1\nc2\nc3".into(), cursor: None },
+            ],
+        },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    assert_eq!(count_color_in(&comp_top_culled, &comp_color), 2, "composition above view.1 must be culled");
+
+    // cursor=(0,0) reveals c0 (view.1=0): c2 (r.y == 32 == view.1+inner.h) and c3 are culled; only c0 and c1 emit FillRects.
+    let comp_bot_culled = sc_core.frame(
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::Compose { text: "c0\nc1\nc2\nc3".into(), cursor: Some((0, 0)) }],
+        },
+        Ports { state: &mut sc_state, ids: &mut sc_ids },
+    );
+    assert_eq!(count_color_in(&comp_bot_culled, &comp_color), 2, "composition at/below view.1+inner.h must be culled");
     let _ = set;
 }
