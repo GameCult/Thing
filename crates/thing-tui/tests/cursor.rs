@@ -213,18 +213,26 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         (out, screen)
     };
 
+    let has_caret_on_screen = |scr: &Screen| {
+        let caret_color = Theme::std().colors["thing.caret"].clone();
+        (0..24).any(|r| (0..80).any(|c| scr.cell(c, r).unwrap().bg.as_ref() == Some(&caret_color)))
+    };
+
     // Frame 0: initial draw before input routing
-    let (out0, _) = step(0, vec![]);
+    let (out0, scr0) = step(0, vec![]);
     assert_eq!(out0.ime, None);
+    assert!(!has_caret_on_screen(&scr0));
 
     // Frame 1: Tab focuses "field" -> Focus::reconcile reveals it inside 5-row pane
-    let (out1, _) = step(1, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
+    let (out1, scr1) = step(1, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]);
     let ime1 = out1.ime.as_ref().expect("focused field inside pane must emit ime");
+    let cell1 = (ime1.caret.x as usize, ime1.caret.y as usize);
     assert!(ime1.caret.y < 5.0, "caret {:?} must be inside 5-row pane", ime1.caret);
-    assert_eq!(painted_caret_cell(&out1), Some((ime1.caret.x as usize, ime1.caret.y as usize)));
+    assert_eq!(painted_caret_cell(&out1), Some(cell1));
+    assert_ne!(scr1.cell(cell1.0, cell1.1).unwrap().bg, scr0.cell(cell1.0, cell1.1).unwrap().bg);
 
     // Frame 2: wheel-scroll pane back to top -> field is at row >= 9 (below 0..5 pane clip, inside 80x24 screen)
-    let (out2, _) = step(
+    let (out2, scr2) = step(
         2,
         vec![InputEvent::Wheel {
             at: (5.0, 2.0),
@@ -234,10 +242,10 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         }],
     );
     assert_eq!(out2.ime, None, "clipped-out TextInput must emit ime == None instead of parking cursor over footer/unrelated UI");
-    assert_eq!(painted_caret_cell(&out2), None, "clipped-out TextInput must have no painted caret");
+    assert!(!has_caret_on_screen(&scr2), "clipped-out TextInput must have no painted caret on Screen");
 
     // Frame 3: wheel-scroll pane back down -> field returns into 0..5 pane and ime + painted caret resume
-    let (out3, _) = step(
+    let (out3, scr3) = step(
         3,
         vec![InputEvent::Wheel {
             at: (5.0, 2.0),
@@ -247,6 +255,8 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         }],
     );
     let ime3 = out3.ime.as_ref().expect("scrolled-back field must resume ime");
+    let cell3 = (ime3.caret.x as usize, ime3.caret.y as usize);
     assert!(ime3.caret.y < 5.0, "caret {:?} must be back inside 5-row pane", ime3.caret);
-    assert_eq!(painted_caret_cell(&out3), Some((ime3.caret.x as usize, ime3.caret.y as usize)));
+    assert_eq!(painted_caret_cell(&out3), Some(cell3));
+    assert_ne!(scr3.cell(cell3.0, cell3.1).unwrap().bg, scr0.cell(cell3.0, cell3.1).unwrap().bg);
 }
