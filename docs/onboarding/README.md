@@ -11,6 +11,8 @@ You do not need prior knowledge of GameCult internals or specialized UI engines 
 - **Optional (C# providers):** .NET SDK (`netstandard2.1` target for [`GameCult.Thing.Contract`](../../packages/GameCult.Thing.Contract), `net10.0` for tests) and a sibling `CultLib` checkout at `..\CultLib`.
 - **Optional (TypeScript providers):** Node.js 24+ and a sibling `CultLib` checkout at `..\..\..\CultLib\packages\cultcache-ts` relative to `packages/thing-contract`.
 
+See [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for exact `Cargo.toml`, `.csproj`, and `package.json` references when adding Thing to a separate project.
+
 ## See Thing work first
 
 Before reading code, run one of the sample screens in your terminal using `thing-tui`:

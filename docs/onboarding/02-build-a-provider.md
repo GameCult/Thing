@@ -1,6 +1,6 @@
 # 2. Build a Provider
 
-A **Provider** is any service, tool, or game backend that publishes screens and handles user commands. This guide walks through publishing a `SurfaceDocument`, binding live state records, and replying to `CommandInvocation`s in Rust (`thing-contract`) and C# (`GameCult.Thing.Contract`), plus a summary for TypeScript (`@gamecult/thing-contract`).
+To put a screen on a Thing host, you write a **Provider** that publishes `SurfaceDocument`s, updates state records, and answers user commands. This guide walks through those steps in Rust (`thing-contract`) and C# (`GameCult.Thing.Contract`), followed by a TypeScript (`@gamecult/thing-contract`) example.
 
 ## Wire rules every provider follows
 
@@ -15,7 +15,10 @@ The contract libraries enforce these rules on both object construction and Messa
 - **`Segment` names (`label`, `name`, `catalog_id`) must be non-empty and contain no `.` character.** Provider IDs may contain dots (such as `"game.chars"`), so keeping dots out of the trailing segment makes every record key split unambiguously at the final dot.
 - **`Version` and `Count` are signed 64-bit / 32-bit integers that must be `>= 0`.**
 - **`Seq` on `CommandResult` must be `>= 1`.** Each reply for a single invocation increments `seq` (`1`, `2`, `3`, ...).
+- **Infallible ID wrappers vs. checked domain values:** `ProviderId::new`, `SchemaId::new`, `RecordKey::new`, `NodeId::new`, and `CommandId::new` are unchecked string wrappers, while `Segment::new`, `Version::new`, `Count::new`, and `Seq::new` validate their inputs at runtime and return `Result<_, DomainError>` (which is why Rust code uses `?` on them).
 - **`CommandResult` can only be constructed through its four factories** (`pending`, `completed`, `denied`, `failed`), preventing invalid string statuses.
+
+Thing's wire layer delegates MessagePack framing and schema registration to `CultCache` (from `CultLib`). `CultCache` encodes records into positional MessagePack arrays, refuses payloads nested deeper than 256 containers, and exports field-slot catalogs so hosts can decode your state records without sharing compiled Rust or C# structs.
 
 ## Step 1: Define your state record
 
@@ -65,9 +68,50 @@ public sealed class CharacterProfile
 }
 ```
 
+Before sending state bytes to a host, serialize your state record with `CultCache` and export its field-slot list (`SchemaCatalogMember` in Rust, `DeclaredMembers` in C#) so hosts know which array slot holds `"Name"`, `"Class"`, and `"Level"`:
+
+```rust
+// Rust: encode state payload and export its schema member rows
+use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember};
+
+pub fn encode_profile(key: &str, profile: &CharacterProfile) -> anyhow::Result<Vec<u8>> {
+    let mut cache = CultCache::new();
+    cache.register_entry_type::<CharacterProfile>()?;
+    let (envelope, _) = cache.prepare_entry(key, profile)?;
+    Ok(envelope.payload)
+}
+
+pub fn profile_schema_members() -> Vec<SchemaCatalogMember> {
+    CharacterProfile::schema_members()
+}
+```
+
+```csharp
+// C#: encode state payload and export its schema member descriptors
+using System.Collections.Generic;
+using GameCult.Caching;
+using GameCult.Caching.MessagePack;
+
+var stateRegistry = CultDocumentRegistry.ForTypes(new[] { typeof(CharacterProfile) });
+var profile = new CharacterProfile("Aria", "scout", 5);
+byte[] stateBytes = CultDocumentMessagePackSerialization.SerializeUntyped(
+    profile, typeof(CharacterProfile), stateRegistry);
+
+IReadOnlyList<CultDocumentMemberView> stateMembers =
+    stateRegistry.GetRequired<CharacterProfile>().DeclaredMembers;
+```
+
 ## Step 2: Build and publish a `SurfaceDocument`
 
 Let's build the "Rename Character" surface from [Mental Model](01-mental-model.md): a vertical box showing the current level (bound with a number format), a `TextInput` for the character's name, a `Select` dropdown for the character's class, and a `Button` that asks for confirmation and captures both inputs.
+
+Four shared building blocks appear throughout the code below:
+- **`NodeCommon`** attaches to every `Node` and sets its unique `id`, a `BoolSource` visibility expression (`BoolSource::Literal` or a `Bind`), and an optional accessibility label (`a11y_label`).
+- **`TextSource` and `BoolSource`** let a field hold either a constant `Literal` string/boolean, a `Bound` pointer into a state record, or a `Param` placeholder inside a reusable composition.
+
+Two structures connect nodes to live state and user actions:
+- **`Bind`** points a node field at `(provider, schema, key)`, a `MemberPath` (`"Name"`, `"Class"`, `"Level"`), and an optional `Format` such as `Format::Number` for numbers or timestamps.
+- **`CommandDecl`** sits in `SurfaceDocument.commands` and defines each command `id`, the list of input node IDs to snapshot (`captures`), and an optional `confirm` prompt string shown before sending.
 
 ### Rust (`thing_contract`)
 
@@ -212,6 +256,7 @@ pub fn build_profile_surface() -> Result<SurfaceDocument, DomainError> {
         commands: vec![
             CommandDecl {
                 id: CommandId::new("pick_class"),
+                // `payload_schema` is currently a placeholder tag; captured inputs arrive in `invocation.captured`.
                 payload_schema: SchemaId::new("game.chars.pick_class.v1"),
                 captures: vec![NodeId::new("class-select")],
                 confirm: None,
@@ -328,6 +373,7 @@ public static class ProfileSurfaceBuilder
 
         var commands = new List<CommandDecl>
         {
+            // Second argument is a placeholder `payload_schema` tag; inputs arrive in `Captured`.
             new("pick_class", "game.chars.pick_class.v1", new[] { "class-select" }, null),
             new("save_profile", "game.chars.save.v1", new[] { "name-input", "class-select" }, "Save character changes?"),
         };
@@ -373,6 +419,7 @@ You always construct a `CommandResult` from the incoming `CommandInvocation` usi
 
 1. **`Pending(invocation, seq, message)`** — non-terminal progress update. Core resets the invocation's timeout clock (default `15_000` ms) and shows pending status on the issuing node. If you send `Pending` at `seq = 1`, send your final outcome at `seq = 2`.
 2. **`Completed(invocation, seq, source_version, clear_drafts, effect)`** — terminal success.
+   - `source_version`: optional provider state revision (`Some(version)`) you updated when handling the command, recorded by Core for host diagnostics (pass `None` when no state record changed).
    - `clear_drafts: true` clears captured drafts in Core that still match what was sent (newer keystrokes typed while waiting stay intact).
    - `effect` optionally triggers a host navigation:
      - `OpenSurface { key }`: asks the host to open another surface (`key` must start with `"thing:surface:"`).
@@ -428,6 +475,20 @@ pub fn handle_command(
         _ => Ok(CommandResult::failed(invocation, Seq::FIRST, "Unknown command")),
     }
 }
+
+pub fn handle_wire_invocation(
+    invocation_bytes: &[u8],
+    profile: &mut CharacterProfile,
+    state_version: &mut i64,
+) -> anyhow::Result<(String, Vec<u8>)> {
+    let invocation = cultcache_rs::decode_payload::<CommandInvocation>(invocation_bytes)?;
+    let result = handle_command(&invocation, profile, state_version)?;
+    let mut cache = CultCache::new();
+    ThingContract.register_entries(&mut cache)?;
+    let (envelope, _) = cache.prepare_entry(&result.record_key(), &result)?;
+    // Send `envelope.key` ("thing:result:<invocationId>.<seq>") and `envelope.payload` back to the host.
+    Ok((envelope.key, envelope.payload))
+}
 ```
 
 ### C# handler example
@@ -481,19 +542,65 @@ public static class ProfileCommandHandler
             clearDrafts: true,
             effect: null);
     }
+
+    public static (string Key, byte[] Payload) HandleWireInvocation(
+        byte[] invocationBytes,
+        ref CharacterProfile profile,
+        ref long stateVersion)
+    {
+        var registry = CultDocumentRegistry.ForTypes(new[]
+        {
+            typeof(CommandInvocation),
+            typeof(CommandResult),
+        });
+        var invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(CommandInvocation), invocationBytes, registry);
+        CommandResult result = HandleCommand(invocation, ref profile, ref stateVersion);
+        byte[] payload = CultDocumentMessagePackSerialization.SerializeUntyped(
+            result, typeof(CommandResult), registry);
+        return (result.RecordKey, payload);
+    }
 }
 ```
 
 ### TypeScript providers (`@gamecult/thing-contract`)
 
-If your provider runs in Node.js or TypeScript, import from `@gamecult/thing-contract` and `@gamecult/cultcache-ts`:
+If your provider runs in Node.js or TypeScript, every union uses a `kind` field matching the Rust variant name (`{ kind: "Text", ... }`), and `@gamecult/cultcache-ts` provides `encodeDocumentPayload` and `decodeDocumentPayload`:
 
-- Every union type uses a `kind` string matching the Rust variant name (`{ kind: "Box", ... }`, `{ kind: "Text", value: "Ada" }`, `{ kind: "Id", id: "save_profile" }`).
-- Build results solely through `CommandResult.pending(...)`, `CommandResult.completed(...)`, `CommandResult.denied(...)`, and `CommandResult.failed(...)`, which freeze the returned result deeply and enforce `Seq >= 1`.
-- Encode and decode records using `encodeDocumentPayload` / `decodeDocumentPayload` with `surfaceDocument`, `compositionDocument`, `commandInvocationDocument`, `commandResultDocument`, and `assetCatalogDocument`, or register all five together via `thingContract`.
+```ts
+import { documentPayloadBytes, documentPayloadFromBytes, encodeDocumentPayload, decodeDocumentPayload } from "@gamecult/cultcache-ts";
+import { CommandResult, commandInvocationDocument, commandResultDocument, resultKey, surfaceDocument, surfaceKey, type SurfaceDocument } from "@gamecult/thing-contract";
+
+const doc: SurfaceDocument = {
+  providerId: "game.chars",
+  label: "hello",
+  version: 1,
+  title: "Hello",
+  root: {
+    kind: "Text",
+    common: { id: "greeting", visible: { kind: "Literal", value: true }, a11yLabel: null },
+    content: { kind: "Literal", value: "Hello from TypeScript" },
+    styleToken: "body",
+    wrap: true,
+    maxLines: null,
+    selectable: false,
+  },
+  commands: [{ id: "save_profile", payloadSchema: "game.chars.save.v1", captures: [], confirm: null }],
+};
+const surfaceBytes: Uint8Array = documentPayloadBytes(encodeDocumentPayload(surfaceDocument, doc));
+const surfaceRecordKey = surfaceKey(doc.providerId, doc.label);
+
+// Decode an incoming CommandInvocation and encode a Completed reply:
+const inv = decodeDocumentPayload(commandInvocationDocument, documentPayloadFromBytes(incomingBytes));
+const res = CommandResult.completed(inv, 1, null, true, null);
+const resultBytes: Uint8Array = documentPayloadBytes(encodeDocumentPayload(commandResultDocument, res));
+const replyKey = resultKey(res.invocationId, res.seq);
+```
+
+See [`packages/thing-contract/src/`](../../packages/thing-contract/src/), [`packages/thing-contract/test/store.test.ts`](../../packages/thing-contract/test/store.test.ts), and [`packages/thing-contract/test/builders.ts`](../../packages/thing-contract/test/builders.ts) for full `SurfaceDocument`, `CommandInvocation`, and `AssetCatalog` TypeScript builders.
 
 ## Step 4: Dynamic lists (`Repeat`), reusable compositions (`Use`), and images (`AssetCatalog`)
 
-- **Dynamic lists (`RepeatNode`):** Point `collection` at either a `RecordsSource` (all records of a schema matching `key_prefix`) or a `CollectionSource::Member` (a list field inside a state record). Inside `template`, bind fields using `StateSource::Item`. Every item must produce a unique string or integer key at `key_member`.
-- **Reusable subtrees (`CompositionDocument` and `UseNode`):** Core compiles in two standard compositions under publisher `"thing.std"` at version `1`: `stat` (parameters `label: Text`, `value: Bind`) and `card` (parameters `title: Text`, `body: Slot`). You can also publish your own `CompositionDocument`s containing `ParamDecl` parameters and `SlotNode` insertion points; `thing-core` expands `Use` nodes by substituting parameters and prefixing child node IDs as `<use-id>/<body-node-id>` (nodes passed inside a `SlotArg` keep their caller IDs). Compositions never own commands: pass a `CommandRef` parameter so the outer surface declares and handles the command.
-- **Images (`AssetCatalog`):** Publish an `AssetCatalog` mapping asset IDs to `uri`, `media_type`, `width`, and `height`, then point an `ImageNode` at `(catalog_id, asset_id)`. Core uses `width` and `height` during layout before the host loads or draws the texture at `uri`.
+- **Dynamic lists (`RepeatNode`):** Point `collection` at either a `RecordsSource` (all records of a schema matching `key_prefix`) or a `CollectionSource::Member` (a list field inside a state record). Inside `template`, bind fields using `StateSource::Item`. Every item must produce a unique string or integer key at `key_member`. Working examples: [`crates/thing-testkit/fixtures/f01-swarm-dashboard.surface.cc`](../../crates/thing-testkit/fixtures/f01-swarm-dashboard.surface.cc) and [`packages/thing-contract/test/builders.ts`](../../packages/thing-contract/test/builders.ts).
+- **Reusable subtrees (`CompositionDocument` and `UseNode`):** Core compiles in two standard compositions under publisher `"thing.std"` at version `1`: `stat` (parameters `label: Text`, `value: Bind`) and `card` (parameters `title: Text`, `body: Slot`). You can also publish your own `CompositionDocument`s containing `ParamDecl` parameters and `SlotNode` insertion points; `thing-core` expands `Use` nodes by substituting parameters and prefixing child node IDs as `<use-id>/<body-node-id>` (nodes passed inside a `SlotArg` keep their caller IDs). Compositions cannot declare their own commands: pass a `CommandRef` parameter so the outer surface declares and handles the command. Working examples: [`crates/thing-testkit/fixtures/f09-composition-stack.surface.cc`](../../crates/thing-testkit/fixtures/f09-composition-stack.surface.cc) and [`crates/thing-testkit/src/fixture.rs`](../../crates/thing-testkit/src/fixture.rs).
+- **Images (`AssetCatalog`):** Publish an `AssetCatalog` mapping asset IDs to `uri`, `media_type`, `width`, and `height`, then point an `ImageNode` at `(catalog_id, asset_id)`. Core uses `width` and `height` during layout before the host loads or draws the texture at `uri`. Working example: [`crates/thing-testkit/fixtures/f03-input-target.surface.cc`](../../crates/thing-testkit/fixtures/f03-input-target.surface.cc).

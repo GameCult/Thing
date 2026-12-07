@@ -2,14 +2,13 @@
 
 This guide introduces every core concept in Thing and walks through a single example from a user's keypress to the updated screen.
 
-## Four background concepts in plain words
+## Three background concepts in plain words
 
-Before looking at Thing's pieces, here are four foundational terms used throughout these guides:
+Before looking at Thing's pieces, here are three foundational terms used throughout these guides:
 
-- **Retained UI tree:** A persistent hierarchy of UI elements (boxes, labels, buttons, inputs) kept in memory and updated when data changes, unlike immediate-mode UI libraries where application code redraws widgets inside every render loop.
-- **MessagePack:** A compact binary serialization format similar in purpose to JSON, packing struct fields into numbered array positions to stay compact.
+- **Retained UI tree:** A persistent hierarchy of UI elements (boxes, labels, buttons, inputs) kept in memory by the rendering engine. In Thing, the tree structure lives in `SurfaceDocument` while changing values live in separate state records, so updating data refreshes the affected controls without rebuilding the whole tree.
+- **MessagePack:** A compact binary serialization format similar in purpose to JSON. Thing packs struct fields into numbered array positions (for example, `["Aria", "scout", 5]` in slots `[0]`, `[1]`, `[2]` without repeating field keys like `"Name"` or `"Class"` on every record) to stay compact.
 - **Logical pixels vs. device pixels:** Logical pixels measure UI size independent of monitor zoom, while device pixels are physical pixels on the display hardware. On a 200% DPI monitor (`scale = 2.0`), a box `100` logical pixels wide spans `200` physical device pixels.
-- **`StatePort`:** The read-only interface through which Thing Core reads stored documents and receives queued record updates from whatever storage or network transport the host uses.
 
 ## The eight pieces of Thing
 
@@ -18,7 +17,7 @@ Thing splits UI work into two sides—a **Provider** that knows about your appli
 1. **Provider:** Any service, tool, or game backend that publishes screens and handles user actions. A provider decides what controls exist and what happens when a user activates them. It can run in the same process as the host or across a network.
 2. **Surface (`SurfaceDocument`):** The retained UI tree published by a provider, paired with a list of commands the screen can trigger (`CommandDecl`). You only republish a `SurfaceDocument` (with a higher `version` number) when the layout structure or declared commands change.
 3. **State record:** A separate typed data record published by a provider—for example, a character profile holding `Name = "Aria"` and `Class = "scout"`. UI nodes point at fields inside state records using `Bind` entries, so changing live values updates the screen without republishing the entire `SurfaceDocument`.
-4. **Host:** The application that actually shows the screen to a human—such as `thing-tui` in a terminal, a desktop window, or a game engine. The host owns the OS event loop, reads the clock, feeds documents and state records into `StatePort`, forwards keyboard and mouse events into Core, delivers outbound commands to providers, and paints graphics on screen.
+4. **Host:** The application that actually shows the screen to a human—such as `thing-tui` in a terminal, a desktop window, or a game engine. The host owns the OS event loop, reads the clock, feeds documents and state records into **`StatePort`** (Thing's read-only store interface implemented by `RecordStore`), forwards keyboard and mouse events into Core, delivers outbound commands to providers, and paints graphics on screen.
 5. **Core (`thing-core`):** The library embedded inside the host. Core takes documents, state records, input events, viewport size, scale, and the current time, then computes layout, text wrapping, focus, text editing, and a flat list of drawing commands (`RenderCommand`). Core never opens files or network sockets.
 6. **Draft (`Drafts`):** Uncommitted input edits stored inside Core while the user interacts with a form—such as characters typed into a `TextInput`, a value dragged on a `Slider`, a flipped `Toggle`, or a picked `Select` item. Drafts keep user edits visible on screen immediately even while the provider's state record still holds the previous accepted value.
 7. **`CommandInvocation`:** A typed message created by Core when the user submits a form, clicks a button, toggles a switch, changes a dropdown, or releases a slider. It carries the command name, the activating node ID, and a snapshot of captured input values (`captured`).
@@ -64,7 +63,7 @@ Next, the user clicks `"class-select"`. Core opens a temporary dropdown list ove
 
 The user clicks `"Engineer"`. Core closes the dropdown overlay, writes `InputValue::Choice("engineer")` into `Drafts` for `"class-select"`, and immediately emits a `CommandInvocation` for `"pick_class"` (the command named in `Select.on_change`) in `FrameOutput.outbound`.
 
-*(Note: `Toggle`, `Slider`, and `Select` all write to `Drafts` and fire their `on_change` or `commit` command as soon as the user commits a new choice or finishes dragging. For `"pick_class"`, the provider might acknowledge preview selection with `clear_drafts: false`, or update `"hero-1"` directly and return `clear_drafts: true`.)*
+*(Note: `Toggle`, `Slider`, and `Select` all write to `Drafts` and fire their `on_change` or `commit` command as soon as the user commits a new choice or finishes dragging. In this walkthrough, assume the provider acknowledged `"pick_class"` with `Completed` and `clear_drafts: false`, keeping `"engineer"` staged in `Drafts` until `"Save"` submits the form.)*
 
 ### Step 4: Clicking `"Save"` (capture and invocation)
 
@@ -74,7 +73,7 @@ Now the user clicks `"save-btn"`. On that frame, Core:
    - `"name-input"` -> `InputValue::Text("Lyra")`
    - `"class-select"` -> `InputValue::Choice("engineer")`
 3. Generates a fresh UUID v4 `invocation_id` (for example `"8a3c...-..."`).
-4. Subscribes to `StatePort` for results matching prefix `thing:result:8a3c...-....`.
+4. Starts watching `StatePort` internally for result records matching prefix `thing:result:8a3c...-....` (your host simply feeds incoming `CommandResult` records into `StatePort` as they arrive).
 5. Marks `"save-btn"` as **busy** (`NodeState::busy = true`), which paints the button in its disabled fill color and prevents accidental double-clicks until an answer arrives or the timeout expires.
 6. Places the `CommandInvocation` into `FrameOutput.outbound`.
 
@@ -98,4 +97,4 @@ On the next `Core::frame`:
 4. Core re-binds `"name-input"` and `"class-select"` from the updated `"hero-1"` state record (`"Lyra"` and `"engineer"`).
 5. Core lays out and emits `RenderCommand`s showing `"Lyra"`, `"Engineer"`, and an active `"Save"` button again.
 
-What if the provider had rejected `"Lyra"` (for example, name already taken) and returned `CommandResult::denied(&inv, Seq::FIRST, "Name already taken", Some(NodeId::new("name-input")))`? Then Core leaves `"Lyra"` in `Drafts` so the user does not lose what they typed, clears the busy state on `"save-btn"`, and marks `"name-input"` with `Mark::Denied` (which draws an error outline around `"name-input"` until the user edits or tries again).
+What if the provider had rejected `"Lyra"` (for example, because the name was already taken) and returned a `Denied` result at `seq = 1` with reason `"Name already taken"` targeting node `"name-input"`? Then Core leaves `"Lyra"` in `Drafts` so the user does not lose what they typed, clears the busy state on `"save-btn"`, and marks `"name-input"` with an error outline (`Mark::Denied`) until the user edits or tries again.

@@ -22,7 +22,7 @@ Use `Tab` and `Shift+Tab` to move focus, arrow keys or `Space`/`Enter` to intera
 
 ## Repository layout
 
-The live workspace implements Thing 2 across six Rust crates and two language contract packages.
+The repository's live workspace implements Thing across six Rust crates and two language contract packages.
 
 ### Rust crates (`Cargo.toml`)
 
@@ -41,11 +41,35 @@ Providers (the programs that publish screens and handle commands) can be written
 
 - **C# (`netstandard2.1`):** [`packages/GameCult.Thing.Contract`](packages/GameCult.Thing.Contract) (tests in [`tests/GameCult.Thing.Contract.Tests`](tests/GameCult.Thing.Contract.Tests))
 - **TypeScript:** [`packages/thing-contract`](packages/thing-contract) (`@gamecult/thing-contract`)
-- **Cross-runtime parity fixtures:** [`tests/thing-contract-parity`](tests/thing-contract-parity) stores `.cc` archives written by each language and read back by the other two.
+- **Cross-runtime parity fixtures:** [`tests/thing-contract-parity`](tests/thing-contract-parity) stores `.cc` files (single-file MessagePack database archives) written by each language and read back by the other two.
 
 ### Other directories in this repository
 
 Several Thing 1 (Eve) directories remain in the repository for existing consumers while they migrate: `packages/org.gamecult.eve.surface`, `packages/eve-contracts`, `packages/eve-browser-lowering`, `tests/GameCult.Eve.Surface.Serialization.Tests`, `web/`, `android/`, `Sources/` (iOS `EveCanvas`), `schemas/`, and `scripts/`. Internal architecture specs and research notes live in `docs/`.
+
+## Dependencies and CultLib
+
+Thing's wire format and archive format build on **CultLib / CultCache**, GameCult's shared binary MessagePack serialization and schema-catalog library (`cultcache-rs` in Rust, `GameCult.Caching` in C#, and `@gamecult/cultcache-ts` in TypeScript).
+
+When building or testing inside this repository, the C# and TypeScript packages look for a sibling `CultLib` checkout at `..\CultLib` (next to your `Thing` folder) unless you override `CultLibRoot` for MSBuild.
+
+If you depend on Thing from a separate project:
+
+- **Rust (`Cargo.toml`):** Rust providers and hosts also import `cultcache-rs` directly for `CultCache`, `DatabaseEntry`, `SchemaCatalogMember`, and `decode_payload`:
+  ```toml
+  thing-contract = { git = "https://github.com/GameCult/Eve.git" }
+  cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "4c9af401ae33812d862dde4ff3131433fc73c7dc" }
+  ```
+- **C# (`.csproj`):** Reference both `GameCult.Thing.Contract.csproj` and `CultLib`'s `GameCult.Caching.MessagePack.csproj`:
+  ```xml
+  <ProjectReference Include="path\to\Thing\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" />
+  <ProjectReference Include="path\to\CultLib\src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj" />
+  ```
+- **TypeScript (`package.json`):** Depend on `@gamecult/thing-contract` alongside `@gamecult/cultcache-ts`:
+  ```json
+  "@gamecult/thing-contract": "file:path/to/Thing/packages/thing-contract",
+  "@gamecult/cultcache-ts": "file:path/to/CultLib/packages/cultcache-ts"
+  ```
 
 ## Building and running tests
 

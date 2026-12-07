@@ -1,6 +1,6 @@
 # 3. Build a Host
 
-A **Host** embeds Thing inside an application, terminal viewer, or game engine. Your host feeds documents and state records into Thing, forwards user input each frame, sends outbound commands to providers, and paints the resulting `RenderCommand`s.
+Thing runs inside your terminal, window, or game loop through a **Host** that feeds bytes into Thing, drives frames against your OS clock, forwards user input, and paints flat `RenderCommand`s onto the screen.
 
 You can embed Thing in two ways:
 
@@ -11,12 +11,12 @@ You can embed Thing in two ways:
 
 ### 1. Set up text measurement and `Core`
 
-In graphical mode (`Metrics::Pixels`), `PixelMeasure` shapes text using Parley 0.13 and **disables operating-system font discovery**. You must register at least one TTF or OTF font file before creating `Core` (or share `PixelMeasure` behind `Arc<Mutex<PixelMeasure>>` if you load fonts later). In terminal mode (`Metrics::Cells`), pass `Box::new(CellMeasure)`.
+In graphical mode (`Metrics::Pixels`), `PixelMeasure` shapes text using Parley 0.13 and **disables operating-system font discovery**. Register at least one TTF or OTF font file before creating `Core`. In terminal mode (`Metrics::Cells`), pass `Box::new(CellMeasure)`.
 
 ```rust
-use thing_contract::{ProviderId, RecordKey, SchemaId, SurfaceDocument};
-use thing_core::input::InputEvent;
-use thing_core::layout::Metrics;
+use thing_contract::{CommandResult, ProviderId, RecordKey, SchemaId, SurfaceDocument};
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use thing_core::layout::{Metrics, Run};
 use thing_core::port::{Address, IdSource};
 use thing_core::render::RenderCommand;
 use thing_core::text::PixelMeasure;
@@ -24,13 +24,16 @@ use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_state::RecordStore;
 
-struct OsRandomIds;
+struct DemoCounterIds {
+    next: u128,
+}
 
-impl IdSource for OsRandomIds {
+impl IdSource for DemoCounterIds {
     fn fill(&mut self, bytes: &mut [u8; 16]) {
-        // Fill `bytes` from your CSPRNG (for example, `getrandom::fill`).
-        // Core overwrites the UUID version and variant bits itself.
-        bytes.fill(0x42);
+        // Sequential IDs work for local demos; production hosts should fill from a CSPRNG.
+        // Duplicate IDs collide on `thing:result:<id>.*` keys and break command tracking.
+        self.next = self.next.wrapping_add(1);
+        *bytes = self.next.to_le_bytes();
     }
 }
 
@@ -51,10 +54,12 @@ pub fn create_pixel_core(font_bytes: Vec<u8>) -> anyhow::Result<Core> {
 
 ### 2. Feed records into `RecordStore` and select a surface
 
-`RecordStore` implements `StatePort`. Whenever your network transport, database watcher, or local provider produces bytes, feed them into `store`:
+`RecordStore` implements `StatePort`. To **admit** a record means passing raw bytes to `RecordStore` so it validates, decodes, and stores the record (or marks the address refused if decoding fails). Whenever a network fetch fails or access is blocked, call `store.refuse(address, detail)` so Core receives the error right away.
+
+In `admit_contract`, `stored_at_rfc3339` sets the CultCache envelope timestamp (such as `"2026-01-01T00:00:00Z"`), and the fourth argument is a transport validation closure (`impl FnOnce(&Record) -> Result<(), String>`) run after decoding—passing `|_| Ok(())` accepts every record that validly decodes under the address's schema:
 
 ```rust
-use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
+use cultcache_rs::SchemaCatalogMember;
 
 pub fn load_records(
     store: &mut RecordStore,
@@ -95,17 +100,34 @@ To clear the screen later, call `core.clear_surface()`.
 
 ### 3. Run the frame loop
 
-On each tick or whenever OS events arrive:
+On each tick or whenever OS events arrive, build `InputEvent` values for user actions and pass `Timestamp(now_ms)` in **Unix epoch milliseconds** (matching the UTC clock used for `issued_at`):
 
 ```rust
+// Example pointer click and typing events:
+let sample_events = vec![
+    InputEvent::PointerDown {
+        at: (120.0, 48.0),
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    },
+    InputEvent::PointerUp {
+        at: (120.0, 48.0),
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    },
+    InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers::default(), repeat: false },
+    InputEvent::Text("a".into()),
+];
+
 pub fn step_frame(
     core: &mut Core,
     store: &mut RecordStore,
-    ids: &mut OsRandomIds,
+    ids: &mut DemoCounterIds,
     now_ms: i64,
     logical_viewport: (f32, f32),
     dpi_scale: f32,
     events: Vec<InputEvent>,
+    stored_at_rfc3339: &str,
 ) {
     let output = core.frame(
         FrameInput {
@@ -117,22 +139,29 @@ pub fn step_frame(
         Ports { state: store, ids },
     );
 
-    // 1. Check whether Core needs confirmation UI shown to the user:
+    // 1. Check whether Core needs confirmation UI (the host renders its own modal/dialog):
     if let Some(confirm) = core.confirming() {
-        // Show `confirm.text`, then call `core.confirm(accepted, Timestamp(now_ms), Ports { state: store, ids })`.
+        // Render `confirm.text` in your host UI, then submit the user's choice:
+        // `core.confirm(accepted, Timestamp(now_ms), Ports { state: store, ids })`.
         let _ = &confirm.text;
     }
 
-    // 2. Query pointer/keyboard capture hints (crucial for game HUD overlays):
+    // 2. Query pointer/keyboard capture hints (`None` reuses the latest pointer coordinates):
     let hints = core.host_hints(None);
     let _ = (hints.wants_pointer, hints.wants_keyboard, hints.cursor_shape);
 
-    // 3. Draw RenderCommands in emission order:
+    // 3. Draw RenderCommands in emission order (`Rect` is `{ x, y, w, h }`; `Rgba` is `{ r, g, b, a }`):
     for cmd in &output.commands {
         match cmd {
-            RenderCommand::FillRect { rect, radius, color } => { /* draw filled rounded rect */ }
-            RenderCommand::StrokeRect { rect, radius, width, color } => { /* draw outline */ }
-            RenderCommand::Text { origin, run, color } => { /* draw glyphs or cells */ }
+            RenderCommand::FillRect { rect, radius, color } => { /* fill rounded rect */ }
+            RenderCommand::StrokeRect { rect, radius, width, color } => { /* stroke outline */ }
+            RenderCommand::Text { origin, run, color } => match run {
+                Run::Glyphs { font, size, glyphs } => { /* draw shaped OpenType glyphs */ }
+                Run::Cells { text, style } => {
+                    // Terminal mode: `text.as_str()` and `style` (`bold`, `italic`, `underline`).
+                    let _ = (text.as_str(), style.bold);
+                }
+            },
             RenderCommand::Image { rect, uri, alt } => { /* draw cached texture for uri */ }
             RenderCommand::ClipPush { rect, radius } => { /* push scissor/clip region */ }
             RenderCommand::ClipPop => { /* pop scissor/clip region */ }
@@ -142,18 +171,34 @@ pub fn step_frame(
         }
     }
 
-    // 4. Send outbound CommandInvocations to providers:
+    // 4. Send outbound CommandInvocations and feed CommandResult replies back into RecordStore:
     for invocation in &output.outbound {
-        // Serialize and forward `invocation`; feed the provider's CommandResult back via `store.admit_contract`.
-        let _ = invocation;
+        // After sending `invocation` to your provider and receiving `(result_key, result_bytes)`:
+        // store.admit_contract(
+        //     Address {
+        //         provider: ProviderId::new("game.chars"),
+        //         schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+        //         key: RecordKey::new(&result_key),
+        //     },
+        //     result_bytes,
+        //     stored_at_rfc3339,
+        //     |_| Ok(()),
+        // );
+        let _ = (invocation, stored_at_rfc3339);
     }
 
     // 5. Execute HostEffects:
     for effect in &output.effects {
         match effect {
             thing_core::command::HostEffect::OpenSurface { key } => {
-                // Switch to `key` (parse provider or use your transport's routing).
-                let _ = key;
+                // Surface keys follow `thing:surface:<providerId>.<label>`.
+                // Because provider IDs can contain dots while labels never do, split at the last dot:
+                if let Some((provider, _label)) = key
+                    .strip_prefix("thing:surface:")
+                    .and_then(|rest| rest.rsplit_once('.'))
+                {
+                    core.show(ProviderId::new(provider), RecordKey::new(key));
+                }
             }
             thing_core::command::HostEffect::OpenExternal { url, resume } => {
                 // Open `url` in browser; save `resume` and call `core.resume(&resume, now, ports)` on return.
@@ -162,11 +207,11 @@ pub fn step_frame(
         }
     }
 
-    // 6. Sync platform clipboard, IME candidate window, diagnostics, and timer wakeups:
+    // 6. Sync clipboard, IME (Input Method Editor for CJK/accented text), diagnostics, and timer wakeups:
     if let Some(text) = &output.clipboard { /* write OS clipboard */ }
     if let Some(ime) = &output.ime { /* position OS IME window at `ime.caret` */ }
     for diag in &output.diagnostics { /* inspect diag.code, diag.node, diag.detail */ }
-    if let Some(wake_at) = output.next_wake { /* schedule wake before wake_at.0 for timeouts */ }
+    if let Some(wake_at) = output.next_wake { /* schedule next frame at or after wake_at.0 */ }
 }
 ```
 
@@ -191,39 +236,48 @@ This produces `target/release/thing_ffi.dll` (and import `.dll.lib`) on Windows,
 
 ### Exact FFI lifecycle
 
+Full C struct definitions (`ThingInput`, `ThingStateMember`, `ThingThemeColor`, `ThingThemeStyle`, `ThingFrameView`) live in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h).
+
 1. **Check ABI version:** Verify `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`1u`).
 2. **Create a host:** `thing_host_create(client_ptr, client_len, timeout_ms, &host)`. Passing `timeout_ms = 0` uses Core's default (`15000` ms).
 3. **Check errors:** Every FFI call returns `THING_OK` (`0`) on success or a negative `THING_ERR_*` code. Call `thing_host_last_error(host, &err_ptr, &err_len)` for a UTF-8 diagnostic string.
 4. **Register fonts:** Call `thing_host_register_font(host, bytes_ptr, bytes_len, wght, wdth, slnt, &font_id)` for each font face (normal font axes are `400.0f, 100.0f, 0.0f`).
-5. **Optional theme:** Call `thing_host_set_theme(host, colors_ptr, colors_len, styles_ptr, styles_len, scrollbar)` to customize tokens over `Theme::std()`. Pass a negative `scrollbar` to keep the default (`6.0`).
+5. **Optional theme:** Call `thing_host_set_theme(host, colors_ptr, colors_len, styles_ptr, styles_len, scrollbar)` with `ThingThemeColor` and `ThingThemeStyle` arrays to customize tokens over `Theme::std()`. Pass a negative `scrollbar` to keep the default (`6.0`).
 6. **Register provider schemas:** Call `thing_host_register_schema(host, schema_ptr, schema_len, members_ptr, members_len)` with an array of `ThingStateMember { name_ptr, name_len, slot }` before calling `thing_host_admit_state`.
 7. **Admit records:**
-   - Contract documents (`SurfaceDocument`, `CompositionDocument`, `CommandResult`, `AssetCatalog`): call `thing_host_admit_contract(...)` with an RFC 3339 `stored_at` string.
-   - Provider state records: call `thing_host_admit_state(...)` with raw MessagePack array bytes.
+   - Contract documents (`SurfaceDocument`, `CompositionDocument`, `CommandResult`, `AssetCatalog`):
+     `thing_host_admit_contract(host, provider_ptr, provider_len, schema_ptr, schema_len, key_ptr, key_len, payload_ptr, payload_len, stored_at_ptr, stored_at_len)` (with an RFC 3339 `stored_at` string).
+   - Provider state records:
+     `thing_host_admit_state(host, provider_ptr, provider_len, schema_ptr, schema_len, key_ptr, key_len, payload_ptr, payload_len)` (with raw MessagePack array bytes).
    - Removals and transport errors: `thing_host_delete_record`, `thing_host_refuse_record`, and `thing_host_purge_records`.
 8. **Choose a surface:** Call `thing_host_show_surface(host, provider_ptr, provider_len, key_ptr, key_len)` (passing the full `"thing:surface:..."` key).
-9. **Queue input events:** Call `thing_host_push_input(host, &input)` for each OS event since the last frame.
+9. **Queue input events:** Fill a `ThingInput` struct (defined in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h)) and call `thing_host_push_input(host, &input)` for each OS event since the last frame.
    - Typing keys send `THING_INPUT_KEY` first, followed by `THING_INPUT_TEXT` for the produced UTF-8 text. Shortcut chords (`Ctrl+A`, `Ctrl+C`, etc.) send `THING_INPUT_KEY` alone.
    - Mouse coordinates (`x`, `y`) use logical pixels matching `viewport_w` and `viewport_h`.
    - IME preedit uses `THING_INPUT_COMPOSE` with UTF-8 byte offsets in `cursor_start`/`cursor_end`.
 10. **Run one frame:** Call `thing_host_frame(host, now_ms, viewport_w, viewport_h, scale, &frame_view)`.
     - **Pointer lifetime rule:** `frame_view` and every pointer inside `ThingFrameView` (`commands_ptr`, `glyphs_ptr`, `points_ptr`, `bytes_ptr`, `outbound_ptr`, `effects_ptr`, `diagnostics_ptr`) remain valid **only until the next mutating call on `host`** (`thing_host_frame`, `thing_host_destroy`, etc.). Copy any `outbound` MessagePack payloads or `resume_bytes` you keep across frames before the next `thing_host_frame`.
 11. **Inspect `ThingFrameView`:**
-    - Read `commands_ptr[0..commands_len]`. Each `ThingCmd` packs fields according to `cmd.kind`:
-      - `THING_CMD_FILL_RECT`: `(x, y, w, h)`, corner radius `radius_or_size`, `color`.
-      - `THING_CMD_STROKE_RECT`: `(x, y, w, h)`, corner radius `radius_or_size`, `stroke_width`, `color`.
-      - `THING_CMD_TEXT`: line top-left `(x, y)`, font size `radius_or_size`, font ID `off2`, glyphs at `glyphs_ptr[off1 .. off1 + len1]`, `color`.
-      - `THING_CMD_IMAGE`: `(x, y, w, h)`, URI UTF-8 slice `bytes_ptr[off1 .. off1 + len1]`, alt text `bytes_ptr[off2 .. off2 + len2]`.
-      - `THING_CMD_CLIP_PUSH`: `(x, y, w, h)`, corner radius `radius_or_size`.
-      - `THING_CMD_CLIP_POP`: pop clip stack.
-      - `THING_CMD_POLYLINE`: points at `points_ptr[off1 .. off1 + len1]`, `stroke_width`, `color`.
-      - `THING_CMD_POLYGON`: points at `points_ptr[off1 .. off1 + len1]`, `color`.
-      - `THING_CMD_EMBED`: `(x, y, w, h)`, `slot_kind` at `bytes_ptr[off1 .. off1 + len1]`, `slot_id` at `bytes_ptr[off2 .. off2 + len2]`.
+    - Read `commands_ptr[0..commands_len]`: paint each `ThingCmd` in emission order (see the field table below).
     - Read `outbound_ptr[0..outbound_len]`: each `ThingSpan` indexes `bytes_ptr` and contains a MessagePack-encoded `CommandInvocation`.
     - Read `effects_ptr[0..effects_len]`: `THING_EFFECT_OPEN_SURFACE` (`target` is surface key) or `THING_EFFECT_OPEN_EXTERNAL` (`target` is URL, `resume_bytes` is an opaque token to pass back to `thing_host_resume(host, ptr, len, now_ms)`).
-    - Check `is_confirming != 0`: call `thing_host_confirming(host, &conf)`, display `conf.text_ptr[0..conf.text_len]` to the user, and reply with `thing_host_confirm(host, 1 /* or 0 */, now_ms)`.
+    - Check `is_confirming != 0`: call `thing_host_confirming(host, &conf)`, draw your confirmation prompt showing `conf.text_ptr[0..conf.text_len]`, and reply with `thing_host_confirm(host, 1 /* or 0 */, now_ms)`.
     - Read `wants_pointer`, `wants_keyboard`, `cursor_shape`, `ime`, `has_clipboard` / `clipboard`, `has_next_wake` / `next_wake_ms`, and `diagnostics_ptr`.
 12. **Clean up:** Call `thing_host_destroy(host)` when shutting down.
+
+#### `ThingCmd` fields by `cmd.kind`
+
+| `cmd.kind` | Fields used on `ThingCmd` |
+|---|---|
+| `THING_CMD_FILL_RECT` | `(x, y, w, h)`, corner radius `radius_or_size`, `color` |
+| `THING_CMD_STROKE_RECT` | `(x, y, w, h)`, corner radius `radius_or_size`, `stroke_width`, `color` |
+| `THING_CMD_TEXT` | line top-left `(x, y)`, font size `radius_or_size`, font ID `off2`, glyphs `glyphs_ptr[off1 .. off1 + len1]`, `color` |
+| `THING_CMD_IMAGE` | `(x, y, w, h)`, URI `bytes_ptr[off1 .. off1 + len1]`, alt text `bytes_ptr[off2 .. off2 + len2]` |
+| `THING_CMD_CLIP_PUSH` | `(x, y, w, h)`, corner radius `radius_or_size` |
+| `THING_CMD_CLIP_POP` | pop clip stack |
+| `THING_CMD_POLYLINE` | points `points_ptr[off1 .. off1 + len1]`, `stroke_width`, `color` |
+| `THING_CMD_POLYGON` | points `points_ptr[off1 .. off1 + len1]`, `color` |
+| `THING_CMD_EMBED` | `(x, y, w, h)`, `slot_kind` in `bytes_ptr[off1 .. off1 + len1]`, `slot_id` in `bytes_ptr[off2 .. off2 + len2]` |
 
 ### Embedding a game viewport with `Embed`
 

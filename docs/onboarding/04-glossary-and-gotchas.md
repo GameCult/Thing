@@ -48,7 +48,7 @@ Core sets `wants_keyboard == true` only when:
 - The user pressed `Tab` / used keyboard navigation, turning the visible focus ring on (`focus.visible = true`).
 
 ### 4. Text in `Metrics::Pixels` mode measures 0 width and draws zero glyphs
-`PixelMeasure::new()` disables operating-system font discovery (`system_fonts: false`) so layouts stay reproducible across machines. Until you call `PixelMeasure::register_font(...)` (or `thing_host_register_font(...)`) with valid TTF or OTF font bytes, `PixelMeasure` falls back to 0-width empty glyph runs. Also check `Theme.text` if you use custom `style_token` names: `Theme::std()` only defines `"title"`, `"body"`, `"thing.text"`, and `"thing.text.placeholder"`.
+`PixelMeasure::new()` disables operating-system font discovery so layouts stay reproducible across machines. Until you call `PixelMeasure::register_font(...)` (or `thing_host_register_font(...)`) with valid TTF or OTF font bytes, `PixelMeasure` falls back to 0-width empty glyph runs. Also check `Theme::std().text` if you use custom `style_token` names: `Theme::std().text` only defines `"title"`, `"body"`, `"thing.text"`, and `"thing.text.placeholder"` (while color tokens such as `"thing.surface"` and `"thing.control.disabled"` live separately in `Theme::std().colors`).
 
 ### 5. Glyphs appear shifted vertically when rendered
 In `RenderCommand::Text` (`Run::Glyphs`) and `THING_CMD_TEXT`, `origin` `(x, y)` is the **top-left corner of the line**, while each `Glyph { id, x, y }` has `x` relative to `origin.0` and `y` measured **downward from `origin.1` to the font baseline**. Pass `(origin.0 + glyph.x, origin.1 + glyph.y)` as the baseline origin to your text rasterizer.

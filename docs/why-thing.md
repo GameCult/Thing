@@ -1,10 +1,8 @@
 # Should You Use Thing?
 
-This page explains why Thing exists, how the system is structured, what it guarantees today, and where another tool is a better fit.
-
 ## Why we built it
 
-Suppose you are writing a server daemon, an audio tool, or a multiplayer game backend, and operators need to inspect live status and trigger actions from several places: an SSH terminal, a native desktop window, a game engine HUD, or a web client.
+Suppose you are writing a server daemon, an audio tool, or a multiplayer game backend, and operators need to inspect live status and trigger actions from several places: an SSH terminal, a native desktop window, or a game engine HUD.
 
 If you build a traditional UI, every client ends up owning its own copy of layout, focus navigation, text editing, dropdown behavior, data formatting, and form submission logic. When one client implements scrolling or input validation differently from another, screens behave inconsistently, and adding a single new setting means updating separate codebases in separate languages.
 
@@ -21,7 +19,7 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
 
 1. **`thing-contract` (Rust), `GameCult.Thing.Contract` (C#), and `@gamecult/thing-contract` (TypeScript):**
    These packages define the shared wire format encoded in **MessagePack**—a compact binary format similar in purpose to JSON that packs struct fields into numbered array positions. There are five record schemas:
-   - `SurfaceDocument` (`gamecult.thing.surface.v1`): the tree of UI nodes (`Box`, `Text`, `Image`, `Button`, `Toggle`, `Slider`, `TextInput`, `Select`, `Repeat`, `Overlay`, `Plot`, `Embed`, `Use`, `Slot`) plus declared commands (`CommandDecl`).
+   - `SurfaceDocument` (`gamecult.thing.surface.v1`): the UI tree of boxes, text, images, interactive controls, lists, overlays, charts, reusable slots, and declared commands (`CommandDecl`).
    - `CompositionDocument` (`gamecult.thing.composition.v1`): reusable parameterized UI subtrees referenced by `Use` nodes.
    - `CommandInvocation` (`gamecult.thing.command_invocation.v1`): a user action sent from a host to a provider.
    - `CommandResult` (`gamecult.thing.command_result.v1`): a provider's answer (`Pending`, `Completed`, `Denied`, or `Failed`).
@@ -34,8 +32,8 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
    The heart of Thing is a pure frame function (`Core::frame`) with zero threads, sockets, or system clock reads. Given incoming state changes, input events, a viewport size, a display scale factor, and the current timestamp, one call to `Core::frame` runs the pipeline:
    - **Resolve** expands `Use` compositions (including built-in `thing.std` components) and checks node ID uniqueness and command declarations.
    - **Bind** evaluates data links (`Bind`), formats numbers/durations/timestamps/affixes, and stamps out `Repeat` list items.
-   - **Layout** translates `BoxStyle` properties into Flexbox/Grid layout via Taffy and queries text or control dimensions through a `Measure` trait (`PixelMeasure` powered by Parley 0.13 for graphics, or `CellMeasure` for monospace terminals).
-   - **Input & Command** routes pointer clicks, dragging, scrolling, `Tab` focus traversal, grapheme-aware text editing, 100-step undo/redo, IME preedit windows, dropdown chooser overlays, confirmation prompts, and command timeouts.
+   - **Layout** solves Flexbox and Grid geometry and measures text or controls through a `Measure` trait (`PixelMeasure` for graphics, or `CellMeasure` for monospace terminals).
+   - **Input & Command** routes pointer clicks, dragging, scrolling, `Tab` focus traversal, grapheme-aware text editing, 100-step undo/redo, Input Method Editor (IME) preedit windows (used for East Asian and accented-character composition), dropdown chooser overlays, confirmation prompts, and command timeouts.
    - **Render** emits a flat, ordered list of 9 `RenderCommand` variants plus optional IME, clipboard, diagnostic, and host effect outputs.
 
 4. **`thing-ffi`:**
@@ -56,7 +54,7 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
                                   ├── 1. Route input against last seen frame
                                   ├── 2. Drain StatePort changes
                                   ├── 3. Resolve compositions & Bind state
-                                  ├── 4. Taffy layout + Parley/Cell measure
+                                  ├── 4. Layout + text measurement
                                   └── 5. Emit FrameOutput
                                           ├── commands:    Vec<RenderCommand> ──▶ Host Renderer / GPU / TUI
                                           ├── outbound:    Vec<CommandInvocation> ──▶ Host Transport ──▶ Provider
@@ -71,10 +69,10 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
   Rust (`thing-contract`), C# (`GameCult.Thing.Contract`), and TypeScript (`@gamecult/thing-contract`) are tested byte-for-byte against committed golden binary files (`crates/thing-contract/tests/goldens/`) and cross-runtime `.cc` stores (`tests/thing-contract-parity/`). Invalid domain values—such as `Seq < 1`, `Version < 0`, `Count < 0`, a record key segment containing `.`, out-of-range RGBA color channels, unknown union tags, or `nil` in required slots—are rejected both when constructed in code and when decoded from bytes.
 
 - **Deterministic layout and text shaping:**
-  `Core::frame` is a deterministic function of its inputs (`now`, `viewport`, `scale`, `events`, and `StatePort`). `PixelMeasure` disables system font discovery (`system_fonts: false`) so line wrapping and glyph coordinates depend strictly on the font bytes and variation axes (`wght`, `wdth`, `slnt`) you register. `CellMeasure` pins exact Unicode width and line-breaking table versions (`unicode-width`, `unicode-segmentation`, `unicode-linebreak`) so terminal layouts remain reproducible across operating systems.
+  `Core::frame` is a deterministic function of its inputs (`now`, `viewport`, `scale`, `events`, and `StatePort`). `PixelMeasure` shapes text using only the font bytes and variation axes (`wght`, `wdth`, `slnt`) you explicitly register, without scanning OS fonts. `CellMeasure` pins exact Unicode width and line-breaking tables so terminal layouts remain reproducible across operating systems.
 
 - **Core-owned focus, editing, drafts, and interaction state:**
-  Hosts never re-implement text caret math, multi-line selection, word-boundary cursor movement, undo/redo stacks, IME composition ranges, slider step snapping, `Select` dropdown overlays, scroll clamping, or modal focus trapping. `thing-core` maintains uncommitted user edits in `Drafts`, tracks in-flight commands per control node (`NodeState::busy`), and tells the host whether it wants keyboard or pointer focus (`HostHints`).
+  Hosts never re-implement text caret math, multi-line selection, word-boundary cursor movement, undo/redo stacks, IME composition ranges, slider step snapping, `Select` dropdown overlays, scroll clamping, or modal focus trapping. `thing-core` maintains uncommitted user edits in `Drafts`, tracks in-flight commands per control, and tells the host whether it wants keyboard or pointer focus (`HostHints`).
 
 - **Host-private rendering and transport:**
   `thing-core` has zero dependency on networking, windowing, GPUs, or filesystem I/O. It emits resolved literal RGBA colors and positioned `RenderCommand`s (including OpenType glyph IDs and baseline-relative coordinates in pixel mode, or sanitized cell runs in cell mode), leaving your host free to render with Direct2D, Vulkan, Metal, WebGL, Skia, or a terminal.
@@ -83,7 +81,7 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
   Every `ThingHost` instance created via `thing_host_create` owns its own `Core`, `RecordStore`, `PixelMeasure`, and output buffers, implements `Send`, catches Rust panics at the FFI boundary (`THING_ERR_PANIC`), and records errors per host (`thing_host_last_error`).
 
 - **Resource limits against malformed documents:**
-  MessagePack payloads deeper than 256 containers are rejected before decoding. Composition expansion enforces `Limits` (`max_use_depth: 32`, `max_tree_depth: 256`, `max_nodes: 65_536`) using explicit stack growth via `stacker`. Layout rejects non-finite coordinates or extents exceeding `2_097_152.0` device units (`MAX_DEVICE`), and bad bindings or missing assets surface as typed `Diagnostic` codes (`0..=26`) with visual error placeholders, keeping the rest of the screen running with zero silent type coercions.
+  MessagePack payloads deeper than 256 containers are rejected before decoding. Composition expansion stops at depth 32 for nested compositions, depth 256 for node trees, and 65,536 nodes total. Layout rejects non-finite coordinates or extents beyond `2,097,152.0` device units, and bad bindings or missing assets surface as typed `Diagnostic` codes (`0..=26`) with visual error placeholders and zero silent type coercions.
 
 ## What Thing does not do (and when to pick something else)
 
@@ -103,7 +101,10 @@ Thing is organized into five layers, from wire bytes at the top to your drawing 
   Layout positions, colors, and scroll offsets update directly without built-in keyframe curves or spring physics. Custom animated scenes or 3D canvases should live in an `Embed` node drawn by your host.
 
 - **No built-in network discovery or sync protocol inside `thing-core` or `thing-ffi`:**
-  `StatePort` is a synchronous trait, and `thing-ffi` exposes explicit `thing_host_admit_contract` / `thing_host_admit_state` functions plus outbound byte spans. Your host supplies the transport (files, CultMesh, WebSockets, gRPC, or direct in-process function calls).
+  `StatePort` is a synchronous trait, and `thing-ffi` exposes explicit `thing_host_admit_contract` / `thing_host_admit_state` functions plus outbound byte spans. Your host supplies the transport (files, CultMesh (GameCult's distributed state-sync layer), WebSockets, gRPC, or direct in-process function calls).
+
+- **No packaged browser or WebAssembly host yet:**
+  `@gamecult/thing-contract` lets TypeScript services publish surfaces and handle commands, while a WebAssembly/Canvas host wrapper over `thing-core` is not shipped yet.
 
 - **No accessibility tree output yet in `FrameOutput`:**
   `NodeCommon.a11y_label` and `BoxNode.role` are part of the wire contract and `thing-core` binds `a11y_label`, while emitting a structured platform accessibility tree (such as AccessKit updates) is planned for a future addition and is not present in `FrameOutput` yet.
