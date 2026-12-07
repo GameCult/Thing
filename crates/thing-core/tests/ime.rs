@@ -754,6 +754,7 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
     let mut restored = doc.clone();
     restored.version = ver(7);
     host.state.put(&restored.provider_id, &restored);
+    host.frame(vec![]);
     host.frame(vec![key(Key::Tab)]);
     let f_move_after_remove = host.frame(vec![move_to(at_8)]);
     assert_eq!(
@@ -847,8 +848,14 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         initial: lit_text("0123456789ABCDEF"),
         submit: command("go"),
     });
-    let wide_wrap = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide]);
-    let clip_x = column("clip_x", Some((40.0, 48.0)), Overflow::Clip, vec![wide_wrap]);
+    let mut wide_wrap = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide]);
+    if let Node::Box(b) = &mut wide_wrap {
+        b.style.margin = edges(px(0.0));
+    }
+    let mut clip_x = column("clip_x", Some((40.0, 48.0)), Overflow::Clip, vec![wide_wrap]);
+    if let Node::Box(b) = &mut clip_x {
+        b.style.margin = edges(px(0.0));
+    }
     let doc_clip_x = surface(column("root", None, Overflow::Visible, vec![clip_x]), vec![decl("go", &["wide"])]);
     let mut h_x = Host::new(MemState::new(), &doc_clip_x, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
     let f_x = h_x.frame(vec![key(Key::Tab)]);
