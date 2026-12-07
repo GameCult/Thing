@@ -1151,7 +1151,9 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         .commands
         .iter()
         .find_map(|c| match c {
-            RenderCommand::Polyline { points, .. } => Some(points[0]),
+            RenderCommand::Polyline { points, .. } => {
+                Some(((points[0].0 + points[1].0) * 0.5, (points[0].1 + points[1].1) * 0.5))
+            }
             _ => None,
         })
         .expect("plot polyline");
