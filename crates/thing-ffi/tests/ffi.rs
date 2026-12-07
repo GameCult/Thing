@@ -838,7 +838,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let v_act = &*fv;
         assert_eq!(v_act.is_confirming, 0);
         assert_eq!(v_act.has_next_wake, 1);
-        assert_eq!(v_act.next_wake_ms, 1010 + 5000);
+        // Earliest live invocation (`inv_pick` at t=1006) governs `next_wake_ms`.
+        assert_eq!(v_act.next_wake_ms, 1006 + 5000);
         assert_eq!(v_act.outbound_len, 1);
         let inv_act_span = *slice::from_raw_parts(v_act.outbound_ptr, 1).first().unwrap();
         let inv_act: CommandInvocation = rmp_serde::from_slice(span_bytes(v_act, inv_act_span)).unwrap();
