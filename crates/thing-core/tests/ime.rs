@@ -660,7 +660,7 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
     };
     let doc = surface(
         indented("root", vec![field_node(), button("btn", "go", 120.0, 40.0)]),
-        vec![decl("go", &["field"])],
+        vec![decl("go", &["field"]), decl("dismiss", &[])],
     );
     let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
     let content = placed_node(&placed, "field").content.expect("content");
@@ -725,7 +725,7 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
     host.frame(vec![down(at_2)]);
     let mut kind_changed = surface(
         indented("root", vec![button("field", "go", 120.0, 40.0), button("btn", "go", 120.0, 40.0)]),
-        vec![decl("go", &[])],
+        vec![decl("go", &[]), decl("dismiss", &[])],
     );
     kind_changed.version = ver(4);
     host.state.put(&kind_changed.provider_id, &kind_changed);
@@ -784,16 +784,24 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         column("root", None, Overflow::Visible, vec![pane, button("footer", "go", 160.0, 48.0)]),
         vec![decl("go", &["field"])],
     );
+    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let pane_rect = placed_node(&placed, "pane").rect;
+    let pane_mid = (pane_rect.x + pane_rect.w * 0.5, pane_rect.y + pane_rect.h * 0.5);
     let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
 
     // Tab focuses "field" and auto-scrolls it into "pane" (0..64)
     let focused = host.frame(vec![key(Key::Tab)]);
     let ime_visible = focused.ime.as_ref().expect("focused field inside scroller emits ImeRequest");
-    assert!(ime_visible.caret.y >= 0.0 && ime_visible.caret.y < 64.0);
+    assert!(
+        ime_visible.caret.y >= pane_rect.y && ime_visible.caret.y < pane_rect.y + pane_rect.h,
+        "focused caret {:?} must be inside pane {:?}",
+        ime_visible.caret,
+        pane_rect
+    );
 
-    // Wheel-scroll "pane" back to top (scroll.y = 0) so "field" sits below pane's 0..64 clip (placed.visible == None)
+    // Wheel-scroll "pane" back to top (scroll.y = 0) so "field" sits below pane's clip (placed.visible == None)
     let wheel_up = InputEvent::Wheel {
-        at: (40.0, 32.0),
+        at: pane_mid,
         delta: (0.0, -200.0),
         unit: WheelUnit::Units,
         modifiers: mods(),
@@ -803,7 +811,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
 
     // Scroll back into view -> ImeRequest resumes
     let wheel_down = InputEvent::Wheel {
-        at: (40.0, 32.0),
+        at: pane_mid,
         delta: (0.0, 80.0),
         unit: WheelUnit::Units,
         modifiers: mods(),

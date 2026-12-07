@@ -148,6 +148,8 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
     };
     let mut pane_style = style();
     pane_style.size = size2(px(320.0), px(80.0)); // 40x5 cells
+    pane_style.margin = edges(px(0.0));
+    pane_style.padding = edges(px(0.0));
     pane_style.overflow = Overflow::Scroll;
     let pane = Node::Box(BoxNode {
         common: common("pane"),
@@ -162,9 +164,13 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         on_activate: command("go"),
         enabled: lit_bool(true),
     });
+    let mut root_style = style();
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.justify_content = ContentAlign::Start;
     let root = Node::Box(BoxNode {
         common: common("root"),
-        style: style(),
+        style: root_style,
         paint: plain_paint(),
         role: Role::Group,
         children: vec![pane, footer],
