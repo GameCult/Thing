@@ -297,7 +297,7 @@ impl PixelMeasure {
                             }
                         }
                         if line.break_reason() == BreakReason::None && range.end == text.len() {
-                            let end_x = last_cluster.map_or(0.0, |(_, left, adv, rtl)| {
+                            let end_x = last_cluster.map_or(m.offset + m.inline_min_coord, |(_, left, adv, rtl)| {
                                 if rtl { left } else { left + adv }
                             });
                             by_byte.entry(end).or_insert(end_x);
@@ -350,7 +350,7 @@ impl Measure for PixelMeasure {
                 size
             }
             Leaf::TextInput { multiline, .. } => {
-                let lh = self.line_height("thing.text");
+                let lh = self.line_height("thing.text").max(self.line_height("thing.text.placeholder"));
                 if *multiline {
                     (200.0, (3.0 * lh + 5.0).ceil().max(72.0))
                 } else {

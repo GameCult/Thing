@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use std::thread;
 
 use thing_contract::{
-    AssetEntry, CommandDecl, CommandId, InputKind, LiteralOptions, Node, NodeId, OptionList,
-    ProviderId, RecordKey, Rgba, SchemaId, SelectNode, SelectOption, SurfaceDocument,
-    TextInputNode, TextSource,
+    AssetEntry, Border, BoxNode, BoxStyle, ButtonNode, ColorRef, CommandDecl, CommandId,
+    Dimension, Direction, InputKind, ItemAlign, LiteralOptions, Node, NodeId, OptionList, Paint,
+    ProviderId, RecordKey, Rgba, Role, SchemaId, SelectNode, SelectOption, SurfaceDocument,
+    TextInputNode, TextNode, TextSource,
 };
-use thing_core::bind::Bound;
+use thing_core::bind::{bind, Bound};
 use thing_core::layout::{
-    Avail, CellStyle, Constraint, FontId, Leaf, Measure, Metrics, Run, Stop, TextRequest,
+    layout, Avail, CellStyle, Constraint, FontId, LayoutFrame, Leaf, Measure, Metrics, Run, Stop,
+    TextLayout, TextRequest,
 };
 use thing_core::port::{Address, StateValue};
 use thing_core::render::RenderCommand;
@@ -21,7 +23,8 @@ use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_testkit::build::{
-    boxed, command, common, count, lit_text, nid, path, record_bind, seg, text as text_node, ver,
+    boxed, command, common, count, edges, lit_bool, lit_text, nid, path, plain_paint, px,
+    record_bind, seg, style, text as text_node, ver,
 };
 use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
@@ -789,4 +792,410 @@ fn unregistered_font_fallback_preserves_source_and_stops() {
             check_stops_invariants(m, sample, false, Some(1), 200.0);
         }
     }
+}
+
+#[test]
+fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
+    let fonts = [
+        ("UbuntuSansMono", font_bytes("UbuntuSansMono.ttf")),
+        ("UbuntuSansVar", font_bytes("UbuntuSans[wdth,wght].ttf")),
+        ("Montserrat", font_bytes("Montserrat[wght].ttf")),
+    ];
+
+    let mut content_box_style = style();
+    content_box_style.size = thing_testkit::build::size2(Dimension::Content, Dimension::Content);
+    content_box_style.align_items = ItemAlign::Start;
+    content_box_style.padding = edges(px(0.0));
+    let mut border_paint = plain_paint();
+    border_paint.border = Some(Border {
+        color: ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+        width: 1.0,
+    });
+
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new("provider.pixels"),
+        label: seg("matrix"),
+        version: ver(1),
+        title: "matrix".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: BoxStyle { align_items: ItemAlign::Start, ..style() },
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![
+                Node::Box(BoxNode {
+                    common: common("btn-row"),
+                    style: BoxStyle {
+                        direction: Direction::Row,
+                        align_items: ItemAlign::Start,
+                        ..style()
+                    },
+                    paint: plain_paint(),
+                    role: Role::Group,
+                    children: vec![
+                        Node::Button(ButtonNode {
+                            common: common("btn-wrap"),
+                            content: vec![Node::Text(TextNode {
+                                common: common("btn-wrap-lbl"),
+                                content: lit_text("Hello World"),
+                                style_token: "body".into(),
+                                wrap: true,
+                                max_lines: None,
+                                selectable: false,
+                            })],
+                            on_activate: command("go"),
+                            enabled: lit_bool(true),
+                        }),
+                        Node::Button(ButtonNode {
+                            common: common("btn-max1"),
+                            content: vec![Node::Text(TextNode {
+                                common: common("btn-max1-lbl"),
+                                content: lit_text("Hello World"),
+                                style_token: "body".into(),
+                                wrap: true,
+                                max_lines: Some(count(1)),
+                                selectable: false,
+                            })],
+                            on_activate: command("go"),
+                            enabled: lit_bool(true),
+                        }),
+                    ],
+                }),
+                Node::Box(BoxNode {
+                    common: common("wrap-box"),
+                    style: content_box_style,
+                    paint: border_paint,
+                    role: Role::Group,
+                    children: vec![Node::Text(TextNode {
+                        common: common("wrap-box-lbl"),
+                        content: lit_text("Hello World"),
+                        style_token: "body".into(),
+                        wrap: true,
+                        max_lines: None,
+                        selectable: false,
+                    })],
+                }),
+                Node::Text(TextNode {
+                    common: common("text-max1"),
+                    content: lit_text("Hello World"),
+                    style_token: "body".into(),
+                    wrap: true,
+                    max_lines: Some(count(1)),
+                    selectable: false,
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("single-in"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("placeholder"),
+                    initial: lit_text("Single"),
+                    submit: command("go"),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("multi-in"),
+                    multiline: true,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("placeholder"),
+                    initial: lit_text("L1\nL2\nL3"),
+                    submit: command("go"),
+                }),
+                Node::Select(SelectNode {
+                    common: common("pick"),
+                    options: OptionList::Literal(LiteralOptions {
+                        options: vec![SelectOption { value: "dark".into(), label: "Dark".into() }],
+                    }),
+                    value: record_bind(path(&["Theme"]), None),
+                    on_change: command("go"),
+                }),
+            ],
+        }),
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
+            confirm: None,
+        }],
+    };
+
+    for (fname, bytes) in &fonts {
+        for size in 11..=33 {
+            let size = size as f32;
+            for scale in [0.5f32, 0.75, 1.0, 1.25, 1.333, 1.5, 1.75, 2.0] {
+                let mut m = PixelMeasure::new();
+                let fid = m.register_font(bytes.clone(), 400.0, 100.0, 0.0).unwrap();
+                let mut theme = Theme::std();
+                for token in ["body", "thing.text", "thing.text.placeholder"] {
+                    let s = theme.text.get_mut(token).unwrap();
+                    s.font = Some(fid);
+                    s.size = size;
+                }
+                let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+                core.set_theme(theme);
+
+                let mut state = MemState::new();
+                state.put(&doc.provider_id, &doc);
+                state.put_value(
+                    Address {
+                        provider: ProviderId::new("provider.a"),
+                        schema: SchemaId::new("gamecult.thing.test.v1"),
+                        key: RecordKey::new("row-1"),
+                    },
+                    StateValue::Record(vec![("Theme".into(), StateValue::Text("dark".into()))]),
+                );
+                core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+
+                let out = core.frame(
+                    FrameInput { now: Timestamp(0), viewport: (800.0, 1200.0), scale, events: vec![] },
+                    Ports { state: &mut state, ids: &mut SeqIds::new() },
+                );
+                assert!(out.diagnostics.is_empty(), "{fname} size={size} scale={scale} diag={:?}", out.diagnostics);
+
+                // Expected Text commands:
+                // 1 (btn-wrap) + 1 (btn-max1) + 1 (wrap-box) + 1 (text-max1)
+                // + 1 (single-in) + 3 (multi-in) + 1 (pick) = 9
+                let texts: Vec<_> = out
+                    .commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
+                            Some((*origin, glyphs.len()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    texts.len(),
+                    9,
+                    "{fname} size={size} scale={scale}: expected 9 Text commands (no re-wrap, no clip), got {}",
+                    texts.len()
+                );
+
+                // First 4 Text commands are the 4 "Hello World" labels (11 glyphs each, never dropped).
+                for (idx, &(_, glyph_count)) in texts[..4].iter().enumerate() {
+                    assert_eq!(
+                        glyph_count, 11,
+                        "{fname} size={size} scale={scale} text[{idx}] dropped glyphs: {glyph_count}"
+                    );
+                }
+
+                // StrokeRects in paint order: btn-wrap (0), btn-max1 (1), wrap-box (2), single-in (3), multi-in (4), pick (5).
+                let strokes: Vec<_> = out
+                    .commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(strokes.len(), 6);
+                // Text origin for btn-wrap, btn-max1, wrap-box must stay inside their border boxes.
+                for (t_idx, s_idx) in [(0, 0), (1, 1), (2, 2)] {
+                    let (ox, oy) = texts[t_idx].0;
+                    let r = strokes[s_idx];
+                    assert!(
+                        ox >= r.x && ox < r.x + r.w && oy >= r.y && oy < r.y + r.h,
+                        "{fname} size={size} scale={scale}: text[{t_idx}] ({ox},{oy}) outside border {r:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Precision roundtrip boundary in Device::ceil_device: when (v * k).ceil() / k < v by 1 ULP
+    // (e.g. k=0.75, v=6.666667), layout still reserves enough device pixels that laid.w / k >= v.
+    struct ExactFrac(f32, f32);
+    impl Measure for ExactFrac {
+        fn measure(&mut self, _: &Leaf, _: Constraint) -> (f32, f32) {
+            (self.0, self.1)
+        }
+        fn text(&mut self, _: &TextRequest, _: f32) -> TextLayout {
+            TextLayout::default()
+        }
+    }
+    let frac_doc = SurfaceDocument {
+        provider_id: ProviderId::new("provider.pixels"),
+        label: seg("frac"),
+        version: ver(1),
+        title: "frac".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: BoxStyle { align_items: ItemAlign::Start, ..style() },
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![text_node("lbl", "x")],
+        }),
+        commands: vec![],
+    };
+    let frac_tree = bind(&mut MemState::new(), &frac_doc).unwrap();
+    for (scale, w, h) in [
+        (0.75f32, 6.666667f32, 13.333334f32),
+        (1.25f32, 14.400001f32, 15.200001f32),
+        (1.5f32, 11.333334f32, 6.666667f32),
+    ] {
+        let laid = layout(
+            &frac_tree,
+            &LayoutFrame { viewport: (400.0, 400.0), scale, metrics: Metrics::Pixels },
+            &mut ExactFrac(w, h),
+        )
+        .unwrap();
+        let lbl = laid.nodes.iter().find(|n| n.id.as_str() == "lbl").unwrap();
+        assert!(lbl.rect.w / scale >= w, "scale={scale}: {}/{} < {w}", lbl.rect.w, scale);
+        assert!(lbl.rect.h / scale >= h, "scale={scale}: {}/{} < {h}", lbl.rect.h, scale);
+    }
+}
+
+#[test]
+fn rtl_trailing_newline_and_empty_line_stops() {
+    let (mut m, _, _) = measure_with_ubuntu();
+    let node = NodeId::new("n");
+
+    // "שלום\n": trailing empty RTL line keeps RTL start origin (not 0.0) under wrap=true and wrap=false.
+    let rtl_nl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n";
+    for wrap in [true, false] {
+        let laid = m.text(
+            &TextRequest { node: &node, text: rtl_nl, style_token: "body", wrap, max_lines: None, geometry: true },
+            400.0,
+        );
+        assert_eq!(laid.lines.len(), 2, "wrap={wrap}");
+        assert_eq!(laid.lines[0].source, (0, 9));
+        assert_eq!(laid.lines[1].source, (9, 9));
+        let line0_origin = laid.lines[0].stops[0].x;
+        assert!(line0_origin > 30.0, "wrap={wrap} line0_origin={line0_origin}");
+        assert_eq!(laid.lines[1].stops.len(), 1);
+        assert_eq!(laid.lines[1].stops[0].byte, 9);
+        assert!(
+            (laid.lines[1].stops[0].x - line0_origin).abs() < 1e-3,
+            "wrap={wrap}: trailing empty RTL line stop {:?} should match line 0 RTL origin {line0_origin}",
+            laid.lines[1].stops[0]
+        );
+        check_stops_invariants(&mut m, rtl_nl, wrap, None, 400.0);
+    }
+
+    // Mid-text blank RTL line and trailing RTL paragraph: "שלום\n\nעולם".
+    let rtl_blank = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n\n\u{5e2}\u{5d5}\u{5dc}\u{5dd}";
+    let laid_blank = m.text(
+        &TextRequest { node: &node, text: rtl_blank, style_token: "body", wrap: true, max_lines: None, geometry: true },
+        400.0,
+    );
+    assert_eq!(laid_blank.lines.len(), 3);
+    assert_eq!(laid_blank.lines[1].stops, vec![Stop { byte: 9, x: 400.0 }]);
+    assert!((laid_blank.lines[2].stops[0].x - 400.0).abs() < 1e-3);
+    check_stops_invariants(&mut m, rtl_blank, true, None, 400.0);
+
+    // LTR trailing newline: "hello\n" ends at x = 0.0 on line 1.
+    let ltr_nl = "hello\n";
+    let laid_ltr = m.text(
+        &TextRequest { node: &node, text: ltr_nl, style_token: "body", wrap: true, max_lines: None, geometry: true },
+        200.0,
+    );
+    assert_eq!(laid_ltr.lines.len(), 2);
+    assert_eq!(laid_ltr.lines[1].source, (6, 6));
+    assert_eq!(laid_ltr.lines[1].stops, vec![Stop { byte: 6, x: 0.0 }]);
+    check_stops_invariants(&mut m, ltr_nl, true, None, 200.0);
+
+    // "" and "\n": clusterless empty lines sit at x = 0.0.
+    let laid_empty = m.text(
+        &TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, geometry: true },
+        200.0,
+    );
+    assert_eq!(laid_empty.lines.len(), 1);
+    assert_eq!(laid_empty.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }]);
+
+    let laid_just_nl = m.text(
+        &TextRequest { node: &node, text: "\n", style_token: "body", wrap: true, max_lines: None, geometry: true },
+        200.0,
+    );
+    assert_eq!(laid_just_nl.lines.len(), 2);
+    assert_eq!(laid_just_nl.lines[0].source, (0, 1));
+    assert_eq!(laid_just_nl.lines[0].stops, vec![Stop { byte: 0, x: 0.0 }]);
+    assert_eq!(laid_just_nl.lines[1].source, (1, 1));
+    assert_eq!(laid_just_nl.lines[1].stops, vec![Stop { byte: 1, x: 0.0 }]);
+    check_stops_invariants(&mut m, "\n", true, None, 200.0);
+}
+
+#[test]
+fn textinput_height_respects_larger_placeholder_style() {
+    let mont = font_bytes("Montserrat[wght].ttf");
+    let mut m = PixelMeasure::new();
+    let fid = m.register_font(mont, 400.0, 100.0, 0.0).unwrap();
+
+    let mut theme = Theme::std();
+    theme.text.get_mut("thing.text").unwrap().font = Some(fid);
+    theme.text.get_mut("thing.text").unwrap().size = 20.0;
+    theme.text.get_mut("thing.text.placeholder").unwrap().font = Some(fid);
+    theme.text.get_mut("thing.text.placeholder").unwrap().size = 24.0;
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+    core.set_theme(theme);
+
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new("provider.pixels"),
+        label: seg("placeholder"),
+        version: ver(1),
+        title: "placeholder".into(),
+        root: boxed(
+            "root",
+            vec![
+                Node::TextInput(TextInputNode {
+                    common: common("single-ph"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("Placeholder"),
+                    initial: lit_text(""),
+                    submit: command("go"),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("multi-ph"),
+                    multiline: true,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("P1\nP2\nP3"),
+                    initial: lit_text(""),
+                    submit: command("go"),
+                }),
+            ],
+        ),
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![nid("single-ph"), nid("multi-ph")],
+            confirm: None,
+        }],
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+
+    let out = core.frame(
+        FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut SeqIds::new() },
+    );
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let text_cmds: Vec<_> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { run: Run::Glyphs { size, glyphs, .. }, .. } => Some((*size, glyphs.len())),
+            _ => None,
+        })
+        .collect();
+    // 1 single-line placeholder + 3 multiline placeholder lines = 4 Text commands, all at 24.0px.
+    assert_eq!(text_cmds.len(), 4, "placeholder clipped: {:?}", out.commands);
+    for (sz, count) in text_cmds {
+        assert_eq!(sz, 24.0);
+        assert!(count > 0);
+    }
+
+    let strokes: Vec<f32> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(rect.h),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes.len(), 2);
+    assert!(strokes[0] > 30.0, "single-line height {} ignored 24px placeholder", strokes[0]);
+    assert!(strokes[1] > 80.0, "multiline height {} ignored 24px placeholder", strokes[1]);
 }
