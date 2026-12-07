@@ -483,6 +483,84 @@ fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
     let (c0, c1) = ime_comp.window.composition.expect("composition range");
     assert_eq!(&ime_comp.window.text[c0 as usize..c1 as usize], "あいう");
     assert!(ime_comp.window.text.len() <= 2 * IME_WINDOW + "あいう".len());
+
+    // End compose and select 2 clusters in the middle (start > 0) -> selection offsets are relative to start
+    host.frame(vec![InputEvent::Compose { text: String::new(), cursor: None }]);
+    let sel = host.frame(vec![
+        key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+        key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+    ]);
+    let ime_sel = sel.ime.expect("ime with middle selection");
+    assert!(ime_sel.window.start > 0);
+    let (sel_lo, sel_hi) = ime_sel.window.selection;
+    assert!(sel_hi > sel_lo, "expected non-empty selection in middle: {:?}", ime_sel.window.selection);
+    let abs_lo = ime_sel.window.start as usize + sel_lo as usize;
+    let abs_hi = ime_sel.window.start as usize + sel_hi as usize;
+    assert_eq!(&ime_sel.window.text[sel_lo as usize..sel_hi as usize], &big[abs_lo..abs_hi]);
+}
+
+#[test]
+fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
+    // 1. Single-line horizontally scrolled TextInput: clicking near left edge hits scrolled byte, not byte 2
+    let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut box_node = column("wrap", Some((80.0, 48.0)), Overflow::Visible, vec![
+        Node::TextInput(TextInputNode {
+            common: common("field"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text(long),
+            submit: command("go"),
+        }),
+    ]);
+    if let Node::Box(b) = &mut box_node {
+        b.style.size = size2(px(80.0), px(48.0));
+    }
+    let doc1 = surface(indented("root", vec![box_node]), vec![decl("go", &["field"])]);
+    let p1 = placed_for(&doc1, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let c1 = placed_node(&p1, "field").content.expect("content");
+    let mut h1 = Host::new(MemState::new(), &doc1, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    h1.frame(vec![key(Key::Tab), key(Key::End)]);
+    let clicked_scrolled = h1.frame(vec![down((c1.x + 16.0, c1.y + 4.0)), up((c1.x + 16.0, c1.y + 4.0))]);
+    let sel_x = clicked_scrolled.ime.expect("ime").window.selection.0;
+    assert!(sel_x > 20, "click on horizontally scrolled input must include view.0 (got byte {sel_x})");
+
+    // 2. Multiline vertically scrolled TextInput below a 100px spacer (content.y > 100)
+    let lines_text = "L0\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9";
+    let ti2 = Node::TextInput(TextInputNode {
+        common: common("multi"),
+        multiline: true,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(lines_text),
+        submit: command("go"),
+    });
+    let doc2 = surface(
+        indented("root", vec![fixed("spacer", 120.0, 100.0), ti2]),
+        vec![decl("go", &["multi"])],
+    );
+    let p2 = placed_for(&doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let c2 = placed_node(&p2, "multi").content.expect("content");
+    assert!(c2.y > 100.0);
+
+    let mut h2 = Host::new(MemState::new(), &doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    // Click first visible line at view.1 = 0 -> lands on L0 (bytes 0..=2)
+    let top_click = h2.frame(vec![down((c2.x + 8.0, c2.y + 8.0)), up((c2.x + 8.0, c2.y + 8.0))]);
+    let b_top = top_click.ime.as_ref().unwrap().window.selection.0;
+    assert!(b_top <= 2, "unscrolled top-line click must hit L0, got byte {b_top}");
+
+    // Move to end (L9) -> scrolls vertically (view.1 > 0, cbox.y > 0) and ime.caret matches painted caret
+    let at_end = h2.frame(vec![key_mod(Key::End, Modifiers { ctrl: true, ..mods() })]);
+    let ime_end = at_end.ime.as_ref().expect("ime at L9");
+    assert_rect_close(ime_end.caret, caret_rects(&at_end)[0], "scrolled multiline caret parity");
+
+    // Click near top of visible area while scrolled -> hits a middle line (neither L0 nor L9)
+    let scrolled_click = h2.frame(vec![down((c2.x + 8.0, c2.y + 8.0)), up((c2.x + 8.0, c2.y + 8.0))]);
+    let b_mid = scrolled_click.ime.expect("ime after scrolled click").window.selection.0;
+    assert!(
+        b_mid > 2 && b_mid < 27,
+        "scrolled multiline click must hit middle line (expected 3..27, got {b_mid})"
+    );
 }
 
 #[test]
