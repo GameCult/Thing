@@ -1318,4 +1318,43 @@ mod tests {
         assert!(drafts.edit(&surface, &other).is_none());
         assert_eq!(drafts.get(&surface, &other), Some(&InputValue::Text(TextValue { value: "keep-val".into() })));
     }
+
+    #[test]
+    fn cut_does_not_coalesce_with_delete_and_step_history_clamps_offsets() {
+        // Ctrl+X cut followed immediately by single-cluster Delete must create 2 separate undo steps
+        let (tree_cut, nid_cut, surface_cut) = bound_single_input("abcd");
+        let mut d_cut = Drafts::new();
+        d_cut.set_edit(&surface_cut, &nid_cut, Some(edit_at(0, 2)));
+        assert_eq!(cut(&tree_cut, &mut d_cut, &nid_cut).as_deref(), Some("ab"));
+        assert_eq!(shown(&tree_cut, Some(&d_cut), &nid_cut), "cd");
+        assert_eq!(d_cut.edit(&surface_cut, &nid_cut).unwrap().history.run, None);
+
+        apply_on_node(&tree_cut, &mut d_cut, &nid_cut, Op::Delete { word: false });
+        assert_eq!(shown(&tree_cut, Some(&d_cut), &nid_cut), "d");
+        undo(&tree_cut, &mut d_cut, &nid_cut);
+        assert_eq!(shown(&tree_cut, Some(&d_cut), &nid_cut), "cd");
+        undo(&tree_cut, &mut d_cut, &nid_cut);
+        assert_eq!(shown(&tree_cut, Some(&d_cut), &nid_cut), "abcd");
+
+        // step_history restoring None onto shrunk Initial (including mid-UTF-8 / mid-grapheme) re-clamps anchor/focus
+        let (tree_long, nid, surface) = bound_single_input("abcdef");
+        let mut drafts = Drafts::new();
+        drafts.set_edit(&surface, &nid, Some(edit_at(2, 4)));
+        apply_on_node(&tree_long, &mut drafts, &nid, Op::Insert("x"));
+        assert_eq!(shown(&tree_long, Some(&drafts), &nid), "abxef");
+
+        // Bytes 1..5 in "a😀z" are '😀'; snapshot (2, 4) falls mid-UTF-8 and must clamp down to (1, 1)
+        let (tree_emoji, _, _) = bound_single_input("a😀z");
+        undo(&tree_emoji, &mut drafts, &nid);
+        let edit_emoji = drafts.edit(&surface, &nid).unwrap();
+        assert_eq!((edit_emoji.anchor, edit_emoji.focus), (1, 1));
+
+        // Redo restores "abxef" at (3, 3); undo onto empty "" clamps to (0, 0)
+        redo(&tree_emoji, &mut drafts, &nid);
+        assert_eq!(shown(&tree_emoji, Some(&drafts), &nid), "abxef");
+        let (tree_empty, _, _) = bound_single_input("");
+        undo(&tree_empty, &mut drafts, &nid);
+        let edit_empty = drafts.edit(&surface, &nid).unwrap();
+        assert_eq!((edit_empty.anchor, edit_empty.focus), (0, 0));
+    }
 }

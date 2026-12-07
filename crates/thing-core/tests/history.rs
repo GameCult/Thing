@@ -288,6 +288,32 @@ fn undo_redo_and_coalescing() {
         assert_eq!(drawn_texts(&u_mb), vec!["x".to_string()], "{mode:?}");
         let r_mb = h3.frame(vec![key_mod(Key::Char('y'), ctrl())]);
         assert_eq!(drawn_texts(&r_mb), vec![expected_added], "{mode:?}");
+
+        // Mid-UTF-8 / mid-grapheme shrinkage before undo past first edit clamps anchor/focus safely;
+        // regrowing Initial afterward must preserve the clamped offsets instead of keeping stale (2, 4)
+        let doc_mb_long = single_input_doc("field", "abcdef", false, InputKind::Text);
+        let mut h4 = Host::new(MemState::new(), &doc_mb_long, mode);
+        h4.frame(vec![key(Key::Tab)]);
+        h4.frame(vec![
+            key(Key::Home),
+            key(Key::Right),
+            key(Key::Right),
+            key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+            key_mod(Key::Right, Modifiers { shift: true, ..mods() }),
+            InputEvent::Text("x".into()),
+        ]);
+        let mut doc_emoji = single_input_doc("field", "a😀z", false, InputKind::Text);
+        doc_emoji.version = ver(2);
+        h4.state.put(&doc_emoji.provider_id, &doc_emoji);
+        h4.frame(vec![]);
+        let u_emoji = h4.frame(vec![key_mod(Key::Char('z'), ctrl())]);
+        assert_eq!(drawn_texts(&u_emoji), vec!["a😀z".to_string()], "{mode:?}");
+        let mut doc_regrown = single_input_doc("field", "abcdef", false, InputKind::Text);
+        doc_regrown.version = ver(3);
+        h4.state.put(&doc_regrown.provider_id, &doc_regrown);
+        h4.frame(vec![]);
+        let typed_emoji_clamped = h4.frame(vec![InputEvent::Text("!".into())]);
+        assert_eq!(drawn_texts(&typed_emoji_clamped), vec!["a!bcdef".to_string()], "{mode:?}");
     }
 }
 
@@ -486,6 +512,19 @@ fn clipboard_and_paste() {
         let after_undo_cut = host.frame(vec![key_mod(Key::Char('z'), ctrl())]);
         assert_eq!(drawn_texts(&after_undo_cut)[0], "hello world", "{mode:?}");
         assert_eq!(after_undo_cut.clipboard, None, "{mode:?}");
+
+        // Delete immediately after Ctrl+X (no cursor move in between) must NOT coalesce into cut
+        let cut_prefix = host.frame(vec![
+            key(Key::Home),
+            key_mod(Key::Right, ctrl_shift()),
+            key_mod(Key::Char('x'), ctrl()),
+        ]);
+        assert_eq!(cut_prefix.clipboard.as_deref(), Some("hello"), "{mode:?}");
+        assert_eq!(drawn_texts(&cut_prefix)[0], " world", "{mode:?}");
+        let del_after_cut = host.frame(vec![key(Key::Delete)]);
+        assert_eq!(drawn_texts(&del_after_cut)[0], "world", "{mode:?}");
+        assert_eq!(drawn_texts(&host.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], " world", "Delete after Ctrl+X must be its own undo step {mode:?}");
+        assert_eq!(drawn_texts(&host.frame(vec![key_mod(Key::Char('z'), ctrl())]))[0], "hello world", "{mode:?}");
 
         // Ctrl+V and Shift+Insert Key events do nothing; InputEvent::Text paste inserts sanitized text in one undo step
         let key_paste = host.frame(vec![
