@@ -61,7 +61,7 @@ fn shift_down(at: (f32, f32)) -> InputEvent {
 }
 
 fn move_to(at: (f32, f32)) -> InputEvent {
-    InputEvent::PointerMove { at }
+    InputEvent::PointerMove { at, modifiers: mods() }
 }
 
 fn up(at: (f32, f32)) -> InputEvent {
@@ -165,7 +165,7 @@ fn press_places_caret_across_fixed_pixel_and_cell_measures() {
     ];
 
     let text = "a漢e\u{0301}z";
-    for (label, metrics, scale, mut layout_m, mut host_m) in samples {
+    for (label, metrics, scale, layout_m, host_m) in samples {
         let doc = single_input_doc("field", text, false);
         let placed = placed_for(&doc, metrics, scale, layout_m);
         let p = placed_node(&placed, "field");
@@ -189,7 +189,6 @@ fn press_places_caret_across_fixed_pixel_and_cell_measures() {
         let stop = stops.iter().find(|s| s.byte == target_byte).expect("stop at byte 4");
         let mid_y = content.y + tl.lines[0].height * 0.5;
 
-        let _ = &mut host_m;
         let mut host = Host::new(MemState::new(), &doc, metrics, scale, host_m);
         let clicked = host.frame(vec![down((content.x + stop.x, mid_y)), up((content.x + stop.x, mid_y))]);
         let ime = clicked.ime.as_ref().expect("ime after click");
@@ -292,7 +291,7 @@ fn press_on_border_padding_places_at_nearest_end_ends_compose_and_respects_selec
     let choice = Node::Select(SelectNode {
         common: common("choice"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] }),
-        value: lit_text("a"),
+        value: record_bind(path(&["Theme"]), None),
         on_change: command("go"),
     });
     let doc = surface(indented("root", vec![field, choice]), vec![decl("go", &["field"])]);
@@ -533,7 +532,7 @@ fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
         schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
         key: RecordKey::new(gone.record_key()),
     };
-    host.state.remove(&addr);
+    host.state.delete(&addr);
     let after_del = host.frame(vec![]);
     assert_eq!(after_del.ime, None);
     host.state.put(&doc.provider_id, &doc);
