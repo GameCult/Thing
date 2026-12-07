@@ -1364,6 +1364,10 @@ fn host_hints_reset_on_frame_error_and_recover() {
 
     let mut huge_doc = wide(2);
     huge_doc.label = seg("err");
+    huge_doc.commands = doc.commands.clone();
+    if let Node::Box(root) = &mut huge_doc.root {
+        root.children.insert(0, modal);
+    }
     state.put(&doc.provider_id, &huge_doc);
     let fallback = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
     assert_eq!(fallback.commands, first.commands);
