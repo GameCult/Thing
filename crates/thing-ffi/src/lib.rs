@@ -1431,3 +1431,99 @@ pub unsafe extern "C" fn thing_host_frame(
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers_cover_every_enum_modifier_and_error_arm() {
+        assert_eq!(rgba_to_ffi(Rgba { r: 1, g: 2, b: 3, a: 4 }), ThingRgba { r: 1, g: 2, b: 3, a: 4 });
+        assert_eq!(FfiError::Internal("boom".into()).status(), -7);
+        assert_eq!(FfiError::Internal("boom".into()).into_message(), "boom");
+        assert_eq!(FfiError::Null("nil").into_message(), "nil");
+        assert_eq!(FfiError::InvalidUtf8("utf8").into_message(), "utf8");
+        assert_eq!(panic_message(&"str panic"), "str panic");
+        assert_eq!(panic_message(&String::from("owned panic")), "owned panic");
+        assert_eq!(panic_message(&42u32), "rust panic across FFI boundary");
+
+        assert_eq!(u32_len(0).ok(), Some(0));
+        assert_eq!(u32_len(5).ok(), Some(5));
+        assert_eq!(slice_ptr::<u8>(&[]), ptr::null());
+        assert_eq!(str_ptr_len("").ok(), Some((ptr::null(), 0)));
+        let non_empty = str_ptr_len("hi").unwrap();
+        assert!(!non_empty.0.is_null());
+        assert_eq!(non_empty.1, 2);
+        let mut arena = Vec::new();
+        assert_eq!(push_bytes(&mut arena, b"").ok(), Some(ThingSpan::EMPTY));
+        assert_eq!(push_bytes(&mut arena, b"ab").ok(), Some(ThingSpan { off: 0, len: 2 }));
+
+        // Modifiers: each single flag toggles exactly its field.
+        assert_eq!(decode_modifiers(0).unwrap(), Modifiers::default());
+        assert_eq!(decode_modifiers(THING_MOD_SHIFT).unwrap(), Modifiers { shift: true, ctrl: false, alt: false, meta: false });
+        assert_eq!(decode_modifiers(THING_MOD_CTRL).unwrap(), Modifiers { shift: false, ctrl: true, alt: false, meta: false });
+        assert_eq!(decode_modifiers(THING_MOD_ALT).unwrap(), Modifiers { shift: false, ctrl: false, alt: true, meta: false });
+        assert_eq!(decode_modifiers(THING_MOD_META).unwrap(), Modifiers { shift: false, ctrl: false, alt: false, meta: true });
+
+        // Buttons & wheel units.
+        assert_eq!(decode_button(THING_BUTTON_PRIMARY).unwrap(), PointerButton::Primary);
+        assert_eq!(decode_button(THING_BUTTON_SECONDARY).unwrap(), PointerButton::Secondary);
+        assert_eq!(decode_button(THING_BUTTON_MIDDLE).unwrap(), PointerButton::Middle);
+        assert_eq!(decode_wheel_unit(THING_WHEEL_UNITS).unwrap(), WheelUnit::Units);
+        assert_eq!(decode_wheel_unit(THING_WHEEL_LINES).unwrap(), WheelUnit::Lines);
+
+        // All 16 key variants.
+        assert_eq!(decode_key(THING_KEY_CHAR, 'z' as u32).unwrap(), Key::Char('z'));
+        assert_eq!(decode_key(THING_KEY_ENTER, 0).unwrap(), Key::Enter);
+        assert_eq!(decode_key(THING_KEY_TAB, 0).unwrap(), Key::Tab);
+        assert_eq!(decode_key(THING_KEY_BACKSPACE, 0).unwrap(), Key::Backspace);
+        assert_eq!(decode_key(THING_KEY_DELETE, 0).unwrap(), Key::Delete);
+        assert_eq!(decode_key(THING_KEY_ESCAPE, 0).unwrap(), Key::Escape);
+        assert_eq!(decode_key(THING_KEY_LEFT, 0).unwrap(), Key::Left);
+        assert_eq!(decode_key(THING_KEY_RIGHT, 0).unwrap(), Key::Right);
+        assert_eq!(decode_key(THING_KEY_UP, 0).unwrap(), Key::Up);
+        assert_eq!(decode_key(THING_KEY_DOWN, 0).unwrap(), Key::Down);
+        assert_eq!(decode_key(THING_KEY_HOME, 0).unwrap(), Key::Home);
+        assert_eq!(decode_key(THING_KEY_END, 0).unwrap(), Key::End);
+        assert_eq!(decode_key(THING_KEY_PAGE_UP, 0).unwrap(), Key::PageUp);
+        assert_eq!(decode_key(THING_KEY_PAGE_DOWN, 0).unwrap(), Key::PageDown);
+        assert_eq!(decode_key(THING_KEY_INSERT, 0).unwrap(), Key::Insert);
+        assert_eq!(decode_key(THING_KEY_F, 12).unwrap(), Key::F(12));
+        assert!(decode_key(THING_KEY_F, 256).is_err());
+
+        // All 27 diagnostic codes.
+        let codes = [
+            (Code::DecodeRefused, 0),
+            (Code::UnresolvedUse, 1),
+            (Code::CompositionCycle, 2),
+            (Code::CompositionInvalid, 3),
+            (Code::UndeclaredCommand, 4),
+            (Code::DuplicateNodeId, 5),
+            (Code::UnboundParam, 6),
+            (Code::ExpansionLimit, 7),
+            (Code::TooDeepToResolve, 8),
+            (Code::BindSchemaMismatch, 9),
+            (Code::AssetMissing, 10),
+            (Code::BindMemberMissing, 11),
+            (Code::BindTypeMismatch, 12),
+            (Code::RepeatKeyDuplicate, 13),
+            (Code::StaleVersionIgnored, 14),
+            (Code::StyleValueInvalid, 15),
+            (Code::LayoutOutOfRange, 16),
+            (Code::OverlayAnchorMissing, 17),
+            (Code::ThemeTokenUnknown, 18),
+            (Code::MalformedResult, 19),
+            (Code::UnknownInvocation, 20),
+            (Code::ResultAfterTerminal, 21),
+            (Code::InvocationTimedOut, 22),
+            (Code::CaptureUnavailable, 23),
+            (Code::CaptureUndeclared, 24),
+            (Code::ActivationRefused, 25),
+            (Code::ActivationBlocked, 26),
+        ];
+        for (c, expected) in codes {
+            assert_eq!(diag_code(c), expected);
+        }
+    }
+}
+

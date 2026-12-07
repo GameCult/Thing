@@ -57,6 +57,14 @@ fn make_input(kind: u32) -> ThingInput {
 #[test]
 fn abi_layout_and_c99_header_parity() {
     assert_eq!(thing_ffi_abi_version(), 1);
+    assert_eq!(THING_OK, 0);
+    assert_eq!(THING_ERR_NULL, -1);
+    assert_eq!(THING_ERR_INVALID_ARG, -2);
+    assert_eq!(THING_ERR_INVALID_UTF8, -3);
+    assert_eq!(THING_ERR_INVALID_FONT, -4);
+    assert_eq!(THING_ERR_CODEC, -5);
+    assert_eq!(THING_ERR_PANIC, -6);
+    assert_eq!(THING_ERR_INTERNAL, -7);
 
     assert_eq!(size_of::<ThingRgba>(), 4);
     assert_eq!(align_of::<ThingRgba>(), 1);
@@ -325,9 +333,9 @@ fn null_and_error_boundary_safety() {
 
         // Non-null host with NULL out/slice pointers populates thing_host_last_error.
         assert_eq!(thing_host_register_font(host, b"abc".as_ptr(), 3, 400.0, 100.0, 0.0, ptr::null_mut()), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
+        assert!(host_err(host).contains("out_font_id"));
         assert_eq!(thing_host_register_font(host, ptr::null(), 3, 400.0, 100.0, 0.0, &mut fid), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
+        assert!(host_err(host).contains("bytes_ptr"));
         assert_eq!(thing_host_push_input(host, ptr::null()), THING_ERR_NULL);
         assert!(!host_err(host).is_empty());
         assert_eq!(thing_host_confirming(host, ptr::null_mut()), THING_ERR_NULL);
@@ -415,6 +423,10 @@ fn null_and_error_boundary_safety() {
 
         // Non-finite viewport/scale.
         assert_eq!(thing_host_frame(host, 0, f32::NAN, 100.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert!(fv.is_null());
+        assert_eq!(thing_host_frame(host, 0, 100.0, f32::NAN, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert!(fv.is_null());
+        assert_eq!(thing_host_frame(host, 0, 100.0, 100.0, f32::NAN, &mut fv), THING_ERR_INVALID_ARG);
         assert!(fv.is_null());
 
         thing_host_destroy(host);
@@ -504,6 +516,7 @@ fn multi_instance_send_isolation() {
 #[test]
 fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
     let mono = font_bytes("UbuntuSansMono.ttf");
+    let var = font_bytes("UbuntuSans[wdth,wght].ttf");
     let mut host = ptr::null_mut();
     unsafe {
         assert_eq!(thing_host_create(b"renderer.ffi".as_ptr(), 12, 5000, &mut host), THING_OK);
@@ -514,6 +527,12 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             THING_OK
         );
         assert_eq!(font_id, 0);
+        let mut font_id_1 = 99u32;
+        assert_eq!(
+            thing_host_register_font(host, var.as_ptr(), var.len() as u32, 400.0, 100.0, 0.0, &mut font_id_1),
+            THING_OK
+        );
+        assert_eq!(font_id_1, 1);
 
         let color_name = b"thing.surface";
         let color = ThingThemeColor {
@@ -527,28 +546,30 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             name_len: style_name.len() as u32,
             color: ThingRgba { r: 240, g: 242, b: 250, a: 255 },
             has_font: 1,
-            font_id: 0,
-            size: 16.0,
+            font_id: 1,
+            size: 20.0,
             bold: 0,
             italic: 0,
             underline: 0,
         };
         assert_eq!(thing_host_set_theme(host, &color, 1, &style_entry, 1, 8.0), THING_OK);
 
-        // Register schema and admit provider state via MessagePack.
+        // Register schema and admit provider state via MessagePack (with Series for Plot).
         let m_title = b"Title";
         let m_count = b"Count";
         let m_choice = b"Choice";
+        let m_series = b"Series";
         let members = [
             ThingStateMember { name_ptr: m_title.as_ptr(), name_len: m_title.len() as u32, slot: 0 },
             ThingStateMember { name_ptr: m_count.as_ptr(), name_len: m_count.len() as u32, slot: 1 },
             ThingStateMember { name_ptr: m_choice.as_ptr(), name_len: m_choice.len() as u32, slot: 2 },
+            ThingStateMember { name_ptr: m_series.as_ptr(), name_len: m_series.len() as u32, slot: 3 },
         ];
         assert_eq!(
             thing_host_register_schema(host, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32, members.as_ptr(), members.len() as u32),
             THING_OK
         );
-        let state_bytes = rmp_serde::to_vec(&("Hello FFI", 7i64, "a")).unwrap();
+        let state_bytes = rmp_serde::to_vec(&("Hello FFI", 7i64, "a", vec![1.0f64, 3.0, 2.0])).unwrap();
         assert_eq!(
             thing_host_admit_state(
                 host,
@@ -564,6 +585,37 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             THING_OK
         );
 
+        let catalog = AssetCatalog {
+            provider_id: ProviderId::new(PROVIDER),
+            catalog_id: seg("icons"),
+            version: ver(1),
+            assets: vec![AssetEntry {
+                id: "logo".into(),
+                media_type: "image/png".into(),
+                uri: "asset://icon.png".into(),
+                width: count(32),
+                height: count(24),
+            }],
+        };
+        let cat_bytes = payload(&catalog);
+        let cat_key = catalog.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                AssetCatalog::SCHEMA_NAME.as_ptr(),
+                AssetCatalog::SCHEMA_NAME.len() as u32,
+                cat_key.as_ptr(),
+                cat_key.len() as u32,
+                cat_bytes.as_ptr(),
+                cat_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+
         let bound_title = TextSource::Bound(Bind {
             source: StateSource::Record(StateRef {
                 provider: Some(ProviderId::new(PROVIDER)),
@@ -573,18 +625,63 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             member: path(&["Title"]),
             format: None,
         });
+        let series_bind = Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new(STATE_SCHEMA),
+                key: RecordKey::new("state-1"),
+            }),
+            member: path(&["Series"]),
+            format: None,
+        };
+        let mut panel_style = style();
+        panel_style.size = Size2 { width: px(200.0), height: px(36.0) };
+        panel_style.margin = edges(px(0.0));
+        panel_style.padding = edges(px(4.0));
+        panel_style.gap = size2(px(0.0), px(0.0));
+        panel_style.grow = 0.0;
+        panel_style.overflow = Overflow::Clip;
+        let panel_box = Node::Box(BoxNode {
+            common: common("panel"),
+            style: panel_style,
+            paint: Paint {
+                background: Some(ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 })),
+                border: Some(Border { color: ColorRef::Rgba(Rgba { r: 200, g: 100, b: 50, a: 255 }), width: 2.0 }),
+                radius: 6.0,
+            },
+            role: Role::Group,
+            children: vec![Node::Text(TextNode {
+                common: common("panel-txt"),
+                content: lit_text("Clipped"),
+                style_token: "thing.text".into(),
+                wrap: false,
+                max_lines: None,
+                selectable: false,
+            })],
+        });
+        let mut root_style = style();
+        root_style.size = Size2 { width: px(480.0), height: px(500.0) };
+        root_style.padding = edges(px(8.0));
+        root_style.margin = edges(px(0.0));
+        root_style.gap = size2(px(4.0), px(4.0));
+        root_style.align_items = ItemAlign::Start;
+        root_style.justify_content = ContentAlign::Start;
         let doc = SurfaceDocument {
             provider_id: ProviderId::new(PROVIDER),
             label: seg("main"),
             version: ver(1),
             title: "main".into(),
-            root: boxed(
-                "root",
-                vec![
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: root_style,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![
+                    panel_box,
                     Node::Text(TextNode {
                         common: common("title-txt"),
                         content: bound_title,
-                        style_token: "thing.text".into(),
+                        style_token: "unknown.style".into(),
                         wrap: false,
                         max_lines: None,
                         selectable: false,
@@ -628,8 +725,40 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         on_activate: command("open_ext"),
                         enabled: lit_bool(true),
                     }),
+                    Node::Image(ImageNode {
+                        common: common("img"),
+                        catalog: "icons".into(),
+                        asset: "logo".into(),
+                        fit: ImageFit::Unscaled,
+                        alt: lit_text("Icon"),
+                    }),
+                    Node::Plot(PlotNode {
+                        common: common("plot-line"),
+                        series: series_bind.clone(),
+                        mark: PlotMark::Line,
+                        x_min: None,
+                        x_max: None,
+                        y_min: None,
+                        y_max: None,
+                    }),
+                    Node::Plot(PlotNode {
+                        common: common("plot-area"),
+                        series: series_bind,
+                        mark: PlotMark::Area,
+                        x_min: None,
+                        x_max: None,
+                        y_min: None,
+                        y_max: None,
+                    }),
+                    Node::Embed(EmbedNode {
+                        common: common("emb"),
+                        slot_kind: "canvas".into(),
+                        slot_id: "c1".into(),
+                        width: 40.0,
+                        height: 20.0,
+                    }),
                 ],
-            ),
+            }),
             commands: vec![
                 CommandDecl {
                     id: CommandId::new("submit_text"),
@@ -681,42 +810,94 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         );
 
         let mut fv: *const ThingFrameView = ptr::null();
-        assert_eq!(thing_host_frame(host, 1000, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1000, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v1 = &*fv;
         assert!(v1.commands_len > 0);
         assert!(v1.glyphs_len > 0);
-        assert_eq!(v1.points_len, 0);
-        assert!(v1.points_ptr.is_null(), "empty arena pointer must be NULL");
+        assert!(v1.points_len > 0);
         assert_eq!(v1.effects_len, 0);
-        assert!(v1.effects_ptr.is_null());
+        assert!(v1.effects_ptr.is_null(), "empty arena pointer must be NULL");
         assert_eq!(v1.outbound_len, 0);
         assert!(v1.outbound_ptr.is_null());
-        assert_eq!(v1.diagnostics_len, 0);
-        assert!(v1.diagnostics_ptr.is_null());
+        // ThemeTokenUnknown (code 18) emitted once for "unknown.style".
+        assert!(v1.diagnostics_len >= 1);
+        let v1_diags = slice::from_raw_parts(v1.diagnostics_ptr, v1.diagnostics_len as usize);
+        assert!(v1_diags.iter().any(|d| d.code == 18));
 
         let cmds1 = slice::from_raw_parts(v1.commands_ptr, v1.commands_len as usize);
         let glyphs1 = slice::from_raw_parts(v1.glyphs_ptr, v1.glyphs_len as usize);
-        let text_cmds: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_TEXT).collect();
-        assert!(!text_cmds.is_empty());
-        assert_eq!(text_cmds[0].off2, 0);
-        assert!(text_cmds[0].len1 > 0);
-        let g0 = &glyphs1[text_cmds[0].off1 as usize];
-        assert!(g0.y > 0.0 && g0.y < 24.0, "baseline-relative Y-down glyph y={}", g0.y);
+        let points1 = slice::from_raw_parts(v1.points_ptr, v1.points_len as usize);
 
-        // Extract control coordinates from StrokeRect/FillRect commands:
-        // StrokeRect[0]=TextInput, StrokeRect[1]=Select, StrokeRect[2]=btn, StrokeRect[3]=btn-ext
+        // Verify FillRect (panel).
+        let fill0 = cmds1.iter().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
+        assert_eq!(fill0.color, ThingRgba { r: 30, g: 40, b: 50, a: 255 });
+        assert!(fill0.x > 0.0 && fill0.y > 0.0 && fill0.w > 0.0 && fill0.h > 0.0);
+        assert!((fill0.radius_or_size - 6.0).abs() < 0.01);
+
+        // Verify StrokeRect (panel border).
         let strokes: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_STROKE_RECT).collect();
-        let ti_cmd = *strokes[0];
-        let sel_cmd = *strokes[1];
-        let btn_cmd = *strokes[2];
-        let ext_cmd = *strokes[3];
+        let panel_stroke = strokes[0];
+        assert_eq!(panel_stroke.color, ThingRgba { r: 200, g: 100, b: 50, a: 255 });
+        assert!(panel_stroke.x > 0.0 && panel_stroke.y > 0.0 && panel_stroke.w > 0.0 && panel_stroke.h > 0.0);
+        assert!((panel_stroke.radius_or_size - 6.0).abs() < 0.01);
+        assert!((panel_stroke.stroke_width - 2.0).abs() < 0.01);
+
+        // Verify ClipPush (panel clip).
+        let clip0 = cmds1.iter().find(|c| c.kind == THING_CMD_CLIP_PUSH).unwrap();
+        assert_eq!(clip0.kind, THING_CMD_CLIP_PUSH);
+        assert!(clip0.x > 0.0 && clip0.y > 0.0 && clip0.w > 0.0 && clip0.h > 0.0);
+        assert!((clip0.radius_or_size - 4.0).abs() < 0.01);
+
+        // Verify Text commands (font_id=1, size=20.0, color=(240,242,250,255), second text has off1 > 0).
+        let text_cmds: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_TEXT).collect();
+        assert!(text_cmds.len() >= 2);
+        assert_eq!(text_cmds[0].color, ThingRgba { r: 240, g: 242, b: 250, a: 255 });
+        assert_eq!(text_cmds[0].off1, 0);
+        assert!(text_cmds[0].len1 > 0);
+        assert_eq!(text_cmds[0].off2, 1);
+        assert!((text_cmds[0].radius_or_size - 20.0).abs() < 0.01);
+        assert!(text_cmds[0].x > 0.0 && text_cmds[0].y > 0.0);
+        let g0 = &glyphs1[text_cmds[0].off1 as usize];
+        assert!(g0.y > 0.0 && g0.y < 28.0, "baseline-relative Y-down glyph y={}", g0.y);
+        assert!(text_cmds[2].off1 > 0, "later Text run must advance glyph offset");
+
+        // Verify Image, Polyline, Polygon, Embed commands.
+        let img = cmds1.iter().find(|c| c.kind == THING_CMD_IMAGE).unwrap();
+        assert!(img.x > 0.0 && img.y > 0.0 && img.w > 0.0 && img.h > 0.0);
+        assert_eq!(span_str(v1, ThingSpan { off: img.off1, len: img.len1 }), "asset://icon.png");
+        assert_eq!(span_str(v1, ThingSpan { off: img.off2, len: img.len2 }), "Icon");
+
+        let poly = cmds1.iter().find(|c| c.kind == THING_CMD_POLYLINE).unwrap();
+        assert_eq!(poly.off1, 0);
+        assert_eq!(poly.len1, 3);
+        assert!(poly.stroke_width > 0.0);
+        assert_ne!(poly.color, ThingRgba::default());
+        assert_eq!(points1.len() >= 3, true);
+
+        let area = cmds1.iter().find(|c| c.kind == THING_CMD_POLYGON).unwrap();
+        assert_eq!(area.off1, poly.len1);
+        assert!(area.len1 >= 4);
+        assert_ne!(area.color, ThingRgba::default());
+
+        let emb = cmds1.iter().find(|c| c.kind == THING_CMD_EMBED).unwrap();
+        assert!(emb.x > 0.0 && emb.y > 0.0);
+        assert!((emb.w - 40.0).abs() < 0.01 && (emb.h - 20.0).abs() < 0.01);
+        assert_eq!(span_str(v1, ThingSpan { off: emb.off1, len: emb.len1 }), "canvas");
+        assert_eq!(span_str(v1, ThingSpan { off: emb.off2, len: emb.len2 }), "c1");
+
+        // Extract control coordinates from StrokeRect commands:
+        // StrokeRect[0]=panel, StrokeRect[1]=TextInput, StrokeRect[2]=Select, StrokeRect[3]=btn, StrokeRect[4]=btn-ext
+        let ti_cmd = *strokes[1];
+        let sel_cmd = *strokes[2];
+        let btn_cmd = *strokes[3];
+        let ext_cmd = *strokes[4];
 
         // Hover over TextInput -> wants_pointer=1, cursor_shape=Text.
         let mut mv = make_input(THING_INPUT_POINTER_MOVE);
         mv.x = ti_cmd.x + 8.0;
         mv.y = ti_cmd.y + 8.0;
         assert_eq!(thing_host_push_input(host, &mv), THING_OK);
-        assert_eq!(thing_host_frame(host, 1001, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1001, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_hover = &*fv;
         assert_eq!(v_hover.wants_pointer, 1);
         assert_eq!(v_hover.wants_keyboard, 0);
@@ -747,7 +928,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         for ev in [down, up, end_key, txt, ctrl_a, ctrl_c] {
             assert_eq!(thing_host_push_input(host, &ev), THING_OK);
         }
-        assert_eq!(thing_host_frame(host, 1002, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1002, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_edit = &*fv;
         assert_eq!(v_edit.wants_keyboard, 1);
         assert_eq!(v_edit.has_clipboard, 1);
@@ -768,11 +949,11 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         cmp.cursor_start = 0;
         cmp.cursor_end = 2;
         assert_eq!(thing_host_push_input(host, &cmp), THING_OK);
-        assert_eq!(thing_host_frame(host, 1003, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1003, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).ime.has_composition, 1);
         let end_cmp = make_input(THING_INPUT_COMPOSE);
         assert_eq!(thing_host_push_input(host, &end_cmp), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).ime.has_composition, 0);
 
         // Open Select chooser and pick "Beta" (second row).
@@ -784,7 +965,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         s_up.y = s_down.y;
         assert_eq!(thing_host_push_input(host, &s_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &s_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1005, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1005, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_sel = &*fv;
         assert_eq!(v_sel.wants_pointer, 1);
         assert_eq!(v_sel.wants_keyboard, 1);
@@ -799,7 +980,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         r1_up.y = r1_down.y;
         assert_eq!(thing_host_push_input(host, &r1_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &r1_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1006, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1006, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_picked = &*fv;
         assert_eq!(v_picked.outbound_len, 1);
         let out_spans = slice::from_raw_parts(v_picked.outbound_ptr, v_picked.outbound_len as usize);
@@ -815,7 +996,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         b_up.y = b_down.y;
         assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1007, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1007, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).is_confirming, 1);
         let mut conf = ThingConfirming::default();
         assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
@@ -831,10 +1012,10 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
 
         assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1009, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1009, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).is_confirming, 1);
         assert_eq!(thing_host_confirm(host, 1, 1010), THING_OK);
-        assert_eq!(thing_host_frame(host, 1011, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1011, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_act = &*fv;
         assert_eq!(v_act.is_confirming, 0);
         assert_eq!(v_act.has_next_wake, 1);
@@ -842,6 +1023,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(v_act.next_wake_ms, 1006 + 5000);
         assert_eq!(v_act.outbound_len, 1);
         let inv_act_span = *slice::from_raw_parts(v_act.outbound_ptr, 1).first().unwrap();
+        assert!(inv_act_span.off + inv_act_span.len <= v_act.bytes_len);
         let inv_act: CommandInvocation = rmp_serde::from_slice(span_bytes(v_act, inv_act_span)).unwrap();
         assert_eq!(inv_act.command, CommandId::new("do_action"));
         assert_eq!(inv_act.captured[0].node, nid("ti"));
@@ -873,7 +1055,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1012, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1012, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_eff1 = &*fv;
         assert_eq!(v_eff1.effects_len, 1);
         let eff1 = *v_eff1.effects_ptr;
@@ -890,7 +1072,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         e_up.y = e_down.y;
         assert_eq!(thing_host_push_input(host, &e_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &e_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1013, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1013, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let inv_ext_span = *slice::from_raw_parts((*fv).outbound_ptr, 1).first().unwrap();
         let inv_ext: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, inv_ext_span)).unwrap();
         let res_ext = CommandResult::completed(
@@ -921,17 +1103,18 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1014, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1014, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_eff2 = &*fv;
         assert_eq!(v_eff2.effects_len, 1);
         let eff2 = *v_eff2.effects_ptr;
         assert_eq!(eff2.kind, THING_EFFECT_OPEN_EXTERNAL);
         assert_eq!(span_str(v_eff2, eff2.target), "https://example.invalid/auth");
+        assert!(eff2.resume_bytes.off + eff2.resume_bytes.len <= v_eff2.bytes_len);
         let resume_token = span_bytes(v_eff2, eff2.resume_bytes).to_vec();
         assert!(!resume_token.is_empty());
 
         assert_eq!(thing_host_resume(host, resume_token.as_ptr(), resume_token.len() as u32, 1015), THING_OK);
-        assert_eq!(thing_host_frame(host, 1016, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1016, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_resumed = &*fv;
         assert_eq!(v_resumed.outbound_len, 1);
         let inv_resumed: CommandInvocation = rmp_serde::from_slice(span_bytes(v_resumed, *v_resumed.outbound_ptr)).unwrap();
@@ -952,7 +1135,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1017, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1017, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_ref = &*fv;
         assert!(v_ref.diagnostics_len > 0);
         let diags = slice::from_raw_parts(v_ref.diagnostics_ptr, v_ref.diagnostics_len as usize);
@@ -976,7 +1159,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             THING_OK
         );
         assert_eq!(thing_host_clear_surface(host), THING_OK);
-        assert_eq!(thing_host_frame(host, 1018, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1018, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v_clr = &*fv;
         assert_eq!(v_clr.commands_len, 0);
         assert!(v_clr.commands_ptr.is_null());
