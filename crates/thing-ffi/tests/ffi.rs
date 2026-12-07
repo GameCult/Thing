@@ -764,6 +764,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             margin: edges(px(0.0)),
                             padding: edges(px(0.0)),
                             gap: size2(px(0.0), px(0.0)),
+                            shrink: 0.0,
                             overflow: Overflow::Scroll,
                             ..style()
                         },
@@ -776,6 +777,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                                 margin: edges(px(0.0)),
                                 padding: edges(px(0.0)),
                                 gap: size2(px(0.0), px(0.0)),
+                                shrink: 0.0,
                                 ..style()
                             },
                             paint: Paint {

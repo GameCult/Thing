@@ -205,7 +205,10 @@ pub(crate) fn hints(
                         let node_wants = index.get(&laid_node.id).copied().is_some_and(|node| {
                             control_of(node).is_some()
                                 || match node {
-                                    Node::Box(b) => b.paint.background.is_some() || crate::render::box_border(b, k).is_some(),
+                                    Node::Box(b) => {
+                                        b.paint.background.is_some()
+                                            || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(border, k)).is_some()
+                                    }
                                     Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
                                     Node::Text(t) => t.selectable,
                                     _ => false,
