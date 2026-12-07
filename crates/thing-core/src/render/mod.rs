@@ -382,7 +382,7 @@ mod tests {
         assert!(border_stroke(&border(f64::NAN), 1.0).is_none());
         assert!(border_stroke(&border(MAX_DEVICE as f64), 1.0).is_some());
         assert!(border_stroke(&border(MAX_DEVICE as f64 + 1.0), 1.0).is_none());
-        assert!(border_stroke(&border(600_000.0), 2.0).is_none());
+        assert!(border_stroke(&border(MAX_DEVICE as f64 * 0.6), 2.0).is_none());
         assert!(border_stroke(&border(1.0), 2.0).is_some());
     }
 }

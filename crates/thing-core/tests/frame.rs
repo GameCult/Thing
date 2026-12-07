@@ -1053,7 +1053,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             sized_box("b-zero", 100.0, 20.0, border_paint(0.0), Overflow::Visible, vec![]),
             sized_box("b-neg", 100.0, 20.0, border_paint(-1.0), Overflow::Visible, vec![]),
             sized_box("b-nan", 100.0, 20.0, border_paint(f64::NAN), Overflow::Visible, vec![]),
-            sized_box("b-huge", 100.0, 20.0, border_paint(1_000_001.0), Overflow::Visible, vec![]),
+            sized_box("b-huge", 100.0, 20.0, border_paint(2_097_153.0), Overflow::Visible, vec![]),
             Node::Image(ImageNode {
                 common: common("img"),
                 catalog: "icons".into(),
