@@ -554,7 +554,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         radius: 0.0,
     };
     let mut root_style = style();
-    root_style.size = Size2 { width: px(400.0), height: px(320.0) };
+    root_style.size = Size2 { width: px(400.0), height: px(400.0) };
     root_style.margin = edges(px(0.0));
     root_style.padding = edges(px(0.0));
     root_style.gap = size2(px(0.0), px(0.0));
@@ -635,6 +635,29 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 max_lines: None,
                 selectable: false,
             }),
+            sized_box(
+                "scroller-fit",
+                100.0,
+                20.0,
+                plain_paint(),
+                Overflow::Scroll,
+                vec![sized_box("scroll-fit-inner", 50.0, 10.0, plain_paint(), Overflow::Visible, vec![])],
+            ),
+            sized_box(
+                "scroller-x",
+                100.0,
+                20.0,
+                plain_paint(),
+                Overflow::Scroll,
+                vec![sized_box("scroll-x-inner", 200.0, 10.0, plain_paint(), Overflow::Visible, vec![])],
+            ),
+            Node::Embed(EmbedNode {
+                common: common("emb"),
+                slot_kind: "canvas".into(),
+                slot_id: "c1".into(),
+                width: 40.0,
+                height: 20.0,
+            }),
             Node::Overlay(OverlayNode {
                 common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
                 anchor: Anchor::Viewport,
@@ -681,7 +704,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     // Pre-first-frame PointerMove is tracked even before Core::last exists.
     let pre = FrameInput {
         now: Timestamp(1),
-        viewport: (400.0, 320.0),
+        viewport: (400.0, 400.0),
         scale: 1.0,
         events: vec![InputEvent::PointerMove { at: (50.0, 10.0), modifiers: Modifiers::default() }],
     };
@@ -722,6 +745,16 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     let scroller_pt = (20.0, sel_rect.y + sel_rect.h + 10.0);
     let sel_text_origin = texts[texts.len() - 2];
     let plain_text_origin = texts[texts.len() - 1];
+    let emb_rect = first
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::Embed { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("embed command");
+    let scroller_x_pt = (20.0, emb_rect.y - 10.0);
+    let scroller_fit_pt = (20.0, emb_rect.y - 30.0);
 
     // (50, 10) is inside the painted panel.
     assert_eq!(
@@ -748,6 +781,20 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     // Scrollable transparent box wants pointer.
     assert_eq!(
         core.host_hints(Some(scroller_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    // Non-overflowing scroll box (max_scroll == (0, 0)) passes through; horizontal-only overflow wants pointer.
+    assert_eq!(
+        core.host_hints(Some(scroller_fit_pt)),
+        HostHints { wants_pointer: false, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    assert_eq!(
+        core.host_hints(Some(scroller_x_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
+    );
+    // Embed leaf wants pointer.
+    assert_eq!(
+        core.host_hints(Some((emb_rect.x + 4.0, emb_rect.y + 4.0))),
         HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Default }
     );
 
@@ -790,7 +837,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(2),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerDown { at: btn_ok_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
         },
@@ -805,7 +852,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(3),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerUp { at: btn_ok_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
         },
@@ -821,7 +868,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(4),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }],
         },
@@ -834,7 +881,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(5),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerDown { at: ti_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
         },
@@ -848,7 +895,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(6),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerCancel],
         },
@@ -865,7 +912,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(7),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerDown { at: sld_pt, button: PointerButton::Primary, modifiers: Modifiers::default() }],
         },
@@ -879,7 +926,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(8),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![InputEvent::PointerCancel],
         },
@@ -891,7 +938,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         &mut state,
         FrameInput {
             now: Timestamp(9),
-            viewport: (400.0, 320.0),
+            viewport: (400.0, 400.0),
             scale: 1.0,
             events: vec![
                 InputEvent::PointerDown { at: sel_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
@@ -912,14 +959,23 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         core.host_hints(Some((row0.x + 4.0, row0.y + 4.0))),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
     );
+    // Hovering on the session list's 1px top border (inside session, not on a row) gives Default cursor.
+    assert_eq!(
+        core.host_hints(Some((row0.x + 4.0, row0.y - 0.5))),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Default }
+    );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Default }
     );
 
-    // Modal overlay open: point=None -> (true, true, Default), scrim -> (true, true, Default), modal button -> (true, true, Pointer).
+    // Modal overlay open: clear pointer_at first so point=None exercises the None branch with modal_floor > 0.
     state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
-    let modal_out = run(&mut core, &mut state, input((400.0, 320.0), 1.0));
+    let modal_out = run(
+        &mut core,
+        &mut state,
+        FrameInput { now: Timestamp(10), viewport: (400.0, 400.0), scale: 1.0, events: vec![InputEvent::PointerCancel] },
+    );
     let modal_btn = modal_out
         .commands
         .iter()
@@ -941,4 +997,19 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         core.host_hints(Some((modal_btn.x + 4.0, modal_btn.y + 4.0))),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
     );
+    // Clicking modal button sets focus.visible=false on a Button; modal_floor > 0 still keeps wants_keyboard=true.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(11),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (modal_btn.x + 4.0, modal_btn.y + 4.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (modal_btn.x + 4.0, modal_btn.y + 4.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.host_hints(Some((300.0, 300.0))).wants_keyboard);
 }
