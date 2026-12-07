@@ -1,0 +1,977 @@
+use std::mem::{align_of, offset_of, size_of};
+use std::path::PathBuf;
+use std::process::Command;
+use std::ptr;
+use std::slice;
+
+use cultcache_rs::DatabaseEntry;
+use thing_contract::*;
+use thing_ffi::*;
+use thing_testkit::build::*;
+use thing_testkit::store::{PINNED_CLOCK, payload};
+
+const PROVIDER: &str = "provider.ffi";
+const STATE_SCHEMA: &str = "gamecult.thing.test.ffi_state.v1";
+
+fn font_bytes(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Resources/Fonts").join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+fn header_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("include/thing_ffi.h")
+}
+
+unsafe fn host_err(host: *const ThingHost) -> String {
+    let mut ptr = ptr::null();
+    let mut len = 0u32;
+    let rc = unsafe { thing_host_last_error(host, &mut ptr, &mut len) };
+    assert_eq!(rc, THING_OK);
+    if len == 0 {
+        assert!(ptr.is_null());
+        return String::new();
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr, len as usize) };
+    std::str::from_utf8(bytes).unwrap().to_string()
+}
+
+unsafe fn span_str(view: &ThingFrameView, span: ThingSpan) -> &str {
+    if span.len == 0 {
+        return "";
+    }
+    let bytes = unsafe { slice::from_raw_parts(view.bytes_ptr.add(span.off as usize), span.len as usize) };
+    std::str::from_utf8(bytes).unwrap()
+}
+
+unsafe fn span_bytes(view: &ThingFrameView, span: ThingSpan) -> &[u8] {
+    if span.len == 0 {
+        return &[];
+    }
+    unsafe { slice::from_raw_parts(view.bytes_ptr.add(span.off as usize), span.len as usize) }
+}
+
+fn make_input(kind: u32) -> ThingInput {
+    ThingInput { kind, ..ThingInput::default() }
+}
+
+#[test]
+fn abi_layout_and_c99_header_parity() {
+    assert_eq!(thing_ffi_abi_version(), 1);
+
+    assert_eq!(size_of::<ThingRgba>(), 4);
+    assert_eq!(align_of::<ThingRgba>(), 1);
+
+    assert_eq!(size_of::<ThingSpan>(), 8);
+    assert_eq!(align_of::<ThingSpan>(), 4);
+    assert_eq!(offset_of!(ThingSpan, off), 0);
+    assert_eq!(offset_of!(ThingSpan, len), 4);
+
+    assert_eq!(size_of::<ThingGlyph>(), 12);
+    assert_eq!(align_of::<ThingGlyph>(), 4);
+    assert_eq!(offset_of!(ThingGlyph, id), 0);
+    assert_eq!(offset_of!(ThingGlyph, x), 4);
+    assert_eq!(offset_of!(ThingGlyph, y), 8);
+
+    assert_eq!(size_of::<ThingPoint>(), 8);
+    assert_eq!(align_of::<ThingPoint>(), 4);
+    assert_eq!(offset_of!(ThingPoint, x), 0);
+    assert_eq!(offset_of!(ThingPoint, y), 4);
+
+    assert_eq!(size_of::<ThingCmd>(), 48);
+    assert_eq!(align_of::<ThingCmd>(), 4);
+    assert_eq!(offset_of!(ThingCmd, kind), 0);
+    assert_eq!(offset_of!(ThingCmd, color), 4);
+    assert_eq!(offset_of!(ThingCmd, x), 8);
+    assert_eq!(offset_of!(ThingCmd, y), 12);
+    assert_eq!(offset_of!(ThingCmd, w), 16);
+    assert_eq!(offset_of!(ThingCmd, h), 20);
+    assert_eq!(offset_of!(ThingCmd, radius_or_size), 24);
+    assert_eq!(offset_of!(ThingCmd, stroke_width), 28);
+    assert_eq!(offset_of!(ThingCmd, off1), 32);
+    assert_eq!(offset_of!(ThingCmd, len1), 36);
+    assert_eq!(offset_of!(ThingCmd, off2), 40);
+    assert_eq!(offset_of!(ThingCmd, len2), 44);
+
+    assert_eq!(size_of::<ThingIme>(), 64);
+    assert_eq!(align_of::<ThingIme>(), 4);
+    assert_eq!(offset_of!(ThingIme, active), 0);
+    assert_eq!(offset_of!(ThingIme, multiline), 4);
+    assert_eq!(offset_of!(ThingIme, caret_x), 8);
+    assert_eq!(offset_of!(ThingIme, caret_y), 12);
+    assert_eq!(offset_of!(ThingIme, caret_w), 16);
+    assert_eq!(offset_of!(ThingIme, caret_h), 20);
+    assert_eq!(offset_of!(ThingIme, node), 24);
+    assert_eq!(offset_of!(ThingIme, text), 32);
+    assert_eq!(offset_of!(ThingIme, window_start), 40);
+    assert_eq!(offset_of!(ThingIme, selection_start), 44);
+    assert_eq!(offset_of!(ThingIme, selection_end), 48);
+    assert_eq!(offset_of!(ThingIme, has_composition), 52);
+    assert_eq!(offset_of!(ThingIme, composition_start), 56);
+    assert_eq!(offset_of!(ThingIme, composition_end), 60);
+
+    assert_eq!(size_of::<ThingEffect>(), 20);
+    assert_eq!(align_of::<ThingEffect>(), 4);
+    assert_eq!(offset_of!(ThingEffect, kind), 0);
+    assert_eq!(offset_of!(ThingEffect, target), 4);
+    assert_eq!(offset_of!(ThingEffect, resume_bytes), 12);
+
+    assert_eq!(size_of::<ThingDiagnostic>(), 32);
+    assert_eq!(align_of::<ThingDiagnostic>(), 4);
+    assert_eq!(offset_of!(ThingDiagnostic, code), 0);
+    assert_eq!(offset_of!(ThingDiagnostic, has_node), 4);
+    assert_eq!(offset_of!(ThingDiagnostic, surface), 8);
+    assert_eq!(offset_of!(ThingDiagnostic, node), 16);
+    assert_eq!(offset_of!(ThingDiagnostic, detail), 24);
+
+    assert_eq!(size_of::<ThingConfirming>(), 56);
+    assert_eq!(align_of::<ThingConfirming>(), 8);
+    assert_eq!(offset_of!(ThingConfirming, surface_ptr), 0);
+    assert_eq!(offset_of!(ThingConfirming, node_ptr), 8);
+    assert_eq!(offset_of!(ThingConfirming, command_ptr), 16);
+    assert_eq!(offset_of!(ThingConfirming, text_ptr), 24);
+    assert_eq!(offset_of!(ThingConfirming, active), 32);
+    assert_eq!(offset_of!(ThingConfirming, surface_len), 36);
+    assert_eq!(offset_of!(ThingConfirming, node_len), 40);
+    assert_eq!(offset_of!(ThingConfirming, command_len), 44);
+    assert_eq!(offset_of!(ThingConfirming, text_len), 48);
+    assert_eq!(offset_of!(ThingConfirming, _pad), 52);
+
+    assert_eq!(size_of::<ThingInput>(), 72);
+    assert_eq!(align_of::<ThingInput>(), 8);
+    assert_eq!(offset_of!(ThingInput, text_ptr), 0);
+    assert_eq!(offset_of!(ThingInput, kind), 8);
+    assert_eq!(offset_of!(ThingInput, text_len), 12);
+    assert_eq!(offset_of!(ThingInput, x), 16);
+    assert_eq!(offset_of!(ThingInput, y), 20);
+    assert_eq!(offset_of!(ThingInput, dx), 24);
+    assert_eq!(offset_of!(ThingInput, dy), 28);
+    assert_eq!(offset_of!(ThingInput, modifiers), 32);
+    assert_eq!(offset_of!(ThingInput, button), 36);
+    assert_eq!(offset_of!(ThingInput, wheel_unit), 40);
+    assert_eq!(offset_of!(ThingInput, key_kind), 44);
+    assert_eq!(offset_of!(ThingInput, key_code), 48);
+    assert_eq!(offset_of!(ThingInput, repeat), 52);
+    assert_eq!(offset_of!(ThingInput, focused), 56);
+    assert_eq!(offset_of!(ThingInput, has_cursor), 60);
+    assert_eq!(offset_of!(ThingInput, cursor_start), 64);
+    assert_eq!(offset_of!(ThingInput, cursor_end), 68);
+
+    assert_eq!(size_of::<ThingThemeColor>(), 16);
+    assert_eq!(align_of::<ThingThemeColor>(), 8);
+    assert_eq!(offset_of!(ThingThemeColor, name_ptr), 0);
+    assert_eq!(offset_of!(ThingThemeColor, name_len), 8);
+    assert_eq!(offset_of!(ThingThemeColor, color), 12);
+
+    assert_eq!(size_of::<ThingThemeStyle>(), 40);
+    assert_eq!(align_of::<ThingThemeStyle>(), 8);
+    assert_eq!(offset_of!(ThingThemeStyle, name_ptr), 0);
+    assert_eq!(offset_of!(ThingThemeStyle, name_len), 8);
+    assert_eq!(offset_of!(ThingThemeStyle, color), 12);
+    assert_eq!(offset_of!(ThingThemeStyle, has_font), 16);
+    assert_eq!(offset_of!(ThingThemeStyle, font_id), 20);
+    assert_eq!(offset_of!(ThingThemeStyle, size), 24);
+    assert_eq!(offset_of!(ThingThemeStyle, bold), 28);
+    assert_eq!(offset_of!(ThingThemeStyle, italic), 32);
+    assert_eq!(offset_of!(ThingThemeStyle, underline), 36);
+
+    assert_eq!(size_of::<ThingStateMember>(), 16);
+    assert_eq!(align_of::<ThingStateMember>(), 8);
+    assert_eq!(offset_of!(ThingStateMember, name_ptr), 0);
+    assert_eq!(offset_of!(ThingStateMember, name_len), 8);
+    assert_eq!(offset_of!(ThingStateMember, slot), 12);
+
+    assert_eq!(size_of::<ThingFrameView>(), 192);
+    assert_eq!(align_of::<ThingFrameView>(), 8);
+    assert_eq!(offset_of!(ThingFrameView, commands_ptr), 0);
+    assert_eq!(offset_of!(ThingFrameView, glyphs_ptr), 8);
+    assert_eq!(offset_of!(ThingFrameView, points_ptr), 16);
+    assert_eq!(offset_of!(ThingFrameView, bytes_ptr), 24);
+    assert_eq!(offset_of!(ThingFrameView, outbound_ptr), 32);
+    assert_eq!(offset_of!(ThingFrameView, effects_ptr), 40);
+    assert_eq!(offset_of!(ThingFrameView, diagnostics_ptr), 48);
+    assert_eq!(offset_of!(ThingFrameView, next_wake_ms), 56);
+    assert_eq!(offset_of!(ThingFrameView, commands_len), 64);
+    assert_eq!(offset_of!(ThingFrameView, glyphs_len), 68);
+    assert_eq!(offset_of!(ThingFrameView, points_len), 72);
+    assert_eq!(offset_of!(ThingFrameView, bytes_len), 76);
+    assert_eq!(offset_of!(ThingFrameView, outbound_len), 80);
+    assert_eq!(offset_of!(ThingFrameView, effects_len), 84);
+    assert_eq!(offset_of!(ThingFrameView, diagnostics_len), 88);
+    assert_eq!(offset_of!(ThingFrameView, has_next_wake), 92);
+    assert_eq!(offset_of!(ThingFrameView, has_clipboard), 96);
+    assert_eq!(offset_of!(ThingFrameView, clipboard), 100);
+    assert_eq!(offset_of!(ThingFrameView, wants_pointer), 108);
+    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 112);
+    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 116);
+    assert_eq!(offset_of!(ThingFrameView, is_confirming), 120);
+    assert_eq!(offset_of!(ThingFrameView, _pad), 124);
+    assert_eq!(offset_of!(ThingFrameView, ime), 128);
+
+    // Live C99 header compilation and sizeof/offsetof parity check.
+    let stamp = format!("thing_ffi_c99_{}", std::process::id());
+    let dir = std::env::temp_dir().join(stamp);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c_src = dir.join("check_abi.c");
+    let exe = dir.join("check_abi");
+    let hdr = header_path();
+    let c_code = format!(
+        r#"#include <stddef.h>
+#include <stdio.h>
+#include "{hdr}"
+
+#define CHECK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "ABI check failed: %s\n", #cond); return 1; }} }} while (0)
+
+int main(void) {{
+    CHECK(THING_FFI_ABI_VERSION == 1u);
+    CHECK(sizeof(ThingRgba) == 4);
+    CHECK(sizeof(ThingSpan) == 8 && offsetof(ThingSpan, off) == 0 && offsetof(ThingSpan, len) == 4);
+    CHECK(sizeof(ThingGlyph) == 12 && offsetof(ThingGlyph, id) == 0 && offsetof(ThingGlyph, x) == 4 && offsetof(ThingGlyph, y) == 8);
+    CHECK(sizeof(ThingPoint) == 8 && offsetof(ThingPoint, x) == 0 && offsetof(ThingPoint, y) == 4);
+    CHECK(sizeof(ThingCmd) == 48 && offsetof(ThingCmd, kind) == 0 && offsetof(ThingCmd, color) == 4 &&
+          offsetof(ThingCmd, x) == 8 && offsetof(ThingCmd, y) == 12 && offsetof(ThingCmd, w) == 16 &&
+          offsetof(ThingCmd, h) == 20 && offsetof(ThingCmd, radius_or_size) == 24 && offsetof(ThingCmd, stroke_width) == 28 &&
+          offsetof(ThingCmd, off1) == 32 && offsetof(ThingCmd, len1) == 36 && offsetof(ThingCmd, off2) == 40 && offsetof(ThingCmd, len2) == 44);
+    CHECK(sizeof(ThingIme) == 64 && offsetof(ThingIme, active) == 0 && offsetof(ThingIme, multiline) == 4 &&
+          offsetof(ThingIme, caret_x) == 8 && offsetof(ThingIme, node) == 24 && offsetof(ThingIme, text) == 32 &&
+          offsetof(ThingIme, window_start) == 40 && offsetof(ThingIme, has_composition) == 52 && offsetof(ThingIme, composition_end) == 60);
+    CHECK(sizeof(ThingEffect) == 20 && offsetof(ThingEffect, kind) == 0 && offsetof(ThingEffect, target) == 4 && offsetof(ThingEffect, resume_bytes) == 12);
+    CHECK(sizeof(ThingDiagnostic) == 32 && offsetof(ThingDiagnostic, code) == 0 && offsetof(ThingDiagnostic, has_node) == 4 &&
+          offsetof(ThingDiagnostic, surface) == 8 && offsetof(ThingDiagnostic, node) == 16 && offsetof(ThingDiagnostic, detail) == 24);
+    CHECK(sizeof(ThingConfirming) == 56 && offsetof(ThingConfirming, surface_ptr) == 0 && offsetof(ThingConfirming, node_ptr) == 8 &&
+          offsetof(ThingConfirming, command_ptr) == 16 && offsetof(ThingConfirming, text_ptr) == 24 && offsetof(ThingConfirming, active) == 32 &&
+          offsetof(ThingConfirming, surface_len) == 36 && offsetof(ThingConfirming, node_len) == 40 && offsetof(ThingConfirming, command_len) == 44 &&
+          offsetof(ThingConfirming, text_len) == 48 && offsetof(ThingConfirming, _pad) == 52);
+    CHECK(sizeof(ThingInput) == 72 && offsetof(ThingInput, text_ptr) == 0 && offsetof(ThingInput, kind) == 8 &&
+          offsetof(ThingInput, text_len) == 12 && offsetof(ThingInput, x) == 16 && offsetof(ThingInput, modifiers) == 32 &&
+          offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68);
+    CHECK(sizeof(ThingThemeColor) == 16 && offsetof(ThingThemeColor, name_ptr) == 0 && offsetof(ThingThemeColor, name_len) == 8 && offsetof(ThingThemeColor, color) == 12);
+    CHECK(sizeof(ThingThemeStyle) == 40 && offsetof(ThingThemeStyle, name_ptr) == 0 && offsetof(ThingThemeStyle, name_len) == 8 &&
+          offsetof(ThingThemeStyle, color) == 12 && offsetof(ThingThemeStyle, has_font) == 16 && offsetof(ThingThemeStyle, font_id) == 20 &&
+          offsetof(ThingThemeStyle, size) == 24 && offsetof(ThingThemeStyle, bold) == 28 && offsetof(ThingThemeStyle, underline) == 36);
+    CHECK(sizeof(ThingStateMember) == 16 && offsetof(ThingStateMember, name_ptr) == 0 && offsetof(ThingStateMember, name_len) == 8 && offsetof(ThingStateMember, slot) == 12);
+    CHECK(sizeof(ThingFrameView) == 192 && offsetof(ThingFrameView, commands_ptr) == 0 && offsetof(ThingFrameView, diagnostics_ptr) == 48 &&
+          offsetof(ThingFrameView, next_wake_ms) == 56 && offsetof(ThingFrameView, commands_len) == 64 && offsetof(ThingFrameView, diagnostics_len) == 88 &&
+          offsetof(ThingFrameView, has_next_wake) == 92 && offsetof(ThingFrameView, has_clipboard) == 96 && offsetof(ThingFrameView, clipboard) == 100 &&
+          offsetof(ThingFrameView, wants_pointer) == 108 && offsetof(ThingFrameView, wants_keyboard) == 112 && offsetof(ThingFrameView, cursor_shape) == 116 &&
+          offsetof(ThingFrameView, is_confirming) == 120 && offsetof(ThingFrameView, _pad) == 124 && offsetof(ThingFrameView, ime) == 128);
+    return 0;
+}}
+"#,
+        hdr = hdr.to_string_lossy().replace('\\', "/")
+    );
+    std::fs::write(&c_src, c_code).unwrap();
+    let compile = Command::new("cc")
+        .args(["-std=c99", "-Wall", "-Wextra", "-Werror"])
+        .arg(&c_src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("cc must be available to verify C99 header parity");
+    assert!(
+        compile.status.success(),
+        "C99 compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&compile.stdout),
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run check_abi");
+    assert!(
+        run.status.success(),
+        "C99 ABI check failed:\nstderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn null_and_error_boundary_safety() {
+    unsafe {
+        thing_host_destroy(ptr::null_mut());
+        assert_eq!(thing_host_create(b"c".as_ptr(), 1, 0, ptr::null_mut()), THING_ERR_NULL);
+
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(ptr::null(), 3, 0, &mut host), THING_ERR_NULL);
+        assert!(host.is_null());
+        assert_eq!(thing_host_create([0xFFu8].as_ptr(), 1, 0, &mut host), THING_ERR_INVALID_UTF8);
+        assert!(host.is_null());
+
+        assert_eq!(thing_host_create(b"test".as_ptr(), 4, 0, &mut host), THING_OK);
+        assert!(!host.is_null());
+        assert_eq!(host_err(host), "");
+
+        // NULL host on every entry point.
+        let mut fid = 0u32;
+        let mut conf = ThingConfirming::default();
+        let mut fv: *const ThingFrameView = ptr::null();
+        let mut ep = ptr::null();
+        let mut el = 0u32;
+        assert_eq!(thing_host_last_error(ptr::null(), &mut ep, &mut el), THING_ERR_NULL);
+        assert_eq!(thing_host_last_error(host, ptr::null_mut(), &mut el), THING_ERR_NULL);
+        assert_eq!(thing_host_last_error(host, &mut ep, ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(thing_host_register_font(ptr::null_mut(), ptr::null(), 0, 400.0, 100.0, 0.0, &mut fid), THING_ERR_NULL);
+        assert_eq!(thing_host_set_theme(ptr::null_mut(), ptr::null(), 0, ptr::null(), 0, -1.0), THING_ERR_NULL);
+        assert_eq!(thing_host_register_schema(ptr::null_mut(), b"s".as_ptr(), 1, ptr::null(), 0), THING_ERR_NULL);
+        assert_eq!(thing_host_admit_contract(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0, b"t".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_admit_state(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0), THING_ERR_NULL);
+        assert_eq!(thing_host_delete_record(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_refuse_record(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, b"d".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_purge_records(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_show_surface(ptr::null_mut(), b"p".as_ptr(), 1, b"k".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_clear_surface(ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(thing_host_push_input(ptr::null_mut(), &make_input(THING_INPUT_POINTER_CANCEL)), THING_ERR_NULL);
+        assert_eq!(thing_host_confirm(ptr::null_mut(), 1, 0), THING_ERR_NULL);
+        assert_eq!(thing_host_confirming(ptr::null_mut(), &mut conf), THING_ERR_NULL);
+        assert_eq!(thing_host_resume(ptr::null_mut(), b"x".as_ptr(), 1, 0), THING_ERR_NULL);
+        assert_eq!(thing_host_frame(ptr::null_mut(), 0, 100.0, 100.0, 1.0, &mut fv), THING_ERR_NULL);
+
+        // Non-null host with NULL out/slice pointers populates thing_host_last_error.
+        assert_eq!(thing_host_register_font(host, b"abc".as_ptr(), 3, 400.0, 100.0, 0.0, ptr::null_mut()), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_register_font(host, ptr::null(), 3, 400.0, 100.0, 0.0, &mut fid), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_push_input(host, ptr::null()), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_confirming(host, ptr::null_mut()), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_frame(host, 0, 100.0, 100.0, 1.0, ptr::null_mut()), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 1, ptr::null(), 0, -1.0), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_register_schema(host, b"s".as_ptr(), 1, ptr::null(), 1), THING_ERR_NULL);
+        assert!(!host_err(host).is_empty());
+
+        // Invalid fonts & non-finite axes.
+        assert_eq!(thing_host_register_font(host, b"not a font".as_ptr(), 10, 400.0, 100.0, 0.0, &mut fid), THING_ERR_INVALID_FONT);
+        assert!(!host_err(host).is_empty());
+        let font = font_bytes("UbuntuSansMono.ttf");
+        assert_eq!(thing_host_register_font(host, font.as_ptr(), font.len() as u32, f32::NAN, 100.0, 0.0, &mut fid), THING_ERR_INVALID_ARG);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_register_font(host, font.as_ptr(), font.len() as u32, 400.0, f32::INFINITY, 0.0, &mut fid), THING_ERR_INVALID_ARG);
+        assert!(!host_err(host).is_empty());
+
+        // Invalid UTF-8.
+        let bad_utf8 = [0xFFu8, 0xFE];
+        assert_eq!(thing_host_show_surface(host, bad_utf8.as_ptr(), 2, b"k".as_ptr(), 1), THING_ERR_INVALID_UTF8);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_register_schema(host, bad_utf8.as_ptr(), 2, ptr::null(), 0), THING_ERR_INVALID_UTF8);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_register_schema(host, ptr::null(), 0, ptr::null(), 0), THING_ERR_INVALID_ARG);
+        assert!(!host_err(host).is_empty());
+        let bad_member = ThingStateMember { name_ptr: b"x".as_ptr(), name_len: 1, slot: u32::MAX };
+        assert_eq!(thing_host_register_schema(host, b"s".as_ptr(), 1, &bad_member, 1), THING_ERR_INVALID_ARG);
+        assert!(!host_err(host).is_empty());
+
+        // Invalid theme values.
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, ptr::null(), 0, f32::NAN), THING_ERR_INVALID_ARG);
+        let bad_style = ThingThemeStyle {
+            name_ptr: b"body".as_ptr(),
+            name_len: 4,
+            color: ThingRgba { r: 255, g: 255, b: 255, a: 255 },
+            has_font: 0,
+            font_id: 0,
+            size: 0.0,
+            bold: 0,
+            italic: 0,
+            underline: 0,
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_style, 1, -1.0), THING_ERR_INVALID_ARG);
+
+        // Invalid input enums, coordinates, UTF-8, key_code.
+        assert_eq!(thing_host_push_input(host, &make_input(99)), THING_ERR_INVALID_ARG);
+        let mut bad_ptr = make_input(THING_INPUT_POINTER_MOVE);
+        bad_ptr.x = f32::NAN;
+        assert_eq!(thing_host_push_input(host, &bad_ptr), THING_ERR_INVALID_ARG);
+        let mut bad_btn = make_input(THING_INPUT_POINTER_DOWN);
+        bad_btn.button = 9;
+        assert_eq!(thing_host_push_input(host, &bad_btn), THING_ERR_INVALID_ARG);
+        let mut bad_mod = make_input(THING_INPUT_KEY);
+        bad_mod.key_kind = THING_KEY_ENTER;
+        bad_mod.modifiers = 0x100;
+        assert_eq!(thing_host_push_input(host, &bad_mod), THING_ERR_INVALID_ARG);
+        let mut bad_unit = make_input(THING_INPUT_WHEEL);
+        bad_unit.wheel_unit = 5;
+        assert_eq!(thing_host_push_input(host, &bad_unit), THING_ERR_INVALID_ARG);
+        let mut bad_char = make_input(THING_INPUT_KEY);
+        bad_char.key_kind = THING_KEY_CHAR;
+        bad_char.key_code = 0xD800;
+        assert_eq!(thing_host_push_input(host, &bad_char), THING_ERR_INVALID_ARG);
+        let mut bad_fkey = make_input(THING_INPUT_KEY);
+        bad_fkey.key_kind = THING_KEY_F;
+        bad_fkey.key_code = 0;
+        assert_eq!(thing_host_push_input(host, &bad_fkey), THING_ERR_INVALID_ARG);
+        let mut bad_txt = make_input(THING_INPUT_TEXT);
+        bad_txt.text_ptr = bad_utf8.as_ptr();
+        bad_txt.text_len = 2;
+        assert_eq!(thing_host_push_input(host, &bad_txt), THING_ERR_INVALID_UTF8);
+
+        // Malformed / trailing / empty / over-nested resume tokens.
+        assert_eq!(thing_host_resume(host, ptr::null(), 0, 0), THING_ERR_CODEC);
+        assert!(!host_err(host).is_empty());
+        assert_eq!(thing_host_resume(host, b"\xc1".as_ptr(), 1, 0), THING_ERR_CODEC);
+        let mut with_trailing = rmp_serde::to_vec(&("s", "cmd", "src", Vec::<String>::new())).unwrap();
+        with_trailing.push(0x00);
+        assert_eq!(thing_host_resume(host, with_trailing.as_ptr(), with_trailing.len() as u32, 0), THING_ERR_CODEC);
+        let deep = vec![0x91u8; 300];
+        assert_eq!(thing_host_resume(host, deep.as_ptr(), deep.len() as u32, 0), THING_ERR_CODEC);
+
+        // Non-finite viewport/scale.
+        assert_eq!(thing_host_frame(host, 0, f32::NAN, 100.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        assert!(fv.is_null());
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn multi_instance_send_isolation() {
+    struct SendHost(*mut ThingHost);
+    // SAFETY: ThingHost is Send and each thread owns its distinct instance exclusively.
+    unsafe impl Send for SendHost {}
+
+    fn assert_send<T: Send>() {}
+    assert_send::<ThingHost>();
+
+    let mono = font_bytes("UbuntuSansMono.ttf");
+    let var = font_bytes("UbuntuSans[wdth,wght].ttf");
+
+    let run_host = |label: &'static str, first_font: Vec<u8>, second_font: Vec<u8>| -> (u32, u32, String) {
+        let mut host = ptr::null_mut();
+        assert_eq!(unsafe { thing_host_create(label.as_ptr(), label.len() as u32, 0, &mut host) }, THING_OK);
+        let wrapped = SendHost(host);
+        std::thread::spawn(move || {
+            let wrapped = wrapped;
+            let host = wrapped.0;
+            let mut f0 = 99u32;
+            let mut f1 = 99u32;
+            assert_eq!(
+                unsafe { thing_host_register_font(host, first_font.as_ptr(), first_font.len() as u32, 400.0, 100.0, 0.0, &mut f0) },
+                THING_OK
+            );
+            assert_eq!(
+                unsafe { thing_host_register_font(host, second_font.as_ptr(), second_font.len() as u32, 700.0, 100.0, 0.0, &mut f1) },
+                THING_OK
+            );
+
+            let doc = SurfaceDocument {
+                provider_id: ProviderId::new(PROVIDER),
+                label: seg(label),
+                version: ver(1),
+                title: label.into(),
+                root: boxed("root", vec![text("t", label)]),
+                commands: vec![],
+            };
+            let bytes = payload(&doc);
+            let key = doc.record_key();
+            unsafe {
+                assert_eq!(
+                    thing_host_admit_contract(
+                        host,
+                        PROVIDER.as_ptr(),
+                        PROVIDER.len() as u32,
+                        SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                        SurfaceDocument::SCHEMA_NAME.len() as u32,
+                        key.as_ptr(),
+                        key.len() as u32,
+                        bytes.as_ptr(),
+                        bytes.len() as u32,
+                        PINNED_CLOCK.as_ptr(),
+                        PINNED_CLOCK.len() as u32,
+                    ),
+                    THING_OK
+                );
+                assert_eq!(
+                    thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, key.as_ptr(), key.len() as u32),
+                    THING_OK
+                );
+                let mut fv: *const ThingFrameView = ptr::null();
+                assert_eq!(thing_host_frame(host, 10, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+                let view = &*fv;
+                let cmds = slice::from_raw_parts(view.commands_ptr, view.commands_len as usize);
+                assert!(cmds.iter().any(|c| c.kind == THING_CMD_TEXT && c.len1 > 0 && c.off2 == 0));
+                thing_host_destroy(host);
+            }
+            (f0, f1, label.to_string())
+        })
+        .join()
+        .unwrap()
+    };
+
+    let (a0, a1, la) = run_host("alpha", mono.clone(), var.clone());
+    let (b0, b1, lb) = run_host("beta", var, mono);
+    assert_eq!((a0, a1, la.as_str()), (0, 1, "alpha"));
+    assert_eq!((b0, b1, lb.as_str()), (0, 1, "beta"));
+}
+
+#[test]
+fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
+    let mono = font_bytes("UbuntuSansMono.ttf");
+    let mut host = ptr::null_mut();
+    unsafe {
+        assert_eq!(thing_host_create(b"renderer.ffi".as_ptr(), 12, 5000, &mut host), THING_OK);
+
+        let mut font_id = 99u32;
+        assert_eq!(
+            thing_host_register_font(host, mono.as_ptr(), mono.len() as u32, 400.0, 100.0, 0.0, &mut font_id),
+            THING_OK
+        );
+        assert_eq!(font_id, 0);
+
+        let color_name = b"thing.surface";
+        let color = ThingThemeColor {
+            name_ptr: color_name.as_ptr(),
+            name_len: color_name.len() as u32,
+            color: ThingRgba { r: 16, g: 18, b: 24, a: 255 },
+        };
+        let style_name = b"thing.text";
+        let style_entry = ThingThemeStyle {
+            name_ptr: style_name.as_ptr(),
+            name_len: style_name.len() as u32,
+            color: ThingRgba { r: 240, g: 242, b: 250, a: 255 },
+            has_font: 1,
+            font_id: 0,
+            size: 16.0,
+            bold: 0,
+            italic: 0,
+            underline: 0,
+        };
+        assert_eq!(thing_host_set_theme(host, &color, 1, &style_entry, 1, 8.0), THING_OK);
+
+        // Register schema and admit provider state via MessagePack.
+        let m_title = b"Title";
+        let m_count = b"Count";
+        let members = [
+            ThingStateMember { name_ptr: m_title.as_ptr(), name_len: m_title.len() as u32, slot: 0 },
+            ThingStateMember { name_ptr: m_count.as_ptr(), name_len: m_count.len() as u32, slot: 1 },
+        ];
+        assert_eq!(
+            thing_host_register_schema(host, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32, members.as_ptr(), members.len() as u32),
+            THING_OK
+        );
+        let state_bytes = rmp_serde::to_vec(&("Hello FFI", 7i64)).unwrap();
+        assert_eq!(
+            thing_host_admit_state(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                STATE_SCHEMA.as_ptr(),
+                STATE_SCHEMA.len() as u32,
+                b"state-1".as_ptr(),
+                7,
+                state_bytes.as_ptr(),
+                state_bytes.len() as u32,
+            ),
+            THING_OK
+        );
+
+        let bound_title = TextSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new(PROVIDER)),
+                schema: SchemaId::new(STATE_SCHEMA),
+                key: RecordKey::new("state-1"),
+            }),
+            member: path(&["Title"]),
+            format: None,
+        });
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("main"),
+            version: ver(1),
+            title: "main".into(),
+            root: boxed(
+                "root",
+                vec![
+                    Node::Text(TextNode {
+                        common: common("title-txt"),
+                        content: bound_title,
+                        style_token: "thing.text".into(),
+                        wrap: false,
+                        max_lines: None,
+                        selectable: false,
+                    }),
+                    Node::TextInput(TextInputNode {
+                        common: common("ti"),
+                        kind: InputKind::Text,
+                        placeholder: lit_text(""),
+                        initial: lit_text("hello"),
+                        multiline: false,
+                        submit: command("submit_text"),
+                    }),
+                    Node::Select(SelectNode {
+                        common: common("sel"),
+                        options: OptionList::Literal(LiteralOptions {
+                            options: vec![
+                                SelectOption { value: "a".into(), label: "Alpha".into() },
+                                SelectOption { value: "b".into(), label: "Beta".into() },
+                            ],
+                        }),
+                        value: ChoiceSource::Literal(ChoiceLiteral { value: "a".into() }),
+                        on_change: command("pick_opt"),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: common("btn"),
+                        content: vec![text("btn-txt", "Send")],
+                        on_activate: command("do_action"),
+                        enabled: lit_bool(true),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: common("btn-ext"),
+                        content: vec![text("btn-ext-txt", "Ext")],
+                        on_activate: command("open_ext"),
+                        enabled: lit_bool(true),
+                    }),
+                ],
+            ),
+            commands: vec![
+                CommandDecl {
+                    id: CommandId::new("submit_text"),
+                    payload_schema: SchemaId::new("gamecult.thing.test.submit.v1"),
+                    captures: vec![nid("ti")],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("pick_opt"),
+                    payload_schema: SchemaId::new("gamecult.thing.test.pick.v1"),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("do_action"),
+                    payload_schema: SchemaId::new("gamecult.thing.test.action.v1"),
+                    captures: vec![nid("ti")],
+                    confirm: Some("Proceed?".into()),
+                },
+                CommandDecl {
+                    id: CommandId::new("open_ext"),
+                    payload_schema: SchemaId::new("gamecult.thing.test.ext.v1"),
+                    captures: vec![],
+                    confirm: None,
+                },
+            ],
+        };
+        let doc_bytes = payload(&doc);
+        let doc_key = doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+
+        let mut fv: *const ThingFrameView = ptr::null();
+        assert_eq!(thing_host_frame(host, 1000, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v1 = &*fv;
+        assert!(v1.commands_len > 0);
+        assert!(v1.glyphs_len > 0);
+        assert_eq!(v1.points_len, 0);
+        assert!(v1.points_ptr.is_null(), "empty arena pointer must be NULL");
+        assert_eq!(v1.effects_len, 0);
+        assert!(v1.effects_ptr.is_null());
+        assert_eq!(v1.outbound_len, 0);
+        assert!(v1.outbound_ptr.is_null());
+        assert_eq!(v1.diagnostics_len, 0);
+        assert!(v1.diagnostics_ptr.is_null());
+
+        let cmds1 = slice::from_raw_parts(v1.commands_ptr, v1.commands_len as usize);
+        let glyphs1 = slice::from_raw_parts(v1.glyphs_ptr, v1.glyphs_len as usize);
+        let text_cmds: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_TEXT).collect();
+        assert!(!text_cmds.is_empty());
+        assert_eq!(text_cmds[0].off2, 0);
+        assert!(text_cmds[0].len1 > 0);
+        let g0 = &glyphs1[text_cmds[0].off1 as usize];
+        assert!(g0.y > 0.0 && g0.y < 24.0, "baseline-relative Y-down glyph y={}", g0.y);
+
+        // Extract control coordinates from StrokeRect/FillRect commands:
+        // StrokeRect[0]=TextInput, StrokeRect[1]=Select, StrokeRect[2]=btn, StrokeRect[3]=btn-ext
+        let strokes: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_STROKE_RECT).collect();
+        let ti_cmd = strokes[0];
+        let sel_cmd = strokes[1];
+        let btn_cmd = strokes[2];
+        let ext_cmd = strokes[3];
+
+        // Hover over TextInput -> wants_pointer=1, cursor_shape=Text.
+        let mut mv = make_input(THING_INPUT_POINTER_MOVE);
+        mv.x = ti_cmd.x + 8.0;
+        mv.y = ti_cmd.y + 8.0;
+        assert_eq!(thing_host_push_input(host, &mv), THING_OK);
+        assert_eq!(thing_host_frame(host, 1001, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_hover = &*fv;
+        assert_eq!(v_hover.wants_pointer, 1);
+        assert_eq!(v_hover.wants_keyboard, 0);
+        assert_eq!(v_hover.cursor_shape, THING_CURSOR_TEXT);
+
+        // Click TextInput, type "!", select all (Ctrl+A), copy (Ctrl+C).
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = ti_cmd.x + 8.0;
+        down.y = ti_cmd.y + 8.0;
+        down.button = THING_BUTTON_PRIMARY;
+        let mut up = make_input(THING_INPUT_POINTER_UP);
+        up.x = down.x;
+        up.y = down.y;
+        up.button = THING_BUTTON_PRIMARY;
+        let mut end_key = make_input(THING_INPUT_KEY);
+        end_key.key_kind = THING_KEY_END;
+        let mut txt = make_input(THING_INPUT_TEXT);
+        txt.text_ptr = b"!".as_ptr();
+        txt.text_len = 1;
+        let mut ctrl_a = make_input(THING_INPUT_KEY);
+        ctrl_a.key_kind = THING_KEY_CHAR;
+        ctrl_a.key_code = 'a' as u32;
+        ctrl_a.modifiers = THING_MOD_CTRL;
+        let mut ctrl_c = make_input(THING_INPUT_KEY);
+        ctrl_c.key_kind = THING_KEY_CHAR;
+        ctrl_c.key_code = 'c' as u32;
+        ctrl_c.modifiers = THING_MOD_CTRL;
+        for ev in [down, up, end_key, txt, ctrl_a, ctrl_c] {
+            assert_eq!(thing_host_push_input(host, &ev), THING_OK);
+        }
+        assert_eq!(thing_host_frame(host, 1002, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_edit = &*fv;
+        assert_eq!(v_edit.wants_keyboard, 1);
+        assert_eq!(v_edit.has_clipboard, 1);
+        assert_eq!(span_str(v_edit, v_edit.clipboard), "hello!");
+        assert_eq!(v_edit.ime.active, 1);
+        assert_eq!(v_edit.ime.multiline, 0);
+        assert_eq!(span_str(v_edit, v_edit.ime.node), "ti");
+        assert_eq!(span_str(v_edit, v_edit.ime.text), "hello!");
+        assert_eq!((v_edit.ime.selection_start, v_edit.ime.selection_end), (0, 6));
+        assert!(v_edit.ime.caret_w > 0.0 && v_edit.ime.caret_h > 0.0);
+
+        // IME preedit compose & end.
+        let mut cmp = make_input(THING_INPUT_COMPOSE);
+        cmp.text_ptr = b"ka".as_ptr();
+        cmp.text_len = 2;
+        cmp.has_cursor = 1;
+        cmp.cursor_start = 0;
+        cmp.cursor_end = 2;
+        assert_eq!(thing_host_push_input(host, &cmp), THING_OK);
+        assert_eq!(thing_host_frame(host, 1003, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.has_composition, 1);
+        let end_cmp = make_input(THING_INPUT_COMPOSE);
+        assert_eq!(thing_host_push_input(host, &end_cmp), THING_OK);
+        assert_eq!(thing_host_frame(host, 1004, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.has_composition, 0);
+
+        // Open Select chooser and pick "Beta" (second row).
+        let mut s_down = make_input(THING_INPUT_POINTER_DOWN);
+        s_down.x = sel_cmd.x + 8.0;
+        s_down.y = sel_cmd.y + 8.0;
+        let mut s_up = make_input(THING_INPUT_POINTER_UP);
+        s_up.x = s_down.x;
+        s_up.y = s_down.y;
+        assert_eq!(thing_host_push_input(host, &s_down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &s_up), THING_OK);
+        assert_eq!(thing_host_frame(host, 1005, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_sel = &*fv;
+        assert_eq!(v_sel.wants_pointer, 1);
+        assert_eq!(v_sel.wants_keyboard, 1);
+        // Highlighted row 0 has FillRect after select; row 1 ("Beta") sits 16px below row 0.
+        let sel_cmds = slice::from_raw_parts(v_sel.commands_ptr, v_sel.commands_len as usize);
+        let row0_fill = sel_cmds.iter().rev().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
+        let mut r1_down = make_input(THING_INPUT_POINTER_DOWN);
+        r1_down.x = row0_fill.x + 8.0;
+        r1_down.y = row0_fill.y + row0_fill.h + 4.0;
+        let mut r1_up = make_input(THING_INPUT_POINTER_UP);
+        r1_up.x = r1_down.x;
+        r1_up.y = r1_down.y;
+        assert_eq!(thing_host_push_input(host, &r1_down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &r1_up), THING_OK);
+        assert_eq!(thing_host_frame(host, 1006, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_picked = &*fv;
+        assert_eq!(v_picked.outbound_len, 1);
+        let out_spans = slice::from_raw_parts(v_picked.outbound_ptr, v_picked.outbound_len as usize);
+        let inv_pick: CommandInvocation = rmp_serde::from_slice(span_bytes(v_picked, out_spans[0])).unwrap();
+        assert_eq!(inv_pick.command, CommandId::new("pick_opt"));
+
+        // Click `btn` -> enters Confirming; reject first, then click again and accept.
+        let mut b_down = make_input(THING_INPUT_POINTER_DOWN);
+        b_down.x = btn_cmd.x + 8.0;
+        b_down.y = btn_cmd.y + 8.0;
+        let mut b_up = make_input(THING_INPUT_POINTER_UP);
+        b_up.x = b_down.x;
+        b_up.y = b_down.y;
+        assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
+        assert_eq!(thing_host_frame(host, 1007, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).is_confirming, 1);
+        let mut conf = ThingConfirming::default();
+        assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
+        assert_eq!(conf.active, 1);
+        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.node_ptr, conf.node_len as usize)).unwrap(), "btn");
+        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.command_ptr, conf.command_len as usize)).unwrap(), "do_action");
+        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.text_ptr, conf.text_len as usize)).unwrap(), "Proceed?");
+
+        assert_eq!(thing_host_confirm(host, 0, 1008), THING_OK);
+        assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
+        assert_eq!(conf.active, 0);
+        assert!(conf.surface_ptr.is_null());
+
+        assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
+        assert_eq!(thing_host_frame(host, 1009, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).is_confirming, 1);
+        assert_eq!(thing_host_confirm(host, 1, 1010), THING_OK);
+        assert_eq!(thing_host_frame(host, 1011, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_act = &*fv;
+        assert_eq!(v_act.is_confirming, 0);
+        assert_eq!(v_act.has_next_wake, 1);
+        assert_eq!(v_act.next_wake_ms, 1010 + 5000);
+        assert_eq!(v_act.outbound_len, 1);
+        let inv_act_span = *slice::from_raw_parts(v_act.outbound_ptr, 1).first().unwrap();
+        let inv_act: CommandInvocation = rmp_serde::from_slice(span_bytes(v_act, inv_act_span)).unwrap();
+        assert_eq!(inv_act.command, CommandId::new("do_action"));
+        assert_eq!(inv_act.captured[0].node, nid("ti"));
+        assert_eq!(inv_act.captured[0].value, InputValue::Text(TextValue { value: "hello!".into() }));
+
+        // Admit CommandResult with OpenSurface effect.
+        let res_surface = CommandResult::completed(
+            &inv_act,
+            Seq::FIRST,
+            None,
+            false,
+            Some(Effect::OpenSurface(OpenSurfaceEffect { key: "thing:surface:provider.ffi.other".into() })),
+        );
+        let res_bytes = payload(&res_surface);
+        let res_key = res_surface.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                res_key.as_ptr(),
+                res_key.len() as u32,
+                res_bytes.as_ptr(),
+                res_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_frame(host, 1012, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_eff1 = &*fv;
+        assert_eq!(v_eff1.effects_len, 1);
+        let eff1 = *v_eff1.effects_ptr;
+        assert_eq!(eff1.kind, THING_EFFECT_OPEN_SURFACE);
+        assert_eq!(span_str(v_eff1, eff1.target), "thing:surface:provider.ffi.other");
+        assert_eq!(eff1.resume_bytes.len, 0);
+
+        // Click `btn-ext`, admit OpenExternal result, and round-trip resume token!
+        let mut e_down = make_input(THING_INPUT_POINTER_DOWN);
+        e_down.x = ext_cmd.x + 8.0;
+        e_down.y = ext_cmd.y + 8.0;
+        let mut e_up = make_input(THING_INPUT_POINTER_UP);
+        e_up.x = e_down.x;
+        e_up.y = e_down.y;
+        assert_eq!(thing_host_push_input(host, &e_down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &e_up), THING_OK);
+        assert_eq!(thing_host_frame(host, 1013, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let inv_ext_span = *slice::from_raw_parts((*fv).outbound_ptr, 1).first().unwrap();
+        let inv_ext: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, inv_ext_span)).unwrap();
+        let res_ext = CommandResult::completed(
+            &inv_ext,
+            Seq::FIRST,
+            None,
+            false,
+            Some(Effect::OpenExternal(OpenExternalEffect {
+                url: "https://example.invalid/auth".into(),
+                resume: CommandRef::Id(CommandIdRef { id: CommandId::new("pick_opt") }),
+            })),
+        );
+        let res_ext_bytes = payload(&res_ext);
+        let res_ext_key = res_ext.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                res_ext_key.as_ptr(),
+                res_ext_key.len() as u32,
+                res_ext_bytes.as_ptr(),
+                res_ext_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_frame(host, 1014, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_eff2 = &*fv;
+        assert_eq!(v_eff2.effects_len, 1);
+        let eff2 = *v_eff2.effects_ptr;
+        assert_eq!(eff2.kind, THING_EFFECT_OPEN_EXTERNAL);
+        assert_eq!(span_str(v_eff2, eff2.target), "https://example.invalid/auth");
+        let resume_token = span_bytes(v_eff2, eff2.resume_bytes).to_vec();
+        assert!(!resume_token.is_empty());
+
+        assert_eq!(thing_host_resume(host, resume_token.as_ptr(), resume_token.len() as u32, 1015), THING_OK);
+        assert_eq!(thing_host_frame(host, 1016, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_resumed = &*fv;
+        assert_eq!(v_resumed.outbound_len, 1);
+        let inv_resumed: CommandInvocation = rmp_serde::from_slice(span_bytes(v_resumed, *v_resumed.outbound_ptr)).unwrap();
+        assert_eq!(inv_resumed.command, CommandId::new("pick_opt"));
+
+        // Refuse and delete state record, verify diagnostic, purge, and clear_surface.
+        assert_eq!(
+            thing_host_refuse_record(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                STATE_SCHEMA.as_ptr(),
+                STATE_SCHEMA.len() as u32,
+                b"state-1".as_ptr(),
+                7,
+                b"broken".as_ptr(),
+                6,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_frame(host, 1017, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_ref = &*fv;
+        assert!(v_ref.diagnostics_len > 0);
+        let diags = slice::from_raw_parts(v_ref.diagnostics_ptr, v_ref.diagnostics_len as usize);
+        assert_eq!(diags[0].code, 0); // Code::DecodeRefused
+        assert_eq!(span_str(v_ref, diags[0].detail), "broken");
+
+        assert_eq!(
+            thing_host_delete_record(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                STATE_SCHEMA.as_ptr(),
+                STATE_SCHEMA.len() as u32,
+                b"state-1".as_ptr(),
+                7,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_purge_records(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32),
+            THING_OK
+        );
+        assert_eq!(thing_host_clear_surface(host), THING_OK);
+        assert_eq!(thing_host_frame(host, 1018, 480.0, 320.0, 1.0, &mut fv), THING_OK);
+        let v_clr = &*fv;
+        assert_eq!(v_clr.commands_len, 0);
+        assert!(v_clr.commands_ptr.is_null());
+        assert_eq!(v_clr.wants_pointer, 0);
+        assert_eq!(v_clr.wants_keyboard, 0);
+        assert_eq!(v_clr.cursor_shape, THING_CURSOR_DEFAULT);
+
+        thing_host_destroy(host);
+    }
+}
