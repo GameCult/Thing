@@ -547,7 +547,9 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
       thirdBtn.node!.withId("baz");
     },
   );
-  const allRehomeIds = collectNodes(rehomeSurface.document.root).map((n) => n.common.id);
+  const allRehomeIds = collectNodes(rehomeSurface.document.root)
+    .filter((n): n is Exclude<Node, { readonly kind: "Slot" }> => "common" in n)
+    .map((n) => n.common.id);
   assert.equal(new Set(allRehomeIds).size, allRehomeIds.length, `Duplicate node IDs emitted: ${allRehomeIds.join(",")}`);
   assert.ok(tryFindNode(rehomeSurface.document.root, "foo"));
   assert.ok(tryFindNode(rehomeSurface.document.root, "foo.2"));

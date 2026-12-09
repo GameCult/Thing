@@ -1002,17 +1002,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     return { handle, entry };
   }
 
-  select(
-    value: BoundValue<string | null | undefined>,
-    options: readonly SelectOption[],
-    opts?: SelectOptions<TContext, TKeys>,
-  ): InputHandle<string>;
-  select<TItem>(
-    value: BoundValue<string | null | undefined>,
-    options: BoundSelectOptions<TItem>,
-    opts?: SelectOptions<TContext, TKeys>,
-  ): InputHandle<string>;
-  select<TItem>(
+  select<TItem = never>(
     value: BoundValue<string | null | undefined>,
     options: SelectOptionsConfig<TItem>,
     opts?: SelectOptions<TContext, TKeys>,
