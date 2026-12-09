@@ -1399,7 +1399,7 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(row0.Common.Id, Is.EqualTo("f.Name.row"));
         Assert.That(row0.Common.Visible, Is.TypeOf<BoolLiteral>());
         Assert.That(((BoolLiteral)row0.Common.Visible).Value, Is.False);
-        Assert.That(((BoolLiteral)row0.Children[1].Common.Visible).Value, Is.True);
+        Assert.That(((BoolLiteral)((TextInputNode)row0.Children[1]).Common.Visible).Value, Is.True);
 
         var row1 = (BoxNode)root.Children[1];
         Assert.That(row1.Common.Id, Is.EqualTo("f.Enabled.row"));
@@ -1419,10 +1419,15 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         var surface = ProviderSurface.Define("p", "readout", 1, "Readout", ui =>
         {
             var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
-            ui.Readout("Name", s.Bind(x => x.Name));
+            ui.Column(col =>
+            {
+                col.Readout("Name", s.Bind(x => x.Name));
+                col.Button("Go", _ => Reply.OpenSurface("thing:surface:p.next"), id: "go");
+            });
         });
 
-        var row = (BoxNode)surface.Document.Root;
+        var root = (BoxNode)surface.Document.Root;
+        var row = (BoxNode)root.Children[0];
         Assert.That(((TextNode)row.Children[0]).StyleToken, Is.EqualTo("body"));
         Assert.That(((TextNode)row.Children[1]).StyleToken, Is.EqualTo("body"));
 
@@ -1434,10 +1439,9 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.Throws<ArgumentException>(() => Reply.OpenSurface("thing:surface:   "));
         Assert.Throws<ArgumentException>(() => Reply.OpenSurface("THING:surface:x"));
 
-        var ok = Reply.OpenSurface("thing:surface:p.next");
-        var inv = new CommandInvocation("i", surface.Document.RecordKey, 1, "cmd",
-            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "src", Array.Empty<string>());
-        var res = ok.ToResult(inv, 1);
+        var inv = new CommandInvocation("i", surface.Document.RecordKey, 1, "go.activate",
+            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "go", Array.Empty<string>());
+        var res = surface.HandleInvocation(inv);
         Assert.That(((OpenSurfaceEffect)((CompletedOutcome)res.Outcome).Effect!).Key, Is.EqualTo("thing:surface:p.next"));
     }
 
