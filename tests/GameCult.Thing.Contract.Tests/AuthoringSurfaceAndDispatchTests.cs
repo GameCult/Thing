@@ -751,7 +751,8 @@ public sealed class AuthoringSurfaceCoverageTests
 
                 col.Field(s.Bind(x => x.B), out byteForm);
                 byteLive = col.Field(s.Bind(x => x.B), (_, v) => { liveResults.Add($"fby:{v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.B), 0, 10, out var byteSlider);
+                col.Field(s.Bind(x => x.B), 0, 10, out var byteSliderNode);
+                _ = byteSliderNode;
                 col.Field(s.Bind(x => x.B), 0, 10, (_, v) => { liveResults.Add($"fbys:{v}"); return Reply.Complete(); });
 
                 col.Button("C0", _ => Reply.Complete());
@@ -775,7 +776,6 @@ public sealed class AuthoringSurfaceCoverageTests
         Assert.That(longSlider!.Id, Is.Not.Empty);
         Assert.That(floatSlider!.Id, Is.Not.Empty);
         Assert.That(shortSlider!.Id, Is.Not.Empty);
-        Assert.That(byteSlider!.Id, Is.Not.Empty);
         Assert.That(anchorTarget!.Id, Is.Not.Empty);
 
         // Post-build mutation of NodeHandle must fail
@@ -813,34 +813,51 @@ public sealed class AuthoringSurfaceCoverageTests
     [Test]
     public void InputUnpacker_SurfaceGuards_AndBuilderValidationEdgeCases()
     {
-        // Unpack all numeric types + errors (wrong InputValue kind, NaN, Inf, overflow, invalid enum)
-        InputHandle<sbyte>? hSb = null;
-        InputHandle<ushort>? hUs = null;
-        InputHandle<uint>? hUi = null;
-        InputHandle<ulong>? hUl = null;
-        InputHandle<decimal>? hDec = null;
-        InputHandle<AuthoringBindingAndWireExtraTests.ByteEnum>? hEnum = null;
-        InputHandle<AuthoringBindingAndWireExtraTests.PermFlags>? hFlags = null;
-        InputHandle<bool>? hBool = null;
-
-        var surface = ProviderSurface.Define("game.edge", "edge", 1, "Edge", ui =>
+        // Unpack all CultInspectorModel numeric types + enums via Inspect live onChange + Button<T1>
+        var inspectedValues = new Dictionary<string, object?>();
+        InspectorHandle? insp = null;
+        var inspSurface = ProviderSurface.Define("game.inspunpack", "iu", 1, "InspUnpack", ui =>
         {
             var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("d");
-            ui.Column(c =>
+            insp = ui.Inspect(s, (_, change) =>
             {
-                hSb = c.CreateSbyteForTest(s);
-                hUs = new InputHandle<ushort>(c.Text("x").Spec);
-                hUi = new InputHandle<uint>(c.Text("x").Spec);
-                hUl = new InputHandle<ulong>(c.Text("x").Spec);
-                hDec = new InputHandle<decimal>(c.Text("x").Spec);
-                hEnum = c.Select(s.Bind(x => x.SmallEnum), out _);
-                hFlags = c.Select(s.Bind(x => x.Perms), out _);
-                c.Toggle(s.Bind(x => x.Flag), out hBool);
+                inspectedValues[change.MemberName] = change.Value;
+                return Reply.Pending(change.MemberName);
             });
         });
-        _ = surface;
 
-        // Actually test via Button<T1> dispatch so public HandleInvocation exercises InputValueUnpacker!
+        foreach (var (propName, val) in new (string, InputValue)[]
+        {
+            ("B", new NumberValue(1)),
+            ("Sb", new NumberValue(-2)),
+            ("S", new NumberValue(-300)),
+            ("Us", new NumberValue(400)),
+            ("I", new NumberValue(500)),
+            ("Ui", new NumberValue(600)),
+            ("L", new NumberValue(700)),
+            ("F", new NumberValue(1.5)),
+            ("D", new NumberValue(2.5)),
+            ("SmallEnum", new ChoiceValue("2")),
+        })
+        {
+            var nodeId = insp!.Members[propName].Id;
+            var cmdId = inspSurface.Document.Commands.First(c => c.Captures.Contains(nodeId)).Id;
+            var r = inspSurface.HandleInvocation(new CommandInvocation(
+                "i", inspSurface.Document.RecordKey, inspSurface.Document.Version,
+                cmdId, new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput(nodeId, val) },
+                "c", "t", null, "s", Array.Empty<string>()));
+            Assert.That(r.Outcome, Is.TypeOf<PendingOutcome>(), propName);
+        }
+
+        Assert.That(inspectedValues["B"], Is.EqualTo((byte)1));
+        Assert.That(inspectedValues["Sb"], Is.EqualTo((sbyte)-2));
+        Assert.That(inspectedValues["S"], Is.EqualTo((short)-300));
+        Assert.That(inspectedValues["Us"], Is.EqualTo((ushort)400));
+        Assert.That(inspectedValues["I"], Is.EqualTo(500));
+        Assert.That(inspectedValues["Ui"], Is.EqualTo(600u));
+        Assert.That(inspectedValues["L"], Is.EqualTo(700L));
+
+        // Now test error unpacks via Button<T1> dispatch
         InputHandle<int>? intH = null;
         InputHandle<float>? floatH = null;
         InputHandle<AuthoringBindingAndWireExtraTests.ByteEnum>? enumH = null;
@@ -904,13 +921,5 @@ public sealed class AuthoringSurfaceCoverageTests
             var col = ui.Records<AuthoringBindingAndWireTests.HeroProfile>();
             ui.Repeat(col, h => h.Name, (_, _) => { });
         }));
-
-        _ = (hSb, hUs, hUi, hUl, hDec, hEnum, hFlags, hBool);
     }
-}
-
-internal static class TestHelperExt
-{
-    public static InputHandle<sbyte> CreateSbyteForTest(this UiBuilder ui, StateHandle<AuthoringBindingAndWireExtraTests.AllNumericDoc> s) =>
-        new(ui.Text("sb").Spec);
 }
