@@ -544,7 +544,7 @@ export function createStateHandle<T extends object>(
         itemTypeName: elemTypeName,
         nestedCodecs: Object.keys(mergedNested).length > 0 ? mergedNested : undefined,
         labelHint: path,
-      }) as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
+      }) as unknown as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
     },
   });
 }
@@ -629,7 +629,7 @@ export function createItemStateHandle<T>(collection: CollectionRef<T>): ItemStat
         itemTypeName: elemTypeName,
         nestedCodecs: Object.keys(mergedNested).length > 0 ? mergedNested : undefined,
         labelHint: path,
-      }) as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
+      }) as unknown as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
     },
   });
 }

@@ -305,7 +305,7 @@ export function buildInspect<T>(
   if (!members || members.length === 0) {
     throw new Error("ui.inspect requires catalog members on the state handle");
   }
-  const isTopLevelRecord = isStateHandle(handle) ? true : handle.isTopLevelRecord;
+  const isTopLevelRecord = isStateHandle(handle) ? true : (handle as ItemStateHandle<T>).isTopLevelRecord;
   const source: StateSource = isStateHandle(handle)
     ? Object.freeze({ kind: "Record", ...handle.ref })
     : Object.freeze({ kind: "Item" });
@@ -316,6 +316,10 @@ export function buildInspect<T>(
   const nestedCodecs = Object.keys(mergedNested).length > 0 ? mergedNested : undefined;
   const maxDepth = opts?.maxDepth ?? 4;
   const rootHint = isStateHandle(handle) ? `inspect.${handle.key}` : "inspect.item";
+  const initialVisited = new Set<string>();
+  if (handle.codec?.typeName) {
+    initialVisited.add(handle.codec.typeName);
+  }
   const containerHandle = host.column(
     {
       ...(opts?.style ?? {}),
