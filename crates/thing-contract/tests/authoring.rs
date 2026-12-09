@@ -866,7 +866,7 @@ fn inspect_ordering_metadata_and_edits() {
     assert_eq!(ro_row_0.style.gap, size2(px(8.0), px(0.0)));
     assert!(matches!(
         &ro_row_0.children[1],
-        Node::Text(t) if t.style_token == "thing.text"
+        Node::Text(t) if t.style_token == "body"
             && t.wrap
             && t.selectable
             && t.max_lines.is_none()
@@ -877,7 +877,7 @@ fn inspect_ordering_metadata_and_edits() {
             )
     ));
     let Node::Box(ro_row_1) = &ro_insp.children[1] else { panic!("expected ro_row_1 Box") };
-    assert!(matches!(&ro_row_1.children[1], Node::Toggle(_)));
+    assert!(matches!(&ro_row_1.children[1], Node::Text(_)));
     let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected ref readonly inspect Box") };
     let Node::Box(ro_val_0) = &ro_insp_val.children[0] else { panic!("expected ro_val_0 Box") };
     assert!(matches!(
@@ -888,6 +888,8 @@ fn inspect_ordering_metadata_and_edits() {
                 && matches!(&b.member.steps[0], MemberStep::Name(n) if n.name == "Nested")
         )
     ));
+    let Node::Box(ro_flag_row) = &insp.children[6] else { panic!("expected Readonly Flag row Box") };
+    assert!(matches!(&ro_flag_row.children[1], Node::Toggle(_)));
 
     let labels: Vec<&str> = insp
         .children
