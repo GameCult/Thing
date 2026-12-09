@@ -1327,7 +1327,7 @@ public sealed class UiBuilder<TContext>
         out InputHandle<string> handle,
         string? id = null)
     {
-        handle = CreateSelect(value.ToBind(), options, null, id);
+        handle = CreateSelect<string>(value.ToBind(), options, null, id);
         return handle;
     }
 

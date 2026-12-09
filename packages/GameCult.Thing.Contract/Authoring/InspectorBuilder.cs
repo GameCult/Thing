@@ -120,7 +120,7 @@ internal static class InspectorBuilder
                 rootShape,
                 fallbackLabel,
                 rootType.Name,
-                CultInspectorMetadata.None,
+                model.MetadataOf(null),
                 isReadOnly: true,
                 source,
                 emptyPath,
