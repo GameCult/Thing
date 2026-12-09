@@ -57,9 +57,9 @@ Every Thing state record needs identical type and schema version strings (for ex
 
 The string passed to `ui.State<AudioMixerState>("main")` (C#), `StateHandle::<AudioMixerState>::new("main")` (Rust), or `ui.state(mixerDesc, "main")` (TypeScript) is the **state record key** Thing embeds in every binding on that screen. Pass that same key to `wire.EncodeState` (C#), `wire::encode_state` (Rust), or `ThingWire.encodeState` (TypeScript) so the host's store locates the record.
 
-`ProviderSurface<AudioStore>` holds no application data of its own: you pass your `AudioStore` into `HandleInvocation` on each incoming command, while `ui.State(...)` declares the read-only key and schema that UI nodes read from the wire. Stateless surfaces (`ProviderSurface.Define` in C#, `ProviderSurface.defineStateless` in TypeScript) omit the store context and pass only call metadata to callbacks.
+`ProviderSurface<AudioStore>` holds no application data of its own: you pass your `AudioStore` into `HandleInvocation` (C#), `handle_invocation` (Rust), or `handleInvocation` (TypeScript) on each incoming command, while each state handle declares the read-only key and schema that UI nodes bind to on the wire. For stateless surfaces, C#'s non-generic `ProviderSurface.Define` drops the store parameter from callbacks (`call => ...`), TypeScript's `ProviderSurface.defineStateless` sets `TContext` to `void` so callbacks still take a leading placeholder (`(_, scope) => ...`), and Rust uses `ProviderSurface::<()>::build` (`|_| ...`) with `handle` / `handle_wire`.
 
-A `Field` that omits `onChange` is a **passive input**: Core keeps typed characters, slider drags, and selection picks in local drafts (exchanging an internal draft acknowledgement with `ProviderSurface`) until a button captures those values via `InputHandle`. A `Field` with an `onChange` callback invokes that handler immediately on each edit.
+A `Field` that omits `onChange` (or uses `ui.field` / `ui.field_labeled` in Rust) is a **passive input**: Core keeps typed characters, slider drags, and selection picks in local drafts (exchanging an internal draft acknowledgement with `ProviderSurface`) until a button captures those values via `InputHandle`. A `Field` with an `onChange` callback (or `ui.field_on_change` in Rust) invokes that handler immediately on each edit.
 
 ### C# (`GameCult.Thing.Contract.Authoring`)
 
@@ -198,7 +198,7 @@ Add `thing-contract`, `cultcache-rs`, and `serde = "1"` to `[dependencies]` in `
 
 `#[derive(ThingFields)]` generates compile-time `FieldRef` constants (`AudioMixerState::PROFILE_NAME`, `AudioBus::GAIN`) matching the `PascalCase` names exported by `#[derive(DatabaseEntry)]` and the slot indexes on `#[derive(CultSlots)]` nested structs. `#[derive(ThingChoice)]` turns a unit enum into a closed wire-string choice type that renders as a `Select` dropdown.
 
-`InputHandle<T>` implements `Copy`, so you can pass handles into `button_with` and reuse them inside a `move` callback for `Reply::deny_node`. Handlers receive `&mut AudioStore` first: `field_on_change` takes `|store, value|`, captured buttons take `move |store, (captured_tuple...)|`, and `ui.repeat` button callbacks take `|store, key|` where `key: &str` is the current item key.
+`InputHandle<T>` implements `Copy`, so you can pass handles into `button_with` and reuse them inside a `move` callback for `Reply::deny_node`. Handlers receive `&mut AudioStore` first: `field_on_change` takes `|store, value|`, captured buttons take `|store, value|` for a single `InputHandle` or `|store, (a, b, ...)|` for a tuple of handles, and `ui.repeat` button callbacks take `|store, key|` where `key: &str` is the current item key.
 
 ```rust
 use cultcache_rs::{CultSlots, DatabaseEntry};
@@ -800,6 +800,20 @@ let (state_key, state_bytes) = wire::encode_state("main", &store.mixer)?;
 import { ThingWire } from "@gamecult/thing-contract/authoring";
 
 const surface = buildMixerSurface();
+const store: AudioStore = {
+  version: 1,
+  mixer: {
+    profileName: "Default",
+    masterVolume: 0.8,
+    muted: false,
+    maxVoices: 64,
+    outputMode: "stereo",
+    buses: [
+      { id: "music", label: "Music", gain: 0.85 },
+      { id: "sfx", label: "Effects", gain: 1.0 },
+    ],
+  },
+};
 
 // 1. On startup: send surface, initial state ("main"), and schema metadata to the host
 const encodedSurface = surface.encodeSurface();
@@ -826,7 +840,7 @@ encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
   | Rust | `.format(NumberFormat::...)` | `.duration()` | `.timestamp()` |
   | TypeScript | `.format({ ... })` | `.formatDuration()` | `.formatTimestamp()` |
 
-- **Float precision defaults to 2 fixed decimals:** Thing formats bound integers with `0` decimal places by default and floats (`f32`/`f64`, `float`/`double`, `number`) with `2`. Because a numeric `TextInput` seeds its editable draft from that formatted string, an unedited float such as `0.1234` submits as `0.12` unless you pass explicit precision (`.precision(4)` or `#[thing(precision = 4)]` in Rust, `{ precision: 4 }` in TypeScript, or `.Format(precision: 4)` / `TextInput` with `NumberFormat` in C#).
+- **Float precision defaults to 2 fixed decimals:** Thing formats bound integers with `0` decimal places by default and floats (`f32`/`f64`, `float`/`double`, `number`) with `2`. Because a numeric `TextInput` seeds its editable draft from that formatted string, an unedited float such as `0.1234` submits as `0.12` unless you pass explicit precision (`.precision(4)` or `#[thing(precision = 4)]` in Rust, `{ precision: 4 }` in TypeScript). In C#, `Field` fixes numeric `TextInput` precision at `0` for integers and `2` for floats; to seed higher precision on a numeric `TextInput`, pass `s.Bind(...).Format(precision: 4)` as the initial `UiText` to `col.TextInput(..., out var handle, inputKind: new InputKindNumber())` (which yields `InputHandle<string>`) or bind a ranged slider `Field`.
 - **C# `decimal` serializes as text:** `MessagePack-CSharp` writes `System.Decimal` as a wire string. In C#, `decimal` properties bind to text readouts and text-backed numeric inputs even when `[CultInspectorRange]` is present, and reject `Slider` or `NumberFormat`.
 - **C# collection element identity (`ImmutableArray<T>` vs `List<T>`):** `GameCult.Caching` accepts `ImmutableArray<T>` properties on `[CultDocument]` records with no extra attributes. If you expose `List<T>` on a state record, annotate a string key property on `T` with `[CultElementId(nameof(T.Id))]` or `CultDocumentRegistry` throws at startup.
 - **Read-only inspect renders a placeholder for booleans:** Thing's text formatters cover numbers, durations, timestamps, and affixes, with no boolean formatter yet. Editable boolean fields render as `Toggle` controls, while read-only boolean fields in auto-inspectors emit a literal placeholder (`"[bool]"` in Rust and TypeScript, `"<Label>: [read-only bool]"` in C#) so Thing Core avoids `BindTypeMismatch`.
