@@ -1,12 +1,12 @@
 // Compile-time authoring type tests, compiled by tsconfig.test.json: every @ts-expect-error line must fail to
 // compile, or the build fails.
 import { codecs as cc, defineDocumentType } from "@gamecult/cultcache-ts";
+import type { CommandInvocation } from "@gamecult/thing-contract";
 import {
   ProviderSurface,
   Reply,
   TextToken,
   type BoundValue,
-  type CommandInvocation,
   type CultDocumentDescriptor,
   type FieldPath,
   type FormattedBind,
@@ -54,12 +54,12 @@ export const treeLabel: FieldPath<TreeNode> = "label";
 export const treeParent: FieldPath<TreeNode> = "parent";
 export const treeParentLabel: FieldPath<TreeNode> = "parent.label";
 export const treeChildLabel: FieldPath<TreeNode> = "children.0.label";
-// @ts-expect-error cycle guard stops self-recursion after one hop
-export const treeParentParent: FieldPath<TreeNode> = "parent.parent";
+// @ts-expect-error cycle guard stops self-recursion past second hop
+export const treeParentParentLabel: FieldPath<TreeNode> = "parent.parent.label";
 
 export const mutualA: FieldPath<CycleA> = "b.a.val";
-// @ts-expect-error cycle guard stops mutual cycle
-export const mutualCycle: FieldPath<CycleA> = "b.a.b";
+// @ts-expect-error cycle guard stops mutual cycle past seen type
+export const mutualCycle: FieldPath<CycleA> = "b.a.b.a";
 
 // BuiltinLeaf guards prevent prototype property leakage.
 interface WithBuiltins {

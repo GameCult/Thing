@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { codecs as cc, defineDocumentType } from "@gamecult/cultcache-ts";
+import { codecs as cc, defineDocumentType, type SlotsCodec } from "@gamecult/cultcache-ts";
 import {
   CommandResult,
   surfaceKey,
-  type BoxNode,
   type CommandInvocation,
   type Node,
-  type RepeatNode,
-  type SelectNode,
-  type SliderNode,
-  type TextInputNode,
-  type TextNode,
-  type ToggleNode,
 } from "@gamecult/thing-contract";
 import {
   ColorToken,
@@ -40,7 +33,33 @@ import {
 
 import { CANARY, PINNED_CLOCK, assetCatalogValue, fullComposition, invocation } from "./builders.js";
 
-function findNode(root: Node, id: string): Node | undefined {
+type NodeArm<K extends Node["kind"]> = Extract<Node, { readonly kind: K }>;
+
+function findNode<K extends Node["kind"]>(root: Node, id: string, kind?: K): NodeArm<K> {
+  const stack: Node[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if ("common" in current && current.common.id === id) {
+      if (kind !== undefined) assert.equal(current.kind, kind);
+      return current as NodeArm<K>;
+    }
+    switch (current.kind) {
+      case "Box":
+      case "Overlay":
+        stack.push(...current.children);
+        break;
+      case "Button":
+        stack.push(...current.content);
+        break;
+      case "Repeat":
+        stack.push(current.template);
+        break;
+    }
+  }
+  return assert.fail(`Node '${id}' not found`);
+}
+
+function tryFindNode(root: Node, id: string): Node | undefined {
   const stack: Node[] = [root];
   while (stack.length > 0) {
     const current = stack.pop()!;
@@ -177,8 +196,8 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
     },
   );
 
-  const root = surface.document.root as BoxNode;
-  const nameNode = findNode(root, "t-name") as TextNode;
+  const root = surface.document.root;
+  const nameNode = findNode(root, "t-name", "Text");
   assert.deepEqual(nameNode.content, {
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.profile.v1", key: "hero" },
@@ -186,7 +205,7 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
     format: null,
   });
 
-  const ratioNode = findNode(root, "t-ratio") as TextNode;
+  const ratioNode = findNode(root, "t-ratio", "Text");
   assert.deepEqual(ratioNode.content, {
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.profile.v1", key: "hero" },
@@ -194,7 +213,7 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
     format: { kind: "Number", precision: 1, percent: true, unit: null },
   });
 
-  const tag0Node = findNode(root, "t-tag0") as TextNode;
+  const tag0Node = findNode(root, "t-tag0", "Text");
   assert.deepEqual(tag0Node.content, {
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.profile.v1", key: "hero" },
@@ -203,7 +222,7 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
   });
 
   // Nested SlotsCodec emits MemberStep::Index for the nested slot (Mana is slot 1 on Game.Stats).
-  const manaNode = findNode(root, "t-mana") as TextNode;
+  const manaNode = findNode(root, "t-mana", "Text");
   assert.deepEqual(manaNode.content, {
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.profile.v1", key: "hero" },
@@ -212,7 +231,7 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
   });
 
   // Array index + nested SlotsCodec member combines Index(1) then Index(1 for Title).
-  const itemTitleNode = findNode(root, "t-item-title") as TextNode;
+  const itemTitleNode = findNode(root, "t-item-title", "Text");
   assert.deepEqual(itemTitleNode.content, {
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.profile.v1", key: "hero" },
@@ -299,15 +318,15 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
 });
 
 test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply factories", async () => {
+  type FormState = { name: string; role: string; level: number; score: number; active: boolean };
   const fieldDesc = defineDocumentType({
     type: "game.form.v1",
     schemaName: "game.form.v1",
     schemaId: "game.form.v1",
     schema: {
-      parse: (v: unknown) =>
-        v as { name: string; role: string; level: number; score: number; active: boolean },
+      parse: (v: unknown) => v as FormState,
     },
-    codec: cc.slots({
+    codec: cc.slots<FormState>({
       0: ["name", cc.string],
       1: ["role", cc.string],
       2: ["level", cc.int32],
@@ -364,31 +383,31 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
         },
         { id: "save-btn", confirm: "Save changes?" },
       );
-
-      void role;
     },
   );
 
-  const root = surface.document.root as BoxNode;
+  const root = surface.document.root;
 
   // Verify label row wrapping keeps <id>.row, <id>.label, control=<id> after .withId("name-input")
-  const rowNode = findNode(root, "name-input.row") as BoxNode;
+  const rowNode = findNode(root, "name-input.row", "Box");
   assert.equal(rowNode.kind, "Box");
   assert.equal(rowNode.children.length, 2);
-  assert.equal((rowNode.children[0] as TextNode).common.id, "name-input.label");
-  assert.equal((rowNode.children[1] as TextInputNode).common.id, "name-input");
-  assert.equal((rowNode.children[1] as TextInputNode).inputKind.kind, "Text");
+  assert.equal(rowNode.children[0].kind, "Text");
+  assert.equal((rowNode.children[0] as NodeArm<"Text">).common.id, "name-input.label");
+  assert.equal(rowNode.children[1].kind, "TextInput");
+  assert.equal((rowNode.children[1] as NodeArm<"TextInput">).common.id, "name-input");
+  assert.equal((rowNode.children[1] as NodeArm<"TextInput">).inputKind.kind, "Text");
 
-  const selectNode = findNode(root, "role") as SelectNode;
+  const selectNode = findNode(root, "role", "Select");
   assert.equal(selectNode.kind, "Select");
   assert.deepEqual(selectNode.onChange, { kind: "Id", id: DRAFT_COMMAND_ID });
 
-  const sliderNode = findNode(root, "level") as SliderNode;
+  const sliderNode = findNode(root, "level", "Slider");
   assert.equal(sliderNode.kind, "Slider");
   assert.equal(sliderNode.min, 1);
   assert.equal(sliderNode.max, 99);
 
-  const numInputNode = findNode(root, "score") as TextInputNode;
+  const numInputNode = findNode(root, "score", "TextInput");
   assert.equal(numInputNode.kind, "TextInput");
   assert.equal(numInputNode.inputKind.kind, "Number");
   assert.deepEqual(numInputNode.initial, {
@@ -398,14 +417,14 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
     format: { kind: "Number", precision: 1, percent: false, unit: "pts" },
   });
 
-  const toggleNode = findNode(root, "active") as ToggleNode;
+  const toggleNode = findNode(root, "active", "Toggle");
   assert.equal(toggleNode.kind, "Toggle");
   assert.equal(toggleNode.onChange.kind, "Id");
-  assert.notEqual(toggleNode.onChange.id, DRAFT_COMMAND_ID);
+  assert.notEqual((toggleNode.onChange as { kind: "Id"; id: string }).id, DRAFT_COMMAND_ID);
 
   // Auto-ID collision .2 suffix verified
-  assert.ok(findNode(root, "name"));
-  assert.ok(findNode(root, "name.2"));
+  assert.ok(tryFindNode(root, "name"));
+  assert.ok(tryFindNode(root, "name.2"));
 
   // __thing.draft is declared with captures=[] and returns clearDrafts: false
   const draftDecl = surface.document.commands.find((c) => c.id === DRAFT_COMMAND_ID);
@@ -681,20 +700,20 @@ test("Repeat unpacks itemKey & nested items tuple, wraps multi-node templates in
     },
   );
 
-  const root = surface.document.root as BoxNode;
-  const recRepeat = findNode(root, "rec-repeat") as RepeatNode;
+  const root = surface.document.root;
+  const recRepeat = findNode(root, "rec-repeat", "Repeat");
   assert.deepEqual(recRepeat.keyMember, { steps: [{ kind: "Name", name: "Name" }] });
   assert.equal(recRepeat.template.kind, "Text");
 
-  const itemsRepeat = findNode(root, "items-repeat") as RepeatNode;
+  const itemsRepeat = findNode(root, "items-repeat", "Repeat");
   assert.deepEqual(itemsRepeat.keyMember, { steps: [{ kind: "Index", index: 0 }] });
   assert.equal(itemsRepeat.template.kind, "Box");
-  assert.equal((itemsRepeat.template as BoxNode).role.kind, "ListItem");
+  assert.equal((itemsRepeat.template as NodeArm<"Box">).role.kind, "ListItem");
 
-  const subRepeat = findNode(itemsRepeat.template, "sub-repeat") as RepeatNode;
+  const subRepeat = findNode(itemsRepeat.template, "sub-repeat", "Repeat");
   assert.deepEqual(subRepeat.keyMember, { steps: [{ kind: "Index", index: 0 }] });
   assert.equal(subRepeat.template.kind, "Box");
-  assert.equal((subRepeat.template as BoxNode).role.kind, "ListItem");
+  assert.equal((subRepeat.template as NodeArm<"Box">).role.kind, "ListItem");
 
   // Fewer items than repeat depth fails before running handler
   const tooShallow = await surface.handleInvocation({
@@ -796,7 +815,7 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
     next?: CyclicNode | null;
   }
 
-  const cyclicCodec = cc.slots<CyclicNode>(
+  const cyclicCodec: SlotsCodec<CyclicNode> = cc.slots<CyclicNode>(
     {
       0: ["label", cc.string],
       1: ["next", cc.nullable(cc.lazy(() => cyclicCodec))],
@@ -841,27 +860,27 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
     },
   );
 
-  const roContainer = findNode(roSurface.document.root, "ro") as BoxNode;
+  const roContainer = findNode(roSurface.document.root, "ro", "Box");
   assert.equal(roContainer.children.length, 9); // Hidden excluded
-  assert.equal(roContainer.children[0].common.id, "ro.Score.row"); // order -10 sorts first
-  assert.equal(roContainer.children[1].common.id, "ro.Title.row"); // slot 0
-  assert.equal(roContainer.children[2].common.id, "ro.Enabled.row"); // slot 1
+  assert.equal((roContainer.children[0] as NodeArm<"Box">).common.id, "ro.Score.row"); // order -10 sorts first
+  assert.equal((roContainer.children[1] as NodeArm<"Box">).common.id, "ro.Title.row"); // slot 0
+  assert.equal((roContainer.children[2] as NodeArm<"Box">).common.id, "ro.Enabled.row"); // slot 1
 
   // Read-only Bool emits literal TextNode (NOT Bound)
-  const enabledRow = roContainer.children[2] as BoxNode;
-  const enabledVal = enabledRow.children[1] as TextNode;
+  const enabledRow = roContainer.children[2] as NodeArm<"Box">;
+  const enabledVal = enabledRow.children[1] as NodeArm<"Text">;
   assert.equal(enabledVal.kind, "Text");
   assert.equal(enabledVal.content.kind, "Literal");
 
   // List, ref, bytes, unsupported emit literal TextNodes
   for (const name of ["Tags", "Target", "Blob", "Opaque"]) {
-    const valNode = findNode(roContainer, `ro.${name}.value`) as TextNode;
+    const valNode = findNode(roContainer, `ro.${name}.value`, "Text");
     assert.equal(valNode.kind, "Text", name);
     assert.equal(valNode.content.kind, "Literal", name);
   }
 
   // Nested Stats uses MemberStep::Index
-  const statsHpVal = findNode(roContainer, "ro.Stats.Hp.value") as TextNode;
+  const statsHpVal = findNode(roContainer, "ro.Stats.Hp.value", "Text");
   assert.equal(statsHpVal.content.kind, "Bound");
   if (statsHpVal.content.kind === "Bound") {
     assert.deepEqual(statsHpVal.content.member.steps, [
@@ -871,12 +890,12 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
   }
 
   // Cycle guard stops Cyclic -> Cyclic recursion cleanly with literal placeholder
-  const cycleNextVal = findNode(roContainer, "ro.Cycle.Next.value") as TextNode;
+  const cycleNextVal = findNode(roContainer, "ro.Cycle.Next.value", "Text");
   assert.equal(cycleNextVal.kind, "Text");
   assert.equal(cycleNextVal.content.kind, "Literal");
 
   // Hidden field is omitted
-  assert.equal(findNode(roContainer, "ro.Hidden.row"), undefined);
+  assert.equal(tryFindNode(roContainer, "ro.Hidden.row"), undefined);
 
   // Editable inspect emits Toggle for Boolean
   const editSurface = ProviderSurface.defineStateless(
@@ -886,7 +905,7 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
       ui.inspect(s, undefined, { id: "ed", readOnly: false });
     },
   );
-  const enabledToggle = findNode(editSurface.document.root, "ed.Enabled") as ToggleNode;
+  const enabledToggle = findNode(editSurface.document.root, "ed.Enabled", "Toggle");
   assert.equal(enabledToggle.kind, "Toggle");
 });
 
