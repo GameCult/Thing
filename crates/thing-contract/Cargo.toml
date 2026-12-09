@@ -10,6 +10,7 @@ anyhow = { workspace = true }
 cultcache-rs = { workspace = true }
 serde = { workspace = true }
 serde_bytes = "0.11"
+thing-contract-derive = { path = "../thing-contract-derive" }
 
 [dev-dependencies]
 thing-testkit = { path = "../thing-testkit" }

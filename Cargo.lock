@@ -1034,7 +1034,17 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "thing-contract-derive",
  "thing-testkit",
+]
+
+[[package]]
+name = "thing-contract-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
