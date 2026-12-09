@@ -290,7 +290,44 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
     /SlotsCodec metadata/i,
   );
 
-  // encodeState enforces type === schemaName === schemaId and round-trips payload.
+  // Nullable ImmutableArray<Game.Item> resolves numeric index steps through unwrapNullableTypeName.
+  const nullableListDesc = defineDocumentType({
+    type: "game.optlist.v1",
+    schemaName: "game.optlist.v1",
+    schemaId: "game.optlist.v1",
+    schema: { parse: (v: unknown) => v as { optItems: { id: string; title: string }[] | null } },
+    members: [
+      {
+        slot: 0,
+        memberName: "OptItems",
+        typeName: "System.Nullable<System.Collections.Immutable.ImmutableArray<Game.Item>>",
+      },
+    ],
+  });
+  const optListSurface = ProviderSurface.defineStateless(
+    { providerId: "game.prov", label: "optlist", version: 1, title: "OptList" },
+    (ui) => {
+      const s = ui.state(
+        Object.assign({}, nullableListDesc, { nestedCodecs: { "Game.Item": itemCodec } }),
+        "rec",
+      );
+      ui.text(s.bind("optItems.0.title"), { id: "opt-title" });
+    },
+  );
+  assert.deepEqual(findNode(optListSurface.document.root, "opt-title", "Text").content, {
+    kind: "Bound",
+    source: { kind: "Record", provider: null, schema: "game.optlist.v1", key: "rec" },
+    member: {
+      steps: [
+        { kind: "Name", name: "OptItems" },
+        { kind: "Index", index: 0 },
+        { kind: "Index", index: 1 },
+      ],
+    },
+    format: null,
+  });
+
+  // encodeState enforces type === schemaName === schemaId, requires positional codec/formatter, and emits MsgPack array.
   const simpleCodec = cc.slots<{ label: string; score: number }>(
     { 0: ["label", cc.string], 1: ["score", cc.int32] },
     "Game.Simple",
@@ -306,7 +343,31 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
   assert.equal(encoded.key, "row-1");
   assert.equal(encoded.schema, "game.simple.v1");
   assert.equal(encoded.members.length, 2);
+  assert.ok((encoded.bytes[0] & 0xf0) === 0x90 || encoded.bytes[0] === 0xdc || encoded.bytes[0] === 0xdd);
   assert.deepEqual(decodeState(simpleDef, encoded.bytes), { label: "Alpha", score: 42 });
+
+  const membersOnlyDef = defineDocumentType({
+    type: "game.membersonly.v1",
+    schemaName: "game.membersonly.v1",
+    schemaId: "game.membersonly.v1",
+    schema: { parse: (v: unknown) => v as { label: string } },
+    members: [{ slot: 0, memberName: "Label", typeName: "System.String" }],
+  });
+  assert.throws(() => encodeState(membersOnlyDef, "row-1", { label: "Alpha" }), /SlotsCodec|positional/i);
+  assert.throws(() => decodeState(membersOnlyDef, encoded.bytes), /SlotsCodec|positional/i);
+
+  const mapFormatterDef = {
+    type: "game.mapfmt.v1",
+    schemaName: "game.mapfmt.v1",
+    schemaId: "game.mapfmt.v1",
+    members: [{ slot: 0, memberName: "Label", typeName: "System.String" }],
+    formatter: {
+      encode: () => new Uint8Array([0x81, 0xa1, 0x61, 0x01]),
+      decode: () => ({ label: "Alpha" }),
+    },
+  };
+  assert.throws(() => encodeState(mapFormatterDef, "row-1", { label: "Alpha" }), /MessagePack array/i);
+  assert.throws(() => decodeState(mapFormatterDef, new Uint8Array([0x81, 0xa1, 0x61, 0x01])), /MessagePack array/i);
 
   const mismatchDef = defineDocumentType({
     type: "game.one.v1",
@@ -318,7 +379,7 @@ test("Binding and State Catalog: PascalCase MemberName, Index steps, nested Slot
 });
 
 test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply factories", async () => {
-  type FormState = { name: string; role: string; level: number; score: number; active: boolean };
+  type FormState = { name: string; role: string; level: number; score: number; ratio: number; active: boolean };
   const fieldDesc = defineDocumentType({
     type: "game.form.v1",
     schemaName: "game.form.v1",
@@ -331,7 +392,8 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
       1: ["role", cc.string],
       2: ["level", cc.int32],
       3: ["score", cc.float64],
-      4: ["active", cc.boolean],
+      4: ["ratio", cc.float64],
+      5: ["active", cc.boolean],
     }),
   });
 
@@ -343,7 +405,7 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
       const f = ui.state(fieldDesc, "form-1");
 
       // Type-directed fields
-      const nameIn = ui.field(f, "name", { label: "Name" }).withId("name-input");
+      const nameIn = ui.field(f, "name", { label: "Name", visible: f.bind("active") }).withId("name-input");
       const roleIn = ui.field(f, "role", {
         choices: [
           { value: "scout", label: "Scout" },
@@ -352,6 +414,7 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
       });
       const levelIn = ui.field(f, "level", { min: 1, max: 99, step: 1 });
       const scoreIn = ui.field(f, "score", { precision: 1, unit: "pts" });
+      ui.field(f, "ratio", { precision: 1, percent: true });
       const activeIn = ui.field(f, "active", {
         onChange: (_ctx, checked) => {
           liveCalls.push(checked ? 1 : 0);
@@ -388,14 +451,17 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
 
   const root = surface.document.root;
 
-  // Verify label row wrapping keeps <id>.row, <id>.label, control=<id> after .withId("name-input")
+  // Verify label row wrapping keeps <id>.row, <id>.label, control=<id> after .withId("name-input"),
+  // and forwards visible to the enclosing row as well as the control.
   const rowNode = findNode(root, "name-input.row", "Box");
   assert.equal(rowNode.kind, "Box");
+  assert.equal(rowNode.common.visible.kind, "Bound");
   assert.equal(rowNode.children.length, 2);
   assert.equal(rowNode.children[0].kind, "Text");
   assert.equal((rowNode.children[0] as NodeArm<"Text">).common.id, "name-input.label");
   assert.equal(rowNode.children[1].kind, "TextInput");
   assert.equal((rowNode.children[1] as NodeArm<"TextInput">).common.id, "name-input");
+  assert.equal((rowNode.children[1] as NodeArm<"TextInput">).common.visible.kind, "Bound");
   assert.equal((rowNode.children[1] as NodeArm<"TextInput">).inputKind.kind, "Text");
 
   const selectNode = findNode(root, "role", "Select");
@@ -407,6 +473,7 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
   assert.equal(sliderNode.min, 1);
   assert.equal(sliderNode.max, 99);
 
+  // NumberInput initial always keeps clean Format::Number (percent: false, unit: null); unit/percent render in adjacent label.
   const numInputNode = findNode(root, "score", "TextInput");
   assert.equal(numInputNode.kind, "TextInput");
   assert.equal(numInputNode.inputKind.kind, "Number");
@@ -414,8 +481,20 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
     kind: "Bound",
     source: { kind: "Record", provider: null, schema: "game.form.v1", key: "form-1" },
     member: { steps: [{ kind: "Name", name: "Score" }] },
-    format: { kind: "Number", precision: 1, percent: false, unit: "pts" },
+    format: { kind: "Number", precision: 1, percent: false, unit: null },
   });
+  const scoreUnitNode = findNode(root, "score.unit", "Text");
+  assert.deepEqual(scoreUnitNode.content, { kind: "Literal", value: "pts" });
+
+  const ratioInputNode = findNode(root, "ratio", "TextInput");
+  assert.deepEqual(ratioInputNode.initial, {
+    kind: "Bound",
+    source: { kind: "Record", provider: null, schema: "game.form.v1", key: "form-1" },
+    member: { steps: [{ kind: "Name", name: "Ratio" }] },
+    format: { kind: "Number", precision: 1, percent: false, unit: null },
+  });
+  const ratioUnitNode = findNode(root, "ratio.unit", "Text");
+  assert.deepEqual(ratioUnitNode.content, { kind: "Literal", value: "%" });
 
   const toggleNode = findNode(root, "active", "Toggle");
   assert.equal(toggleNode.kind, "Toggle");
@@ -451,6 +530,78 @@ test("Controls, Type-directed field, Deterministic IDs, Form captures, and Reply
         },
       ),
     /Duplicate explicit node id/i,
+  );
+
+  // Explicit opts.id and .withId() colliding with earlier auto IDs genuinely rehome the auto handle + children + captures.
+  const rehomeSurface = ProviderSurface.defineStateless(
+    { providerId: "game.prov", label: "rehome", version: 1, title: "Rehome" },
+    (ui) => {
+      const f = ui.state(fieldDesc, "form-1");
+      const autoIn = ui.field(f, "name", { label: "Auto", idHint: "foo" });
+      ui.text("Claim foo", { id: "foo" });
+      ui.text("Double rehome", { id: "foo.2" });
+      ui.text("Will be rehomed", { idHint: "bar" });
+      ui.text("Claim bar via withId").withId("bar");
+      ui.text("Explicit label", { id: "baz.label" });
+      const thirdBtn = ui.button("Baz", [autoIn], () => Reply.ok());
+      thirdBtn.node!.withId("baz");
+    },
+  );
+  const allRehomeIds = collectNodes(rehomeSurface.document.root).map((n) => n.common.id);
+  assert.equal(new Set(allRehomeIds).size, allRehomeIds.length, `Duplicate node IDs emitted: ${allRehomeIds.join(",")}`);
+  assert.ok(tryFindNode(rehomeSurface.document.root, "foo"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "foo.2"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "foo.2.2"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "foo.2.2.row"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "foo.2.2.label"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "bar"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "bar.2"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "baz"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "baz.label"));
+  assert.ok(tryFindNode(rehomeSurface.document.root, "baz.label.2"));
+  const bazCmd = rehomeSurface.document.commands.find((c) => c.captures.length === 1);
+  assert.deepEqual(bazCmd?.captures, ["foo.2.2"]);
+
+  // Runtime refusal for NumberInput formatted/string/unit/percent
+  assert.throws(
+    () =>
+      ProviderSurface.defineStateless(
+        { providerId: "game.prov", label: "badnum1", version: 1, title: "BadNum" },
+        (ui) => {
+          const f = ui.state(fieldDesc, "form-1");
+          ui.numberInput(f.bind("score").format({ precision: 1, unit: "pts" }) as never);
+        },
+      ),
+    /NumberInput/i,
+  );
+  assert.throws(
+    () =>
+      ProviderSurface.defineStateless(
+        { providerId: "game.prov", label: "badnum2", version: 1, title: "BadNum" },
+        (ui) => {
+          const f = ui.state(fieldDesc, "form-1");
+          ui.numberInput(f.bind("score"), { unit: "pts" } as never);
+        },
+      ),
+    /NumberInput/i,
+  );
+  assert.throws(
+    () =>
+      ProviderSurface.defineStateless(
+        { providerId: "game.prov", label: "badnum3", version: 1, title: "BadNum" },
+        (ui) => {
+          const f = ui.state(fieldDesc, "form-1");
+          ui.numberInput(f.bind("name") as never);
+        },
+      ),
+    /numeric/i,
+  );
+
+  // Reply.openSurface prefix validation (kills M5)
+  assert.throws(() => Reply.openSurface("bad.surface.key"), /thing:surface:/);
+  assert.throws(
+    () => Reply.openSurface(`thing:other:${CANARY}`),
+    (err: unknown) => err instanceof Error && /thing:surface:/.test(err.message) && !err.message.includes(CANARY),
   );
 
   // Dispatch __thing.draft
@@ -549,9 +700,10 @@ test("Dispatch guards: surfaceVersion (64-bit parity), surfaceKey, and invalid c
       const f = ui.state(profileDesc, "p");
       const numIn = ui.numberInput(f.bind("level"), { id: "num-in" });
       const selIn = ui.select(f.bind("role"), [{ value: "a", label: "Alpha" }], { id: "sel-in" });
+      const txtIn = ui.textInput(f.bind("name"), { id: "txt-in" });
       ui.button(
         "Submit",
-        [numIn, selIn],
+        [numIn, selIn, txtIn],
         () => {
           handlerRan = true;
           return Reply.ok();
@@ -569,6 +721,7 @@ test("Dispatch guards: surfaceVersion (64-bit parity), surfaceKey, and invalid c
     captured: [
       { node: "num-in", value: { kind: "Number", value: 3 } },
       { node: "sel-in", value: { kind: "Choice", value: "a" } },
+      { node: "txt-in", value: { kind: "Text", value: "Ada" } },
     ],
     source: "submit",
     items: [],
@@ -617,12 +770,30 @@ test("Dispatch guards: surfaceVersion (64-bit parity), surfaceKey, and invalid c
   }
   assert.equal(handlerRan, false);
 
+  // Invalid capture: Infinity / -Infinity -> Denied targeting num-in without running handler (kills M2)
+  for (const inf of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const badInf = await surface.handleInvocation({
+      ...validInv,
+      captured: [
+        { node: "num-in", value: { kind: "Number", value: inf } },
+        { node: "sel-in", value: { kind: "Choice", value: "a" } },
+        { node: "txt-in", value: { kind: "Text", value: "Ada" } },
+      ],
+    });
+    assert.equal(badInf.outcome.kind, "Denied");
+    if (badInf.outcome.kind === "Denied") {
+      assert.equal(badInf.outcome.node, "num-in");
+    }
+    assert.equal(handlerRan, false);
+  }
+
   // Invalid capture: undeclared Select choice -> Denied targeting sel-in without running handler
   const badChoice = await surface.handleInvocation({
     ...validInv,
     captured: [
       { node: "num-in", value: { kind: "Number", value: 5 } },
       { node: "sel-in", value: { kind: "Choice", value: CANARY } },
+      { node: "txt-in", value: { kind: "Text", value: "Ada" } },
     ],
   });
   assert.equal(badChoice.outcome.kind, "Denied");
@@ -632,12 +803,13 @@ test("Dispatch guards: surfaceVersion (64-bit parity), surfaceKey, and invalid c
   }
   assert.equal(handlerRan, false);
 
-  // Wrong capture kind -> Denied targeting num-in
+  // Wrong capture kind -> Denied targeting num-in, sel-in (Text->Choice with valid option!), and txt-in (kills M10)
   const badKind = await surface.handleInvocation({
     ...validInv,
     captured: [
       { node: "num-in", value: { kind: "Text", value: "5" } },
       { node: "sel-in", value: { kind: "Choice", value: "a" } },
+      { node: "txt-in", value: { kind: "Text", value: "Ada" } },
     ],
   });
   assert.equal(badKind.outcome.kind, "Denied");
@@ -645,6 +817,48 @@ test("Dispatch guards: surfaceVersion (64-bit parity), surfaceKey, and invalid c
     assert.equal(badKind.outcome.node, "num-in");
   }
   assert.equal(handlerRan, false);
+
+  const spoofedSelectKind = await surface.handleInvocation({
+    ...validInv,
+    captured: [
+      { node: "num-in", value: { kind: "Number", value: 3 } },
+      { node: "sel-in", value: { kind: "Text", value: "a" } },
+      { node: "txt-in", value: { kind: "Text", value: "Ada" } },
+    ],
+  });
+  assert.equal(spoofedSelectKind.outcome.kind, "Denied");
+  if (spoofedSelectKind.outcome.kind === "Denied") {
+    assert.equal(spoofedSelectKind.outcome.node, "sel-in");
+  }
+  assert.equal(handlerRan, false);
+
+  const spoofedTextKind = await surface.handleInvocation({
+    ...validInv,
+    captured: [
+      { node: "num-in", value: { kind: "Number", value: 3 } },
+      { node: "sel-in", value: { kind: "Choice", value: "a" } },
+      { node: "txt-in", value: { kind: "Choice", value: "Ada" } },
+    ],
+  });
+  assert.equal(spoofedTextKind.outcome.kind, "Denied");
+  if (spoofedTextKind.outcome.kind === "Denied") {
+    assert.equal(spoofedTextKind.outcome.node, "txt-in");
+  }
+  assert.equal(handlerRan, false);
+
+  // Malformed JS CommandInvocation inputs -> CommandResult.failed without uncaught TypeError
+  const malformedInvocations: CommandInvocation[] = [
+    { ...validInv, captured: undefined as never },
+    { ...validInv, items: undefined as never },
+    { ...validInv, items: [123 as never] },
+    { ...validInv, captured: [null as never] },
+    { ...validInv, captured: [{ node: "num-in", value: null as never }] },
+  ];
+  for (const badInv of malformedInvocations) {
+    const res = await surface.handleInvocation(badInv);
+    assert.equal(res.outcome.kind, "Failed");
+    assert.equal(handlerRan, false);
+  }
 
   // Valid invocation runs handler
   const ok = await surface.handleInvocation(validInv);
@@ -907,6 +1121,40 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
   );
   const enabledToggle = findNode(editSurface.document.root, "ed.enabled", "Toggle");
   assert.equal(enabledToggle.kind, "Toggle");
+
+  // Top-level InspectSpec keys do not leak into nested structs; qualified dot paths target nested members.
+  const nestedTitleCodec = cc.slots<{ title: string; hp: number }>(
+    { 0: ["title", cc.string], 1: ["hp", cc.int32] },
+    "Game.TitledStats",
+  );
+  const scopedDesc = defineDocumentType({
+    type: "game.scopedinspect.v1",
+    schemaName: "game.scopedinspect.v1",
+    schemaId: "game.scopedinspect.v1",
+    schema: { parse: (v: unknown) => v as Record<string, unknown> },
+    members: [
+      { slot: 0, memberName: "Title", typeName: "System.String" },
+      { slot: 1, memberName: "Stats", typeName: "Game.TitledStats" },
+    ],
+  });
+  const scopedSurface = ProviderSurface.defineStateless(
+    { providerId: "game.prov", label: "inspect-scoped", version: 1, title: "InspectScoped" },
+    (ui) => {
+      const s = ui.state(scopedDesc, "rec-1", { nestedCodecs: { "Game.TitledStats": nestedTitleCodec } });
+      ui.inspect(
+        s,
+        {
+          Title: { hidden: true },
+          "stats.title": { label: "SubTitle" },
+        },
+        { id: "sc", readOnly: true },
+      );
+    },
+  );
+  assert.equal(tryFindNode(scopedSurface.document.root, "sc.title.row"), undefined);
+  assert.ok(tryFindNode(scopedSurface.document.root, "sc.stats.title.row"));
+  const subTitleLabel = findNode(scopedSurface.document.root, "sc.stats.title.label", "Text");
+  assert.deepEqual(subTitleLabel.content, { kind: "Literal", value: "SubTitle" });
 });
 
 test("ThingWire and handleInvocationWire round-trip via contract codecs without leaking CANARY", async () => {

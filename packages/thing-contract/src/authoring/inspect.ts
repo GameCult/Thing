@@ -5,6 +5,7 @@ import type { MemberPath, MemberStep, SelectOption, StateSource } from "../types
 import {
   createBoundValue,
   findNestedSlotsCodec,
+  mergeNestedCodecs,
   toPascalCase,
   unwrapListElementTypeName,
   unwrapNullableTypeName,
@@ -13,6 +14,7 @@ import {
   type StateHandle,
   type UiText,
 } from "./binding.js";
+import type { FieldOptions } from "./builder.js";
 import type { InputHandle, NodeHandle } from "./controls.js";
 import { px, size2, TextToken, type LayoutStyle, type TextToken as TextTokenType } from "./tokens.js";
 
@@ -43,20 +45,6 @@ export interface InspectOptions {
   readonly style?: LayoutStyle;
 }
 
-export interface InspectFieldOptions {
-  readonly id?: string;
-  readonly idHint?: string;
-  readonly label?: UiText;
-  readonly min?: number;
-  readonly max?: number;
-  readonly step?: number;
-  readonly precision?: number;
-  readonly percent?: boolean;
-  readonly unit?: string | null;
-  readonly choices?: readonly SelectOption[];
-  readonly placeholder?: UiText;
-}
-
 export interface InspectBuilderHost {
   column(
     optsOrChildren: (LayoutStyle & { readonly id?: string; readonly idHint?: string }) | ((b: InspectBuilderHost) => void),
@@ -70,7 +58,7 @@ export interface InspectBuilderHost {
   emitFieldFromBound(
     bound: BoundValue<any>,
     typeName: string,
-    opts?: InspectFieldOptions,
+    opts?: FieldOptions,
   ): InputHandle<any>;
 }
 
@@ -112,18 +100,29 @@ function lookupMemberSpec(
 ): InspectMemberSpec | undefined {
   if (!spec) return undefined;
   if (spec[dotPath]) return spec[dotPath];
-  if (spec[member.memberName]) return spec[member.memberName];
+  const sep = dotPath.lastIndexOf(".");
+  const isNested = sep >= 0;
+  const prefix = isNested ? dotPath.slice(0, sep + 1) : "";
   if (codec) {
     const slotIdx = codec.members.findIndex((m) => m.slot === member.slot);
-    if (slotIdx >= 0 && codec.names[slotIdx] && spec[codec.names[slotIdx]]) {
-      return spec[codec.names[slotIdx]];
+    if (slotIdx >= 0 && codec.names[slotIdx] && spec[`${prefix}${codec.names[slotIdx]}`]) {
+      return spec[`${prefix}${codec.names[slotIdx]}`];
     }
   }
-  const lowerFirst = member.memberName[0].toLowerCase() + member.memberName.slice(1);
-  if (spec[lowerFirst]) return spec[lowerFirst];
-  for (const [key, value] of Object.entries(spec)) {
-    if (value && toPascalCase(key) === member.memberName) {
-      return value;
+  if (!isNested) {
+    if (spec[member.memberName]) return spec[member.memberName];
+    const lowerFirst = member.memberName[0].toLowerCase() + member.memberName.slice(1);
+    if (spec[lowerFirst]) return spec[lowerFirst];
+    for (const [key, value] of Object.entries(spec)) {
+      if (value && !key.includes(".") && toPascalCase(key) === member.memberName) {
+        return value;
+      }
+    }
+  } else {
+    for (const [key, value] of Object.entries(spec)) {
+      if (value && key.includes(".") && key.split(".").map(toPascalCase).join(".") === dotPath) {
+        return value;
+      }
     }
   }
   return undefined;
@@ -309,11 +308,7 @@ export function buildInspect<T>(
   const source: StateSource = isStateHandle(handle)
     ? Object.freeze({ kind: "Record", ...handle.ref })
     : Object.freeze({ kind: "Item" });
-  const mergedNested = {
-    ...(handle.nestedCodecs ?? {}),
-    ...(opts?.nestedCodecs ?? {}),
-  };
-  const nestedCodecs = Object.keys(mergedNested).length > 0 ? mergedNested : undefined;
+  const nestedCodecs = mergeNestedCodecs(handle.nestedCodecs, opts?.nestedCodecs);
   const maxDepth = opts?.maxDepth ?? 4;
   const rootHint = isStateHandle(handle) ? `inspect.${handle.key}` : "inspect.item";
   const initialVisited = new Set<string>();

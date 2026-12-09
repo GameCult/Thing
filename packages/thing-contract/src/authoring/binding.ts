@@ -368,7 +368,9 @@ export function resolveMemberPath(path: string, opts: ResolvePathOptions): Resol
     } else if (isNumeric) {
       const index = count.encode(Number(seg));
       steps.push(Object.freeze({ kind: "Index", index }));
-      const elementType = currentTypeName ? unwrapListElementTypeName(currentTypeName) : undefined;
+      const elementType = currentTypeName
+        ? unwrapListElementTypeName(unwrapNullableTypeName(currentTypeName))
+        : undefined;
       if (elementType !== undefined) {
         currentTypeName = elementType;
         currentCodec = findNestedSlotsCodec(currentTypeName, undefined, opts.nestedCodecs);
@@ -476,55 +478,27 @@ export function createBoundValue<TVal>(
   return Object.freeze(handle);
 }
 
-export function createStateHandle<T extends object>(
-  desc: CultDocumentDescriptor<T>,
-  key: string,
-  opts?: StateOptions,
-): StateHandle<T> {
-  if (typeof key !== "string" || key.length === 0) {
-    throw new Error("State key must be non-empty");
-  }
-  const { schemaId, members } = resolveSchemaIdentity(desc);
-  const provider = opts?.provider ?? null;
-  if (provider !== null && provider.length === 0) {
-    throw new Error("State provider override must be null or non-empty");
-  }
-  const nestedCodecs = {
-    ...(desc.nestedCodecs ?? {}),
-    ...(opts?.nestedCodecs ?? {}),
-  };
-  const hasNested = Object.keys(nestedCodecs).length > 0 ? nestedCodecs : undefined;
-  const ref: StateRef = Object.freeze({ provider, schema: schemaId, key });
-  const source: StateSource = Object.freeze({ kind: "Record", ...ref });
+export function mergeNestedCodecs(
+  base?: Readonly<Record<string, SlotsCodec<any>>>,
+  extra?: Readonly<Record<string, SlotsCodec<any>>>,
+): Readonly<Record<string, SlotsCodec<any>>> | undefined {
+  if (!base && !extra) return undefined;
+  const merged = { ...(base ?? {}), ...(extra ?? {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
 
-  return Object.freeze({
-    schemaId,
-    key,
-    provider,
-    ref,
-    members,
-    codec: desc.codec,
-    nestedCodecs: hasNested,
+function createMemberAccessors<T>(
+  source: StateSource,
+  resolveOpts: ResolvePathOptions,
+): Pick<ItemStateHandle<T>, "bind" | "collection"> {
+  return {
     bind<P extends FieldPath<T> & string>(path: P): BoundValue<PathValue<T, P>> {
-      const resolved = resolveMemberPath(path, {
-        topLevel: true,
-        members,
-        rootCodec: desc.codec,
-        nestedCodecs: hasNested,
-      });
+      const resolved = resolveMemberPath(path, resolveOpts);
       return createBoundValue<PathValue<T, P>>(source, resolved.memberPath, path, resolved.memberMeta);
     },
     collection<P extends FieldPath<T> & string>(path: P, colOpts?: CollectionOptions) {
-      const resolved = resolveMemberPath(path, {
-        topLevel: true,
-        members,
-        rootCodec: desc.codec,
-        nestedCodecs: hasNested,
-      });
-      const mergedNested = {
-        ...(hasNested ?? {}),
-        ...(colOpts?.nestedCodecs ?? {}),
-      };
+      const resolved = resolveMemberPath(path, resolveOpts);
+      const mergedNested = mergeNestedCodecs(resolveOpts.nestedCodecs, colOpts?.nestedCodecs);
       const elemTypeName = resolved.memberMeta
         ? unwrapListElementTypeName(unwrapNullableTypeName(resolved.memberMeta.typeName))
         : undefined;
@@ -542,10 +516,44 @@ export function createStateHandle<T extends object>(
         isTopLevelRecord: false,
         itemCodec,
         itemTypeName: elemTypeName,
-        nestedCodecs: Object.keys(mergedNested).length > 0 ? mergedNested : undefined,
+        nestedCodecs: mergedNested,
         labelHint: path,
       }) as unknown as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
     },
+  };
+}
+
+export function createStateHandle<T extends object>(
+  desc: CultDocumentDescriptor<T>,
+  key: string,
+  opts?: StateOptions,
+): StateHandle<T> {
+  if (typeof key !== "string" || key.length === 0) {
+    throw new Error("State key must be non-empty");
+  }
+  const { schemaId, members } = resolveSchemaIdentity(desc);
+  const provider = opts?.provider ?? null;
+  if (provider !== null && provider.length === 0) {
+    throw new Error("State provider override must be null or non-empty");
+  }
+  const hasNested = mergeNestedCodecs(desc.nestedCodecs, opts?.nestedCodecs);
+  const ref: StateRef = Object.freeze({ provider, schema: schemaId, key });
+  const source: StateSource = Object.freeze({ kind: "Record", ...ref });
+
+  return Object.freeze({
+    schemaId,
+    key,
+    provider,
+    ref,
+    members,
+    codec: desc.codec,
+    nestedCodecs: hasNested,
+    ...createMemberAccessors<T>(source, {
+      topLevel: true,
+      members,
+      rootCodec: desc.codec,
+      nestedCodecs: hasNested,
+    }),
   });
 }
 
@@ -559,11 +567,7 @@ export function createRecordsCollection<T extends object>(
   if (provider !== null && provider.length === 0) {
     throw new Error("Records provider override must be null or non-empty");
   }
-  const nestedCodecs = {
-    ...(desc.nestedCodecs ?? {}),
-    ...(opts?.nestedCodecs ?? {}),
-  };
-  const hasNested = Object.keys(nestedCodecs).length > 0 ? nestedCodecs : undefined;
+  const hasNested = mergeNestedCodecs(desc.nestedCodecs, opts?.nestedCodecs);
   const colSource: CollectionSource = Object.freeze({
     kind: "Records",
     provider,
@@ -588,48 +592,12 @@ export function createItemStateHandle<T>(collection: CollectionRef<T>): ItemStat
     codec: collection.itemCodec,
     itemTypeName: collection.itemTypeName,
     nestedCodecs: collection.nestedCodecs,
-    bind<P extends FieldPath<T> & string>(path: P): BoundValue<PathValue<T, P>> {
-      const resolved = resolveMemberPath(path, {
-        topLevel: collection.isTopLevelRecord,
-        members: collection.members,
-        rootCodec: collection.itemCodec,
-        rootItemTypeName: collection.itemTypeName,
-        nestedCodecs: collection.nestedCodecs,
-      });
-      return createBoundValue<PathValue<T, P>>(source, resolved.memberPath, path, resolved.memberMeta);
-    },
-    collection<P extends FieldPath<T> & string>(path: P, colOpts?: CollectionOptions) {
-      const resolved = resolveMemberPath(path, {
-        topLevel: collection.isTopLevelRecord,
-        members: collection.members,
-        rootCodec: collection.itemCodec,
-        rootItemTypeName: collection.itemTypeName,
-        nestedCodecs: collection.nestedCodecs,
-      });
-      const mergedNested = {
-        ...(collection.nestedCodecs ?? {}),
-        ...(colOpts?.nestedCodecs ?? {}),
-      };
-      const elemTypeName = resolved.memberMeta
-        ? unwrapListElementTypeName(unwrapNullableTypeName(resolved.memberMeta.typeName))
-        : undefined;
-      const itemCodec =
-        colOpts?.itemCodec ??
-        findNestedSlotsCodec(elemTypeName, resolved.memberMeta?.memberName, mergedNested);
-      const colSource: CollectionSource = Object.freeze({
-        kind: "Member",
-        source,
-        member: resolved.memberPath,
-        format: null,
-      });
-      return Object.freeze({
-        source: colSource,
-        isTopLevelRecord: false,
-        itemCodec,
-        itemTypeName: elemTypeName,
-        nestedCodecs: Object.keys(mergedNested).length > 0 ? mergedNested : undefined,
-        labelHint: path,
-      }) as unknown as NonNullable<PathValue<T, P>> extends readonly (infer TItem)[] ? CollectionRef<TItem> : never;
-    },
+    ...createMemberAccessors<T>(source, {
+      topLevel: collection.isTopLevelRecord,
+      members: collection.members,
+      rootCodec: collection.itemCodec,
+      rootItemTypeName: collection.itemTypeName,
+      nestedCodecs: collection.nestedCodecs,
+    }),
   });
 }

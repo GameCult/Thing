@@ -45,6 +45,7 @@ import {
   lowerUiSeries,
   lowerUiText,
   NodeHandle,
+  notifyRenameHook,
   type CapturedValues,
   type CommandHandle,
   type CommandReply,
@@ -58,7 +59,6 @@ import {
   isIntegerTypeName,
   isNumericTypeName,
   type InspectBuilderHost,
-  type InspectFieldOptions,
   type InspectOptions,
   type InspectSpec,
 } from "./inspect.js";
@@ -159,8 +159,6 @@ export interface NumberInputOptions<TContext, TKeys extends readonly string[]> e
   readonly placeholder?: UiText;
   readonly multiline?: boolean;
   readonly precision?: number;
-  readonly percent?: boolean;
-  readonly unit?: string | null;
   readonly commandId?: string;
   readonly onSubmit?: (
     ctx: TContext,
@@ -169,13 +167,13 @@ export interface NumberInputOptions<TContext, TKeys extends readonly string[]> e
   ) => CommandReply | CommandResult | Promise<CommandReply | CommandResult>;
 }
 
-export interface BoundSelectOptions<TItem = any> {
+export interface BoundSelectOptions<TItem = unknown> {
   readonly collection: CollectionRef<TItem>;
   readonly valueMember: FieldPath<TItem> & string;
   readonly labelMember: FieldPath<TItem> & string;
 }
 
-export type SelectOptionsConfig = readonly SelectOption[] | BoundSelectOptions<any>;
+export type SelectOptionsConfig<TItem = unknown> = readonly SelectOption[] | BoundSelectOptions<TItem>;
 
 export interface SelectOptions<TContext, TKeys extends readonly string[]> extends NodeOptions, CommandOptions {
   readonly commandId?: string;
@@ -298,6 +296,7 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     getNodeCommonDraft(existing).id = nextId;
     this.#allIds.add(nextId);
     this.#autoHandlesById.set(nextId, existing);
+    notifyRenameHook(existing, nextId);
   }
 
   allocateDraft(opts: NodeOptions | undefined, fallbackHint: string): {
@@ -318,12 +317,11 @@ export class SurfaceBuildRegistry implements IdCoordinator {
         throw new Error(`Duplicate explicit node id '${opts.id}'`);
       }
       const existingAuto = this.#autoHandlesById.get(opts.id);
-      if (existingAuto) {
-        this.#allIds.delete(opts.id);
-        this.rehomeAutoHandle(existingAuto, opts.id);
-      }
       this.#explicitIds.add(opts.id);
       this.#allIds.add(opts.id);
+      if (existingAuto) {
+        this.rehomeAutoHandle(existingAuto, opts.id);
+      }
       return {
         draft: { id: opts.id, visible, a11yLabel },
         explicit: true,
@@ -361,14 +359,13 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     this.#autoHandlesById.delete(oldId);
 
     const existingAuto = this.#autoHandlesById.get(newId);
+    this.#explicitIds.add(newId);
+    this.#allIds.add(newId);
     if (existingAuto) {
-      this.#allIds.delete(newId);
       this.rehomeAutoHandle(existingAuto, newId);
     }
 
     getNodeCommonDraft(handle).id = newId;
-    this.#explicitIds.add(newId);
-    this.#allIds.add(newId);
   }
 
   renameLinkedAuto(handle: NodeHandle, targetBaseId: string): void {
@@ -377,9 +374,6 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     }
     const oldId = handle.id;
     if (oldId === targetBaseId) return;
-    if (this.#explicitIds.has(targetBaseId)) {
-      throw new Error(`Duplicate explicit node id '${targetBaseId}'`);
-    }
     this.#allIds.delete(oldId);
     this.#explicitIds.delete(oldId);
     this.#autoHandlesById.delete(oldId);
@@ -487,10 +481,6 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     }
 
     return { decls: Object.freeze(decls), handlers };
-  }
-
-  getCommands(): readonly RegisteredCommand<any>[] {
-    return this.#commands;
   }
 
   isDraftCommandUsed(): boolean {
@@ -780,6 +770,33 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     return handle;
   }
 
+  private registerControlCommand<TVal>(
+    prefix: string,
+    handle: InputHandle<TVal>,
+    opts: (CommandOptions & { readonly commandId?: string }) | undefined,
+    callback:
+      | ((
+          ctx: TContext,
+          value: TVal,
+          scope: CommandScope<TKeys>,
+        ) => CommandReply | CommandResult | Promise<CommandReply | CommandResult>)
+      | undefined,
+  ): CommandRef {
+    if (!callback) {
+      return this.#registry.useDraftCommand();
+    }
+    const cmd = this.#registry.registerCommand({
+      explicitId: opts?.commandId,
+      idHint: `${prefix}.${handle.id}`,
+      payloadSchema: opts?.payloadSchema,
+      captures: [handle],
+      confirm: opts?.confirm,
+      repeatDepth: this.#repeatDepth,
+      handler: (ctx, values, scope) => callback(ctx, values[0] as TVal, scope),
+    });
+    return { kind: "Id", id: cmd.commandId };
+  }
+
   private buildToggleInternal(
     checked: UiBool,
     opts: ToggleOptions<TContext, TKeys> | undefined,
@@ -788,23 +805,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     const hint = isBoundValue(checked) ? checked.pathText : "toggle";
     const handle = this.createInputHandle<boolean>(opts, hint, "Bool", null, true);
     const loweredChecked = lowerUiBool(checked);
-
-    let onChangeRef: CommandRef;
-    if (opts?.onChange) {
-      const fn = opts.onChange;
-      const cmd = this.#registry.registerCommand({
-        explicitId: opts.commandId,
-        idHint: `toggle.${handle.id}`,
-        payloadSchema: opts.payloadSchema,
-        captures: [handle],
-        confirm: opts.confirm,
-        repeatDepth: this.#repeatDepth,
-        handler: (ctx, values, scope) => fn(ctx, values[0] as boolean, scope),
-      });
-      onChangeRef = { kind: "Id", id: cmd.commandId };
-    } else {
-      onChangeRef = this.#registry.useDraftCommand();
-    }
+    const onChangeRef = this.registerControlCommand("toggle", handle, opts, opts?.onChange);
 
     const entry: NodeBuilderEntry = {
       handle,
@@ -835,23 +836,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     const hint = isBoundValue(value) ? value.pathText : "slider";
     const handle = this.createInputHandle<number>(opts, hint, "Number", null, true);
     const loweredValue = lowerUiNumber(value);
-
-    let commitRef: CommandRef;
-    if (opts.onChange) {
-      const fn = opts.onChange;
-      const cmd = this.#registry.registerCommand({
-        explicitId: opts.commandId,
-        idHint: `slider.${handle.id}`,
-        payloadSchema: opts.payloadSchema,
-        captures: [handle],
-        confirm: opts.confirm,
-        repeatDepth: this.#repeatDepth,
-        handler: (ctx, values, scope) => fn(ctx, values[0] as number, scope),
-      });
-      commitRef = { kind: "Id", id: cmd.commandId };
-    } else {
-      commitRef = this.#registry.useDraftCommand();
-    }
+    const commitRef = this.registerControlCommand("slider", handle, opts, opts.onChange);
 
     const entry: NodeBuilderEntry = {
       handle,
@@ -884,23 +869,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     const placeholder =
       opts?.placeholder !== undefined ? lowerUiText(opts.placeholder) : ({ kind: "Literal", value: "" } as const);
     const multiline = opts?.multiline ?? false;
-
-    let submitRef: CommandRef;
-    if (opts?.onSubmit) {
-      const fn = opts.onSubmit;
-      const cmd = this.#registry.registerCommand({
-        explicitId: opts.commandId,
-        idHint: `text-input.${handle.id}`,
-        payloadSchema: opts.payloadSchema,
-        captures: [handle],
-        confirm: opts.confirm,
-        repeatDepth: this.#repeatDepth,
-        handler: (ctx, values, scope) => fn(ctx, values[0] as string, scope),
-      });
-      submitRef = { kind: "Id", id: cmd.commandId };
-    } else {
-      submitRef = this.#registry.useDraftCommand();
-    }
+    const submitRef = this.registerControlCommand("text-input", handle, opts, opts?.onSubmit);
 
     const entry: NodeBuilderEntry = {
       handle,
@@ -923,21 +892,29 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
   }
 
   private buildNumberInputInternal(
-    initial: UiNumber | UiText,
+    initial: UiNumber,
     opts: NumberInputOptions<TContext, TKeys> | undefined,
     attachEntry: boolean,
   ): { readonly handle: InputHandle<number>; readonly entry: NodeBuilderEntry } {
-    const hint = isFormattedBind(initial) || isBoundValue(initial) ? initial.pathText : "number-input";
-    const handle = this.createInputHandle<number>(opts, hint, "Number", null, true);
+    const rawOpts = opts as { readonly percent?: unknown; readonly unit?: unknown } | undefined;
+    if (rawOpts?.percent === true || (rawOpts?.unit !== undefined && rawOpts.unit !== null)) {
+      throw new Error(
+        "NumberInput does not allow percent or unit in initial format; render units separately or use ui.field",
+      );
+    }
     let loweredInitial: TextSource;
+    let hint = "number-input";
     if (typeof initial === "number") {
       if (!Number.isFinite(initial)) {
         throw new Error("NumberInput literal initial must be finite");
       }
       loweredInitial = { kind: "Literal", value: String(initial) };
-    } else if (isFormattedBind(initial)) {
-      loweredInitial = { kind: "Bound", ...initial.bind };
     } else if (isBoundValue(initial)) {
+      const baseType = initial.memberMeta ? unwrapNullableTypeName(initial.memberMeta.typeName) : undefined;
+      if (baseType !== undefined && !isNumericTypeName(baseType)) {
+        throw new Error(`NumberInput initial binding '${initial.pathText}' must be numeric, got '${baseType}'`);
+      }
+      hint = initial.pathText;
       const precision = count.encode(opts?.precision ?? 0);
       loweredInitial = {
         kind: "Bound",
@@ -946,34 +923,19 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         format: {
           kind: "Number",
           precision,
-          percent: opts?.percent ?? false,
-          unit: opts?.unit ?? null,
+          percent: false,
+          unit: null,
         },
       };
     } else {
-      loweredInitial = lowerUiText(initial);
+      throw new Error("NumberInput initial must be a finite number or unformatted numeric BoundValue");
     }
 
+    const handle = this.createInputHandle<number>(opts, hint, "Number", null, true);
     const placeholder =
       opts?.placeholder !== undefined ? lowerUiText(opts.placeholder) : ({ kind: "Literal", value: "" } as const);
     const multiline = opts?.multiline ?? false;
-
-    let submitRef: CommandRef;
-    if (opts?.onSubmit) {
-      const fn = opts.onSubmit;
-      const cmd = this.#registry.registerCommand({
-        explicitId: opts.commandId,
-        idHint: `number-input.${handle.id}`,
-        payloadSchema: opts.payloadSchema,
-        captures: [handle],
-        confirm: opts.confirm,
-        repeatDepth: this.#repeatDepth,
-        handler: (ctx, values, scope) => fn(ctx, values[0] as number, scope),
-      });
-      submitRef = { kind: "Id", id: cmd.commandId };
-    } else {
-      submitRef = this.#registry.useDraftCommand();
-    }
+    const submitRef = this.registerControlCommand("number-input", handle, opts, opts?.onSubmit);
 
     const entry: NodeBuilderEntry = {
       handle,
@@ -991,13 +953,13 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     return { handle, entry };
   }
 
-  numberInput(initial: UiNumber | UiText, opts?: NumberInputOptions<TContext, TKeys>): InputHandle<number> {
+  numberInput(initial: UiNumber, opts?: NumberInputOptions<TContext, TKeys>): InputHandle<number> {
     return this.buildNumberInputInternal(initial, opts, true).handle;
   }
 
-  private buildSelectInternal(
+  private buildSelectInternal<TItem>(
     value: BoundValue<string | null | undefined>,
-    options: SelectOptionsConfig,
+    options: SelectOptionsConfig<TItem>,
     opts: SelectOptions<TContext, TKeys> | undefined,
     attachEntry: boolean,
   ): { readonly handle: InputHandle<string>; readonly entry: NodeBuilderEntry } {
@@ -1014,7 +976,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
           options: (options as readonly SelectOption[]).map((o) => ({ value: o.value, label: o.label })),
         } as const)
       : (() => {
-          const boundOpts = options as BoundSelectOptions<any>;
+          const boundOpts = options as BoundSelectOptions<TItem>;
           const item = createItemStateHandle(boundOpts.collection);
           return {
             kind: "Bound",
@@ -1024,22 +986,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
           } as const;
         })();
 
-    let onChangeRef: CommandRef;
-    if (opts?.onChange) {
-      const fn = opts.onChange;
-      const cmd = this.#registry.registerCommand({
-        explicitId: opts.commandId,
-        idHint: `select.${handle.id}`,
-        payloadSchema: opts.payloadSchema,
-        captures: [handle],
-        confirm: opts.confirm,
-        repeatDepth: this.#repeatDepth,
-        handler: (ctx, values, scope) => fn(ctx, values[0] as string, scope),
-      });
-      onChangeRef = { kind: "Id", id: cmd.commandId };
-    } else {
-      onChangeRef = this.#registry.useDraftCommand();
-    }
+    const onChangeRef = this.registerControlCommand("select", handle, opts, opts?.onChange);
 
     const entry: NodeBuilderEntry = {
       handle,
@@ -1057,7 +1004,17 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
 
   select(
     value: BoundValue<string | null | undefined>,
-    options: SelectOptionsConfig,
+    options: readonly SelectOption[],
+    opts?: SelectOptions<TContext, TKeys>,
+  ): InputHandle<string>;
+  select<TItem>(
+    value: BoundValue<string | null | undefined>,
+    options: BoundSelectOptions<TItem>,
+    opts?: SelectOptions<TContext, TKeys>,
+  ): InputHandle<string>;
+  select<TItem>(
+    value: BoundValue<string | null | undefined>,
+    options: SelectOptionsConfig<TItem>,
     opts?: SelectOptions<TContext, TKeys>,
   ): InputHandle<string> {
     return this.buildSelectInternal(value, options, opts, true).handle;
@@ -1067,14 +1024,25 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
   emitFieldFromBound(
     bound: BoundValue<any>,
     typeName: string | undefined,
-    opts?: InspectFieldOptions & FieldOptions<TContext, TKeys>,
+    opts?: FieldOptions<TContext, TKeys>,
   ): InputHandle<any> {
     if (!typeName) {
       throw new Error(`Cannot build type-directed field for '${bound.pathText}' without catalog typeName`);
     }
     const baseType = unwrapNullableTypeName(typeName);
     const hasLabel = opts?.label !== undefined;
-    const attachDirectly = !hasLabel;
+    const isNumeric = isNumericTypeName(baseType);
+    const unitSuffix = isNumeric
+      ? opts?.percent
+        ? opts.unit
+          ? `% ${opts.unit}`
+          : "%"
+        : typeof opts?.unit === "string" && opts.unit.length > 0
+          ? opts.unit
+          : undefined
+      : undefined;
+    const hasRow = hasLabel || unitSuffix !== undefined;
+    const attachDirectly = !hasRow;
     const controlNodeOpts: NodeOptions = {
       id: opts?.id,
       idHint: opts?.idHint ?? bound.pathText,
@@ -1096,7 +1064,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         },
         attachDirectly,
       );
-    } else if (isNumericTypeName(baseType)) {
+    } else if (isNumeric) {
       if (opts?.min !== undefined || opts?.max !== undefined) {
         if (opts.min === undefined || opts.max === undefined) {
           throw new Error("Slider field requires both min and max");
@@ -1111,7 +1079,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
             commandId: opts.commandId,
             payloadSchema: opts.payloadSchema,
             confirm: opts.confirm,
-            onChange: opts.onChange,
+            onChange: opts?.onChange,
           },
           attachDirectly,
         );
@@ -1124,8 +1092,6 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
             placeholder: opts?.placeholder,
             multiline: opts?.multiline,
             precision: opts?.precision ?? defaultPrecision,
-            percent: opts?.percent,
-            unit: opts?.unit,
             commandId: opts?.commandId,
             payloadSchema: opts?.payloadSchema,
             confirm: opts?.confirm,
@@ -1167,15 +1133,25 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
       throw new Error(`Unsupported catalog member type '${typeName}' for ui.field`);
     }
 
-    if (hasLabel) {
+    if (hasRow) {
       const controlHandle = built.handle;
-      const rowHandle = this.createNodeHandle({ idHint: `${controlHandle.id}.row` }, `${controlHandle.id}.row`);
-      const labelHandle = this.createNodeHandle({ idHint: `${controlHandle.id}.label` }, `${controlHandle.id}.label`);
-      const labelSource = lowerUiText(opts!.label!);
+      const rowHandle = this.createNodeHandle(
+        { idHint: `${controlHandle.id}.row`, visible: opts?.visible },
+        `${controlHandle.id}.row`,
+      );
+      const labelHandle = hasLabel
+        ? this.createNodeHandle({ idHint: `${controlHandle.id}.label` }, `${controlHandle.id}.label`)
+        : undefined;
+      const unitHandle =
+        unitSuffix !== undefined
+          ? this.createNodeHandle({ idHint: `${controlHandle.id}.unit` }, `${controlHandle.id}.unit`)
+          : undefined;
+      const labelSource = hasLabel ? lowerUiText(opts!.label!) : undefined;
 
       attachRenameHook(controlHandle, (newId) => {
         this.#registry.renameLinkedAuto(rowHandle, `${newId}.row`);
-        this.#registry.renameLinkedAuto(labelHandle, `${newId}.label`);
+        if (labelHandle) this.#registry.renameLinkedAuto(labelHandle, `${newId}.label`);
+        if (unitHandle) this.#registry.renameLinkedAuto(unitHandle, `${newId}.unit`);
       });
 
       const rowStyle = resolveBoxStyle({
@@ -1189,14 +1165,10 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
 
       this.#entries.push({
         handle: rowHandle,
-        materialize: () => ({
-          kind: "Box",
-          common: freezeCommon(getNodeCommonDraft(rowHandle)),
-          style: rowStyle,
-          paint: rowPaint,
-          role: rowRole,
-          children: [
-            {
+        materialize: () => {
+          const children: Node[] = [];
+          if (labelHandle && labelSource) {
+            children.push({
               kind: "Text",
               common: freezeCommon(getNodeCommonDraft(labelHandle)),
               content: labelSource,
@@ -1204,10 +1176,29 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
               wrap: true,
               maxLines: null,
               selectable: false,
-            },
-            built.entry.materialize(),
-          ],
-        }),
+            });
+          }
+          children.push(built.entry.materialize());
+          if (unitHandle && unitSuffix !== undefined) {
+            children.push({
+              kind: "Text",
+              common: freezeCommon(getNodeCommonDraft(unitHandle)),
+              content: { kind: "Literal", value: unitSuffix },
+              styleToken: TextToken.Text,
+              wrap: false,
+              maxLines: null,
+              selectable: false,
+            });
+          }
+          return {
+            kind: "Box",
+            common: freezeCommon(getNodeCommonDraft(rowHandle)),
+            style: rowStyle,
+            paint: rowPaint,
+            role: rowRole,
+            children,
+          };
+        },
       });
     }
 

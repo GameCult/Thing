@@ -56,8 +56,17 @@ export function stateSchemaOf(desc: CultDocumentDescriptor<any>): StateSchemaInf
   return resolveSchemaIdentity(desc);
 }
 
+function isMsgPackArrayPayload(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) return false;
+  const tag = bytes[0];
+  return (tag >= 0x90 && tag <= 0x9f) || tag === 0xdc || tag === 0xdd;
+}
+
 function asDocumentDefinition<T extends object>(desc: CultDocumentDescriptor<T>): AnyCultCacheDocumentDefinition {
   const { schemaId, schemaName, schemaVersion, members } = resolveSchemaIdentity(desc);
+  if (!desc.codec && !desc.formatter) {
+    throw new Error("State record encoding/decoding requires a positional SlotsCodec or array formatter");
+  }
   if (desc.type && desc.schema) {
     return desc as AnyCultCacheDocumentDefinition;
   }
@@ -134,6 +143,9 @@ export function encodeState<T extends object>(
   const info = stateSchemaOf(desc);
   const definition = asDocumentDefinition(desc);
   const bytes = documentPayloadBytes(encodeDocumentPayload(definition, value));
+  if (!isMsgPackArrayPayload(bytes)) {
+    throw new Error("State record payload must be a positional MessagePack array");
+  }
   return {
     key,
     schema: info.schemaId,
@@ -145,6 +157,9 @@ export function encodeState<T extends object>(
 export function decodeState<T extends object>(desc: CultDocumentDescriptor<T>, bytes: Uint8Array): T {
   stateSchemaOf(desc);
   const definition = asDocumentDefinition(desc);
+  if (!isMsgPackArrayPayload(bytes)) {
+    throw new Error("State record payload must be a positional MessagePack array");
+  }
   return decodeDocumentPayload(definition, documentPayloadFromBytes(bytes)) as T;
 }
 

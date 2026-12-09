@@ -99,7 +99,7 @@ export class NodeHandle {
       throw new Error("Node id must be non-empty");
     }
     this.#coordinator.renameExplicit(this, newId);
-    this[onRenameSymbol]?.(newId);
+    notifyRenameHook(this, newId);
     return this;
   }
 
@@ -122,6 +122,10 @@ export class NodeHandle {
 
 export function attachRenameHook(handle: NodeHandle, hook: (newId: string) => void): void {
   handle[onRenameSymbol] = hook;
+}
+
+export function notifyRenameHook(handle: NodeHandle, newId: string): void {
+  handle[onRenameSymbol]?.(newId);
 }
 
 export function getNodeCommonDraft(handle: NodeHandle): NodeCommonDraft {
@@ -184,7 +188,6 @@ type ReplyPayload =
       readonly sourceVersion: number | bigint | null;
       readonly clearDrafts: boolean;
       readonly effect: Effect | null;
-      readonly resumeHandle?: CommandHandle;
     }
   | {
       readonly kind: "Denied";
@@ -330,7 +333,6 @@ export const Reply = Object.freeze({
         url: validatedUrl,
         resume: { kind: "Id", id: resumeId },
       },
-      resumeHandle: typeof resume === "string" ? undefined : resume,
     });
   },
 });
@@ -386,11 +388,16 @@ export function extractCapturedValues(
   const values: unknown[] = [];
   for (const handle of handles) {
     const id = handle.id;
-    const entry = captured.find((item) => item.node === id);
+    const entry = Array.isArray(captured)
+      ? captured.find((item) => typeof item === "object" && item !== null && item.node === id)
+      : undefined;
     if (!entry) {
       return { ok: false, node: id, reason: "Missing captured input for control" };
     }
     const val = entry.value;
+    if (typeof val !== "object" || val === null) {
+      return { ok: false, node: id, reason: "Captured input value is malformed" };
+    }
     if (val.kind !== handle.inputKind) {
       return {
         ok: false,

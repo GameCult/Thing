@@ -196,6 +196,44 @@ const contextSurface = ProviderSurface.define<AppCtx>(
     const levelIn = ui.slider(hero.bind("level"), { min: 1, max: 99 });
     const activeIn = ui.toggle(hero.bind("active"));
     const classIn = ui.select(hero.bind("name"), [{ value: "a", label: "A" }]);
+    const numDirectIn = ui.numberInput(hero.bind("level"), { precision: 1 });
+    const numLitIn = ui.numberInput(42);
+    const boundSelectIn = ui.select(hero.bind("name"), {
+      collection: hero.collection("items"),
+      valueMember: "id",
+      labelMember: "title",
+    });
+    void [numDirectIn, numLitIn, boundSelectIn];
+
+    // NumberInput rejects non-numeric / formatted initials and unit/percent options.
+    // @ts-expect-error literal string rejected by numberInput
+    ui.numberInput("42");
+    // @ts-expect-error string BoundValue rejected by numberInput
+    ui.numberInput(hero.bind("name"));
+    // @ts-expect-error formatDuration FormattedBind rejected by numberInput
+    ui.numberInput(hero.bind("elapsed").formatDuration());
+    // @ts-expect-error formatAffix FormattedBind rejected by numberInput
+    ui.numberInput(hero.bind("name").formatAffix("$"));
+    // @ts-expect-error FormattedBind with unit rejected by numberInput
+    ui.numberInput(hero.bind("level").format({ precision: 1, unit: "pts" }));
+    // @ts-expect-error unit option rejected on numberInput
+    ui.numberInput(hero.bind("level"), { unit: "pts" });
+    // @ts-expect-error percent option rejected on numberInput
+    ui.numberInput(hero.bind("level"), { percent: true });
+
+    // BoundSelectOptions preserves FieldPath<TItem> on valueMember and labelMember.
+    ui.select(hero.bind("name"), {
+      collection: hero.collection("items"),
+      // @ts-expect-error invalid valueMember rejected at compile time
+      valueMember: "nonexistentValue",
+      labelMember: "title",
+    });
+    ui.select(hero.bind("name"), {
+      collection: hero.collection("items"),
+      valueMember: "id",
+      // @ts-expect-error invalid labelMember rejected at compile time
+      labelMember: "nonexistentLabel",
+    });
 
     ui.button("Save", [nameIn, levelIn, activeIn, classIn], (ctx, [n, l, a, c], scope) => {
       const checkUser: string = ctx.userId;

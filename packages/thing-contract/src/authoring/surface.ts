@@ -164,6 +164,22 @@ export class ProviderSurface<TContext = void> {
     if (invVersion === null || invVersion !== this.#expectedVersion) {
       return CommandResult.failed(invocation, 1, "Surface version mismatch");
     }
+    if (!Array.isArray(invocation.items) || invocation.items.some((item) => typeof item !== "string")) {
+      return CommandResult.failed(invocation, 1, "Malformed invocation items");
+    }
+    if (
+      !Array.isArray(invocation.captured) ||
+      invocation.captured.some(
+        (item) =>
+          typeof item !== "object" ||
+          item === null ||
+          typeof item.node !== "string" ||
+          typeof item.value !== "object" ||
+          item.value === null,
+      )
+    ) {
+      return CommandResult.failed(invocation, 1, "Malformed invocation captured inputs");
+    }
     if (invocation.command === DRAFT_COMMAND_ID && this.#draftCommandUsed) {
       return CommandResult.completed(invocation, 1, null, false, null);
     }
