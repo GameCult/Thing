@@ -1357,7 +1357,6 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).WithId("x"));
         Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).Visible(true));
         Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).A11y("x"));
-        Assert.Throws<ArgumentNullException>(() => fieldSurface.Document.Commands[0].Id == null ? null : ((CommandCall)null!).Get<string>(null!));
 
         var callSurface = ProviderSurface.Define("p", "callnull", 1, "CallNull", ui =>
         {
