@@ -842,9 +842,9 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
 
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "Alpha")));
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "SlotLabel")));
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "true")));
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "Alpha")));
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "SlotLabel")));
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "true")));
 
     // Attempt to click and type into a readonly inspect text row: must emit zero commands!
     let Node::Box(col) = &surface.document().root else { panic!("col") };
