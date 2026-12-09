@@ -221,6 +221,34 @@ internal static class InspectorBuilder
             pathKey = memberName;
         }
 
+        if (shape.Type == typeof(decimal))
+        {
+            // MessagePack-CSharp serializes System.Decimal as a string (StateValue::Text), so bind as
+            // unformatted text (never SliderNode or NumberFormat, which thing-core rejects on Text).
+            if (isReadOnly)
+            {
+                AddReadout(targetNodes, memberHandles, pathKey, label, new TextSourceBound(source, path, null));
+            }
+            else
+            {
+                AddEditableControl(
+                    context,
+                    repeatDepth,
+                    targetNodes,
+                    memberHandles,
+                    pathKey,
+                    label,
+                    "change",
+                    shape.Type,
+                    memberName,
+                    path,
+                    onChange,
+                    cmd => new TextInputSpec(false, new InputKindNumber(), new TextLiteral(string.Empty), new TextSourceBound(source, path, null), cmd, null));
+            }
+
+            return;
+        }
+
         switch (shape.Kind)
         {
             case CultInspectorValueKind.String:

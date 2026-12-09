@@ -1532,6 +1532,15 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(draftOk.Outcome, Is.TypeOf<CompletedOutcome>());
     }
 
+    [CultDocument("game.test.rangeddec", "game.test.rangeddec.v1")]
+    [MessagePack.MessagePackObject]
+    public sealed class RangedDecimalDoc
+    {
+        [MessagePack.Key(0)]
+        [GameCult.Caching.CultInspectorRange(0, 100)]
+        public decimal Price { get; set; }
+    }
+
     [Test]
     public void NumericFieldOverloads_CoverDecimalAndUnsignedTypes_InBothBuilders()
     {
@@ -1541,7 +1550,6 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         InputHandle<ushort>? usH = null;
         InputHandle<uint>? uiH = null;
         InputHandle<ulong>? ulH = null;
-        InputHandle<decimal>? decRH = null;
         InputHandle<sbyte>? sbRH = null;
         InputHandle<ushort>? usRH = null;
         InputHandle<uint>? uiRH = null;
@@ -1550,12 +1558,11 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         var surface = ProviderSurface<List<string>>.Define("p", "num11", 1, "Num11", ui =>
         {
             var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("n");
+            var rd = ui.State<RangedDecimalDoc>("rd");
             ui.Column(col =>
             {
                 col.Field(s.Bind(x => x.Dec), out decH);
                 col.Field(s.Bind(x => x.Dec), (ctx, _, v) => { ctx.Add($"dec={v}"); return Reply.Complete(); }, id: "decLive");
-                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, out decRH);
-                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, (ctx, _, v) => { ctx.Add($"decr={v}"); return Reply.Complete(); });
 
                 col.Field(s.Bind(x => x.Sb), out sbH);
                 col.Field(s.Bind(x => x.Sb), (ctx, _, v) => { ctx.Add($"sb={v}"); return Reply.Complete(); }, id: "sbLive");
@@ -1582,23 +1589,52 @@ public sealed class AuthoringSurfaceDeepAssertionTests
                     ctx.Add($"btn={call.Get(decH!)}:{call.Get(sbH!)}:{call.Get(usH!)}:{call.Get(uiH!)}:{call.Get(ulH!)}");
                     return Reply.Complete();
                 }, id: "sub", captures: new NodeHandle[] { decH!, sbH!, usH!, uiH!, ulH! });
+
+                col.Readout("DecReadout", s.Bind(x => x.Dec), id: "decReadout");
+                col.Text(s.Bind(x => x.Dec), id: "decText");
+                col.Field(rd.Bind(x => x.Price), out _, id: "rangedDecInput");
             });
         });
 
-        Assert.That(new[] { decRH!.Id, sbRH!.Id, usRH!.Id, uiRH!.Id, ulRH!.Id }, Has.All.Not.Null.And.Not.Empty);
+        Assert.That(new[] { sbRH!.Id, usRH!.Id, uiRH!.Id, ulRH!.Id }, Has.All.Not.Null.And.Not.Empty);
+
+        // Neither UiBuilder<TContext> nor UiBuilder may expose ranged-slider Field(BoundValue<decimal>, ...) overloads.
+        Assert.That(
+            typeof(UiBuilder<List<string>>).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Where(m => m.Name == "Field"
+                    && m.GetParameters().Length >= 3
+                    && m.GetParameters()[0].ParameterType == typeof(BoundValue<decimal>)
+                    && m.GetParameters()[1].ParameterType == typeof(double)),
+            Is.Empty);
+        Assert.That(
+            typeof(UiBuilder).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                .Where(m => m.Name == "Field"
+                    && m.GetParameters().Length >= 3
+                    && m.GetParameters()[0].ParameterType == typeof(BoundValue<decimal>)
+                    && m.GetParameters()[1].ParameterType == typeof(double)),
+            Is.Empty);
 
         var root = (BoxNode)surface.Document.Root;
         var decInput = (TextInputNode)((BoxNode)root.Children[0]).Children[1];
         Assert.That(decInput.InputKind, Is.TypeOf<InputKindNumber>());
-        Assert.That(((NumberFormat)((TextSourceBound)decInput.Initial).Format!).Precision, Is.EqualTo(2));
+        Assert.That(((TextSourceBound)decInput.Initial).Format, Is.Null);
 
-        var decSlider = (SliderNode)((BoxNode)root.Children[2]).Children[1];
-        Assert.That(decSlider.Step, Is.EqualTo(0.01));
+        var decLiveInput = (TextInputNode)((BoxNode)root.Children[1]).Children[1];
+        Assert.That(decLiveInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)decLiveInput.Initial).Format, Is.Null);
 
-        var ulInput = (TextInputNode)((BoxNode)root.Children[16]).Children[1];
+        var ulInput = (TextInputNode)((BoxNode)root.Children[14]).Children[1];
         Assert.That(((NumberFormat)((TextSourceBound)ulInput.Initial).Format!).Precision, Is.EqualTo(0));
-        var ulSlider = (SliderNode)((BoxNode)root.Children[18]).Children[1];
+        var ulSlider = (SliderNode)((BoxNode)root.Children[16]).Children[1];
         Assert.That(ulSlider.Step, Is.EqualTo(1.0));
+
+        var decReadoutVal = (TextNode)((BoxNode)root.Children[19]).Children[1];
+        Assert.That(((TextSourceBound)decReadoutVal.Content).Format, Is.Null);
+        var decTextNode = (TextNode)root.Children[20];
+        Assert.That(((TextSourceBound)decTextNode.Content).Format, Is.Null);
+        var rangedDecInput = (TextInputNode)((BoxNode)root.Children[21]).Children[1];
+        Assert.That(rangedDecInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)rangedDecInput.Initial).Format, Is.Null);
 
         var res = surface.HandleInvocation(captured, new CommandInvocation(
             "i",
@@ -1635,7 +1671,6 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         }
 
         // Zero-context UiBuilder overloads + decimal/ulong overflow checks
-        InputHandle<decimal>? zDecRH = null;
         InputHandle<sbyte>? zSbRH = null;
         InputHandle<ushort>? zUsRH = null;
         InputHandle<uint>? zUiRH = null;
@@ -1647,8 +1682,8 @@ public sealed class AuthoringSurfaceDeepAssertionTests
             {
                 col.Field(s.Bind(x => x.Dec), out _, id: "zdec");
                 col.Field(s.Bind(x => x.Dec), (_, v) => Reply.Pending(v.ToString(System.Globalization.CultureInfo.InvariantCulture)), id: "zdecLive");
-                col.Field(s.Bind(x => x.Dec), 0, 10, out zDecRH);
-                col.Field(s.Bind(x => x.Dec), 0, 10, (_, _) => Reply.Complete());
+                col.Readout("ZDec", s.Bind(x => x.Dec), id: "zdecReadout");
+                col.Text(s.Bind(x => x.Dec), id: "zdecText");
 
                 col.Field(s.Bind(x => x.Sb), out _);
                 col.Field(s.Bind(x => x.Sb), (_, _) => Reply.Complete());
@@ -1672,7 +1707,15 @@ public sealed class AuthoringSurfaceDeepAssertionTests
             });
         });
 
-        Assert.That(new[] { zDecRH!.Id, zSbRH!.Id, zUsRH!.Id, zUiRH!.Id, zUlRH!.Id }, Has.All.Not.Null.And.Not.Empty);
+        Assert.That(new[] { zSbRH!.Id, zUsRH!.Id, zUiRH!.Id, zUlRH!.Id }, Has.All.Not.Null.And.Not.Empty);
+        var zRoot = (BoxNode)zeroSurface.Document.Root;
+        var zDecInput = (TextInputNode)((BoxNode)zRoot.Children[0]).Children[1];
+        Assert.That(zDecInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)zDecInput.Initial).Format, Is.Null);
+        var zDecLiveInput = (TextInputNode)((BoxNode)zRoot.Children[1]).Children[1];
+        Assert.That(((TextSourceBound)zDecLiveInput.Initial).Format, Is.Null);
+        Assert.That(((TextSourceBound)((TextNode)((BoxNode)zRoot.Children[2]).Children[1]).Content).Format, Is.Null);
+        Assert.That(((TextSourceBound)((TextNode)zRoot.Children[3]).Content).Format, Is.Null);
 
         var decOverflow = zeroSurface.HandleInvocation(new CommandInvocation(
             "i", zeroSurface.Document.RecordKey, 1, "zdecLive.change",

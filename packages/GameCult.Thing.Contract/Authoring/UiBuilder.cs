@@ -1509,7 +1509,7 @@ public sealed class UiBuilder<TContext>
         return FieldEnumCore(bound, onChange, label, id);
     }
 
-    // Numeric Field overloads (int, long, float, double, short, byte, decimal, sbyte, ushort, uint, ulong)
+    // Numeric Field overloads (int, long, float, double, short, byte, sbyte, ushort, uint, ulong) + text-backed decimal Field overloads
     public InputHandle<int> Field(BoundValue<int> bound, out InputHandle<int> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
     public InputHandle<int> Field(BoundValue<int> bound, Func<TContext, CommandCall<TContext>, int, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
     public InputHandle<int> Field(BoundValue<int> bound, double min, double max, out InputHandle<int> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
@@ -1530,10 +1530,8 @@ public sealed class UiBuilder<TContext>
     public InputHandle<double> Field(BoundValue<double> bound, double min, double max, out InputHandle<double> handle, double step = 0.01, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
     public InputHandle<double> Field(BoundValue<double> bound, double min, double max, Func<TContext, CommandCall<TContext>, double, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
 
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, out InputHandle<decimal> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 0.01, null, label, id); return handle; }
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<TContext, CommandCall<TContext>, decimal, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 0.01, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, out InputHandle<decimal> handle, double step = 0.01, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, Func<TContext, CommandCall<TContext>, decimal, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, out InputHandle<decimal> handle, UiText? label = null, string? id = null) { handle = FieldDecimalCore(bound, null, label, id); return handle; }
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<TContext, CommandCall<TContext>, decimal, CommandReply> onChange, UiText? label = null, string? id = null) => FieldDecimalCore(bound, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
 
     public InputHandle<short> Field(BoundValue<short> bound, out InputHandle<short> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
     public InputHandle<short> Field(BoundValue<short> bound, Func<TContext, CommandCall<TContext>, short, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
@@ -1815,6 +1813,26 @@ public sealed class UiBuilder<TContext>
                 cmd => new TextInputSpec(false, new InputKindNumber(), new TextLiteral(string.Empty), new TextSourceBound(bound.Source, bound.Path, format), cmd, id),
                 out handle);
         }
+
+        AddFieldRow(label ?? AuthoringLabels.ForMember(bound.Member), controlSpec);
+        return handle;
+    }
+
+    private InputHandle<decimal> FieldDecimalCore(
+        BoundValue<decimal> bound,
+        Func<TContext, CommandCall<TContext>, decimal, CommandReply>? onChange,
+        UiText? label,
+        string? id)
+    {
+        if (bound is null) throw new ArgumentNullException(nameof(bound));
+
+        // MessagePack-CSharp serializes System.Decimal as a string (StateValue::Text), so bind Initial
+        // with format: null and never emit SliderNode or NumberFormat on decimal bindings.
+        var controlSpec = MakeControlWithLiveCommand(
+            "change",
+            onChange,
+            cmd => new TextInputSpec(false, new InputKindNumber(), new TextLiteral(string.Empty), new TextSourceBound(bound.Source, bound.Path, null), cmd, id),
+            out InputHandle<decimal> handle);
 
         AddFieldRow(label ?? AuthoringLabels.ForMember(bound.Member), controlSpec);
         return handle;
@@ -2139,9 +2157,11 @@ public sealed class UiBuilder
     public InputHandle<byte> Field(BoundValue<byte> bound, double min, double max, Func<CommandCall, byte, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
 
     public InputHandle<decimal> Field(BoundValue<decimal> bound, out InputHandle<decimal> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<CommandCall, decimal, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, out InputHandle<decimal> handle, double step = 0.01, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
-    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, Func<CommandCall, decimal, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<CommandCall, decimal, CommandReply> onChange, UiText? label = null, string? id = null)
+    {
+        if (onChange is null) throw new ArgumentNullException(nameof(onChange));
+        return _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    }
 
     public InputHandle<sbyte> Field(BoundValue<sbyte> bound, out InputHandle<sbyte> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
     public InputHandle<sbyte> Field(BoundValue<sbyte> bound, Func<CommandCall, sbyte, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);

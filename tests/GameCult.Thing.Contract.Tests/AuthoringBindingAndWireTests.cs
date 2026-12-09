@@ -300,6 +300,7 @@ public sealed class AuthoringBindingAndWireTests
         {
             typeof(string),
             typeof(BoundValue<string>),
+            typeof(BoundValue<decimal>),
             typeof(FormattedValue),
         }));
     }
@@ -379,7 +380,8 @@ public sealed class AuthoringBindingAndWireExtraTests
         Assert.Throws<ArgumentNullException>(() => s.Bind<string>(null!));
         Assert.Throws<ArgumentException>(() => s.Bind(_ => StaticProp));
 
-        // All numeric Format, Format(NumberFormat), FormatDuration, FormatTimestamp overloads
+        // All binary-numeric Format, Format(NumberFormat), FormatDuration, FormatTimestamp overloads
+        // (decimal is excluded because MessagePack-CSharp serializes decimal as a string).
         var numFmt = new NumberFormat(3, false, "u");
         UiText[] texts =
         {
@@ -393,7 +395,6 @@ public sealed class AuthoringBindingAndWireExtraTests
             s.Bind(x => x.Ul).Format(),
             s.Bind(x => x.F).Format(),
             s.Bind(x => x.D).Format(),
-            s.Bind(x => x.Dec).Format(),
             s.Bind(x => x.B).Format(numFmt),
             s.Bind(x => x.Sb).Format(numFmt),
             s.Bind(x => x.S).Format(numFmt),
@@ -404,7 +405,6 @@ public sealed class AuthoringBindingAndWireExtraTests
             s.Bind(x => x.Ul).Format(numFmt),
             s.Bind(x => x.F).Format(numFmt),
             s.Bind(x => x.D).Format(numFmt),
-            s.Bind(x => x.Dec).Format(numFmt),
             s.Bind(x => x.B).FormatDuration(),
             s.Bind(x => x.Sb).FormatDuration(),
             s.Bind(x => x.S).FormatDuration(),
@@ -415,7 +415,6 @@ public sealed class AuthoringBindingAndWireExtraTests
             s.Bind(x => x.Ul).FormatDuration(),
             s.Bind(x => x.F).FormatDuration(),
             s.Bind(x => x.D).FormatDuration(),
-            s.Bind(x => x.Dec).FormatDuration(),
             s.Bind(x => x.B).FormatTimestamp(),
             s.Bind(x => x.Sb).FormatTimestamp(),
             s.Bind(x => x.S).FormatTimestamp(),
@@ -426,19 +425,32 @@ public sealed class AuthoringBindingAndWireExtraTests
             s.Bind(x => x.Ul).FormatTimestamp(),
             s.Bind(x => x.F).FormatTimestamp(),
             s.Bind(x => x.D).FormatTimestamp(),
-            s.Bind(x => x.Dec).FormatTimestamp(),
             s.Bind(x => x.Text).Format("<", ">"),
         };
-        Assert.That(texts, Has.Length.EqualTo(45));
+        Assert.That(texts, Has.Length.EqualTo(41));
+
+        // BoundValue<decimal> converts implicitly to UiText with format: null (wire StateValue::Text),
+        // and exposes neither numeric Format* extensions nor UiNumber implicit conversion.
+        UiText decText = s.Bind(x => x.Dec);
+        var decBoundSource = (TextSourceBound)decText.ToTextSource();
+        Assert.That(decBoundSource.Format, Is.Null);
+        Assert.That(
+            typeof(BoundValueExtensions).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Where(m => m.GetParameters()[0].ParameterType == typeof(BoundValue<decimal>)),
+            Is.Empty);
+        Assert.That(
+            typeof(UiNumber).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Where(m => m.Name == "op_Implicit" && m.GetParameters()[0].ParameterType == typeof(BoundValue<decimal>)),
+            Is.Empty);
 
         UiNumber[] numbers =
         {
             (byte)1, (sbyte)2, (short)3, (ushort)4, 5, 6u, 7L, 8ul, 9f, 10.0, 11m,
             s.Bind(x => x.B), s.Bind(x => x.Sb), s.Bind(x => x.S), s.Bind(x => x.Us),
             s.Bind(x => x.I), s.Bind(x => x.Ui), s.Bind(x => x.L), s.Bind(x => x.Ul),
-            s.Bind(x => x.F), s.Bind(x => x.D), s.Bind(x => x.Dec),
+            s.Bind(x => x.F), s.Bind(x => x.D),
         };
-        Assert.That(numbers, Has.Length.EqualTo(22));
+        Assert.That(numbers, Has.Length.EqualTo(21));
         Assert.That(((NumberLiteral)numbers[0].ToNumberSource()).Value, Is.EqualTo(1.0));
         Assert.That(((NumberSourceBound)numbers[11].ToNumberSource()).Member.Steps, Has.Length.EqualTo(1));
 
@@ -498,13 +510,13 @@ public sealed class AuthoringBindingAndWireExtraTests
         Assert.That((fmtF.Precision, fmtF.Percent, fmtF.Unit), Is.EqualTo((3, false, "m")));
         var fmtD = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.D).Format(4, true, "%")).ToTextSource()).Format!;
         Assert.That((fmtD.Precision, fmtD.Percent, fmtD.Unit), Is.EqualTo((4, true, "%")));
-        var fmtDec = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.Dec).Format(2, false, "$")).ToTextSource()).Format!;
-        Assert.That((fmtDec.Precision, fmtDec.Percent, fmtDec.Unit), Is.EqualTo((2, false, "$")));
+        Assert.That(((TextSourceBound)((UiText)s.Bind(x => x.Dec)).ToTextSource()).Format, Is.Null);
         var fmtAffix = (AffixFormat)((TextSourceBound)((UiText)s.Bind(x => x.Text).Format("[", "]")).ToTextSource()).Format!;
         Assert.That((fmtAffix.Prefix, fmtAffix.Suffix), Is.EqualTo(("[", "]")));
 
         Assert.Throws<ArgumentNullException>(() => { UiText _ = (string)null!; });
         Assert.Throws<ArgumentNullException>(() => { UiText _ = (BoundValue<string>)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiText _ = (BoundValue<decimal>)null!; });
         Assert.Throws<ArgumentNullException>(() => { UiText _ = (FormattedValue)null!; });
         Assert.Throws<ArgumentNullException>(() => { UiBool _ = (BoundValue<bool>)null!; });
         Assert.Throws<ArgumentNullException>(() => { UiNumber _ = (BoundValue<int>)null!; });

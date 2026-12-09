@@ -485,4 +485,72 @@ public sealed class AuthoringInspectorExtraTests
         var nameRow = (BoxNode)box.Children[2];
         Assert.That(((BoolLiteral)nameRow.Common.Visible).Value, Is.False);
     }
+
+    [CultDocument("game.test.decinsp", "game.test.decinsp.v1")]
+    [MessagePackObject]
+    public sealed class DecimalInspectorDoc
+    {
+        [Key(0)] public decimal Amount { get; set; }
+        [Key(1)] [CultInspectorRange(0, 100)] public decimal RangedAmount { get; set; }
+        [Key(2)] [CultInspectorReadOnly] public decimal FixedCost { get; set; }
+    }
+
+    [Test]
+    public void Inspect_DecimalMembers_EmitUnformattedTextInputAndReadout_NeverSliderOrNumberFormat()
+    {
+        InspectChange? lastChange = null;
+        var surface = ProviderSurface.Define("game.insp", "dec", 1, "Decimal Inspector", ui =>
+        {
+            var s = ui.State<DecimalInspectorDoc>("d");
+            ui.Column(col =>
+            {
+                col.Inspect(s, (_, change) =>
+                {
+                    lastChange = change;
+                    return Reply.Complete();
+                });
+                col.Inspect(s); // read-only / draft form mode
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        var liveBox = (BoxNode)root.Children[0];
+        Assert.That(liveBox.Children, Has.Length.EqualTo(3));
+
+        // Amount -> TextInputNode(InputKindNumber) with Initial Format == null
+        var amountInput = (TextInputNode)((BoxNode)liveBox.Children[0]).Children[1];
+        Assert.That(amountInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)amountInput.Initial).Format, Is.Null);
+
+        // RangedAmount ([CultInspectorRange]) -> STILL TextInputNode(InputKindNumber, Format == null), NEVER SliderNode
+        var rangedInput = (TextInputNode)((BoxNode)liveBox.Children[1]).Children[1];
+        Assert.That(rangedInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)rangedInput.Initial).Format, Is.Null);
+
+        // FixedCost ([CultInspectorReadOnly]) -> TextNode readout with Format == null
+        var costText = (TextNode)((BoxNode)liveBox.Children[2]).Children[1];
+        Assert.That(((TextSourceBound)costText.Content).Format, Is.Null);
+
+        // Dispatch live edit on RangedAmount
+        var cmdId = ((CommandIdRef)rangedInput.Submit).Id;
+        var res = surface.HandleInvocation(new CommandInvocation(
+            "inv-dec",
+            surface.Document.RecordKey,
+            surface.Document.Version,
+            cmdId,
+            new RecordPayload("", Array.Empty<byte>()),
+            new[] { new CapturedInput(rangedInput.Common.Id, new NumberValue(42.75)) },
+            "c", "t", null, rangedInput.Common.Id, Array.Empty<string>()));
+        Assert.That(res.Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(lastChange, Is.Not.Null);
+        Assert.That(lastChange!.MemberName, Is.EqualTo("RangedAmount"));
+        Assert.That(lastChange.Get<decimal>(), Is.EqualTo(42.75m));
+
+        // Form mode (draft) also binds TextInputNode(InputKindNumber, Format == null)
+        var formBox = (BoxNode)root.Children[1];
+        var formAmount = (TextInputNode)((BoxNode)formBox.Children[0]).Children[1];
+        Assert.That(formAmount.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((TextSourceBound)formAmount.Initial).Format, Is.Null);
+        Assert.That(((CommandIdRef)formAmount.Submit).Id, Is.EqualTo("_thing.draft"));
+    }
 }

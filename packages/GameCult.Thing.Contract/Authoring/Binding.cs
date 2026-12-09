@@ -336,8 +336,9 @@ public sealed class FormattedValue
 }
 
 /// <summary>
-/// Text value for UI sites: accepts string literals, <c>BoundValue&lt;string&gt;</c>, or explicitly
-/// formatted values (<see cref="FormattedValue"/>). Unformatted numeric or boolean bindings do not convert.
+/// Text value for UI sites: accepts string literals, <c>BoundValue&lt;string&gt;</c>,
+/// <c>BoundValue&lt;decimal&gt;</c> (encoded as MessagePack text), or explicitly
+/// formatted values (<see cref="FormattedValue"/>). Unformatted binary-numeric or boolean bindings do not convert.
 /// </summary>
 public sealed class UiText
 {
@@ -359,6 +360,12 @@ public sealed class UiText
     }
 
     public static implicit operator UiText(BoundValue<string> bound)
+    {
+        if (bound is null) throw new ArgumentNullException(nameof(bound));
+        return new UiText(new TextSourceBound(bound.Source, bound.Path, null), bound.Member);
+    }
+
+    public static implicit operator UiText(BoundValue<decimal> bound)
     {
         if (bound is null) throw new ArgumentNullException(nameof(bound));
         return new UiText(new TextSourceBound(bound.Source, bound.Path, null), bound.Member);
@@ -436,7 +443,6 @@ public sealed class UiNumber
     public static implicit operator UiNumber(BoundValue<uint> bound) => FromBound(bound);
     public static implicit operator UiNumber(BoundValue<ushort> bound) => FromBound(bound);
     public static implicit operator UiNumber(BoundValue<ulong> bound) => FromBound(bound);
-    public static implicit operator UiNumber(BoundValue<decimal> bound) => FromBound(bound);
 }
 
 /// <summary>Numeric list binding for <c>Plot</c> series.</summary>
@@ -504,7 +510,6 @@ public static class BoundValueExtensions
     public static FormattedValue Format(this BoundValue<ulong> bound, int precision = 0, bool percent = false, string? unit = null) => WithNumberFormat(bound, precision, percent, unit);
     public static FormattedValue Format(this BoundValue<float> bound, int precision = 2, bool percent = false, string? unit = null) => WithNumberFormat(bound, precision, percent, unit);
     public static FormattedValue Format(this BoundValue<double> bound, int precision = 2, bool percent = false, string? unit = null) => WithNumberFormat(bound, precision, percent, unit);
-    public static FormattedValue Format(this BoundValue<decimal> bound, int precision = 2, bool percent = false, string? unit = null) => WithNumberFormat(bound, precision, percent, unit);
 
     public static FormattedValue Format(this BoundValue<byte> bound, NumberFormat format) => WithFormat(bound, format);
     public static FormattedValue Format(this BoundValue<sbyte> bound, NumberFormat format) => WithFormat(bound, format);
@@ -516,7 +521,6 @@ public static class BoundValueExtensions
     public static FormattedValue Format(this BoundValue<ulong> bound, NumberFormat format) => WithFormat(bound, format);
     public static FormattedValue Format(this BoundValue<float> bound, NumberFormat format) => WithFormat(bound, format);
     public static FormattedValue Format(this BoundValue<double> bound, NumberFormat format) => WithFormat(bound, format);
-    public static FormattedValue Format(this BoundValue<decimal> bound, NumberFormat format) => WithFormat(bound, format);
 
     public static FormattedValue FormatDuration(this BoundValue<byte> bound) => WithFormat(bound, new FormatDuration());
     public static FormattedValue FormatDuration(this BoundValue<sbyte> bound) => WithFormat(bound, new FormatDuration());
@@ -528,7 +532,6 @@ public static class BoundValueExtensions
     public static FormattedValue FormatDuration(this BoundValue<ulong> bound) => WithFormat(bound, new FormatDuration());
     public static FormattedValue FormatDuration(this BoundValue<float> bound) => WithFormat(bound, new FormatDuration());
     public static FormattedValue FormatDuration(this BoundValue<double> bound) => WithFormat(bound, new FormatDuration());
-    public static FormattedValue FormatDuration(this BoundValue<decimal> bound) => WithFormat(bound, new FormatDuration());
 
     public static FormattedValue FormatTimestamp(this BoundValue<byte> bound) => WithFormat(bound, new FormatTimestamp());
     public static FormattedValue FormatTimestamp(this BoundValue<sbyte> bound) => WithFormat(bound, new FormatTimestamp());
@@ -540,7 +543,6 @@ public static class BoundValueExtensions
     public static FormattedValue FormatTimestamp(this BoundValue<ulong> bound) => WithFormat(bound, new FormatTimestamp());
     public static FormattedValue FormatTimestamp(this BoundValue<float> bound) => WithFormat(bound, new FormatTimestamp());
     public static FormattedValue FormatTimestamp(this BoundValue<double> bound) => WithFormat(bound, new FormatTimestamp());
-    public static FormattedValue FormatTimestamp(this BoundValue<decimal> bound) => WithFormat(bound, new FormatTimestamp());
     public static FormattedValue FormatTimestamp(this BoundValue<string> bound) => WithFormat(bound, new FormatTimestamp());
 
     public static FormattedValue Format(this BoundValue<string> bound, AffixFormat format) => WithFormat(bound, format);
