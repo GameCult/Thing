@@ -133,13 +133,21 @@ struct AllInputsDoc {
     #[cultcache(key = 5)]
     seq: Seq,
     #[cultcache(key = 6)]
+    #[thing(range = 0.0..=10.0)]
     small_u8: u8,
     #[cultcache(key = 7)]
     float_32: f32,
     #[cultcache(key = 8)]
+    #[thing(range = 0.0..=10.0)]
     float_64: f64,
     #[cultcache(key = 9)]
     timestamp_secs: i64,
+    #[cultcache(key = 10)]
+    #[thing(readonly)]
+    ro_opt_text: Option<String>,
+    #[cultcache(key = 11)]
+    #[thing(readonly)]
+    ro_seg: Segment,
 }
 
 fn provider() -> ProviderId {
@@ -462,12 +470,14 @@ fn capture_tuple_variants_and_domain_denials() {
     let mut cmd_2 = None;
     let mut cmd_3 = None;
     let mut cmd_4 = None;
+    let mut cmd_choice = None;
     let mut h_seg = None;
     let mut h_cnt = None;
     let mut h_u8 = None;
     let mut h_f32 = None;
 
     let surface = ProviderSurface::<Vec<String>>::build(provider(), seg("caps"), ver(1), "Caps", |ui| {
+        let text_h = ui.field(state.field(AllInputsDoc::TEXT));
         let seg_h = ui.field(state.field(AllInputsDoc::SEG));
         let cnt_h = ui.field(state.field(AllInputsDoc::COUNT));
         let u8_h = ui.field(state.field(AllInputsDoc::SMALL_U8));
@@ -482,6 +492,10 @@ fn capture_tuple_variants_and_domain_denials() {
         h_u8 = Some(u8_h);
         h_f32 = Some(f32_h);
 
+        cmd_choice = Some(ui.button_capturing("ChoiceText", (text_h,), |ctx, (t,)| {
+            ctx.push(format!("choice:{t}"));
+            Reply::ok()
+        }));
         cmd_1 = Some(ui.button_capturing("One", (seg_h,), |ctx, (s,)| {
             ctx.push(format!("1:{}", s.as_str()));
             Reply::ok()
@@ -498,19 +512,69 @@ fn capture_tuple_variants_and_domain_denials() {
             ctx.push(format!("4:{}:{}:{x}:{y}", s.as_str(), c.get()));
             Reply::completed(ver(5)).keep_drafts()
         }));
+        ui.inspect_readonly(&state);
     });
+
+    let Node::Box(caps_root) = &surface.document().root else { panic!("expected root Box") };
+    assert!(matches!(&caps_root.children[3], Node::Slider(s) if s.step == 1.0));
+    assert!(matches!(&caps_root.children[8], Node::Slider(s) if s.step == 0.1));
+    let Node::Box(insp_all) = caps_root.children.last().unwrap() else { panic!("expected inspect Box") };
+    let insp_labels: Vec<&str> = insp_all
+        .children
+        .iter()
+        .map(|row| match row {
+            Node::Box(b) => match &b.children[0] {
+                Node::Text(t) => match &t.content {
+                    TextSource::Literal(l) => l.value.as_str(),
+                    _ => panic!("expected literal label"),
+                },
+                _ => panic!("expected label Text"),
+            },
+            _ => panic!("expected row Box"),
+        })
+        .collect();
+    assert_eq!(
+        insp_labels,
+        vec![
+            "text",
+            "opt_text",
+            "seg",
+            "count",
+            "ver",
+            "seq",
+            "small_u8",
+            "float_32",
+            "float_64",
+            "timestamp_secs",
+            "ro_opt_text",
+            "ro_seg",
+        ]
+    );
 
     let decl = |h: &Option<thing_contract::authoring::CommandHandle>| {
         let id = h.as_ref().unwrap().id();
         surface.document().commands.iter().find(|c| &c.id == id).unwrap().clone()
     };
 
+    let d_choice = decl(&cmd_choice);
     let d1 = decl(&cmd_1);
     let d2 = decl(&cmd_2);
     let d3 = decl(&cmd_3);
     let d4 = decl(&cmd_4);
 
     let mut ctx = Vec::new();
+    let inv_choice = make_invocation(
+        surface.document(),
+        ver(1),
+        &d_choice.id,
+        vec![CapturedInput {
+            node: d_choice.captures[0].clone(),
+            value: InputValue::Choice(ChoiceValue { value: "picked".into() }),
+        }],
+        vec![],
+    );
+    assert!(matches!(surface.handle_invocation(&mut ctx, &inv_choice).outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.pop().unwrap(), "choice:picked");
     // 1-tuple ok
     let inv1 = make_invocation(
         surface.document(),
@@ -580,6 +644,20 @@ fn capture_tuple_variants_and_domain_denials() {
     assert!(matches!(surface.handle_invocation(&mut ctx, &inv3).outcome(), Outcome::Completed(_)));
     assert_eq!(ctx.last().unwrap(), "3:3:42:None");
 
+    let inv3_some = make_invocation(
+        surface.document(),
+        ver(1),
+        &d3.id,
+        vec![
+            CapturedInput { node: d3.captures[0].clone(), value: InputValue::Number(NumberValue { value: 3.0 }) },
+            CapturedInput { node: d3.captures[1].clone(), value: InputValue::Number(NumberValue { value: 42.0 }) },
+            CapturedInput { node: d3.captures[2].clone(), value: InputValue::Text(TextValue { value: "hello".into() }) },
+        ],
+        vec![],
+    );
+    assert!(matches!(surface.handle_invocation(&mut ctx, &inv3_some).outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.last().unwrap(), "3:3:42:Some(\"hello\")");
+
     let inv3_bad = make_invocation(
         surface.document(),
         ver(1),
@@ -613,6 +691,21 @@ fn capture_tuple_variants_and_domain_denials() {
         }
         other => panic!("expected Completed, got {other:?}"),
     }
+
+    let inv4_text = make_invocation(
+        surface.document(),
+        ver(1),
+        &d4.id,
+        vec![
+            CapturedInput { node: d4.captures[0].clone(), value: InputValue::Text(TextValue { value: "ok".into() }) },
+            CapturedInput { node: d4.captures[1].clone(), value: InputValue::Number(NumberValue { value: 4.0 }) },
+            CapturedInput { node: d4.captures[2].clone(), value: InputValue::Text(TextValue { value: " 1.5 ".into() }) },
+            CapturedInput { node: d4.captures[3].clone(), value: InputValue::Text(TextValue { value: "2.25".into() }) },
+        ],
+        vec![],
+    );
+    assert!(matches!(surface.handle_invocation(&mut ctx, &inv4_text).outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.last().unwrap(), "4:ok:4:1.5:2.25");
 
     let inv4_nan = make_invocation(
         surface.document(),
@@ -1148,7 +1241,15 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Plot(p) if p.mark == PlotMark::Bar && p.x_min == Some(0.0) && p.x_max == Some(10.0) && p.y_min == Some(0.0) && p.y_max == Some(100.0))));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Image(i) if i.catalog == "icons" && i.asset == "ship" && i.fit == ImageFit::Contain)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Embed(e) if e.slot_kind == "scene3d" && e.slot_id == "main" && e.width == 320.0 && e.height == 240.0)));
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Use(u) if u.args.len() == 8)));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Use(u) if u.args.len() == 8
+            && matches!(&u.args[7].value, thing_contract::ArgValue::Slot(s) if s.nodes.len() == 1)
+    )));
+    let Node::Box(full_root) = &surface.document().root else { panic!("expected full_root Box") };
+    let Node::Box(top_col) = &full_root.children[0] else { panic!("expected top column Box") };
+    assert_eq!(top_col.style.direction, thing_contract::Direction::Column);
+    assert_eq!(top_col.style.gap, size2(px(0.0), px(4.0)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if o.modal)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if !o.modal && o.anchor == Anchor::Viewport)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.overflow == thing_contract::Overflow::Scroll)));
@@ -1174,8 +1275,14 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     )));
     assert!(all_nodes.iter().any(|n| matches!(
         n,
-        Node::Box(b) if b.role == Role::Region && b.style.padding == edges(px(8.0)) && b.paint.radius == 4.0 && b.paint.border.is_some()
+        Node::Box(b) if b.role == Role::Region && b.style.padding == edges(px(8.0)) && b.style.gap == size2(px(0.0), px(4.0)) && b.paint.radius == 4.0 && b.paint.border.is_some()
     )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.role == Role::Region && b.paint.radius == 0.0 && b.style.padding == edges(px(0.0)) && b.style.gap == size2(px(0.0), px(4.0))
+            && matches!(b.children.first(), Some(Node::Text(t)) if t.style_token == "title")
+    )));
+    assert_eq!(resume_cmd.as_ref().unwrap().id().as_str(), "cmd.0.resume_here");
     assert!(all_nodes.iter().any(|n| matches!(
         n,
         Node::Button(b) if b.common.a11y_label.is_some() && !matches!(b.enabled, thing_contract::BoolSource::Literal(_))
@@ -1217,16 +1324,26 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
         Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:other.main")
     ));
 
-    // Cross-surface InputHandle in Reply::deny_node safely resolves to node: None
+    // Cross-surface InputHandle in Reply::deny_node safely resolves to node: None (even with interned nodes!)
     let mut foreign_handle = None;
     let _other = ProviderSurface::<()>::build(provider(), seg("other_h"), ver(1), "Other", |ui| {
         foreign_handle = Some(ui.field(StateHandle::<AuthoringDoc>::new("main").field(AuthoringDoc::DISPLAY_NAME)));
     });
     let fh = foreign_handle.unwrap();
+    let mut dash_cmd = None;
     let cross_surface = ProviderSurface::<()>::build(provider(), seg("cross_h"), ver(1), "Cross", |ui| {
-        ui.button("CrossDeny", move |_| Reply::deny_node(fh, "foreign"));
+        let _local = ui.field(StateHandle::<AuthoringDoc>::new("main").field(AuthoringDoc::DISPLAY_NAME));
+        dash_cmd = Some(ui.command("my-cmd_1!", |_| Reply::ok()));
+        ui.button("Cross-Deny_1!", move |_| Reply::deny_node(fh, "foreign"));
     });
-    let cross_cmd = cross_surface.document().commands[0].id.clone();
+    assert_eq!(dash_cmd.unwrap().id().as_str(), "cmd.0.my-cmd_1_");
+    let mut cross_nodes = Vec::new();
+    collect_nodes(&cross_surface.document().root, &mut cross_nodes);
+    assert!(cross_nodes.iter().any(|n| matches!(
+        n,
+        Node::Button(b) if b.common.id.as_str().ends_with(".btn_Cross-Deny_1_")
+    )));
+    let cross_cmd = cross_surface.document().commands[1].id.clone();
     assert!(matches!(
         cross_surface.handle(&make_invocation(cross_surface.document(), ver(1), &cross_cmd, vec![], vec![])).outcome(),
         Outcome::Denied(d) if d.reason == "foreign" && d.node.is_none()
