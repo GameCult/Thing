@@ -117,7 +117,7 @@ export type InferDescriptorState<TDesc> = TDesc extends { readonly schema: CultC
     : never;
 
 declare const boundValueBrand: unique symbol;
-declare const formattedBindBrand: unique symbol;
+const formattedBindBrand: unique symbol = Symbol("FormattedBind");
 
 export interface NumberFormatOptions {
   readonly precision?: number;
