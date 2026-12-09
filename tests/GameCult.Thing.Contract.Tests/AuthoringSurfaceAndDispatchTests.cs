@@ -161,7 +161,7 @@ public sealed class AuthoringSurfaceAndDispatchTests
         var nameRow = (BoxNode)root.Children[0];
         var nameInput = (TextInputNode)nameRow.Children[1];
         Assert.That(nameRow.Common.Id, Is.EqualTo("f.Name.row"));
-        Assert.That(nameRow.Children[0].Common.Id(), Is.EqualTo("f.Name.label"));
+        Assert.That(nameRow.Children[0].Id(), Is.EqualTo("f.Name.label"));
         Assert.That(nameInput.Common.Id, Is.EqualTo("f.Name"));
         Assert.That(nameInput.InputKind, Is.TypeOf<InputKindText>());
         Assert.That(((CommandIdRef)nameInput.Submit).Id, Is.EqualTo("_thing.draft"));
@@ -324,8 +324,8 @@ public sealed class AuthoringSurfaceAndDispatchTests
 
         Assert.That(h1!.Id, Is.EqualTo("custom-name"));
         var root = (BoxNode)surface.Document.Root;
-        Assert.That(root.Children[0].Common.Id(), Is.EqualTo("custom-name.row"));
-        Assert.That(((BoxNode)root.Children[0]).Children[0].Common.Id(), Is.EqualTo("custom-name.label"));
+        Assert.That(root.Children[0].Id(), Is.EqualTo("custom-name.row"));
+        Assert.That(((BoxNode)root.Children[0]).Children[0].Id(), Is.EqualTo("custom-name.label"));
 
         var ctx = new AppContext();
 
@@ -410,14 +410,14 @@ public sealed class AuthoringSurfaceAndDispatchTests
         Assert.That(((MemberName)outerRepeat.KeyMember.Steps[0]).Name, Is.EqualTo("OrderId"));
 
         var orderCol = (BoxNode)outerRepeat.Template;
-        Assert.That(orderCol.Children[0].Common.Id(), Is.EqualTo("game.test.order.v1.ord:.item.OrderId"));
+        Assert.That(orderCol.Children[0].Id(), Is.EqualTo("game.test.order.v1.ord:.item.OrderId"));
 
         var innerRepeat = (RepeatNode)orderCol.Children[2];
         Assert.That(innerRepeat.Common.Id, Is.EqualTo("game.test.order.v1.ord:.item.Lines"));
         Assert.That(((MemberIndex)innerRepeat.KeyMember.Steps[0]).Index, Is.EqualTo(0));
 
         var innerRow = (BoxNode)innerRepeat.Template;
-        Assert.That(innerRow.Children[0].Common.Id(), Is.EqualTo("game.test.order.v1.ord:.item.Lines.item.Label"));
+        Assert.That(innerRow.Children[0].Id(), Is.EqualTo("game.test.order.v1.ord:.item.Lines.item.Label"));
 
         var inspectBtn = (ButtonNode)orderCol.Children[1];
         surface.HandleInvocation(MakeInvocation(
@@ -499,10 +499,10 @@ public sealed class AuthoringSurfaceAndDispatchTests
 
         var root = (BoxNode)surface.Document.Root;
         Assert.That(root.Common.Id, Is.EqualTo("root"));
-        Assert.That(root.Children[0].Common.Id(), Is.EqualTo("f.Name"));
-        Assert.That(root.Children[1].Common.Id(), Is.EqualTo("f.Name.2"));
-        Assert.That(root.Children[2].Common.Id(), Is.EqualTo("root/text.2"));
-        Assert.That(root.Children[3].Common.Id(), Is.EqualTo("root/text.3"));
+        Assert.That(root.Children[0].Id(), Is.EqualTo("f.Name"));
+        Assert.That(root.Children[1].Id(), Is.EqualTo("f.Name.2"));
+        Assert.That(root.Children[2].Id(), Is.EqualTo("root/text.2"));
+        Assert.That(root.Children[3].Id(), Is.EqualTo("root/text.3"));
 
         Assert.Throws<InvalidOperationException>(() =>
             ProviderSurface.Define("game.ui", "dup", 1, "Dup", ui =>
@@ -536,7 +536,7 @@ public sealed class AuthoringSurfaceAndDispatchTests
                 col.Text("P", TextToken.Placeholder);
                 col.Text("C", TextToken.Caption);
                 col.Text("U", TextToken.Custom("my.style"));
-                col.Overlay(ov => ov.Text("M"), (_, _) => Reply.Complete(), modal: true);
+                col.Overlay(ov => ov.Text("M"), _ => Reply.Complete(), modal: true);
             }, style);
             _ = s;
         });

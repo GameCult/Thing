@@ -118,7 +118,7 @@ public sealed class AuthoringBindingAndWireTests
         var decodedComp = wire.DecodeComposition(wire.EncodeComposition(comp));
         Assert.That(decodedComp.RecordKey, Is.EqualTo(comp.RecordKey));
 
-        var inv = Builders.FullInvocation();
+        var inv = Builders.Invocation();
         var decodedInv = wire.DecodeInvocation(wire.EncodeInvocation(inv));
         Assert.That(decodedInv.InvocationId, Is.EqualTo(inv.InvocationId));
 
@@ -206,7 +206,7 @@ public sealed class AuthoringBindingAndWireTests
 
         var dynamicIndex = 0;
         Assert.Throws<ArgumentException>(() => state.Bind(h => h.Tags[dynamicIndex]));
-        Assert.Throws<ArgumentException>(() => state.Bind(h => h.Tags[-1]));
+        Assert.Throws<ArgumentException>(() => state.Bind(h => h.Equipment[-1]));
 
         var badNestedState = new StateHandle<DocWithStringKeyedNested>("bad-nested");
         Assert.Throws<ArgumentException>(() => badNestedState.Bind(d => d.Inner.Label));
@@ -215,26 +215,51 @@ public sealed class AuthoringBindingAndWireTests
     [Test]
     public void ItemStateHandle_RecordsVsCollectionMemberVsIdentity()
     {
-        var recordItem = new ItemStateHandle<HeroProfile>(isRecordSource: true);
-        var recordName = recordItem.Bind(h => h.Name);
-        Assert.That(recordName.Source, Is.TypeOf<StateSourceItem>());
+        var scalarListState = new StateHandle<HeroProfile>("hero-1");
+        BoundValue<string>? recordName = null;
+        BoundValue<int>? recordNested = null;
+        BoundValue<string>? memberLabel = null;
+        BoundValue<string>? identity = null;
+
+        ProviderSurface.Define("game.test", "items", 1, "Items", ui =>
+        {
+            var records = ui.Records<HeroProfile>();
+            var hero = ui.State<HeroProfile>("hero-1");
+            ui.Column(col =>
+            {
+                col.Repeat(records, h => h.Name, (rowUi, item) =>
+                {
+                    recordName = item.Bind(h => h.Name);
+                    recordNested = item.Bind(h => h.Stats.Hp);
+                    rowUi.Text(recordName);
+                });
+                col.Repeat(hero.Collection(h => h.Equipment), e => e.ItemId, (rowUi, item) =>
+                {
+                    memberLabel = item.Bind(e => e.Label);
+                    rowUi.Text(memberLabel);
+                });
+                col.Repeat(hero.Collection(h => h.Tags), x => x, (rowUi, item) =>
+                {
+                    identity = item.Bind(x => x);
+                    rowUi.Text(identity);
+                });
+            });
+        });
+
+        Assert.That(recordName!.Source, Is.TypeOf<StateSourceItem>());
         Assert.That(recordName.Path.Steps, Has.Length.EqualTo(1));
         Assert.That(((MemberName)recordName.Path.Steps[0]).Name, Is.EqualTo("Name"));
 
-        var recordNested = recordItem.Bind(h => h.Stats.Hp);
-        Assert.That(recordNested.Path.Steps, Has.Length.EqualTo(2));
+        Assert.That(recordNested!.Path.Steps, Has.Length.EqualTo(2));
         Assert.That(((MemberName)recordNested.Path.Steps[0]).Name, Is.EqualTo("Stats"));
         Assert.That(((MemberIndex)recordNested.Path.Steps[1]).Index, Is.EqualTo(2));
 
-        var memberItem = new ItemStateHandle<EquipmentItem>(isRecordSource: false);
-        var memberLabel = memberItem.Bind(e => e.Label);
-        Assert.That(memberLabel.Source, Is.TypeOf<StateSourceItem>());
+        Assert.That(memberLabel!.Source, Is.TypeOf<StateSourceItem>());
         Assert.That(memberLabel.Path.Steps, Has.Length.EqualTo(1));
         Assert.That(((MemberIndex)memberLabel.Path.Steps[0]).Index, Is.EqualTo(1));
 
-        var scalarItem = new ItemStateHandle<string>(isRecordSource: false);
-        var identity = scalarItem.Bind(x => x);
-        Assert.That(identity.Path.Steps, Is.Empty);
+        Assert.That(identity!.Path.Steps, Is.Empty);
+        _ = scalarListState;
     }
 
     [Test]
