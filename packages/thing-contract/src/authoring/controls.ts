@@ -136,7 +136,7 @@ export interface InputHandleOptions {
 }
 
 export class InputHandle<T> extends NodeHandle {
-  readonly [inputTypeBrand]?: T;
+  declare readonly [inputTypeBrand]?: T;
   readonly inputKind: InputValueKind;
   readonly allowedChoices: ReadonlySet<string> | null;
 
