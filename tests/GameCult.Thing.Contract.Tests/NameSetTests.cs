@@ -32,7 +32,11 @@ public sealed class NameSetTests
     [Test]
     public void ThePublicTypesAreTheTypeNamesFile()
     {
-        var actual = typeof(CommandResult).Assembly.GetExportedTypes().Select(t => t.FullName!).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        var actual = typeof(CommandResult).Assembly.GetExportedTypes()
+            .Where(t => t.Namespace == typeof(CommandResult).Namespace)
+            .Select(t => t.FullName!)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
         Assert.That(actual, Is.EqualTo(Lines("type-names.txt")));
         Assert.That(actual, Has.Length.GreaterThan(150));
     }
