@@ -234,9 +234,13 @@ fn derive_pascal_case_parity_with_cultcache() {
     assert_eq!(AuthoringDoc::SECRET_FIELD.meta.hidden, true);
     assert_eq!(NoInspectDoc::OPAQUE.step, FieldStep::Name("Opaque"));
 
-    // Chained nested CultSlots binding
+    // Chained nested CultSlots binding + meta/slug checks
     let state = StateHandle::<AuthoringDoc>::new("main");
-    let nested_bind = state.field(AuthoringDoc::NESTED).field(SlotItem::SCORE).into_bind(None);
+    let display_bound = state.field(AuthoringDoc::DISPLAY_NAME);
+    assert_eq!(display_bound.meta().unwrap().label, "Display Name");
+    let nested_bound = state.field(AuthoringDoc::NESTED).field(SlotItem::SCORE);
+    assert_eq!(nested_bound.meta().unwrap().label, "Score");
+    let nested_bind = nested_bound.clone().into_bind(None);
     assert_eq!(
         nested_bind.member,
         MemberPath {
@@ -246,6 +250,16 @@ fn derive_pascal_case_parity_with_cultcache() {
             ]
         }
     );
+
+    // Verify BoundValue::slug shapes deterministic readable NodeIds
+    let slug_surface = ProviderSurface::<()>::build(provider(), seg("slug"), ver(1), "Slug", |ui| {
+        ui.field(display_bound);
+        ui.field(nested_bound);
+    });
+    let mut slug_nodes = Vec::new();
+    collect_nodes(&slug_surface.document().root, &mut slug_nodes);
+    assert!(slug_nodes.iter().any(|n| matches!(n, Node::TextInput(t) if t.common.id.as_str().contains("DisplayName"))));
+    assert!(slug_nodes.iter().any(|n| matches!(n, Node::Slider(s) if s.common.id.as_str().contains("Nested_s2"))));
 }
 
 #[test]
@@ -631,6 +645,22 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
         // Multi-node Repeat wraps in Role::ListItem BoxNode + RepeatOneScope handlers
         ui.repeat(items_col, SlotItem::ITEM_KEY, |ui, item| {
             ui.text(item.field(SlotItem::ITEM_KEY));
+            let h_key = ui.field(item.field(SlotItem::ITEM_KEY));
+            ui.button_capturing("SaveItem", h_key, |ctx, key, new_key| {
+                ctx.push(format!("save_item:{key}:{new_key}"));
+                Reply::ok()
+            });
+            ui.inspect(&item, |ctx, key, edit| {
+                ctx.push(format!("inspect_one:{key}:{edit:?}"));
+                Reply::ok()
+            });
+            ui.modal(
+                |ctx, key| {
+                    ctx.push(format!("modal_one:{key}"));
+                    Reply::ok()
+                },
+                |ui| ui.text("OneModal"),
+            );
             ui.field_on_change(item.field(SlotItem::SCORE), |ctx, key, val| {
                 ctx.push(format!("score:{key}:{val}"));
                 Reply::ok()
@@ -645,10 +675,27 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
         ui.repeat(groups_col, NestedGroup::GROUP_ID, |ui, group| {
             ui.repeat(group.collection(NestedGroup::CHILDREN), SlotItem::ITEM_KEY, |ui, child| {
                 ui.text(child.field(SlotItem::ITEM_KEY));
+                let h_score = ui.field(child.field(SlotItem::SCORE));
                 nested_btn = Some(ui.button("Act", |ctx, keys| {
                     ctx.push(format!("many:{}", keys.join("/")));
                     Reply::ok()
                 }));
+                ui.button_capturing("SaveChild", h_score, |ctx, keys, val| {
+                    ctx.push(format!("many_cap:{}:{val}", keys.join("/")));
+                    Reply::ok()
+                });
+                ui.field_on_change(child.field(SlotItem::ITEM_KEY), |ctx, keys, val| {
+                    ctx.push(format!("many_chg:{}:{val}", keys.join("/")));
+                    Reply::ok()
+                });
+                ui.inspect(&child, |ctx, keys, edit| {
+                    ctx.push(format!("many_insp:{}:{edit:?}", keys.join("/")));
+                    Reply::ok()
+                });
+                ui.command("many_cmd", |ctx, keys| {
+                    ctx.push(format!("many_cmd:{}", keys.join("/")));
+                    Reply::ok()
+                });
                 ui.modal(
                     |ctx, keys| {
                         ctx.push(format!("modal:{}", keys.join("/")));
@@ -708,6 +755,42 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     );
     assert!(matches!(surface.handle_invocation(&mut ctx, &inv_resume).outcome(), Outcome::Completed(_)));
     assert_eq!(ctx.last().unwrap(), "resume:grp_1");
+
+    // Dispatch all RepeatOneScope and RepeatManyScope commands declared on the surface
+    for decl in &surface.document().commands {
+        if decl.id.as_str() == "__thing.draft" {
+            continue;
+        }
+        let id = decl.id.as_str();
+        let items = if id.contains("many") || id.contains("SaveChild") || id.contains("modal") && id.ends_with("11") {
+            vec!["g1".into(), "c1".into()]
+        } else {
+            vec!["r1".into()]
+        };
+        let captured = decl
+            .captures
+            .iter()
+            .map(|n| CapturedInput {
+                node: n.clone(),
+                value: if n.as_str().contains("score") {
+                    InputValue::Number(NumberValue { value: 3.5 })
+                } else {
+                    InputValue::Text(TextValue { value: "v".into() })
+                },
+            })
+            .collect();
+        let inv = make_invocation(surface.document(), ver(1), &decl.id, captured, items);
+        let _ = surface.handle_invocation(&mut ctx, &inv);
+    }
+    assert!(ctx.iter().any(|s| s.starts_with("save_item:r1:v")));
+    assert!(ctx.iter().any(|s| s.starts_with("inspect_one:r1:")));
+    assert!(ctx.iter().any(|s| s.starts_with("modal_one:r1")));
+    assert!(ctx.iter().any(|s| s.starts_with("rename:r1:v")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_cap:")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_chg:")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_insp:")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_cmd:")));
+    assert!(one_change.is_some());
 }
 
 #[test]
@@ -896,13 +979,43 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     });
 
     assert_eq!(ColorToken::ALL.len(), 15);
+    assert_eq!(
+        ColorToken::ALL.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        vec![
+            "thing.surface",
+            "thing.error",
+            "thing.placeholder",
+            "thing.scrim",
+            "thing.scrollbar.thumb",
+            "thing.control.fill",
+            "thing.control.border",
+            "thing.control.accent",
+            "thing.control.text",
+            "thing.control.disabled",
+            "thing.plot.mark",
+            "thing.focus",
+            "thing.selection",
+            "thing.caret",
+            "thing.composition",
+        ]
+    );
+    assert_eq!(
+        thing_contract::ColorRef::from(ColorToken::Error),
+        thing_contract::ColorRef::Token(thing_contract::ThemeToken { name: "thing.error".into() })
+    );
     assert_eq!(TextToken::ALL.len(), 4);
-    for &c in ColorToken::ALL {
-        assert!(!c.as_str().is_empty());
-    }
-    for &t in TextToken::ALL {
-        assert!(!t.as_str().is_empty());
-    }
+    assert_eq!(
+        TextToken::ALL.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        vec!["title", "body", "thing.text", "thing.text.placeholder"]
+    );
+    let nf_fixed = NumberFormat::fixed(2).with_unit("ms");
+    assert_eq!(nf_fixed.precision, Count::new(2).unwrap());
+    assert!(!nf_fixed.percent);
+    assert_eq!(nf_fixed.unit.as_deref(), Some("ms"));
+    let nf_pct = NumberFormat::percent(1);
+    assert_eq!(nf_pct.precision, Count::new(1).unwrap());
+    assert!(nf_pct.percent);
+    assert_eq!(nf_pct.unit, None);
 
     // Verify units, defaults, and node fields in surface tree
     let e_xy = edges_xy(px(8.0), px(4.0));
@@ -974,10 +1087,13 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
         let p = ui.button("Pending", |_| Reply::pending("working"));
         let f = ui.button("Fail", |_| Reply::fail("broken"));
         let d = ui.button("Deny", |_| Reply::deny("nope"));
+        let da = ui.button("DenyAt", |_| Reply::deny_at(NodeId::new("target_x"), "at node"));
         let o = ui.button("OpenSurf", |_| Reply::open_surface("thing:surface:p.s"));
         let v = ui.button("Ver", |_| Reply::ok().with_source_version(ver(9)).clear_drafts(false));
-        let _ = (p, f, d, o, v);
+        let _ = (p, f, d, da, o, v);
     });
+    assert_eq!(r_surface.version(), ver(1));
+    assert_eq!(r_surface.surface_key(), "thing:surface:provider.authoring.replies");
     let r_cmds: Vec<_> = r_surface.document().commands.iter().map(|c| c.id.clone()).collect();
     assert!(matches!(
         r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[0], vec![], vec![])).outcome(),
@@ -993,10 +1109,14 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     ));
     assert!(matches!(
         r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[3], vec![], vec![])).outcome(),
-        Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:p.s")
+        Outcome::Denied(d) if d.reason == "at node" && d.node == Some(NodeId::new("target_x"))
     ));
     assert!(matches!(
         r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[4], vec![], vec![])).outcome(),
+        Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:p.s")
+    ));
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[5], vec![], vec![])).outcome(),
         Outcome::Completed(c) if c.source_version == Some(ver(9)) && !c.clear_drafts
     ));
 }
