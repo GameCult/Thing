@@ -192,7 +192,7 @@ fn ver(v: i64) -> Version {
     Version::new(v).unwrap()
 }
 
-fn find_rect(document: &SurfaceDocument, state: &MemState, viewport: (f32, f32), node_id: &NodeId) -> Rect {
+fn find_rect(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), node_id: &NodeId) -> Rect {
     let limits = Limits::default();
     let tree = resolve(document, state, &limits).tree.expect("resolves");
     let mut binder = Binder::new(limits);
@@ -402,7 +402,7 @@ fn e2e_core_frame_wire_roundtrip() {
     };
 
     // Edit passive TextInputs via pointer click + Ctrl+A + InputEvent::Text
-    let name_rect = find_rect(surface.document(), &mem, viewport, &name_node);
+    let name_rect = find_rect(surface.document(), &mut mem, viewport, &name_node);
     let mut ev_name = click_events(name_rect);
     ev_name.push(ctrl_a());
     ev_name.push(InputEvent::Text("Enterprise".into()));
@@ -413,7 +413,7 @@ fn e2e_core_frame_wire_roundtrip() {
     );
     assert_eq!(f1.diagnostics, vec![]);
 
-    let limit_rect = find_rect(surface.document(), &mem, viewport, &limit_node);
+    let limit_rect = find_rect(surface.document(), &mut mem, viewport, &limit_node);
     let mut ev_limit = click_events(limit_rect);
     ev_limit.push(ctrl_a());
     ev_limit.push(InputEvent::Text("12".into()));
