@@ -374,7 +374,7 @@ public sealed class AuthoringBindingAndWireExtraTests
     public void Binding_AllNumericFormats_UiNumber_UiBool_UiSeries_AndCollections()
     {
         var s = new StateHandle<AllNumericDoc>("all");
-        Assert.Throws<ArgumentNullException>(() => new StateHandle<AllNumericDoc>(null!));
+        Assert.Throws<ArgumentException>(() => new StateHandle<AllNumericDoc>(null!));
         Assert.Throws<ArgumentException>(() => new StateHandle<AllNumericDoc>("  "));
         Assert.Throws<ArgumentNullException>(() => s.Bind<string>(null!));
         Assert.Throws<ArgumentException>(() => s.Bind(_ => StaticProp));
