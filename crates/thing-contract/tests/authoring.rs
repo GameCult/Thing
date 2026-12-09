@@ -536,18 +536,18 @@ fn capture_tuple_variants_and_domain_denials() {
     assert_eq!(
         insp_labels,
         vec![
-            "text",
-            "opt_text",
-            "seg",
-            "count",
-            "ver",
-            "seq",
-            "small_u8",
-            "float_32",
-            "float_64",
-            "timestamp_secs",
-            "ro_opt_text",
-            "ro_seg",
+            "Text",
+            "Opt Text",
+            "Seg",
+            "Count",
+            "Ver",
+            "Seq",
+            "Small U8",
+            "Float 32",
+            "Float 64",
+            "Timestamp Secs",
+            "Ro Opt Text",
+            "Ro Seg",
         ]
     );
 
@@ -1247,9 +1247,8 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
             && matches!(&u.args[7].value, thing_contract::ArgValue::Slot(s) if s.nodes.len() == 1)
     )));
     let Node::Box(full_root) = &surface.document().root else { panic!("expected full_root Box") };
-    let Node::Box(top_col) = &full_root.children[0] else { panic!("expected top column Box") };
-    assert_eq!(top_col.style.direction, thing_contract::Direction::Column);
-    assert_eq!(top_col.style.gap, size2(px(0.0), px(4.0)));
+    assert_eq!(full_root.style.direction, thing_contract::Direction::Column);
+    assert_eq!(full_root.style.gap, size2(px(0.0), px(4.0)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if o.modal)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if !o.modal && o.anchor == Anchor::Viewport)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.overflow == thing_contract::Overflow::Scroll)));
