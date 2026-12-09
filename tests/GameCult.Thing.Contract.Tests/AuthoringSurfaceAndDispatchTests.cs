@@ -1274,6 +1274,104 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(camelOpts.Select(o => o.Label), Is.EqualTo(new[] { "HTTP Server v 1", "foo bar" }));
     }
 
+    [Test]
+    public void KillFinalBatchSurvivors_IdsTokensLabelsAndPrecision()
+    {
+        // 1. 3-way collision (.2, .3) + explicit node/cmd ID collision with auto-ID
+        var idSurface = ProviderSurface.Define("p", "idkill", 1, "IdKill", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            ui.Command("btn.activate", _ => Reply.Complete());
+            ui.Column(col =>
+            {
+                col.Text("Explicit", id: "f.Name");
+                col.Text(s.Bind(x => x.Name)); // collides with explicit f.Name -> f.Name.2
+                col.Text(s.Bind(x => x.Name)); // collides -> f.Name.3
+                col.Button("B", _ => Reply.Complete(), id: "btn"); // auto cmd btn.activate collides with explicit -> btn.activate.2
+            });
+        });
+
+        var idRoot = (BoxNode)idSurface.Document.Root;
+        Assert.That(idRoot.Children[0].Id(), Is.EqualTo("f.Name"));
+        Assert.That(idRoot.Children[1].Id(), Is.EqualTo("f.Name.2"));
+        Assert.That(idRoot.Children[2].Id(), Is.EqualTo("f.Name.3"));
+        Assert.That(idSurface.Document.Commands.Select(c => c.Id), Is.EquivalentTo(new[] { "btn.activate", "btn.activate.2" }));
+
+        // 2. Root StdCard with 2 slot children + Card Paint overrides
+        var rootCard = ProviderSurface.Define("p", "rcard", 1, "RCard", ui =>
+        {
+            ui.StdCard("RootCard", body =>
+            {
+                body.Text("First");
+                body.Card(c => c.Text("Inner"), new LayoutStyle
+                {
+                    Background = ColorToken.Error,
+                    BorderColor = ColorToken.Focus,
+                    BorderWidth = 3,
+                });
+            });
+        });
+        var useRoot = (UseNode)rootCard.Document.Root;
+        var slotNodes = ((SlotArg)useRoot.Args[1].Value).Nodes;
+        Assert.That(slotNodes[0].Id(), Is.EqualTo("use.0/text.0"));
+        Assert.That(slotNodes[1].Id(), Is.EqualTo("use.0/box.1"));
+        var innerCard = (BoxNode)slotNodes[1];
+        Assert.That(((ThemeToken)innerCard.Paint.Background!).Name, Is.EqualTo("thing.error"));
+        Assert.That(((ThemeToken)innerCard.Paint.Border!.Color).Name, Is.EqualTo("thing.focus"));
+        Assert.That(innerCard.Paint.Border!.Width, Is.EqualTo(3));
+
+        // 3. Field custom labels, [CultInspectorLabel], multiline override, placeholder, int vs double NumberFormat precision
+        var fieldSurface = ProviderSurface.Define("p", "fkill", 1, "FKill", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            var ek = ui.State<EnumKindsDoc>("ek");
+            ui.Column(col =>
+            {
+                col.Field(s.Bind(x => x.Name), out _, label: "Custom Name", placeholder: "Enter...");
+                col.Field(ek.Bind(x => x.Notes), out _, multiline: false); // overrides [CultInspectorTextArea]
+                col.Field(s.Bind(x => x.Region), new[] { "a" }, out _, label: "Custom Select");
+                col.Field(s.Bind(x => x.Enabled), out _, label: "Custom Bool");
+                col.Field(s.Bind(x => x.Role), out _, label: "Custom Enum"); // uses Healer [CultInspectorLabel]
+                col.Field(s.Bind(x => x.Age), out _, label: "Custom Int");
+                col.Field(s.Bind(x => x.Ratio), out _);
+                col.Field(s.Bind(x => x.Age), 0, 10, out _); // explicit range on non-range int
+                col.Field(s.Bind(x => x.Ratio), 0, 1, out _);
+            });
+        });
+
+        var fRoot = (BoxNode)fieldSurface.Document.Root;
+        Assert.That(((TextLiteral)((TextNode)((BoxNode)fRoot.Children[0]).Children[0]).Content).Value, Is.EqualTo("Custom Name"));
+        var f0Input = (TextInputNode)((BoxNode)fRoot.Children[0]).Children[1];
+        Assert.That(((TextLiteral)f0Input.Placeholder).Value, Is.EqualTo("Enter..."));
+        Assert.That(((TextInputNode)((BoxNode)fRoot.Children[1]).Children[1]).Multiline, Is.False);
+        Assert.That(((TextLiteral)((TextNode)((BoxNode)fRoot.Children[2]).Children[0]).Content).Value, Is.EqualTo("Custom Select"));
+        Assert.That(((TextLiteral)((TextNode)((BoxNode)fRoot.Children[3]).Children[0]).Content).Value, Is.EqualTo("Custom Bool"));
+        Assert.That(((TextLiteral)((TextNode)((BoxNode)fRoot.Children[4]).Children[0]).Content).Value, Is.EqualTo("Custom Enum"));
+        Assert.That(((TextLiteral)((TextNode)((BoxNode)fRoot.Children[5]).Children[0]).Content).Value, Is.EqualTo("Custom Int"));
+        var intFmt = (NumberFormat)((TextSourceBound)((TextInputNode)((BoxNode)fRoot.Children[5]).Children[1]).Initial).Format!;
+        Assert.That(intFmt.Precision, Is.EqualTo(0));
+        var dblFmt = (NumberFormat)((TextSourceBound)((TextInputNode)((BoxNode)fRoot.Children[6]).Children[1]).Initial).Format!;
+        Assert.That(dblFmt.Precision, Is.EqualTo(2));
+
+        // 4. Null checks on NodeHandleExtensions & CommandCall.Get/TryGet
+        Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).WithId("x"));
+        Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).Visible(true));
+        Assert.Throws<ArgumentNullException>(() => ((NodeHandle)null!).A11y("x"));
+        Assert.Throws<ArgumentNullException>(() => fieldSurface.Document.Commands[0].Id == null ? null : ((CommandCall)null!).Get<string>(null!));
+
+        var callSurface = ProviderSurface.Define("p", "callnull", 1, "CallNull", ui =>
+        {
+            ui.Button("Check", call =>
+            {
+                Assert.Throws<ArgumentNullException>(() => call.Get<string>(null!));
+                Assert.Throws<ArgumentNullException>(() => call.TryGet<string>(null!, out _));
+                return Reply.Complete();
+            }, id: "chk");
+        });
+        callSurface.HandleInvocation(new CommandInvocation("i", callSurface.Document.RecordKey, 1, "chk.activate",
+            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "chk", Array.Empty<string>()));
+    }
+
     public enum CamelTestEnum { HTTPServer_v1 = 0, _foo_bar_ = 1 }
 
     [CultDocument("game.test.camellabel", "game.test.camellabel.v1")]

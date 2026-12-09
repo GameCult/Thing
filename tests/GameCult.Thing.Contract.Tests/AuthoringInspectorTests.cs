@@ -376,6 +376,14 @@ public sealed class AuthoringInspectorExtraTests
         var repeatSection = (BoxNode)((RepeatNode)root.Children[2]).Template;
         var primVal = (TextNode)((BoxNode)repeatSection.Children[0]).Children[1];
         Assert.That(((TextSourceBound)primVal.Content).Member.Steps, Is.Empty);
+
+        // ItemStateHandle Inspect with onChange: null must bind _thing.draft (kills line 2097 ternary mutant)
+        var immItemSurface = ProviderSurface.Define("game.insp", "immitem", 1, "ImmItem", ui =>
+        {
+            var docs = ui.Records<AuthoringInspectorTests.MutableInspectorDoc>("m:");
+            ui.Repeat(docs, d => d.Name, (rowUi, item) => rowUi.Inspect(item));
+        });
+        Assert.That(immItemSurface.Document.Commands.Any(c => c.Id == "_thing.draft"), Is.True);
     }
 
     [Test]
