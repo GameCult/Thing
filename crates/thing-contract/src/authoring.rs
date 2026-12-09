@@ -1732,7 +1732,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
 }
 
 macro_rules! impl_ui_scope {
-    ($scope:ty, [$($arg_pat:pat => $arg_ty:ty : $arg_expr:expr),*]) => {
+    ($scope:ty, [$($arg_pat:ident => $arg_ty:ty : $arg_expr:expr),*]) => {
         impl<'a, Ctx: 'static> Ui<'a, Ctx, $scope> {
             pub fn command(
                 &mut self,
