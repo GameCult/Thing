@@ -739,7 +739,7 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     let inv_many = make_invocation(
         surface.document(),
         ver(1),
-        nested_btn.unwrap().id(),
+        nested_btn.as_ref().unwrap().id(),
         vec![],
         vec!["grp_1".into(), "child_2".into()],
     );
@@ -749,20 +749,28 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     let inv_resume = make_invocation(
         surface.document(),
         ver(1),
-        nested_modal_cmd.unwrap().id(),
+        nested_modal_cmd.as_ref().unwrap().id(),
         vec![],
         vec!["grp_1".into()],
     );
     assert!(matches!(surface.handle_invocation(&mut ctx, &inv_resume).outcome(), Outcome::Completed(_)));
     assert_eq!(ctx.last().unwrap(), "resume:grp_1");
 
-    // Dispatch all RepeatOneScope and RepeatManyScope commands declared on the surface
+    // Dispatch all RepeatOneScope and RepeatManyScope commands declared on the surface.
+    // Commands declared between nested_btn ("Act") and nested_modal_cmd ("item_resume") belong to RepeatManyScope.
+    let act_id = nested_btn.as_ref().unwrap().id().clone();
+    let resume_id = nested_modal_cmd.as_ref().unwrap().id().clone();
+    let mut in_many = false;
     for decl in &surface.document().commands {
         if decl.id.as_str() == "__thing.draft" {
             continue;
         }
-        let id = decl.id.as_str();
-        let items = if id.contains("many") || id.contains("SaveChild") || id.contains("modal") && id.ends_with("11") {
+        if decl.id == act_id {
+            in_many = true;
+        } else if decl.id == resume_id {
+            in_many = false;
+        }
+        let items = if in_many {
             vec!["g1".into(), "c1".into()]
         } else {
             vec!["r1".into()]
@@ -772,7 +780,7 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
             .iter()
             .map(|n| CapturedInput {
                 node: n.clone(),
-                value: if n.as_str().contains("score") {
+                value: if n.as_str().contains("s2") || n.as_str().contains("score") {
                     InputValue::Number(NumberValue { value: 3.5 })
                 } else {
                     InputValue::Text(TextValue { value: "v".into() })
@@ -780,16 +788,18 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
             })
             .collect();
         let inv = make_invocation(surface.document(), ver(1), &decl.id, captured, items);
-        let _ = surface.handle_invocation(&mut ctx, &inv);
+        let res = surface.handle_invocation(&mut ctx, &inv);
+        assert!(matches!(res.outcome(), Outcome::Completed(_)), "command {} failed: {:?}", decl.id.as_str(), res.outcome());
     }
     assert!(ctx.iter().any(|s| s.starts_with("save_item:r1:v")));
     assert!(ctx.iter().any(|s| s.starts_with("inspect_one:r1:")));
     assert!(ctx.iter().any(|s| s.starts_with("modal_one:r1")));
     assert!(ctx.iter().any(|s| s.starts_with("rename:r1:v")));
-    assert!(ctx.iter().any(|s| s.starts_with("many_cap:")));
-    assert!(ctx.iter().any(|s| s.starts_with("many_chg:")));
-    assert!(ctx.iter().any(|s| s.starts_with("many_insp:")));
-    assert!(ctx.iter().any(|s| s.starts_with("many_cmd:")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_cap:g1/c1:3.5")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_chg:g1/c1:v")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_insp:g1/c1:")));
+    assert!(ctx.iter().any(|s| s.starts_with("many_cmd:g1/c1")));
+    assert!(ctx.iter().any(|s| s.starts_with("modal:g1/c1")));
     assert!(one_change.is_some());
 }
 
