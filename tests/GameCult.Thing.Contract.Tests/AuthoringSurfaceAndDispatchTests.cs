@@ -417,7 +417,7 @@ public sealed class AuthoringSurfaceAndDispatchTests
         Assert.That(((MemberIndex)innerRepeat.KeyMember.Steps[0]).Index, Is.EqualTo(0));
 
         var innerRow = (BoxNode)innerRepeat.Template;
-        Assert.That(innerRow.Children[0].Id(), Is.EqualTo("game.test.order.v1.ord:.item.Lines.item.Label"));
+        Assert.That(innerRow.Children[0].Id(), Is.EqualTo("game.test.order.v1.ord:.item.Lines.item.1"));
 
         var inspectBtn = (ButtonNode)orderCol.Children[1];
         surface.HandleInvocation(MakeInvocation(

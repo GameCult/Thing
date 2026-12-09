@@ -99,7 +99,7 @@ public sealed class AuthoringBindingAndWireTests
     [MessagePackObject]
     public sealed class DocWithStringKeyedNested
     {
-        [Key(0)] public StringKeyedNested Inner { get; } = new();
+        [Key(0)] public StringKeyedNested Inner { get; set; } = new();
     }
 
     [Test]
