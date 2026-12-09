@@ -1340,7 +1340,7 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     collect_nodes(&cross_surface.document().root, &mut cross_nodes);
     assert!(cross_nodes.iter().any(|n| matches!(
         n,
-        Node::Button(b) if b.common.id.as_str().ends_with(".btn_Cross-Deny_1_")
+        Node::Button(b) if b.common.id.as_str() == "root/btn_Cross-Deny_1_.1"
     )));
     let cross_cmd = cross_surface.document().commands[1].id.clone();
     assert!(matches!(
