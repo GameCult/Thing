@@ -1415,6 +1415,7 @@ struct DefaultFirstSlot {
     #[cultcache(default, key = 0)]
     first: String,
     #[cultcache(bytes, key = 2)]
+    #[thing(no_inspect)]
     second: Vec<u8>,
 }
 
@@ -1445,6 +1446,7 @@ struct DeepMid {
     #[cultcache(key = 0)]
     mid_id: String,
     #[cultcache(key = 1)]
+    #[thing(no_inspect)]
     leaves: Vec<DeepLeaf>,
 }
 
@@ -1454,6 +1456,7 @@ struct DeepRoot {
     #[cultcache(key = 0)]
     root_id: String,
     #[cultcache(key = 1)]
+    #[thing(no_inspect)]
     mids: Vec<DeepMid>,
 }
 

@@ -89,7 +89,7 @@ use crate::{
     EmbedNode, Format, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath,
     MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect,
     Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba,
-    Role, Scalar, SchemaId, Segment, SelectNode, SelectOption, LiteralOptions, OptionList, Seq, Size2, SliderNode,
+    Role, Scalar, SchemaId, Segment, SelectOption, Seq, Size2, SliderNode,
     SlotArg, StateRef, SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken,
     ToggleNode, UseNode, Version, Wrap, wire,
 };

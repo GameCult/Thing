@@ -418,9 +418,11 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             None => quote! {},
         };
         quote! {
-            const _: () = {
+            const _: fn() = || {
                 fn assert_numeric<__T: ::thing_contract::authoring::NumericField>() {}
                 assert_numeric::<#ty>();
+            };
+            const _: () = {
                 #step_check
             };
         }
