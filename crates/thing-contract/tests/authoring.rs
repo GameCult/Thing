@@ -199,6 +199,9 @@ fn collect_nodes(node: &Node, out: &mut Vec<Node>) {
     }
 }
 
+mod authoring_tests {
+    use super::*;
+
 #[test]
 fn derive_pascal_case_parity_with_cultcache() {
     let members = AuthoringDoc::schema_members();
@@ -894,8 +897,57 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
 
     assert_eq!(ColorToken::ALL.len(), 15);
     assert_eq!(TextToken::ALL.len(), 4);
+    for &c in ColorToken::ALL {
+        assert!(!c.as_str().is_empty());
+    }
+    for &t in TextToken::ALL {
+        assert!(!t.as_str().is_empty());
+    }
 
-    // Reply::open_external & Reply::deny_node
+    // Verify units, defaults, and node fields in surface tree
+    let e_xy = edges_xy(px(8.0), px(4.0));
+    assert_eq!(e_xy.left, px(8.0));
+    assert_eq!(e_xy.right, px(8.0));
+    assert_eq!(e_xy.top, px(4.0));
+    assert_eq!(e_xy.bottom, px(4.0));
+    assert_eq!(thing_contract::Edges::default(), edges(px(0.0)));
+    assert_eq!(thing_contract::Size2::default(), size2(auto(), auto()));
+    assert_eq!(thing_contract::Paint::default().radius, 0.0);
+    let bs = BoxStyle::default();
+    assert_eq!(bs.shrink, 1.0);
+    assert_eq!(bs.grow, 0.0);
+    assert_eq!(pct(50.0), thing_contract::Dimension::Percent(thing_contract::Scalar { value: 50.0 }));
+    assert_eq!(fr(2.0), thing_contract::Dimension::Fr(thing_contract::Scalar { value: 2.0 }));
+    assert_eq!(rgba(1, 2, 3, 4), thing_contract::ColorRef::Rgba(thing_contract::Rgba { r: 1, g: 2, b: 3, a: 4 }));
+
+    let custom_state = StateHandle::<AuthoringDoc>::from_provider(provider(), "k1");
+    assert_eq!(custom_state.provider(), Some(&provider()));
+    assert_eq!(custom_state.schema().as_str(), AuthoringDoc::SCHEMA_NAME);
+    assert_eq!(custom_state.key().as_str(), "k1");
+    let raw_state = StateHandle::<AuthoringDoc>::with_schema(
+        Some(provider()),
+        SchemaId::new("custom.schema"),
+        thing_contract::RecordKey::new("rk"),
+    );
+    assert_eq!(raw_state.schema().as_str(), "custom.schema");
+    assert_eq!(raw_state.key().as_str(), "rk");
+    assert!(matches!(
+        items_col.clone().from_provider(provider()).into_source(),
+        thing_contract::CollectionSource::Records(r) if r.provider == Some(provider()) && r.key_prefix == "slot:a"
+    ));
+
+    let mut all_nodes = Vec::new();
+    collect_nodes(&surface.document().root, &mut all_nodes);
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Plot(p) if p.mark == PlotMark::Bar && p.y_max == Some(100.0))));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Image(i) if i.catalog == "icons" && i.asset == "ship")));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Embed(e) if e.slot_kind == "scene3d" && e.width == 320.0)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Use(u) if u.args.len() == 8)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if o.modal)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.overflow == thing_contract::Overflow::Scroll)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.display == thing_contract::Display::Grid)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.role == Role::Region)));
+
+    // Reply::open_external & Reply::deny_node & pending/fail/deny
     let ext_inv = make_invocation(surface.document(), ver(1), ext_cmd.unwrap().id(), vec![], vec![]);
     match surface.handle(&ext_inv).outcome() {
         Outcome::Completed(c) => match &c.effect {
@@ -917,7 +969,52 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
         other => panic!("expected Denied, got {other:?}"),
     }
 
-    // wire helpers round-trip
+    // Extra Reply variants (pending, fail, deny, deny_at, open_surface, with_source_version, clear_drafts)
+    let r_surface = ProviderSurface::<()>::build(provider(), seg("replies"), ver(1), "Replies", |ui| {
+        let p = ui.button("Pending", |_| Reply::pending("working"));
+        let f = ui.button("Fail", |_| Reply::fail("broken"));
+        let d = ui.button("Deny", |_| Reply::deny("nope"));
+        let o = ui.button("OpenSurf", |_| Reply::open_surface("thing:surface:p.s"));
+        let v = ui.button("Ver", |_| Reply::ok().with_source_version(ver(9)).clear_drafts(false));
+        let _ = (p, f, d, o, v);
+    });
+    let r_cmds: Vec<_> = r_surface.document().commands.iter().map(|c| c.id.clone()).collect();
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[0], vec![], vec![])).outcome(),
+        Outcome::Pending(p) if p.message == "working"
+    ));
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[1], vec![], vec![])).outcome(),
+        Outcome::Failed(f) if f.reason == "broken"
+    ));
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[2], vec![], vec![])).outcome(),
+        Outcome::Denied(d) if d.reason == "nope" && d.node.is_none()
+    ));
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[3], vec![], vec![])).outcome(),
+        Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:p.s")
+    ));
+    assert!(matches!(
+        r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[4], vec![], vec![])).outcome(),
+        Outcome::Completed(c) if c.source_version == Some(ver(9)) && !c.clear_drafts
+    ));
+}
+}
+
+mod wire_tests {
+    use super::*;
+
+#[test]
+fn wire_helpers_and_type_invariant() {
+    let state_handle = StateHandle::<AuthoringDoc>::new("main");
+    let surface = ProviderSurface::<()>::build(provider(), seg("wire"), ver(1), "Wire", |ui| {
+        ui.text(state_handle.field(AuthoringDoc::DISPLAY_NAME));
+        ui.button("Ping", |_| Reply::ok());
+    });
+    let cmd_id = surface.document().commands[0].id.clone();
+    let inv = make_invocation(surface.document(), ver(1), &cmd_id, vec![], vec![]);
+
     let doc = AuthoringDoc {
         display_name: "Ada".into(),
         retry_count: 2,
@@ -934,7 +1031,12 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     };
     let (sk, sb) = wire::encode_state("main", &doc).unwrap();
     assert_eq!(sk, "main");
-    assert!(!sb.is_empty());
+    let decoded_doc: AuthoringDoc = cultcache_rs::decode_payload(&sb).unwrap();
+    assert_eq!(decoded_doc, doc);
+
+    let members = wire::schema_members::<AuthoringDoc>();
+    assert_eq!(members.len(), 12);
+    assert_eq!(members[0].member_name, "DisplayName");
 
     // Mismatched TYPE != SCHEMA_NAME is refused
     let bad = MismatchedSchemaDoc { val: "x".into() };
@@ -942,7 +1044,8 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
 
     let (surf_k, surf_b) = surface.encode_surface().unwrap();
     assert_eq!(surf_k, surface.surface_key());
-    assert!(!surf_b.is_empty());
+    let decoded_surf: SurfaceDocument = cultcache_rs::decode_payload(&surf_b).unwrap();
+    assert_eq!(&decoded_surf, surface.document());
 
     let comp = CompositionDocument {
         publisher: "provider.authoring".into(),
@@ -963,7 +1066,8 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     };
     let (ck, cb) = wire::encode_composition(&comp).unwrap();
     assert_eq!(ck, comp.record_key());
-    assert!(!cb.is_empty());
+    let decoded_comp: CompositionDocument = cultcache_rs::decode_payload(&cb).unwrap();
+    assert_eq!(decoded_comp, comp);
 
     let cat = AssetCatalog {
         provider_id: provider(),
@@ -979,10 +1083,18 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     };
     let (ak, ab) = wire::encode_asset_catalog(&cat).unwrap();
     assert_eq!(ak, cat.record_key());
-    assert!(!ab.is_empty());
+    let decoded_cat: AssetCatalog = cultcache_rs::decode_payload(&ab).unwrap();
+    assert_eq!(decoded_cat, cat);
 
-    let (rk, rb) = wire::encode_result(&CommandResult::pending(&ext_inv, Seq::FIRST, "working")).unwrap();
-    assert_eq!(rk, format!("thing:result:{}.1", ext_inv.invocation_id));
+    let (ik, ib) = wire::encode_invocation(&inv).unwrap();
+    assert_eq!(ik, inv.record_key());
+    let decoded_inv = wire::decode_invocation(&ib).unwrap();
+    assert_eq!(decoded_inv, inv);
+
+    let res = CommandResult::pending(&inv, Seq::FIRST, "working");
+    let (rk, rb) = wire::encode_result(&res).unwrap();
+    assert_eq!(rk, format!("thing:result:{}.1", inv.invocation_id));
     let decoded_res = wire::decode_result(&rb).unwrap();
-    assert_eq!(decoded_res.seq(), Seq::FIRST);
+    assert_eq!(decoded_res, res);
+}
 }
