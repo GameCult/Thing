@@ -131,6 +131,7 @@ struct FieldThingAttrs {
     no_inspect: Option<bool>,
     order: Option<i32>,
     placeholder: Option<String>,
+    precision: Option<u16>,
     choice: Option<bool>,
 }
 
@@ -146,6 +147,7 @@ impl FieldThingAttrs {
             no_inspect: None,
             order: None,
             placeholder: None,
+            precision: None,
             choice: None,
         };
         for attr in attrs.iter().filter(|a| a.path().is_ident("thing")) {
@@ -192,6 +194,13 @@ impl FieldThingAttrs {
                         return Err(meta.error("repeated `order` in #[thing(...)]"));
                     }
                     out.order = Some(parse_signed_i32(meta.value()?)?);
+                    Ok(())
+                } else if meta.path.is_ident("precision") {
+                    if out.precision.is_some() {
+                        return Err(meta.error("repeated `precision` in #[thing(...)]"));
+                    }
+                    let lit: LitInt = meta.value()?.parse()?;
+                    out.precision = Some(lit.base10_parse::<u16>()?);
                     Ok(())
                 } else if meta.path.is_ident("multiline") {
                     parse_flag_or_bool(&meta, &mut out.multiline, "multiline")
@@ -279,6 +288,7 @@ struct ParsedField {
     order: i32,
     decl_index: usize,
     placeholder: Option<String>,
+    precision: Option<u16>,
     is_choice: bool,
 }
 
@@ -360,6 +370,7 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             order: attrs.order.unwrap_or(decl_index as i32),
             decl_index,
             placeholder: attrs.placeholder,
+            precision: attrs.precision,
             is_choice: attrs.choice.unwrap_or(false),
         });
     }
@@ -386,6 +397,10 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             Some(p) => quote! { ::core::option::Option::Some(#p) },
             None => quote! { ::core::option::Option::None },
         };
+        let precision_expr = match f.precision {
+            Some(p) => quote! { ::core::option::Option::Some(#p) },
+            None => quote! { ::core::option::Option::None },
+        };
         quote! {
             #vis const #const_ident: ::thing_contract::authoring::FieldRef<Self, #ty> =
                 ::thing_contract::authoring::FieldRef::new(
@@ -399,12 +414,16 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
                         hidden: #hidden,
                         order: #order,
                         placeholder: #placeholder_expr,
+                        precision: #precision_expr,
                     },
                 );
         }
     });
 
-    let numeric_assertions = parsed_fields.iter().filter(|f| f.range.is_some() || f.step_val.is_some()).map(|f| {
+    let numeric_assertions = parsed_fields
+        .iter()
+        .filter(|f| f.range.is_some() || f.step_val.is_some() || f.precision.is_some())
+        .map(|f| {
         let ty = &f.ty;
         let step_check = match f.step_val {
             Some(step) => {

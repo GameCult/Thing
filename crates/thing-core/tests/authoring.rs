@@ -658,17 +658,21 @@ struct SchemaFirstDoc {
     #[cultcache(key = 3)]
     fine_32: f32,
     #[cultcache(key = 4)]
+    #[thing(precision = 4)]
+    fine_attr_32: f32,
+    #[cultcache(key = 5)]
     #[thing(no_inspect)]
     slot: BytesFirstSlot,
 }
 
 impl Serialize for SchemaFirstDoc {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut tuple = serializer.serialize_tuple(5)?;
+        let mut tuple = serializer.serialize_tuple(6)?;
         tuple.serialize_element(&self.title)?;
         tuple.serialize_element(&self.active)?;
         tuple.serialize_element(&self.fine)?;
         tuple.serialize_element(&self.fine_32)?;
+        tuple.serialize_element(&self.fine_attr_32)?;
         tuple.serialize_element(&self.slot)?;
         tuple.end()
     }
@@ -686,11 +690,12 @@ impl<'de> Deserialize<'de> for SchemaFirstDoc {
                     active: seq.next_element()?.ok_or_else(|| de::Error::missing_field("active"))?,
                     fine: seq.next_element()?.ok_or_else(|| de::Error::missing_field("fine"))?,
                     fine_32: seq.next_element()?.ok_or_else(|| de::Error::missing_field("fine_32"))?,
+                    fine_attr_32: seq.next_element()?.ok_or_else(|| de::Error::missing_field("fine_attr_32"))?,
                     slot: seq.next_element()?.ok_or_else(|| de::Error::missing_field("slot"))?,
                 })
             }
         }
-        deserializer.deserialize_tuple(5, V)
+        deserializer.deserialize_tuple(6, V)
     }
 }
 
@@ -714,7 +719,8 @@ impl DatabaseEntry for SchemaFirstDoc {
             row(1, "Active", "System.Boolean"),
             row(2, "Fine", "System.Double"),
             row(3, "Fine32", "System.Single"),
-            row(4, "Slot", "BytesFirstSlot"),
+            row(4, "FineAttr32", "System.Single"),
+            row(5, "Slot", "BytesFirstSlot"),
         ]
     }
 }
@@ -792,10 +798,22 @@ fn setup_surface_in_mem(surface: &ProviderSurface<impl Sized>, mem: &mut MemStat
     );
 }
 
+fn has_toggle_node(node: &Node) -> bool {
+    match node {
+        Node::Toggle(_) => true,
+        Node::Box(b) => b.children.iter().any(has_toggle_node),
+        Node::Button(b) => b.content.iter().any(has_toggle_node),
+        Node::Overlay(o) => o.children.iter().any(has_toggle_node),
+        Node::Repeat(r) => has_toggle_node(&r.template),
+        _ => false,
+    }
+}
+
 #[test]
 fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
     let sf = StateHandle::<SchemaFirstDoc>::new("sf");
     let ro_doc = StateHandle::<ReadonlyFlagsDoc>::new("ro");
+    let missing_ro_doc = StateHandle::<ReadonlyFlagsDoc>::new("missing");
 
     let surface = ProviderSurface::<()>::build(provider(), seg("ro_probe"), ver(1), "Readonly Probe", |ui| {
         ui.column(|ui| {
@@ -804,6 +822,7 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
             ui.inspect_readonly(&sf);
             ui.inspect_readonly(&sf.field(SchemaFirstDoc::SLOT));
             ui.inspect(&ro_doc, |_, _| Reply::ok());
+            ui.inspect_readonly(&missing_ro_doc);
         });
     });
 
@@ -811,14 +830,19 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
         !surface.document().commands.iter().any(|c| c.id.as_str() == "__thing.draft"),
         "inspect_readonly and readonly inspect fields must emit zero __thing.draft commands"
     );
+    assert!(
+        !has_toggle_node(&surface.document().root),
+        "readonly bool inspect must emit zero ToggleNodes"
+    );
 
     let mut mem = MemState::new();
     setup_surface_in_mem(&surface, &mut mem);
     let sf_val = SchemaFirstDoc {
         title: "Alpha".into(),
-        active: true,
-        fine: 0.1234,
-        fine_32: 0.5678,
+        active: false,
+        fine: 1.5,
+        fine_32: 1.5,
+        fine_attr_32: 0.5678,
         slot: BytesFirstSlot { label: "SlotLabel".into(), tag: "t1".into() },
     };
     let (sk, sb) = wire::encode_state("sf", &sf_val).unwrap();
@@ -834,6 +858,7 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
         rb,
         &wire::schema_members::<ReadonlyFlagsDoc>(),
     );
+    // Intentionally leave `missing_ro_doc` ("missing") absent from MemState.
 
     let viewport = (120.0, 60.0);
     let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
@@ -842,9 +867,31 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
 
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "Alpha")));
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "SlotLabel")));
-    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "true")));
+    let rendered_texts: Vec<&str> = f0
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(rendered_texts.contains(&"Alpha"));
+    assert!(rendered_texts.contains(&"SlotLabel"));
+    assert!(rendered_texts.contains(&"1.50"), "expected default float 1.50, got {rendered_texts:?}");
+    assert!(rendered_texts.contains(&"0.5678"), "expected #[thing(precision = 4)] 0.5678, got {rendered_texts:?}");
+    assert!(
+        !rendered_texts.iter().any(|t| t.contains("1.5000000")),
+        "default float precision must not pad trailing zeros: {rendered_texts:?}"
+    );
+    assert_eq!(
+        rendered_texts.iter().filter(|&&t| t == "[bool]").count(),
+        5,
+        "active(false), ro flag_true, ro flag_false, and missing flag_true/flag_false must all render [bool]: {rendered_texts:?}"
+    );
+    assert!(
+        !rendered_texts.contains(&"true"),
+        "readonly bool must never emit literal \"true\" (especially on absent/false): {rendered_texts:?}"
+    );
 
     // Attempt to click and type into a readonly inspect text row: must emit zero commands!
     let Node::Box(col) = &surface.document().root else { panic!("col") };
@@ -862,24 +909,33 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
 
 #[test]
 fn e2e_unedited_float_capture_and_reply_effects() {
-    let sf = StateHandle::<SchemaFirstDoc>::new("sf");
-    let mut cap_cmd = None;
+    let sf_default = StateHandle::<SchemaFirstDoc>::new("sf_default");
+    let sf_prec = StateHandle::<SchemaFirstDoc>::new("sf_prec");
+    let mut default_cap_cmd = None;
+    let mut prec_cap_cmd = None;
     let mut surf_cmd = None;
     let mut ext_cmd = None;
     let mut resume_cmd = None;
 
     #[derive(Default)]
     struct Ctx {
-        captured: Vec<(f64, f32)>,
+        default_captured: Vec<(f64, f32)>,
+        prec_captured: Vec<(f64, f32)>,
         resumed: usize,
     }
 
     let surface = ProviderSurface::<Ctx>::build(provider(), seg("float_fx"), ver(1), "FloatAndFx", |ui| {
         ui.column(|ui| {
-            let f64_h = ui.field(sf.field(SchemaFirstDoc::FINE));
-            let f32_h = ui.field(sf.field(SchemaFirstDoc::FINE_32));
-            cap_cmd = Some(ui.button_capturing("Capture", (f64_h, f32_h), |ctx, (v64, v32)| {
-                ctx.captured.push((v64, v32));
+            let def64_h = ui.field(sf_default.field(SchemaFirstDoc::FINE));
+            let def32_h = ui.field(sf_default.field(SchemaFirstDoc::FINE_32));
+            default_cap_cmd = Some(ui.button_capturing("CaptureDefault", (def64_h, def32_h), |ctx, (v64, v32)| {
+                ctx.default_captured.push((v64, v32));
+                Reply::ok()
+            }));
+            let f64_h = ui.field(sf_prec.field(SchemaFirstDoc::FINE).precision(4));
+            let f32_h = ui.field(sf_prec.field(SchemaFirstDoc::FINE_ATTR_32));
+            prec_cap_cmd = Some(ui.button_capturing("CapturePrec", (f64_h, f32_h), |ctx, (v64, v32)| {
+                ctx.prec_captured.push((v64, v32));
                 Reply::ok()
             }));
             let res = ui.command("resume", |ctx| {
@@ -894,17 +950,32 @@ fn e2e_unedited_float_capture_and_reply_effects() {
 
     let mut mem = MemState::new();
     setup_surface_in_mem(&surface, &mut mem);
-    let sf_val = SchemaFirstDoc {
-        title: "T".into(),
+    let default_val = SchemaFirstDoc {
+        title: "D".into(),
+        active: false,
+        fine: 1.5,
+        fine_32: 1.5,
+        fine_attr_32: 1.5,
+        slot: BytesFirstSlot { label: "L".into(), tag: "t".into() },
+    };
+    let (dk, db) = wire::encode_state("sf_default", &default_val).unwrap();
+    mem.put_state_raw(
+        Address { provider: provider(), schema: SchemaId::new(SchemaFirstDoc::SCHEMA_NAME), key: RecordKey::new(dk) },
+        db,
+        &wire::schema_members::<SchemaFirstDoc>(),
+    );
+    let prec_val = SchemaFirstDoc {
+        title: "P".into(),
         active: false,
         fine: 0.1234,
         fine_32: 0.5678,
+        fine_attr_32: 0.5678,
         slot: BytesFirstSlot { label: "L".into(), tag: "t".into() },
     };
-    let (sk, sb) = wire::encode_state("sf", &sf_val).unwrap();
+    let (pk, pb) = wire::encode_state("sf_prec", &prec_val).unwrap();
     mem.put_state_raw(
-        Address { provider: provider(), schema: SchemaId::new(SchemaFirstDoc::SCHEMA_NAME), key: RecordKey::new(sk) },
-        sb,
+        Address { provider: provider(), schema: SchemaId::new(SchemaFirstDoc::SCHEMA_NAME), key: RecordKey::new(pk) },
+        pb,
         &wire::schema_members::<SchemaFirstDoc>(),
     );
 
@@ -914,6 +985,25 @@ fn e2e_unedited_float_capture_and_reply_effects() {
     core.show(provider(), RecordKey::new(surface.surface_key()));
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
+    let rendered_texts: Vec<&str> = f0
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rendered_texts.iter().filter(|&&t| t == "1.50").count(),
+        2,
+        "default f64/f32 1.5 must render as \"1.50\": {rendered_texts:?}"
+    );
+    assert!(
+        !rendered_texts.iter().any(|t| t.contains("1.5000000")),
+        "default float precision must not pad trailing zeros: {rendered_texts:?}"
+    );
+    assert!(rendered_texts.contains(&"0.1234"), "expected .precision(4) 0.1234, got {rendered_texts:?}");
+    assert!(rendered_texts.contains(&"0.5678"), "expected #[thing(precision = 4)] 0.5678, got {rendered_texts:?}");
 
     let Node::Box(root) = &surface.document().root else { panic!("root") };
     let find_btn = |cmd_id: &thing_contract::CommandId| -> NodeId {
@@ -929,19 +1019,28 @@ fn e2e_unedited_float_capture_and_reply_effects() {
     };
 
     let mut ctx = Ctx::default();
-    core.activate(
-        Activation { node: find_btn(cap_cmd.unwrap().id()), kind: ActivationKind::Press },
-        Timestamp(20),
-        Ports { state: &mut mem, ids: &mut ids },
-    );
-    let f1 = core.frame(FrameInput { now: Timestamp(20), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
-    assert_eq!(f1.outbound.len(), 1);
-    let (_, cap_inv_bytes) = wire::encode_invocation(&f1.outbound[0]).unwrap();
-    let (_, cap_res_bytes) = surface.handle_invocation_wire(&mut ctx, &cap_inv_bytes).unwrap();
-    assert!(matches!(wire::decode_result(&cap_res_bytes).unwrap().outcome(), Outcome::Completed(_)));
-    assert_eq!(ctx.captured.len(), 1);
-    assert!((ctx.captured[0].0 - 0.1234).abs() < 1e-12, "expected 0.1234, got {}", ctx.captured[0].0);
-    assert!((ctx.captured[0].1 - 0.5678).abs() < 1e-6, "expected 0.5678, got {}", ctx.captured[0].1);
+    for (ts, btn_cmd) in [(20, default_cap_cmd.unwrap()), (25, prec_cap_cmd.unwrap())] {
+        core.activate(
+            Activation { node: find_btn(btn_cmd.id()), kind: ActivationKind::Press },
+            Timestamp(ts),
+            Ports { state: &mut mem, ids: &mut ids },
+        );
+        let f = core.frame(FrameInput { now: Timestamp(ts), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+        assert_eq!(f.outbound.len(), 1);
+        let (_, cap_inv_bytes) = wire::encode_invocation(&f.outbound[0]).unwrap();
+        let (rk, cap_res_bytes) = surface.handle_invocation_wire(&mut ctx, &cap_inv_bytes).unwrap();
+        assert!(matches!(wire::decode_result(&cap_res_bytes).unwrap().outcome(), Outcome::Completed(_)));
+        mem.put_raw(
+            Address { provider: provider(), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(rk) },
+            cap_res_bytes,
+        );
+    }
+    assert_eq!(ctx.default_captured.len(), 1);
+    assert!((ctx.default_captured[0].0 - 1.5).abs() < 1e-12, "expected 1.5, got {}", ctx.default_captured[0].0);
+    assert!((ctx.default_captured[0].1 - 1.5).abs() < 1e-6, "expected 1.5, got {}", ctx.default_captured[0].1);
+    assert_eq!(ctx.prec_captured.len(), 1);
+    assert!((ctx.prec_captured[0].0 - 0.1234).abs() < 1e-12, "expected 0.1234, got {}", ctx.prec_captured[0].0);
+    assert!((ctx.prec_captured[0].1 - 0.5678).abs() < 1e-6, "expected 0.5678, got {}", ctx.prec_captured[0].1);
 
     // Trigger OpenSurface and OpenExternal through Core::frame -> zero MalformedResult diagnostics, real HostEffects!
     let mut all_effects = Vec::new();

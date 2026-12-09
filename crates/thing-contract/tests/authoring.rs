@@ -971,7 +971,7 @@ fn inspect_ordering_metadata_and_edits() {
         Node::Text(t) if matches!(
             &t.content,
             TextSource::Bound(b) if b.member.steps.len() == 2
-                && b.format == Some(Format::Number(NumberFormat::fixed(15)))
+                && b.format == Some(Format::Number(NumberFormat::fixed(2)))
         )
     ));
     let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected ref readonly inspect Box") };
@@ -998,7 +998,9 @@ fn inspect_ordering_metadata_and_edits() {
     let Node::Box(ro_flag_row) = &insp.children[6] else { panic!("expected Readonly Flag row Box") };
     assert!(matches!(
         &ro_flag_row.children[1],
-        Node::Text(t) if matches!(&t.common.visible, thing_contract::BoolSource::Bound(_))
+        Node::Text(t) if t.content == TextSource::Literal(thing_contract::TextLiteral { value: "[bool]".into() })
+            && t.style_token == TextToken::Placeholder.as_str()
+            && t.common.visible == thing_contract::BoolSource::Literal(thing_contract::BoolLiteral { value: true })
     ));
 
     let labels: Vec<&str> = insp
@@ -1551,21 +1553,77 @@ fn repeat_depth_enforced_in_root_one_two_and_three() {
     assert_eq!(calls, vec!["three:r/m/l"]);
 }
 
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, DeriveThingFields)]
+#[cultcache(type = "test.authoring.precision.v1", schema = "test.authoring.precision.v1")]
+struct PrecisionDoc {
+    #[cultcache(key = 0)]
+    default_f64: f64,
+    #[cultcache(key = 1)]
+    #[thing(precision = 4)]
+    fine_f64: f64,
+    #[cultcache(key = 2)]
+    #[thing(readonly, precision = 4)]
+    ro_fine_f32: f32,
+}
+
 #[test]
 fn float_text_input_preserves_precision_format() {
     let state = StateHandle::<AllInputsDoc>::new("all");
+    let pstate = StateHandle::<PrecisionDoc>::new("p");
     let surface = ProviderSurface::<()>::build(provider(), seg("fprec"), ver(1), "Float", |ui| {
-        ui.field(state.field(AllInputsDoc::FLOAT_32));
+        ui.column(|ui| {
+            ui.field(state.field(AllInputsDoc::FLOAT_32));
+            ui.field(state.field(AllInputsDoc::FLOAT_32).precision(4));
+            ui.field(pstate.field(PrecisionDoc::DEFAULT_F64));
+            ui.field(pstate.field(PrecisionDoc::FINE_F64));
+            ui.inspect_readonly(&pstate);
+        });
     });
-    let Node::TextInput(ti) = &surface.document().root else { panic!("TextInput") };
+    let Node::Box(col) = &surface.document().root else { panic!("col") };
+    let Node::TextInput(ti_default_32) = &col.children[0] else { panic!("TextInput 0") };
     assert_eq!(
-        ti.initial,
+        ti_default_32.initial,
         TextSource::Bound(thing_contract::Bind {
             source: thing_contract::StateSource::Record(state.record_ref()),
             member: MemberPath { steps: vec![MemberStep::Name(MemberName { name: "Float32".into() })] },
-            format: Some(Format::Number(NumberFormat::fixed(7))),
+            format: Some(Format::Number(NumberFormat::fixed(2))),
         })
     );
+    let Node::TextInput(ti_prec4_32) = &col.children[1] else { panic!("TextInput 1") };
+    assert_eq!(
+        ti_prec4_32.initial,
+        TextSource::Bound(thing_contract::Bind {
+            source: thing_contract::StateSource::Record(state.record_ref()),
+            member: MemberPath { steps: vec![MemberStep::Name(MemberName { name: "Float32".into() })] },
+            format: Some(Format::Number(NumberFormat::fixed(4))),
+        })
+    );
+    let Node::TextInput(ti_default_64) = &col.children[2] else { panic!("TextInput 2") };
+    assert!(matches!(
+        &ti_default_64.initial,
+        TextSource::Bound(b) if b.format == Some(Format::Number(NumberFormat::fixed(2)))
+    ));
+    let Node::TextInput(ti_attr_64) = &col.children[3] else { panic!("TextInput 3") };
+    assert!(matches!(
+        &ti_attr_64.initial,
+        TextSource::Bound(b) if b.format == Some(Format::Number(NumberFormat::fixed(4)))
+    ));
+    let Node::Box(insp) = &col.children[4] else { panic!("inspect Box") };
+    let Node::Box(row_default) = &insp.children[0] else { panic!("row 0") };
+    assert!(matches!(
+        &row_default.children[1],
+        Node::Text(t) if matches!(&t.content, TextSource::Bound(b) if b.format == Some(Format::Number(NumberFormat::fixed(2))))
+    ));
+    let Node::Box(row_fine) = &insp.children[1] else { panic!("row 1") };
+    assert!(matches!(
+        &row_fine.children[1],
+        Node::Text(t) if matches!(&t.content, TextSource::Bound(b) if b.format == Some(Format::Number(NumberFormat::fixed(4))))
+    ));
+    let Node::Box(row_ro_fine) = &insp.children[2] else { panic!("row 2") };
+    assert!(matches!(
+        &row_ro_fine.children[1],
+        Node::Text(t) if matches!(&t.content, TextSource::Bound(b) if b.format == Some(Format::Number(NumberFormat::fixed(4))))
+    ));
 }
 
 #[test]

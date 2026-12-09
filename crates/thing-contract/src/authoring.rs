@@ -293,6 +293,7 @@ pub struct FieldMeta {
     pub hidden: bool,
     pub order: i32,
     pub placeholder: Option<&'static str>,
+    pub precision: Option<u16>,
 }
 
 /// Typed compile-time witness for one field of `Doc` with Rust value type `T`.
@@ -449,6 +450,31 @@ impl<T: NumericField> BoundValue<T> {
     pub fn duration(self) -> FormattedBind {
         FormattedBind { bind: self.into_bind(Some(Format::Duration)) }
     }
+
+    /// Override the fixed-point decimal precision used when binding this field to a numeric
+    /// `TextInputNode` (via `ui.field` / `ui.field_on_change`).
+    ///
+    /// `thing-core` formats `Format::Number` as fixed-point (`format!("{scaled:.*}", precision)`),
+    /// defaulting to `2` decimals for `f32`/`f64` and `0` for integers. Call `.precision(n)` (or
+    /// set `#[thing(precision = n)]` on the struct field) when more decimals are needed.
+    pub fn precision(mut self, precision: u16) -> Self {
+        if let Some(ref mut meta) = self.meta {
+            meta.precision = Some(precision);
+        } else {
+            self.meta = Some(FieldMeta {
+                label: "",
+                range: None,
+                step: None,
+                multiline: false,
+                readonly: false,
+                hidden: false,
+                order: 0,
+                placeholder: None,
+                precision: Some(precision),
+            });
+        }
+        self
+    }
 }
 
 impl<T: TimestampField> BoundValue<T> {
@@ -534,8 +560,16 @@ impl BindText for &str {}
 impl BindText for Segment {}
 impl<T: BindText> BindText for Option<T> {}
 
-/// Numeric Rust field types that support [`BoundValue::format`] and [`BoundValue::duration`].
+/// Numeric Rust field types that support [`BoundValue::format`], [`BoundValue::precision`],
+/// and [`BoundValue::duration`].
 pub trait NumericField: Sized + 'static {
+    /// Default fixed-point decimal precision for `Format::Number` when neither
+    /// [`BoundValue::precision`] nor `#[thing(precision = N)]` is set.
+    ///
+    /// `thing-core` formats `Format::Number` as fixed-point (`format!("{scaled:.*}", precision)`),
+    /// so `f32` and `f64` default to `2` decimals (matching C# and TypeScript) while integers
+    /// default to `0`. Callers needing more decimals (such as high-precision unedited `TextInput`
+    /// captures) should set `.precision(n)` or `#[thing(precision = n)]`.
     const DEFAULT_PRECISION: u16;
     const IS_INTEGER: bool;
 }
@@ -552,8 +586,7 @@ macro_rules! impl_numeric_field {
 }
 
 impl_numeric_field!(0, true => i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, Count, Version, Seq);
-impl_numeric_field!(7, false => f32);
-impl_numeric_field!(15, false => f64);
+impl_numeric_field!(2, false => f32, f64);
 
 /// Field types accepted by `Format::Timestamp`.
 pub trait TimestampField {}
@@ -816,8 +849,9 @@ fn build_numeric_control(
     precision: u16,
     on_change: CommandRef,
 ) -> Node {
+    let resolved_precision = meta.and_then(|m| m.precision).unwrap_or(precision);
     if let Some((min, max)) = meta.and_then(|m| m.range) {
-        let step = meta.and_then(|m| m.step).unwrap_or(if precision == 0 { 1.0 } else { 0.1 });
+        let step = meta.and_then(|m| m.step).unwrap_or(if resolved_precision == 0 { 1.0 } else { 0.1 });
         return Node::Slider(SliderNode {
             common: default_common(node_id),
             min,
@@ -828,7 +862,7 @@ fn build_numeric_control(
         });
     }
     if bind.format.is_none() {
-        bind.format = Some(Format::Number(NumberFormat::fixed(precision)));
+        bind.format = Some(Format::Number(NumberFormat::fixed(resolved_precision)));
     }
     text_input_node(node_id, bind, meta, InputKind::Number, on_change)
 }
@@ -860,12 +894,13 @@ macro_rules! impl_numeric_input {
                     meta: FieldMeta,
                     slug: &str,
                 ) {
+                    let precision = meta.precision.unwrap_or(Self::DEFAULT_PRECISION);
                     emitter.emit_readonly_text(
                         source,
                         step,
                         meta,
                         slug,
-                        Some(Format::Number(NumberFormat::fixed(Self::DEFAULT_PRECISION))),
+                        Some(Format::Number(NumberFormat::fixed(precision))),
                     );
                 }
             }
@@ -1960,15 +1995,14 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
         self.ui.push_row(slug, meta.label, control);
     }
 
-    /// Emit a non-interactive read-only boolean row (bound via `visible` so `Want::Bool` holds
-    /// without emitting an interactive `ToggleNode` or registering `__thing.draft`).
-    pub fn emit_readonly_bool(&mut self, source: &StateSource, step: FieldStep, meta: FieldMeta, slug: &str) {
-        let bind = self.build_bind(source, step, None);
+    /// Emit a non-interactive read-only boolean row matching TS/C# (`[bool]` placeholder literal,
+    /// since `thing-core` `Want::Text` rejects `StateValue::Bool`).
+    pub fn emit_readonly_bool(&mut self, _source: &StateSource, _step: FieldStep, meta: FieldMeta, slug: &str) {
         let node_id = self.ui.next_node_id(&format!("ro_{slug}"));
         let control = Node::Text(TextNode {
-            common: NodeCommon { id: node_id, visible: BoolSource::Bound(bind), a11y_label: None },
-            content: text_lit("true"),
-            style_token: TextToken::Body.as_str().to_string(),
+            common: default_common(node_id),
+            content: text_lit("[bool]"),
+            style_token: TextToken::Placeholder.as_str().to_string(),
             wrap: false,
             max_lines: Some(Count::new(1).expect("1 >= 0")),
             selectable: true,
