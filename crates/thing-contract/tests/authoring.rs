@@ -349,7 +349,7 @@ fn lazy_draft_command_and_labeled_control_ids() {
         flag_handle = Some(h_flag);
 
         // InputHandle is Copy: reuse h_name across two buttons
-        ui.button_capturing("Preview", h_name, |_, name| {
+        ui.button_capturing("Preview", h_name, move |_, name| {
             if name.is_empty() { Reply::deny_node(h_name, "empty") } else { Reply::ok() }
         });
         submit_cmd = Some(ui.button_capturing(
@@ -874,6 +874,7 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
                     ],
                 );
             });
+            let r_ext = r.clone();
             ext_cmd = Some(ui.button_with(
                 ButtonOptions::new("Open")
                     .confirm("Continue?")
@@ -882,7 +883,7 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
                     .a11y_label("Open external")
                     .style_token(TextToken::Body),
                 (),
-                move |_, ()| Reply::open_external("https://example.com", &r),
+                move |_, ()| Reply::open_external("https://example.com", &r_ext),
             ));
             let h = ui.field(state.field(AuthoringDoc::DISPLAY_NAME));
             deny_cmd = Some(ui.button("DenyNode", move |_| Reply::deny_node(h, "bad input")));
