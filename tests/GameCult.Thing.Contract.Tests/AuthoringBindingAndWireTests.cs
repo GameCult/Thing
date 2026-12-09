@@ -462,4 +462,55 @@ public sealed class AuthoringBindingAndWireExtraTests
         Assert.That(((CollectionSourceMember)s.Collection(x => x.EquipArr).Source).Member.Steps[0], Is.TypeOf<MemberName>());
         Assert.That(((CollectionSourceMember)s.Collection(x => x.EquipRo).Source).Member.Steps[0], Is.TypeOf<MemberName>());
     }
+
+    [Test]
+    public void ThingWire_AllFiveContractNullGuards_AndProviderIds_AndFormatAssertions()
+    {
+        var wire = ThingWire.ForTypes(typeof(AllNumericDoc));
+        Assert.Throws<ArgumentNullException>(() => wire.EncodeComposition(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.DecodeComposition(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.EncodeInvocation(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.DecodeInvocation(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.EncodeResult(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.DecodeResult(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.EncodeAssetCatalog(null!));
+        Assert.Throws<ArgumentNullException>(() => wire.DecodeAssetCatalog(null!));
+        Assert.Throws<ArgumentException>(() => wire.EncodeState("   ", new AllNumericDoc()));
+        Assert.Throws<ArgumentNullException>(() => wire.EncodeState("k", (AllNumericDoc)null!));
+
+        var s = new StateHandle<AllNumericDoc>("all-1", "custom.provider");
+        Assert.That(s.Key, Is.EqualTo("all-1"));
+        Assert.That(s.ProviderId, Is.EqualTo("custom.provider"));
+        Assert.That(((StateRef)s.Source).Provider, Is.EqualTo("custom.provider"));
+
+        var outer = new AuthoringBindingAndWireTests.HeroProfile(
+            "Other", 1, 0, false, AuthoringBindingAndWireTests.HeroClass.Warrior,
+            new AuthoringBindingAndWireTests.HeroStats(1, 1, 1), Array.Empty<string>(),
+            ImmutableArray<AuthoringBindingAndWireTests.EquipmentItem>.Empty);
+        var state = new StateHandle<AuthoringBindingAndWireTests.HeroProfile>("hero-1");
+        Assert.Throws<ArgumentException>(() => state.Bind(_ => outer.Name));
+        Assert.Throws<ArgumentNullException>(() => state.Collection<AuthoringBindingAndWireTests.EquipmentItem>((System.Linq.Expressions.Expression<Func<AuthoringBindingAndWireTests.HeroProfile, ImmutableArray<AuthoringBindingAndWireTests.EquipmentItem>>>)null!));
+
+        // Verify Format values on BoundValueExtensions
+        var fmtB = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.B).Format(1, true, "pts")).ToTextSource()).Format!;
+        Assert.That((fmtB.Precision, fmtB.Percent, fmtB.Unit), Is.EqualTo((1, true, "pts")));
+        var fmtF = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.F).Format(3, false, "m")).ToTextSource()).Format!;
+        Assert.That((fmtF.Precision, fmtF.Percent, fmtF.Unit), Is.EqualTo((3, false, "m")));
+        var fmtD = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.D).Format(4, true, "%")).ToTextSource()).Format!;
+        Assert.That((fmtD.Precision, fmtD.Percent, fmtD.Unit), Is.EqualTo((4, true, "%")));
+        var fmtDec = (NumberFormat)((TextSourceBound)((UiText)s.Bind(x => x.Dec).Format(2, false, "$")).ToTextSource()).Format!;
+        Assert.That((fmtDec.Precision, fmtDec.Percent, fmtDec.Unit), Is.EqualTo((2, false, "$")));
+        var fmtAffix = (AffixFormat)((TextSourceBound)((UiText)s.Bind(x => x.Text).Format("[", "]")).ToTextSource()).Format!;
+        Assert.That((fmtAffix.Prefix, fmtAffix.Suffix), Is.EqualTo(("[", "]")));
+
+        Assert.Throws<ArgumentNullException>(() => { UiText _ = (string)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiText _ = (BoundValue<string>)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiText _ = (FormattedValue)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiBool _ = (BoundValue<bool>)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiNumber _ = (BoundValue<int>)null!; });
+        Assert.Throws<ArgumentNullException>(() => { UiSeries _ = (BoundValue<double[]>)null!; });
+        Assert.Throws<ArgumentNullException>(() => ((BoundValue<int>)null!).Format());
+        Assert.Throws<ArgumentNullException>(() => s.Bind(x => x.I).Format(null!));
+        Assert.Throws<ThingDomainException>(() => s.Bind(x => x.I).Format(-1));
+    }
 }

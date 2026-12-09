@@ -923,3 +923,159 @@ public sealed class AuthoringSurfaceCoverageTests
         }));
     }
 }
+
+public sealed class AuthoringSurfaceDeepAssertionTests
+{
+    public enum ULongEnum : ulong { One = 1, Big = 5000000000UL }
+    public enum SignedEnum : sbyte { Neg = -1, Zero = 0, Pos = 1 }
+
+    [CultDocument("game.test.enumkinds", "game.test.enumkinds.v1")]
+    [MessagePackObject]
+    public sealed class EnumKindsDoc
+    {
+        [Key(0)] public ULongEnum UEnum { get; set; }
+        [Key(1)] public SignedEnum SEnum { get; set; }
+        [Key(2)] public AuthoringBindingAndWireExtraTests.PermFlags Flags { get; set; }
+        [Key(3)] [CultInspectorTextArea] public string Notes { get; set; } = "";
+        [Key(4)] [CultInspectorRange(10, 50)] public int Meter { get; set; }
+    }
+
+    [Test]
+    public void DetailedNodeFields_CommandCallProps_AndProviderSurfaceMultiAndLeafRoots()
+    {
+        // Single non-box root node
+        var leafRoot = ProviderSurface.Define("p", "leaf", 0, "Leaf", ui => ui.Text("Only", TextToken.Text, wrap: false, maxLines: 2, selectable: true));
+        var leafText = (TextNode)leafRoot.Document.Root;
+        Assert.That(leafText.Common.Id, Is.EqualTo("text.0"));
+        Assert.That(leafText.Wrap, Is.False);
+        Assert.That(leafText.MaxLines, Is.EqualTo(2));
+        Assert.That(leafText.Selectable, Is.True);
+        Assert.That(leafRoot.Document.Version, Is.EqualTo(0));
+
+        // Multi-root auto-wrapped in "root" BoxNode + null/bad guards
+        var multiRoot = ProviderSurface.Define("p", "multi", 1, "Multi", ui =>
+        {
+            var s = ui.State<EnumKindsDoc>("ek");
+            ui.Text("A");
+            ui.Field(s.Bind(x => x.Notes), out var notesH);
+            ui.Field(s.Bind(x => x.Meter), out var meterH);
+            ui.Field(s.Bind(x => x.UEnum), out var uEnumH);
+            ui.Field(s.Bind(x => x.SEnum), out var sEnumH);
+            ui.Button("Confirm", uEnumH, (call, uVal) =>
+            {
+                Assert.That(call.Client, Is.EqualTo("c1"));
+                Assert.That(call.IssuedAt, Is.EqualTo("t1"));
+                Assert.That(call.Delegation, Is.EqualTo("del1"));
+                Assert.That(call.ItemKey, Is.Null);
+                return Reply.Pending($"{uVal}:{call.TryGet(sEnumH, out _)}");
+            }, enabled: false, confirm: "Confirm?");
+            _ = (notesH, meterH);
+        });
+
+        var multiBox = (BoxNode)multiRoot.Document.Root;
+        Assert.That(multiBox.Common.Id, Is.EqualTo("root"));
+        var notesInput = (TextInputNode)((BoxNode)multiBox.Children[1]).Children[1];
+        Assert.That(notesInput.Multiline, Is.True);
+        var meterSlider = (SliderNode)((BoxNode)multiBox.Children[2]).Children[1];
+        Assert.That((meterSlider.Min, meterSlider.Max), Is.EqualTo((10.0, 50.0)));
+        var confirmBtn = (ButtonNode)multiBox.Children[5];
+        Assert.That(((BoolLiteral)confirmBtn.Enabled).Value, Is.False);
+        var btnDecl = multiRoot.Document.Commands.Single(c => c.Confirm == "Confirm?");
+        Assert.That(btnDecl.Confirm, Is.EqualTo("Confirm?"));
+
+        var uInv = new CommandInvocation("i", multiRoot.Document.RecordKey, multiRoot.Document.Version, btnDecl.Id,
+            new RecordPayload("", Array.Empty<byte>()),
+            new[] { new CapturedInput("ek.UEnum", new ChoiceValue("5000000000")) },
+            "c1", "t1", "del1", confirmBtn.Common.Id, Array.Empty<string>());
+        var uRes = multiRoot.HandleInvocation(uInv, seq: 3);
+        Assert.That(uRes.Seq, Is.EqualTo(3));
+        Assert.That(((PendingOutcome)uRes.Outcome).Message, Is.EqualTo("Big:False"));
+
+        // Reply.Deny without target + handler throwing ThingDomainException + null invocation checks
+        var errSurface = ProviderSurface.Define("p", "err", 1, "Err", ui =>
+        {
+            ui.Column(c =>
+            {
+                c.Button("DenyNoTarget", _ => Reply.Deny("nope"), id: "d1");
+                c.Button("ThrowDomain", _ => throw new ThingDomainException("Slot", "bound"), id: "d2");
+            });
+        });
+        var denyRes = errSurface.HandleInvocation(new CommandInvocation("i", errSurface.Document.RecordKey, 1, "d1.activate",
+            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "d1", Array.Empty<string>()));
+        Assert.That(((DeniedOutcome)denyRes.Outcome).Node, Is.Null);
+        var throwRes = errSurface.HandleInvocation(new CommandInvocation("i", errSurface.Document.RecordKey, 1, "d2.activate",
+            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "d2", Array.Empty<string>()));
+        Assert.That(throwRes.Outcome, Is.TypeOf<FailedOutcome>());
+
+        Assert.Throws<ArgumentNullException>(() => errSurface.HandleInvocation(null!));
+        Assert.Throws<ThingDomainException>(() => errSurface.HandleInvocation(denyRes.InvocationId == "i" ? new CommandInvocation("i", errSurface.Document.RecordKey, 1, "d1.activate", new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "d1", Array.Empty<string>()) : null!, seq: 0));
+        Assert.Throws<ArgumentNullException>(() => errSurface.HandleInvocationWire(null!));
+    }
+
+    [Test]
+    public void DetailAssertions_OnCardsSectionsImagesPlotsEmbedsStdNodesAndHandles()
+    {
+        NodeHandle? handleBeforeBuild = null;
+        CommandHandle? cmdBeforeBuild = null;
+
+        var surface = ProviderSurface.Define("p", "details", 1, "Details", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            cmdBeforeBuild = ui.Command("my-cmd", _ => Reply.Complete());
+            Assert.That(cmdBeforeBuild.Id, Is.EqualTo("my-cmd"));
+
+            ui.Column(col =>
+            {
+                handleBeforeBuild = col.Text("pre");
+                Assert.Throws<InvalidOperationException>(() => _ = handleBeforeBuild.Id);
+
+                col.Card(c => c.Text("inside"), id: "my-card");
+                col.Section("My Sec", sec => sec.Text("body"), id: "my-sec");
+                col.Image("cat", "logo", "Logo Alt", new ImageFitCover(), id: "my-img");
+                col.Plot(s.Bind(x => x.History), new PlotMarkBar(), xMin: 0, xMax: 10, yMin: -1, yMax: 1, id: "my-plot");
+                col.Embed("web", "frame-1", 640, 480, id: "my-embed");
+                col.StdStat("Level", s.Bind(x => x.Age).Format(0), id: "my-stat");
+                col.StdCard("Std Card", body => body.Text("slot-child"), id: "my-std-card");
+                col.Spacer(Dim.Px(16), grow: 0.5, id: "my-spacer");
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        Assert.That(handleBeforeBuild!.Id, Is.EqualTo("root/text.0"));
+
+        var card = (BoxNode)root.Children[1];
+        Assert.That(((ThemeToken)card.Paint.Background!).Name, Is.EqualTo("thing.surface"));
+        Assert.That(card.Paint.Radius, Is.EqualTo(6.0));
+        Assert.That(card.Role, Is.TypeOf<RoleRegion>());
+
+        var sec = (BoxNode)root.Children[2];
+        Assert.That(((TextNode)sec.Children[0]).StyleToken, Is.EqualTo("title"));
+        Assert.That(((TextLiteral)((TextNode)sec.Children[0]).Content).Value, Is.EqualTo("My Sec"));
+
+        var img = (ImageNode)root.Children[3];
+        Assert.That((img.Catalog, img.Asset), Is.EqualTo(("cat", "logo")));
+        Assert.That(img.Fit, Is.TypeOf<ImageFitCover>());
+        Assert.That(((TextLiteral)img.Alt).Value, Is.EqualTo("Logo Alt"));
+
+        var plot = (PlotNode)root.Children[4];
+        Assert.That(plot.Mark, Is.TypeOf<PlotMarkBar>());
+        Assert.That((plot.XMin, plot.XMax, plot.YMin, plot.YMax), Is.EqualTo((0.0, 10.0, -1.0, 1.0)));
+
+        var embed = (EmbedNode)root.Children[5];
+        Assert.That((embed.SlotKind, embed.SlotId, embed.Width, embed.Height), Is.EqualTo(("web", "frame-1", 640.0, 480.0)));
+
+        var stat = (UseNode)root.Children[6];
+        Assert.That((stat.Composition.Publisher, stat.Composition.Name, stat.Composition.Version), Is.EqualTo(("thing.std", "stat", 1L)));
+        Assert.That(stat.Args, Has.Length.EqualTo(2));
+
+        var stdCard = (UseNode)root.Children[7];
+        Assert.That((stdCard.Composition.Publisher, stdCard.Composition.Name, stdCard.Composition.Version), Is.EqualTo(("thing.std", "card", 1L)));
+        Assert.That(((SlotArg)stdCard.Args[1].Value).Nodes[0].Id(), Is.Not.Empty);
+        Assert.That(((TextLiteral)((TextNode)((SlotArg)stdCard.Args[1].Value).Nodes[0]).Content).Value, Is.EqualTo("slot-child"));
+
+        var spacer = (BoxNode)root.Children[8];
+        Assert.That(spacer.Style.Grow, Is.EqualTo(0.5));
+        Assert.That(spacer.Style.Shrink, Is.EqualTo(0.0));
+        Assert.That(((DimensionPx)spacer.Style.Size.Width).Value, Is.EqualTo(16.0));
+    }
+}

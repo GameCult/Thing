@@ -377,4 +377,43 @@ public sealed class AuthoringInspectorExtraTests
         var primVal = (TextNode)((BoxNode)repeatSection.Children[0]).Children[1];
         Assert.That(((TextSourceBound)primVal.Content).Member.Steps, Is.Empty);
     }
+
+    [Test]
+    public void Inspect_RepeatItemLiveOnChange_AndCamelCaseEdgeCases()
+    {
+        var edits = new List<string>();
+        var surface = ProviderSurface.Define("game.insp", "itemlive", 1, "Item Live", ui =>
+        {
+            var docs = ui.Records<AuthoringInspectorTests.MutableInspectorDoc>("m:");
+            ui.Repeat(docs, d => d.Name, (rowUi, item) =>
+            {
+                rowUi.Inspect(item, (_, change) =>
+                {
+                    edits.Add($"{change.MemberName}={change.Value}");
+                    return Reply.Complete();
+                });
+            });
+        });
+
+        var repeat = (RepeatNode)surface.Document.Root;
+        var box = (BoxNode)repeat.Template;
+        var powerRow = (BoxNode)box.Children[0];
+        var slider = (SliderNode)powerRow.Children[1];
+        var cmdId = ((CommandIdRef)slider.Commit).Id;
+
+        var res = surface.HandleInvocation(new CommandInvocation(
+            "inv-i",
+            surface.Document.RecordKey,
+            surface.Document.Version,
+            cmdId,
+            new RecordPayload("", Array.Empty<byte>()),
+            new[] { new CapturedInput(slider.Common.Id, new NumberValue(77)) },
+            "c",
+            "t",
+            null,
+            slider.Common.Id,
+            new[] { "row-a" }));
+        Assert.That(res.Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(edits, Is.EqualTo(new[] { "Power=77" }));
+    }
 }
