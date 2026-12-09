@@ -847,7 +847,8 @@ fn inspect_ordering_metadata_and_edits() {
             Reply::ok()
         });
         ui.inspect_readonly(&nested);
-        ui.inspect_readonly(nested);
+        let nested_ref = &nested;
+        ui.inspect_readonly(&nested_ref);
     });
 
     // Find the first inspect Box and verify order: retry_count (order 1), display_name (order 2),
@@ -872,19 +873,19 @@ fn inspect_ordering_metadata_and_edits() {
             && matches!(
                 &t.content,
                 TextSource::Bound(b) if b.member.steps.len() == 2
-                    && matches!(&b.member.steps[0], MemberStep::Name(n) if n == "Nested")
+                    && matches!(&b.member.steps[0], MemberStep::Name(n) if n.as_str() == "Nested")
             )
     ));
     let Node::Box(ro_row_1) = &ro_insp.children[1] else { panic!("expected ro_row_1 Box") };
     assert!(matches!(&ro_row_1.children[1], Node::Toggle(_)));
-    let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected by-value readonly inspect Box") };
+    let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected ref readonly inspect Box") };
     let Node::Box(ro_val_0) = &ro_insp_val.children[0] else { panic!("expected ro_val_0 Box") };
     assert!(matches!(
         &ro_val_0.children[1],
         Node::Text(t) if matches!(
             &t.content,
             TextSource::Bound(b) if b.member.steps.len() == 2
-                && matches!(&b.member.steps[0], MemberStep::Name(n) if n == "Nested")
+                && matches!(&b.member.steps[0], MemberStep::Name(n) if n.as_str() == "Nested")
         )
     ));
 
@@ -1202,12 +1203,12 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     }
 
     let modal_dismiss_id = all_nodes.iter().find_map(|n| match n {
-        Node::Overlay(o) if o.modal => match &o.on_dismiss {
-            Some(CommandRef::Id(id)) => Some(id.id.clone()),
+        Node::Overlay(o) if o.modal => match &o.dismiss {
+            CommandRef::Id(id) => Some(id.id.clone()),
             _ => None,
         },
         _ => None,
-    }).expect("expected modal Overlay with on_dismiss command");
+    }).expect("expected modal Overlay with dismiss command");
     assert!(matches!(
         surface.handle(&make_invocation(surface.document(), ver(1), &modal_dismiss_id, vec![], vec![])).outcome(),
         Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:other.main")
