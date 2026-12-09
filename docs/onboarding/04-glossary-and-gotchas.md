@@ -64,7 +64,7 @@ Thing never coerces integers, floats, or booleans into strings automatically. If
 ### 8. State bindings fail with `BindMemberMissing` or `DecodeRefused` (`no member rows`)
 Provider state records travel on the wire as positional MessagePack arrays. To map slot numbers back to field names:
 - Call `thing_host_register_schema` (or pass `&[SchemaCatalogMember]` to `RecordStore::admit_state`) before admitting provider state bytes.
-- Check exact casing on `MemberName`. Note that Rust's `#[derive(DatabaseEntry)]` publishes `snake_case` field names into the schema catalog in `PascalCase` (`pub user_name: String` becomes `"UserName"`). Using `#[derive(ThingFields)]` in Rust (`thing-contract-derive`), `StateHandle.Bind` AST lambdas in C#, or `StateHandle.bind` in TypeScript resolves these catalog names and nested `MemberIndex` slots automatically.
+- Check exact casing on `MemberName`. Note that Rust's `#[derive(DatabaseEntry)]` publishes `snake_case` field names into the schema catalog in `PascalCase` (`pub user_name: String` becomes `"UserName"`). Using `#[derive(ThingFields)]` in Rust (`thing_contract::ThingFields`, re-exported from `thing-contract-derive`), `StateHandle.Bind` member expressions in C#, or `StateHandle.bind` in TypeScript resolves these catalog names and nested `MemberIndex` slots automatically.
 - Verify your provider state type registers `TYPE == SCHEMA_NAME`.
 
 ### 9. `show` / `thing_host_show_surface` draws nothing at all

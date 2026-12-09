@@ -1,12 +1,12 @@
 # 2. Build a Provider
 
-A Thing **Provider** defines state types, lays out UI surfaces against those state records, and handles typed user commands. You can write providers in C# (`GameCult.Thing.Contract.Authoring`), Rust (`thing-contract` and `thing-contract-derive`), or TypeScript (`@gamecult/thing-contract/authoring`), sharing the same binary MessagePack wire format across all three runtimes.
+A Thing **Provider** defines state types, lays out UI surfaces against those state records, and handles typed user commands. You can write providers in C# (`GameCult.Thing.Contract.Authoring`), Rust (`thing-contract`, which re-exports derive macros from `thing-contract-derive`), or TypeScript (`@gamecult/thing-contract/authoring`), sharing the same binary MessagePack wire format across all three runtimes. See [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for project setup and `Cargo.toml` entries.
 
-## Quick start: a working panel in 20 lines
+## Quick start: defining and encoding a surface in 20 lines
 
-You define a plain state class or struct once, bind fields directly with compiler checking, and attach handlers to controls. `ProviderSurface` builds the retained tree, allocates deterministic node IDs, declares commands, and wires MessagePack serialization.
+You define a plain state class or struct once, bind fields directly with compiler checking, and attach handlers to controls. `ProviderSurface` builds the retained tree, allocates deterministic node IDs, declares commands, and encodes the surface record.
 
-Here is a complete C# provider surface with a bound heading, a text input, and a button that captures the edited text:
+Here is a minimal C# surface with a bound heading, a text input, and a button that captures the edited text:
 
 ```csharp
 using GameCult.Caching;
@@ -34,7 +34,7 @@ var surface = ProviderSurface.Define("game.audio", "status", 1, "Audio Status", 
 var (surfaceKey, surfaceBytes) = surface.EncodeSurface();
 ```
 
-`state.Bind(s => s.Preset)` checks the member name against the `CultDocument` schema, `col.Field(...)` creates a labeled row with a `TextInput` and returns an `InputHandle<string>`, and `col.Button(...)` receives `nextPreset` already unpacked as a `string`.
+`state.Bind(s => s.Preset)` checks the member name against the `CultDocument` schema, `col.Field(...)` creates a labeled row with a `TextInput` and returns an `InputHandle<string>`, and `col.Button(...)` receives `nextPreset` already unpacked as a `string`. `EncodeSurface()` produces the `SurfaceDocument` bytes for the host; pair this with `ThingWire.EncodeState`, schema registration, and `HandleInvocationWire` in [Commands, replies, and `ThingWire`](#commands-replies-and-thingwire) to feed live values and handle clicks.
 
 ## Walkthrough: an audio mixer panel
 
@@ -53,9 +53,17 @@ The examples below build the same `"game.audio.mixer"` screen in C#, Rust, and T
 
 Every Thing state record needs identical type and schema version strings (for example `"game.audio.mixer.v1"`), because `thing-state` resolves a record's field catalog from its CultCache entry type.
 
+### Record keys, `TContext`, and passive vs. live `Field` inputs
+
+The string passed to `ui.State<AudioMixerState>("main")` (C#), `StateHandle::<AudioMixerState>::new("main")` (Rust), or `ui.state(mixerDesc, "main")` (TypeScript) is the **state record key** Thing embeds in every binding on that screen. Pass that same key to `wire.EncodeState` (C#), `wire::encode_state` (Rust), or `ThingWire.encodeState` (TypeScript) so the host's store locates the record.
+
+`ProviderSurface<AudioStore>` holds no application data of its own: you pass your `AudioStore` into `HandleInvocation` on each incoming command, while `ui.State(...)` declares the read-only key and schema that UI nodes read from the wire. Stateless surfaces (`ProviderSurface.Define` in C#, `ProviderSurface.defineStateless` in TypeScript) omit the store context and pass only call metadata to callbacks.
+
+A `Field` that omits `onChange` is a **passive input**: Core keeps typed characters, slider drags, and selection picks in local drafts (exchanging an internal draft acknowledgement with `ProviderSurface`) until a button captures those values via `InputHandle`. A `Field` with an `onChange` callback invokes that handler immediately on each edit.
+
 ### C# (`GameCult.Thing.Contract.Authoring`)
 
-In C#, annotate your state class with `[CultDocument]` and `[MessagePackObject]`, and annotate any nested list item classes with `[MessagePackObject]` and integer `[Key(n)]` slots. Member selectors (`s => s.MasterVolume`, `b => b.Gain`) inspect the expression tree and reject unkeyed or `[IgnoreMember]` fields.
+In C#, annotate your state class with `[CultDocument]` and `[MessagePackObject]`, and annotate any nested list item classes with `[MessagePackObject]` and integer `[Key(n)]` slots. Member selectors (`s => s.MasterVolume`, `b => b.Gain`) inspect the expression tree and reject unkeyed or `[IgnoreMember]` fields. Callbacks on `ProviderSurface<AudioStore>` receive `(store, call, ...capturedValues)`, where `store` is your `AudioStore` and `call` (`CommandCall<AudioStore>`) carries metadata such as `call.ItemKey` inside `Repeat` rows (`_` discards unused metadata parameters).
 
 ```csharp
 using System.Collections.Immutable;
@@ -125,8 +133,7 @@ public static class MixerSurface
                 col.Field(mixer.Bind(s => s.Muted), (store, _, muted) =>
                 {
                     store.Mixer.Muted = muted;
-                    store.Version++;
-                    return Reply.Complete(sourceVersion: store.Version);
+                    return Reply.Complete();
                 }, label: "Muted");
 
                 col.Button(
@@ -176,8 +183,7 @@ public static class MixerSurface
                             }
 
                             target.Gain = 1.0;
-                            store.Version++;
-                            return Reply.Complete(sourceVersion: store.Version);
+                            return Reply.Complete();
                         });
                     });
                 });
@@ -188,11 +194,11 @@ public static class MixerSurface
 
 ### Rust (`thing_contract::authoring` and `thing-contract-derive`)
 
-Add `thing-contract`, `cultcache-rs`, and `serde = "1"` to `[dependencies]` in `Cargo.toml` (`#[derive(DatabaseEntry)]` and `#[derive(CultSlots)]` emit `serde::` trait implementations).
+Add `thing-contract`, `cultcache-rs`, and `serde = "1"` to `[dependencies]` in `Cargo.toml`—`thing-contract` re-exports `ThingFields` and `ThingChoice` from `thing-contract-derive`, while `cultcache-rs` macros emit `serde::` trait implementations (see [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for the exact snippet).
 
-In Rust, `#[derive(ThingFields)]` generates compile-time `FieldRef` constants (`AudioMixerState::PROFILE_NAME`, `AudioBus::GAIN`) matching the `PascalCase` names exported by `#[derive(DatabaseEntry)]` and the slot indexes on `#[derive(CultSlots)]` nested structs. `#[derive(ThingChoice)]` turns a unit enum into a closed wire-string choice type that serializes as `"System.String"` and renders as a `Select` dropdown.
+`#[derive(ThingFields)]` generates compile-time `FieldRef` constants (`AudioMixerState::PROFILE_NAME`, `AudioBus::GAIN`) matching the `PascalCase` names exported by `#[derive(DatabaseEntry)]` and the slot indexes on `#[derive(CultSlots)]` nested structs. `#[derive(ThingChoice)]` turns a unit enum into a closed wire-string choice type that renders as a `Select` dropdown.
 
-`InputHandle<T>` implements `Copy`, so you can pass handles into `button_with` and reuse them inside a `move` callback for `Reply::deny_node`.
+`InputHandle<T>` implements `Copy`, so you can pass handles into `button_with` and reuse them inside a `move` callback for `Reply::deny_node`. Handlers receive `&mut AudioStore` first: `field_on_change` takes `|store, value|`, captured buttons take `move |store, (captured_tuple...)|`, and `ui.repeat` button callbacks take `|store, key|` where `key: &str` is the current item key.
 
 ```rust
 use cultcache_rs::{CultSlots, DatabaseEntry};
@@ -243,7 +249,7 @@ struct AudioMixerState {
     output_mode: OutputMode,
 
     #[cultcache(key = 5)]
-    #[thing(no_inspect)]
+    #[thing(no_inspect)] // Vec<T> fields are skipped when auto-generating panels; see Inspect below.
     buses: Vec<AudioBus>,
 }
 
@@ -296,13 +302,10 @@ fn build_mixer_surface() -> Result<ProviderSurface<AudioStore>, DomainError> {
 
                 ui.row(|ui| {
                     ui.text("Muted");
+                    // field_on_change emits only the toggle control, so wrap it in ui.row with a label.
                     ui.field_on_change(mixer.field(AudioMixerState::MUTED), |store, muted| {
                         store.mixer.muted = muted;
-                        store.version += 1;
-                        let Ok(ver) = Version::new(store.version) else {
-                            return Reply::fail("Invalid state version");
-                        };
-                        Reply::completed(ver)
+                        Reply::ok()
                     });
                 });
 
@@ -338,11 +341,7 @@ fn build_mixer_surface() -> Result<ProviderSurface<AudioStore>, DomainError> {
                                 return Reply::fail("Unknown audio bus");
                             };
                             target.gain = 1.0;
-                            store.version += 1;
-                            let Ok(ver) = Version::new(store.version) else {
-                                return Reply::fail("Invalid state version");
-                            };
-                            Reply::completed(ver)
+                            Reply::ok()
                         });
                     });
                 });
@@ -354,7 +353,9 @@ fn build_mixer_surface() -> Result<ProviderSurface<AudioStore>, DomainError> {
 
 ### TypeScript (`@gamecult/thing-contract/authoring`)
 
-In TypeScript, define positional slots with `codecs.slots` from `@gamecult/cultcache-ts` and pass the descriptor to `defineDocumentType`. `ui.state(...)` checks field paths with `FieldPath<T>` and infers capture types in button handlers (`[name, volume, voices, mode]`) and `scope.itemKey` inside `ui.repeat(...)`.
+In TypeScript, define positional slots with `codecs.slots` from `@gamecult/cultcache-ts` and pass the descriptor to `defineDocumentType`. Setting `type`, `schemaName`, and `schemaId` to `"game.audio.mixer.v1"` keeps CultCache registration aligned with Thing's `Bind` targets, and `schema: { parse }` casts or validates decoded records (plug in a Zod schema for untrusted payloads). Because `cc.list(busCodec)` stores only the type tag `"Game.AudioBus"` in schema metadata, `ui.state(..., { nestedCodecs: { "Game.AudioBus": busCodec } })` supplies `AudioBus`'s slot layout for `Repeat` bindings.
+
+Callbacks on `ProviderSurface.define<AudioStore>` receive `store` first: uncaptured buttons pass `(store, scope)` (with `scope.itemKey` holding the `Repeat` row key), captured buttons pass `(store, [values...], scope)`, and `onChange` fields pass `(store, nextValue, scope)`.
 
 ```ts
 import { codecs as cc, defineDocumentType } from "@gamecult/cultcache-ts";
@@ -447,8 +448,7 @@ export function buildMixerSurface(): ProviderSurface<AudioStore> {
           label: "Muted",
           onChange: (store, checked: boolean) => {
             store.mixer.muted = checked;
-            store.version += 1;
-            return Reply.ok({ sourceVersion: store.version });
+            return Reply.ok();
           },
         });
 
@@ -483,8 +483,7 @@ export function buildMixerSurface(): ProviderSurface<AudioStore> {
                 return Reply.fail("Unknown audio bus");
               }
               target.gain = 1.0;
-              store.version += 1;
-              return Reply.ok({ sourceVersion: store.version });
+              return Reply.ok();
             });
           });
         });
@@ -561,13 +560,13 @@ var surface = ProviderSurface<AudioDeviceConfig>.Define("game.audio", "device", 
             }
             return Reply.Complete();
         });
-        insp.Members["Name"].WithId("device-name");
+        insp.Members["Name"].WithId("device-name"); // Pin a stable node ID for tests or external lookups
         col.Button("Refresh", (_, _) => Reply.Complete());
     });
 });
 ```
 
-Omit the `onChange` callback (`col.Inspect(device)`) to generate passive draft-backed inputs for writable properties while keeping `[CultInspectorReadOnly]` and get-only properties non-editable. Pass `includeGetOnlyEditable: true` if an immutable constructor-initialized class should still emit editable controls. Nested `[MessagePackObject]` properties expand recursively with `MemberIndex` bindings, and collection, union, `[Flags]`, or cyclic members render safe literal placeholders.
+Omit the `onChange` callback (`col.Inspect(device)`) to emit passive inputs (Core keeps edits in local drafts until a button captures them) while keeping `[CultInspectorReadOnly]` and get-only properties non-editable. Pass `includeGetOnlyEditable: true` if an immutable constructor-initialized class should still emit editable controls. Nested `[MessagePackObject]` properties expand recursively with `MemberIndex` bindings, and collection, union, `[Flags]`, or cyclic members render safe literal placeholders.
 
 ### Rust: `#[thing(...)]` attributes, `ui.inspect`, and `ui.inspect_readonly`
 
@@ -686,27 +685,30 @@ const surface = ProviderSurface.defineStateless(
           driverVersion: { label: "Driver", readOnly: true, order: 3 },
           internalGuid: { hidden: true },
         },
-        { id: "device-inspector" },
+        { id: "device-inspector", readOnly: true },
       );
-      col.button("Refresh", () => Reply.ok());
     });
   },
 );
 ```
 
-In TypeScript, `ui.inspect` produces passive draft-backed inputs by default, or a read-only panel when you pass `{ readOnly: true }`. Use `col.field(...)` when you want live `onChange` callbacks or `InputHandle` references for a button capture list.
+In TypeScript, `col.inspect` accepts `{ readOnly: true }` to emit a non-editable summary panel. Even when omitted, `col.inspect` does not attach `onChange` callbacks or return `InputHandle` references for a button capture list, so use `col.field(...)` whenever an editable TypeScript control needs to update application state.
 
 ## Commands, replies, and `ThingWire`
 
 ### Stateless `ProviderSurface` and dispatch guards
 
-`ProviderSurface<TContext>` / `ProviderSurface<Ctx>` holds the built `SurfaceDocument` and its handler map without owning your application state. You can construct a surface once at startup and pass `&mut store` / `store` into `handle_invocation` / `HandleInvocation` / `handleInvocation` on each incoming command.
+`ProviderSurface` holds the built `SurfaceDocument` and its command map as an immutable runtime object, separate from your application state. Construct a surface once at startup and pass your store into the dispatch method on each incoming command:
+
+- **C# (`ProviderSurface<TContext>`):** `surface.HandleInvocation(store, invocation)`
+- **Rust (`ProviderSurface<Ctx>`):** `surface.handle_invocation(&mut store, &invocation)`
+- **TypeScript (`ProviderSurface<TContext>`):** `await surface.handleInvocation(invocation, store)`
 
 Before your handler runs, `ProviderSurface` validates every incoming `CommandInvocation`:
 
 1. `surface_key` matches the surface's canonical `thing:surface:<providerId>.<label>` key.
 2. `surface_version` matches the built document's `version` (rejecting stale screens after a layout update).
-3. `command` matches a declared command on the surface (and answers internal passive-field draft acknowledgements automatically).
+3. `command` matches a declared command on the surface (and answers Core's internal draft-update notification for passive inputs automatically).
 4. `items` length matches the `Repeat` nesting depth where that control or button was attached.
 5. Captured inputs unpack into the exact static types expected by your `InputHandle<T>` arguments (returning `Denied` or `Failed` if malformed).
 
@@ -723,13 +725,34 @@ Handlers return a typed reply that lowers into `CommandResult` with `seq = 1` (o
 | Open surface | `Reply.OpenSurface("thing:surface:...")` | `Reply::open_surface("thing:surface:...")` | `Reply.openSurface("thing:surface:...")` |
 | Open external URL | `Reply.OpenExternal("https://...", resumeCmd)` | `Reply::open_external("https://...", &resume_cmd)` | `Reply.openExternal("https://...", resumeCmd)` |
 
-`OpenExternal` requires an absolute `http://` or `https://` URL without whitespace or control characters, and its `resume` command must be a `CommandHandle` declared on the same surface (`ui.command(...)` / `ui.Command(...)`). `OpenSurface` requires a `"thing:surface:..."` key.
+Passing `sourceVersion` (or calling `Reply::completed(ver)` in Rust) attaches an optional provider state revision stamp to `CommandResult` so hosts and logs can tell which store revision produced the reply; plain `Reply.Complete()`, `Reply::ok()`, and `Reply.ok()` omit it.
 
-When a Rust handler needs to send a non-terminal `Pending` reply at `seq = 1` followed asynchronously by a terminal result at `seq = 2`, build `CommandResult::pending(&inv, Seq::FIRST, ...)` and `CommandResult::completed(&inv, Seq::FIRST.next(), ...)` and encode with `wire::encode_result`.
+To return `OpenExternal`, declare a resume command handle first and pass it into the reply (`OpenExternal` requires an absolute `http://` or `https://` URL free of whitespace or control characters, and `OpenSurface` requires a `"thing:surface:..."` key):
 
-### Encoding and decoding with `ThingWire`
+```csharp
+// C# (ProviderSurface<AudioStore>)
+var authSurface = ProviderSurface<AudioStore>.Define("game.audio", "auth", 1, "Account", ui =>
+{
+    var finishLogin = ui.Command("resume", (store, _) =>
+    {
+        store.Version++;
+        return Reply.Complete(sourceVersion: store.Version);
+    });
+    ui.Button("Sign In", (_, _) => Reply.OpenExternal("https://example.com/auth", finishLogin));
+});
+```
 
-`ThingWire` (C# / TypeScript) and `thing_contract::wire` (Rust) handle CultCache registration and depth-checked MessagePack serialization so you do not have to configure `MessagePackSerializer`, `CultCache`, or `CultDocumentRegistry` manually:
+Rust uses `let finish_login = ui.command("resume", |store| ...);` with `Reply::open_external("https://example.com/auth", &finish_login)`. TypeScript uses `const finishLogin = ui.command("resume", (store, scope) => ...)` (or `(_, scope) => ...` on `defineStateless`) with `Reply.openExternal("https://example.com/auth", finishLogin)`.
+
+Handlers registered on `ProviderSurface` emit one `seq = 1` result per invocation. When a Rust provider needs to return a non-terminal `Pending` reply at `seq = 1` followed asynchronously by a terminal result at `seq = 2`, decode the incoming invocation bytes manually with `wire::decode_invocation(&incoming_bytes)?` to obtain `inv: CommandInvocation`, then encode `wire::encode_result(&CommandResult::pending(&inv, Seq::FIRST, "Working..."))?` followed later by `wire::encode_result(&CommandResult::completed(&inv, Seq::FIRST.next(), None, true, None))?`.
+
+### Provider lifecycle and `ThingWire`
+
+`ThingWire` (C# / TypeScript) and `thing_contract::wire` (Rust) wrap CultCache schema registration and depth-checked MessagePack encoding across the full provider lifecycle:
+
+1. **On startup:** Publish `(surfaceKey, surfaceBytes)` and your initial state `(stateKey, stateBytes)` using the same record key declared on your state handle. Also send your state type's schema name and `schemaMembers` catalog rows to the host so `thing-state` can map positional MessagePack array slots back to member names when resolving `Bind` paths.
+2. **On each incoming command:** Pass incoming `CommandInvocation` wire bytes to `HandleInvocationWire` (C#), `handle_invocation_wire` (Rust), or `await handleInvocationWire` (TypeScript), then send the resulting `(resultKey, resultBytes)` back to the host.
+3. **After every state mutation:** Re-encode and send the updated state bytes (`wire.EncodeState` in C#, `wire::encode_state` in Rust, or `ThingWire.encodeState` in TypeScript) alongside `(resultKey, resultBytes)`. Mutating your in-memory struct or object does not re-encode or push wire records automatically: if a handler returns `Reply.Complete` (`clearDrafts` defaults to `true`) while the host still holds old state bytes, Core clears the user's draft and the screen snaps back to the stale values.
 
 ```csharp
 // C#
@@ -737,26 +760,39 @@ var wire = ThingWire.ForTypes(typeof(AudioMixerState));
 var surface = MixerSurface.Build();
 var store = new AudioStore();
 
+// 1. On startup: send surface, initial state ("main"), and schema members to the host
 var (surfaceKey, surfaceBytes) = surface.EncodeSurface();
 var (stateKey, stateBytes) = wire.EncodeState("main", store.Mixer);
+var stateSchema = ThingWire.StateSchemaOf<AudioMixerState>();
 var stateMembers = wire.SchemaMembers<AudioMixerState>();
 
+// 2. On each incoming CommandInvocation: dispatch and reply
 var (resultKey, resultBytes) = surface.HandleInvocationWire(store, incomingInvocationBytes);
+
+// 3. After a handler mutates store.Mixer: re-encode and send updated state bytes
+(stateKey, stateBytes) = wire.EncodeState("main", store.Mixer);
 ```
 
 ```rust
 // Rust
+use cultcache_rs::DatabaseEntry;
 use thing_contract::wire;
 
 let surface = build_mixer_surface()?;
 let mut store = AudioStore::default();
 
+// 1. On startup: send surface, initial state ("main"), and schema members to the host
 let (surface_key, surface_bytes) = surface.encode_surface()?;
 let (state_key, state_bytes) = wire::encode_state("main", &store.mixer)?;
+let state_schema = AudioMixerState::SCHEMA_NAME;
 let state_members = wire::schema_members::<AudioMixerState>();
 
+// 2. On each incoming CommandInvocation: dispatch and reply
 let (result_key, result_bytes) =
     surface.handle_invocation_wire(&mut store, &incoming_invocation_bytes)?;
+
+// 3. After a handler mutates store.mixer: re-encode and send updated state bytes
+let (state_key, state_bytes) = wire::encode_state("main", &store.mixer)?;
 ```
 
 ```ts
@@ -764,23 +800,38 @@ let (result_key, result_bytes) =
 import { ThingWire } from "@gamecult/thing-contract/authoring";
 
 const surface = buildMixerSurface();
+
+// 1. On startup: send surface, initial state ("main"), and schema metadata to the host
 const encodedSurface = surface.encodeSurface();
-const encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
+let encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
 // encodedState carries { key, schema, bytes, members }
 
+// 2. On each incoming CommandInvocation: await handleInvocationWire(bytes, store)
 const reply = await surface.handleInvocationWire(incomingInvocationBytes, store);
 // Send reply.key ("thing:result:<invocationId>.1") and reply.bytes to the host.
+
+// 3. After a handler mutates store.mixer: re-encode and send updated state bytes
+encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
 ```
+
+**TypeScript argument order and async return:** C# (`HandleInvocationWire(store, bytes)`) and Rust (`handle_invocation_wire(&mut store, &bytes)`) pass the store first and return synchronously, while TypeScript reverses the argument order (`await surface.handleInvocationWire(incomingInvocationBytes, store)`) and returns a `Promise`.
 
 ## Practical gotchas and current limits
 
-- **Format numbers and booleans before placing them in text:** Thing never coerces integers, floats, or booleans into strings. Passing an unformatted numeric or boolean binding to a text node fails at compile time in Rust, C#, and TypeScript. Call `.format(...)` / `.Format(...)`, `.duration()` / `.formatDuration()` / `.FormatDuration()`, or `.timestamp()` / `.formatTimestamp()` / `.FormatTimestamp()` first.
-- **Float precision defaults to 2 fixed decimals:** `thing-core` renders `Format::Number` as fixed-point text. Integers default to `0` decimal places, and floats (`f32`/`f64`, `float`/`double`, `number`) default to `2`. Because a numeric `TextInput` seeds its initial editable text from that formatted string, an unedited float such as `0.1234` submits as `0.12` unless you pass explicit precision (`.precision(4)` or `#[thing(precision = 4)]` in Rust, `{ precision: 4 }` in TypeScript, or `.Format(precision: 4)` / `TextInput` with `NumberFormat` in C#).
-- **C# `decimal` serializes as text:** `MessagePack-CSharp` writes `System.Decimal` as a string on the wire (`StateValue::Text`). In C#, `decimal` properties bind directly as `UiText` and render as text-backed `TextInput` (`InputKindNumber` with `Format = null`) or readouts, even if `[CultInspectorRange]` is present, and reject `Slider` or `NumberFormat`.
-- **C# collection element identity (`ImmutableArray<T>` vs `List<T>`):** `GameCult.Caching` allows `ImmutableArray<T>` properties on `[CultDocument]` records without extra attributes. If you use `List<T>` (or mutable collection properties that `CultDocumentRegistry` classifies by element identity), annotate a string key property on `T` with `[CultElementId(nameof(T.Id))]` or `CultDocumentRegistry` throws at startup.
-- **Read-only inspect renders a literal placeholder for booleans:** Thing's `Format` union currently supports `Number`, `Duration`, `Timestamp`, and `Affix`, with no `Format::Bool` arm yet. Editable boolean fields render as `Toggle` controls, while read-only boolean fields in `Inspect` / `inspect_readonly` emit a literal placeholder (`"[bool]"` in Rust and TypeScript, `"<Label>: [read-only bool]"` in C#) so `thing-core` never hits `BindTypeMismatch`.
-- **Built-in text style tokens:** `Theme::std()` ships four text tokens: `Title` (`"title"`), `Body` (`"body"`), `Text` (`"thing.text"`), and `Placeholder` (`"thing.text.placeholder"`). Use `TextToken` (`ColorToken` for the 15 standard theme colors) unless your host registers custom token names on its `Theme`.
-- **When to bump `version`:** `Core` ignores a republished `SurfaceDocument` whose `version` is less than or equal to the version already loaded (`Code::StaleVersionIgnored`). Increment `version` when nodes, bindings, or declared commands change; push live value updates through state records (`wire.EncodeState` / `wire::encode_state` / `ThingWire.encodeState`).
+- **Format numbers and booleans before placing them in text:** Thing never converts integers, floats, or booleans into strings automatically. Passing an unformatted numeric or boolean binding to a text node fails at compile time in all three languages:
+
+  | Runtime | Number | Duration | Timestamp |
+  | --- | --- | --- | --- |
+  | C# | `.Format(...)` | `.FormatDuration()` | `.FormatTimestamp()` |
+  | Rust | `.format(NumberFormat::...)` | `.duration()` | `.timestamp()` |
+  | TypeScript | `.format({ ... })` | `.formatDuration()` | `.formatTimestamp()` |
+
+- **Float precision defaults to 2 fixed decimals:** Thing formats bound integers with `0` decimal places by default and floats (`f32`/`f64`, `float`/`double`, `number`) with `2`. Because a numeric `TextInput` seeds its editable draft from that formatted string, an unedited float such as `0.1234` submits as `0.12` unless you pass explicit precision (`.precision(4)` or `#[thing(precision = 4)]` in Rust, `{ precision: 4 }` in TypeScript, or `.Format(precision: 4)` / `TextInput` with `NumberFormat` in C#).
+- **C# `decimal` serializes as text:** `MessagePack-CSharp` writes `System.Decimal` as a wire string. In C#, `decimal` properties bind to text readouts and text-backed numeric inputs even when `[CultInspectorRange]` is present, and reject `Slider` or `NumberFormat`.
+- **C# collection element identity (`ImmutableArray<T>` vs `List<T>`):** `GameCult.Caching` accepts `ImmutableArray<T>` properties on `[CultDocument]` records with no extra attributes. If you expose `List<T>` on a state record, annotate a string key property on `T` with `[CultElementId(nameof(T.Id))]` or `CultDocumentRegistry` throws at startup.
+- **Read-only inspect renders a placeholder for booleans:** Thing's text formatters cover numbers, durations, timestamps, and affixes, with no boolean formatter yet. Editable boolean fields render as `Toggle` controls, while read-only boolean fields in auto-inspectors emit a literal placeholder (`"[bool]"` in Rust and TypeScript, `"<Label>: [read-only bool]"` in C#) so Thing Core avoids `BindTypeMismatch`.
+- **Built-in style tokens:** Thing's default theme provides four `TextToken` values (`Title` (`"title"`), `Body` (`"body"`), `Text` (`"thing.text"`), and `Placeholder` (`"thing.text.placeholder"`)) and 15 `ColorToken` values (`Surface`, `ControlFill`, `Error`, `Focus`, and 11 more UI tokens). Stick to `TextToken` and `ColorToken` unless your host registers custom theme token names.
+- **When to bump `version`:** Core ignores a republished `SurfaceDocument` whose `version` is less than or equal to the version already loaded (`Code::StaleVersionIgnored`). Increment `version` when nodes, bindings, or declared commands change; push live value updates through state records (`wire.EncodeState` in C#, `wire::encode_state` in Rust, `ThingWire.encodeState` in TypeScript).
 
 ## Under the hood: raw wire DTOs
 
@@ -791,4 +842,8 @@ If you are building bindings for another language, writing custom codegen, or as
 - TypeScript: [`packages/thing-contract/src/`](../../packages/thing-contract/src/)
 - Cross-runtime parity stores: [`tests/thing-contract-parity/`](../../tests/thing-contract-parity/)
 
-All five wire records enforce fixed key prefixes (`thing:surface:<providerId>.<label>`, `thing:composition:<publisher>.<name>.v<version>`, `thing:invocation:<invocationId>`, `thing:result:<invocationId>.<seq>`, `thing:asset_catalog:<providerId>.<catalogId>`), non-dotted `Segment` names, `Version >= 0`, `Count >= 0`, `Seq >= 1`, and a 256-container MessagePack nesting limit checked by CultCache on decode and encode.
+All five wire records enforce fixed formats and bounds:
+
+- **Record key prefixes:** `thing:surface:<providerId>.<label>`, `thing:composition:<publisher>.<name>.v<version>`, `thing:invocation:<invocationId>`, `thing:result:<invocationId>.<seq>`, and `thing:asset_catalog:<providerId>.<catalogId>`.
+- **Domain bounds:** non-dotted `Segment` names, `Version >= 0`, `Count >= 0`, `Seq >= 1`, and a 256-container MessagePack nesting limit checked by CultCache on decode and encode.
+- **Diagnostics and troubleshooting:** See [Glossary and Gotchas](04-glossary-and-gotchas.md) for wire rules and runtime diagnostic codes (`BindTypeMismatch`, `BindMemberMissing`, `Code::StaleVersionIgnored`).

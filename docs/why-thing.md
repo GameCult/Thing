@@ -18,7 +18,7 @@ Because Thing Core runs the exact same layout solver, text shaper, focus rules, 
 Thing is organized into five layers, from wire bytes at the top to your drawing code at the bottom:
 
 1. **`thing-contract` (Rust), `GameCult.Thing.Contract` (C#), and `@gamecult/thing-contract` (TypeScript):**
-   These packages define the shared wire format encoded in **MessagePack**—a compact binary format similar in purpose to JSON that packs struct fields into numbered array positions—and include the typed provider authoring APIs (`thing_contract::authoring` with `thing-contract-derive`, `GameCult.Thing.Contract.Authoring`, and `@gamecult/thing-contract/authoring`) with `ProviderSurface`, `ThingWire`, typed field bindings, and auto-inspectors. There are five record schemas:
+   These packages define the shared wire format encoded in **MessagePack**—a compact binary format similar in purpose to JSON that packs struct fields into numbered array positions. Each package also includes a typed provider authoring layer (`thing_contract::authoring` with derives re-exported from `thing-contract-derive`, `GameCult.Thing.Contract.Authoring`, and `@gamecult/thing-contract/authoring`). There are five record schemas:
    - `SurfaceDocument` (`gamecult.thing.surface.v1`): the UI tree of boxes, text, images, interactive controls, lists, overlays, charts, reusable slots, and declared commands (`CommandDecl`).
    - `CompositionDocument` (`gamecult.thing.composition.v1`): reusable parameterized UI subtrees referenced by `Use` nodes.
    - `CommandInvocation` (`gamecult.thing.command_invocation.v1`): a user action sent from a host to a provider.
