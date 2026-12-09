@@ -1455,6 +1455,7 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         var surface = ProviderSurface.Define("p", "repdepth", 1, "RepeatDepth", ui =>
         {
             var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>("ord:");
+            var sharedRowCmd = ui.Command("shared-row", _ => Reply.Complete());
             ui.Column(col =>
             {
                 col.Button("Top", _ =>
@@ -1468,6 +1469,7 @@ public sealed class AuthoringSurfaceDeepAssertionTests
                     rowUi.Column(rCol =>
                     {
                         rCol.Field(order.Bind(o => o.OrderId), out _);
+                        rCol.Button("Shared", sharedRowCmd);
                         rCol.Button("Row", _ =>
                         {
                             oneDeepRan = true;
@@ -1494,6 +1496,10 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         var topBad = surface.HandleInvocation(MakeInv("top.activate", "unexpected"));
         Assert.That(topRan, Is.False);
         Assert.That(topBad.Outcome, Is.TypeOf<FailedOutcome>());
+
+        // Top-level declared CommandHandle attached inside 1-deep Repeat requires Items.Length == 1
+        Assert.That(surface.HandleInvocation(MakeInv("shared-row")).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(surface.HandleInvocation(MakeInv("shared-row", "ord-1")).Outcome, Is.TypeOf<CompletedOutcome>());
 
         // 1-deep Repeat command rejects empty Items and too-deep Items
         var oneEmpty = surface.HandleInvocation(MakeInv("rowbtn.activate"));
@@ -1535,6 +1541,11 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         InputHandle<ushort>? usH = null;
         InputHandle<uint>? uiH = null;
         InputHandle<ulong>? ulH = null;
+        InputHandle<decimal>? decRH = null;
+        InputHandle<sbyte>? sbRH = null;
+        InputHandle<ushort>? usRH = null;
+        InputHandle<uint>? uiRH = null;
+        InputHandle<ulong>? ulRH = null;
 
         var surface = ProviderSurface<List<string>>.Define("p", "num11", 1, "Num11", ui =>
         {
@@ -1542,28 +1553,28 @@ public sealed class AuthoringSurfaceDeepAssertionTests
             ui.Column(col =>
             {
                 col.Field(s.Bind(x => x.Dec), out decH);
-                col.Field(s.Bind(x => x.Dec), (ctx, _, v) => { ctx.Add($"dec={v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, out _);
+                col.Field(s.Bind(x => x.Dec), (ctx, _, v) => { ctx.Add($"dec={v}"); return Reply.Complete(); }, id: "decLive");
+                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, out decRH);
                 col.Field(s.Bind(x => x.Dec), 0.0, 100.0, (ctx, _, v) => { ctx.Add($"decr={v}"); return Reply.Complete(); });
 
                 col.Field(s.Bind(x => x.Sb), out sbH);
-                col.Field(s.Bind(x => x.Sb), (ctx, _, v) => { ctx.Add($"sb={v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.Sb), -10, 10, out _);
+                col.Field(s.Bind(x => x.Sb), (ctx, _, v) => { ctx.Add($"sb={v}"); return Reply.Complete(); }, id: "sbLive");
+                col.Field(s.Bind(x => x.Sb), -10, 10, out sbRH);
                 col.Field(s.Bind(x => x.Sb), -10, 10, (ctx, _, v) => { ctx.Add($"sbr={v}"); return Reply.Complete(); });
 
                 col.Field(s.Bind(x => x.Us), out usH);
-                col.Field(s.Bind(x => x.Us), (ctx, _, v) => { ctx.Add($"us={v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.Us), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Us), (ctx, _, v) => { ctx.Add($"us={v}"); return Reply.Complete(); }, id: "usLive");
+                col.Field(s.Bind(x => x.Us), 0, 1000, out usRH);
                 col.Field(s.Bind(x => x.Us), 0, 1000, (ctx, _, v) => { ctx.Add($"usr={v}"); return Reply.Complete(); });
 
                 col.Field(s.Bind(x => x.Ui), out uiH);
-                col.Field(s.Bind(x => x.Ui), (ctx, _, v) => { ctx.Add($"ui={v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.Ui), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Ui), (ctx, _, v) => { ctx.Add($"ui={v}"); return Reply.Complete(); }, id: "uiLive");
+                col.Field(s.Bind(x => x.Ui), 0, 1000, out uiRH);
                 col.Field(s.Bind(x => x.Ui), 0, 1000, (ctx, _, v) => { ctx.Add($"uir={v}"); return Reply.Complete(); });
 
                 col.Field(s.Bind(x => x.Ul), out ulH);
-                col.Field(s.Bind(x => x.Ul), (ctx, _, v) => { ctx.Add($"ul={v}"); return Reply.Complete(); });
-                col.Field(s.Bind(x => x.Ul), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Ul), (ctx, _, v) => { ctx.Add($"ul={v}"); return Reply.Complete(); }, id: "ulLive");
+                col.Field(s.Bind(x => x.Ul), 0, 1000, out ulRH);
                 col.Field(s.Bind(x => x.Ul), 0, 1000, (ctx, _, v) => { ctx.Add($"ulr={v}"); return Reply.Complete(); });
 
                 col.Button("Submit", (ctx, call) =>
@@ -1573,6 +1584,8 @@ public sealed class AuthoringSurfaceDeepAssertionTests
                 }, id: "sub", captures: new NodeHandle[] { decH!, sbH!, usH!, uiH!, ulH! });
             });
         });
+
+        Assert.That(new[] { decRH!.Id, sbRH!.Id, usRH!.Id, uiRH!.Id, ulRH!.Id }, Has.All.Not.Null.And.Not.Empty);
 
         var root = (BoxNode)surface.Document.Root;
         var decInput = (TextInputNode)((BoxNode)root.Children[0]).Children[1];
@@ -1605,7 +1618,28 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(res.Outcome, Is.TypeOf<CompletedOutcome>());
         Assert.That(captured, Is.EqualTo(new[] { "btn=12.5:-42:65000:4000000000:9000000000000" }));
 
+        foreach (var (cid, nid, val) in new (string, string, double)[]
+        {
+            ("decLive.change", "decLive", 3.25),
+            ("sbLive.change", "sbLive", -7),
+            ("usLive.change", "usLive", 42),
+            ("uiLive.change", "uiLive", 99),
+            ("ulLive.change", "ulLive", 123),
+        })
+        {
+            var rLive = surface.HandleInvocation(captured, new CommandInvocation(
+                "i", surface.Document.RecordKey, 1, cid,
+                new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput(nid, new NumberValue(val)) },
+                "c", "t", null, nid, Array.Empty<string>()));
+            Assert.That(rLive.Outcome, Is.TypeOf<CompletedOutcome>(), cid);
+        }
+
         // Zero-context UiBuilder overloads + decimal/ulong overflow checks
+        InputHandle<decimal>? zDecRH = null;
+        InputHandle<sbyte>? zSbRH = null;
+        InputHandle<ushort>? zUsRH = null;
+        InputHandle<uint>? zUiRH = null;
+        InputHandle<ulong>? zUlRH = null;
         var zeroSurface = ProviderSurface.Define("p", "znum11", 1, "ZNum11", ui =>
         {
             var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("n");
@@ -1613,30 +1647,32 @@ public sealed class AuthoringSurfaceDeepAssertionTests
             {
                 col.Field(s.Bind(x => x.Dec), out _, id: "zdec");
                 col.Field(s.Bind(x => x.Dec), (_, v) => Reply.Pending(v.ToString(System.Globalization.CultureInfo.InvariantCulture)), id: "zdecLive");
-                col.Field(s.Bind(x => x.Dec), 0, 10, out _);
+                col.Field(s.Bind(x => x.Dec), 0, 10, out zDecRH);
                 col.Field(s.Bind(x => x.Dec), 0, 10, (_, _) => Reply.Complete());
 
                 col.Field(s.Bind(x => x.Sb), out _);
                 col.Field(s.Bind(x => x.Sb), (_, _) => Reply.Complete());
-                col.Field(s.Bind(x => x.Sb), -5, 5, out _);
+                col.Field(s.Bind(x => x.Sb), -5, 5, out zSbRH);
                 col.Field(s.Bind(x => x.Sb), -5, 5, (_, _) => Reply.Complete());
 
                 col.Field(s.Bind(x => x.Us), out _);
                 col.Field(s.Bind(x => x.Us), (_, _) => Reply.Complete());
-                col.Field(s.Bind(x => x.Us), 0, 5, out _);
+                col.Field(s.Bind(x => x.Us), 0, 5, out zUsRH);
                 col.Field(s.Bind(x => x.Us), 0, 5, (_, _) => Reply.Complete());
 
                 col.Field(s.Bind(x => x.Ui), out _);
                 col.Field(s.Bind(x => x.Ui), (_, _) => Reply.Complete());
-                col.Field(s.Bind(x => x.Ui), 0, 5, out _);
+                col.Field(s.Bind(x => x.Ui), 0, 5, out zUiRH);
                 col.Field(s.Bind(x => x.Ui), 0, 5, (_, _) => Reply.Complete());
 
                 col.Field(s.Bind(x => x.Ul), out _);
                 col.Field(s.Bind(x => x.Ul), (_, _) => Reply.Complete(), id: "zulLive");
-                col.Field(s.Bind(x => x.Ul), 0, 5, out _);
+                col.Field(s.Bind(x => x.Ul), 0, 5, out zUlRH);
                 col.Field(s.Bind(x => x.Ul), 0, 5, (_, _) => Reply.Complete());
             });
         });
+
+        Assert.That(new[] { zDecRH!.Id, zSbRH!.Id, zUsRH!.Id, zUiRH!.Id, zUlRH!.Id }, Has.All.Not.Null.And.Not.Empty);
 
         var decOverflow = zeroSurface.HandleInvocation(new CommandInvocation(
             "i", zeroSurface.Document.RecordKey, 1, "zdecLive.change",
