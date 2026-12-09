@@ -34,6 +34,6 @@ Try interacting with the screen:
 ## Reading order
 
 1. **[Mental Model](01-mental-model.md)** — plain definitions of Provider, Surface, State record, Host, Core, Draft, CommandInvocation, and CommandResult, traced through a complete form interaction.
-2. **[Build a Provider](02-build-a-provider.md)** — how to define state records, publish a `SurfaceDocument`, handle commands, and reply with `CommandResult` in Rust, C#, and TypeScript.
+2. **[Build a Provider](02-build-a-provider.md)** — how to define state records, build typed UI surfaces and auto-inspectors (`Inspect`), handle captured commands with `ProviderSurface`, and encode wire payloads with `ThingWire` in C#, Rust, and TypeScript.
 3. **[Build a Host](03-build-a-host.md)** — how to embed `thing-core` directly in Rust or call `thing-ffi` from C/C++/C#/game engines, draw all 9 `RenderCommand` shapes, forward input, and handle `Embed` rectangles.
 4. **[Glossary and Gotchas](04-glossary-and-gotchas.md)** — quick reference for every Thing term and explanations for common surprises when debugging your first integration.

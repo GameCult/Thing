@@ -10,7 +10,7 @@ Use this reference to look up Thing terms and diagnose common issues when writin
 | **Bind** | A reference attached to a node property pointing to a member path inside a provider's state record (`StateRef`) or inside the current `Repeat` item (`StateSource::Item`), optionally paired with a `Format`. |
 | **CommandDecl** | A command declaration inside a `SurfaceDocument` listing its `id`, `payload_schema`, captured input node IDs (`captures`), and optional user confirmation prompt (`confirm`). |
 | **CommandInvocation** | A typed request (`gamecult.thing.command_invocation.v1`) emitted in `FrameOutput.outbound` when a user activates a control. Carries a Core-minted UUID `invocation_id`, `command`, `captured` values, `source` node ID, and enclosing `Repeat` `items`. |
-| **CommandResult** | A provider's typed answer (`gamecult.thing.command_result.v1`) to an invocation, built via `pending`, `completed`, `denied`, or `failed` with a strictly positive `seq` (`>= 1`). |
+| **CommandResult** | A provider's typed answer (`gamecult.thing.command_result.v1`) to an invocation, built via `pending`, `completed`, `denied`, or `failed` (or the authoring `Reply` helpers) with a strictly positive `seq` (`>= 1`). |
 | **Composition (`CompositionDocument`)** | A reusable UI subtree (`gamecult.thing.composition.v1`) taking typed `ParamDecl` parameters and optional `SlotNode` child placeholders, expanded by `UseNode`. Two built-in compositions live under publisher `"thing.std"` (`stat` and `card`, version `1`). |
 | **Core (`thing-core`)** | The pure frame engine inside the host. Expands compositions, binds state, runs Taffy layout and Parley/cell text shaping, routes input, tracks drafts and invocations, and emits `RenderCommand`s. |
 | **Diagnostic** | A typed warning or error emitted in `FrameOutput.diagnostics` carrying a closed `Code` (`0..=26` in FFI), surface key, optional node ID, and detail text (never echoing user or state values). |
@@ -21,10 +21,12 @@ Use this reference to look up Thing terms and diagnose common issues when writin
 | **HostHints** | Per-frame flags from `Core::host_hints` (`wants_pointer`, `wants_keyboard`, `cursor_shape`) telling a host or game engine whether the UI wants pointer/keyboard events and which mouse cursor to display. |
 | **Metrics** | Measurement mode passed in `Config`: `Metrics::Pixels` (Parley text shaping in logical pixels, scaled by `scale`) or `Metrics::Cells` (Unicode column widths in monospace terminal cells). |
 | **Provider** | The service, daemon, or game module that publishes `SurfaceDocument`s and state records and answers `CommandInvocation`s with `CommandResult`s. |
+| **ProviderSurface** | The typed authoring builder (`GameCult.Thing.Contract.Authoring.ProviderSurface`, `thing_contract::authoring::ProviderSurface`, `@gamecult/thing-contract/authoring` `ProviderSurface`) that assembles a `SurfaceDocument`, generates deterministic node IDs, checks `surface_key`, `surface_version`, and `Repeat` depth, and dispatches incoming invocations to typed command callbacks. |
 | **RecordStore** | The in-memory `StatePort` implementation in `thing-state` (used directly or wrapped by `thing-ffi`) that decodes contract records and provider state records. |
 | **RenderCommand** | One of the 9 drawing primitives emitted in paint order by `Core::frame`: `FillRect`, `StrokeRect`, `Text`, `Image`, `ClipPush`, `ClipPop`, `Polyline`, `Polygon`, `Embed`. |
 | **StatePort** | The read-only trait Core uses to `read`, `list`, `subscribe`, `unsubscribe`, and `drain` state changes without knowing anything about sockets, disks, or threads. |
 | **Surface (`SurfaceDocument`)** | A provider's screen definition (`gamecult.thing.surface.v1`) holding a root `Node` tree and its `CommandDecl` list under key `thing:surface:<providerId>.<label>`. |
+| **ThingWire** | The provider wire helper (`ThingWire` in C# and TypeScript, `thing_contract::wire` in Rust) that wraps CultCache schema registration, state encoding, surface encoding, and depth-checked invocation/result codecs. |
 
 ## Troubleshooting: "If X happens, here is why"
 
@@ -57,12 +59,12 @@ In `RenderCommand::Text` (`Run::Glyphs`) and `THING_CMD_TEXT`, `origin` `(x, y)`
 `thing_host_frame` returns a pointer into internal vectors owned by `ThingHost`. Those arrays and every `ThingSpan` offset into `bytes_ptr` stay valid **only until the next mutating call on that `ThingHost`** (such as `thing_host_frame` or `thing_host_destroy`). Copy any `outbound` MessagePack bytes, `resume_bytes`, or diagnostic strings out before advancing to the next frame. (The same rule applies to `thing_host_confirming` pointers before calling `thing_host_confirm`.)
 
 ### 7. A bound `Text` node shows a red error outline (`Code::BindTypeMismatch`)
-Thing never coerces integers, floats, or booleans into strings automatically. If a `Text` node binds to a numeric field (like `Level: i64` or `Load: f64`), attach a `Format` to its `Bind` (`Format::Number`, `Format::Duration`, or `Format::Timestamp`).
+Thing never coerces integers, floats, or booleans into strings automatically. If a `Text` node binds to a numeric field (like `Level: i64` or `Load: f64`), attach a `Format` to its `Bind` (`Format::Number`, `Format::Duration`, or `Format::Timestamp`). The typed authoring APIs enforce this at compile time and reject unformatted numeric or boolean bindings on text sites.
 
 ### 8. State bindings fail with `BindMemberMissing` or `DecodeRefused` (`no member rows`)
 Provider state records travel on the wire as positional MessagePack arrays. To map slot numbers back to field names:
 - Call `thing_host_register_schema` (or pass `&[SchemaCatalogMember]` to `RecordStore::admit_state`) before admitting provider state bytes.
-- Check exact casing on `MemberName`. Note that Rust's `#[derive(DatabaseEntry)]` publishes `snake_case` field names into the schema catalog in `PascalCase` (`pub user_name: String` becomes `"UserName"`).
+- Check exact casing on `MemberName`. Note that Rust's `#[derive(DatabaseEntry)]` publishes `snake_case` field names into the schema catalog in `PascalCase` (`pub user_name: String` becomes `"UserName"`). Using `#[derive(ThingFields)]` in Rust (`thing-contract-derive`), `StateHandle.Bind` AST lambdas in C#, or `StateHandle.bind` in TypeScript resolves these catalog names and nested `MemberIndex` slots automatically.
 - Verify your provider state type registers `TYPE == SCHEMA_NAME`.
 
 ### 9. `show` / `thing_host_show_surface` draws nothing at all

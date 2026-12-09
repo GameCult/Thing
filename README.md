@@ -22,13 +22,14 @@ Use `Tab` and `Shift+Tab` to move focus, arrow keys or `Space`/`Enter` to intera
 
 ## Repository layout
 
-The repository's live workspace implements Thing across six Rust crates and two language contract packages.
+The repository's live workspace implements Thing across seven Rust crates and two language contract packages.
 
 ### Rust crates (`Cargo.toml`)
 
 | Crate | Path | What it does |
 | --- | --- | --- |
-| `thing-contract` | [`crates/thing-contract`](crates/thing-contract) | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain checks, key helpers, and golden binary test fixtures. |
+| `thing-contract` | [`crates/thing-contract`](crates/thing-contract) | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain checks, key helpers, the typed provider authoring API (`authoring`, `wire`), and golden binary test fixtures. |
+| `thing-contract-derive` | [`crates/thing-contract-derive`](crates/thing-contract-derive) | Procedural macros (`ThingFields` and `ThingChoice`) that generate typed field references, inspector metadata, and closed choice enums for Rust providers. |
 | `thing-core` | [`crates/thing-core`](crates/thing-core) | Pure frame engine: composition expansion, data binding, Flexbox/Grid layout via Taffy, pixel text shaping via Parley, terminal cell text breaking, input/IME/editing state, command lifecycle, and a 9-variant `RenderCommand` output list. |
 | `thing-state` | [`crates/thing-state`](crates/thing-state) | MessagePack decoder (`decode`) that maps positional provider records by schema member rows into `StateValue` trees, plus `RecordStore`, an in-memory `StatePort`. |
 | `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99 shared (dynamic) library (`cdylib`, [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h)) exposing isolated `ThingHost` instances with zero global mutable state. |
@@ -39,8 +40,8 @@ The repository's live workspace implements Thing across six Rust crates and two 
 
 Providers (the programs that publish screens and handle commands) can be written in Rust, C#, or TypeScript while sharing identical binary wire encoding:
 
-- **C# (`netstandard2.1`):** [`packages/GameCult.Thing.Contract`](packages/GameCult.Thing.Contract) (tests in [`tests/GameCult.Thing.Contract.Tests`](tests/GameCult.Thing.Contract.Tests))
-- **TypeScript:** [`packages/thing-contract`](packages/thing-contract) (`@gamecult/thing-contract`)
+- **C# (`netstandard2.1`):** [`packages/GameCult.Thing.Contract`](packages/GameCult.Thing.Contract) (wire types plus `GameCult.Thing.Contract.Authoring`; tests in [`tests/GameCult.Thing.Contract.Tests`](tests/GameCult.Thing.Contract.Tests))
+- **TypeScript:** [`packages/thing-contract`](packages/thing-contract) (`@gamecult/thing-contract` and `@gamecult/thing-contract/authoring`)
 - **Cross-runtime parity fixtures:** [`tests/thing-contract-parity`](tests/thing-contract-parity) stores `.cc` files (single-file MessagePack database archives) written by each language and read back by the other two.
 
 ### Other directories in this repository
@@ -55,8 +56,9 @@ When building or testing inside this repository, the C# and TypeScript packages 
 
 If you depend on Thing from a separate project:
 
-- **Rust (`Cargo.toml`):** Rust providers depend on `thing-contract` and `cultcache-rs`, while Rust hosts also depend on `thing-core` and `thing-state` (both sides import `cultcache_rs` directly for `CultCache`, `DatabaseEntry`, `SchemaCatalogMember`, and `decode_payload`):
+- **Rust (`Cargo.toml`):** Rust providers depend on `thing-contract` (plus `cultcache-rs` and `serde = "1"` for `#[derive(DatabaseEntry)]` and `#[derive(CultSlots)]`), while Rust hosts also depend on `thing-core` and `thing-state`:
   ```toml
+  serde = "1"
   thing-contract = { git = "https://github.com/GameCult/Thing.git" }
   thing-core = { git = "https://github.com/GameCult/Thing.git" }   # for Rust hosts
   thing-state = { git = "https://github.com/GameCult/Thing.git" }  # for Rust hosts
@@ -77,7 +79,7 @@ If you depend on Thing from a separate project:
 
 ### Rust workspace and C ABI library
 
-Run the full Rust test suite across all six crates:
+Run the full Rust test suite across all seven crates:
 
 ```sh
 cargo test --workspace --locked
@@ -95,7 +97,7 @@ cargo build -p thing-ffi --release --locked
 
 Both contract packages depend on a sibling checkout of `CultLib` next to this repository (`..\CultLib` by default).
 
-Run the C# contract tests (104 tests covering wire parity, domain refusals, and cross-runtime `.cc` stores):
+Run the C# contract tests (covering wire parity, typed authoring, domain refusals, and cross-runtime `.cc` stores):
 
 ```sh
 dotnet test tests/GameCult.Thing.Contract.Tests/GameCult.Thing.Contract.Tests.csproj
