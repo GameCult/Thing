@@ -344,9 +344,9 @@ public sealed class AuthoringBindingAndWireExtraTests
         [Key(25)] public List<long> LongList { get; set; } = new();
         [Key(26)] public ImmutableArray<long> LongImm { get; set; } = ImmutableArray<long>.Empty;
         [Key(27)] public IReadOnlyList<long> LongRo { get; set; } = Array.Empty<long>();
-        [Key(28)] public List<AuthoringBindingAndWireTests.EquipmentItem> EquipList { get; set; } = new();
-        [Key(29)] public AuthoringBindingAndWireTests.EquipmentItem[] EquipArr { get; set; } = Array.Empty<AuthoringBindingAndWireTests.EquipmentItem>();
-        [Key(30)] public IReadOnlyList<AuthoringBindingAndWireTests.EquipmentItem> EquipRo { get; set; } = Array.Empty<AuthoringBindingAndWireTests.EquipmentItem>();
+        [Key(28)] public List<string> EquipList { get; set; } = new();
+        [Key(29)] public string[] EquipArr { get; set; } = Array.Empty<string>();
+        [Key(30)] public IReadOnlyList<string> EquipRo { get; set; } = Array.Empty<string>();
         [Key(31)] public ByteEnum SmallEnum { get; set; }
         [Key(32)] public PermFlags Perms { get; set; }
     }
