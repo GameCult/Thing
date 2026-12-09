@@ -143,9 +143,18 @@ public static class Reply
         return new CommandReply((invocation, seq) => CommandResult.Pending(invocation, seq, message));
     }
 
+    private const string SurfaceKeyPrefix = "thing:surface:";
+
     public static CommandReply OpenSurface(string surfaceKey, long? sourceVersion = null, bool clearDrafts = true)
     {
         ThingDomain.Present(surfaceKey, nameof(surfaceKey));
+        if (!surfaceKey.StartsWith(SurfaceKeyPrefix, StringComparison.Ordinal)
+            || surfaceKey.Length == SurfaceKeyPrefix.Length
+            || string.IsNullOrWhiteSpace(surfaceKey.Substring(SurfaceKeyPrefix.Length)))
+        {
+            throw new ArgumentException($"Surface key must start with '{SurfaceKeyPrefix}' followed by a non-empty surface name.", nameof(surfaceKey));
+        }
+
         return new CommandReply((invocation, seq) =>
             CommandResult.Completed(invocation, seq, sourceVersion, clearDrafts, new OpenSurfaceEffect(surfaceKey)));
     }

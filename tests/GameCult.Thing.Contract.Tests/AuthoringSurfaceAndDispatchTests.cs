@@ -534,7 +534,6 @@ public sealed class AuthoringSurfaceAndDispatchTests
                 col.Text("B", TextToken.Body);
                 col.Text("X", TextToken.Text);
                 col.Text("P", TextToken.Placeholder);
-                col.Text("C", TextToken.Caption);
                 col.Text("U", TextToken.Custom("my.style"));
                 col.Overlay(ov => ov.Text("M"), _ => Reply.Complete(), modal: true);
             }, style);
@@ -548,9 +547,8 @@ public sealed class AuthoringSurfaceAndDispatchTests
         Assert.That(((TextNode)box.Children[1]).StyleToken, Is.EqualTo("body"));
         Assert.That(((TextNode)box.Children[2]).StyleToken, Is.EqualTo("thing.text"));
         Assert.That(((TextNode)box.Children[3]).StyleToken, Is.EqualTo("thing.text.placeholder"));
-        Assert.That(((TextNode)box.Children[4]).StyleToken, Is.EqualTo("caption"));
-        Assert.That(((TextNode)box.Children[5]).StyleToken, Is.EqualTo("my.style"));
-        Assert.That(((OverlayNode)box.Children[6]).Modal, Is.True);
+        Assert.That(((TextNode)box.Children[4]).StyleToken, Is.EqualTo("my.style"));
+        Assert.That(((OverlayNode)box.Children[5]).Modal, Is.True);
 
         Assert.That(((ThemeToken)(ColorRef)ColorToken.ControlText).Name, Is.EqualTo("thing.control.text"));
         Assert.That(((ThemeToken)(ColorRef)ColorToken.ControlFill).Name, Is.EqualTo("thing.control.fill"));
@@ -1378,5 +1376,274 @@ public sealed class AuthoringSurfaceDeepAssertionTests
     public sealed class CamelLabelDoc
     {
         [Key(0)] public CamelTestEnum Kind { get; set; }
+    }
+
+    [Test]
+    public void FieldVisible_AppliesToEnclosingRow_LeavingNoOrphanLabel()
+    {
+        InputHandle<string>? literalHidden = null;
+        InputHandle<bool>? boundHidden = null;
+        var surface = ProviderSurface.Define("p", "vis", 1, "Visibility", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            ui.Column(col =>
+            {
+                literalHidden = col.Field(s.Bind(x => x.Name), out _).Visible(false);
+                boundHidden = col.Field(s.Bind(x => x.Enabled), out _).Visible(s.Bind(x => x.Enabled));
+                col.Readout("Label", "Value").Visible(false);
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        var row0 = (BoxNode)root.Children[0];
+        Assert.That(row0.Common.Id, Is.EqualTo("f.Name.row"));
+        Assert.That(row0.Common.Visible, Is.TypeOf<BoolLiteral>());
+        Assert.That(((BoolLiteral)row0.Common.Visible).Value, Is.False);
+        Assert.That(((BoolLiteral)row0.Children[1].Common.Visible).Value, Is.True);
+
+        var row1 = (BoxNode)root.Children[1];
+        Assert.That(row1.Common.Id, Is.EqualTo("f.Enabled.row"));
+        var boundVis = (BoolSourceBound)row1.Common.Visible;
+        Assert.That(((MemberName)boundVis.Member.Steps[0]).Name, Is.EqualTo("Enabled"));
+
+        var row2 = (BoxNode)root.Children[2];
+        Assert.That(((BoolLiteral)row2.Common.Visible).Value, Is.False);
+
+        Assert.Throws<InvalidOperationException>(() => literalHidden!.Visible(true));
+        _ = boundHidden;
+    }
+
+    [Test]
+    public void ReadoutDefaultsToThemeStdBody_AndOpenSurfaceEnforcesPrefix()
+    {
+        var surface = ProviderSurface.Define("p", "readout", 1, "Readout", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            ui.Readout("Name", s.Bind(x => x.Name));
+        });
+
+        var row = (BoxNode)surface.Document.Root;
+        Assert.That(((TextNode)row.Children[0]).StyleToken, Is.EqualTo("body"));
+        Assert.That(((TextNode)row.Children[1]).StyleToken, Is.EqualTo("body"));
+
+        Assert.Throws<ThingDomainException>(() => Reply.OpenSurface(null!));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface(""));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface("   "));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface("bad-key-no-prefix"));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface("thing:surface:"));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface("thing:surface:   "));
+        Assert.Throws<ArgumentException>(() => Reply.OpenSurface("THING:surface:x"));
+
+        var ok = Reply.OpenSurface("thing:surface:p.next");
+        var inv = new CommandInvocation("i", surface.Document.RecordKey, 1, "cmd",
+            new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "src", Array.Empty<string>());
+        var res = ok.ToResult(inv, 1);
+        Assert.That(((OpenSurfaceEffect)((CompletedOutcome)res.Outcome).Effect!).Key, Is.EqualTo("thing:surface:p.next"));
+    }
+
+    [Test]
+    public void RepeatDispatch_RejectsMismatchedItemsDepthWithoutInvokingHandler()
+    {
+        var topRan = false;
+        var oneDeepRan = false;
+        var twoDeepRan = false;
+
+        var surface = ProviderSurface.Define("p", "repdepth", 1, "RepeatDepth", ui =>
+        {
+            var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>("ord:");
+            ui.Column(col =>
+            {
+                col.Button("Top", _ =>
+                {
+                    topRan = true;
+                    return Reply.Complete();
+                }, id: "top");
+
+                col.Repeat(orders, o => o.OrderId, (rowUi, order) =>
+                {
+                    rowUi.Column(rCol =>
+                    {
+                        rCol.Field(order.Bind(o => o.OrderId), out _);
+                        rCol.Button("Row", _ =>
+                        {
+                            oneDeepRan = true;
+                            return Reply.Complete();
+                        }, id: "rowbtn");
+                        rCol.Repeat(order.Collection(o => o.Lines), l => l.LineId, (lineUi, _) =>
+                        {
+                            lineUi.Button("Line", _ =>
+                            {
+                                twoDeepRan = true;
+                                return Reply.Complete();
+                            }, id: "linebtn");
+                        });
+                    });
+                });
+            });
+        });
+
+        CommandInvocation MakeInv(string cmdId, params string[] items) =>
+            new("i", surface.Document.RecordKey, 1, cmdId,
+                new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "src", items);
+
+        // Top-level command rejects non-empty Items
+        var topBad = surface.HandleInvocation(MakeInv("top.activate", "unexpected"));
+        Assert.That(topRan, Is.False);
+        Assert.That(topBad.Outcome, Is.TypeOf<FailedOutcome>());
+
+        // 1-deep Repeat command rejects empty Items and too-deep Items
+        var oneEmpty = surface.HandleInvocation(MakeInv("rowbtn.activate"));
+        var oneTooDeep = surface.HandleInvocation(MakeInv("rowbtn.activate", "ord-1", "extra"));
+        Assert.That(oneDeepRan, Is.False);
+        Assert.That(oneEmpty.Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(oneTooDeep.Outcome, Is.TypeOf<FailedOutcome>());
+
+        var oneOk = surface.HandleInvocation(MakeInv("rowbtn.activate", "ord-1"));
+        Assert.That(oneDeepRan, Is.True);
+        Assert.That(oneOk.Outcome, Is.TypeOf<CompletedOutcome>());
+
+        // 2-deep Repeat command rejects empty, 1-deep, and 3-deep Items
+        var twoEmpty = surface.HandleInvocation(MakeInv("linebtn.activate"));
+        var twoShallow = surface.HandleInvocation(MakeInv("linebtn.activate", "ord-1"));
+        var twoDeep = surface.HandleInvocation(MakeInv("linebtn.activate", "ord-1", "line-1", "extra"));
+        Assert.That(twoDeepRan, Is.False);
+        Assert.That(twoEmpty.Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(twoShallow.Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(twoDeep.Outcome, Is.TypeOf<FailedOutcome>());
+
+        var twoOk = surface.HandleInvocation(MakeInv("linebtn.activate", "ord-1", "line-1"));
+        Assert.That(twoDeepRan, Is.True);
+        Assert.That(twoOk.Outcome, Is.TypeOf<CompletedOutcome>());
+
+        // Form-only _thing.draft attached inside 1-deep Repeat accepts Items.Length == 1 and rejects empty/2-deep
+        var draftEmpty = surface.HandleInvocation(MakeInv("_thing.draft"));
+        Assert.That(draftEmpty.Outcome, Is.TypeOf<FailedOutcome>());
+        var draftOk = surface.HandleInvocation(MakeInv("_thing.draft", "ord-1"));
+        Assert.That(draftOk.Outcome, Is.TypeOf<CompletedOutcome>());
+    }
+
+    [Test]
+    public void NumericFieldOverloads_CoverDecimalAndUnsignedTypes_InBothBuilders()
+    {
+        var captured = new List<string>();
+        InputHandle<decimal>? decH = null;
+        InputHandle<sbyte>? sbH = null;
+        InputHandle<ushort>? usH = null;
+        InputHandle<uint>? uiH = null;
+        InputHandle<ulong>? ulH = null;
+
+        var surface = ProviderSurface<List<string>>.Define("p", "num11", 1, "Num11", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("n");
+            ui.Column(col =>
+            {
+                col.Field(s.Bind(x => x.Dec), out decH);
+                col.Field(s.Bind(x => x.Dec), (ctx, _, v) => { ctx.Add($"dec={v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, out _);
+                col.Field(s.Bind(x => x.Dec), 0.0, 100.0, (ctx, _, v) => { ctx.Add($"decr={v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.Sb), out sbH);
+                col.Field(s.Bind(x => x.Sb), (ctx, _, v) => { ctx.Add($"sb={v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Sb), -10, 10, out _);
+                col.Field(s.Bind(x => x.Sb), -10, 10, (ctx, _, v) => { ctx.Add($"sbr={v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.Us), out usH);
+                col.Field(s.Bind(x => x.Us), (ctx, _, v) => { ctx.Add($"us={v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Us), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Us), 0, 1000, (ctx, _, v) => { ctx.Add($"usr={v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.Ui), out uiH);
+                col.Field(s.Bind(x => x.Ui), (ctx, _, v) => { ctx.Add($"ui={v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Ui), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Ui), 0, 1000, (ctx, _, v) => { ctx.Add($"uir={v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.Ul), out ulH);
+                col.Field(s.Bind(x => x.Ul), (ctx, _, v) => { ctx.Add($"ul={v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Ul), 0, 1000, out _);
+                col.Field(s.Bind(x => x.Ul), 0, 1000, (ctx, _, v) => { ctx.Add($"ulr={v}"); return Reply.Complete(); });
+
+                col.Button("Submit", (ctx, call) =>
+                {
+                    ctx.Add($"btn={call.Get(decH!)}:{call.Get(sbH!)}:{call.Get(usH!)}:{call.Get(uiH!)}:{call.Get(ulH!)}");
+                    return Reply.Complete();
+                }, id: "sub", captures: new NodeHandle[] { decH!, sbH!, usH!, uiH!, ulH! });
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        var decInput = (TextInputNode)((BoxNode)root.Children[0]).Children[1];
+        Assert.That(decInput.InputKind, Is.TypeOf<InputKindNumber>());
+        Assert.That(((NumberFormat)((TextSourceBound)decInput.Initial).Format!).Precision, Is.EqualTo(2));
+
+        var decSlider = (SliderNode)((BoxNode)root.Children[2]).Children[1];
+        Assert.That(decSlider.Step, Is.EqualTo(0.01));
+
+        var ulInput = (TextInputNode)((BoxNode)root.Children[16]).Children[1];
+        Assert.That(((NumberFormat)((TextSourceBound)ulInput.Initial).Format!).Precision, Is.EqualTo(0));
+        var ulSlider = (SliderNode)((BoxNode)root.Children[18]).Children[1];
+        Assert.That(ulSlider.Step, Is.EqualTo(1.0));
+
+        var res = surface.HandleInvocation(captured, new CommandInvocation(
+            "i",
+            surface.Document.RecordKey,
+            1,
+            "sub.activate",
+            new RecordPayload("", Array.Empty<byte>()),
+            new[]
+            {
+                new CapturedInput(decH!.Id, new NumberValue(12.5)),
+                new CapturedInput(sbH!.Id, new NumberValue(-42)),
+                new CapturedInput(usH!.Id, new NumberValue(65000)),
+                new CapturedInput(uiH!.Id, new NumberValue(4000000000)),
+                new CapturedInput(ulH!.Id, new NumberValue(9000000000000)),
+            },
+            "c", "t", null, "sub", Array.Empty<string>()));
+        Assert.That(res.Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(captured, Is.EqualTo(new[] { "btn=12.5:-42:65000:4000000000:9000000000000" }));
+
+        // Zero-context UiBuilder overloads + decimal/ulong overflow checks
+        var zeroSurface = ProviderSurface.Define("p", "znum11", 1, "ZNum11", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("n");
+            ui.Column(col =>
+            {
+                col.Field(s.Bind(x => x.Dec), out _, id: "zdec");
+                col.Field(s.Bind(x => x.Dec), (_, v) => Reply.Pending(v.ToString(System.Globalization.CultureInfo.InvariantCulture)), id: "zdecLive");
+                col.Field(s.Bind(x => x.Dec), 0, 10, out _);
+                col.Field(s.Bind(x => x.Dec), 0, 10, (_, _) => Reply.Complete());
+
+                col.Field(s.Bind(x => x.Sb), out _);
+                col.Field(s.Bind(x => x.Sb), (_, _) => Reply.Complete());
+                col.Field(s.Bind(x => x.Sb), -5, 5, out _);
+                col.Field(s.Bind(x => x.Sb), -5, 5, (_, _) => Reply.Complete());
+
+                col.Field(s.Bind(x => x.Us), out _);
+                col.Field(s.Bind(x => x.Us), (_, _) => Reply.Complete());
+                col.Field(s.Bind(x => x.Us), 0, 5, out _);
+                col.Field(s.Bind(x => x.Us), 0, 5, (_, _) => Reply.Complete());
+
+                col.Field(s.Bind(x => x.Ui), out _);
+                col.Field(s.Bind(x => x.Ui), (_, _) => Reply.Complete());
+                col.Field(s.Bind(x => x.Ui), 0, 5, out _);
+                col.Field(s.Bind(x => x.Ui), 0, 5, (_, _) => Reply.Complete());
+
+                col.Field(s.Bind(x => x.Ul), out _);
+                col.Field(s.Bind(x => x.Ul), (_, _) => Reply.Complete(), id: "zulLive");
+                col.Field(s.Bind(x => x.Ul), 0, 5, out _);
+                col.Field(s.Bind(x => x.Ul), 0, 5, (_, _) => Reply.Complete());
+            });
+        });
+
+        var decOverflow = zeroSurface.HandleInvocation(new CommandInvocation(
+            "i", zeroSurface.Document.RecordKey, 1, "zdecLive.change",
+            new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput("zdecLive", new NumberValue(1e30)) },
+            "c", "t", null, "zdecLive", Array.Empty<string>()));
+        Assert.That(decOverflow.Outcome, Is.TypeOf<FailedOutcome>());
+
+        var ulOverflow = zeroSurface.HandleInvocation(new CommandInvocation(
+            "i", zeroSurface.Document.RecordKey, 1, "zulLive.change",
+            new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput("zulLive", new NumberValue(-1)) },
+            "c", "t", null, "zulLive", Array.Empty<string>()));
+        Assert.That(ulOverflow.Outcome, Is.TypeOf<FailedOutcome>());
     }
 }

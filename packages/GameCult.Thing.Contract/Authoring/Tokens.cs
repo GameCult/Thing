@@ -46,7 +46,7 @@ public sealed class ColorToken
     }
 }
 
-/// <summary>Typed text style token matching <c>Theme::std()</c> and <c>thing.std</c> text styles.</summary>
+/// <summary>Typed text style token matching <c>Theme::std()</c> text styles.</summary>
 public sealed class TextToken
 {
     private TextToken(string name)
@@ -61,7 +61,6 @@ public sealed class TextToken
     public static TextToken Body { get; } = new("body");
     public static TextToken Text { get; } = new("thing.text");
     public static TextToken Placeholder { get; } = new("thing.text.placeholder");
-    public static TextToken Caption { get; } = new("caption");
 
     public static TextToken Custom(string name) => new(name);
 

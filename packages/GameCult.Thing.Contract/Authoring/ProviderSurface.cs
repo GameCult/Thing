@@ -10,12 +10,24 @@ namespace GameCult.Thing.Contract.Authoring;
 /// </summary>
 public sealed class ProviderSurface<TContext>
 {
-    private readonly IReadOnlyDictionary<string, Func<object?, CommandInvocation, int, CommandResult>> _handlers;
+    private readonly struct CommandDispatchEntry
+    {
+        public CommandDispatchEntry(Func<object?, CommandInvocation, int, CommandResult> handler, HashSet<int> allowedRepeatDepths)
+        {
+            Handler = handler;
+            AllowedRepeatDepths = allowedRepeatDepths;
+        }
+
+        public Func<object?, CommandInvocation, int, CommandResult> Handler { get; }
+        public HashSet<int> AllowedRepeatDepths { get; }
+    }
+
+    private readonly IReadOnlyDictionary<string, CommandDispatchEntry> _handlers;
 
     private ProviderSurface(
         SurfaceDocument document,
         ThingWire wire,
-        IReadOnlyDictionary<string, Func<object?, CommandInvocation, int, CommandResult>> handlers)
+        IReadOnlyDictionary<string, CommandDispatchEntry> handlers)
     {
         Document = document ?? throw new ArgumentNullException(nameof(document));
         Wire = wire ?? throw new ArgumentNullException(nameof(wire));
@@ -69,7 +81,7 @@ public sealed class ProviderSurface<TContext>
         var root = rootSpec.BuildNode();
 
         var decls = new List<CommandDecl>(context.Commands.Count);
-        var handlers = new Dictionary<string, Func<object?, CommandInvocation, int, CommandResult>>(StringComparer.Ordinal);
+        var handlers = new Dictionary<string, CommandDispatchEntry>(StringComparer.Ordinal);
         foreach (var cmd in context.Commands)
         {
             var resolvedId = cmd.ResolvedId!;
@@ -80,7 +92,12 @@ public sealed class ProviderSurface<TContext>
             }
 
             decls.Add(new CommandDecl(resolvedId, string.Empty, captureIds, cmd.Confirm));
-            handlers[resolvedId] = cmd.Handler ?? throw new InvalidOperationException($"Command '{resolvedId}' has no registered handler.");
+            var allowedDepths = cmd.AttachedRepeatDepths.Count > 0
+                ? cmd.AttachedRepeatDepths
+                : new HashSet<int> { cmd.RepeatDepth };
+            handlers[resolvedId] = new CommandDispatchEntry(
+                cmd.Handler ?? throw new InvalidOperationException($"Command '{resolvedId}' has no registered handler."),
+                allowedDepths);
         }
 
         var document = new SurfaceDocument(providerId, label, version, title, root, decls);
@@ -109,14 +126,19 @@ public sealed class ProviderSurface<TContext>
             return CommandResult.Failed(invocation, seq, "surface_version mismatch");
         }
 
-        if (!_handlers.TryGetValue(invocation.Command, out var handler))
+        if (!_handlers.TryGetValue(invocation.Command, out var entry))
         {
             return CommandResult.Failed(invocation, seq, "unknown command");
         }
 
+        if (!entry.AllowedRepeatDepths.Contains(invocation.Items.Length))
+        {
+            return CommandResult.Failed(invocation, seq, "repeat items depth mismatch");
+        }
+
         try
         {
-            return handler(context, invocation, seq);
+            return entry.Handler(context, invocation, seq);
         }
         catch (ThingDomainException ex)
         {

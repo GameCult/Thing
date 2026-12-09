@@ -459,8 +459,30 @@ public sealed class AuthoringInspectorExtraTests
         var mutBox = (BoxNode)root.Children[1];
         var powerSlider = (SliderNode)((BoxNode)mutBox.Children[0]).Children[1];
         Assert.That(powerSlider.Step, Is.EqualTo(1.0));
-        var lockedVal = (TextNode)((BoxNode)mutBox.Children[3]).Children[1];
+        var lockedRow = (BoxNode)mutBox.Children[3];
+        Assert.That(((TextNode)lockedRow.Children[0]).StyleToken, Is.EqualTo("body"));
+        var lockedVal = (TextNode)lockedRow.Children[1];
         Assert.That(((NumberFormat)((TextSourceBound)lockedVal.Content).Format!).Precision, Is.EqualTo(0));
-        _ = mutHandle;
+        var readOnlyBool = (TextNode)mutBox.Children[4];
+        Assert.That(readOnlyBool.StyleToken, Is.EqualTo("thing.text.placeholder"));
+        Assert.That(((TextNode)selfBox.Children[1]).StyleToken, Is.EqualTo("thing.text.placeholder"));
+        Assert.Throws<InvalidOperationException>(() => mutHandle!.Members["Name"].Visible(false));
+    }
+
+    [Test]
+    public void Inspect_MemberVisible_HidesEnclosingRow()
+    {
+        InspectorHandle? handle = null;
+        var surface = ProviderSurface.Define("game.insp", "vis", 1, "Vis", ui =>
+        {
+            var mut = ui.State<AuthoringInspectorTests.MutableInspectorDoc>("mut");
+            handle = ui.Inspect(mut);
+            handle.Members["Name"].Visible(false);
+        });
+
+        var box = (BoxNode)surface.Document.Root;
+        // Order: Power (0), Bio (1), Name (2)
+        var nameRow = (BoxNode)box.Children[2];
+        Assert.That(((BoolLiteral)nameRow.Common.Visible).Value, Is.False);
     }
 }

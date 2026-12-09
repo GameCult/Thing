@@ -30,6 +30,7 @@ internal static class InspectorBuilder
     internal static InspectorHandle InspectState<TContext, T>(
         UiBuilder<TContext> ui,
         SurfaceBuildContext context,
+        int repeatDepth,
         List<NodeSpec> parentNodes,
         StateHandle<T> state,
         Func<TContext, CommandCall<TContext>, InspectChange, CommandReply>? onChange,
@@ -41,6 +42,7 @@ internal static class InspectorBuilder
         var model = ui.Wire.CreateInspectorModel();
         return BuildInspector(
             context,
+            repeatDepth,
             parentNodes,
             model,
             typeof(T),
@@ -54,6 +56,7 @@ internal static class InspectorBuilder
     internal static InspectorHandle InspectItem<TContext, TItem>(
         UiBuilder<TContext> ui,
         SurfaceBuildContext context,
+        int repeatDepth,
         List<NodeSpec> parentNodes,
         ItemStateHandle<TItem> item,
         Func<TContext, CommandCall<TContext>, InspectChange, CommandReply>? onChange,
@@ -68,6 +71,7 @@ internal static class InspectorBuilder
         var model = ui.Wire.CreateInspectorModel();
         return BuildInspector(
             context,
+            repeatDepth,
             parentNodes,
             model,
             typeof(TItem),
@@ -80,6 +84,7 @@ internal static class InspectorBuilder
 
     private static InspectorHandle BuildInspector<TContext>(
         SurfaceBuildContext context,
+        int repeatDepth,
         List<NodeSpec> parentNodes,
         CultInspectorModel model,
         Type rootType,
@@ -98,6 +103,7 @@ internal static class InspectorBuilder
         {
             EmitMembers(
                 context,
+                repeatDepth,
                 model,
                 rootShape.Members,
                 source,
@@ -116,6 +122,7 @@ internal static class InspectorBuilder
             var fallbackLabel = AuthoringLabels.SplitCamelCase(rootType.Name);
             EmitValue(
                 context,
+                repeatDepth,
                 model,
                 rootShape,
                 fallbackLabel,
@@ -139,6 +146,7 @@ internal static class InspectorBuilder
 
     private static void EmitMembers<TContext>(
         SurfaceBuildContext context,
+        int repeatDepth,
         CultInspectorModel model,
         IReadOnlyList<CultInspectorMember> members,
         StateSource source,
@@ -173,6 +181,7 @@ internal static class InspectorBuilder
 
             EmitValue(
                 context,
+                repeatDepth,
                 model,
                 shape,
                 label,
@@ -191,6 +200,7 @@ internal static class InspectorBuilder
 
     private static void EmitValue<TContext>(
         SurfaceBuildContext context,
+        int repeatDepth,
         CultInspectorModel model,
         CultInspectorShape shape,
         string label,
@@ -223,6 +233,7 @@ internal static class InspectorBuilder
                     var multiline = metadata.TextArea is not null;
                     AddEditableControl(
                         context,
+                        repeatDepth,
                         targetNodes,
                         memberHandles,
                         pathKey,
@@ -250,6 +261,7 @@ internal static class InspectorBuilder
                     var step = isInt ? 1.0 : 0.01;
                     AddEditableControl(
                         context,
+                        repeatDepth,
                         targetNodes,
                         memberHandles,
                         pathKey,
@@ -265,6 +277,7 @@ internal static class InspectorBuilder
                 {
                     AddEditableControl(
                         context,
+                        repeatDepth,
                         targetNodes,
                         memberHandles,
                         pathKey,
@@ -289,6 +302,7 @@ internal static class InspectorBuilder
                 {
                     AddEditableControl(
                         context,
+                        repeatDepth,
                         targetNodes,
                         memberHandles,
                         pathKey,
@@ -317,6 +331,7 @@ internal static class InspectorBuilder
                     var bind = new Bind(source, path, new NumberFormat(0, false, null));
                     AddEditableControl(
                         context,
+                        repeatDepth,
                         targetNodes,
                         memberHandles,
                         pathKey,
@@ -351,6 +366,7 @@ internal static class InspectorBuilder
 
                     EmitMembers(
                         context,
+                        repeatDepth,
                         model,
                         shape.Members,
                         source,
@@ -403,7 +419,7 @@ internal static class InspectorBuilder
         string label,
         TextSource boundValue)
     {
-        var labelSpec = new TextSpec(new TextLiteral(label), TextToken.Caption.Name, wrap: false, maxLines: null, selectable: false, explicitId: null);
+        var labelSpec = new TextSpec(new TextLiteral(label), TextToken.Body.Name, wrap: false, maxLines: null, selectable: false, explicitId: null);
         var valueSpec = new TextSpec(boundValue, TextToken.Body.Name, wrap: true, maxLines: null, selectable: false, explicitId: null);
         var rowStyle = new LayoutStyle { Direction = new DirectionRow(), Gap = 8, AlignItems = new ItemAlignCenter() };
         targetNodes.Add(new FieldRowSpec(rowStyle.ToBoxStyle(), rowStyle.ToPaint(), new RoleGroup(), labelSpec, valueSpec, explicitRowId: null));
@@ -416,13 +432,14 @@ internal static class InspectorBuilder
         string pathKey,
         string text)
     {
-        var spec = new TextSpec(new TextLiteral(text), TextToken.Caption.Name, wrap: true, maxLines: null, selectable: false, explicitId: null);
+        var spec = new TextSpec(new TextLiteral(text), TextToken.Placeholder.Name, wrap: true, maxLines: null, selectable: false, explicitId: null);
         targetNodes.Add(spec);
         memberHandles[pathKey] = new NodeHandle(spec);
     }
 
     private static void AddEditableControl<TContext>(
         SurfaceBuildContext context,
+        int repeatDepth,
         List<NodeSpec> targetNodes,
         Dictionary<string, NodeHandle> memberHandles,
         string pathKey,
@@ -449,6 +466,7 @@ internal static class InspectorBuilder
                 null,
                 null,
                 captures,
+                repeatDepth,
                 (ctx, inv, seq) =>
                 {
                     var nodeId = finalControl!.ResolvedId!;

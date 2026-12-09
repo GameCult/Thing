@@ -11,13 +11,22 @@ namespace GameCult.Thing.Contract.Authoring;
 
 internal sealed class CommandSpec
 {
-    public CommandSpec(string? explicitId, string autoVerb, NodeSpec? ownerNode, string? confirm, IReadOnlyList<NodeSpec> captures)
+    public CommandSpec(
+        string? explicitId,
+        string autoVerb,
+        NodeSpec? ownerNode,
+        string? confirm,
+        IReadOnlyList<NodeSpec> captures,
+        bool isDraft = false,
+        int repeatDepth = 0)
     {
         ExplicitId = explicitId;
         AutoVerb = autoVerb;
         OwnerNode = ownerNode;
         Confirm = confirm;
         Captures = captures;
+        IsDraft = isDraft;
+        RepeatDepth = repeatDepth;
     }
 
     public string? ExplicitId { get; }
@@ -25,6 +34,9 @@ internal sealed class CommandSpec
     public NodeSpec? OwnerNode { get; set; }
     public string? Confirm { get; }
     public IReadOnlyList<NodeSpec> Captures { get; }
+    public bool IsDraft { get; }
+    public int RepeatDepth { get; }
+    public HashSet<int> AttachedRepeatDepths { get; } = new();
     public string? ResolvedId { get; set; }
     public Func<object?, CommandInvocation, int, CommandResult>? Handler { get; set; }
 }
@@ -44,6 +56,7 @@ internal abstract class NodeSpec
     public string? BindingKey { get; set; }
     public MemberPath? BindingPath { get; set; }
     public string? ExplicitRepeatKey { get; set; }
+    public NodeSpec? VisibilityTarget { get; set; }
     public string? ResolvedId { get; set; }
     public bool IsBuilt { get; internal set; }
 
@@ -55,8 +68,9 @@ internal abstract class NodeSpec
 
     public void SetVisible(UiBool visible)
     {
-        if (IsBuilt) throw new InvalidOperationException("Cannot modify visibility after the surface has been built.");
-        Visible = visible.ToBoolSource();
+        var target = VisibilityTarget ?? this;
+        if (target.IsBuilt) throw new InvalidOperationException("Cannot modify visibility after the surface has been built.");
+        target.Visible = visible.ToBoolSource();
     }
 
     public void SetA11y(UiText label)
@@ -125,6 +139,7 @@ internal sealed class FieldRowSpec : NodeSpec
         Role = role;
         LabelSpec = labelSpec;
         ControlSpec = controlSpec;
+        controlSpec.VisibilityTarget = this;
     }
 
     public BoxStyle Style { get; }
@@ -471,11 +486,11 @@ internal sealed class IdAllocator
         }
     }
 
-    public void AllocateNodeIds(NodeSpec node, string? parentPath, int siblingIndex, string? repeatPath)
+    public void AllocateNodeIds(NodeSpec node, string? parentPath, int siblingIndex, string? repeatPath, int repeatDepth = 0)
     {
         if (node is FieldRowSpec fieldRow)
         {
-            AllocateNodeIds(fieldRow.ControlSpec, parentPath, siblingIndex, repeatPath);
+            AllocateNodeIds(fieldRow.ControlSpec, parentPath, siblingIndex, repeatPath, repeatDepth);
             var controlId = fieldRow.ControlSpec.ResolvedId!;
 
             fieldRow.ResolvedId = fieldRow.ExplicitId ?? ClaimUniqueNodeId(controlId + ".row");
@@ -483,6 +498,28 @@ internal sealed class IdAllocator
             fieldRow.IsBuilt = true;
             fieldRow.LabelSpec.IsBuilt = true;
             return;
+        }
+
+        switch (node)
+        {
+            case ButtonSpec btn:
+                btn.Command.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case ToggleSpec tog:
+                tog.OnChange.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case SliderSpec sld:
+                sld.Commit.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case TextInputSpec txt:
+                txt.Submit.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case SelectSpec sel:
+                sel.OnChange.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case OverlaySpec ovl:
+                ovl.Dismiss.AttachedRepeatDepths.Add(repeatDepth);
+                break;
         }
 
         if (node.ExplicitId is not null)
@@ -519,7 +556,7 @@ internal sealed class IdAllocator
         {
             var childRepeatPath = repeat.ResolvedId!;
             var templateParentPath = childRepeatPath + ".item";
-            AllocateNodeIds(repeat.Template, templateParentPath, 0, childRepeatPath);
+            AllocateNodeIds(repeat.Template, templateParentPath, 0, childRepeatPath, repeatDepth + 1);
             return;
         }
 
@@ -530,7 +567,7 @@ internal sealed class IdAllocator
             {
                 foreach (var child in slotNodes)
                 {
-                    AllocateNodeIds(child, parentPath ?? useSpec.ResolvedId, idx++, repeatPath);
+                    AllocateNodeIds(child, parentPath ?? useSpec.ResolvedId, idx++, repeatPath, repeatDepth);
                 }
             }
 
@@ -540,7 +577,7 @@ internal sealed class IdAllocator
         var childIndex = 0;
         foreach (var child in node.Children())
         {
-            AllocateNodeIds(child, node.ResolvedId, childIndex++, repeatPath);
+            AllocateNodeIds(child, node.ResolvedId, childIndex++, repeatPath, repeatDepth);
         }
     }
 
@@ -786,7 +823,7 @@ internal sealed class SurfaceBuildContext
             return _draftCommand;
         }
 
-        _draftCommand = new CommandSpec(DraftCommandId, "draft", null, null, Array.Empty<NodeSpec>())
+        _draftCommand = new CommandSpec(DraftCommandId, "draft", null, null, Array.Empty<NodeSpec>(), isDraft: true, repeatDepth: 0)
         {
             Handler = (_, _, _) => throw new InvalidOperationException("Draft command handler must be bound via surface build."),
         };
@@ -802,6 +839,7 @@ internal sealed class SurfaceBuildContext
         NodeSpec? ownerNode,
         string? confirm,
         IReadOnlyList<NodeSpec> captures,
+        int repeatDepth,
         Func<object?, CommandInvocation, int, CommandResult> handler)
     {
         if (string.Equals(explicitId, DraftCommandId, StringComparison.Ordinal))
@@ -809,7 +847,7 @@ internal sealed class SurfaceBuildContext
             throw new ArgumentException($"Command ID '{DraftCommandId}' is reserved for internal draft acknowledgements.", nameof(explicitId));
         }
 
-        var spec = new CommandSpec(explicitId, autoVerb, ownerNode, confirm, captures)
+        var spec = new CommandSpec(explicitId, autoVerb, ownerNode, confirm, captures, isDraft: false, repeatDepth: repeatDepth)
         {
             Handler = handler,
         };
@@ -823,11 +861,13 @@ public sealed class UiBuilder<TContext>
 {
     private readonly SurfaceBuildContext _context;
     private readonly List<NodeSpec> _nodes;
+    private readonly int _repeatDepth;
 
-    internal UiBuilder(SurfaceBuildContext context, List<NodeSpec> nodes)
+    internal UiBuilder(SurfaceBuildContext context, List<NodeSpec> nodes, int repeatDepth = 0)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _nodes = nodes ?? throw new ArgumentNullException(nameof(nodes));
+        _repeatDepth = repeatDepth;
     }
 
     internal ThingWire Wire => _context.Wire;
@@ -844,7 +884,7 @@ public sealed class UiBuilder<TContext>
     {
         if (build is null) throw new ArgumentNullException(nameof(build));
         var children = new List<NodeSpec>();
-        build(new UiBuilder<TContext>(_context, children));
+        build(new UiBuilder<TContext>(_context, children, _repeatDepth));
         return children;
     }
 
@@ -878,7 +918,7 @@ public sealed class UiBuilder<TContext>
         if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Command ID must be non-empty.", nameof(id));
         if (handler is null) throw new ArgumentNullException(nameof(handler));
         var captureSpecs = ExtractCaptureSpecs(captures);
-        var spec = _context.AddCommand(id, "command", null, confirm, captureSpecs, WrapHandler(handler));
+        var spec = _context.AddCommand(id, "command", null, confirm, captureSpecs, _repeatDepth, WrapHandler(handler));
         return new CommandHandle(spec);
     }
 
@@ -890,7 +930,7 @@ public sealed class UiBuilder<TContext>
     {
         if (handler is null) throw new ArgumentNullException(nameof(handler));
         var captureSpecs = ExtractCaptureSpecs(captures);
-        var spec = _context.AddCommand(id, "command", null, confirm, captureSpecs, WrapHandler(handler));
+        var spec = _context.AddCommand(id, "command", null, confirm, captureSpecs, _repeatDepth, WrapHandler(handler));
         return new CommandHandle(spec);
     }
 
@@ -990,7 +1030,7 @@ public sealed class UiBuilder<TContext>
     {
         if (onDismiss is null) throw new ArgumentNullException(nameof(onDismiss));
         var children = BuildChildren(build);
-        var cmd = _context.AddCommand(null, "dismiss", null, null, Array.Empty<NodeSpec>(), WrapHandler(onDismiss));
+        var cmd = _context.AddCommand(null, "dismiss", null, null, Array.Empty<NodeSpec>(), _repeatDepth, WrapHandler(onDismiss));
         var spec = new OverlaySpec(anchor ?? new AnchorViewport(), null, modal, cmd, children, id);
         cmd.OwnerNode = spec;
         return AddNode(spec);
@@ -1006,7 +1046,7 @@ public sealed class UiBuilder<TContext>
         if (anchorNode is null) throw new ArgumentNullException(nameof(anchorNode));
         if (onDismiss is null) throw new ArgumentNullException(nameof(onDismiss));
         var children = BuildChildren(build);
-        var cmd = _context.AddCommand(null, "dismiss", null, null, Array.Empty<NodeSpec>(), WrapHandler(onDismiss));
+        var cmd = _context.AddCommand(null, "dismiss", null, null, Array.Empty<NodeSpec>(), _repeatDepth, WrapHandler(onDismiss));
         var spec = new OverlaySpec(new AnchorViewport(), anchorNode.Spec, modal, cmd, children, id);
         cmd.OwnerNode = spec;
         return AddNode(spec);
@@ -1032,7 +1072,7 @@ public sealed class UiBuilder<TContext>
         if (label is null) throw new ArgumentNullException(nameof(label));
         if (value is null) throw new ArgumentNullException(nameof(value));
 
-        var labelSpec = new TextSpec(label.ToTextSource(), (labelStyle ?? TextToken.Caption).Name, wrap: false, maxLines: null, selectable: false, explicitId: null);
+        var labelSpec = new TextSpec(label.ToTextSource(), (labelStyle ?? TextToken.Body).Name, wrap: false, maxLines: null, selectable: false, explicitId: null);
         var valueSpec = new TextSpec(value.ToTextSource(), (valueStyle ?? TextToken.Body).Name, wrap: true, maxLines: null, selectable: false, explicitId: id);
         var rowStyle = new LayoutStyle { Direction = new DirectionRow(), Gap = 8, AlignItems = new ItemAlignCenter() };
         return AddNode(new FieldRowSpec(rowStyle.ToBoxStyle(), rowStyle.ToPaint(), new RoleGroup(), labelSpec, valueSpec, explicitRowId: null));
@@ -1249,7 +1289,7 @@ public sealed class UiBuilder<TContext>
         string? id)
     {
         var enabledSource = enabled?.ToBoolSource() ?? new BoolLiteral(true);
-        var cmd = _context.AddCommand(null, "activate", null, confirm, captureSpecs, handler);
+        var cmd = _context.AddCommand(null, "activate", null, confirm, captureSpecs, _repeatDepth, handler);
         var spec = new ButtonSpec(content, cmd, enabledSource, id);
         cmd.OwnerNode = spec;
         return AddNode(spec);
@@ -1469,7 +1509,7 @@ public sealed class UiBuilder<TContext>
         return FieldEnumCore(bound, onChange, label, id);
     }
 
-    // Numeric Field overloads (int, long, float, double, short, byte, decimal)
+    // Numeric Field overloads (int, long, float, double, short, byte, decimal, sbyte, ushort, uint, ulong)
     public InputHandle<int> Field(BoundValue<int> bound, out InputHandle<int> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
     public InputHandle<int> Field(BoundValue<int> bound, Func<TContext, CommandCall<TContext>, int, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
     public InputHandle<int> Field(BoundValue<int> bound, double min, double max, out InputHandle<int> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
@@ -1490,6 +1530,11 @@ public sealed class UiBuilder<TContext>
     public InputHandle<double> Field(BoundValue<double> bound, double min, double max, out InputHandle<double> handle, double step = 0.01, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
     public InputHandle<double> Field(BoundValue<double> bound, double min, double max, Func<TContext, CommandCall<TContext>, double, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
 
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, out InputHandle<decimal> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 0.01, null, label, id); return handle; }
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<TContext, CommandCall<TContext>, decimal, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 0.01, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, out InputHandle<decimal> handle, double step = 0.01, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, Func<TContext, CommandCall<TContext>, decimal, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+
     public InputHandle<short> Field(BoundValue<short> bound, out InputHandle<short> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
     public InputHandle<short> Field(BoundValue<short> bound, Func<TContext, CommandCall<TContext>, short, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
     public InputHandle<short> Field(BoundValue<short> bound, double min, double max, out InputHandle<short> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
@@ -1499,6 +1544,26 @@ public sealed class UiBuilder<TContext>
     public InputHandle<byte> Field(BoundValue<byte> bound, Func<TContext, CommandCall<TContext>, byte, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
     public InputHandle<byte> Field(BoundValue<byte> bound, double min, double max, out InputHandle<byte> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
     public InputHandle<byte> Field(BoundValue<byte> bound, double min, double max, Func<TContext, CommandCall<TContext>, byte, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, out InputHandle<sbyte> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, Func<TContext, CommandCall<TContext>, sbyte, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, double min, double max, out InputHandle<sbyte> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, double min, double max, Func<TContext, CommandCall<TContext>, sbyte, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, out InputHandle<ushort> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, Func<TContext, CommandCall<TContext>, ushort, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, double min, double max, out InputHandle<ushort> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, double min, double max, Func<TContext, CommandCall<TContext>, ushort, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+
+    public InputHandle<uint> Field(BoundValue<uint> bound, out InputHandle<uint> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
+    public InputHandle<uint> Field(BoundValue<uint> bound, Func<TContext, CommandCall<TContext>, uint, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<uint> Field(BoundValue<uint> bound, double min, double max, out InputHandle<uint> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
+    public InputHandle<uint> Field(BoundValue<uint> bound, double min, double max, Func<TContext, CommandCall<TContext>, uint, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, out InputHandle<ulong> handle, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, null, null, 1.0, null, label, id); return handle; }
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, Func<TContext, CommandCall<TContext>, ulong, CommandReply> onChange, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, null, null, 1.0, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, double min, double max, out InputHandle<ulong> handle, double step = 1.0, UiText? label = null, string? id = null) { handle = FieldNumericCore(bound, null, min, max, step, null, label, id); return handle; }
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, double min, double max, Func<TContext, CommandCall<TContext>, ulong, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => FieldNumericCore(bound, null, min, max, step, onChange ?? throw new ArgumentNullException(nameof(onChange)), label, id);
 
     // ---- Repeat & Inspect ---------------------------------------------------------------
 
@@ -1521,7 +1586,7 @@ public sealed class UiBuilder<TContext>
 
         var itemHandle = new ItemStateHandle<TItem>(collection.IsRecordSource, collection.RecordMembers);
         var templateNodes = new List<NodeSpec>();
-        template(new UiBuilder<TContext>(_context, templateNodes), itemHandle);
+        template(new UiBuilder<TContext>(_context, templateNodes, _repeatDepth + 1), itemHandle);
 
         if (templateNodes.Count == 0)
         {
@@ -1542,7 +1607,7 @@ public sealed class UiBuilder<TContext>
         string? id = null) where T : class
     {
         if (state is null) throw new ArgumentNullException(nameof(state));
-        return InspectorBuilder.InspectState(this, _context, _nodes, state, onChange, includeGetOnlyEditable, id);
+        return InspectorBuilder.InspectState(this, _context, _repeatDepth, _nodes, state, onChange, includeGetOnlyEditable, id);
     }
 
     public InspectorHandle Inspect<TItem>(
@@ -1552,7 +1617,7 @@ public sealed class UiBuilder<TContext>
         string? id = null)
     {
         if (item is null) throw new ArgumentNullException(nameof(item));
-        return InspectorBuilder.InspectItem(this, _context, _nodes, item, onChange, includeGetOnlyEditable, id);
+        return InspectorBuilder.InspectItem(this, _context, _repeatDepth, _nodes, item, onChange, includeGetOnlyEditable, id);
     }
 
     // ---- Internal Shared Control Builders -----------------------------------------------
@@ -1777,6 +1842,7 @@ public sealed class UiBuilder<TContext>
             null,
             null,
             captures,
+            _repeatDepth,
             (ctx, inv, seq) =>
             {
                 var call = new CommandCall<TContext>((TContext)ctx!, inv);
@@ -2071,6 +2137,31 @@ public sealed class UiBuilder
     public InputHandle<byte> Field(BoundValue<byte> bound, Func<CommandCall, byte, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
     public InputHandle<byte> Field(BoundValue<byte> bound, double min, double max, out InputHandle<byte> handle, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
     public InputHandle<byte> Field(BoundValue<byte> bound, double min, double max, Func<CommandCall, byte, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, out InputHandle<decimal> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, Func<CommandCall, decimal, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, out InputHandle<decimal> handle, double step = 0.01, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
+    public InputHandle<decimal> Field(BoundValue<decimal> bound, double min, double max, Func<CommandCall, decimal, CommandReply> onChange, double step = 0.01, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, out InputHandle<sbyte> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, Func<CommandCall, sbyte, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, double min, double max, out InputHandle<sbyte> handle, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
+    public InputHandle<sbyte> Field(BoundValue<sbyte> bound, double min, double max, Func<CommandCall, sbyte, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, out InputHandle<ushort> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, Func<CommandCall, ushort, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, double min, double max, out InputHandle<ushort> handle, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
+    public InputHandle<ushort> Field(BoundValue<ushort> bound, double min, double max, Func<CommandCall, ushort, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+
+    public InputHandle<uint> Field(BoundValue<uint> bound, out InputHandle<uint> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
+    public InputHandle<uint> Field(BoundValue<uint> bound, Func<CommandCall, uint, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    public InputHandle<uint> Field(BoundValue<uint> bound, double min, double max, out InputHandle<uint> handle, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
+    public InputHandle<uint> Field(BoundValue<uint> bound, double min, double max, Func<CommandCall, uint, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
+
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, out InputHandle<ulong> handle, UiText? label = null, string? id = null) => _inner.Field(bound, out handle, label, id);
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, Func<CommandCall, ulong, CommandReply> onChange, UiText? label = null, string? id = null) => _inner.Field(bound, (_, call, v) => onChange(call, v), label, id);
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, double min, double max, out InputHandle<ulong> handle, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, out handle, step, label, id);
+    public InputHandle<ulong> Field(BoundValue<ulong> bound, double min, double max, Func<CommandCall, ulong, CommandReply> onChange, double step = 1.0, UiText? label = null, string? id = null) => _inner.Field(bound, min, max, (_, call, v) => onChange(call, v), step, label, id);
 
     public NodeHandle Repeat<TItem>(
         CollectionRef<TItem> collection,
