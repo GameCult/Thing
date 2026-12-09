@@ -1,22 +1,22 @@
 //! Unit and integration tests for `thing_contract::authoring`, `thing_contract::wire`,
 //! `#[derive(ThingFields)]`, and `#[derive(ThingChoice)]`.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cultcache_rs::{CultSlots, CultTypeName, DatabaseEntry};
 use thing_contract::authoring::{
-    ButtonOptions, ColorToken, FieldStep, InspectEmitter, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
-    ThingInspect, arg_bind, arg_bind_formatted, arg_bool, arg_collection, arg_command, arg_number, arg_slot,
+    ButtonOptions, ColorToken, FieldStep, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
+    arg_bind, arg_bind_formatted, arg_bool, arg_collection, arg_command, arg_number, arg_slot,
     arg_text, auto, content, edges, edges_xy, fr, pct, px, rgba, size2,
 };
 use thing_contract::{
-    Anchor, AssetCatalog, AssetEntry, BoolValue, BoxStyle, CapturedInput, ChoiceValue, CommandDecl, CommandId,
-    CommandInvocation, CommandRef, CommandResult, CompositionDocument, CompositionRef, Count, Direction, Display,
-    Effect, Format, ImageFit, InputKind, InputValue, MemberName, MemberPath, MemberStep, Node, NumberFormat,
-    NumberValue, OptionList, Outcome, Overflow, ParamDecl, ParamKind, PlotMark, ProviderId, RecordKey, RecordPayload,
-    Role, SchemaId, Segment, Seq, Size2, SurfaceDocument, TextSource, TextValue, ThingChoice as DeriveThingChoice,
+    Anchor, AssetCatalog, AssetEntry, BoxStyle, CapturedInput, ChoiceValue, CommandId,
+    CommandInvocation, CommandRef, CommandResult, CompositionDocument, CompositionRef, Count,
+    Effect, Format, ImageFit, InputKind, InputValue, MemberName, MemberPath, MemberStep, Node, NodeId, NumberFormat,
+    NumberValue, OptionList, Outcome, ParamDecl, ParamKind, PlotMark, ProviderId, RecordPayload,
+    Role, SchemaId, Segment, Seq, SurfaceDocument, TextSource, TextValue, ThingChoice as DeriveThingChoice,
     ThingFields as DeriveThingFields, Version, wire,
 };
 
@@ -113,6 +113,7 @@ struct NestedGroup {
     #[cultcache(key = 0)]
     group_id: String,
     #[cultcache(key = 1)]
+    #[thing(no_inspect)]
     children: Vec<SlotItem>,
 }
 
@@ -377,7 +378,7 @@ fn lazy_draft_command_and_labeled_control_ids() {
     // Verify InputHandle targeted the actual control NodeIds (not wrapper BoxNodes) and zero duplicate NodeIds
     let mut all_nodes = Vec::new();
     collect_nodes(&surface.document().root, &mut all_nodes);
-    let mut seen_ids = BTreeSet::new();
+    let mut seen_ids = HashSet::new();
     for node in &all_nodes {
         let id = match node {
             Node::Box(n) => &n.common.id,
@@ -674,7 +675,7 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     let inv_one = make_invocation(
         surface.document(),
         ver(1),
-        one_btn.unwrap().id(),
+        one_btn.as_ref().unwrap().id(),
         vec![],
         vec!["row_a".into()],
     );
@@ -682,7 +683,7 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     assert_eq!(ctx.last().unwrap(), "one:row_a");
 
     // Wrong item key count in RepeatOneScope fails cleanly without invoking closure
-    let inv_bad_items = make_invocation(surface.document(), ver(1), one_btn.unwrap().id(), vec![], vec![]);
+    let inv_bad_items = make_invocation(surface.document(), ver(1), one_btn.as_ref().unwrap().id(), vec![], vec![]);
     assert!(matches!(surface.handle_invocation(&mut ctx, &inv_bad_items).outcome(), Outcome::Failed(_)));
 
     let inv_many = make_invocation(
@@ -809,7 +810,7 @@ fn inspect_ordering_metadata_and_edits() {
 fn layout_containers_leaves_reply_and_wire_helpers() {
     let state = StateHandle::<AuthoringDoc>::new("main");
     let all_state = StateHandle::<AllInputsDoc>::new("all");
-    let items_col = StateHandle::<SlotItem>::records_from(provider(), "slot:").with_prefix("slot:a");
+    let items_col = StateHandle::<NestedGroup>::records_from(provider(), "slot:").with_prefix("slot:a");
     let mut ext_cmd = None;
     let mut resume_cmd = None;
     let mut deny_cmd = None;
