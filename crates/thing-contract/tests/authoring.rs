@@ -873,7 +873,7 @@ fn inspect_ordering_metadata_and_edits() {
             && matches!(
                 &t.content,
                 TextSource::Bound(b) if b.member.steps.len() == 2
-                    && matches!(&b.member.steps[0], MemberStep::Name(n) if n.as_str() == "Nested")
+                    && matches!(&b.member.steps[0], MemberStep::Name(n) if n.name == "Nested")
             )
     ));
     let Node::Box(ro_row_1) = &ro_insp.children[1] else { panic!("expected ro_row_1 Box") };
@@ -885,7 +885,7 @@ fn inspect_ordering_metadata_and_edits() {
         Node::Text(t) if matches!(
             &t.content,
             TextSource::Bound(b) if b.member.steps.len() == 2
-                && matches!(&b.member.steps[0], MemberStep::Name(n) if n.as_str() == "Nested")
+                && matches!(&b.member.steps[0], MemberStep::Name(n) if n.name == "Nested")
         )
     ));
 
