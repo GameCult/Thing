@@ -1,11 +1,19 @@
 //! End-to-end integration tests running `ProviderSurface` + `wire` through `Core::frame`
 //! (Resolver, Binder, layout, Theme::std() render, Commands::activate/mint, and CommandResult).
 
-use cultcache_rs::{CultSlots, DatabaseEntry};
-use thing_contract::authoring::{ColorToken, ProviderSurface, Reply, StateHandle, TextToken, px, size2};
+use thing_contract::authoring::{
+    __cultcache::{SchemaCatalogMember, SlotRecord},
+    __serde::{
+        Deserialize, Deserializer, Serialize, Serializer,
+        de::{self, SeqAccess, Visitor},
+        ser::SerializeTuple,
+    },
+    ColorToken, ProviderSurface, Reply, StateHandle, TextToken, px, size2,
+};
 use thing_contract::{
-    BoolValue, BoxStyle, ChoiceValue, CommandResult, Count, InputValue, Node, NodeId, NumberFormat, Outcome, Paint,
-    ProviderId, RecordKey, SchemaId, Segment, SurfaceDocument, ThingChoice, ThingFields, Version, wire,
+    BoolValue, BoxStyle, ChoiceValue, CommandResult, Count, DatabaseEntry, InputValue, Node, NodeId, NumberFormat,
+    Outcome, Paint, ProviderId, RecordKey, SchemaId, Segment, SurfaceDocument, ThingChoice, ThingFields, Version,
+    wire,
 };
 use thing_core::bind::Binder;
 use thing_core::command::{Activation, ActivationKind};
@@ -29,7 +37,7 @@ enum ShipMode {
     Warp,
 }
 
-#[derive(Clone, Debug, PartialEq, CultSlots, ThingFields)]
+#[derive(Clone, Debug, PartialEq, ThingFields)]
 struct CrewItem {
     #[cultcache(key = 0)]
     key: String,
@@ -37,8 +45,39 @@ struct CrewItem {
     label: String,
 }
 
-#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
-#[cultcache(type = "test.e2e.ship.v1", schema = "test.e2e.ship.v1")]
+impl SlotRecord for CrewItem {
+    fn __slots_array() {}
+}
+
+impl Serialize for CrewItem {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        tuple.serialize_element(&self.key)?;
+        tuple.serialize_element(&self.label)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CrewItem {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = CrewItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("CrewItem slots")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let key = seq.next_element()?.ok_or_else(|| de::Error::missing_field("key"))?;
+                let label = seq.next_element()?.ok_or_else(|| de::Error::missing_field("label"))?;
+                Ok(CrewItem { key, label })
+            }
+        }
+        deserializer.deserialize_tuple(2, V)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ThingFields)]
+#[cultcache(type = "test.e2e.ship.v1")]
 struct ShipProfile {
     #[cultcache(key = 0)]
     #[thing(label = "Ship Name", order = 1)]
@@ -67,6 +106,71 @@ struct ShipProfile {
     #[cultcache(key = 6)]
     #[thing(no_inspect)]
     crew: Vec<CrewItem>,
+}
+
+impl Serialize for ShipProfile {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(7)?;
+        tuple.serialize_element(&self.name)?;
+        tuple.serialize_element(&self.crew_limit)?;
+        tuple.serialize_element(&self.armed)?;
+        tuple.serialize_element(&self.mode)?;
+        tuple.serialize_element(&self.registry)?;
+        tuple.serialize_element(&self.secret)?;
+        tuple.serialize_element(&self.crew)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ShipProfile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ShipProfile;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("ShipProfile slots")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ShipProfile {
+                    name: seq.next_element()?.ok_or_else(|| de::Error::missing_field("name"))?,
+                    crew_limit: seq.next_element()?.ok_or_else(|| de::Error::missing_field("crew_limit"))?,
+                    armed: seq.next_element()?.ok_or_else(|| de::Error::missing_field("armed"))?,
+                    mode: seq.next_element()?.ok_or_else(|| de::Error::missing_field("mode"))?,
+                    registry: seq.next_element()?.ok_or_else(|| de::Error::missing_field("registry"))?,
+                    secret: seq.next_element()?.ok_or_else(|| de::Error::missing_field("secret"))?,
+                    crew: seq.next_element()?.ok_or_else(|| de::Error::missing_field("crew"))?,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(7, V)
+    }
+}
+
+impl DatabaseEntry for ShipProfile {
+    const TYPE: &'static str = "test.e2e.ship.v1";
+    const SCHEMA_NAME: &'static str = "test.e2e.ship.v1";
+
+    fn schema_members() -> Vec<SchemaCatalogMember> {
+        let row = |slot, member_name: &str, type_name: &str| SchemaCatalogMember {
+            slot,
+            member_name: member_name.to_string(),
+            type_name: type_name.to_string(),
+            is_reference: false,
+            is_many: false,
+            target_schema_name: None,
+            is_name: false,
+            index_alias: None,
+        };
+        vec![
+            row(0, "Name", "System.String"),
+            row(1, "CrewLimit", "System.Int64"),
+            row(2, "Armed", "System.Boolean"),
+            row(3, "Mode", "System.String"),
+            row(4, "Registry", "System.String"),
+            row(5, "Secret", "System.String"),
+            row(6, "Crew", "System.Collections.Generic.List<System.Object>"),
+        ]
+    }
 }
 
 #[derive(Default)]

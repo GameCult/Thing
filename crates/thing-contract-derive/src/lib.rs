@@ -595,29 +595,29 @@ fn expand_thing_choice(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             }
         }
 
-        impl ::cultcache_rs::CultTypeName for #ident {
+        impl ::thing_contract::authoring::__cultcache::CultTypeName for #ident {
             fn cult_type_name() -> ::std::string::String {
                 ::std::string::String::from("System.String")
             }
         }
 
-        impl ::serde::Serialize for #ident {
+        impl ::thing_contract::authoring::__serde::Serialize for #ident {
             fn serialize<__S>(&self, serializer: __S) -> ::core::result::Result<__S::Ok, __S::Error>
             where
-                __S: ::serde::Serializer,
+                __S: ::thing_contract::authoring::__serde::Serializer,
             {
                 serializer.serialize_str(::thing_contract::authoring::ThingChoice::as_wire(self))
             }
         }
 
-        impl<'de> ::serde::Deserialize<'de> for #ident {
+        impl<'de> ::thing_contract::authoring::__serde::Deserialize<'de> for #ident {
             fn deserialize<__D>(deserializer: __D) -> ::core::result::Result<Self, __D::Error>
             where
-                __D: ::serde::Deserializer<'de>,
+                __D: ::thing_contract::authoring::__serde::Deserializer<'de>,
             {
-                let value = <::std::string::String as ::serde::Deserialize>::deserialize(deserializer)?;
+                let value = <::std::string::String as ::thing_contract::authoring::__serde::Deserialize>::deserialize(deserializer)?;
                 <Self as ::thing_contract::authoring::ThingChoice>::from_wire(&value)
-                    .ok_or_else(|| ::serde::de::Error::unknown_variant(&value, &[#(#wire_strs),*]))
+                    .ok_or_else(|| ::thing_contract::authoring::__serde::de::Error::unknown_variant(&value, &[#(#wire_strs),*]))
             }
         }
 

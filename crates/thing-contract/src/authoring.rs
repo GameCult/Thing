@@ -96,9 +96,15 @@ use crate::{
     MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource,
     OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position,
     ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba, Role, Scalar, SchemaId, Segment, SelectOption,
-    Seq, Size2, SliderNode, SlotArg, StateRef, StateSource, SurfaceDocument, TextArg, TextInputNode, TextLiteral,
+    Seq, Size2, SliderNode, SlotArg, StateRef, SurfaceDocument, TextArg, TextInputNode, TextLiteral,
     TextNode, TextSource, ThemeToken, ToggleNode, UseNode, Version, Wrap, wire,
 };
+
+pub use crate::StateSource;
+#[doc(hidden)]
+pub use cultcache_rs as __cultcache;
+#[doc(hidden)]
+pub use serde as __serde;
 
 const DRAFT_COMMAND_ID: &str = "__thing.draft";
 const EMPTY_PAYLOAD_SCHEMA: &str = "gamecult.thing.empty.v1";
@@ -333,13 +339,6 @@ impl FieldStep {
             Self::Index(index) => {
                 MemberStep::Index(MemberIndex { index: Count::new(index as i32).expect("valid field slot") })
             }
-        }
-    }
-
-    fn slug(self) -> String {
-        match self {
-            Self::Name(name) => name.to_string(),
-            Self::Index(index) => format!("slot_{index}"),
         }
     }
 }
@@ -2675,7 +2674,6 @@ impl<'a, Ctx: 'static> Ui<'a, Ctx, RepeatManyScope> {
 // ---------------------------------------------------------------------------
 
 trait InspectSink {
-    fn surface_id(&self) -> u64;
     fn draft_command_ref(&mut self) -> CommandRef;
     fn next_node_id(&mut self, slug: &str) -> NodeId;
     fn push_row(&mut self, slug: &str, label: &str, control: Node);
@@ -2698,10 +2696,6 @@ impl<'a, 'b, Ctx, S: TreeScope> InspectUiSink<'a, 'b, Ctx, S> {
 }
 
 impl<Ctx: 'static, S: TreeScope> InspectSink for InspectUiSink<'_, '_, Ctx, S> {
-    fn surface_id(&self) -> u64 {
-        self.ui.state.surface_id
-    }
-
     fn draft_command_ref(&mut self) -> CommandRef {
         self.ui.state.draft_command_ref()
     }
