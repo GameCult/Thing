@@ -862,9 +862,9 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
 
   const roContainer = findNode(roSurface.document.root, "ro", "Box");
   assert.equal(roContainer.children.length, 9); // Hidden excluded
-  assert.equal((roContainer.children[0] as NodeArm<"Box">).common.id, "ro.Score.row"); // order -10 sorts first
-  assert.equal((roContainer.children[1] as NodeArm<"Box">).common.id, "ro.Title.row"); // slot 0
-  assert.equal((roContainer.children[2] as NodeArm<"Box">).common.id, "ro.Enabled.row"); // slot 1
+  assert.equal((roContainer.children[0] as NodeArm<"Box">).common.id, "ro.score.row"); // order -10 sorts first
+  assert.equal((roContainer.children[1] as NodeArm<"Box">).common.id, "ro.title.row"); // slot 0
+  assert.equal((roContainer.children[2] as NodeArm<"Box">).common.id, "ro.enabled.row"); // slot 1
 
   // Read-only Bool emits literal TextNode (NOT Bound)
   const enabledRow = roContainer.children[2] as NodeArm<"Box">;
@@ -873,14 +873,14 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
   assert.equal(enabledVal.content.kind, "Literal");
 
   // List, ref, bytes, unsupported emit literal TextNodes
-  for (const name of ["Tags", "Target", "Blob", "Opaque"]) {
+  for (const name of ["tags", "target", "blob", "opaque"]) {
     const valNode = findNode(roContainer, `ro.${name}.value`, "Text");
     assert.equal(valNode.kind, "Text", name);
     assert.equal(valNode.content.kind, "Literal", name);
   }
 
   // Nested Stats uses MemberStep::Index
-  const statsHpVal = findNode(roContainer, "ro.Stats.Hp.value", "Text");
+  const statsHpVal = findNode(roContainer, "ro.stats.hp.value", "Text");
   assert.equal(statsHpVal.content.kind, "Bound");
   if (statsHpVal.content.kind === "Bound") {
     assert.deepEqual(statsHpVal.content.member.steps, [
@@ -890,12 +890,12 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
   }
 
   // Cycle guard stops Cyclic -> Cyclic recursion cleanly with literal placeholder
-  const cycleNextVal = findNode(roContainer, "ro.Cycle.Next.value", "Text");
+  const cycleNextVal = findNode(roContainer, "ro.cycle.next.value", "Text");
   assert.equal(cycleNextVal.kind, "Text");
   assert.equal(cycleNextVal.content.kind, "Literal");
 
   // Hidden field is omitted
-  assert.equal(tryFindNode(roContainer, "ro.Hidden.row"), undefined);
+  assert.equal(tryFindNode(roContainer, "ro.hidden.row"), undefined);
 
   // Editable inspect emits Toggle for Boolean
   const editSurface = ProviderSurface.defineStateless(
@@ -905,7 +905,7 @@ test("ui.inspect orders by [order, slot], handles nested SlotsCodec cycle guard,
       ui.inspect(s, undefined, { id: "ed", readOnly: false });
     },
   );
-  const enabledToggle = findNode(editSurface.document.root, "ed.Enabled", "Toggle");
+  const enabledToggle = findNode(editSurface.document.root, "ed.enabled", "Toggle");
   assert.equal(enabledToggle.kind, "Toggle");
 });
 
