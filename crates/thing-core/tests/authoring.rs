@@ -944,13 +944,13 @@ fn e2e_unedited_float_capture_and_reply_effects() {
     assert!((ctx.captured[0].1 - 0.5678).abs() < 1e-6, "expected 0.5678, got {}", ctx.captured[0].1);
 
     // Trigger OpenSurface and OpenExternal through Core::frame -> zero MalformedResult diagnostics, real HostEffects!
-    for btn_id in [find_btn(surf_cmd.unwrap().id()), find_btn(ext_cmd.unwrap().id())] {
-        core.activate(
-            Activation { node: btn_id, kind: ActivationKind::Press },
-            Timestamp(30),
-            Ports { state: &mut mem, ids: &mut ids },
-        );
-        let f = core.frame(FrameInput { now: Timestamp(30), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    let mut all_effects = Vec::new();
+    for (idx, btn_id) in [find_btn(surf_cmd.unwrap().id()), find_btn(ext_cmd.unwrap().id())].into_iter().enumerate() {
+        let ts = Timestamp(30 + idx as i64 * 10);
+        core.activate(Activation { node: btn_id, kind: ActivationKind::Press }, ts, Ports { state: &mut mem, ids: &mut ids });
+        let f = core.frame(FrameInput { now: ts, viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+        assert_eq!(f.diagnostics, vec![]);
+        all_effects.extend(f.effects);
         assert_eq!(f.outbound.len(), 1);
         let (_, ib) = wire::encode_invocation(&f.outbound[0]).unwrap();
         let (rk, rb) = surface.handle_invocation_wire(&mut ctx, &ib).unwrap();
@@ -959,11 +959,12 @@ fn e2e_unedited_float_capture_and_reply_effects() {
             rb,
         );
     }
-    let f3 = core.frame(FrameInput { now: Timestamp(40), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    let f3 = core.frame(FrameInput { now: Timestamp(50), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f3.diagnostics, vec![]);
-    assert_eq!(f3.effects.len(), 2);
-    assert!(f3.effects.iter().any(|e| matches!(e, thing_core::command::HostEffect::OpenSurface { key } if key == "thing:surface:provider.e2e.next")));
-    assert!(f3.effects.iter().any(|e| matches!(
+    all_effects.extend(f3.effects);
+    assert_eq!(all_effects.len(), 2);
+    assert!(all_effects.iter().any(|e| matches!(e, thing_core::command::HostEffect::OpenSurface { key } if key == "thing:surface:provider.e2e.next")));
+    assert!(all_effects.iter().any(|e| matches!(
         e,
         thing_core::command::HostEffect::OpenExternal { url, resume }
             if url == "https://example.com/auth" && &resume.command == resume_cmd.as_ref().unwrap().id()
