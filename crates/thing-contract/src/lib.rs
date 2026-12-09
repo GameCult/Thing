@@ -15,7 +15,10 @@
 //! (`cultcache_rs::check_payload_depth`, 256 containers); a caller that decodes bytes outside a
 //! CultCache must run that check first.
 
+extern crate self as thing_contract;
+
 mod asset;
+pub mod authoring;
 mod command;
 mod domain;
 mod keys;
@@ -23,6 +26,7 @@ mod node;
 mod result;
 mod source;
 mod style;
+pub mod wire;
 
 pub use asset::*;
 pub use command::*;
@@ -32,6 +36,7 @@ pub use node::*;
 pub use result::*;
 pub use source::*;
 pub use style::*;
+pub use thing_contract_derive::{ThingChoice, ThingFields};
 
 pub use cultcache_rs::DatabaseEntry;
 

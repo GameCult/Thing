@@ -1,0 +1,505 @@
+//! End-to-end integration tests running `ProviderSurface` + `wire` through `Core::frame`
+//! (Resolver, Binder, layout, Theme::std() render, Commands::activate/mint, and CommandResult).
+
+use cultcache_rs::{CultSlots, DatabaseEntry};
+use thing_contract::authoring::{ColorToken, ProviderSurface, Reply, StateHandle, TextToken, px, size2};
+use thing_contract::{
+    BoolValue, BoxStyle, ChoiceValue, CommandResult, Count, InputValue, Node, NodeId, NumberFormat, Outcome, Paint,
+    ProviderId, RecordKey, SchemaId, Segment, SurfaceDocument, ThingChoice, ThingFields, Version, wire,
+};
+use thing_core::bind::Binder;
+use thing_core::command::{Activation, ActivationKind};
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::port::{Address, Ledger};
+use thing_core::render::RenderCommand;
+use thing_core::resolve::{Limits, resolve};
+use thing_core::theme::Theme;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, Ports};
+use thing_testkit::ids::SeqIds;
+use thing_testkit::measure::FixedMeasure;
+use thing_testkit::mem_state::MemState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ThingChoice)]
+enum ShipMode {
+    #[thing(wire = "docked", label = "Docked")]
+    Docked,
+    #[thing(wire = "warp", label = "Warp")]
+    Warp,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots, ThingFields)]
+struct CrewItem {
+    #[cultcache(key = 0)]
+    key: String,
+    #[cultcache(key = 1)]
+    label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
+#[cultcache(type = "test.e2e.ship.v1", schema = "test.e2e.ship.v1")]
+struct ShipProfile {
+    #[cultcache(key = 0)]
+    #[thing(label = "Ship Name", order = 1)]
+    name: String,
+
+    #[cultcache(key = 1)]
+    #[thing(label = "Crew Limit", order = 2)]
+    crew_limit: i64,
+
+    #[cultcache(key = 2)]
+    #[thing(label = "Armed", order = 3)]
+    armed: bool,
+
+    #[cultcache(key = 3)]
+    #[thing(label = "Mode", choice, order = 4)]
+    mode: ShipMode,
+
+    #[cultcache(key = 4)]
+    #[thing(label = "Registry", readonly, order = 5)]
+    registry: String,
+
+    #[cultcache(key = 5)]
+    #[thing(hidden)]
+    secret: String,
+
+    #[cultcache(key = 6)]
+    #[thing(no_inspect)]
+    crew: Vec<CrewItem>,
+}
+
+#[derive(Default)]
+struct ShipCtx {
+    saves: Vec<(String, i64, bool, ShipMode)>,
+    boosts: Vec<String>,
+    edits: Vec<ShipProfileEdit>,
+}
+
+fn provider() -> ProviderId {
+    ProviderId::new("provider.e2e")
+}
+
+fn seg(s: &str) -> Segment {
+    Segment::new(s).unwrap()
+}
+
+fn ver(v: i64) -> Version {
+    Version::new(v).unwrap()
+}
+
+fn find_rect(document: &SurfaceDocument, state: &MemState, viewport: (f32, f32), node_id: &NodeId) -> Rect {
+    let limits = Limits::default();
+    let tree = resolve(document, state, &limits).tree.expect("resolves");
+    let mut binder = Binder::new(limits);
+    binder.bind(tree, state, &mut Ledger::new());
+    let bound = binder.tree(&document.record_key()).expect("bound");
+    let frame = LayoutFrame { viewport, scale: 1.0, metrics: Metrics::Cells };
+    let laid = layout(bound, &frame, &mut FixedMeasure::cells()).expect("layout");
+    laid.nodes
+        .iter()
+        .find(|n| &n.id == node_id)
+        .unwrap_or_else(|| panic!("node {} not found in laid tree", node_id.as_str()))
+        .rect
+}
+
+fn click_events(rect: Rect) -> Vec<InputEvent> {
+    let at = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    let modifiers = Modifiers::default();
+    vec![
+        InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers },
+        InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers },
+    ]
+}
+
+fn ctrl_a() -> InputEvent {
+    InputEvent::Key {
+        key: Key::Char('a'),
+        modifiers: Modifiers { ctrl: true, ..Modifiers::default() },
+        repeat: false,
+    }
+}
+
+#[test]
+fn theme_tokens_resolve_in_theme_std() {
+    let theme = Theme::std();
+    for &color in ColorToken::ALL {
+        assert!(
+            theme.resolve(&color.into_color_ref()).is_some(),
+            "ColorToken {:?} ({}) missing from Theme::std()",
+            color,
+            color.as_str()
+        );
+    }
+    for &text in TextToken::ALL {
+        assert!(
+            theme.text.contains_key(text.as_str()),
+            "TextToken {:?} ({}) missing from Theme::std()",
+            text,
+            text.as_str()
+        );
+    }
+
+    let surface = ProviderSurface::<()>::build(provider(), seg("tokens"), ver(1), "Tokens", |ui| {
+        ui.column(|ui| {
+            for &color in ColorToken::ALL {
+                let paint = Paint {
+                    background: Some(color.into_color_ref()),
+                    border: Some(thing_contract::Border { color: color.into_color_ref(), width: 1.0 }),
+                    radius: 2.0,
+                };
+                ui.row_styled(
+                    BoxStyle { size: size2(px(32.0), px(16.0)), ..BoxStyle::default() },
+                    paint,
+                    |_| {},
+                );
+            }
+            for &tok in TextToken::ALL {
+                ui.text_styled("sample", tok, false, Some(Count::new(1).unwrap()), false);
+            }
+        });
+    });
+
+    let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
+    let mut state = MemState::new();
+    state.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+            key: RecordKey::new(surf_key),
+        },
+        surf_bytes,
+    );
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+    let out = core.frame(
+        FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(out.diagnostics, vec![]);
+    assert!(!out.commands.is_empty());
+}
+
+#[test]
+fn e2e_core_frame_wire_roundtrip() {
+    let state_handle = StateHandle::<ShipProfile>::new("main");
+    let mut h_name = None;
+    let mut h_limit = None;
+    let mut h_armed = None;
+    let mut h_mode = None;
+    let mut save_cmd = None;
+    let mut boost_cmd = None;
+
+    let surface = ProviderSurface::<ShipCtx>::build(provider(), seg("ship"), ver(1), "Ship Console", |ui| {
+        ui.column(|ui| {
+            ui.title(state_handle.field(ShipProfile::NAME));
+            ui.text(state_handle.field(ShipProfile::CREW_LIMIT).format(NumberFormat::fixed(0)));
+
+            let n = ui.field_labeled(state_handle.field(ShipProfile::NAME));
+            let l = ui.field_labeled(state_handle.field(ShipProfile::CREW_LIMIT));
+            let a = ui.field_labeled(state_handle.field(ShipProfile::ARMED));
+            let m = ui.field_labeled(state_handle.field(ShipProfile::MODE));
+            h_name = Some(n);
+            h_limit = Some(l);
+            h_armed = Some(a);
+            h_mode = Some(m);
+
+            save_cmd = Some(ui.button_capturing("Save", (n, l, a, m), move |ctx, (name, limit, armed, mode)| {
+                if limit <= 0 {
+                    return Reply::deny_node(l, "crew limit must be positive");
+                }
+                ctx.saves.push((name, limit, armed, mode));
+                Reply::completed(ver(2))
+            }));
+
+            ui.repeat(state_handle.collection(ShipProfile::CREW), CrewItem::KEY, |ui, crew| {
+                ui.row(|ui| {
+                    ui.text(crew.field(CrewItem::LABEL));
+                    boost_cmd = Some(ui.button("Boost", |ctx, key| {
+                        ctx.boosts.push(key.to_string());
+                        Reply::ok()
+                    }));
+                });
+            });
+
+            ui.inspect(&state_handle, |ctx, edit| {
+                ctx.edits.push(edit);
+                Reply::ok()
+            });
+        });
+    });
+
+    let mut ship = ShipProfile {
+        name: "Defiant".into(),
+        crew_limit: 5,
+        armed: false,
+        mode: ShipMode::Docked,
+        registry: "NX-74205".into(),
+        secret: "classified".into(),
+        crew: vec![CrewItem { key: "c1".into(), label: "Kira".into() }],
+    };
+
+    let mut mem = MemState::new();
+    let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
+    mem.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+            key: RecordKey::new(surf_key),
+        },
+        surf_bytes,
+    );
+    let (state_key, state_bytes) = wire::encode_state("main", &ship).unwrap();
+    mem.put_state_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(ShipProfile::SCHEMA_NAME),
+            key: RecordKey::new(state_key),
+        },
+        state_bytes,
+        &wire::schema_members::<ShipProfile>(),
+    );
+
+    let viewport = (120.0, 60.0);
+    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+
+    let mut tick = 10i64;
+    let frame_initial = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(frame_initial.diagnostics, vec![]);
+    assert!(!frame_initial.commands.is_empty());
+
+    // Look up declared node IDs from surface command decls
+    let save_id = save_cmd.unwrap().id().clone();
+    let save_decl = surface.document().commands.iter().find(|c| c.id == save_id).unwrap();
+    let name_node = save_decl.captures[0].clone();
+    let limit_node = save_decl.captures[1].clone();
+    let armed_node = save_decl.captures[2].clone();
+    let mode_node = save_decl.captures[3].clone();
+
+    let save_btn_id = match &surface.document().root {
+        Node::Box(root) => root
+            .children
+            .iter()
+            .find_map(|n| match n {
+                Node::Button(b) if matches!(&b.on_activate, thing_contract::CommandRef::Id(r) if r.id == save_id) => {
+                    Some(b.common.id.clone())
+                }
+                _ => None,
+            })
+            .unwrap(),
+        _ => panic!("expected root Box"),
+    };
+
+    // Edit passive TextInputs via pointer click + Ctrl+A + InputEvent::Text
+    let name_rect = find_rect(surface.document(), &mem, viewport, &name_node);
+    let mut ev_name = click_events(name_rect);
+    ev_name.push(ctrl_a());
+    ev_name.push(InputEvent::Text("Enterprise".into()));
+    tick += 10;
+    let f1 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: ev_name },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f1.diagnostics, vec![]);
+
+    let limit_rect = find_rect(surface.document(), &mem, viewport, &limit_node);
+    let mut ev_limit = click_events(limit_rect);
+    ev_limit.push(ctrl_a());
+    ev_limit.push(InputEvent::Text("12".into()));
+    tick += 10;
+    let f2 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: ev_limit },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f2.diagnostics, vec![]);
+
+    // Toggle & Select via Core::activate (fires __thing.draft with clear_drafts: false)
+    tick += 10;
+    core.activate(
+        Activation { node: armed_node, kind: ActivationKind::Change(InputValue::Bool(BoolValue { value: true })) },
+        Timestamp(tick),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    core.activate(
+        Activation { node: mode_node, kind: ActivationKind::Change(InputValue::Choice(ChoiceValue { value: "warp".into() })) },
+        Timestamp(tick),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    let f3 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f3.diagnostics, vec![]);
+    assert_eq!(f3.outbound.len(), 2);
+
+    // Handle the two __thing.draft invocations through ProviderSurface wire path
+    let mut ctx = ShipCtx::default();
+    for inv in &f3.outbound {
+        assert_eq!(inv.command.as_str(), "__thing.draft");
+        let (_, inv_bytes) = wire::encode_invocation(inv).unwrap();
+        let (res_key, res_bytes) = surface.handle_invocation_wire(&mut ctx, &inv_bytes).unwrap();
+        let decoded = wire::decode_result(&res_bytes).unwrap();
+        assert!(matches!(decoded.outcome(), Outcome::Completed(c) if !c.clear_drafts));
+        mem.put_raw(
+            Address {
+                provider: provider(),
+                schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+                key: RecordKey::new(res_key),
+            },
+            res_bytes,
+        );
+    }
+
+    // Now press Save!
+    tick += 10;
+    core.activate(
+        Activation { node: save_btn_id.clone(), kind: ActivationKind::Press },
+        Timestamp(tick),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    let f4 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f4.diagnostics, vec![]);
+    assert_eq!(f4.outbound.len(), 1);
+
+    let save_inv = &f4.outbound[0];
+    let (_, save_inv_bytes) = wire::encode_invocation(save_inv).unwrap();
+    let (save_res_key, save_res_bytes) = surface.handle_invocation_wire(&mut ctx, &save_inv_bytes).unwrap();
+    let save_res = wire::decode_result(&save_res_bytes).unwrap();
+    assert!(matches!(save_res.outcome(), Outcome::Completed(c) if c.clear_drafts && c.source_version == Some(ver(2))));
+    assert_eq!(ctx.saves, vec![("Enterprise".into(), 12, true, ShipMode::Warp)]);
+
+    // Publish updated ShipProfile and CommandResult -> core clears drafts and renders updated state!
+    ship.name = "Enterprise".into();
+    ship.crew_limit = 12;
+    ship.armed = true;
+    ship.mode = ShipMode::Warp;
+    let (sk2, sb2) = wire::encode_state("main", &ship).unwrap();
+    mem.put_state_raw(
+        Address { provider: provider(), schema: SchemaId::new(ShipProfile::SCHEMA_NAME), key: RecordKey::new(sk2) },
+        sb2,
+        &wire::schema_members::<ShipProfile>(),
+    );
+    mem.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+            key: RecordKey::new(save_res_key),
+        },
+        save_res_bytes,
+    );
+
+    tick += 10;
+    let f5 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f5.diagnostics, vec![]);
+    // Verify title rendered updated state ("Enterprise"), confirming drafts cleared and new state bound
+    assert!(f5.commands.iter().any(|cmd| matches!(
+        cmd,
+        RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "Enterprise"
+    )));
+
+    // Now test Mark::Denied: type "-5" into limit_node and press Save!
+    let mut ev_bad = click_events(limit_rect);
+    ev_bad.push(ctrl_a());
+    ev_bad.push(InputEvent::Text("-5".into()));
+    tick += 10;
+    core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: ev_bad },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    tick += 10;
+    core.activate(
+        Activation { node: save_btn_id, kind: ActivationKind::Press },
+        Timestamp(tick),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    let f6 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f6.outbound.len(), 1);
+
+    let (_, bad_inv_bytes) = wire::encode_invocation(&f6.outbound[0]).unwrap();
+    let (bad_res_key, bad_res_bytes) = surface.handle_invocation_wire(&mut ctx, &bad_inv_bytes).unwrap();
+    let bad_res = wire::decode_result(&bad_res_bytes).unwrap();
+    match bad_res.outcome() {
+        Outcome::Denied(d) => assert_eq!(d.node.as_ref(), Some(&limit_node)),
+        other => panic!("expected Denied, got {other:?}"),
+    }
+
+    mem.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+            key: RecordKey::new(bad_res_key),
+        },
+        bad_res_bytes,
+    );
+    tick += 10;
+    let f7 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f7.diagnostics, vec![]);
+    let err_color = Theme::std().color("thing.error").unwrap();
+    assert!(
+        f7.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == err_color)),
+        "Mark::Denied must draw an error stroke rect on the denied input node"
+    );
+
+    // Also exercise Repeat Boost button through Core::activate -> Core::frame -> handle_invocation_wire!
+    let boost_decl_id = boost_cmd.unwrap().id().clone();
+    let repeat_box_btn_id = find_repeat_button_id(surface.document(), &boost_decl_id, "c1");
+    tick += 10;
+    core.activate(
+        Activation { node: repeat_box_btn_id, kind: ActivationKind::Press },
+        Timestamp(tick),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    let f8 = core.frame(
+        FrameInput { now: Timestamp(tick), viewport, scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f8.outbound.len(), 1);
+    let (_, rep_inv_bytes) = wire::encode_invocation(&f8.outbound[0]).unwrap();
+    let (_, rep_res_bytes) = surface.handle_invocation_wire(&mut ctx, &rep_inv_bytes).unwrap();
+    assert!(matches!(wire::decode_result(&rep_res_bytes).unwrap().outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.boosts, vec!["c1"]);
+}
+
+fn find_repeat_button_id(doc: &SurfaceDocument, cmd_id: &thing_contract::CommandId, item_key: &str) -> NodeId {
+    let Node::Box(root) = &doc.root else { panic!("expected root Box") };
+    let repeat = root
+        .children
+        .iter()
+        .find_map(|n| match n {
+            Node::Repeat(r) => Some(r),
+            _ => None,
+        })
+        .expect("repeat node");
+    let Node::Box(row) = &*repeat.template else { panic!("expected row box") };
+    let btn = row
+        .children
+        .iter()
+        .find_map(|n| match n {
+            Node::Button(b) if matches!(&b.on_activate, thing_contract::CommandRef::Id(r) if &r.id == cmd_id) => {
+                Some(b)
+            }
+            _ => None,
+        })
+        .expect("boost button in template");
+    let prefix = thing_core::bind::Instance::scope_prefix(repeat.common.id.as_str(), item_key, false);
+    NodeId::new(format!("{prefix}{}", btn.common.id.as_str()))
+}
