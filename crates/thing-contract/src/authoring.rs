@@ -1831,9 +1831,16 @@ macro_rules! impl_ui_scope {
     };
 }
 
+fn scope_one(inv: &CommandInvocation) -> &str {
+    inv.items[0].as_str()
+}
+fn scope_many(inv: &CommandInvocation) -> &[String] {
+    inv.items.as_slice()
+}
+
 impl_ui_scope!(RootScope, []);
-impl_ui_scope!(RepeatOneScope, [k => &str : |inv: &CommandInvocation| inv.items[0].as_str()]);
-impl_ui_scope!(RepeatManyScope, [ks => &[String] : |inv: &CommandInvocation| inv.items.as_slice()]);
+impl_ui_scope!(RepeatOneScope, [k => &str : scope_one]);
+impl_ui_scope!(RepeatManyScope, [ks => &[String] : scope_many]);
 
 // ---------------------------------------------------------------------------
 // InspectEmitter (monomorphic sink hiding Ctx/Scope from ThingInspect)
