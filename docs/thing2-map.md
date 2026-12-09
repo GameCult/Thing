@@ -1,8 +1,10 @@
 # Thing 2.0 map
 
 Campaign `thing2` in the eureka mind. Target `thing2:target:r1` (`docs/thing2-target.md`).
-Updated against landed `origin/main` at `023548473d38c1a0a930d4c2f92cca47197fb002`
-(Cuts 0, 1a/1b/1x, 2–8b, 9a, 9b-0..9b-5, 12a, and `thing-ffi`). Rulings in force and
+Updated against landed `origin/main` at `8c06d1f18d5089b701340f7035f4ba1311039ed0`
+(Cuts 0, 1a/1b/1x, 2–8b, 9a, 9b-0..9b-5, 12a, `thing-ffi`, and the three typed
+provider authoring surfaces `authoring-ts`, `authoring-cs`, and `authoring-rs` /
+`thing-contract-derive`). Rulings in force and
 cited by id: `thing:ruling:thing2-one-solver-taffy`, `thing:ruling:thing2-thing-owns-text`,
 `thing:ruling:wire-rename-freeze-fold`, `thing:ruling:operator-compat-rebuild`,
 `thing:ruling:operator-dsl-thing-script`, `thing:ruling:operator-member-names-keep`,
@@ -172,19 +174,24 @@ properties and constructor validation via `ThingDomain`, decoded through
 doors.** `@gamecult/thing-contract` validates domain constraints in slot codecs
 and enforces a `#brand` private field on `CommandResult` inside `schema.parse`.
 
-**P22. Packaging around the Thing 2 contract packages.** `0235484`: `.gitignore`
-ignores `packages/*` with explicit `!` pairs for `packages/thing-contract/` and
-`packages/GameCult.Thing.Contract/` alongside Thing 1 packages; global `obj/` is
-excluded. `packages/thing-contract/package.json` consumes `@gamecult/cultcache-ts`
-via `file:../../../CultLib/packages/cultcache-ts`, and
+**P22. Packaging around the Thing 2 contract packages (`8c06d1f1`).**
+`.gitignore` ignores `packages/*` with explicit `!` pairs for
+`packages/thing-contract/` and `packages/GameCult.Thing.Contract/` alongside
+Thing 1 packages; global `obj/` is excluded. `packages/thing-contract/package.json`
+exports `.` and `./authoring` (`@gamecult/thing-contract/authoring`), consumes
+`@gamecult/cultcache-ts` via `file:../../../CultLib/packages/cultcache-ts`, and
 `packages/GameCult.Thing.Contract/GameCult.Thing.Contract.csproj` reads CultLib
 from `CultLibRoot` (`..\..\..\CultLib`), matching the sibling checkout until
-CultLib publishes `cultcache-ts`.
+CultLib publishes `cultcache-ts`, and includes the additive
+`GameCult.Thing.Contract.Authoring` namespace under `Authoring/`.
 
-**P23. Live Rust workspace crates (`Cargo.toml` at `0235484`).** Six workspace
-members exist under `crates/`: `thing-contract`, `thing-core`, `thing-state`,
-`thing-tui`, `thing-ffi`, and `thing-testkit` (dev-dependency only).
-`Cargo.toml` pins `cultcache-rs` at CultLib rev `4c9af401`, `taffy = "0.16"`,
+**P23. Live Rust workspace crates (`Cargo.toml` at `8c06d1f1`).** Seven
+workspace members exist under `crates/`: `thing-contract`,
+`thing-contract-derive` (proc-macro crate), `thing-core`, `thing-state`,
+`thing-tui`, `thing-ffi`, and `thing-testkit` (dev-dependency only). Zero
+external crates were added to `Cargo.lock` for `thing-contract-derive`
+(`proc-macro2`, `quote`, and `syn` were already present). `Cargo.toml` pins
+`cultcache-rs` at CultLib rev `4c9af401`, `taffy = "0.16"`,
 `parley = "0.13.0"`, `unicode-width = "=0.2.3"`,
 `unicode-segmentation = "=1.13.3"`, and `unicode-linebreak = "=0.1.5"`.
 
@@ -215,7 +222,12 @@ compatible eve id (`operator-compat-rebuild`).
 
 Consumers see four things (target, "The consumer contract"). Each is a set of
 types in the contract crate and its language packages; nothing in core is
-visible to them (`narrow-consumer-contract`).
+visible to them (`narrow-consumer-contract`). Each language package also ships
+an additive, strongly-typed provider authoring layer (`thing_contract::authoring`
++ `wire` with `#[derive(ThingFields, ThingChoice)]`,
+`@gamecult/thing-contract/authoring`, `GameCult.Thing.Contract.Authoring`) that
+compiles typed state bindings, inspector trees, layouts, and command handlers
+down to the frozen wire contract with zero wire breaks.
 
 ### 1. Thing Script
 
@@ -297,11 +309,15 @@ of one record). `Format` is closed: `Number { precision, percent, unit }`,
   `transientProjection` and `pluginPayload` have no successor.
 - Handlers in every language receive a decoded invocation and return an
   `Outcome`; the language package writes the result. No package takes a state
-  as a string or converts a map into a result. Decoding is the one other door
-  (every CultCache kind is deserializable, P18): it holds the same domain as the
-  constructors because each field's type owns its rule. A decoded result can
-  name any invocation; binding a result to an invocation core issued is core's
-  validation (`thing:ruling:thing2-one-solver-taffy`), not the contract's.
+  as a string or converts a map into a result. In the additive authoring layers,
+  `ProviderSurface` validates `surface_key`, `surface_version`, and `Repeat`
+  `items` depth before invoking the typed handler and lowers `Reply` to
+  `CommandResult` without mutating provider state or touching transport directly.
+  Decoding is the one other door (every CultCache kind is deserializable, P18):
+  it holds the same domain as the constructors because each field's type owns
+  its rule. A decoded result can name any invocation; binding a result to an
+  invocation core issued is core's validation (`thing:ruling:thing2-one-solver-taffy`),
+  not the contract's.
 
 ### 4. Advertisement
 
@@ -343,9 +359,11 @@ code fails it.
 
 ### Boundaries
 
-- Consumers depend on the contract packages only (`thing-contract`,
-  `@gamecult/thing-contract`, `GameCult.Thing.Contract`). Core, state, FFI,
-  backends and the standard library are internal.
+- Consumers depend on the contract packages only (`thing-contract` — which
+  re-exports `thing-contract-derive`'s `ThingFields` and `ThingChoice` —
+  `@gamecult/thing-contract` including `@gamecult/thing-contract/authoring`, and
+  `GameCult.Thing.Contract` including `GameCult.Thing.Contract.Authoring`).
+  Core, state, FFI, backends and the standard library are internal.
 - Core reaches state, ids, time and text/leaf measurement through narrow traits
   and frame inputs (`StatePort`, `IdSource`, `FrameInput.now`, `Measure: Send`),
   so tests run without a daemon or OS font discovery.
@@ -370,15 +388,16 @@ code fails it.
 
 ## The live Body and authority map
 
-### Workspace crates and packages (`0235484`)
+### Workspace crates and packages (`8c06d1f1`)
 
 | Crate / Package | Owner role | Key inputs / outputs | Verification layer |
 | --- | --- | --- | --- |
-| `crates/thing-contract` | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain newtypes, key builders, `ThingContract` | Rust serde + CultCache `DatabaseEntry` structs/unions | `crates/thing-contract/tests/` + wire goldens in `crates/thing-contract/tests/goldens/` |
-| `packages/thing-contract` (`@gamecult/thing-contract`) | TS contract codecs, `#brand` `CommandResult`, domain guards | Reads `@gamecult/cultcache-ts` (sibling `file:` path) | `packages/thing-contract/test/*.test.ts` against Rust goldens |
-| `packages/GameCult.Thing.Contract` | C# contract classes, private-ctor `CommandResult`, `ThingDomain` | Reads `GameCult.Caching` via `CultLibRoot` | `tests/GameCult.Thing.Contract.Tests` against Rust goldens |
+| `crates/thing-contract` | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain newtypes, key builders, `ThingContract`; additive `authoring` (`ProviderSurface`, `Ui`, `StateHandle`, `FieldRef`, `Reply`, `InspectEmitter`) and `wire` (`encode_*`/`decode_*`, `encode_state`, `schema_members`) modules | Rust serde + CultCache `DatabaseEntry` structs/unions; authoring compiles typed state handles, fields, layouts, and handlers down to wire `SurfaceDocument` + stateless `CommandInvocation` -> `CommandResult` dispatch | `crates/thing-contract/tests/` (incl. `authoring.rs`) + wire goldens (`tests/goldens/`) + `compile_fail` doctests (`src/{lib,authoring}.rs`) + `cargo-mutants` (`.cargo/mutants.toml`) |
+| `crates/thing-contract-derive` | Proc-macro crate (`#[derive(ThingFields)]`, `#[derive(ThingChoice)]`) re-exported by `thing-contract` | Emits typed `FieldRef` witnesses, `ThingInspect` metadata, and closed `ThingChoice` wire enums with compile-time range/step/shape checks; zero external crates added to `Cargo.lock` | `crates/thing-contract/tests/authoring.rs` + `compile_fail` doctests in `crates/thing-contract/src/lib.rs` |
+| `packages/thing-contract` (`@gamecult/thing-contract`, `./authoring`) | TS contract codecs, `#brand` `CommandResult`, domain guards, plus additive `src/authoring/` (`ProviderSurface`, `UiBuilder`, `StateHandle`, `Reply`, `buildInspect`, `ThingWire` / `encode*`/`decode*`) | Reads `@gamecult/cultcache-ts` (sibling `file:` path); compiles typed state descriptors + UI builders to wire `SurfaceDocument` + `CommandInvocation` -> `CommandResult` dispatch | `tsc` (`tsconfig.json`, `tsconfig.test.json` incl. `test/authoring-types.ts` `@ts-expect-error` checks) + `node --test dist-test/test/*.test.js` (`test/authoring.test.ts` + Rust golden/wire round-trips) |
+| `packages/GameCult.Thing.Contract` (`GameCult.Thing.Contract.Authoring`) | C# contract classes, private-ctor `CommandResult`, `ThingDomain`, plus additive `Authoring/` (`ProviderSurface`, `UiBuilder`, `StateHandle`, `Reply`, `InspectorBuilder`, `ThingWire`) | Reads `GameCult.Caching` via `CultLibRoot`; compiles `[CultDocument]` expression-tree bindings + UI builders to wire `SurfaceDocument` + `CommandInvocation` -> `CommandResult` dispatch | `dotnet test` (`tests/GameCult.Thing.Contract.Tests`, incl. `AuthoringSurfaceAndDispatchTests.cs`, `AuthoringBindingAndWireTests.cs`, `AuthoringInspectorTests.cs`) against Rust goldens / CultLib MessagePack wire |
 | `tests/thing-contract-parity` | Cross-runtime parity check (`1x`) | Rust <-> TS <-> C# store round-trip | Parity suite over all three runtimes |
-| `crates/thing-core` | Pure UI pipeline (`resolve`, `bind`, `layout`, `text`, `render`, `command`, `input`, `theme`, `diagnostic`, `port`, `frame`) | In: `FrameInput { now, viewport, scale, events }`, `Ports { state, ids }`, `Box<dyn Measure>`, `Theme`. Out: `FrameOutput { commands, diagnostics, next_wake, outbound, effects, ime, clipboard }`, `HostHints`, `Confirming` | Unit tests + integration/golden tests in `crates/thing-core/tests/` (`goldens/`) |
+| `crates/thing-core` | Pure UI pipeline (`resolve`, `bind`, `layout`, `text`, `render`, `command`, `input`, `theme`, `diagnostic`, `port`, `frame`); zero `src/` changes in authoring cuts | In: `FrameInput { now, viewport, scale, events }`, `Ports { state, ids }`, `Box<dyn Measure>`, `Theme`. Out: `FrameOutput { commands, diagnostics, next_wake, outbound, effects, ime, clipboard }`, `HostHints`, `Confirming` | Unit tests + integration/golden tests in `crates/thing-core/tests/` (`goldens/`, plus `authoring.rs` running `ProviderSurface` + `wire` through `Core::frame`) |
 | `crates/thing-state` | By-name provider state decoder (`decode`) and `RecordStore` (`StatePort` store) | In: raw MessagePack bytes + `SchemaCatalogMember` rows, `admit_contract`, `admit_state`, `refuse`, `remove`, `purge`. Out: `StatePort` reads/lists/changes | `crates/thing-state` unit tests |
 | `crates/thing-tui` | Terminal backend (`Screen`, `paint`, `diff`, `translate`, `Terminal`) + `examples/fixture.rs` | In: `FrameOutput.{commands, ime, clipboard}`, `crossterm::Event`. Out: `Vec<InputEvent>`, synchronized ANSI updates, `set_cursor`, OSC 52 `copy` | `crates/thing-tui/tests/` + `crates/thing-tui/tests/goldens/` |
 | `crates/thing-ffi` | Thin C99 `cdylib`+`rlib` host (`include/thing_ffi.h`, ABI v1) | In: fonts, theme, schemas, record bytes, `ThingInput`, `confirm`, `resume`, viewport/scale/now. Out: `ThingFrameView` (arena-backed commands, glyphs, points, bytes, MessagePack outbound invocations, effects, diagnostics, wake, clipboard, `HostHints`, `is_confirming`, `ThingIme`), `ThingConfirming` | `crates/thing-ffi` unit + C-ABI end-to-end tests |
@@ -422,8 +441,16 @@ code fails it.
   member-row validation).
 - **Owner of a surface's content and of its commands' outcomes:** the provider
   that publishes the document.
-- **Owner of the contract types:** `crates/thing-contract`; `@gamecult/thing-contract`
-  and `GameCult.Thing.Contract` are held to `crates/thing-contract/tests/goldens/`.
+- **Owner of the contract types and additive authoring surfaces:** `crates/thing-contract`
+  (plus `crates/thing-contract-derive` for proc-macros); `@gamecult/thing-contract`
+  (plus `./authoring`) and `GameCult.Thing.Contract` (plus `Authoring`) are held
+  to `crates/thing-contract/tests/goldens/`. The authoring layers are strictly
+  additive over the frozen wire contract (zero wire breaks, zero `thing-core/src`
+  changes, zero external crates added to `Cargo.lock`): they accept typed
+  provider state types/descriptors and declarative UI callbacks and compile them
+  down to wire-encoded `SurfaceDocument`s plus stateless `CommandInvocation` ->
+  `CommandResult` dispatch (`ProviderSurface::handle_invocation` / `handleInvocation`
+  / `HandleInvocation` and wire wrappers).
 - **Derived:** `ResolvedTree`, `BoundTree`, `LaidTree`, `Rendered`, `NodeStates`,
   `HostHints`, `ImeRequest`, and all goldens. Viewer session state is core-owned
   and never published.
@@ -431,15 +458,19 @@ code fails it.
   no longer owners of kinds, drafts, pointer resolution, text shaping/wrapping,
   or result validation; the text DSL's local mesh is no longer a writer of state;
   `surface_state`, `interface_binding`, and the receipt are no longer documents.
-- **Forbidden writers:** a backend computing layout or shaping/breaking text
-  (`thing-tui` and `thing-ffi` never call `taffy`, `parley`, or Unicode text
-  tables directly); a provider writing a result through anything but the package
-  constructor; core writing typed state or reading a clock/socket; a document
-  naming a transport; any compatible eve id; a new node kind added for one domain.
+- **Forbidden writers:** authoring surfaces mutating provider state, holding
+  session/UI state, or talking to transport directly (all layout, binding, focus,
+  and frame execution stays solely in `thing-core`); a backend computing layout or
+  shaping/breaking text (`thing-tui` and `thing-ffi` never call `taffy`, `parley`,
+  or Unicode text tables directly); a provider writing a result through anything
+  but the package constructor or authoring `Reply`; core writing typed state or
+  reading a clock/socket; a document naming a transport; any compatible eve id; a
+  new node kind added for one domain.
 - **Shared paths:** every native C-ABI host embeds `thing-ffi` (`ThingHost`,
   `ThingFrameView`, `thing_ffi.h`); terminal hosts embed `thing-tui` over
   `thing-core`; future web hosts embed `thing-core` via wasm; every consumer
-  language publishes through its contract package held to the same goldens.
+  language builds surfaces and dispatches commands through its contract package
+  (wire DTOs or additive `authoring` layer) held to the same goldens.
 - **Cut / deletion line:** Thing 1's tree in the Thing repo (`web/`, `Sources/`,
   `android/`, `schemas/`, `packages/{eve-*,org.gamecult.eve.*}`), the six retired
   family repos (already archived), and every `gamecult.eve.*` reader and writer
@@ -449,15 +480,19 @@ code fails it.
 ## Cut order (deliverables)
 
 Per-piece contracts, build graph, tests, and prior-art citations are in
-`docs/thing2-build-spec.md`; this list tracks deliverable status against `0235484`.
+`docs/thing2-build-spec.md`; this list tracks deliverable status against `8c06d1f1`.
 
 0. **`stale-voidbot-cleanup`** — **Landed.** `.voidbot` lines removed from
    `.gitignore` and `scripts/stage-to-eve.ps1`.
 1. **Contract** (`1a` `@gamecult/thing-contract`, `1b` `GameCult.Thing.Contract`,
-   `1x` cross-runtime store parity) — **Landed.** Rust (`crates/thing-contract`),
-   TS (`packages/thing-contract`), C# (`packages/GameCult.Thing.Contract`), and
-   `tests/thing-contract-parity` all live on `main`, with CultLib pinned at
-   `4c9af401`. Python and Kotlin packages follow as their own deliverables.
+   `1x` cross-runtime store parity) and **Typed provider authoring**
+   (`authoring-ts` `2fb721de`, `authoring-cs` `401bbb3b`, `authoring-rs` +
+   `thing-contract-derive` `8c06d1f1`) — **Landed.** Rust
+   (`crates/thing-contract` + `crates/thing-contract-derive`), TS
+   (`packages/thing-contract` + `./authoring`), C# (`packages/GameCult.Thing.Contract`
+   + `Authoring/`), and `tests/thing-contract-parity` all live on `main`, with
+   CultLib pinned at `4c9af401`. Python and Kotlin packages follow as their own
+   deliverables.
    Waiting:
    - Publication: when `cultlib-gaps:cut_spec:cut-union-parity-release.r3`
      publishes `cultcache-ts`, `packages/thing-contract` moves from its sibling
@@ -521,7 +556,15 @@ have no live consumer and are parked until one appears.
 - **Why compositions are resolved by core, not expanded by each language's
   builder.** Builder-side expansion would put `metric`, `card` and every shared
   composition in each consumer language, which is Thing 1's per-renderer lowerer
-  problem moved to the publishers.
+  problem moved to the publishers. The additive authoring surfaces emit `Use`
+  nodes and leave expansion to `thing-core`.
+- **Why the typed provider authoring surfaces sit inside the contract packages
+  as an additive layer over the frozen wire.** Providers need compile-time
+  checked field paths/types, inspector generation, and `CommandResult` dispatch
+  in TS, C#, and Rust, while keeping the wire contract, `thing-core`, and
+  transport decoupled; lowering authoring builders to the existing wire DTOs
+  buys ergonomic provider code with zero wire breaks and zero `thing-core/src`
+  changes.
 - **Why no expression language in documents.** P5 shows where it leads: the
   renderer becomes a second owner of derived state. Owners publish derived
   values; `Format` covers presentation.
