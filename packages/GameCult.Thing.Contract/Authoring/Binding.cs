@@ -488,7 +488,6 @@ public static class BoundValueExtensions
     private static FormattedValue WithFormat<T>(BoundValue<T> bound, Format format)
     {
         if (bound is null) throw new ArgumentNullException(nameof(bound));
-        if (format is null) throw new ArgumentNullException(nameof(format));
         return new FormattedValue(bound.Source, bound.Path, format, bound.Member);
     }
 

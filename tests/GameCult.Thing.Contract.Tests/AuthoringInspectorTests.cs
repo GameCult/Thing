@@ -416,4 +416,43 @@ public sealed class AuthoringInspectorExtraTests
         Assert.That(res.Outcome, Is.TypeOf<CompletedOutcome>());
         Assert.That(edits, Is.EqualTo(new[] { "Power=77" }));
     }
+
+    [CultDocument("game.test.selfrec", "game.test.selfrec.v1")]
+    [MessagePackObject]
+    public sealed class SelfRecursiveDoc
+    {
+        [Key(0)] public string Name { get; set; } = "";
+        [Key(1)] public SelfRecursiveDoc? Self { get; set; }
+    }
+
+    [Test]
+    public void Inspect_SelfRecursiveRootDoc_AndWireRegistration_AndPrecision()
+    {
+        InspectorHandle? mutHandle = null;
+        var surface = ProviderSurface.Define("game.insp", "self", 1, "Self", ui =>
+        {
+            var self = ui.State<SelfRecursiveDoc>("self");
+            var mut = ui.State<AuthoringInspectorTests.MutableInspectorDoc>("mut");
+            ui.Column(c =>
+            {
+                c.Inspect(self);
+                mutHandle = c.Inspect(mut);
+            });
+        });
+
+        Assert.That(surface.Wire.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(SelfRecursiveDoc)), Is.True);
+        Assert.That(surface.Wire.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AuthoringInspectorTests.MutableInspectorDoc)), Is.True);
+
+        var root = (BoxNode)surface.Document.Root;
+        var selfBox = (BoxNode)root.Children[0];
+        Assert.That(selfBox.Children, Has.Length.EqualTo(2));
+        Assert.That(((TextLiteral)((TextNode)selfBox.Children[1]).Content).Value, Does.Contain("recursive"));
+
+        var mutBox = (BoxNode)root.Children[1];
+        var powerSlider = (SliderNode)((BoxNode)mutBox.Children[0]).Children[1];
+        Assert.That(powerSlider.Step, Is.EqualTo(1.0));
+        var lockedVal = (TextNode)((BoxNode)mutBox.Children[3]).Children[1];
+        Assert.That(((NumberFormat)((TextSourceBound)lockedVal.Content).Format!).Precision, Is.EqualTo(0));
+        _ = mutHandle;
+    }
 }

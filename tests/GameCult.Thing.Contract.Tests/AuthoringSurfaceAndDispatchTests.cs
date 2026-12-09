@@ -1078,4 +1078,208 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(spacer.Style.Shrink, Is.EqualTo(0.0));
         Assert.That(((DimensionPx)spacer.Style.Size.Width).Value, Is.EqualTo(16.0));
     }
+
+    [Test]
+    public void KillRemainingSurvivors_AcrossControlsTokensUiBuilderAndProviderSurface()
+    {
+        // 1. Custom ThingWire + ProviderSurface validation + auto-named CommandHandle + Context check
+        var customWire = ThingWire.ForTypes();
+        var handlerCalled = false;
+        CommandHandle? autoCmd = null;
+        NodeHandle? anchorNode = null;
+        InputHandle<string>? stdCardInput = null;
+
+        var surface = ProviderSurface<Dictionary<string, string>>.Define("p", "kill", 2, "Kill", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>(); // empty keyPrefix
+            autoCmd = ui.Command((ctx, call) =>
+            {
+                handlerCalled = true;
+                return Reply.OpenSurface($"thing:surface:{call.Context["next"]}", sourceVersion: 9, clearDrafts: false);
+            });
+
+            ui.Column(col =>
+            {
+                anchorNode = col.Text("Anchor");
+                col.Overlay(o => o.Text("Anchored"), anchorNode, (_, _) => Reply.Complete());
+                col.Card(c => c.Text("DefaultCard"));
+                col.Section("DefaultSec", sec => sec.Text("Body"));
+                col.Grid(new Dimension[] { Dim.Fr(1) }, g => g.Text("G"), new Dimension[] { Dim.Px(24) });
+                col.StdCard("MultiSlot", body =>
+                {
+                    body.Text("SlotA");
+                    body.Field(s.Bind(x => x.Name), out stdCardInput);
+                });
+                col.Repeat(orders, o => o.OrderId, (rUi, item) =>
+                {
+                    rUi.Text(item.Bind(o => o.OrderId));
+                    rUi.Text("SecondInRepeat");
+                });
+                col.Field(s.Bind(x => x.Age), 0, 5, out var ageRange);
+                col.Button("GoAuto", autoCmd);
+                col.Button("CapList", (_, call) => Reply.Pending(call.Get(stdCardInput!)), captures: new NodeHandle[] { stdCardInput! });
+                _ = ageRange;
+            }, new LayoutStyle { Gap = 12, BorderColor = ColorToken.Error });
+        }, wire: customWire);
+
+        Assert.That(surface.Wire, Is.SameAs(customWire));
+        Assert.That(surface.Wire.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AuthoringSurfaceAndDispatchTests.FormState)), Is.True);
+        Assert.That(surface.Wire.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AuthoringSurfaceAndDispatchTests.OrderDoc)), Is.True);
+        Assert.That(autoCmd!.Id, Is.EqualTo("command.command"));
+
+        var root = (BoxNode)surface.Document.Root;
+        Assert.That(((DimensionPx)root.Style.Gap.Width).Value, Is.EqualTo(12));
+        Assert.That(((DimensionPx)root.Style.Gap.Height).Value, Is.EqualTo(12));
+        Assert.That(root.Paint.Border!.Width, Is.EqualTo(0));
+
+        var anchoredOverlay = (OverlayNode)root.Children[1];
+        Assert.That(anchoredOverlay.Anchor, Is.TypeOf<AnchorNode>());
+        Assert.That(((AnchorNode)anchoredOverlay.Anchor).Node, Is.EqualTo(anchorNode!.Id));
+
+        var defaultCard = (BoxNode)root.Children[2];
+        Assert.That(((DimensionPx)defaultCard.Style.Padding.Top).Value, Is.EqualTo(12));
+        Assert.That(defaultCard.Paint.Border!.Width, Is.EqualTo(1.0));
+
+        var grid = (BoxNode)root.Children[4];
+        Assert.That(grid.Style.GridColumns, Has.Length.EqualTo(1));
+        Assert.That(grid.Style.GridRows, Has.Length.EqualTo(1));
+
+        var stdCard = (UseNode)root.Children[5];
+        Assert.That(((SlotArg)stdCard.Args[1].Value).Nodes, Has.Length.EqualTo(2));
+
+        var multiRepeat = (RepeatNode)root.Children[6];
+        Assert.That(multiRepeat.Common.Id, Is.EqualTo("game.test.order.v1"));
+        Assert.That(multiRepeat.Template, Is.TypeOf<BoxNode>());
+
+        var ageSlider = (SliderNode)((BoxNode)root.Children[7]).Children[1];
+        Assert.That((ageSlider.Min, ageSlider.Max), Is.EqualTo((0.0, 5.0)));
+
+        var capBtnDecl = surface.Document.Commands.Single(c => c.Captures.Contains(stdCardInput!.Id));
+        Assert.That(capBtnDecl.Captures, Is.EqualTo(new[] { stdCardInput!.Id }));
+
+        // Verify seq: 0 throws BEFORE handler runs
+        Assert.Throws<ThingDomainException>(() => surface.HandleInvocation(
+            new Dictionary<string, string>(),
+            new CommandInvocation("i", surface.Document.RecordKey, 2, autoCmd.Id,
+                new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "s", Array.Empty<string>()),
+            seq: 0));
+        Assert.That(handlerCalled, Is.False);
+
+        // Verify handler Context + OpenSurface(sourceVersion: 9, clearDrafts: false)
+        var okRes = surface.HandleInvocation(
+            new Dictionary<string, string> { ["next"] = "p.next" },
+            new CommandInvocation("i", surface.Document.RecordKey, 2, autoCmd.Id,
+                new RecordPayload("", Array.Empty<byte>()), Array.Empty<CapturedInput>(), "c", "t", null, "s", Array.Empty<string>()),
+            seq: 1);
+        Assert.That(handlerCalled, Is.True);
+        var completed = (CompletedOutcome)okRes.Outcome;
+        Assert.That((completed.SourceVersion, completed.ClearDrafts), Is.EqualTo(((long?)9, false)));
+
+        // 2. Button 2/3/4 Captures check on SurfaceDocument.Commands
+        InputHandle<string>? b1 = null;
+        InputHandle<int>? b2 = null;
+        InputHandle<bool>? b3 = null;
+        InputHandle<AuthoringSurfaceAndDispatchTests.RoleKind>? b4 = null;
+        var capSurface = ProviderSurface.Define("p", "caps", 1, "Caps", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            ui.Column(c =>
+            {
+                c.Field(s.Bind(x => x.Name), out b1);
+                c.Field(s.Bind(x => x.Age), out b2);
+                c.Field(s.Bind(x => x.Enabled), out b3);
+                c.Field(s.Bind(x => x.Role), out b4);
+                c.Button("2", b1, b2, (_, _, _) => Reply.Complete(), id: "c2");
+                c.Button("3", b1, b2, b3, (_, _, _, _) => Reply.Complete(), id: "c3");
+                c.Button("4", b1, b2, b3, b4, (_, _, _, _, _) => Reply.Complete(), id: "c4");
+            });
+        });
+        Assert.That(capSurface.Document.Commands.Single(c => c.Id == "c2.activate").Captures, Is.EqualTo(new[] { b1!.Id, b2!.Id }));
+        Assert.That(capSurface.Document.Commands.Single(c => c.Id == "c3.activate").Captures, Is.EqualTo(new[] { b1!.Id, b2!.Id, b3!.Id }));
+        Assert.That(capSurface.Document.Commands.Single(c => c.Id == "c4.activate").Captures, Is.EqualTo(new[] { b1!.Id, b2!.Id, b3!.Id, b4!.Id }));
+
+        // 3. Duplicate explicit IDs inside Field, Repeat, and StdCard slot must fail loudly
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "d1", 1, "D", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("f");
+            ui.Column(c => { c.Text("A", id: "dup"); c.Field(s.Bind(x => x.Name), out _).WithId("dup"); });
+        }));
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "d2", 1, "D", ui =>
+        {
+            var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>();
+            ui.Column(c => { c.Text("A", id: "dup"); c.Repeat(orders, o => o.OrderId, (r, i) => r.Text(i.Bind(x => x.OrderId), id: "dup")); });
+        }));
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "d3", 1, "D", ui =>
+        {
+            ui.Column(c => { c.Text("A", id: "dup"); c.StdCard("C", b => b.Text("B", id: "dup")); });
+        }));
+
+        // 4. Reply validation & InputValueUnpacker infinity/overflow/[Flags]
+        Assert.Throws<ThingDomainException>(() => Reply.Deny(null!));
+        Assert.Throws<ThingDomainException>(() => Reply.Fail(null!));
+        Assert.Throws<ThingDomainException>(() => Reply.Pending(null!));
+        Assert.Throws<ThingDomainException>(() => Reply.OpenSurface(null!));
+        Assert.Throws<ThingDomainException>(() => Reply.OpenExternal(null!, autoCmd));
+        Assert.Throws<ArgumentNullException>(() => Reply.OpenExternal("https://a.test", null!));
+        Assert.Throws<ThingDomainException>(() => ProviderSurface.Define(null!, "ok", 1, "T", ui => ui.Text("x")));
+        Assert.Throws<ThingDomainException>(() => ProviderSurface.Define("p", "ok", 1, null!, ui => ui.Text("x")));
+        Assert.Throws<ArgumentNullException>(() => ProviderSurface.Define("p", "ok", 1, "T", null!));
+        Assert.Throws<ArgumentNullException>(() => ProviderSurface<int>.Define("p", "ok", 1, "T", null!));
+
+        // 5. Infinity + integer overflows via Inspect live onChange + [Flags] enum via Button
+        InspectorHandle? insp = null;
+        InputHandle<AuthoringBindingAndWireExtraTests.PermFlags>? flagsH = null;
+        var overSurface = ProviderSurface.Define("p", "over", 1, "Over", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("a");
+            ui.Column(c =>
+            {
+                insp = c.Inspect(s, (_, _) => Reply.Complete());
+                c.Select(s.Bind(x => x.Perms), out flagsH);
+                c.Button("Flags", flagsH, (_, f) => Reply.Pending(((int)f).ToString()), id: "bf");
+            });
+        });
+
+        Assert.That(overSurface.HandleInvocation(new CommandInvocation("i", overSurface.Document.RecordKey, 1, "bf.activate",
+            new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput(flagsH!.Id, new ChoiceValue("3")) },
+            "c", "t", null, "bf", Array.Empty<string>())).Outcome, Is.TypeOf<PendingOutcome>());
+
+        foreach (var (name, badNum) in new (string, double)[]
+        {
+            ("B", 300),
+            ("Sb", 200),
+            ("S", 40000),
+            ("Us", 70000),
+            ("Ui", -1),
+            ("L", 1e20),
+            ("D", double.PositiveInfinity),
+        })
+        {
+            var nid = insp!.Members[name].Id;
+            var cid = overSurface.Document.Commands.First(c => c.Captures.Contains(nid)).Id;
+            var r = overSurface.HandleInvocation(new CommandInvocation("i", overSurface.Document.RecordKey, 1, cid,
+                new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput(nid, new NumberValue(badNum)) },
+                "c", "t", null, nid, Array.Empty<string>()));
+            Assert.That(r.Outcome, Is.TypeOf<FailedOutcome>(), name);
+        }
+
+        // 6. Camel-split labels via Select<TEnum>
+        var camelSurface = ProviderSurface.Define("p", "camel", 1, "Camel", ui =>
+        {
+            var s = ui.State<CamelLabelDoc>("c");
+            ui.Select(s.Bind(x => x.Kind), out _);
+        });
+        var camelOpts = ((LiteralOptions)((SelectNode)camelSurface.Document.Root).Options).Options;
+        Assert.That(camelOpts.Select(o => o.Label), Is.EqualTo(new[] { "HTTP Server v 1", "foo bar" }));
+    }
+
+    public enum CamelTestEnum { HTTPServer_v1 = 0, _foo_bar_ = 1 }
+
+    [CultDocument("game.test.camellabel", "game.test.camellabel.v1")]
+    [MessagePackObject]
+    public sealed class CamelLabelDoc
+    {
+        [Key(0)] public CamelTestEnum Kind { get; set; }
+    }
 }

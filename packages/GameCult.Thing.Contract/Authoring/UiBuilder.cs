@@ -413,8 +413,7 @@ internal sealed class UseSpec : NodeSpec
 
     public override Node BuildNode()
     {
-        var allArgs = new List<Arg>(_args.Count + _slotArgs.Count);
-        allArgs.AddRange(_args);
+        var allArgs = new List<Arg>(_args);
         foreach (var (paramName, nodes) in _slotArgs)
         {
             var built = new Node[nodes.Count];

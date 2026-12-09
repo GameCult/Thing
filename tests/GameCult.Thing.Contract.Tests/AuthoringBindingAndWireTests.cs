@@ -513,4 +513,75 @@ public sealed class AuthoringBindingAndWireExtraTests
         Assert.Throws<ArgumentNullException>(() => s.Bind(x => x.I).Format(null!));
         Assert.Throws<ThingDomainException>(() => s.Bind(x => x.I).Format(-1));
     }
+
+    public abstract class BaseNested
+    {
+        [Key(0)] public virtual string BaseVal { get; set; } = "";
+        [IgnoreMember] public virtual string IgnoredBase { get; set; } = "";
+    }
+
+    [MessagePackObject]
+    public sealed class DerivedNested : BaseNested
+    {
+        public override string BaseVal { get; set; } = "";
+        public override string IgnoredBase { get; set; } = "";
+    }
+
+    [CultDocument("game.test.derived", "game.test.derived.v1")]
+    [MessagePackObject]
+    public class BaseDoc
+    {
+        [Key(0)] public string Name { get; set; } = "";
+        [IgnoreMember] public virtual string Secret { get; set; } = "";
+        [Key(1)] public DerivedNested Child { get; set; } = new();
+        [Key(2)] public List<string> Items { get; set; } = new();
+    }
+
+    [CultDocument("game.test.derivedchild", "game.test.derivedchild.v1")]
+    [MessagePackObject]
+    public sealed class DerivedDoc : BaseDoc
+    {
+        public override string Secret { get; set; } = "";
+    }
+
+    [Test]
+    public void ThingWire_ForTypesPreRegisters_AndFreshWireRegistersOnStateEncodeDecode_AndInheritedAttrs()
+    {
+        // Pre-seeded via ForTypes without calling EncodeState first
+        var seeded = ThingWire.ForTypes(typeof(AllNumericDoc));
+        Assert.That(seeded.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AllNumericDoc)), Is.True);
+
+        // Fresh empty wire lazily registers on Register<T>(), EncodeState, and DecodeState
+        var fresh1 = ThingWire.ForTypes();
+        Assert.That(fresh1.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AllNumericDoc)), Is.False);
+        fresh1.Register<AllNumericDoc>();
+        Assert.That(fresh1.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AllNumericDoc)), Is.True);
+
+        var fresh2 = ThingWire.ForTypes();
+        var (k, bytes) = fresh2.EncodeState("k1", new AllNumericDoc { Text = "hi" });
+        Assert.That(k, Is.EqualTo("k1"));
+        Assert.That(fresh2.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AllNumericDoc)), Is.True);
+
+        var fresh3 = ThingWire.ForTypes();
+        var decoded = fresh3.DecodeState<AllNumericDoc>(bytes);
+        Assert.That(decoded.Text, Is.EqualTo("hi"));
+        Assert.That(fresh3.Registry.AllDescriptors.Any(d => d.DocumentType == typeof(AllNumericDoc)), Is.True);
+
+        // Inherited [Key(0)] and [IgnoreMember]
+        var dState = new StateHandle<DerivedDoc>("d1");
+        var baseVal = dState.Bind(d => d.Child.BaseVal);
+        Assert.That(((MemberIndex)baseVal.Path.Steps[1]).Index, Is.EqualTo(0));
+        Assert.Throws<ArgumentException>(() => dState.Bind(d => d.Secret));
+        Assert.Throws<ArgumentException>(() => dState.Bind(d => d.Child.IgnoredBase));
+
+        // IndexExpression AST node (via Expression.MakeIndex)
+        var param = System.Linq.Expressions.Expression.Parameter(typeof(DerivedDoc), "d");
+        var itemsProp = System.Linq.Expressions.Expression.Property(param, nameof(BaseDoc.Items));
+        var indexerProp = typeof(List<string>).GetProperty("Item")!;
+        var idxExpr = System.Linq.Expressions.Expression.MakeIndex(itemsProp, indexerProp, new[] { System.Linq.Expressions.Expression.Constant(2) });
+        var lambda = System.Linq.Expressions.Expression.Lambda<Func<DerivedDoc, string>>(idxExpr, param);
+        var boundIdx = dState.Bind(lambda);
+        Assert.That(((MemberName)boundIdx.Path.Steps[0]).Name, Is.EqualTo("Items"));
+        Assert.That(((MemberIndex)boundIdx.Path.Steps[1]).Index, Is.EqualTo(2));
+    }
 }
