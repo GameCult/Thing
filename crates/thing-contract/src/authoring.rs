@@ -22,9 +22,7 @@
 //!     Segment::new("main").unwrap(),
 //!     Version::new(1).unwrap(),
 //!     "Stats",
-//!     |ui| {
-//!         ui.text(state.field(Stats::COUNT));
-//!     },
+//!     |ui| { ui.text(state.field(Stats::COUNT)); },
 //! );
 //! ```
 //!
@@ -47,9 +45,7 @@
 //!     Segment::new("main").unwrap(),
 //!     Version::new(1).unwrap(),
 //!     "Flags",
-//!     |ui| {
-//!         ui.text(state.field(Flags::ACTIVE));
-//!     },
+//!     |ui| { ui.text(state.field(Flags::ACTIVE)); },
 //! );
 //! ```
 //!
@@ -73,9 +69,7 @@
 //!     Segment::new("main").unwrap(),
 //!     Version::new(1).unwrap(),
 //!     "Stats",
-//!     |ui| {
-//!         ui.text(state.field(Stats::COUNT).format(NumberFormat::fixed(0)));
-//!     },
+//!     |ui| { ui.text(state.field(Stats::COUNT).format(NumberFormat::fixed(0))); },
 //! );
 //! assert_eq!(surface.document().title, "Stats");
 //! ```
@@ -89,15 +83,15 @@ use anyhow::Result;
 use cultcache_rs::DatabaseEntry;
 
 use crate::{
-    AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, BoxNode, BoxStyle, ButtonNode,
+    AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ButtonNode,
     CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef, CommandInvocation,
     CommandRef, CommandResult, CompositionRef, ContentAlign, Count, Dimension, Direction, Display, Edges, Effect,
-    EmbedNode, Format, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName,
-    MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource,
-    OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position,
-    ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba, Role, Scalar, SchemaId, Segment, SelectOption,
-    Seq, Size2, SliderNode, SlotArg, StateRef, SurfaceDocument, TextArg, TextInputNode, TextLiteral,
-    TextNode, TextSource, ThemeToken, ToggleNode, UseNode, Version, Wrap, wire,
+    EmbedNode, Format, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath,
+    MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect,
+    Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba,
+    Role, Scalar, SchemaId, Segment, SelectNode, SelectOption, LiteralOptions, OptionList, Seq, Size2, SliderNode,
+    SlotArg, StateRef, SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken,
+    ToggleNode, UseNode, Version, Wrap, wire,
 };
 
 pub use crate::StateSource;
@@ -115,67 +109,52 @@ static NEXT_SURFACE_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 // Units, Tokens, and Style Defaults
 // ---------------------------------------------------------------------------
 
-/// Pixel length dimension.
 pub fn px(value: f64) -> Dimension {
     Dimension::Px(Scalar { value })
 }
 
-/// Percentage length dimension (`0.0..=100.0`).
 pub fn pct(value: f64) -> Dimension {
     Dimension::Percent(Scalar { value })
 }
 
-/// Grid fractional track dimension.
 pub fn fr(value: f64) -> Dimension {
     Dimension::Fr(Scalar { value })
 }
 
-/// Content-sized dimension.
 pub fn content() -> Dimension {
     Dimension::Content
 }
 
-/// Auto dimension.
 pub fn auto() -> Dimension {
     Dimension::Auto
 }
 
-/// Uniform edges on all four sides.
 pub fn edges(all: Dimension) -> Edges {
     Edges { top: all.clone(), right: all.clone(), bottom: all.clone(), left: all }
 }
 
-/// Symmetric horizontal and vertical edges.
 pub fn edges_xy(horizontal: Dimension, vertical: Dimension) -> Edges {
     Edges { top: vertical.clone(), right: horizontal.clone(), bottom: vertical, left: horizontal }
 }
 
-/// Two-axis size.
 pub fn size2(width: Dimension, height: Dimension) -> Size2 {
     Size2 { width, height }
 }
 
-/// Literal RGBA color reference.
 pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> ColorRef {
     ColorRef::Rgba(Rgba { r, g, b, a })
 }
 
 impl Default for Edges {
-    fn default() -> Self {
-        edges(px(0.0))
-    }
+    fn default() -> Self { edges(px(0.0)) }
 }
 
 impl Default for Size2 {
-    fn default() -> Self {
-        size2(auto(), auto())
-    }
+    fn default() -> Self { size2(auto(), auto()) }
 }
 
 impl Default for Paint {
-    fn default() -> Self {
-        Self { background: None, border: None, radius: 0.0 }
-    }
+    fn default() -> Self { Self { background: None, border: None, radius: 0.0 } }
 }
 
 impl Default for BoxStyle {
@@ -224,100 +203,62 @@ impl NumberFormat {
     }
 }
 
-/// Built-in color tokens matching `thing-core`'s `Theme::std()` palette.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ColorToken {
-    Surface,
-    Error,
-    Placeholder,
-    Scrim,
-    ScrollbarThumb,
-    ControlFill,
-    ControlBorder,
-    ControlAccent,
-    ControlText,
-    ControlDisabled,
-    PlotMark,
-    Focus,
-    Selection,
-    Caret,
-    Composition,
+macro_rules! string_tokens {
+    ($(#[$doc:meta])* pub enum $Name:ident { $($Variant:ident => $wire:literal),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum $Name { $($Variant),* }
+
+        impl $Name {
+            pub const ALL: &'static [Self] = &[$(Self::$Variant),*];
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$Variant => $wire,)*
+                }
+            }
+        }
+    };
+}
+
+string_tokens! {
+    /// Built-in color tokens matching `thing-core`'s `Theme::std()` palette.
+    pub enum ColorToken {
+        Surface => "thing.surface",
+        Error => "thing.error",
+        Placeholder => "thing.placeholder",
+        Scrim => "thing.scrim",
+        ScrollbarThumb => "thing.scrollbar.thumb",
+        ControlFill => "thing.control.fill",
+        ControlBorder => "thing.control.border",
+        ControlAccent => "thing.control.accent",
+        ControlText => "thing.control.text",
+        ControlDisabled => "thing.control.disabled",
+        PlotMark => "thing.plot.mark",
+        Focus => "thing.focus",
+        Selection => "thing.selection",
+        Caret => "thing.caret",
+        Composition => "thing.composition",
+    }
 }
 
 impl ColorToken {
-    /// All built-in color tokens present in `Theme::std()`.
-    pub const ALL: &'static [Self] = &[
-        Self::Surface,
-        Self::Error,
-        Self::Placeholder,
-        Self::Scrim,
-        Self::ScrollbarThumb,
-        Self::ControlFill,
-        Self::ControlBorder,
-        Self::ControlAccent,
-        Self::ControlText,
-        Self::ControlDisabled,
-        Self::PlotMark,
-        Self::Focus,
-        Self::Selection,
-        Self::Caret,
-        Self::Composition,
-    ];
-
-    /// The exact wire token name in `Theme::std()`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Surface => "thing.surface",
-            Self::Error => "thing.error",
-            Self::Placeholder => "thing.placeholder",
-            Self::Scrim => "thing.scrim",
-            Self::ScrollbarThumb => "thing.scrollbar.thumb",
-            Self::ControlFill => "thing.control.fill",
-            Self::ControlBorder => "thing.control.border",
-            Self::ControlAccent => "thing.control.accent",
-            Self::ControlText => "thing.control.text",
-            Self::ControlDisabled => "thing.control.disabled",
-            Self::PlotMark => "thing.plot.mark",
-            Self::Focus => "thing.focus",
-            Self::Selection => "thing.selection",
-            Self::Caret => "thing.caret",
-            Self::Composition => "thing.composition",
-        }
-    }
-
-    /// Convert to a wire [`ColorRef`].
     pub fn into_color_ref(self) -> ColorRef {
         ColorRef::Token(ThemeToken { name: self.as_str().to_string() })
     }
 }
 
 impl From<ColorToken> for ColorRef {
-    fn from(token: ColorToken) -> Self {
-        token.into_color_ref()
-    }
+    fn from(token: ColorToken) -> Self { token.into_color_ref() }
 }
 
-/// Built-in text style tokens matching `thing-core`'s `Theme::std()` text styles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextToken {
-    Title,
-    Body,
-    Text,
-    Placeholder,
-}
-
-impl TextToken {
-    /// All built-in text tokens present in `Theme::std()`.
-    pub const ALL: &'static [Self] = &[Self::Title, Self::Body, Self::Text, Self::Placeholder];
-
-    /// The exact wire token name in `Theme::std()`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Body => "body",
-            Self::Text => "thing.text",
-            Self::Placeholder => "thing.text.placeholder",
-        }
+string_tokens! {
+    /// Built-in text style tokens matching `thing-core`'s `Theme::std()` text styles.
+    pub enum TextToken {
+        Title => "title",
+        Body => "body",
+        Text => "thing.text",
+        Placeholder => "thing.text.placeholder",
     }
 }
 
@@ -336,9 +277,7 @@ impl FieldStep {
     fn to_member_step(self) -> MemberStep {
         match self {
             Self::Name(name) => MemberStep::Name(MemberName { name: name.to_string() }),
-            Self::Index(index) => {
-                MemberStep::Index(MemberIndex { index: Count::new(index as i32).expect("valid field slot") })
-            }
+            Self::Index(index) => MemberStep::Index(MemberIndex { index: Count::new(index as i32).expect("valid field slot") }),
         }
     }
 }
@@ -354,7 +293,6 @@ pub struct FieldMeta {
     pub hidden: bool,
     pub order: i32,
     pub placeholder: Option<&'static str>,
-    pub is_choice: bool,
 }
 
 /// Typed compile-time witness for one field of `Doc` with Rust value type `T`.
@@ -365,18 +303,14 @@ pub struct FieldRef<Doc, T> {
 }
 
 impl<Doc, T> FieldRef<Doc, T> {
-    /// Construct a `FieldRef`. Typically emitted by `#[derive(ThingFields)]`.
     pub const fn new(step: FieldStep, meta: FieldMeta) -> Self {
         Self { step, meta, _marker: PhantomData }
     }
 }
 
 impl<Doc, T> Clone for FieldRef<Doc, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    fn clone(&self) -> Self { *self }
 }
-
 impl<Doc, T> Copy for FieldRef<Doc, T> {}
 
 /// Typed handle to a provider state record of schema `Doc`.
@@ -389,107 +323,47 @@ pub struct StateHandle<Doc> {
 
 impl<Doc> Clone for StateHandle<Doc> {
     fn clone(&self) -> Self {
-        Self {
-            provider: self.provider.clone(),
-            schema: self.schema.clone(),
-            key: self.key.clone(),
-            _marker: PhantomData,
-        }
+        Self { provider: self.provider.clone(), schema: self.schema.clone(), key: self.key.clone(), _marker: PhantomData }
     }
 }
 
 impl<Doc: DatabaseEntry> StateHandle<Doc> {
-    /// Reference a state record published by the surface's own provider under `Doc::SCHEMA_NAME`.
     pub fn new(key: impl Into<String>) -> Self {
-        Self {
-            provider: None,
-            schema: SchemaId::new(Doc::SCHEMA_NAME),
-            key: RecordKey::new(key),
-            _marker: PhantomData,
-        }
+        Self::with_schema(None, SchemaId::new(Doc::SCHEMA_NAME), RecordKey::new(key))
     }
 
-    /// Reference a state record published by an explicit `provider`.
     pub fn from_provider(provider: ProviderId, key: impl Into<String>) -> Self {
-        Self {
-            provider: Some(provider),
-            schema: SchemaId::new(Doc::SCHEMA_NAME),
-            key: RecordKey::new(key),
-            _marker: PhantomData,
-        }
+        Self::with_schema(Some(provider), SchemaId::new(Doc::SCHEMA_NAME), RecordKey::new(key))
     }
 
-    /// A collection of all records of `Doc` belonging to the surface's provider.
     pub fn records() -> Collection<Doc> {
-        Collection {
-            source: CollectionSource::Records(RecordsSource {
-                provider: None,
-                schema: SchemaId::new(Doc::SCHEMA_NAME),
-                key_prefix: String::new(),
-            }),
-            _marker: PhantomData,
-        }
+        Collection::records(None, SchemaId::new(Doc::SCHEMA_NAME), String::new())
     }
 
-    /// A collection of all records of `Doc` belonging to `provider` matching `key_prefix`.
     pub fn records_from(provider: ProviderId, key_prefix: impl Into<String>) -> Collection<Doc> {
-        Collection {
-            source: CollectionSource::Records(RecordsSource {
-                provider: Some(provider),
-                schema: SchemaId::new(Doc::SCHEMA_NAME),
-                key_prefix: key_prefix.into(),
-            }),
-            _marker: PhantomData,
-        }
+        Collection::records(Some(provider), SchemaId::new(Doc::SCHEMA_NAME), key_prefix.into())
     }
 }
 
 impl<Doc> StateHandle<Doc> {
-    /// Reference a state record using an explicit schema id and record key.
     pub fn with_schema(provider: Option<ProviderId>, schema: SchemaId, key: RecordKey) -> Self {
         Self { provider, schema, key, _marker: PhantomData }
     }
 
-    /// Bind a field of `Doc`.
     pub fn field<T>(&self, field: FieldRef<Doc, T>) -> BoundValue<T> {
-        BoundValue {
-            source: StateSource::Record(self.record_ref()),
-            steps: vec![field.step.to_member_step()],
-            meta: Some(field.meta),
-            _marker: PhantomData,
-        }
+        BoundValue::new(StateSource::Record(self.record_ref()), vec![field.step.to_member_step()], Some(field.meta))
     }
 
-    /// Bind a list field of `Doc` as a typed [`Collection`].
     pub fn collection<Item>(&self, field: FieldRef<Doc, Vec<Item>>) -> Collection<Item> {
-        Collection {
-            source: CollectionSource::Member(Bind {
-                source: StateSource::Record(self.record_ref()),
-                member: MemberPath { steps: vec![field.step.to_member_step()] },
-                format: None,
-            }),
-            _marker: PhantomData,
-        }
+        Collection::member(StateSource::Record(self.record_ref()), vec![field.step.to_member_step()])
     }
 
-    pub fn provider(&self) -> Option<&ProviderId> {
-        self.provider.as_ref()
-    }
-
-    pub fn schema(&self) -> &SchemaId {
-        &self.schema
-    }
-
-    pub fn key(&self) -> &RecordKey {
-        &self.key
-    }
+    pub fn provider(&self) -> Option<&ProviderId> { self.provider.as_ref() }
+    pub fn schema(&self) -> &SchemaId { &self.schema }
+    pub fn key(&self) -> &RecordKey { &self.key }
 
     pub fn record_ref(&self) -> StateRef {
-        StateRef {
-            provider: self.provider.clone(),
-            schema: self.schema.clone(),
-            key: self.key.clone(),
-        }
+        StateRef { provider: self.provider.clone(), schema: self.schema.clone(), key: self.key.clone() }
     }
 }
 
@@ -499,44 +373,22 @@ pub struct ItemHandle<Doc> {
 }
 
 impl<Doc> Clone for ItemHandle<Doc> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    fn clone(&self) -> Self { *self }
 }
-
 impl<Doc> Copy for ItemHandle<Doc> {}
-
 impl<Doc> Default for ItemHandle<Doc> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl<Doc> ItemHandle<Doc> {
-    pub const fn new() -> Self {
-        Self { _marker: PhantomData }
-    }
+    pub const fn new() -> Self { Self { _marker: PhantomData } }
 
-    /// Bind a field of the current repeat item.
     pub fn field<T>(&self, field: FieldRef<Doc, T>) -> BoundValue<T> {
-        BoundValue {
-            source: StateSource::Item,
-            steps: vec![field.step.to_member_step()],
-            meta: Some(field.meta),
-            _marker: PhantomData,
-        }
+        BoundValue::new(StateSource::Item, vec![field.step.to_member_step()], Some(field.meta))
     }
 
-    /// Bind a nested list field of the current repeat item as a [`Collection`].
     pub fn collection<Sub>(&self, field: FieldRef<Doc, Vec<Sub>>) -> Collection<Sub> {
-        Collection {
-            source: CollectionSource::Member(Bind {
-                source: StateSource::Item,
-                member: MemberPath { steps: vec![field.step.to_member_step()] },
-                format: None,
-            }),
-            _marker: PhantomData,
-        }
+        Collection::member(StateSource::Item, vec![field.step.to_member_step()])
     }
 }
 
@@ -550,45 +402,32 @@ pub struct BoundValue<T> {
 
 impl<T> Clone for BoundValue<T> {
     fn clone(&self) -> Self {
-        Self {
-            source: self.source.clone(),
-            steps: self.steps.clone(),
-            meta: self.meta,
-            _marker: PhantomData,
-        }
+        Self { source: self.source.clone(), steps: self.steps.clone(), meta: self.meta, _marker: PhantomData }
     }
 }
 
 impl<T> BoundValue<T> {
-    /// Extend this binding into a nested `CultSlots` struct field.
+    fn new(source: StateSource, steps: Vec<MemberStep>, meta: Option<FieldMeta>) -> Self {
+        Self { source, steps, meta, _marker: PhantomData }
+    }
+
     pub fn field<Sub>(&self, next: FieldRef<T, Sub>) -> BoundValue<Sub> {
         let mut steps = self.steps.clone();
         steps.push(next.step.to_member_step());
-        BoundValue { source: self.source.clone(), steps, meta: Some(next.meta), _marker: PhantomData }
+        BoundValue::new(self.source.clone(), steps, Some(next.meta))
     }
 
-    /// Extend this binding into a nested list field as a [`Collection`].
     pub fn collection<Item>(&self, next: FieldRef<T, Vec<Item>>) -> Collection<Item> {
         let mut steps = self.steps.clone();
         steps.push(next.step.to_member_step());
-        Collection {
-            source: CollectionSource::Member(Bind {
-                source: self.source.clone(),
-                member: MemberPath { steps },
-                format: None,
-            }),
-            _marker: PhantomData,
-        }
+        Collection::member(self.source.clone(), steps)
     }
 
-    /// Lower to the underlying wire [`Bind`].
     pub fn into_bind(self, format: Option<Format>) -> Bind {
         Bind { source: self.source, member: MemberPath { steps: self.steps }, format }
     }
 
-    pub fn meta(&self) -> Option<FieldMeta> {
-        self.meta
-    }
+    pub fn meta(&self) -> Option<FieldMeta> { self.meta }
 
     fn slug(&self) -> String {
         self.steps
@@ -603,32 +442,25 @@ impl<T> BoundValue<T> {
 }
 
 impl<T: NumericField> BoundValue<T> {
-    /// Format a numeric binding with a [`NumberFormat`] for display as text.
     pub fn format(self, format: NumberFormat) -> FormattedBind {
         FormattedBind { bind: self.into_bind(Some(Format::Number(format))) }
     }
 
-    /// Format a numeric duration (in seconds) as human-readable text (`1m 05s`).
     pub fn duration(self) -> FormattedBind {
         FormattedBind { bind: self.into_bind(Some(Format::Duration)) }
     }
 }
 
 impl<T: TimestampField> BoundValue<T> {
-    /// Format a Unix-seconds number or validate an RFC 3339 timestamp string for text display.
     pub fn timestamp(self) -> FormattedBind {
         FormattedBind { bind: self.into_bind(Some(Format::Timestamp)) }
     }
 }
 
 impl<T: BindText> BoundValue<T> {
-    /// Wrap a text binding with prefix and suffix text.
     pub fn affix(self, prefix: impl Into<String>, suffix: impl Into<String>) -> FormattedBind {
         FormattedBind {
-            bind: self.into_bind(Some(Format::Affix(AffixFormat {
-                prefix: prefix.into(),
-                suffix: suffix.into(),
-            }))),
+            bind: self.into_bind(Some(Format::Affix(AffixFormat { prefix: prefix.into(), suffix: suffix.into() }))),
         }
     }
 }
@@ -640,9 +472,7 @@ pub struct FormattedBind {
 }
 
 impl FormattedBind {
-    pub fn into_bind(self) -> Bind {
-        self.bind
-    }
+    pub fn into_bind(self) -> Bind { self.bind }
 }
 
 /// Typed collection source for [`Ui::repeat`].
@@ -652,13 +482,18 @@ pub struct Collection<Item> {
 }
 
 impl<Item> Clone for Collection<Item> {
-    fn clone(&self) -> Self {
-        Self { source: self.source.clone(), _marker: PhantomData }
-    }
+    fn clone(&self) -> Self { Self { source: self.source.clone(), _marker: PhantomData } }
 }
 
 impl<Item> Collection<Item> {
-    /// Filter a `Records` collection by key prefix.
+    fn records(provider: Option<ProviderId>, schema: SchemaId, key_prefix: String) -> Self {
+        Self { source: CollectionSource::Records(RecordsSource { provider, schema, key_prefix }), _marker: PhantomData }
+    }
+
+    fn member(source: StateSource, steps: Vec<MemberStep>) -> Self {
+        Self { source: CollectionSource::Member(Bind { source, member: MemberPath { steps }, format: None }), _marker: PhantomData }
+    }
+
     pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
         if let CollectionSource::Records(ref mut rec) = self.source {
             rec.key_prefix = prefix.into();
@@ -666,7 +501,6 @@ impl<Item> Collection<Item> {
         self
     }
 
-    /// Target a specific provider on a `Records` collection.
     pub fn from_provider(mut self, provider: ProviderId) -> Self {
         if let CollectionSource::Records(ref mut rec) = self.source {
             rec.provider = Some(provider);
@@ -674,15 +508,11 @@ impl<Item> Collection<Item> {
         self
     }
 
-    pub fn into_source(self) -> CollectionSource {
-        self.source
-    }
+    pub fn into_source(self) -> CollectionSource { self.source }
 }
 
 impl<Item> From<&Collection<Item>> for Collection<Item> {
-    fn from(value: &Collection<Item>) -> Self {
-        value.clone()
-    }
+    fn from(value: &Collection<Item>) -> Self { value.clone() }
 }
 
 // ---------------------------------------------------------------------------
@@ -691,8 +521,7 @@ impl<Item> From<&Collection<Item>> for Collection<Item> {
 
 /// Marker trait for types that may be bound directly to a text site without formatting.
 ///
-/// Numeric types (`i64`, `f64`, ...) and `bool` intentionally do NOT implement `BindText`:
-/// Thing never coerces numbers or booleans to text at bind time.
+/// Numeric types (`i64`, `f64`, ...) and `bool` intentionally do NOT implement `BindText`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be bound directly to a text site without formatting",
     label = "expected text or formatted binding, found `BoundValue<{Self}>`",
@@ -708,53 +537,23 @@ impl<T: BindText> BindText for Option<T> {}
 /// Numeric Rust field types that support [`BoundValue::format`] and [`BoundValue::duration`].
 pub trait NumericField: Sized + 'static {
     const DEFAULT_PRECISION: u16;
+    const IS_INTEGER: bool;
 }
 
-impl NumericField for i8 {
-    const DEFAULT_PRECISION: u16 = 0;
+macro_rules! impl_numeric_field {
+    ($prec:expr, $is_int:expr => $($ty:ty),* $(,)?) => {
+        $(
+            impl NumericField for $ty {
+                const DEFAULT_PRECISION: u16 = $prec;
+                const IS_INTEGER: bool = $is_int;
+            }
+        )*
+    };
 }
-impl NumericField for i16 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for i32 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for i64 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for isize {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for u8 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for u16 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for u32 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for u64 {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for usize {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for f32 {
-    const DEFAULT_PRECISION: u16 = 2;
-}
-impl NumericField for f64 {
-    const DEFAULT_PRECISION: u16 = 2;
-}
-impl NumericField for Count {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for Version {
-    const DEFAULT_PRECISION: u16 = 0;
-}
-impl NumericField for Seq {
-    const DEFAULT_PRECISION: u16 = 0;
-}
+
+impl_numeric_field!(0, true => i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, Count, Version, Seq);
+impl_numeric_field!(7, false => f32);
+impl_numeric_field!(15, false => f64);
 
 /// Field types accepted by `Format::Timestamp`.
 pub trait TimestampField {}
@@ -764,21 +563,10 @@ impl TimestampField for &str {}
 
 /// Field types valid as a [`RepeatNode`] `key_member` (`Text` or `Int` in `thing-core`).
 pub trait RepeatKeyField {}
-impl RepeatKeyField for String {}
-impl RepeatKeyField for Segment {}
-impl RepeatKeyField for i8 {}
-impl RepeatKeyField for i16 {}
-impl RepeatKeyField for i32 {}
-impl RepeatKeyField for i64 {}
-impl RepeatKeyField for isize {}
-impl RepeatKeyField for u8 {}
-impl RepeatKeyField for u16 {}
-impl RepeatKeyField for u32 {}
-impl RepeatKeyField for u64 {}
-impl RepeatKeyField for usize {}
-impl RepeatKeyField for Count {}
-impl RepeatKeyField for Version {}
-impl RepeatKeyField for Seq {}
+macro_rules! impl_repeat_key {
+    ($($ty:ty),* $(,)?) => { $(impl RepeatKeyField for $ty {})* };
+}
+impl_repeat_key!(String, Segment, i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, Count, Version, Seq);
 
 /// Values accepted by [`Ui::text`], [`Ui::title`], [`Ui::text_styled`], and [`Ui::image`] `alt`.
 pub trait IntoTextSource {
@@ -786,39 +574,22 @@ pub trait IntoTextSource {
 }
 
 impl IntoTextSource for &str {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Literal(TextLiteral { value: self.to_string() })
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Literal(TextLiteral { value: self.to_string() }) }
 }
-
 impl IntoTextSource for String {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Literal(TextLiteral { value: self })
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Literal(TextLiteral { value: self }) }
 }
-
 impl IntoTextSource for &String {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Literal(TextLiteral { value: self.clone() })
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Literal(TextLiteral { value: self.clone() }) }
 }
-
 impl IntoTextSource for FormattedBind {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Bound(self.bind)
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Bound(self.bind) }
 }
-
 impl<T: BindText> IntoTextSource for BoundValue<T> {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Bound(self.into_bind(None))
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Bound(self.into_bind(None)) }
 }
-
 impl<T: BindText> IntoTextSource for &BoundValue<T> {
-    fn into_text_source(self) -> TextSource {
-        TextSource::Bound(self.clone().into_bind(None))
-    }
+    fn into_text_source(self) -> TextSource { TextSource::Bound(self.clone().into_bind(None)) }
 }
 
 /// Values accepted at boolean sites (`enabled`, `visible`).
@@ -827,21 +598,13 @@ pub trait IntoBoolSource {
 }
 
 impl IntoBoolSource for bool {
-    fn into_bool_source(self) -> BoolSource {
-        BoolSource::Literal(BoolLiteral { value: self })
-    }
+    fn into_bool_source(self) -> BoolSource { BoolSource::Literal(BoolLiteral { value: self }) }
 }
-
 impl IntoBoolSource for BoundValue<bool> {
-    fn into_bool_source(self) -> BoolSource {
-        BoolSource::Bound(self.into_bind(None))
-    }
+    fn into_bool_source(self) -> BoolSource { BoolSource::Bound(self.into_bind(None)) }
 }
-
 impl IntoBoolSource for &BoundValue<bool> {
-    fn into_bool_source(self) -> BoolSource {
-        BoolSource::Bound(self.clone().into_bind(None))
-    }
+    fn into_bool_source(self) -> BoolSource { BoolSource::Bound(self.clone().into_bind(None)) }
 }
 
 /// Values accepted at numeric series sites (`Ui::plot`).
@@ -853,19 +616,14 @@ macro_rules! impl_bind_series {
     ($($elem:ty),* $(,)?) => {
         $(
             impl BindSeries for BoundValue<Vec<$elem>> {
-                fn into_series_bind(self) -> Bind {
-                    self.into_bind(None)
-                }
+                fn into_series_bind(self) -> Bind { self.into_bind(None) }
             }
             impl BindSeries for &BoundValue<Vec<$elem>> {
-                fn into_series_bind(self) -> Bind {
-                    self.clone().into_bind(None)
-                }
+                fn into_series_bind(self) -> Bind { self.clone().into_bind(None) }
             }
         )*
     };
 }
-
 impl_bind_series!(f64, f32, i64, i32, u64, u32);
 
 // ---------------------------------------------------------------------------
@@ -875,7 +633,6 @@ impl_bind_series!(f64, f32, i64, i32, u64, u32);
 /// Closed wire-string enum generated by `#[derive(ThingChoice)]`.
 pub trait ThingChoice: InputFieldType + Clone + PartialEq + Eq + 'static {
     const ALL: &'static [Self];
-
     fn as_wire(&self) -> &'static str;
     fn from_wire(wire: &str) -> Option<Self>;
     fn label(&self) -> &'static str;
@@ -883,10 +640,7 @@ pub trait ThingChoice: InputFieldType + Clone + PartialEq + Eq + 'static {
     fn options() -> Vec<SelectOption> {
         Self::ALL
             .iter()
-            .map(|variant| SelectOption {
-                value: variant.as_wire().to_string(),
-                label: variant.label().to_string(),
-            })
+            .map(|v| SelectOption { value: v.as_wire().to_string(), label: v.label().to_string() })
             .collect()
     }
 }
@@ -895,18 +649,6 @@ pub trait ThingChoice: InputFieldType + Clone + PartialEq + Eq + 'static {
 pub trait InputFieldType: Sized + 'static {
     fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node;
     fn from_input_value(value: &InputValue) -> Result<Self, String>;
-}
-
-/// Trait implemented by editable field types inside `#[derive(ThingFields)]` inspectors.
-pub trait InspectInputField: InputFieldType {
-    fn emit_editable<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-        make_edit: fn(Self) -> Edit,
-    );
 }
 
 /// Trait implemented by readonly field types inside `#[derive(ThingFields)]` inspectors.
@@ -920,81 +662,73 @@ pub trait ReadonlyInspectField: Sized + 'static {
     );
 }
 
+/// Trait implemented by editable field types inside `#[derive(ThingFields)]` inspectors.
+pub trait InspectInputField: InputFieldType + ReadonlyInspectField {
+    fn emit_editable<Edit: 'static>(
+        emitter: &mut InspectEmitter<'_, Edit>,
+        source: &StateSource,
+        step: FieldStep,
+        meta: FieldMeta,
+        slug: &str,
+        make_edit: fn(Self) -> Edit,
+    );
+}
+
+impl<T: InputFieldType + ReadonlyInspectField> InspectInputField for T {
+    fn emit_editable<Edit: 'static>(
+        emitter: &mut InspectEmitter<'_, Edit>,
+        source: &StateSource,
+        step: FieldStep,
+        meta: FieldMeta,
+        slug: &str,
+        make_edit: fn(Self) -> Edit,
+    ) {
+        emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
+    }
+}
+
 /// Generated by `#[derive(ThingFields)]` for types whose fields can be inspected in UI.
 pub trait ThingInspect: Sized + 'static {
     type Edit: Clone + std::fmt::Debug + PartialEq + 'static;
-
     fn inspect_fields<'a>(source: &StateSource, emitter: &mut InspectEmitter<'a, Self::Edit>);
 }
 
-/// Target passed to `Ui::inspect` / `Ui::inspect_readonly` (`StateHandle<Doc>`, `ItemHandle<Doc>`,
-/// or nested `BoundValue<Doc>`).
+/// Target passed to `Ui::inspect` / `Ui::inspect_readonly`.
 pub trait InspectSource<Doc> {
     fn state_source(&self) -> StateSource;
     fn prefix_steps(&self) -> Vec<MemberStep>;
 }
 
 impl<Doc> InspectSource<Doc> for StateHandle<Doc> {
-    fn state_source(&self) -> StateSource {
-        StateSource::Record(self.record_ref())
-    }
-
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        Vec::new()
-    }
+    fn state_source(&self) -> StateSource { StateSource::Record(self.record_ref()) }
+    fn prefix_steps(&self) -> Vec<MemberStep> { Vec::new() }
 }
-
-impl<Doc> InspectSource<Doc> for &StateHandle<Doc> {
-    fn state_source(&self) -> StateSource {
-        StateSource::Record(self.record_ref())
-    }
-
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        Vec::new()
-    }
-}
-
 impl<Doc> InspectSource<Doc> for ItemHandle<Doc> {
-    fn state_source(&self) -> StateSource {
-        StateSource::Item
-    }
-
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        Vec::new()
-    }
+    fn state_source(&self) -> StateSource { StateSource::Item }
+    fn prefix_steps(&self) -> Vec<MemberStep> { Vec::new() }
 }
-
-impl<Doc> InspectSource<Doc> for &ItemHandle<Doc> {
-    fn state_source(&self) -> StateSource {
-        StateSource::Item
-    }
-
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        Vec::new()
-    }
-}
-
 impl<Doc> InspectSource<Doc> for BoundValue<Doc> {
-    fn state_source(&self) -> StateSource {
-        self.source.clone()
-    }
-
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        self.steps.clone()
-    }
+    fn state_source(&self) -> StateSource { self.source.clone() }
+    fn prefix_steps(&self) -> Vec<MemberStep> { self.steps.clone() }
+}
+impl<Doc, T: InspectSource<Doc>> InspectSource<Doc> for &T {
+    fn state_source(&self) -> StateSource { (*self).state_source() }
+    fn prefix_steps(&self) -> Vec<MemberStep> { (*self).prefix_steps() }
 }
 
-impl<Doc> InspectSource<Doc> for &BoundValue<Doc> {
-    fn state_source(&self) -> StateSource {
-        self.source.clone()
-    }
+// --- InputFieldType / ReadonlyInspectField impls ---
 
-    fn prefix_steps(&self) -> Vec<MemberStep> {
-        self.steps.clone()
-    }
+fn bool_lit(value: bool) -> BoolSource {
+    BoolSource::Literal(BoolLiteral { value })
 }
 
-// --- InputFieldType / InspectInputField / ReadonlyInspectField impls ---
+fn text_lit(value: impl Into<String>) -> TextSource {
+    TextSource::Literal(TextLiteral { value: value.into() })
+}
+
+fn default_common(id: NodeId) -> NodeCommon {
+    NodeCommon { id, visible: bool_lit(true), a11y_label: None }
+}
 
 fn text_input_node(
     node_id: NodeId,
@@ -1003,156 +737,63 @@ fn text_input_node(
     input_kind: InputKind,
     on_change: CommandRef,
 ) -> Node {
-    let multiline = meta.is_some_and(|m| m.multiline);
-    let placeholder_text = meta.and_then(|m| m.placeholder).unwrap_or("");
     Node::TextInput(TextInputNode {
-        common: NodeCommon { id: node_id, visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None },
-        multiline,
+        common: default_common(node_id),
+        multiline: meta.is_some_and(|m| m.multiline),
         input_kind,
-        placeholder: TextSource::Literal(TextLiteral { value: placeholder_text.to_string() }),
+        placeholder: text_lit(meta.and_then(|m| m.placeholder).unwrap_or("")),
         initial: TextSource::Bound(bind),
         submit: on_change,
     })
 }
 
-impl InputFieldType for String {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        text_input_node(node_id, bind, meta, InputKind::Text, on_change)
-    }
+macro_rules! impl_text_input {
+    ($($ty:ty => |$v:ident| $parse:expr),* $(,)?) => {
+        $(
+            impl InputFieldType for $ty {
+                fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
+                    text_input_node(node_id, bind, meta, InputKind::Text, on_change)
+                }
+                fn from_input_value($v: &InputValue) -> Result<Self, String> { $parse }
+            }
 
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        match value {
-            InputValue::Text(t) => Ok(t.value.clone()),
-            InputValue::Choice(c) => Ok(c.value.clone()),
-            _ => Err("expected text input".into()),
-        }
-    }
+            impl ReadonlyInspectField for $ty {
+                fn emit_readonly<Edit: 'static>(
+                    emitter: &mut InspectEmitter<'_, Edit>,
+                    source: &StateSource,
+                    step: FieldStep,
+                    meta: FieldMeta,
+                    slug: &str,
+                ) {
+                    emitter.emit_readonly_text(source, step, meta, slug, None);
+                }
+            }
+        )*
+    };
 }
 
-impl InspectInputField for String {
-    fn emit_editable<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-        make_edit: fn(Self) -> Edit,
-    ) {
-        emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
-    }
-}
-
-impl ReadonlyInspectField for String {
-    fn emit_readonly<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-    ) {
-        emitter.emit_readonly_text(source, step, meta, slug, None);
-    }
-}
-
-impl InputFieldType for Option<String> {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        text_input_node(node_id, bind, meta, InputKind::Text, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
+impl_text_input!(
+    String => |value| match value {
+        InputValue::Text(t) => Ok(t.value.clone()),
+        InputValue::Choice(c) => Ok(c.value.clone()),
+        _ => Err("expected text input".into()),
+    },
+    Option<String> => |value| {
         let s = String::from_input_value(value)?;
         Ok(if s.is_empty() { None } else { Some(s) })
-    }
-}
-
-impl InspectInputField for Option<String> {
-    fn emit_editable<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-        make_edit: fn(Self) -> Edit,
-    ) {
-        emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
-    }
-}
-
-impl ReadonlyInspectField for Option<String> {
-    fn emit_readonly<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-    ) {
-        emitter.emit_readonly_text(source, step, meta, slug, None);
-    }
-}
-
-impl InputFieldType for Segment {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        text_input_node(node_id, bind, meta, InputKind::Text, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        let raw = String::from_input_value(value)?;
-        Segment::new(raw).map_err(|err| err.to_string())
-    }
-}
-
-impl InspectInputField for Segment {
-    fn emit_editable<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-        make_edit: fn(Self) -> Edit,
-    ) {
-        emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
-    }
-}
-
-impl ReadonlyInspectField for Segment {
-    fn emit_readonly<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-    ) {
-        emitter.emit_readonly_text(source, step, meta, slug, None);
-    }
-}
+    },
+    Segment => |value| Segment::new(String::from_input_value(value)?).map_err(|e| e.to_string()),
+);
 
 impl InputFieldType for bool {
     fn build_control(node_id: NodeId, bind: Bind, _meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        Node::Toggle(ToggleNode {
-            common: NodeCommon { id: node_id, visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None },
-            checked: BoolSource::Bound(bind),
-            on_change,
-        })
+        Node::Toggle(ToggleNode { common: default_common(node_id), checked: BoolSource::Bound(bind), on_change })
     }
-
     fn from_input_value(value: &InputValue) -> Result<Self, String> {
         match value {
             InputValue::Bool(b) => Ok(b.value),
             _ => Err("expected boolean input".into()),
         }
-    }
-}
-
-impl InspectInputField for bool {
-    fn emit_editable<Edit: 'static>(
-        emitter: &mut InspectEmitter<'_, Edit>,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-        make_edit: fn(Self) -> Edit,
-    ) {
-        emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
     }
 }
 
@@ -1164,7 +805,7 @@ impl ReadonlyInspectField for bool {
         meta: FieldMeta,
         slug: &str,
     ) {
-        emitter.emit_readonly_toggle(source, step, meta, slug);
+        emitter.emit_readonly_bool(source, step, meta, slug);
     }
 }
 
@@ -1178,11 +819,7 @@ fn build_numeric_control(
     if let Some((min, max)) = meta.and_then(|m| m.range) {
         let step = meta.and_then(|m| m.step).unwrap_or(if precision == 0 { 1.0 } else { 0.1 });
         return Node::Slider(SliderNode {
-            common: NodeCommon {
-                id: node_id,
-                visible: BoolSource::Literal(BoolLiteral { value: true }),
-                a11y_label: None,
-            },
+            common: default_common(node_id),
             min,
             max,
             step,
@@ -1199,121 +836,20 @@ fn build_numeric_control(
 fn parse_float_input(value: &InputValue) -> Result<f64, String> {
     let v = match value {
         InputValue::Number(n) => n.value,
-        InputValue::Text(t) => t
-            .value
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| "expected numeric input".to_string())?,
+        InputValue::Text(t) => t.value.trim().parse::<f64>().map_err(|_| "expected numeric input".to_string())?,
         _ => return Err("expected numeric input".into()),
     };
     if v.is_finite() { Ok(v) } else { Err("numeric input must be finite".into()) }
 }
 
-impl InputFieldType for f64 {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        parse_float_input(value)
-    }
-}
-
-impl InputFieldType for f32 {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        let v = parse_float_input(value)? as f32;
-        if v.is_finite() { Ok(v) } else { Err("numeric input out of f32 range".into()) }
-    }
-}
-
-macro_rules! impl_int_input {
-    ($($ty:ty),* $(,)?) => {
+macro_rules! impl_numeric_input {
+    ($($ty:ty => |$v:ident| $parse:expr),* $(,)?) => {
         $(
             impl InputFieldType for $ty {
                 fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
                     build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
                 }
-
-                fn from_input_value(value: &InputValue) -> Result<Self, String> {
-                    match value {
-                        InputValue::Text(t) => t
-                            .value
-                            .trim()
-                            .parse::<Self>()
-                            .map_err(|_| format!("expected integer for {}", stringify!($ty))),
-                        InputValue::Number(n) => {
-                            if !n.value.is_finite() || n.value.fract() != 0.0 {
-                                return Err(format!("expected whole integer for {}", stringify!($ty)));
-                            }
-                            let rounded = n.value as i128;
-                            // Guard float saturation outside i128/type bounds
-                            if (rounded as f64) != n.value {
-                                return Err(format!("integer out of range for {}", stringify!($ty)));
-                            }
-                            Self::try_from(rounded)
-                                .map_err(|_| format!("integer out of range for {}", stringify!($ty)))
-                        }
-                        _ => Err("expected integer input".into()),
-                    }
-                }
-            }
-        )*
-    };
-}
-
-impl_int_input!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
-
-impl InputFieldType for Count {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        let n = i32::from_input_value(value)?;
-        Count::new(n).map_err(|err| err.to_string())
-    }
-}
-
-impl InputFieldType for Version {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        let n = i64::from_input_value(value)?;
-        Version::new(n).map_err(|err| err.to_string())
-    }
-}
-
-impl InputFieldType for Seq {
-    fn build_control(node_id: NodeId, bind: Bind, meta: Option<FieldMeta>, on_change: CommandRef) -> Node {
-        build_numeric_control(node_id, bind, meta, Self::DEFAULT_PRECISION, on_change)
-    }
-
-    fn from_input_value(value: &InputValue) -> Result<Self, String> {
-        let n = i32::from_input_value(value)?;
-        Seq::new(n).map_err(|err| err.to_string())
-    }
-}
-
-macro_rules! impl_numeric_inspect {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl InspectInputField for $ty {
-                fn emit_editable<Edit: 'static>(
-                    emitter: &mut InspectEmitter<'_, Edit>,
-                    source: &StateSource,
-                    step: FieldStep,
-                    meta: FieldMeta,
-                    slug: &str,
-                    make_edit: fn(Self) -> Edit,
-                ) {
-                    emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
-                }
+                fn from_input_value($v: &InputValue) -> Result<Self, String> { $parse }
             }
 
             impl ReadonlyInspectField for $ty {
@@ -1337,7 +873,39 @@ macro_rules! impl_numeric_inspect {
     };
 }
 
-impl_numeric_inspect!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64, Count, Version, Seq);
+impl_numeric_input!(
+    f64 => |value| parse_float_input(value),
+    f32 => |value| {
+        let v = parse_float_input(value)? as f32;
+        if v.is_finite() { Ok(v) } else { Err("numeric input out of f32 range".into()) }
+    },
+    Count => |value| Count::new(i32::from_input_value(value)?).map_err(|e| e.to_string()),
+    Version => |value| Version::new(i64::from_input_value(value)?).map_err(|e| e.to_string()),
+    Seq => |value| Seq::new(i32::from_input_value(value)?).map_err(|e| e.to_string()),
+);
+
+macro_rules! impl_int_input {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl_numeric_input!($ty => |value| match value {
+                InputValue::Text(t) => t.value.trim().parse::<Self>()
+                    .map_err(|_| format!("expected integer for {}", stringify!($ty))),
+                InputValue::Number(n) => {
+                    if !n.value.is_finite() || n.value.fract() != 0.0 {
+                        return Err(format!("expected whole integer for {}", stringify!($ty)));
+                    }
+                    let rounded = n.value as i128;
+                    if (rounded as f64) != n.value {
+                        return Err(format!("integer out of range for {}", stringify!($ty)));
+                    }
+                    Self::try_from(rounded).map_err(|_| format!("integer out of range for {}", stringify!($ty)))
+                }
+                _ => Err("expected integer input".into()),
+            });
+        )*
+    };
+}
+impl_int_input!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 // ---------------------------------------------------------------------------
 // InputHandle (Copy) & CaptureTuple
@@ -1351,27 +919,13 @@ pub struct InputHandle<T> {
 }
 
 impl<T> Clone for InputHandle<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
+    fn clone(&self) -> Self { *self }
 }
-
 impl<T> Copy for InputHandle<T> {}
 
-fn resolve_input_node(
-    surface_id: u64,
-    interned: &[NodeId],
-    handle_surface_id: u64,
-    index: usize,
-) -> NodeId {
-    assert_eq!(
-        handle_surface_id, surface_id,
-        "InputHandle used on a different ProviderSurface than the one that created it"
-    );
-    interned
-        .get(index)
-        .expect("InputHandle index out of bounds for ProviderSurface")
-        .clone()
+fn resolve_input_node(surface_id: u64, interned: &[NodeId], handle_surface_id: u64, index: usize) -> NodeId {
+    assert_eq!(handle_surface_id, surface_id, "InputHandle used on a different ProviderSurface than the one that created it");
+    interned.get(index).expect("InputHandle index out of bounds for ProviderSurface").clone()
 }
 
 fn decode_captured<T: InputFieldType>(
@@ -1392,114 +946,46 @@ fn decode_captured<T: InputFieldType>(
     T::from_input_value(&captured.value).map_err(|reason| (Some(node_id.clone()), reason))
 }
 
-/// Captures passed to [`Ui::button_capturing`] and [`Ui::button_with`]: `()`, a bare
-/// [`InputHandle<A>`], or tuples of `1..=4` [`InputHandle`]s.
+/// Captures passed to [`Ui::button_capturing`] and [`Ui::button_with`].
 pub trait CaptureTuple: Clone + Send + Sync + 'static {
     type Output;
-
     fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId>;
     fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<Self::Output, (Option<NodeId>, String)>;
 }
 
 impl CaptureTuple for () {
     type Output = ();
-
-    fn collect_node_ids(&self, _surface_id: u64, _interned: &[NodeId]) -> Vec<NodeId> {
-        Vec::new()
-    }
-
-    fn decode(&self, _surface_id: u64, _interned: &[NodeId], _invocation: &CommandInvocation) -> Result<(), (Option<NodeId>, String)> {
-        Ok(())
-    }
+    fn collect_node_ids(&self, _surface_id: u64, _interned: &[NodeId]) -> Vec<NodeId> { Vec::new() }
+    fn decode(&self, _surface_id: u64, _interned: &[NodeId], _invocation: &CommandInvocation) -> Result<(), (Option<NodeId>, String)> { Ok(()) }
 }
 
 impl<A: InputFieldType> CaptureTuple for InputHandle<A> {
     type Output = A;
-
     fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
         vec![resolve_input_node(surface_id, interned, self.surface_id, self.index)]
     }
-
     fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<A, (Option<NodeId>, String)> {
         decode_captured(surface_id, interned, *self, invocation)
     }
 }
 
-impl<A: InputFieldType> CaptureTuple for (InputHandle<A>,) {
-    type Output = (A,);
-
-    fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
-        vec![resolve_input_node(surface_id, interned, self.0.surface_id, self.0.index)]
-    }
-
-    fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<(A,), (Option<NodeId>, String)> {
-        Ok((decode_captured(surface_id, interned, self.0, invocation)?,))
-    }
+macro_rules! impl_capture_tuple {
+    ($($idx:tt : $T:ident),+ $(,)?) => {
+        impl<$($T: InputFieldType),+> CaptureTuple for ($(InputHandle<$T>,)+) {
+            type Output = ($($T,)+);
+            fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
+                vec![$(resolve_input_node(surface_id, interned, self.$idx.surface_id, self.$idx.index)),+]
+            }
+            fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<Self::Output, (Option<NodeId>, String)> {
+                Ok(($(decode_captured(surface_id, interned, self.$idx, invocation)?,)+))
+            }
+        }
+    };
 }
-
-impl<A: InputFieldType, B: InputFieldType> CaptureTuple for (InputHandle<A>, InputHandle<B>) {
-    type Output = (A, B);
-
-    fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
-        vec![
-            resolve_input_node(surface_id, interned, self.0.surface_id, self.0.index),
-            resolve_input_node(surface_id, interned, self.1.surface_id, self.1.index),
-        ]
-    }
-
-    fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<(A, B), (Option<NodeId>, String)> {
-        Ok((
-            decode_captured(surface_id, interned, self.0, invocation)?,
-            decode_captured(surface_id, interned, self.1, invocation)?,
-        ))
-    }
-}
-
-impl<A: InputFieldType, B: InputFieldType, C: InputFieldType> CaptureTuple
-    for (InputHandle<A>, InputHandle<B>, InputHandle<C>)
-{
-    type Output = (A, B, C);
-
-    fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
-        vec![
-            resolve_input_node(surface_id, interned, self.0.surface_id, self.0.index),
-            resolve_input_node(surface_id, interned, self.1.surface_id, self.1.index),
-            resolve_input_node(surface_id, interned, self.2.surface_id, self.2.index),
-        ]
-    }
-
-    fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<(A, B, C), (Option<NodeId>, String)> {
-        Ok((
-            decode_captured(surface_id, interned, self.0, invocation)?,
-            decode_captured(surface_id, interned, self.1, invocation)?,
-            decode_captured(surface_id, interned, self.2, invocation)?,
-        ))
-    }
-}
-
-impl<A: InputFieldType, B: InputFieldType, C: InputFieldType, D: InputFieldType> CaptureTuple
-    for (InputHandle<A>, InputHandle<B>, InputHandle<C>, InputHandle<D>)
-{
-    type Output = (A, B, C, D);
-
-    fn collect_node_ids(&self, surface_id: u64, interned: &[NodeId]) -> Vec<NodeId> {
-        vec![
-            resolve_input_node(surface_id, interned, self.0.surface_id, self.0.index),
-            resolve_input_node(surface_id, interned, self.1.surface_id, self.1.index),
-            resolve_input_node(surface_id, interned, self.2.surface_id, self.2.index),
-            resolve_input_node(surface_id, interned, self.3.surface_id, self.3.index),
-        ]
-    }
-
-    fn decode(&self, surface_id: u64, interned: &[NodeId], invocation: &CommandInvocation) -> Result<(A, B, C, D), (Option<NodeId>, String)> {
-        Ok((
-            decode_captured(surface_id, interned, self.0, invocation)?,
-            decode_captured(surface_id, interned, self.1, invocation)?,
-            decode_captured(surface_id, interned, self.2, invocation)?,
-            decode_captured(surface_id, interned, self.3, invocation)?,
-        ))
-    }
-}
+impl_capture_tuple!(0: A);
+impl_capture_tuple!(0: A, 1: B);
+impl_capture_tuple!(0: A, 1: B, 2: C);
+impl_capture_tuple!(0: A, 1: B, 2: C, 3: D);
 
 // ---------------------------------------------------------------------------
 // Reply & CommandHandle
@@ -1514,21 +1000,20 @@ enum DenyTarget {
 
 #[derive(Clone, Debug)]
 enum ReplyKind {
-    Completed {
-        source_version: Option<Version>,
-        clear_drafts: bool,
-        effect: Option<Effect>,
-    },
-    Denied {
-        reason: String,
-        target: DenyTarget,
-    },
-    Failed {
-        reason: String,
-    },
-    Pending {
-        message: String,
-    },
+    Completed { source_version: Option<Version>, clear_drafts: bool, effect: Option<Effect> },
+    Denied { reason: String, target: DenyTarget },
+    Failed { reason: String },
+    Pending { message: String },
+}
+
+fn is_valid_web_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !rest.starts_with(['/', '?', '#'])
+        && !rest.is_empty()
 }
 
 /// Typed command handler response lowered to [`CommandResult`] by [`ProviderSurface`].
@@ -1538,55 +1023,51 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Complete the command and clear captured drafts.
     pub fn ok() -> Self {
         Self { kind: ReplyKind::Completed { source_version: None, clear_drafts: true, effect: None } }
     }
 
-    /// Complete the command, reporting the new state `source_version` and clearing drafts.
     pub fn completed(source_version: Version) -> Self {
         Self { kind: ReplyKind::Completed { source_version: Some(source_version), clear_drafts: true, effect: None } }
     }
 
-    /// Complete the command with an `OpenSurface` effect.
+    /// Complete the command with an `OpenSurface` effect. `surface_key` must start with `"thing:surface:"`.
     pub fn open_surface(surface_key: impl Into<String>) -> Self {
-        Self::ok().with_effect(Effect::OpenSurface(OpenSurfaceEffect { key: surface_key.into() }))
+        let key = surface_key.into();
+        assert!(
+            key.starts_with("thing:surface:") && key.len() > "thing:surface:".len(),
+            "Reply::open_surface key must start with \"thing:surface:\" and name a surface: got {key:?}"
+        );
+        Self::ok().with_effect(Effect::OpenSurface(OpenSurfaceEffect { key }))
     }
 
     /// Complete the command with an `OpenExternal` effect resuming through `resume`.
+    /// `url` must be an absolute `http://` or `https://` URL without control or whitespace characters.
     pub fn open_external(url: impl Into<String>, resume: &CommandHandle) -> Self {
-        Self::ok().with_effect(Effect::OpenExternal(OpenExternalEffect {
-            url: url.into(),
-            resume: resume.as_ref(),
-        }))
+        let url = url.into();
+        assert!(
+            is_valid_web_url(&url),
+            "Reply::open_external url must be an absolute http:// or https:// URL without control or whitespace chars: got {url:?}"
+        );
+        Self::ok().with_effect(Effect::OpenExternal(OpenExternalEffect { url, resume: resume.as_ref() }))
     }
 
-    /// Deny the command on the activating node.
     pub fn deny(reason: impl Into<String>) -> Self {
         Self { kind: ReplyKind::Denied { reason: reason.into(), target: DenyTarget::None } }
     }
 
-    /// Deny the command, attributing the denial mark to `handle`.
     pub fn deny_node<T>(handle: InputHandle<T>, reason: impl Into<String>) -> Self {
-        Self {
-            kind: ReplyKind::Denied {
-                reason: reason.into(),
-                target: DenyTarget::Handle { surface_id: handle.surface_id, index: handle.index },
-            },
-        }
+        Self { kind: ReplyKind::Denied { reason: reason.into(), target: DenyTarget::Handle { surface_id: handle.surface_id, index: handle.index } } }
     }
 
-    /// Deny the command, attributing the denial mark to `node`.
     pub fn deny_at(node: NodeId, reason: impl Into<String>) -> Self {
         Self { kind: ReplyKind::Denied { reason: reason.into(), target: DenyTarget::Node(node) } }
     }
 
-    /// Fail the command invocation.
     pub fn fail(reason: impl Into<String>) -> Self {
         Self { kind: ReplyKind::Failed { reason: reason.into() } }
     }
 
-    /// Report an in-progress pending status.
     pub fn pending(message: impl Into<String>) -> Self {
         Self { kind: ReplyKind::Pending { message: message.into() } }
     }
@@ -1605,9 +1086,7 @@ impl Reply {
         self
     }
 
-    pub fn keep_drafts(self) -> Self {
-        self.clear_drafts(false)
-    }
+    pub fn keep_drafts(self) -> Self { self.clear_drafts(false) }
 
     pub fn with_effect(mut self, effect: Effect) -> Self {
         if let ReplyKind::Completed { effect: ref mut slot, .. } = self.kind {
@@ -1625,9 +1104,7 @@ impl Reply {
                 let node = match target {
                     DenyTarget::None => None,
                     DenyTarget::Node(id) => Some(id),
-                    DenyTarget::Handle { surface_id: sid, index } if sid == surface_id => {
-                        interned.get(index).cloned()
-                    }
+                    DenyTarget::Handle { surface_id: sid, index } if sid == surface_id => interned.get(index).cloned(),
                     DenyTarget::Handle { .. } => None,
                 };
                 CommandResult::denied(invocation, Seq::FIRST, reason, node)
@@ -1645,13 +1122,8 @@ pub struct CommandHandle {
 }
 
 impl CommandHandle {
-    pub fn id(&self) -> &CommandId {
-        &self.id
-    }
-
-    pub fn as_ref(&self) -> CommandRef {
-        CommandRef::Id(CommandIdRef { id: self.id.clone() })
-    }
+    pub fn id(&self) -> &CommandId { &self.id }
+    pub fn as_ref(&self) -> CommandRef { CommandRef::Id(CommandIdRef { id: self.id.clone() }) }
 }
 
 /// Configuration for [`Ui::button_with`].
@@ -1670,37 +1142,17 @@ impl ButtonOptions {
         Self {
             label: label.into(),
             confirm: None,
-            enabled: BoolSource::Literal(BoolLiteral { value: true }),
-            visible: BoolSource::Literal(BoolLiteral { value: true }),
+            enabled: bool_lit(true),
+            visible: bool_lit(true),
             a11y_label: None,
             style_token: TextToken::Text,
         }
     }
-
-    pub fn confirm(mut self, message: impl Into<String>) -> Self {
-        self.confirm = Some(message.into());
-        self
-    }
-
-    pub fn enabled(mut self, enabled: impl IntoBoolSource) -> Self {
-        self.enabled = enabled.into_bool_source();
-        self
-    }
-
-    pub fn visible(mut self, visible: impl IntoBoolSource) -> Self {
-        self.visible = visible.into_bool_source();
-        self
-    }
-
-    pub fn a11y_label(mut self, label: impl IntoTextSource) -> Self {
-        self.a11y_label = Some(label.into_text_source());
-        self
-    }
-
-    pub fn style_token(mut self, token: TextToken) -> Self {
-        self.style_token = token;
-        self
-    }
+    pub fn confirm(mut self, message: impl Into<String>) -> Self { self.confirm = Some(message.into()); self }
+    pub fn enabled(mut self, enabled: impl IntoBoolSource) -> Self { self.enabled = enabled.into_bool_source(); self }
+    pub fn visible(mut self, visible: impl IntoBoolSource) -> Self { self.visible = visible.into_bool_source(); self }
+    pub fn a11y_label(mut self, label: impl IntoTextSource) -> Self { self.a11y_label = Some(label.into_text_source()); self }
+    pub fn style_token(mut self, token: TextToken) -> Self { self.style_token = token; self }
 }
 
 // ---------------------------------------------------------------------------
@@ -1709,18 +1161,22 @@ impl ButtonOptions {
 
 type HandlerFn<Ctx> = Arc<dyn Fn(&mut Ctx, &CommandInvocation, &[NodeId]) -> Reply + Send + Sync>;
 
+struct RegisteredCommand<Ctx> {
+    expected_depth: usize,
+    handler: HandlerFn<Ctx>,
+}
+
 /// Stateless typed provider surface holding the assembled [`SurfaceDocument`] and inline
 /// command handlers, keyed deterministically by tree path and guarded by `surface_version`.
 pub struct ProviderSurface<Ctx = ()> {
     surface_id: u64,
     document: SurfaceDocument,
     interned_nodes: Vec<NodeId>,
-    handlers: HashMap<String, HandlerFn<Ctx>>,
+    handlers: HashMap<String, RegisteredCommand<Ctx>>,
     has_draft_command: bool,
 }
 
 impl<Ctx> ProviderSurface<Ctx> {
-    /// Build a [`ProviderSurface`] from a typed closure over [`Ui<Ctx, RootScope>`].
     pub fn build(
         provider_id: ProviderId,
         label: Segment,
@@ -1743,6 +1199,7 @@ impl<Ctx> ProviderSurface<Ctx> {
             let mut ui: Ui<'_, Ctx, RootScope> = Ui {
                 state: &mut state,
                 scope_path: "root".to_string(),
+                repeat_depth: 0,
                 next_child: &mut seq,
                 children: &mut nodes,
                 _scope: PhantomData,
@@ -1753,11 +1210,7 @@ impl<Ctx> ProviderSurface<Ctx> {
             nodes.pop().expect("len == 1")
         } else {
             Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: BoolSource::Literal(BoolLiteral { value: true }),
-                    a11y_label: None,
-                },
+                common: default_common(NodeId::new("root")),
                 style: BoxStyle::default(),
                 paint: Paint::default(),
                 role: Role::Group,
@@ -1772,42 +1225,22 @@ impl<Ctx> ProviderSurface<Ctx> {
                 confirm: None,
             });
         }
-        let document = SurfaceDocument {
-            provider_id,
-            label,
-            version,
-            title: title.into(),
-            root,
-            commands: state.commands,
-        };
         Self {
             surface_id,
-            document,
+            document: SurfaceDocument { provider_id, label, version, title: title.into(), root, commands: state.commands },
             interned_nodes: state.interned_nodes,
             handlers: state.handlers,
             has_draft_command: state.has_draft_command,
         }
     }
 
-    pub fn document(&self) -> &SurfaceDocument {
-        &self.document
-    }
+    pub fn document(&self) -> &SurfaceDocument { &self.document }
+    pub fn surface_key(&self) -> String { self.document.record_key() }
+    pub fn version(&self) -> Version { self.document.version }
+    pub fn encode_surface(&self) -> Result<(String, Vec<u8>)> { wire::encode_surface(&self.document) }
 
-    pub fn surface_key(&self) -> String {
-        self.document.record_key()
-    }
-
-    pub fn version(&self) -> Version {
-        self.document.version
-    }
-
-    /// Encode this surface document via [`wire::encode_surface`].
-    pub fn encode_surface(&self) -> Result<(String, Vec<u8>)> {
-        wire::encode_surface(&self.document)
-    }
-
-    /// Validate `surface_key` and `surface_version == self.document.version` before dispatching
-    /// `invocation` to its inline handler.
+    /// Validate `surface_key`, `surface_version == self.document.version`, and repeat `items` depth
+    /// before dispatching `invocation` to its inline handler.
     pub fn handle_invocation(&self, ctx: &mut Ctx, invocation: &CommandInvocation) -> CommandResult {
         let expected_key = self.document.record_key();
         if invocation.surface_key != expected_key {
@@ -1821,42 +1254,41 @@ impl<Ctx> ProviderSurface<Ctx> {
             return CommandResult::failed(
                 invocation,
                 Seq::FIRST,
-                format!(
-                    "stale surface version: expected {}, got {}",
-                    self.document.version.get(),
-                    invocation.surface_version.get()
-                ),
+                format!("stale surface version: expected {}, got {}", self.document.version.get(), invocation.surface_version.get()),
             );
         }
         if invocation.command.as_str() == DRAFT_COMMAND_ID && self.has_draft_command {
             return CommandResult::completed(invocation, Seq::FIRST, None, false, None);
         }
-        let Some(handler) = self.handlers.get(invocation.command.as_str()) else {
+        let Some(entry) = self.handlers.get(invocation.command.as_str()) else {
+            return CommandResult::failed(invocation, Seq::FIRST, format!("unknown command '{}'", invocation.command.as_str()));
+        };
+        if invocation.items.len() != entry.expected_depth {
             return CommandResult::failed(
                 invocation,
                 Seq::FIRST,
-                format!("unknown command '{}'", invocation.command.as_str()),
+                format!(
+                    "expected {} repeat item key(s) for '{}', got {}",
+                    entry.expected_depth,
+                    invocation.command.as_str(),
+                    invocation.items.len()
+                ),
             );
-        };
-        let reply = handler(ctx, invocation, &self.interned_nodes);
+        }
+        let reply = (entry.handler)(ctx, invocation, &self.interned_nodes);
         reply.into_result(invocation, self.surface_id, &self.interned_nodes)
     }
 
-    /// Decode a wire [`CommandInvocation`] payload, dispatch it, and encode the [`CommandResult`].
     pub fn handle_invocation_wire(&self, ctx: &mut Ctx, payload: &[u8]) -> Result<(String, Vec<u8>)> {
         let invocation = wire::decode_invocation(payload)?;
-        let result = self.handle_invocation(ctx, &invocation);
-        wire::encode_result(&result)
+        wire::encode_result(&self.handle_invocation(ctx, &invocation))
     }
 }
 
 impl ProviderSurface<()> {
-    /// Stateless convenience wrapper for [`ProviderSurface::handle_invocation`] when `Ctx = ()`.
     pub fn handle(&self, invocation: &CommandInvocation) -> CommandResult {
         self.handle_invocation(&mut (), invocation)
     }
-
-    /// Stateless convenience wrapper for [`ProviderSurface::handle_invocation_wire`] when `Ctx = ()`.
     pub fn handle_wire(&self, payload: &[u8]) -> Result<(String, Vec<u8>)> {
         self.handle_invocation_wire(&mut (), payload)
     }
@@ -1866,35 +1298,22 @@ impl ProviderSurface<()> {
 // Scoped Ui Builder & InspectEmitter
 // ---------------------------------------------------------------------------
 
-/// Top-level surface builder scope.
 pub struct RootScope;
-/// Inside one [`Ui::repeat`] template: inline handlers receive `&str` item key.
 pub struct RepeatOneScope;
-/// Inside nested [`Ui::repeat`] templates: inline handlers receive `&[String]` item keys (outermost first).
 pub struct RepeatManyScope;
 
-/// Sealed scope progression trait mapping outer scope to inner `Ui::repeat` scope.
 pub trait TreeScope: Sized {
     type Child: TreeScope;
 }
-
-impl TreeScope for RootScope {
-    type Child = RepeatOneScope;
-}
-
-impl TreeScope for RepeatOneScope {
-    type Child = RepeatManyScope;
-}
-
-impl TreeScope for RepeatManyScope {
-    type Child = RepeatManyScope;
-}
+impl TreeScope for RootScope { type Child = RepeatOneScope; }
+impl TreeScope for RepeatOneScope { type Child = RepeatManyScope; }
+impl TreeScope for RepeatManyScope { type Child = RepeatManyScope; }
 
 struct SurfaceBuilderState<Ctx> {
     surface_id: u64,
     interned_nodes: Vec<NodeId>,
     commands: Vec<CommandDecl>,
-    handlers: HashMap<String, HandlerFn<Ctx>>,
+    handlers: HashMap<String, RegisteredCommand<Ctx>>,
     has_draft_command: bool,
     cmd_seq: usize,
 }
@@ -1914,6 +1333,7 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
     fn register_command(
         &mut self,
         slug: &str,
+        expected_depth: usize,
         captures: Vec<NodeId>,
         confirm: Option<String>,
         handler: HandlerFn<Ctx>,
@@ -1924,11 +1344,7 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
             .collect();
-        let id_str = if sanitized.is_empty() {
-            format!("cmd.{idx}")
-        } else {
-            format!("cmd.{idx}.{sanitized}")
-        };
+        let id_str = if sanitized.is_empty() { format!("cmd.{idx}") } else { format!("cmd.{idx}.{sanitized}") };
         let id = CommandId::new(id_str.clone());
         self.commands.push(CommandDecl {
             id: id.clone(),
@@ -1936,7 +1352,7 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
             captures,
             confirm,
         });
-        self.handlers.insert(id_str, handler);
+        self.handlers.insert(id_str, RegisteredCommand { expected_depth, handler });
         CommandHandle { id }
     }
 }
@@ -1945,6 +1361,7 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
 pub struct Ui<'a, Ctx, Scope = RootScope> {
     state: &'a mut SurfaceBuilderState<Ctx>,
     scope_path: String,
+    repeat_depth: usize,
     next_child: &'a mut usize,
     children: &'a mut Vec<Node>,
     _scope: PhantomData<Scope>,
@@ -1958,77 +1375,58 @@ fn sanitize_slug(raw: &str) -> String {
     if s.is_empty() { "node".to_string() } else { s }
 }
 
-fn default_common(id: NodeId) -> NodeCommon {
-    NodeCommon { id, visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None }
-}
-
 impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     fn next_node_id(&mut self, slug: &str) -> NodeId {
         let idx = *self.next_child;
         *self.next_child += 1;
-        let slug = sanitize_slug(slug);
-        NodeId::new(format!("{}/{}.{}", self.scope_path, slug, idx))
+        NodeId::new(format!("{}/{}.{}", self.scope_path, sanitize_slug(slug), idx))
     }
 
     fn sub_scope(&mut self, slug: &str) -> (NodeId, String) {
         let idx = *self.next_child;
         *self.next_child += 1;
-        let slug = sanitize_slug(slug);
-        let child_scope = format!("{}/{}.{}", self.scope_path, slug, idx);
+        let child_scope = format!("{}/{}.{}", self.scope_path, sanitize_slug(slug), idx);
         (NodeId::new(child_scope.clone()), child_scope)
     }
 
-    fn push_box(
+    fn collect_sub<Sub: TreeScope>(
         &mut self,
         slug: &str,
-        style: BoxStyle,
-        paint: Paint,
-        role: Role,
-        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
-    ) {
+        repeat_depth: usize,
+        build: impl FnOnce(&mut Ui<'_, Ctx, Sub>),
+    ) -> (NodeId, String, Vec<Node>) {
         let (id, child_scope) = self.sub_scope(slug);
         let mut nested = Vec::new();
         let mut child_seq = 0usize;
         {
             let mut inner = Ui {
                 state: self.state,
-                scope_path: child_scope,
+                scope_path: child_scope.clone(),
+                repeat_depth,
                 next_child: &mut child_seq,
                 children: &mut nested,
                 _scope: PhantomData,
             };
             build(&mut inner);
         }
-        self.children.push(Node::Box(BoxNode {
-            common: default_common(id),
-            style,
-            paint,
-            role,
-            children: nested,
-        }));
+        (id, child_scope, nested)
     }
 
-    /// Build a subtree of nodes suitable for [`arg_slot`].
+    fn push_box(&mut self, slug: &str, style: BoxStyle, paint: Paint, role: Role, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let depth = self.repeat_depth;
+        let (id, _, nested) = self.collect_sub::<S>(slug, depth, build);
+        self.children.push(Node::Box(BoxNode { common: default_common(id), style, paint, role, children: nested }));
+    }
+
     pub fn slot_nodes(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) -> Vec<Node> {
-        let (_, child_scope) = self.sub_scope("slot");
-        let mut nested = Vec::new();
-        let mut child_seq = 0usize;
-        let mut inner = Ui {
-            state: self.state,
-            scope_path: child_scope,
-            next_child: &mut child_seq,
-            children: &mut nested,
-            _scope: PhantomData,
-        };
-        build(&mut inner);
-        nested
+        let depth = self.repeat_depth;
+        self.collect_sub::<S>("slot", depth, build).2
     }
 
     // --- Layout & Containers ---
 
     pub fn row(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
-        let style = BoxStyle { direction: Direction::Row, gap: size2(px(8.0), px(0.0)), ..BoxStyle::default() };
-        self.push_box("row", style, Paint::default(), Role::Group, build);
+        self.row_styled(BoxStyle { gap: size2(px(8.0), px(0.0)), ..BoxStyle::default() }, Paint::default(), build);
     }
 
     pub fn row_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
@@ -2038,8 +1436,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     }
 
     pub fn column(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
-        let style = BoxStyle { direction: Direction::Column, gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
-        self.push_box("col", style, Paint::default(), Role::Group, build);
+        self.column_styled(BoxStyle { gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() }, Paint::default(), build);
     }
 
     pub fn column_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
@@ -2048,12 +1445,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         self.push_box("col", style, paint, Role::Group, build);
     }
 
-    pub fn grid(
-        &mut self,
-        columns: Vec<Dimension>,
-        rows: Vec<Dimension>,
-        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
-    ) {
+    pub fn grid(&mut self, columns: Vec<Dimension>, rows: Vec<Dimension>, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         let style = BoxStyle {
             display: Display::Grid,
             grid_columns: columns,
@@ -2070,17 +1462,10 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     }
 
     pub fn card(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
-        let style = BoxStyle {
-            padding: edges(px(8.0)),
-            gap: size2(px(0.0), px(4.0)),
-            ..BoxStyle::default()
-        };
+        let style = BoxStyle { padding: edges(px(8.0)), gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
         let paint = Paint {
             background: Some(ColorToken::Surface.into_color_ref()),
-            border: Some(crate::Border {
-                color: ColorToken::ControlBorder.into_color_ref(),
-                width: 1.0,
-            }),
+            border: Some(Border { color: ColorToken::ControlBorder.into_color_ref(), width: 1.0 }),
             radius: 4.0,
         };
         self.push_box("card", style, paint, Role::Region, build);
@@ -2094,26 +1479,9 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         });
     }
 
-    pub fn overlay(
-        &mut self,
-        anchor: Anchor,
-        modal: bool,
-        dismiss: &CommandHandle,
-        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
-    ) {
-        let (id, child_scope) = self.sub_scope("overlay");
-        let mut nested = Vec::new();
-        let mut child_seq = 0usize;
-        {
-            let mut inner = Ui {
-                state: self.state,
-                scope_path: child_scope,
-                next_child: &mut child_seq,
-                children: &mut nested,
-                _scope: PhantomData,
-            };
-            build(&mut inner);
-        }
+    pub fn overlay(&mut self, anchor: Anchor, modal: bool, dismiss: &CommandHandle, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let depth = self.repeat_depth;
+        let (id, _, nested) = self.collect_sub::<S>("overlay", depth, build);
         self.children.push(Node::Overlay(OverlayNode {
             common: default_common(id),
             anchor,
@@ -2152,13 +1520,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         }));
     }
 
-    pub fn image(
-        &mut self,
-        catalog: impl Into<String>,
-        asset: impl Into<String>,
-        fit: ImageFit,
-        alt: impl IntoTextSource,
-    ) {
+    pub fn image(&mut self, catalog: impl Into<String>, asset: impl Into<String>, fit: ImageFit, alt: impl IntoTextSource) {
         let id = self.next_node_id("image");
         self.children.push(Node::Image(ImageNode {
             common: default_common(id),
@@ -2207,35 +1569,37 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
 
     pub fn use_composition(&mut self, composition: CompositionRef, args: Vec<Arg>) {
         let id = self.next_node_id("use");
-        self.children.push(Node::Use(UseNode {
-            common: default_common(id),
-            composition,
-            args,
-        }));
+        self.children.push(Node::Use(UseNode { common: default_common(id), composition, args }));
     }
 
     // --- Passive Form Fields ---
 
-    /// Emit an interactive passive form control bound to `bound`, returning a `Copy` [`InputHandle<T>`].
-    pub fn field<T: InputFieldType>(&mut self, bound: BoundValue<T>) -> InputHandle<T> {
-        let slug = bound.slug();
-        let meta = bound.meta;
-        let bind = bound.into_bind(None);
+    fn add_passive_control<Out>(
+        &mut self,
+        slug: String,
+        meta: Option<FieldMeta>,
+        bind: Bind,
+        build: impl FnOnce(NodeId, Bind, Option<FieldMeta>, CommandRef) -> Node,
+    ) -> InputHandle<Out> {
         let node_id = self.next_node_id(&slug);
         let cmd_ref = self.state.draft_command_ref();
-        let node = T::build_control(node_id.clone(), bind, meta, cmd_ref);
+        let node = build(node_id.clone(), bind, meta, cmd_ref);
         let index = self.state.intern_node(node_id);
         self.children.push(node);
         InputHandle { surface_id: self.state.surface_id, index, _marker: PhantomData }
     }
 
-    /// Emit a labeled passive form control using `bound.meta.label`, returning the inner control's [`InputHandle<T>`].
+    pub fn field<T: InputFieldType>(&mut self, bound: BoundValue<T>) -> InputHandle<T> {
+        let slug = bound.slug();
+        let meta = bound.meta;
+        self.add_passive_control(slug, meta, bound.into_bind(None), T::build_control)
+    }
+
     pub fn field_labeled<T: InputFieldType>(&mut self, bound: BoundValue<T>) -> InputHandle<T> {
         let label = bound.meta.map(|m| m.label.to_string()).unwrap_or_else(|| bound.slug());
         self.field_with_label(label, bound)
     }
 
-    /// Emit a labeled passive form control with an explicit `label`, returning the inner control's [`InputHandle<T>`].
     pub fn field_with_label<T: InputFieldType>(&mut self, label: impl Into<String>, bound: BoundValue<T>) -> InputHandle<T> {
         let mut handle = None;
         let style = BoxStyle { direction: Direction::Row, gap: size2(px(8.0), px(0.0)), ..BoxStyle::default() };
@@ -2246,62 +1610,48 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         handle.expect("field_row executed")
     }
 
-    /// Emit a passive `Select` control populated from `Choice::options()`, bound to a text field.
     pub fn select_as<Choice: ThingChoice>(&mut self, bound: BoundValue<impl BindText>) -> InputHandle<Choice> {
         let slug = bound.slug();
         let meta = bound.meta;
-        let bind = bound.into_bind(None);
-        let node_id = self.next_node_id(&slug);
-        let cmd_ref = self.state.draft_command_ref();
-        let node = Choice::build_control(node_id.clone(), bind, meta, cmd_ref);
-        let index = self.state.intern_node(node_id);
-        self.children.push(node);
-        InputHandle { surface_id: self.state.surface_id, index, _marker: PhantomData }
+        self.add_passive_control(slug, meta, bound.into_bind(None), Choice::build_control)
     }
 
-    /// Emit a read-only inspector block for `target` without edit handlers.
-    pub fn inspect_readonly<Doc: ThingInspect>(&mut self, target: &impl InspectSource<Doc>)
-    where
+    fn emit_inspect_box<Doc: ThingInspect>(
+        &mut self,
+        target: &impl InspectSource<Doc>,
+        on_edit: Option<Arc<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, Doc::Edit) -> Reply + Send + Sync>>,
+    ) where
         Ctx: 'static,
     {
         let source = target.state_source();
         let prefix_steps = target.prefix_steps();
         let style = BoxStyle { gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
         self.push_box("inspect", style, Paint::default(), Role::Region, |ui| {
-            let mut emitter = InspectEmitter {
-                ui: InspectUiSinkDyn::from_sink(InspectUiSink::new(ui)),
-                prefix_steps,
-                on_edit: None,
-            };
+            let mut sink = InspectUiSink { ui };
+            let mut emitter = InspectEmitter { ui: &mut sink, prefix_steps, on_edit };
             Doc::inspect_fields(&source, &mut emitter);
         });
     }
 
+    /// Emit a read-only inspector block for `target` without edit handlers or `__thing.draft`.
+    pub fn inspect_readonly<Doc: ThingInspect>(&mut self, target: &impl InspectSource<Doc>)
+    where
+        Ctx: 'static,
+    {
+        self.emit_inspect_box(target, None);
+    }
+
     // --- Repeat ---
 
-    /// Repeat a template per item of `collection`, keyed by `key_field`.
-    ///
-    /// Unwraps a 1-node template directly into `RepeatNode.template`, or wraps 0 / 2+ nodes in
-    /// a `Role::ListItem` `BoxNode`.
     pub fn repeat<Item>(
         &mut self,
         collection: impl Into<Collection<Item>>,
         key_field: FieldRef<Item, impl RepeatKeyField>,
         build: impl FnOnce(&mut Ui<'_, Ctx, S::Child>, ItemHandle<Item>),
     ) {
-        let (id, child_scope) = self.sub_scope("repeat");
-        let mut template_nodes = Vec::new();
-        let mut child_seq = 0usize;
-        {
-            let mut inner = Ui {
-                state: self.state,
-                scope_path: child_scope.clone(),
-                next_child: &mut child_seq,
-                children: &mut template_nodes,
-                _scope: PhantomData,
-            };
-            build(&mut inner, ItemHandle::new());
-        }
+        let next_depth = self.repeat_depth + 1;
+        let (id, child_scope, mut template_nodes) =
+            self.collect_sub::<S::Child>("repeat", next_depth, |inner| build(inner, ItemHandle::new()));
         let template = if template_nodes.len() == 1 {
             template_nodes.pop().expect("len == 1")
         } else {
@@ -2321,23 +1671,18 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         }));
     }
 
-    // --- Internal shared implementation helpers for scope-specific APIs ---
+    // --- Internal shared helpers for scope-specific APIs ---
 
-    fn add_button_impl<C: CaptureTuple>(
-        &mut self,
-        opts: ButtonOptions,
-        captures: C,
-        handler: HandlerFn<Ctx>,
-    ) -> CommandHandle {
+    fn add_button_impl<C: CaptureTuple>(&mut self, opts: ButtonOptions, captures: C, handler: HandlerFn<Ctx>) -> CommandHandle {
         let capture_ids = captures.collect_node_ids(self.state.surface_id, &self.state.interned_nodes);
-        let cmd = self.state.register_command(&opts.label, capture_ids, opts.confirm, handler);
+        let cmd = self.state.register_command(&opts.label, self.repeat_depth, capture_ids, opts.confirm, handler);
         let btn_id = self.next_node_id(&format!("btn_{}", opts.label));
         let txt_id = self.next_node_id(&format!("btn_label_{}", opts.label));
         self.children.push(Node::Button(ButtonNode {
             common: NodeCommon { id: btn_id, visible: opts.visible, a11y_label: opts.a11y_label },
             content: vec![Node::Text(TextNode {
                 common: default_common(txt_id),
-                content: TextSource::Literal(TextLiteral { value: opts.label }),
+                content: text_lit(opts.label),
                 style_token: opts.style_token.as_str().to_string(),
                 wrap: false,
                 max_lines: Some(Count::new(1).expect("1 >= 0")),
@@ -2361,18 +1706,13 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         let index = self.state.intern_node(node_id.clone());
         let handle = InputHandle { surface_id: self.state.surface_id, index, _marker: PhantomData };
         let handler = make_handler(handle);
-        let cmd = self.state.register_command(&slug, vec![node_id.clone()], None, handler);
-        let node = T::build_control(node_id, bind, meta, cmd.as_ref());
-        self.children.push(node);
+        let cmd = self.state.register_command(&slug, self.repeat_depth, vec![node_id.clone()], None, handler);
+        self.children.push(T::build_control(node_id, bind, meta, cmd.as_ref()));
         handle
     }
 
-    fn add_modal_impl(
-        &mut self,
-        handler: HandlerFn<Ctx>,
-        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
-    ) {
-        let cmd = self.state.register_command("modal_dismiss", Vec::new(), None, handler);
+    fn add_modal_impl(&mut self, handler: HandlerFn<Ctx>, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let cmd = self.state.register_command("modal_dismiss", self.repeat_depth, Vec::new(), None, handler);
         self.overlay(Anchor::Viewport, true, &cmd, build);
     }
 
@@ -2383,298 +1723,123 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     ) where
         Ctx: 'static,
     {
-        let source = target.state_source();
-        let prefix_steps = target.prefix_steps();
-        let style = BoxStyle { gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
         let erased: Arc<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, Doc::Edit) -> Reply + Send + Sync> =
             Arc::new(move |ctx_any, inv, edit| {
-                let ctx = ctx_any.downcast_mut::<Ctx>().expect("matching ProviderSurface Ctx");
-                on_edit(ctx, inv, edit)
+                on_edit(ctx_any.downcast_mut::<Ctx>().expect("matching ProviderSurface Ctx"), inv, edit)
             });
-        self.push_box("inspect", style, Paint::default(), Role::Region, |ui| {
-            let mut emitter = InspectEmitter {
-                ui: InspectUiSinkDyn::from_sink(InspectUiSink::new(ui)),
-                prefix_steps,
-                on_edit: Some(erased),
-            };
-            Doc::inspect_fields(&source, &mut emitter);
-        });
+        self.emit_inspect_box(target, Some(erased));
     }
 }
 
-// --- Scope-specific handler methods (RootScope, RepeatOneScope, RepeatManyScope) ---
-
-impl<'a, Ctx: 'static> Ui<'a, Ctx, RootScope> {
-    pub fn command(
-        &mut self,
-        name: impl Into<String>,
-        on_invoke: impl Fn(&mut Ctx) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let name = name.into();
-        self.state.register_command(
-            &name,
-            Vec::new(),
-            None,
-            Arc::new(move |ctx, _inv, _interned| on_invoke(ctx)),
-        )
-    }
-
-    pub fn button(
-        &mut self,
-        label: impl Into<String>,
-        on_activate: impl Fn(&mut Ctx) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_capturing(label, (), move |ctx, ()| on_activate(ctx))
-    }
-
-    pub fn button_capturing<C: CaptureTuple>(
-        &mut self,
-        label: impl Into<String>,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_with(ButtonOptions::new(label), captures, on_activate)
-    }
-
-    pub fn button_with<C: CaptureTuple>(
-        &mut self,
-        opts: ButtonOptions,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let surface_id = self.state.surface_id;
-        let cap_clone = captures.clone();
-        let handler: HandlerFn<Ctx> = Arc::new(move |ctx, inv, interned| match cap_clone.decode(surface_id, interned, inv) {
-            Ok(values) => on_activate(ctx, values),
-            Err((Some(node), reason)) => Reply::deny_at(node, reason),
-            Err((None, reason)) => Reply::deny(reason),
-        });
-        self.add_button_impl(opts, captures, handler)
-    }
-
-    pub fn field_on_change<T: InputFieldType>(
-        &mut self,
-        bound: BoundValue<T>,
-        on_change: impl Fn(&mut Ctx, T) -> Reply + Send + Sync + 'static,
-    ) -> InputHandle<T> {
-        let surface_id = self.state.surface_id;
-        self.add_field_on_change_impl(bound, |handle| {
-            Arc::new(move |ctx, inv, interned| match decode_captured(surface_id, interned, handle, inv) {
-                Ok(val) => on_change(ctx, val),
-                Err((Some(node), reason)) => Reply::deny_at(node, reason),
-                Err((None, reason)) => Reply::deny(reason),
-            })
-        })
-    }
-
-    pub fn modal(
-        &mut self,
-        on_dismiss: impl Fn(&mut Ctx) -> Reply + Send + Sync + 'static,
-        build: impl FnOnce(&mut Ui<'_, Ctx, RootScope>),
-    ) {
-        self.add_modal_impl(Arc::new(move |ctx, _inv, _interned| on_dismiss(ctx)), build);
-    }
-
-    pub fn inspect<Doc: ThingInspect>(
-        &mut self,
-        target: &impl InspectSource<Doc>,
-        on_edit: impl Fn(&mut Ctx, Doc::Edit) -> Reply + Send + Sync + 'static,
-    ) {
-        self.add_inspect_impl(target, Arc::new(move |ctx, _inv, edit| on_edit(ctx, edit)));
-    }
-}
-
-impl<'a, Ctx: 'static> Ui<'a, Ctx, RepeatOneScope> {
-    pub fn command(
-        &mut self,
-        name: impl Into<String>,
-        on_invoke: impl Fn(&mut Ctx, &str) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let name = name.into();
-        self.state.register_command(
-            &name,
-            Vec::new(),
-            None,
-            Arc::new(move |ctx, inv, _interned| match inv.items.as_slice() {
-                [key] => on_invoke(ctx, key),
-                other => Reply::fail(format!("expected 1 repeat item key, got {}", other.len())),
-            }),
-        )
-    }
-
-    pub fn button(
-        &mut self,
-        label: impl Into<String>,
-        on_activate: impl Fn(&mut Ctx, &str) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_capturing(label, (), move |ctx, key, ()| on_activate(ctx, key))
-    }
-
-    pub fn button_capturing<C: CaptureTuple>(
-        &mut self,
-        label: impl Into<String>,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, &str, C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_with(ButtonOptions::new(label), captures, on_activate)
-    }
-
-    pub fn button_with<C: CaptureTuple>(
-        &mut self,
-        opts: ButtonOptions,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, &str, C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let surface_id = self.state.surface_id;
-        let cap_clone = captures.clone();
-        let handler: HandlerFn<Ctx> = Arc::new(move |ctx, inv, interned| {
-            let [key] = inv.items.as_slice() else {
-                return Reply::fail(format!("expected 1 repeat item key, got {}", inv.items.len()));
-            };
-            match cap_clone.decode(surface_id, interned, inv) {
-                Ok(values) => on_activate(ctx, key, values),
-                Err((Some(node), reason)) => Reply::deny_at(node, reason),
-                Err((None, reason)) => Reply::deny(reason),
+macro_rules! impl_ui_scope {
+    ($scope:ty, [$($arg_pat:pat => $arg_ty:ty : $arg_expr:expr),*]) => {
+        impl<'a, Ctx: 'static> Ui<'a, Ctx, $scope> {
+            pub fn command(
+                &mut self,
+                name: impl Into<String>,
+                on_invoke: impl Fn(&mut Ctx $(, $arg_ty)*) -> Reply + Send + Sync + 'static,
+            ) -> CommandHandle {
+                let name = name.into();
+                self.state.register_command(
+                    &name,
+                    self.repeat_depth,
+                    Vec::new(),
+                    None,
+                    Arc::new(move |ctx, _inv, _interned| {
+                        let _ = &_inv;
+                        on_invoke(ctx $(, ($arg_expr)(_inv))*)
+                    }),
+                )
             }
-        });
-        self.add_button_impl(opts, captures, handler)
-    }
 
-    pub fn field_on_change<T: InputFieldType>(
-        &mut self,
-        bound: BoundValue<T>,
-        on_change: impl Fn(&mut Ctx, &str, T) -> Reply + Send + Sync + 'static,
-    ) -> InputHandle<T> {
-        let surface_id = self.state.surface_id;
-        self.add_field_on_change_impl(bound, |handle| {
-            Arc::new(move |ctx, inv, interned| {
-                let [key] = inv.items.as_slice() else {
-                    return Reply::fail(format!("expected 1 repeat item key, got {}", inv.items.len()));
-                };
-                match decode_captured(surface_id, interned, handle, inv) {
-                    Ok(val) => on_change(ctx, key, val),
+            pub fn button(
+                &mut self,
+                label: impl Into<String>,
+                on_activate: impl Fn(&mut Ctx $(, $arg_ty)*) -> Reply + Send + Sync + 'static,
+            ) -> CommandHandle {
+                self.button_capturing(label, (), move |ctx $(, $arg_pat)*, ()| on_activate(ctx $(, $arg_pat)*))
+            }
+
+            pub fn button_capturing<C: CaptureTuple>(
+                &mut self,
+                label: impl Into<String>,
+                captures: C,
+                on_activate: impl Fn(&mut Ctx $(, $arg_ty)*, C::Output) -> Reply + Send + Sync + 'static,
+            ) -> CommandHandle {
+                self.button_with(ButtonOptions::new(label), captures, on_activate)
+            }
+
+            pub fn button_with<C: CaptureTuple>(
+                &mut self,
+                opts: ButtonOptions,
+                captures: C,
+                on_activate: impl Fn(&mut Ctx $(, $arg_ty)*, C::Output) -> Reply + Send + Sync + 'static,
+            ) -> CommandHandle {
+                let surface_id = self.state.surface_id;
+                let cap_clone = captures.clone();
+                let handler: HandlerFn<Ctx> = Arc::new(move |ctx, inv, interned| match cap_clone.decode(surface_id, interned, inv) {
+                    Ok(values) => on_activate(ctx $(, ($arg_expr)(inv))*, values),
                     Err((Some(node), reason)) => Reply::deny_at(node, reason),
                     Err((None, reason)) => Reply::deny(reason),
-                }
-            })
-        })
-    }
+                });
+                self.add_button_impl(opts, captures, handler)
+            }
 
-    pub fn modal(
-        &mut self,
-        on_dismiss: impl Fn(&mut Ctx, &str) -> Reply + Send + Sync + 'static,
-        build: impl FnOnce(&mut Ui<'_, Ctx, RepeatOneScope>),
-    ) {
-        self.add_modal_impl(
-            Arc::new(move |ctx, inv, _interned| match inv.items.as_slice() {
-                [key] => on_dismiss(ctx, key),
-                other => Reply::fail(format!("expected 1 repeat item key, got {}", other.len())),
-            }),
-            build,
-        );
-    }
+            pub fn field_on_change<T: InputFieldType>(
+                &mut self,
+                bound: BoundValue<T>,
+                on_change: impl Fn(&mut Ctx $(, $arg_ty)*, T) -> Reply + Send + Sync + 'static,
+            ) -> InputHandle<T> {
+                let surface_id = self.state.surface_id;
+                self.add_field_on_change_impl(bound, |handle| {
+                    Arc::new(move |ctx, inv, interned| match decode_captured(surface_id, interned, handle, inv) {
+                        Ok(val) => on_change(ctx $(, ($arg_expr)(inv))*, val),
+                        Err((Some(node), reason)) => Reply::deny_at(node, reason),
+                        Err((None, reason)) => Reply::deny(reason),
+                    })
+                })
+            }
 
-    pub fn inspect<Doc: ThingInspect>(
-        &mut self,
-        target: &impl InspectSource<Doc>,
-        on_edit: impl Fn(&mut Ctx, &str, Doc::Edit) -> Reply + Send + Sync + 'static,
-    ) {
-        self.add_inspect_impl(
-            target,
-            Arc::new(move |ctx, inv, edit| match inv.items.as_slice() {
-                [key] => on_edit(ctx, key, edit),
-                other => Reply::fail(format!("expected 1 repeat item key, got {}", other.len())),
-            }),
-        );
-    }
+            pub fn modal(
+                &mut self,
+                on_dismiss: impl Fn(&mut Ctx $(, $arg_ty)*) -> Reply + Send + Sync + 'static,
+                build: impl FnOnce(&mut Ui<'_, Ctx, $scope>),
+            ) {
+                self.add_modal_impl(
+                    Arc::new(move |ctx, _inv, _interned| {
+                        let _ = &_inv;
+                        on_dismiss(ctx $(, ($arg_expr)(_inv))*)
+                    }),
+                    build,
+                );
+            }
+
+            pub fn inspect<Doc: ThingInspect>(
+                &mut self,
+                target: &impl InspectSource<Doc>,
+                on_edit: impl Fn(&mut Ctx $(, $arg_ty)*, Doc::Edit) -> Reply + Send + Sync + 'static,
+            ) {
+                self.add_inspect_impl(
+                    target,
+                    Arc::new(move |ctx, _inv, edit| {
+                        let _ = &_inv;
+                        on_edit(ctx $(, ($arg_expr)(_inv))*, edit)
+                    }),
+                );
+            }
+        }
+    };
 }
 
-impl<'a, Ctx: 'static> Ui<'a, Ctx, RepeatManyScope> {
-    pub fn command(
-        &mut self,
-        name: impl Into<String>,
-        on_invoke: impl Fn(&mut Ctx, &[String]) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let name = name.into();
-        self.state.register_command(
-            &name,
-            Vec::new(),
-            None,
-            Arc::new(move |ctx, inv, _interned| on_invoke(ctx, &inv.items)),
-        )
-    }
-
-    pub fn button(
-        &mut self,
-        label: impl Into<String>,
-        on_activate: impl Fn(&mut Ctx, &[String]) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_capturing(label, (), move |ctx, keys, ()| on_activate(ctx, keys))
-    }
-
-    pub fn button_capturing<C: CaptureTuple>(
-        &mut self,
-        label: impl Into<String>,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, &[String], C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        self.button_with(ButtonOptions::new(label), captures, on_activate)
-    }
-
-    pub fn button_with<C: CaptureTuple>(
-        &mut self,
-        opts: ButtonOptions,
-        captures: C,
-        on_activate: impl Fn(&mut Ctx, &[String], C::Output) -> Reply + Send + Sync + 'static,
-    ) -> CommandHandle {
-        let surface_id = self.state.surface_id;
-        let cap_clone = captures.clone();
-        let handler: HandlerFn<Ctx> = Arc::new(move |ctx, inv, interned| match cap_clone.decode(surface_id, interned, inv) {
-            Ok(values) => on_activate(ctx, &inv.items, values),
-            Err((Some(node), reason)) => Reply::deny_at(node, reason),
-            Err((None, reason)) => Reply::deny(reason),
-        });
-        self.add_button_impl(opts, captures, handler)
-    }
-
-    pub fn field_on_change<T: InputFieldType>(
-        &mut self,
-        bound: BoundValue<T>,
-        on_change: impl Fn(&mut Ctx, &[String], T) -> Reply + Send + Sync + 'static,
-    ) -> InputHandle<T> {
-        let surface_id = self.state.surface_id;
-        self.add_field_on_change_impl(bound, |handle| {
-            Arc::new(move |ctx, inv, interned| match decode_captured(surface_id, interned, handle, inv) {
-                Ok(val) => on_change(ctx, &inv.items, val),
-                Err((Some(node), reason)) => Reply::deny_at(node, reason),
-                Err((None, reason)) => Reply::deny(reason),
-            })
-        })
-    }
-
-    pub fn modal(
-        &mut self,
-        on_dismiss: impl Fn(&mut Ctx, &[String]) -> Reply + Send + Sync + 'static,
-        build: impl FnOnce(&mut Ui<'_, Ctx, RepeatManyScope>),
-    ) {
-        self.add_modal_impl(Arc::new(move |ctx, inv, _interned| on_dismiss(ctx, &inv.items)), build);
-    }
-
-    pub fn inspect<Doc: ThingInspect>(
-        &mut self,
-        target: &impl InspectSource<Doc>,
-        on_edit: impl Fn(&mut Ctx, &[String], Doc::Edit) -> Reply + Send + Sync + 'static,
-    ) {
-        self.add_inspect_impl(target, Arc::new(move |ctx, inv, edit| on_edit(ctx, &inv.items, edit)));
-    }
-}
+impl_ui_scope!(RootScope, []);
+impl_ui_scope!(RepeatOneScope, [k => &str : |inv: &CommandInvocation| inv.items[0].as_str()]);
+impl_ui_scope!(RepeatManyScope, [ks => &[String] : |inv: &CommandInvocation| inv.items.as_slice()]);
 
 // ---------------------------------------------------------------------------
 // InspectEmitter (monomorphic sink hiding Ctx/Scope from ThingInspect)
 // ---------------------------------------------------------------------------
 
 trait InspectSink {
-    fn draft_command_ref(&mut self) -> CommandRef;
     fn next_node_id(&mut self, slug: &str) -> NodeId;
     fn push_row(&mut self, slug: &str, label: &str, control: Node);
     fn register_raw_command(
@@ -2689,20 +1854,8 @@ struct InspectUiSink<'a, 'b, Ctx, S: TreeScope> {
     ui: &'a mut Ui<'b, Ctx, S>,
 }
 
-impl<'a, 'b, Ctx, S: TreeScope> InspectUiSink<'a, 'b, Ctx, S> {
-    fn new(ui: &'a mut Ui<'b, Ctx, S>) -> Self {
-        Self { ui }
-    }
-}
-
 impl<Ctx: 'static, S: TreeScope> InspectSink for InspectUiSink<'_, '_, Ctx, S> {
-    fn draft_command_ref(&mut self) -> CommandRef {
-        self.ui.state.draft_command_ref()
-    }
-
-    fn next_node_id(&mut self, slug: &str) -> NodeId {
-        self.ui.next_node_id(slug)
-    }
+    fn next_node_id(&mut self, slug: &str) -> NodeId { self.ui.next_node_id(slug) }
 
     fn push_row(&mut self, slug: &str, label: &str, control: Node) {
         let style = BoxStyle { direction: Direction::Row, gap: size2(px(8.0), px(0.0)), ..BoxStyle::default() };
@@ -2718,10 +1871,11 @@ impl<Ctx: 'static, S: TreeScope> InspectSink for InspectUiSink<'_, '_, Ctx, S> {
         node_id: NodeId,
         handler: Box<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, &[NodeId]) -> Reply + Send + Sync>,
     ) -> CommandRef {
-        let shared: Arc<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, &[NodeId]) -> Reply + Send + Sync> =
-            Arc::from(handler);
+        let shared: Arc<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, &[NodeId]) -> Reply + Send + Sync> = Arc::from(handler);
+        let depth = self.ui.repeat_depth;
         let cmd = self.ui.state.register_command(
             &format!("inspect_{slug}"),
+            depth,
             vec![node_id],
             None,
             Arc::new(move |ctx, inv, interned| shared(ctx as &mut dyn std::any::Any, inv, interned)),
@@ -2732,19 +1886,9 @@ impl<Ctx: 'static, S: TreeScope> InspectSink for InspectUiSink<'_, '_, Ctx, S> {
 
 /// Emitter passed to [`ThingInspect::inspect_fields`] to build inspect rows without exposing `Ctx`.
 pub struct InspectEmitter<'a, Edit> {
-    ui: InspectUiSinkDyn<'a>,
+    ui: &'a mut dyn InspectSink,
     prefix_steps: Vec<MemberStep>,
     on_edit: Option<Arc<dyn Fn(&mut dyn std::any::Any, &CommandInvocation, Edit) -> Reply + Send + Sync>>,
-}
-
-struct InspectUiSinkDyn<'a> {
-    sink: Box<dyn InspectSink + 'a>,
-}
-
-impl<'a> InspectUiSinkDyn<'a> {
-    fn from_sink<T: InspectSink + 'a>(sink: T) -> Self {
-        Self { sink: Box::new(sink) }
-    }
 }
 
 impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
@@ -2754,8 +1898,8 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
         Bind { source: source.clone(), member: MemberPath { steps }, format }
     }
 
-    /// Emit an editable row for field `T` and route changes into `ThingInspect::Edit`.
-    pub fn emit_input<T: InputFieldType>(
+    /// Emit an editable row for field `T` (or a read-only presentation row when in `inspect_readonly`).
+    pub fn emit_input<T: InputFieldType + ReadonlyInspectField>(
         &mut self,
         source: &StateSource,
         step: FieldStep,
@@ -2763,33 +1907,28 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
         slug: &str,
         make_edit: fn(T) -> Edit,
     ) {
-        let bind = self.build_bind(source, step, None);
-        let node_id = self.ui.sink.next_node_id(&format!("inspect_{slug}"));
-        let cmd_ref = match &self.on_edit {
-            Some(on_edit) => {
-                let on_edit = Arc::clone(on_edit);
-                let target_node = node_id.clone();
-                self.ui.sink.register_raw_command(
-                    slug,
-                    node_id.clone(),
-                    Box::new(move |ctx_any, inv, _interned| {
-                        let Some(captured) = inv.captured.iter().find(|c| c.node == target_node) else {
-                            return Reply::deny_at(
-                                target_node.clone(),
-                                format!("missing captured value for '{}'", target_node.as_str()),
-                            );
-                        };
-                        match T::from_input_value(&captured.value) {
-                            Ok(val) => on_edit(ctx_any, inv, make_edit(val)),
-                            Err(reason) => Reply::deny_at(target_node.clone(), reason),
-                        }
-                    }),
-                )
-            }
-            None => self.ui.sink.draft_command_ref(),
+        let Some(on_edit) = self.on_edit.as_ref().map(Arc::clone) else {
+            T::emit_readonly(self, source, step, meta, slug);
+            return;
         };
+        let bind = self.build_bind(source, step, None);
+        let node_id = self.ui.next_node_id(&format!("inspect_{slug}"));
+        let target_node = node_id.clone();
+        let cmd_ref = self.ui.register_raw_command(
+            slug,
+            node_id.clone(),
+            Box::new(move |ctx_any, inv, _interned| {
+                let Some(captured) = inv.captured.iter().find(|c| c.node == target_node) else {
+                    return Reply::deny_at(target_node.clone(), format!("missing captured value for '{}'", target_node.as_str()));
+                };
+                match T::from_input_value(&captured.value) {
+                    Ok(val) => on_edit(ctx_any, inv, make_edit(val)),
+                    Err(reason) => Reply::deny_at(target_node.clone(), reason),
+                }
+            }),
+        );
         let control = T::build_control(node_id, bind, Some(meta), cmd_ref);
-        self.ui.sink.push_row(slug, meta.label, control);
+        self.ui.push_row(slug, meta.label, control);
     }
 
     /// Emit a read-only text row for field `slug`.
@@ -2802,7 +1941,7 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
         format: Option<Format>,
     ) {
         let bind = self.build_bind(source, step, format);
-        let node_id = self.ui.sink.next_node_id(&format!("ro_{slug}"));
+        let node_id = self.ui.next_node_id(&format!("ro_{slug}"));
         let control = Node::Text(TextNode {
             common: default_common(node_id),
             content: TextSource::Bound(bind),
@@ -2811,26 +1950,23 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
             max_lines: None,
             selectable: true,
         });
-        self.ui.sink.push_row(slug, meta.label, control);
+        self.ui.push_row(slug, meta.label, control);
     }
 
-    /// Emit a read-only boolean row (Toggle bound to `BoolSource` so `Want::Bool` holds).
-    pub fn emit_readonly_toggle(
-        &mut self,
-        source: &StateSource,
-        step: FieldStep,
-        meta: FieldMeta,
-        slug: &str,
-    ) {
+    /// Emit a non-interactive read-only boolean row (bound via `visible` so `Want::Bool` holds
+    /// without emitting an interactive `ToggleNode` or registering `__thing.draft`).
+    pub fn emit_readonly_bool(&mut self, source: &StateSource, step: FieldStep, meta: FieldMeta, slug: &str) {
         let bind = self.build_bind(source, step, None);
-        let node_id = self.ui.sink.next_node_id(&format!("ro_{slug}"));
-        let cmd_ref = self.ui.sink.draft_command_ref();
-        let control = Node::Toggle(ToggleNode {
-            common: default_common(node_id),
-            checked: BoolSource::Bound(bind),
-            on_change: cmd_ref,
+        let node_id = self.ui.next_node_id(&format!("ro_{slug}"));
+        let control = Node::Text(TextNode {
+            common: NodeCommon { id: node_id, visible: BoolSource::Bound(bind), a11y_label: None },
+            content: text_lit("true"),
+            style_token: TextToken::Body.as_str().to_string(),
+            wrap: false,
+            max_lines: Some(Count::new(1).expect("1 >= 0")),
+            selectable: true,
         });
-        self.ui.sink.push_row(slug, meta.label, control);
+        self.ui.push_row(slug, meta.label, control);
     }
 }
 
@@ -2841,31 +1977,24 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
 pub fn arg_text(name: impl Into<String>, value: impl Into<String>) -> Arg {
     Arg { name: name.into(), value: ArgValue::Text(TextArg { value: value.into() }) }
 }
-
 pub fn arg_number(name: impl Into<String>, value: f64) -> Arg {
     Arg { name: name.into(), value: ArgValue::Number(NumberArg { value }) }
 }
-
 pub fn arg_bool(name: impl Into<String>, value: bool) -> Arg {
     Arg { name: name.into(), value: ArgValue::Bool(BoolArg { value }) }
 }
-
 pub fn arg_bind<T>(name: impl Into<String>, bound: BoundValue<T>) -> Arg {
     Arg { name: name.into(), value: ArgValue::Bind(bound.into_bind(None)) }
 }
-
 pub fn arg_bind_formatted(name: impl Into<String>, bound: FormattedBind) -> Arg {
     Arg { name: name.into(), value: ArgValue::Bind(bound.into_bind()) }
 }
-
 pub fn arg_collection<Item>(name: impl Into<String>, collection: impl Into<Collection<Item>>) -> Arg {
     Arg { name: name.into(), value: ArgValue::Collection(CollectionArg { source: collection.into().into_source() }) }
 }
-
 pub fn arg_command(name: impl Into<String>, command: &CommandHandle) -> Arg {
     Arg { name: name.into(), value: ArgValue::Command(CommandArg { command: command.as_ref() }) }
 }
-
 pub fn arg_slot(name: impl Into<String>, nodes: Vec<Node>) -> Arg {
     Arg { name: name.into(), value: ArgValue::Slot(SlotArg { nodes }) }
 }

@@ -172,8 +172,8 @@ impl FieldThingAttrs {
                     let lo = parse_signed_number(buf)?;
                     buf.parse::<Token![..=]>()?;
                     let hi = parse_signed_number(buf)?;
-                    if !lo.is_finite() || !hi.is_finite() || lo > hi {
-                        return Err(meta.error(format!("invalid range {lo}..={hi}: bounds must be finite with lo <= hi")));
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                        return Err(meta.error(format!("invalid range {lo}..={hi}: bounds must be finite with lo < hi")));
                     }
                     out.range = Some((lo, hi));
                     Ok(())
@@ -212,23 +212,31 @@ impl FieldThingAttrs {
     }
 }
 
-fn has_cultcache_type(attrs: &[syn::Attribute]) -> bool {
+fn skip_cultcache_meta_value(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
+    if meta.input.peek(Token![=]) {
+        let _: syn::Expr = meta.value()?.parse()?;
+    } else if meta.input.peek(syn::token::Paren) {
+        let content;
+        syn::parenthesized!(content in meta.input);
+        let _: proc_macro2::TokenStream = content.parse()?;
+    }
+    Ok(())
+}
+
+fn has_cultcache_type(attrs: &[syn::Attribute]) -> syn::Result<bool> {
+    let mut found = false;
     for attr in attrs.iter().filter(|a| a.path().is_ident("cultcache")) {
-        let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
+        attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("type") {
                 found = true;
+                let _: LitStr = meta.value()?.parse()?;
+                Ok(())
+            } else {
+                skip_cultcache_meta_value(&meta)
             }
-            if meta.input.peek(Token![=]) {
-                let _: proc_macro2::TokenStream = meta.value()?.parse()?;
-            }
-            Ok(())
-        });
-        if found {
-            return true;
-        }
+        })?;
     }
-    false
+    Ok(found)
 }
 
 fn field_cultcache_key(attrs: &[syn::Attribute]) -> syn::Result<Option<u32>> {
@@ -245,10 +253,10 @@ fn field_cultcache_key(attrs: &[syn::Attribute]) -> syn::Result<Option<u32>> {
                     return Err(syn::Error::new_spanned(&lit, format!("slot key {slot} is outside 0..=65535")));
                 }
                 key = Some(slot as u32);
-            } else if meta.input.peek(Token![=]) {
-                let _: proc_macro2::TokenStream = meta.value()?.parse()?;
+                Ok(())
+            } else {
+                skip_cultcache_meta_value(&meta)
             }
-            Ok(())
         })?;
     }
     Ok(key)
@@ -304,7 +312,7 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
         _ => return Err(syn::Error::new_spanned(&struct_ident, "ThingFields derive requires a struct")),
     };
 
-    let is_db_entry = has_cultcache_type(&input.attrs);
+    let is_db_entry = has_cultcache_type(&input.attrs)?;
     let mut seen_slots = HashSet::new();
     let mut parsed_fields = Vec::with_capacity(fields.len());
 
@@ -378,7 +386,6 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             Some(p) => quote! { ::core::option::Option::Some(#p) },
             None => quote! { ::core::option::Option::None },
         };
-        let is_choice = f.is_choice;
         quote! {
             #vis const #const_ident: ::thing_contract::authoring::FieldRef<Self, #ty> =
                 ::thing_contract::authoring::FieldRef::new(
@@ -392,9 +399,30 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
                         hidden: #hidden,
                         order: #order,
                         placeholder: #placeholder_expr,
-                        is_choice: #is_choice,
                     },
                 );
+        }
+    });
+
+    let numeric_assertions = parsed_fields.iter().filter(|f| f.range.is_some() || f.step_val.is_some()).map(|f| {
+        let ty = &f.ty;
+        let step_check = match f.step_val {
+            Some(step) => {
+                let is_whole = step.fract() == 0.0;
+                quote! {
+                    if <#ty as ::thing_contract::authoring::NumericField>::IS_INTEGER && !#is_whole {
+                        panic!("fractional #[thing(step = ...)] is not allowed on integer fields");
+                    }
+                }
+            }
+            None => quote! {},
+        };
+        quote! {
+            const _: () = {
+                fn assert_numeric<__T: ::thing_contract::authoring::NumericField>() {}
+                assert_numeric::<#ty>();
+                #step_check
+            };
         }
     });
 
@@ -483,6 +511,7 @@ fn expand_thing_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             #(#field_consts)*
         }
 
+        #(#numeric_assertions)*
         #(#choice_assertions)*
 
         #inspect_impl
@@ -499,6 +528,12 @@ fn expand_thing_choice(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
     let ident = input.ident.clone();
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(&ident, "ThingChoice derive does not support generics"));
+    }
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("thing")) {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "unsupported #[thing(...)] enum attribute on ThingChoice",
+        ));
     }
     let Data::Enum(data) = input.data else {
         return Err(syn::Error::new_spanned(&ident, "ThingChoice derive requires an enum"));
@@ -655,19 +690,6 @@ fn expand_thing_choice(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             }
         }
 
-        impl ::thing_contract::authoring::InspectInputField for #ident {
-            fn emit_editable<__Edit: 'static>(
-                emitter: &mut ::thing_contract::authoring::InspectEmitter<'_, __Edit>,
-                source: &::thing_contract::authoring::StateSource,
-                step: ::thing_contract::authoring::FieldStep,
-                meta: ::thing_contract::authoring::FieldMeta,
-                slug: &str,
-                make_edit: fn(Self) -> __Edit,
-            ) {
-                emitter.emit_input::<Self>(source, step, meta, slug, make_edit);
-            }
-        }
-
         impl ::thing_contract::authoring::ReadonlyInspectField for #ident {
             fn emit_readonly<__Edit: 'static>(
                 emitter: &mut ::thing_contract::authoring::InspectEmitter<'_, __Edit>,
@@ -680,4 +702,158 @@ fn expand_thing_choice(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    #[test]
+    fn cultcache_attr_order_handles_schema_type_name_and_field_attrs() {
+        let schema_first: DeriveInput = parse_quote! {
+            #[cultcache(schema = "s.v1", global, type = "s.v1",)]
+            struct SchemaFirst {
+                #[cultcache(index = "idx", key = 0)]
+                title: String,
+            }
+        };
+        let out = expand_thing_fields(schema_first).unwrap().to_string();
+        assert!(out.contains("FieldStep :: Name (\"Title\")"));
+
+        let type_name_first: DeriveInput = parse_quote! {
+            #[cultcache(type_name = "Foo", type = "s.v1")]
+            struct TypeNameFirst {
+                #[cultcache(key = 0)]
+                title: String,
+            }
+        };
+        let out = expand_thing_fields(type_name_first).unwrap().to_string();
+        assert!(out.contains("FieldStep :: Name (\"Title\")"));
+
+        let bytes_first_slot: DeriveInput = parse_quote! {
+            struct BytesFirstSlot {
+                #[cultcache(bytes, index = "lbl", key = 2)]
+                label: String,
+            }
+        };
+        let out = expand_thing_fields(bytes_first_slot).unwrap().to_string();
+        assert!(out.contains("FieldStep :: Index (2u32)"));
+    }
+
+    #[test]
+    fn signed_numbers_and_orders_preserve_negative_sign() {
+        let input: DeriveInput = parse_quote! {
+            #[cultcache(type = "s.v1")]
+            struct Signed {
+                #[thing(range = -10.5..=-1.5, order = -7)]
+                temp: f64,
+            }
+        };
+        let out = expand_thing_fields(input).unwrap().to_string();
+        assert!(out.contains("- 10.5f64"));
+        assert!(out.contains("- 1.5f64"));
+        assert!(out.contains("order : - 7i32"));
+    }
+
+    #[test]
+    fn range_and_step_validation_rejects_degenerate_and_non_finite() {
+        for bad_range in [
+            quote!(range = 5.0..=5.0),
+            quote!(range = 6.0..=5.0),
+            quote!(range = 1e400..=1.0),
+            quote!(range = 0.0..=1e400),
+        ] {
+            let input: DeriveInput = parse_quote! {
+                #[cultcache(type = "s.v1")]
+                struct BadRange {
+                    #[thing(#bad_range)]
+                    x: f64,
+                }
+            };
+            assert!(expand_thing_fields(input).is_err(), "expected err for {bad_range}");
+        }
+
+        for bad_step in [quote!(step = 0.0), quote!(step = -0.5), quote!(step = 1e400)] {
+            let input: DeriveInput = parse_quote! {
+                #[cultcache(type = "s.v1")]
+                struct BadStep {
+                    #[thing(#bad_step)]
+                    x: f64,
+                }
+            };
+            assert!(expand_thing_fields(input).is_err(), "expected err for {bad_step}");
+        }
+
+        let frac_int: DeriveInput = parse_quote! {
+            #[cultcache(type = "s.v1")]
+            struct FracInt {
+                #[thing(step = 0.5)]
+                count: i64,
+            }
+        };
+        let out = expand_thing_fields(frac_int).unwrap().to_string();
+        assert!(out.contains("IS_INTEGER && ! false"));
+
+        let whole_int: DeriveInput = parse_quote! {
+            #[cultcache(type = "s.v1")]
+            struct WholeInt {
+                #[thing(step = 1.0)]
+                count: i64,
+            }
+        };
+        let out = expand_thing_fields(whole_int).unwrap().to_string();
+        assert!(out.contains("IS_INTEGER && ! true"));
+    }
+
+    #[test]
+    fn cult_slots_key_bounds_and_editable_variants() {
+        let max_slot: DeriveInput = parse_quote! {
+            struct MaxSlot {
+                #[cultcache(key = 65535)]
+                a: String,
+            }
+        };
+        assert!(expand_thing_fields(max_slot).is_ok());
+
+        for bad_slot in [65536u32, 65537u32] {
+            let lit = syn::LitInt::new(&bad_slot.to_string(), proc_macro2::Span::call_site());
+            let over: DeriveInput = parse_quote! {
+                struct OverSlot {
+                    #[cultcache(key = #lit)]
+                    a: String,
+                }
+            };
+            assert!(expand_thing_fields(over).is_err(), "expected err for slot {bad_slot}");
+        }
+
+        let vis: DeriveInput = parse_quote! {
+            #[cultcache(type = "s.v1")]
+            struct VisTest {
+                editable: String,
+                #[thing(no_inspect)]
+                skipped: String,
+                #[thing(hidden)]
+                secret: String,
+                #[thing(readonly)]
+                ro: String,
+            }
+        };
+        let out = expand_thing_fields(vis).unwrap().to_string();
+        assert!(out.contains("Editable (String)"));
+        assert!(!out.contains("Skipped (String)"));
+        assert!(!out.contains("Secret (String)"));
+        assert!(!out.contains("Ro (String)"));
+    }
+
+    #[test]
+    fn thing_choice_rejects_enum_thing_attrs() {
+        let bad: DeriveInput = parse_quote! {
+            #[thing(no_inspect)]
+            enum BadChoice {
+                A,
+            }
+        };
+        assert!(expand_thing_choice(bad).is_err());
+    }
 }
