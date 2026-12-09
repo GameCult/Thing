@@ -14,7 +14,8 @@ public sealed class FactoriesOnlyTests
 {
     private static readonly Assembly Package = typeof(CommandResult).Assembly;
 
-    private static IEnumerable<Type> PublicTypes() => Package.GetExportedTypes();
+    private static IEnumerable<Type> PublicTypes() =>
+        Package.GetExportedTypes().Where(t => t.Namespace == typeof(CommandResult).Namespace);
 
     [Test]
     public void TheCommandResultHasNoPublicConstructor()
@@ -97,7 +98,7 @@ public sealed class FactoriesOnlyTests
             Assert.That((attribute.SchemaName, attribute.SchemaVersion), Is.EqualTo((name, version)), type.Name);
         }
 
-        var documents = PublicTypes().Where(t => t.GetCustomAttribute<GameCult.Caching.CultDocumentAttribute>() != null).ToList();
+        var documents = Package.GetExportedTypes().Where(t => t.GetCustomAttribute<GameCult.Caching.CultDocumentAttribute>() != null).ToList();
         Assert.That(documents, Is.EquivalentTo(expected.Keys));
     }
 

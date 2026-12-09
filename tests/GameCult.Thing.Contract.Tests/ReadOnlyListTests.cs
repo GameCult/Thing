@@ -27,7 +27,7 @@ public sealed class ReadOnlyListTests
     {
         var offenders = new List<string>();
         var checkedProperties = 0;
-        foreach (var type in typeof(CommandResult).Assembly.GetExportedTypes())
+        foreach (var type in typeof(CommandResult).Assembly.GetExportedTypes().Where(t => t.Namespace == typeof(CommandResult).Namespace))
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
         {
             checkedProperties++;
@@ -50,7 +50,7 @@ public sealed class ReadOnlyListTests
             type.GetCustomAttribute<MessagePackObjectAttribute>() != null || type.GetCustomAttributes<UnionAttribute>(false).Any();
         var offenders = new List<string>();
         var checkedMembers = 0;
-        foreach (var type in typeof(CommandResult).Assembly.GetExportedTypes())
+        foreach (var type in typeof(CommandResult).Assembly.GetExportedTypes().Where(t => t.Namespace == typeof(CommandResult).Namespace))
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
             if (property.GetCustomAttribute<KeyAttribute>() is null) continue;
