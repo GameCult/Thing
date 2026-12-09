@@ -416,6 +416,14 @@ fn lazy_draft_command_and_labeled_control_ids() {
         assert!(seen_ids.insert(id.clone()), "duplicate node id {}", id.as_str());
     }
 
+    // Verify field_labeled / field_with_label BoxStyle (direction: Row, gap: 8x0) and InputHandle target
+    let Node::Box(root_form) = &surface.document().root else { panic!("expected root Box") };
+    for row_idx in [0usize, 1usize] {
+        let Node::Box(row_box) = &root_form.children[row_idx] else { panic!("expected field_row Box") };
+        assert_eq!(row_box.style.direction, thing_contract::Direction::Row);
+        assert_eq!(row_box.style.gap, size2(px(8.0), px(0.0)));
+    }
+
     let submit_decl =
         surface.document().commands.iter().find(|c| &c.id == submit_cmd.as_ref().unwrap().id()).unwrap();
     assert_eq!(submit_decl.captures.len(), 4);
@@ -735,6 +743,32 @@ fn repeat_key_and_nested_repeat_scope_unpacking() {
     // Wrong item key count in RepeatOneScope fails cleanly without invoking closure
     let inv_bad_items = make_invocation(surface.document(), ver(1), one_btn.as_ref().unwrap().id(), vec![], vec![]);
     assert!(matches!(surface.handle_invocation(&mut ctx, &inv_bad_items).outcome(), Outcome::Failed(_)));
+    let inv_bad_cmd = make_invocation(
+        surface.document(),
+        ver(1),
+        nested_modal_cmd.as_ref().unwrap().id(),
+        vec![],
+        vec!["a".into(), "b".into()],
+    );
+    assert!(matches!(surface.handle_invocation(&mut ctx, &inv_bad_cmd).outcome(), Outcome::Failed(_)));
+    let one_change_cmd = match &*r2.template {
+        Node::Box(b) => match b.children.last() {
+            Some(Node::TextInput(ti)) => match &ti.submit {
+                CommandRef::Id(cid) => cid.id.clone(),
+                other => panic!("expected CommandRef::Id on field_on_change, got {other:?}"),
+            },
+            other => panic!("expected TextInput as last child, got {other:?}"),
+        },
+        other => panic!("expected ListItem Box, got {other:?}"),
+    };
+    let inv_bad_chg = make_invocation(surface.document(), ver(1), &one_change_cmd, vec![], vec![]);
+    assert!(matches!(surface.handle_invocation(&mut ctx, &inv_bad_chg).outcome(), Outcome::Failed(_)));
+    // Missing captured input on RepeatOneScope::field_on_change yields Denied(node: Some(..))
+    let inv_missing_chg = make_invocation(surface.document(), ver(1), &one_change_cmd, vec![], vec!["r1".into()]);
+    assert!(matches!(
+        surface.handle_invocation(&mut ctx, &inv_missing_chg).outcome(),
+        Outcome::Denied(d) if d.node.is_some()
+    ));
 
     let inv_many = make_invocation(
         surface.document(),
@@ -813,6 +847,7 @@ fn inspect_ordering_metadata_and_edits() {
             Reply::ok()
         });
         ui.inspect_readonly(&nested);
+        ui.inspect_readonly(nested);
     });
 
     // Find the first inspect Box and verify order: retry_count (order 1), display_name (order 2),
@@ -820,7 +855,38 @@ fn inspect_ordering_metadata_and_edits() {
     // readonly_flag (order 7), r#type (default order 11). secret_field & no_inspect fields excluded!
     let Node::Box(root) = &surface.document().root else { panic!("expected root Box") };
     let Node::Box(insp) = &root.children[0] else { panic!("expected inspect Box") };
+    assert_eq!(insp.style.gap, size2(px(0.0), px(4.0)));
     assert_eq!(insp.children.len(), 8);
+    let Node::Box(ro_insp) = &root.children[1] else { panic!("expected readonly inspect Box") };
+    assert_eq!(ro_insp.style.gap, size2(px(0.0), px(4.0)));
+    assert_eq!(ro_insp.children.len(), 2);
+    let Node::Box(ro_row_0) = &ro_insp.children[0] else { panic!("expected ro_row_0 Box") };
+    assert_eq!(ro_row_0.style.direction, thing_contract::Direction::Row);
+    assert_eq!(ro_row_0.style.gap, size2(px(8.0), px(0.0)));
+    assert!(matches!(
+        &ro_row_0.children[1],
+        Node::Text(t) if t.style_token == "thing.text"
+            && t.wrap
+            && t.selectable
+            && t.max_lines.is_none()
+            && matches!(
+                &t.content,
+                TextSource::Bound(b) if b.member.steps.len() == 2
+                    && matches!(&b.member.steps[0], MemberStep::Name(n) if n == "Nested")
+            )
+    ));
+    let Node::Box(ro_row_1) = &ro_insp.children[1] else { panic!("expected ro_row_1 Box") };
+    assert!(matches!(&ro_row_1.children[1], Node::Toggle(_)));
+    let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected by-value readonly inspect Box") };
+    let Node::Box(ro_val_0) = &ro_insp_val.children[0] else { panic!("expected ro_val_0 Box") };
+    assert!(matches!(
+        &ro_val_0.children[1],
+        Node::Text(t) if matches!(
+            &t.content,
+            TextSource::Bound(b) if b.member.steps.len() == 2
+                && matches!(&b.member.steps[0], MemberStep::Name(n) if n == "Nested")
+        )
+    ));
 
     let labels: Vec<&str> = insp
         .children
@@ -900,6 +966,13 @@ fn inspect_ordering_metadata_and_edits() {
         vec![],
     );
     assert!(matches!(surface.handle_invocation(&mut edits, &inv_bad_status).outcome(), Outcome::Denied(_)));
+
+    // Missing captured input in inspect denies at the target control node
+    let inv_missing_retry = make_invocation(surface.document(), ver(1), &retry_cmd.id, vec![], vec![]);
+    assert!(matches!(
+        surface.handle_invocation(&mut edits, &inv_missing_retry).outcome(),
+        Outcome::Denied(d) if d.node.as_ref() == Some(&retry_ctrl.common.id)
+    ));
 }
 
 #[test]
@@ -1059,16 +1132,52 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
         thing_contract::CollectionSource::Records(r) if r.provider == Some(provider()) && r.key_prefix == "slot:a"
     ));
 
+    // Inspect all container/leaf/button properties to kill structural and style mutants
     let mut all_nodes = Vec::new();
     collect_nodes(&surface.document().root, &mut all_nodes);
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Plot(p) if p.mark == PlotMark::Bar && p.y_max == Some(100.0))));
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Image(i) if i.catalog == "icons" && i.asset == "ship")));
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Embed(e) if e.slot_kind == "scene3d" && e.width == 320.0)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Text(t) if t.style_token == "title")));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Text(t) if t.style_token == "thing.text" && !t.wrap && t.max_lines == Some(Count::new(1).unwrap()) && t.selectable
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Plot(p) if p.mark == PlotMark::Line && p.y_max.is_none())));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Plot(p) if p.mark == PlotMark::Bar && p.x_min == Some(0.0) && p.x_max == Some(10.0) && p.y_min == Some(0.0) && p.y_max == Some(100.0))));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Image(i) if i.catalog == "icons" && i.asset == "ship" && i.fit == ImageFit::Contain)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Embed(e) if e.slot_kind == "scene3d" && e.slot_id == "main" && e.width == 320.0 && e.height == 240.0)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Use(u) if u.args.len() == 8)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if o.modal)));
+    assert!(all_nodes.iter().any(|n| matches!(n, Node::Overlay(o) if !o.modal && o.anchor == Anchor::Viewport)));
     assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.overflow == thing_contract::Overflow::Scroll)));
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.style.display == thing_contract::Display::Grid)));
-    assert!(all_nodes.iter().any(|n| matches!(n, Node::Box(b) if b.role == Role::Region)));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.style.display == thing_contract::Display::Grid && b.style.grid_columns.len() == 2 && b.style.grid_rows.len() == 1 && b.style.gap == size2(px(8.0), px(8.0))
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.style.direction == thing_contract::Direction::Row && b.style.gap == size2(px(8.0), px(0.0))
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.style.direction == thing_contract::Direction::Row && b.style.padding == edges_xy(px(8.0), px(4.0))
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.style.direction == thing_contract::Direction::Column && b.style.gap == size2(px(0.0), px(4.0))
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.style.direction == thing_contract::Direction::Column && b.paint.background == Some(rgba(10, 20, 30, 255))
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Box(b) if b.role == Role::Region && b.style.padding == edges(px(8.0)) && b.paint.radius == 4.0 && b.paint.border.is_some()
+    )));
+    assert!(all_nodes.iter().any(|n| matches!(
+        n,
+        Node::Button(b) if b.common.a11y_label.is_some() && !matches!(b.enabled, thing_contract::BoolSource::Literal(_))
+    )));
+    let ext_decl = surface.document().commands.iter().find(|c| &c.id == ext_cmd.as_ref().unwrap().id()).unwrap();
+    assert_eq!(ext_decl.confirm.as_deref(), Some("Continue?"));
 
     // Reply::open_external & Reply::deny_node & pending/fail/deny
     let ext_inv = make_invocation(surface.document(), ver(1), ext_cmd.unwrap().id(), vec![], vec![]);
@@ -1091,6 +1200,33 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
         }
         other => panic!("expected Denied, got {other:?}"),
     }
+
+    let modal_dismiss_id = all_nodes.iter().find_map(|n| match n {
+        Node::Overlay(o) if o.modal => match &o.on_dismiss {
+            Some(CommandRef::Id(id)) => Some(id.id.clone()),
+            _ => None,
+        },
+        _ => None,
+    }).expect("expected modal Overlay with on_dismiss command");
+    assert!(matches!(
+        surface.handle(&make_invocation(surface.document(), ver(1), &modal_dismiss_id, vec![], vec![])).outcome(),
+        Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenSurface(s)) if s.key == "thing:surface:other.main")
+    ));
+
+    // Cross-surface InputHandle in Reply::deny_node safely resolves to node: None
+    let mut foreign_handle = None;
+    let _other = ProviderSurface::<()>::build(provider(), seg("other_h"), ver(1), "Other", |ui| {
+        foreign_handle = Some(ui.field(StateHandle::<AuthoringDoc>::new("main").field(AuthoringDoc::DISPLAY_NAME)));
+    });
+    let fh = foreign_handle.unwrap();
+    let cross_surface = ProviderSurface::<()>::build(provider(), seg("cross_h"), ver(1), "Cross", |ui| {
+        ui.button("CrossDeny", move |_| Reply::deny_node(fh, "foreign"));
+    });
+    let cross_cmd = cross_surface.document().commands[0].id.clone();
+    assert!(matches!(
+        cross_surface.handle(&make_invocation(cross_surface.document(), ver(1), &cross_cmd, vec![], vec![])).outcome(),
+        Outcome::Denied(d) if d.reason == "foreign" && d.node.is_none()
+    ));
 
     // Extra Reply variants (pending, fail, deny, deny_at, open_surface, with_source_version, clear_drafts)
     let r_surface = ProviderSurface::<()>::build(provider(), seg("replies"), ver(1), "Replies", |ui| {
@@ -1226,5 +1362,7 @@ fn wire_helpers_and_type_invariant() {
     assert_eq!(rk, format!("thing:result:{}.1", inv.invocation_id));
     let decoded_res = wire::decode_result(&rb).unwrap();
     assert_eq!(decoded_res, res);
+    assert!(wire::decode_invocation(&[]).is_err());
+    assert!(wire::decode_result(&[]).is_err());
 }
 }
