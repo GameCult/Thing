@@ -607,3 +607,365 @@ fn find_repeat_button_id(doc: &SurfaceDocument, cmd_id: &thing_contract::Command
     let prefix = thing_core::bind::Instance::scope_prefix(repeat.common.id.as_str(), item_key, false);
     NodeId::new(format!("{prefix}{}", btn.common.id.as_str()))
 }
+
+#[derive(Clone, Debug, PartialEq, ThingFields)]
+struct BytesFirstSlot {
+    #[cultcache(default, key = 0)]
+    label: String,
+    #[cultcache(bytes, key = 1)]
+    tag: String,
+}
+
+impl SlotRecord for BytesFirstSlot {
+    fn __slots_array() {}
+}
+
+impl Serialize for BytesFirstSlot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        tuple.serialize_element(&self.label)?;
+        tuple.serialize_element(&self.tag)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for BytesFirstSlot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = BytesFirstSlot;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("BytesFirstSlot") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                Ok(BytesFirstSlot {
+                    label: seq.next_element()?.ok_or_else(|| de::Error::missing_field("label"))?,
+                    tag: seq.next_element()?.ok_or_else(|| de::Error::missing_field("tag"))?,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(2, V)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ThingFields)]
+#[cultcache(schema = "test.e2e.schema_first.v1", type = "test.e2e.schema_first.v1")]
+struct SchemaFirstDoc {
+    #[cultcache(index = "title_idx", key = 0)]
+    title: String,
+    #[cultcache(key = 1)]
+    active: bool,
+    #[cultcache(key = 2)]
+    fine: f64,
+    #[cultcache(key = 3)]
+    fine_32: f32,
+    #[cultcache(key = 4)]
+    #[thing(no_inspect)]
+    slot: BytesFirstSlot,
+}
+
+impl Serialize for SchemaFirstDoc {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(5)?;
+        tuple.serialize_element(&self.title)?;
+        tuple.serialize_element(&self.active)?;
+        tuple.serialize_element(&self.fine)?;
+        tuple.serialize_element(&self.fine_32)?;
+        tuple.serialize_element(&self.slot)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaFirstDoc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SchemaFirstDoc;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("SchemaFirstDoc") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                Ok(SchemaFirstDoc {
+                    title: seq.next_element()?.ok_or_else(|| de::Error::missing_field("title"))?,
+                    active: seq.next_element()?.ok_or_else(|| de::Error::missing_field("active"))?,
+                    fine: seq.next_element()?.ok_or_else(|| de::Error::missing_field("fine"))?,
+                    fine_32: seq.next_element()?.ok_or_else(|| de::Error::missing_field("fine_32"))?,
+                    slot: seq.next_element()?.ok_or_else(|| de::Error::missing_field("slot"))?,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(5, V)
+    }
+}
+
+impl DatabaseEntry for SchemaFirstDoc {
+    const TYPE: &'static str = "test.e2e.schema_first.v1";
+    const SCHEMA_NAME: &'static str = "test.e2e.schema_first.v1";
+
+    fn schema_members() -> Vec<SchemaCatalogMember> {
+        let row = |slot, member_name: &str, type_name: &str| SchemaCatalogMember {
+            slot,
+            member_name: member_name.to_string(),
+            type_name: type_name.to_string(),
+            is_reference: false,
+            is_many: false,
+            target_schema_name: None,
+            is_name: false,
+            index_alias: None,
+        };
+        vec![
+            row(0, "Title", "System.String"),
+            row(1, "Active", "System.Boolean"),
+            row(2, "Fine", "System.Double"),
+            row(3, "Fine32", "System.Single"),
+            row(4, "Slot", "BytesFirstSlot"),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ThingFields)]
+#[cultcache(type = "test.e2e.readonly_bool.v1", schema = "test.e2e.readonly_bool.v1")]
+struct ReadonlyFlagsDoc {
+    #[cultcache(key = 0)]
+    #[thing(readonly)]
+    title: String,
+    #[cultcache(key = 1)]
+    #[thing(readonly)]
+    flag_true: bool,
+    #[cultcache(key = 2)]
+    #[thing(readonly)]
+    flag_false: bool,
+}
+
+impl Serialize for ReadonlyFlagsDoc {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(3)?;
+        tuple.serialize_element(&self.title)?;
+        tuple.serialize_element(&self.flag_true)?;
+        tuple.serialize_element(&self.flag_false)?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ReadonlyFlagsDoc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ReadonlyFlagsDoc;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("ReadonlyFlagsDoc") }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ReadonlyFlagsDoc {
+                    title: seq.next_element()?.ok_or_else(|| de::Error::missing_field("title"))?,
+                    flag_true: seq.next_element()?.ok_or_else(|| de::Error::missing_field("flag_true"))?,
+                    flag_false: seq.next_element()?.ok_or_else(|| de::Error::missing_field("flag_false"))?,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(3, V)
+    }
+}
+
+impl DatabaseEntry for ReadonlyFlagsDoc {
+    const TYPE: &'static str = "test.e2e.readonly_bool.v1";
+    const SCHEMA_NAME: &'static str = "test.e2e.readonly_bool.v1";
+
+    fn schema_members() -> Vec<SchemaCatalogMember> {
+        let row = |slot, member_name: &str, type_name: &str| SchemaCatalogMember {
+            slot,
+            member_name: member_name.to_string(),
+            type_name: type_name.to_string(),
+            is_reference: false,
+            is_many: false,
+            target_schema_name: None,
+            is_name: false,
+            index_alias: None,
+        };
+        vec![
+            row(0, "Title", "System.String"),
+            row(1, "FlagTrue", "System.Boolean"),
+            row(2, "FlagFalse", "System.Boolean"),
+        ]
+    }
+}
+
+fn setup_surface_in_mem(surface: &ProviderSurface<impl Sized>, mem: &mut MemState) {
+    let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
+    mem.put_raw(
+        Address { provider: provider(), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(surf_key) },
+        surf_bytes,
+    );
+}
+
+#[test]
+fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
+    let sf = StateHandle::<SchemaFirstDoc>::new("sf");
+    let ro_doc = StateHandle::<ReadonlyFlagsDoc>::new("ro");
+
+    let surface = ProviderSurface::<()>::build(provider(), seg("ro_probe"), ver(1), "Readonly Probe", |ui| {
+        ui.column(|ui| {
+            ui.text(sf.field(SchemaFirstDoc::TITLE));
+            ui.text(sf.field(SchemaFirstDoc::SLOT).field(BytesFirstSlot::LABEL));
+            ui.inspect_readonly(&sf);
+            ui.inspect_readonly(&sf.field(SchemaFirstDoc::SLOT));
+            ui.inspect(&ro_doc, |_, _| Reply::ok());
+        });
+    });
+
+    assert!(
+        !surface.document().commands.iter().any(|c| c.id.as_str() == "__thing.draft"),
+        "inspect_readonly and readonly inspect fields must emit zero __thing.draft commands"
+    );
+
+    let mut mem = MemState::new();
+    setup_surface_in_mem(&surface, &mut mem);
+    let sf_val = SchemaFirstDoc {
+        title: "Alpha".into(),
+        active: true,
+        fine: 0.1234,
+        fine_32: 0.5678,
+        slot: BytesFirstSlot { label: "SlotLabel".into(), tag: "t1".into() },
+    };
+    let (sk, sb) = wire::encode_state("sf", &sf_val).unwrap();
+    mem.put_state_raw(
+        Address { provider: provider(), schema: SchemaId::new(SchemaFirstDoc::SCHEMA_NAME), key: RecordKey::new(sk) },
+        sb,
+        &wire::schema_members::<SchemaFirstDoc>(),
+    );
+    let ro_val = ReadonlyFlagsDoc { title: "Locked".into(), flag_true: true, flag_false: false };
+    let (rk, rb) = wire::encode_state("ro", &ro_val).unwrap();
+    mem.put_state_raw(
+        Address { provider: provider(), schema: SchemaId::new(ReadonlyFlagsDoc::SCHEMA_NAME), key: RecordKey::new(rk) },
+        rb,
+        &wire::schema_members::<ReadonlyFlagsDoc>(),
+    );
+
+    let viewport = (120.0, 60.0);
+    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+
+    let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    assert_eq!(f0.diagnostics, vec![]);
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "Alpha")));
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "SlotLabel")));
+    assert!(f0.commands.iter().any(|c| matches!(c, RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text == "true")));
+
+    // Attempt to click and type into a readonly inspect text row: must emit zero commands!
+    let Node::Box(col) = &surface.document().root else { panic!("col") };
+    let Node::Box(ro_insp) = &col.children[2] else { panic!("inspect_readonly box") };
+    let Node::Box(ro_row_0) = &ro_insp.children[0] else { panic!("ro_row_0") };
+    let Node::Text(ro_title_node) = &ro_row_0.children[1] else { panic!("expected Text readout, not TextInput") };
+    let ro_rect = find_rect(surface.document(), &mut mem, viewport, &ro_title_node.common.id);
+    let mut events = click_events(ro_rect);
+    events.push(InputEvent::Text("_MUTATED".into()));
+    events.push(InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false });
+    let f1 = core.frame(FrameInput { now: Timestamp(20), viewport, scale: 1.0, events }, Ports { state: &mut mem, ids: &mut ids });
+    assert_eq!(f1.diagnostics, vec![]);
+    assert!(f1.outbound.is_empty(), "readonly inspect must accept no edits or commands");
+}
+
+#[test]
+fn e2e_unedited_float_capture_and_reply_effects() {
+    let sf = StateHandle::<SchemaFirstDoc>::new("sf");
+    let mut cap_cmd = None;
+    let mut surf_cmd = None;
+    let mut ext_cmd = None;
+    let mut resume_cmd = None;
+
+    #[derive(Default)]
+    struct Ctx {
+        captured: Vec<(f64, f32)>,
+        resumed: usize,
+    }
+
+    let surface = ProviderSurface::<Ctx>::build(provider(), seg("float_fx"), ver(1), "FloatAndFx", |ui| {
+        ui.column(|ui| {
+            let f64_h = ui.field(sf.field(SchemaFirstDoc::FINE));
+            let f32_h = ui.field(sf.field(SchemaFirstDoc::FINE_32));
+            cap_cmd = Some(ui.button_capturing("Capture", (f64_h, f32_h), |ctx, (v64, v32)| {
+                ctx.captured.push((v64, v32));
+                Reply::ok()
+            }));
+            let res = ui.command("resume", |ctx| {
+                ctx.resumed += 1;
+                Reply::ok()
+            });
+            resume_cmd = Some(res.clone());
+            surf_cmd = Some(ui.button("OpenSurf", |_| Reply::open_surface("thing:surface:provider.e2e.next")));
+            ext_cmd = Some(ui.button("OpenExt", move |_| Reply::open_external("https://example.com/auth", &res)));
+        });
+    });
+
+    let mut mem = MemState::new();
+    setup_surface_in_mem(&surface, &mut mem);
+    let sf_val = SchemaFirstDoc {
+        title: "T".into(),
+        active: false,
+        fine: 0.1234,
+        fine_32: 0.5678,
+        slot: BytesFirstSlot { label: "L".into(), tag: "t".into() },
+    };
+    let (sk, sb) = wire::encode_state("sf", &sf_val).unwrap();
+    mem.put_state_raw(
+        Address { provider: provider(), schema: SchemaId::new(SchemaFirstDoc::SCHEMA_NAME), key: RecordKey::new(sk) },
+        sb,
+        &wire::schema_members::<SchemaFirstDoc>(),
+    );
+
+    let viewport = (120.0, 60.0);
+    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+    let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    assert_eq!(f0.diagnostics, vec![]);
+
+    let Node::Box(root) = &surface.document().root else { panic!("root") };
+    let find_btn = |cmd_id: &thing_contract::CommandId| -> NodeId {
+        root.children
+            .iter()
+            .find_map(|n| match n {
+                Node::Button(b) if matches!(&b.on_activate, thing_contract::CommandRef::Id(r) if &r.id == cmd_id) => {
+                    Some(b.common.id.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    let mut ctx = Ctx::default();
+    core.activate(
+        Activation { node: find_btn(cap_cmd.unwrap().id()), kind: ActivationKind::Press },
+        Timestamp(20),
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    let f1 = core.frame(FrameInput { now: Timestamp(20), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    assert_eq!(f1.outbound.len(), 1);
+    let (_, cap_inv_bytes) = wire::encode_invocation(&f1.outbound[0]).unwrap();
+    let (_, cap_res_bytes) = surface.handle_invocation_wire(&mut ctx, &cap_inv_bytes).unwrap();
+    assert!(matches!(wire::decode_result(&cap_res_bytes).unwrap().outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.captured.len(), 1);
+    assert!((ctx.captured[0].0 - 0.1234).abs() < 1e-12, "expected 0.1234, got {}", ctx.captured[0].0);
+    assert!((ctx.captured[0].1 - 0.5678).abs() < 1e-6, "expected 0.5678, got {}", ctx.captured[0].1);
+
+    // Trigger OpenSurface and OpenExternal through Core::frame -> zero MalformedResult diagnostics, real HostEffects!
+    for btn_id in [find_btn(surf_cmd.unwrap().id()), find_btn(ext_cmd.unwrap().id())] {
+        core.activate(
+            Activation { node: btn_id, kind: ActivationKind::Press },
+            Timestamp(30),
+            Ports { state: &mut mem, ids: &mut ids },
+        );
+        let f = core.frame(FrameInput { now: Timestamp(30), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+        assert_eq!(f.outbound.len(), 1);
+        let (_, ib) = wire::encode_invocation(&f.outbound[0]).unwrap();
+        let (rk, rb) = surface.handle_invocation_wire(&mut ctx, &ib).unwrap();
+        mem.put_raw(
+            Address { provider: provider(), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(rk) },
+            rb,
+        );
+    }
+    let f3 = core.frame(FrameInput { now: Timestamp(40), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
+    assert_eq!(f3.diagnostics, vec![]);
+    assert_eq!(f3.effects.len(), 2);
+    assert!(f3.effects.iter().any(|e| matches!(e, thing_core::command::HostEffect::OpenSurface { key } if key == "thing:surface:provider.e2e.next")));
+    assert!(f3.effects.iter().any(|e| matches!(
+        e,
+        thing_core::command::HostEffect::OpenExternal { url, resume }
+            if url == "https://example.com/auth" && &resume.command == resume_cmd.as_ref().unwrap().id()
+    )));
+}

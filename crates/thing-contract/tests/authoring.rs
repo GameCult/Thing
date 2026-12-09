@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cultcache_rs::{CultSlots, CultTypeName, DatabaseEntry};
 use thing_contract::authoring::{
-    ButtonOptions, ColorToken, FieldStep, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
+    ButtonOptions, ColorToken, CommandHandle, FieldStep, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
     arg_bind, arg_bind_formatted, arg_bool, arg_collection, arg_command, arg_number, arg_slot,
     arg_text, auto, content, edges, edges_xy, fr, pct, px, rgba, size2,
 };
@@ -959,22 +959,35 @@ fn inspect_ordering_metadata_and_edits() {
     assert_eq!(ro_row_0.style.gap, size2(px(8.0), px(0.0)));
     assert!(matches!(
         &ro_row_0.children[1],
-        Node::TextInput(ti) if matches!(
-            &ti.initial,
+        Node::Text(t) if matches!(
+            &t.content,
             TextSource::Bound(b) if b.member.steps.len() == 2
                 && matches!(&b.member.steps[0], MemberStep::Name(n) if n.name == "Nested")
+        )
+    ));
+    let Node::Box(ro_row_1) = &ro_insp.children[1] else { panic!("expected ro_row_1 Box") };
+    assert!(matches!(
+        &ro_row_1.children[1],
+        Node::Text(t) if matches!(
+            &t.content,
+            TextSource::Bound(b) if b.member.steps.len() == 2
+                && b.format == Some(Format::Number(NumberFormat::fixed(15)))
         )
     ));
     let Node::Box(ro_insp_val) = &root.children[2] else { panic!("expected ref readonly inspect Box") };
     let Node::Box(ro_val_0) = &ro_insp_val.children[0] else { panic!("expected ro_val_0 Box") };
     assert!(matches!(
         &ro_val_0.children[1],
-        Node::TextInput(ti) if matches!(
-            &ti.initial,
+        Node::Text(t) if matches!(
+            &t.content,
             TextSource::Bound(b) if b.member.steps.len() == 2
                 && matches!(&b.member.steps[0], MemberStep::Name(n) if n.name == "Nested")
         )
     ));
+    assert!(
+        !surface.document().commands.iter().any(|c| c.id.as_str() == "__thing.draft"),
+        "inspect and inspect_readonly must not register __thing.draft"
+    );
     let Node::Box(ro_note_row) = &insp.children[4] else { panic!("expected Readonly Note row Box") };
     assert_eq!(ro_note_row.style.direction, thing_contract::Direction::Row);
     assert_eq!(ro_note_row.style.gap, size2(px(8.0), px(0.0)));
@@ -983,7 +996,10 @@ fn inspect_ordering_metadata_and_edits() {
         Node::Text(t) if t.style_token == "body" && t.wrap && t.selectable && t.max_lines.is_none()
     ));
     let Node::Box(ro_flag_row) = &insp.children[6] else { panic!("expected Readonly Flag row Box") };
-    assert!(matches!(&ro_flag_row.children[1], Node::Toggle(_)));
+    assert!(matches!(
+        &ro_flag_row.children[1],
+        Node::Text(t) if matches!(&t.common.visible, thing_contract::BoolSource::Bound(_))
+    ));
 
     let labels: Vec<&str> = insp
         .children
@@ -1384,6 +1400,214 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     assert!(matches!(
         r_surface.handle(&make_invocation(r_surface.document(), ver(1), &r_cmds[5], vec![], vec![])).outcome(),
         Outcome::Completed(c) if c.source_version == Some(ver(9)) && !c.clear_drafts
+    ));
+}
+
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, DeriveThingFields)]
+#[cultcache(schema = "test.attr_order.schema_first.v1", global, type = "test.attr_order.schema_first.v1",)]
+struct SchemaFirstDoc {
+    #[cultcache(index = "title_idx", key = 0)]
+    title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots, DeriveThingFields)]
+struct DefaultFirstSlot {
+    #[cultcache(default, key = 0)]
+    first: String,
+    #[cultcache(bytes, key = 2)]
+    second: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, DeriveThingFields)]
+#[cultcache(type = "test.inspect_vis.v1", schema = "test.inspect_vis.v1")]
+struct InspectVisDoc {
+    #[cultcache(key = 0)]
+    name: String,
+    #[cultcache(key = 1)]
+    #[thing(no_inspect)]
+    skipped: String,
+    #[cultcache(key = 2)]
+    #[thing(hidden)]
+    secret: String,
+    #[cultcache(key = 3)]
+    #[thing(readonly)]
+    ro: String,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots, DeriveThingFields)]
+struct DeepLeaf {
+    #[cultcache(key = 0)]
+    leaf_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots, DeriveThingFields)]
+struct DeepMid {
+    #[cultcache(key = 0)]
+    mid_id: String,
+    #[cultcache(key = 1)]
+    leaves: Vec<DeepLeaf>,
+}
+
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, DeriveThingFields)]
+#[cultcache(type = "test.deep_repeat.v1", schema = "test.deep_repeat.v1")]
+struct DeepRoot {
+    #[cultcache(key = 0)]
+    root_id: String,
+    #[cultcache(key = 1)]
+    mids: Vec<DeepMid>,
+}
+
+#[test]
+fn cultcache_attr_order_and_exhaustive_edit_variants() {
+    assert_eq!(SchemaFirstDoc::TITLE.step, FieldStep::Name("Title"));
+    assert_eq!(DefaultFirstSlot::FIRST.step, FieldStep::Index(0));
+    assert_eq!(DefaultFirstSlot::SECOND.step, FieldStep::Index(2));
+
+    let state = StateHandle::<InspectVisDoc>::new("vis");
+    let mut edits = Vec::new();
+    let surface = ProviderSurface::<Vec<String>>::build(provider(), seg("vis"), ver(1), "Vis", |ui| {
+        ui.inspect(&state, |ctx, edit| {
+            // Exhaustive match proves no_inspect, hidden, and readonly never generate Edit variants.
+            match edit {
+                InspectVisDocEdit::Name(v) => ctx.push(v),
+            }
+            Reply::ok()
+        });
+    });
+    let cmd_id = surface.document().commands[0].id.clone();
+    let Node::Box(insp) = &surface.document().root else { panic!("inspect box") };
+    let Node::Box(row0) = &insp.children[0] else { panic!("row0") };
+    let Node::TextInput(ti) = &row0.children[1] else { panic!("TextInput") };
+    let inv = make_invocation(
+        surface.document(),
+        ver(1),
+        &cmd_id,
+        vec![CapturedInput { node: ti.common.id.clone(), value: InputValue::Text(TextValue { value: "ok".into() }) }],
+        vec![],
+    );
+    assert!(matches!(surface.handle_invocation(&mut edits, &inv).outcome(), Outcome::Completed(_)));
+    assert_eq!(edits, vec!["ok"]);
+}
+
+#[test]
+fn repeat_depth_enforced_in_root_one_two_and_three() {
+    let mut root_cmd = None;
+    let mut one_cmd = None;
+    let mut two_cmd = None;
+    let mut three_cmd = None;
+
+    let surface = ProviderSurface::<Vec<String>>::build(provider(), seg("depths"), ver(1), "Depths", |ui| {
+        root_cmd = Some(ui.button("Root", |ctx| {
+            ctx.push("root".into());
+            Reply::ok()
+        }));
+        ui.repeat(StateHandle::<DeepRoot>::records(), DeepRoot::ROOT_ID, |ui, r| {
+            one_cmd = Some(ui.button("One", |ctx, k| {
+                ctx.push(format!("one:{k}"));
+                Reply::ok()
+            }));
+            ui.repeat(r.collection(DeepRoot::MIDS), DeepMid::MID_ID, |ui, m| {
+                two_cmd = Some(ui.button("Two", |ctx, ks| {
+                    ctx.push(format!("two:{}", ks.join("/")));
+                    Reply::ok()
+                }));
+                ui.repeat(m.collection(DeepMid::LEAVES), DeepLeaf::LEAF_ID, |ui, _l| {
+                    three_cmd = Some(ui.button("Three", |ctx, ks| {
+                        ctx.push(format!("three:{}", ks.join("/")));
+                        Reply::ok()
+                    }));
+                });
+            });
+        });
+    });
+
+    let mut calls = Vec::new();
+    let check_rejected = |calls: &mut Vec<String>, cmd: &CommandHandle, items: Vec<&str>| {
+        let before = calls.len();
+        let inv = make_invocation(surface.document(), ver(1), cmd.id(), vec![], items.into_iter().map(Into::into).collect());
+        assert!(matches!(surface.handle_invocation(calls, &inv).outcome(), Outcome::Failed(_)));
+        assert_eq!(calls.len(), before, "rejected command must not invoke handler");
+    };
+
+    let rc = root_cmd.unwrap();
+    let oc = one_cmd.unwrap();
+    let tc = two_cmd.unwrap();
+    let thc = three_cmd.unwrap();
+
+    check_rejected(&mut calls, &rc, vec!["rogue"]);
+    check_rejected(&mut calls, &oc, vec![]);
+    check_rejected(&mut calls, &oc, vec!["a", "b"]);
+    check_rejected(&mut calls, &tc, vec![]);
+    check_rejected(&mut calls, &tc, vec!["a"]);
+    check_rejected(&mut calls, &tc, vec!["a", "b", "c"]);
+    check_rejected(&mut calls, &thc, vec!["a", "b"]);
+    check_rejected(&mut calls, &thc, vec!["a", "b", "c", "d"]);
+
+    let ok_three = make_invocation(surface.document(), ver(1), thc.id(), vec![], vec!["r".into(), "m".into(), "l".into()]);
+    assert!(matches!(surface.handle_invocation(&mut calls, &ok_three).outcome(), Outcome::Completed(_)));
+    assert_eq!(calls, vec!["three:r/m/l"]);
+}
+
+#[test]
+fn float_text_input_preserves_precision_format() {
+    let state = StateHandle::<AllInputsDoc>::new("all");
+    let surface = ProviderSurface::<()>::build(provider(), seg("fprec"), ver(1), "Float", |ui| {
+        ui.field(state.field(AllInputsDoc::FLOAT_32));
+    });
+    let Node::TextInput(ti) = &surface.document().root else { panic!("TextInput") };
+    assert_eq!(
+        ti.initial,
+        TextSource::Bound(thing_contract::Bind {
+            source: thing_contract::StateSource::Record(state.record_ref()),
+            member: MemberPath { steps: vec![MemberStep::Name(MemberName { name: "Float32".into() })] },
+            format: Some(Format::Number(NumberFormat::fixed(7))),
+        })
+    );
+}
+
+#[test]
+#[should_panic(expected = "thing:surface:")]
+fn open_surface_rejects_missing_prefix() {
+    let _ = Reply::open_surface("bad_no_prefix");
+}
+
+#[test]
+#[should_panic(expected = "thing:surface:")]
+fn open_surface_rejects_empty_suffix() {
+    let _ = Reply::open_surface("thing:surface:");
+}
+
+#[test]
+#[should_panic(expected = "http:// or https://")]
+fn open_external_rejects_non_http_scheme() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("ext_bad"), ver(1), "Ext", |ui| {
+        let r = ui.command("r", |_| Reply::ok());
+        ui.button("Go", move |_| Reply::open_external("ftp://bad.host/x", &r));
+    });
+    let cmd = surface.document().commands[1].id.clone();
+    let _ = surface.handle(&make_invocation(surface.document(), ver(1), &cmd, vec![], vec![]));
+}
+
+#[test]
+#[should_panic(expected = "http:// or https://")]
+fn open_external_rejects_whitespace_url() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("ext_ws"), ver(1), "Ext", |ui| {
+        let r = ui.command("r", |_| Reply::ok());
+        let _ = Reply::open_external("https://ok.test/a b", &r);
+    });
+    let _ = surface;
+}
+
+#[test]
+fn open_external_accepts_uppercase_https() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("ext_ok"), ver(1), "Ext", |ui| {
+        let r = ui.command("r", |_| Reply::ok());
+        ui.button("Go", move |_| Reply::open_external("HTTPS://Example.test/a?b=c", &r));
+    });
+    let cmd = surface.document().commands[1].id.clone();
+    assert!(matches!(
+        surface.handle(&make_invocation(surface.document(), ver(1), &cmd, vec![], vec![])).outcome(),
+        Outcome::Completed(c) if matches!(&c.effect, Some(Effect::OpenExternal(e)) if e.url == "HTTPS://Example.test/a?b=c")
     ));
 }
 }
