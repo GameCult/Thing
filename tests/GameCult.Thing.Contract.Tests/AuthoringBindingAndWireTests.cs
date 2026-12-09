@@ -23,7 +23,6 @@ public sealed class AuthoringBindingAndWireTests
         [Key(1)] public int Agility { get; }
         [Key(2)] public int Hp { get; }
         [IgnoreMember] public int ComputedPower => Strength + Agility;
-        public int UnkeyedValue => 42;
 
         public HeroStats(int strength, int agility, int hp)
         {
@@ -89,6 +88,11 @@ public sealed class AuthoringBindingAndWireTests
         [Key(0)] public string Title { get; } = string.Empty;
     }
 
+    public sealed class UnkeyedNested
+    {
+        public int UnkeyedValue => 42;
+    }
+
     [MessagePackObject]
     public sealed class StringKeyedNested
     {
@@ -100,6 +104,7 @@ public sealed class AuthoringBindingAndWireTests
     public sealed class DocWithStringKeyedNested
     {
         [Key(0)] public StringKeyedNested Inner { get; set; } = new();
+        [Key(1)] public UnkeyedNested Unkeyed { get; set; } = new();
     }
 
     [Test]
@@ -198,7 +203,6 @@ public sealed class AuthoringBindingAndWireTests
         var state = new StateHandle<HeroProfile>("hero-1");
         Assert.Throws<ArgumentException>(() => state.Bind(h => h.Ignored));
         Assert.Throws<ArgumentException>(() => state.Bind(h => h.Stats.ComputedPower));
-        Assert.Throws<ArgumentException>(() => state.Bind(h => h.Stats.UnkeyedValue));
         Assert.Throws<ArgumentException>(() => state.Bind(h => h.Level + 1));
         Assert.Throws<ArgumentException>(() => state.Bind(h => h.Name.Length));
         Assert.Throws<ArgumentException>(() => state.Bind(h => "constant"));
@@ -210,6 +214,7 @@ public sealed class AuthoringBindingAndWireTests
 
         var badNestedState = new StateHandle<DocWithStringKeyedNested>("bad-nested");
         Assert.Throws<ArgumentException>(() => badNestedState.Bind(d => d.Inner.Label));
+        Assert.Throws<ArgumentException>(() => badNestedState.Bind(d => d.Unkeyed.UnkeyedValue));
     }
 
     [Test]
