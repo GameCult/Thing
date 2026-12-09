@@ -304,3 +304,162 @@ public sealed class AuthoringBindingAndWireTests
         }));
     }
 }
+
+public sealed class AuthoringBindingAndWireExtraTests
+{
+    public enum ByteEnum : byte { Alpha = 1, Beta = 2 }
+
+    [Flags]
+    public enum PermFlags { None = 0, Read = 1, Write = 2 }
+
+    [CultDocument("game.test.alltypes", "game.test.alltypes.v1")]
+    [MessagePackObject]
+    public sealed class AllNumericDoc
+    {
+        [Key(0)] public byte B { get; set; }
+        [Key(1)] public sbyte Sb { get; set; }
+        [Key(2)] public short S { get; set; }
+        [Key(3)] public ushort Us { get; set; }
+        [Key(4)] public int I { get; set; }
+        [Key(5)] public uint Ui { get; set; }
+        [Key(6)] public long L { get; set; }
+        [Key(7)] public ulong Ul { get; set; }
+        [Key(8)] public float F { get; set; }
+        [Key(9)] public double D { get; set; }
+        [Key(10)] public decimal Dec { get; set; }
+        [Key(11)] public string Text { get; set; } = "";
+        [Key(12)] public bool Flag { get; set; }
+        [Key(13)] public List<double> DoubleList { get; set; } = new();
+        [Key(14)] public ImmutableArray<double> DoubleImm { get; set; } = ImmutableArray<double>.Empty;
+        [Key(15)] public IReadOnlyList<double> DoubleRo { get; set; } = Array.Empty<double>();
+        [Key(16)] public float[] FloatArr { get; set; } = Array.Empty<float>();
+        [Key(17)] public List<float> FloatList { get; set; } = new();
+        [Key(18)] public ImmutableArray<float> FloatImm { get; set; } = ImmutableArray<float>.Empty;
+        [Key(19)] public IReadOnlyList<float> FloatRo { get; set; } = Array.Empty<float>();
+        [Key(20)] public int[] IntArr { get; set; } = Array.Empty<int>();
+        [Key(21)] public List<int> IntList { get; set; } = new();
+        [Key(22)] public ImmutableArray<int> IntImm { get; set; } = ImmutableArray<int>.Empty;
+        [Key(23)] public IReadOnlyList<int> IntRo { get; set; } = Array.Empty<int>();
+        [Key(24)] public long[] LongArr { get; set; } = Array.Empty<long>();
+        [Key(25)] public List<long> LongList { get; set; } = new();
+        [Key(26)] public ImmutableArray<long> LongImm { get; set; } = ImmutableArray<long>.Empty;
+        [Key(27)] public IReadOnlyList<long> LongRo { get; set; } = Array.Empty<long>();
+        [Key(28)] public List<AuthoringBindingAndWireTests.EquipmentItem> EquipList { get; set; } = new();
+        [Key(29)] public AuthoringBindingAndWireTests.EquipmentItem[] EquipArr { get; set; } = Array.Empty<AuthoringBindingAndWireTests.EquipmentItem>();
+        [Key(30)] public IReadOnlyList<AuthoringBindingAndWireTests.EquipmentItem> EquipRo { get; set; } = Array.Empty<AuthoringBindingAndWireTests.EquipmentItem>();
+        [Key(31)] public ByteEnum SmallEnum { get; set; }
+        [Key(32)] public PermFlags Perms { get; set; }
+    }
+
+    private static readonly string StaticProp = "static";
+
+    [Test]
+    public void ThingWire_DefensiveNullChecks_AndDefaultSingleton()
+    {
+        var surface = Builders.FullSurface();
+        Assert.That(ThingWire.Default.DecodeSurface(ThingWire.Default.EncodeSurface(surface)).RecordKey, Is.EqualTo(surface.RecordKey));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.ForTypes((IEnumerable<Type>)null!));
+        Assert.Throws<ArgumentException>(() => ThingWire.ForTypes(new Type[] { null! }));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.Register(null!));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.StateSchemaOf(null!));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.SchemaMembers(null!));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.EncodeSurface(null!));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.DecodeSurface(null!));
+        Assert.Throws<ArgumentException>(() => ThingWire.Default.EncodeState("", new AllNumericDoc()));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.EncodeState<AllNumericDoc>(null!));
+        Assert.Throws<ArgumentNullException>(() => ThingWire.Default.DecodeState<AllNumericDoc>(null!));
+    }
+
+    [Test]
+    public void Binding_AllNumericFormats_UiNumber_UiBool_UiSeries_AndCollections()
+    {
+        var s = new StateHandle<AllNumericDoc>("all");
+        Assert.Throws<ArgumentNullException>(() => new StateHandle<AllNumericDoc>(null!));
+        Assert.Throws<ArgumentException>(() => new StateHandle<AllNumericDoc>("  "));
+        Assert.Throws<ArgumentNullException>(() => s.Bind<string>(null!));
+        Assert.Throws<ArgumentException>(() => s.Bind(_ => StaticProp));
+
+        // All numeric Format, Format(NumberFormat), FormatDuration, FormatTimestamp overloads
+        var numFmt = new NumberFormat(3, false, "u");
+        UiText[] texts =
+        {
+            s.Bind(x => x.B).Format(),
+            s.Bind(x => x.Sb).Format(),
+            s.Bind(x => x.S).Format(),
+            s.Bind(x => x.Us).Format(),
+            s.Bind(x => x.I).Format(),
+            s.Bind(x => x.Ui).Format(),
+            s.Bind(x => x.L).Format(),
+            s.Bind(x => x.Ul).Format(),
+            s.Bind(x => x.F).Format(),
+            s.Bind(x => x.D).Format(),
+            s.Bind(x => x.Dec).Format(),
+            s.Bind(x => x.B).Format(numFmt),
+            s.Bind(x => x.Sb).Format(numFmt),
+            s.Bind(x => x.S).Format(numFmt),
+            s.Bind(x => x.Us).Format(numFmt),
+            s.Bind(x => x.I).Format(numFmt),
+            s.Bind(x => x.Ui).Format(numFmt),
+            s.Bind(x => x.L).Format(numFmt),
+            s.Bind(x => x.Ul).Format(numFmt),
+            s.Bind(x => x.F).Format(numFmt),
+            s.Bind(x => x.D).Format(numFmt),
+            s.Bind(x => x.Dec).Format(numFmt),
+            s.Bind(x => x.B).FormatDuration(),
+            s.Bind(x => x.Sb).FormatDuration(),
+            s.Bind(x => x.S).FormatDuration(),
+            s.Bind(x => x.Us).FormatDuration(),
+            s.Bind(x => x.I).FormatDuration(),
+            s.Bind(x => x.Ui).FormatDuration(),
+            s.Bind(x => x.L).FormatDuration(),
+            s.Bind(x => x.Ul).FormatDuration(),
+            s.Bind(x => x.F).FormatDuration(),
+            s.Bind(x => x.D).FormatDuration(),
+            s.Bind(x => x.Dec).FormatDuration(),
+            s.Bind(x => x.B).FormatTimestamp(),
+            s.Bind(x => x.Sb).FormatTimestamp(),
+            s.Bind(x => x.S).FormatTimestamp(),
+            s.Bind(x => x.Us).FormatTimestamp(),
+            s.Bind(x => x.I).FormatTimestamp(),
+            s.Bind(x => x.Ui).FormatTimestamp(),
+            s.Bind(x => x.L).FormatTimestamp(),
+            s.Bind(x => x.Ul).FormatTimestamp(),
+            s.Bind(x => x.F).FormatTimestamp(),
+            s.Bind(x => x.D).FormatTimestamp(),
+            s.Bind(x => x.Dec).FormatTimestamp(),
+            s.Bind(x => x.Text).Format("<", ">"),
+        };
+        Assert.That(texts, Has.Length.EqualTo(45));
+
+        UiNumber[] numbers =
+        {
+            (byte)1, (sbyte)2, (short)3, (ushort)4, 5, 6u, 7L, 8ul, 9f, 10.0, 11m,
+            s.Bind(x => x.B), s.Bind(x => x.Sb), s.Bind(x => x.S), s.Bind(x => x.Us),
+            s.Bind(x => x.I), s.Bind(x => x.Ui), s.Bind(x => x.L), s.Bind(x => x.Ul),
+            s.Bind(x => x.F), s.Bind(x => x.D), s.Bind(x => x.Dec),
+        };
+        Assert.That(numbers, Has.Length.EqualTo(22));
+        Assert.That(((NumberLiteral)numbers[0].ToNumberSource()).Value, Is.EqualTo(1.0));
+        Assert.That(((NumberSourceBound)numbers[11].ToNumberSource()).Member.Steps, Has.Length.EqualTo(1));
+
+        UiBool litBool = true;
+        UiBool boundBool = s.Bind(x => x.Flag);
+        Assert.That(((BoolLiteral)litBool.ToBoolSource()).Value, Is.True);
+        Assert.That(((BoolSourceBound)boundBool.ToBoolSource()).Member.Steps, Has.Length.EqualTo(1));
+
+        UiSeries[] series =
+        {
+            s.Bind(x => x.DoubleList), s.Bind(x => x.DoubleImm), s.Bind(x => x.DoubleRo),
+            s.Bind(x => x.FloatArr), s.Bind(x => x.FloatList), s.Bind(x => x.FloatImm), s.Bind(x => x.FloatRo),
+            s.Bind(x => x.IntArr), s.Bind(x => x.IntList), s.Bind(x => x.IntImm), s.Bind(x => x.IntRo),
+            s.Bind(x => x.LongArr), s.Bind(x => x.LongList), s.Bind(x => x.LongImm), s.Bind(x => x.LongRo),
+        };
+        Assert.That(series, Has.Length.EqualTo(15));
+        Assert.That(series[0].ToBind().Format, Is.Null);
+
+        // Collection overloads: List, T[], IReadOnlyList
+        Assert.That(((CollectionSourceMember)s.Collection(x => x.EquipList).Source).Member.Steps[0], Is.TypeOf<MemberName>());
+        Assert.That(((CollectionSourceMember)s.Collection(x => x.EquipArr).Source).Member.Steps[0], Is.TypeOf<MemberName>());
+        Assert.That(((CollectionSourceMember)s.Collection(x => x.EquipRo).Source).Member.Steps[0], Is.TypeOf<MemberName>());
+    }
+}

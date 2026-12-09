@@ -588,3 +588,329 @@ internal static class TestNodeCommonExt
             _ => throw new InvalidOperationException($"Node {node.GetType().Name} has no Common"),
         };
 }
+
+public sealed class AuthoringSurfaceCoverageTests
+{
+    [Test]
+    public void TokensAndLayoutStyle_LowerAllFieldsAndValidation()
+    {
+        Assert.Throws<ArgumentException>(() => ColorToken.Custom(""));
+        Assert.Throws<ArgumentException>(() => TextToken.Custom(""));
+        Assert.That(TextToken.Title.ToString(), Is.EqualTo("title"));
+
+        var padAll = Pad.All(6);
+        Assert.That(((DimensionPx)padAll.Top).Value, Is.EqualTo(6));
+        var padSym = Pad.Symmetric(4, 8);
+        Assert.That(((DimensionPx)padSym.Left).Value, Is.EqualTo(4));
+        Assert.That(((DimensionPx)padSym.Top).Value, Is.EqualTo(8));
+        var padOnly = Pad.Only(top: Dim.Percent(10), right: Dim.Fr(1), bottom: Dim.Content, left: Dim.Auto);
+        Assert.That(((DimensionPercent)padOnly.Top).Value, Is.EqualTo(10));
+        Assert.That(((DimensionFr)padOnly.Right).Value, Is.EqualTo(1));
+        Assert.That(padOnly.Bottom, Is.TypeOf<DimensionContent>());
+        Assert.That(padOnly.Left, Is.TypeOf<DimensionAuto>());
+
+        Assert.That(((ThemeToken)(ColorRef)ColorToken.ScrollbarThumb).Name, Is.EqualTo("thing.scrollbar.thumb"));
+        Assert.That(((ThemeToken)(ColorRef)ColorToken.Caret).Name, Is.EqualTo("thing.caret"));
+        Assert.That(((ThemeToken)(ColorRef)ColorToken.Composition).Name, Is.EqualTo("thing.composition"));
+
+        var style = new LayoutStyle
+        {
+            Display = new DisplayGrid(),
+            Direction = new DirectionRowReverse(),
+            Wrap = new WrapWrap(),
+            GapX = Dim.Px(3),
+            GapY = Dim.Px(5),
+            Padding = padAll,
+            Margin = padSym,
+            Inset = padOnly,
+            Width = Dim.Percent(50),
+            Height = Dim.Content,
+            MinWidth = Dim.Px(10),
+            MinHeight = Dim.Px(20),
+            MaxWidth = Dim.Px(200),
+            MaxHeight = Dim.Px(300),
+            Position = new PositionAbsolute(),
+            Overflow = new OverflowScroll(),
+            AlignItems = new ItemAlignCenter(),
+            AlignSelf = new ItemAlignEnd(),
+            AlignContent = new ContentAlignSpaceBetween(),
+            JustifyContent = new ContentAlignCenter(),
+            Grow = 2,
+            Shrink = 0,
+            Basis = Dim.Px(40),
+            GridColumns = new Dimension[] { Dim.Fr(1), Dim.Fr(2) },
+            GridRows = new Dimension[] { Dim.Auto },
+            Background = ColorToken.ControlFill,
+            BorderColor = ColorToken.Focus,
+            BorderWidth = 2,
+            Radius = 8,
+            Role = new RoleToolbar(),
+        };
+
+        var surface = ProviderSurface.Define("game.tok", "box", 1, "Box", ui =>
+        {
+            ui.Box(b =>
+            {
+                b.Grid(new Dimension[] { Dim.Fr(1) }, g => g.Text("cell"), new Dimension[] { Dim.Auto });
+                b.Card(c => c.Text("card"));
+                b.Section("Section", s => s.Text("body"));
+                b.Row(r => r.Text("row"));
+            }, style);
+        });
+
+        var box = (BoxNode)surface.Document.Root;
+        Assert.That(box.Style.Display, Is.TypeOf<DisplayGrid>());
+        Assert.That(box.Style.Direction, Is.TypeOf<DirectionRowReverse>());
+        Assert.That(box.Style.Wrap, Is.TypeOf<WrapWrap>());
+        Assert.That(((DimensionPx)box.Style.Gap.Width).Value, Is.EqualTo(3));
+        Assert.That(((DimensionPx)box.Style.Gap.Height).Value, Is.EqualTo(5));
+        Assert.That(((DimensionPercent)box.Style.Size.Width).Value, Is.EqualTo(50));
+        Assert.That(box.Style.Position, Is.TypeOf<PositionAbsolute>());
+        Assert.That(box.Style.Overflow, Is.TypeOf<OverflowScroll>());
+        Assert.That(box.Style.Grow, Is.EqualTo(2));
+        Assert.That(box.Style.Shrink, Is.EqualTo(0));
+        Assert.That(box.Paint.Radius, Is.EqualTo(8));
+        Assert.That(box.Paint.Border!.Width, Is.EqualTo(2));
+        Assert.That(box.Role, Is.TypeOf<RoleToolbar>());
+    }
+
+    [Test]
+    public void ZeroContextUiBuilder_CoversAllContainersLeavesControlsAndButtons()
+    {
+        InputHandle<string>? tiForm = null;
+        InputHandle<bool>? tgForm = null;
+        InputHandle<double>? slForm = null;
+        InputHandle<string>? selForm = null;
+        InputHandle<AuthoringBindingAndWireExtraTests.ByteEnum>? enumForm = null;
+        InputHandle<long>? longForm = null;
+        InputHandle<float>? floatForm = null;
+        InputHandle<double>? doubleForm = null;
+        InputHandle<short>? shortForm = null;
+        InputHandle<byte>? byteForm = null;
+        InputHandle<int>? intSlider = null;
+        InputHandle<long>? longSlider = null;
+        InputHandle<float>? floatSlider = null;
+        InputHandle<short>? shortSlider = null;
+        InputHandle<byte>? byteLive = null;
+
+        var liveResults = new List<string>();
+        NodeHandle? anchorTarget = null;
+
+        var surface = ProviderSurface.Define("game.zero", "all", 1, "All Zero", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("num");
+            var cmd = ui.Command(call => Reply.Fail($"cmd:{call.Source}"), id: "explicit-cmd");
+            anchorTarget = ui.Text("Anchor").Visible(true).A11y("Anchor Label");
+
+            ui.Column(col =>
+            {
+                col.Use(new CompositionRef("pub", "comp", 1), new[] { new Arg("x", new TextArg("v")) });
+                col.Modal(m => m.Text("modal"), _ => Reply.Complete());
+                col.Overlay(o => o.Text("anchored"), anchorTarget, _ => Reply.Complete());
+
+                col.TextInput("init", out tiForm, placeholder: "ph", multiline: true);
+                col.TextInput("init", (_, val) => { liveResults.Add($"ti:{val}"); return Reply.Complete(); });
+                col.Toggle(false, out tgForm);
+                col.Toggle(true, (_, val) => { liveResults.Add($"tg:{val}"); return Reply.Complete(); });
+                col.Slider(5, 0, 10, out slForm, step: 0.5);
+                col.Slider(5, 0, 10, (_, val) => { liveResults.Add($"sl:{val}"); return Reply.Complete(); });
+                col.Select(s.Bind(x => x.Text), new[] { new SelectOption("a", "A") }, out selForm);
+                col.Select(s.Bind(x => x.Text), new[] { new SelectOption("a", "A") }, (_, val) => { liveResults.Add($"sel:{val}"); return Reply.Complete(); });
+                col.Select(s.Bind(x => x.SmallEnum), out enumForm); // byte enum -> Wait: SmallEnum is ByteEnum, RoleKind tested below
+
+                col.Field(s.Bind(x => x.Text), out _);
+                col.Field(s.Bind(x => x.Text), (_, v) => { liveResults.Add($"fs:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Text), new[] { new SelectOption("x", "X") }, out _);
+                col.Field(s.Bind(x => x.Text), new[] { new SelectOption("x", "X") }, (_, v) => { liveResults.Add($"fso:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Text), new[] { "p", "q" }, (_, v) => { liveResults.Add($"fs2:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.Flag), (_, v) => { liveResults.Add($"fb:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.SmallEnum), (_, v) => { liveResults.Add($"fe:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.I), (_, v) => { liveResults.Add($"fi:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.I), 0, 10, out intSlider);
+                col.Field(s.Bind(x => x.I), 0, 10, (_, v) => { liveResults.Add($"fis:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.L), out longForm);
+                col.Field(s.Bind(x => x.L), (_, v) => { liveResults.Add($"fl:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.L), 0, 10, out longSlider);
+                col.Field(s.Bind(x => x.L), 0, 10, (_, v) => { liveResults.Add($"fls:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.F), out floatForm);
+                col.Field(s.Bind(x => x.F), (_, v) => { liveResults.Add($"ff:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.F), 0, 1, out floatSlider);
+                col.Field(s.Bind(x => x.F), 0, 1, (_, v) => { liveResults.Add($"ffs:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.D), out doubleForm);
+                col.Field(s.Bind(x => x.D), (_, v) => { liveResults.Add($"fd:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.D), 0, 1, (_, v) => { liveResults.Add($"fds:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.S), out shortForm);
+                col.Field(s.Bind(x => x.S), (_, v) => { liveResults.Add($"fsh:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.S), 0, 10, out shortSlider);
+                col.Field(s.Bind(x => x.S), 0, 10, (_, v) => { liveResults.Add($"fshs:{v}"); return Reply.Complete(); });
+
+                col.Field(s.Bind(x => x.B), out byteForm);
+                byteLive = col.Field(s.Bind(x => x.B), (_, v) => { liveResults.Add($"fby:{v}"); return Reply.Complete(); });
+                col.Field(s.Bind(x => x.B), 0, 10, out var byteSlider);
+                col.Field(s.Bind(x => x.B), 0, 10, (_, v) => { liveResults.Add($"fbys:{v}"); return Reply.Complete(); });
+
+                col.Button("C0", _ => Reply.Complete());
+                col.Button("C1", tiForm, (_, v1) => Reply.Pending(v1));
+                col.Button("C2", tiForm, tgForm, (_, v1, v2) => Reply.Pending($"{v1}:{v2}"));
+                col.Button("C3", tiForm, tgForm, slForm, (_, v1, v2, v3) => Reply.Pending($"{v1}:{v2}:{v3}"));
+                col.Button("C4", tiForm, tgForm, slForm, selForm, (_, v1, v2, v3, v4) => Reply.Pending($"{v1}:{v2}:{v3}:{v4}"));
+                col.Button(b => b.Text("CustomBtn"), call => Reply.Pending(call.TryGet(tiForm, out var x) ? x : "none"));
+                col.Button("ByCmd", cmd);
+            });
+            _ = enumForm;
+        });
+
+        Assert.That(surface.Document.Commands.Any(c => c.Id == "explicit-cmd"), Is.True);
+        Assert.That(longForm!.Id, Is.Not.Empty);
+        Assert.That(floatForm!.Id, Is.Not.Empty);
+        Assert.That(doubleForm!.Id, Is.Not.Empty);
+        Assert.That(shortForm!.Id, Is.Not.Empty);
+        Assert.That(byteForm!.Id, Is.Not.Empty);
+        Assert.That(intSlider!.Id, Is.Not.Empty);
+        Assert.That(longSlider!.Id, Is.Not.Empty);
+        Assert.That(floatSlider!.Id, Is.Not.Empty);
+        Assert.That(shortSlider!.Id, Is.Not.Empty);
+        Assert.That(byteSlider!.Id, Is.Not.Empty);
+        Assert.That(anchorTarget!.Id, Is.Not.Empty);
+
+        // Post-build mutation of NodeHandle must fail
+        Assert.Throws<InvalidOperationException>(() => tiForm!.WithId("late"));
+        Assert.Throws<InvalidOperationException>(() => tiForm!.Visible(false));
+        Assert.Throws<InvalidOperationException>(() => tiForm!.A11y("late"));
+
+        // Verify Unit equality
+        var u1 = Unit.Value;
+        var u2 = new Unit();
+        Assert.That(u1 == u2, Is.True);
+        Assert.That(u1 != u2, Is.False);
+        Assert.That(u1.Equals((object)u2), Is.True);
+        Assert.That(u1.GetHashCode(), Is.EqualTo(0));
+        Assert.That(u1.ToString(), Is.EqualTo("()"));
+
+        // Exercise live dispatch across numeric & enum fields
+        var byteCmd = surface.Document.Commands.First(c => c.Captures.Contains(byteLive!.Id));
+        var inv = new CommandInvocation(
+            "inv-z",
+            surface.Document.RecordKey,
+            surface.Document.Version,
+            byteCmd.Id,
+            new RecordPayload("", Array.Empty<byte>()),
+            new[] { new CapturedInput(byteCmd.Captures[0], new NumberValue(7)) },
+            "c",
+            "t",
+            null,
+            "s",
+            Array.Empty<string>());
+        Assert.That(surface.HandleInvocation(inv).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(liveResults, Does.Contain("fby:7"));
+    }
+
+    [Test]
+    public void InputUnpacker_SurfaceGuards_AndBuilderValidationEdgeCases()
+    {
+        // Unpack all numeric types + errors (wrong InputValue kind, NaN, Inf, overflow, invalid enum)
+        InputHandle<sbyte>? hSb = null;
+        InputHandle<ushort>? hUs = null;
+        InputHandle<uint>? hUi = null;
+        InputHandle<ulong>? hUl = null;
+        InputHandle<decimal>? hDec = null;
+        InputHandle<AuthoringBindingAndWireExtraTests.ByteEnum>? hEnum = null;
+        InputHandle<AuthoringBindingAndWireExtraTests.PermFlags>? hFlags = null;
+        InputHandle<bool>? hBool = null;
+
+        var surface = ProviderSurface.Define("game.edge", "edge", 1, "Edge", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("d");
+            ui.Column(c =>
+            {
+                hSb = c.CreateSbyteForTest(s);
+                hUs = new InputHandle<ushort>(c.Text("x").Spec);
+                hUi = new InputHandle<uint>(c.Text("x").Spec);
+                hUl = new InputHandle<ulong>(c.Text("x").Spec);
+                hDec = new InputHandle<decimal>(c.Text("x").Spec);
+                hEnum = c.Select(s.Bind(x => x.SmallEnum), out _);
+                hFlags = c.Select(s.Bind(x => x.Perms), out _);
+                c.Toggle(s.Bind(x => x.Flag), out hBool);
+            });
+        });
+        _ = surface;
+
+        // Actually test via Button<T1> dispatch so public HandleInvocation exercises InputValueUnpacker!
+        InputHandle<int>? intH = null;
+        InputHandle<float>? floatH = null;
+        InputHandle<AuthoringBindingAndWireExtraTests.ByteEnum>? enumH = null;
+        InputHandle<string>? strH = null;
+        InputHandle<bool>? boolH = null;
+
+        var unpackSurface = ProviderSurface.Define("game.unpack", "u", 1, "Unpack", ui =>
+        {
+            var s = ui.State<AuthoringBindingAndWireExtraTests.AllNumericDoc>("d");
+            ui.Column(c =>
+            {
+                c.Field(s.Bind(x => x.I), out intH);
+                c.Field(s.Bind(x => x.F), out floatH);
+                c.Field(s.Bind(x => x.SmallEnum), out enumH);
+                c.Field(s.Bind(x => x.Text), out strH);
+                c.Field(s.Bind(x => x.Flag), out boolH);
+
+                c.Button("GoInt", intH, (_, v) => Reply.Pending(v.ToString()), id: "bi");
+                c.Button("GoFloat", floatH, (_, v) => Reply.Pending(v.ToString()), id: "bf");
+                c.Button("GoEnum", enumH, (_, v) => Reply.Pending(v.ToString()), id: "be");
+                c.Button("GoStr", strH, (_, v) => Reply.Pending(v), id: "bs");
+                c.Button("GoBool", boolH, (_, v) => Reply.Pending(v.ToString()), id: "bb");
+            });
+        });
+
+        CommandResult Invoke(string cmd, CapturedInput[] caps) =>
+            unpackSurface.HandleInvocation(new CommandInvocation(
+                "i", unpackSurface.Document.RecordKey, unpackSurface.Document.Version,
+                cmd, new RecordPayload("", Array.Empty<byte>()), caps, "c", "t", null, "s", Array.Empty<string>()));
+
+        // Valid unpacks
+        Assert.That(Invoke("be.activate", new[] { new CapturedInput(enumH!.Id, new ChoiceValue("2")) }).Outcome, Is.TypeOf<PendingOutcome>());
+        Assert.That(Invoke("bf.activate", new[] { new CapturedInput(floatH!.Id, new NumberValue(1.5)) }).Outcome, Is.TypeOf<PendingOutcome>());
+        Assert.That(Invoke("bs.activate", new[] { new CapturedInput(strH!.Id, new ChoiceValue("picked")) }).Outcome, Is.TypeOf<PendingOutcome>());
+
+        // Error unpacks -> FailedOutcome without canary echo
+        Assert.That(Invoke("bi.activate", Array.Empty<CapturedInput>()).Outcome, Is.TypeOf<FailedOutcome>()); // missing capture
+        Assert.That(Invoke("bi.activate", new[] { new CapturedInput(intH!.Id, new TextValue("bad")) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("bi.activate", new[] { new CapturedInput(intH!.Id, new NumberValue(double.NaN)) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("bi.activate", new[] { new CapturedInput(intH!.Id, new NumberValue(1e20)) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("bf.activate", new[] { new CapturedInput(floatH!.Id, new NumberValue(1e40)) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("be.activate", new[] { new CapturedInput(enumH!.Id, new TextValue("1")) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("be.activate", new[] { new CapturedInput(enumH!.Id, new ChoiceValue("99")) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("be.activate", new[] { new CapturedInput(enumH!.Id, new ChoiceValue("999999")) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("bs.activate", new[] { new CapturedInput(strH!.Id, new NumberValue(1)) }).Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(Invoke("bb.activate", new[] { new CapturedInput(boolH!.Id, new TextValue("true")) }).Outcome, Is.TypeOf<FailedOutcome>());
+
+        // Builder & surface validation errors
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "empty", 1, "E", _ => { }));
+        Assert.Throws<ThingDomainException>(() => ProviderSurface.Define("p", "bad.seg", 1, "E", ui => ui.Text("x")));
+        Assert.Throws<ThingDomainException>(() => ProviderSurface.Define("p", "ok", -1, "E", ui => ui.Text("x")));
+        Assert.Throws<ArgumentException>(() => ProviderSurface.Define("p", "ok", 1, "E", ui => ui.Command("_thing.draft", _ => Reply.Complete())));
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "ok", 1, "E", ui =>
+        {
+            ui.Command("dup", _ => Reply.Complete());
+            ui.Command("dup", _ => Reply.Complete());
+            ui.Text("x");
+        }));
+        Assert.Throws<InvalidOperationException>(() => ProviderSurface.Define("p", "ok", 1, "E", ui =>
+        {
+            var col = ui.Records<AuthoringBindingAndWireTests.HeroProfile>();
+            ui.Repeat(col, h => h.Name, (_, _) => { });
+        }));
+
+        _ = (hSb, hUs, hUi, hUl, hDec, hEnum, hFlags, hBool);
+    }
+}
+
+internal static class TestHelperExt
+{
+    public static InputHandle<sbyte> CreateSbyteForTest(this UiBuilder ui, StateHandle<AuthoringBindingAndWireExtraTests.AllNumericDoc> s) =>
+        new(ui.Text("sb").Spec);
+}

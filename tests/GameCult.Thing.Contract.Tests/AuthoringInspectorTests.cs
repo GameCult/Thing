@@ -310,3 +310,71 @@ public sealed class AuthoringInspectorTests
         Assert.That(((MemberIndex)lineIdBind.Member.Steps[0]).Index, Is.EqualTo(0));
     }
 }
+
+public sealed class AuthoringInspectorExtraTests
+{
+    [CultDocument("game.test.empty", "game.test.empty.v1")]
+    [MessagePackObject]
+    public sealed class EmptyDoc
+    {
+    }
+
+    [CultDocument("game.test.ro", "game.test.ro.v1")]
+    [MessagePackObject]
+    public sealed class ReadOnlyKindsDoc
+    {
+        [Key(0)] public string Name { get; }
+        [Key(1)] public double Ratio { get; }
+        [Key(2)] [CultInspectorRange(0.0f, 1.0f)] public float SliderFloat { get; set; }
+        [Key(3)] public AuthoringInspectorTests.Faction Guild { get; }
+
+        public ReadOnlyKindsDoc(string name, double ratio, float sliderFloat, AuthoringInspectorTests.Faction guild)
+        {
+            Name = name;
+            Ratio = ratio;
+            SliderFloat = sliderFloat;
+            Guild = guild;
+        }
+    }
+
+    [Test]
+    public void Inspect_CoversFormMode_PrimitiveRepeatItem_ReadOnlyFloatAndEnum_AndEmptyDoc()
+    {
+        var surface = ProviderSurface.Define("game.insp", "extra", 1, "Extra", ui =>
+        {
+            var ro = ui.State<ReadOnlyKindsDoc>("ro");
+            var empty = ui.State<EmptyDoc>("empty");
+            var all = ui.State<AuthoringBindingAndWireTests.HeroProfile>("hero");
+
+            ui.Column(col =>
+            {
+                // Form mode (onChange == null) with float Slider [CultInspectorRange], read-only float & enum
+                col.Inspect(ro);
+                // Empty/unsupported root doc
+                col.Inspect(empty);
+                // Primitive Repeat item Inspect
+                col.Repeat(all.Collection(a => a.Tags), x => x, (rUi, item) => rUi.Inspect(item));
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        var roSection = (BoxNode)root.Children[0];
+        // Name -> Readout TextNode, Ratio -> Readout TextNode with NumberFormat(2), SliderFloat -> SliderNode(step 0.01), Guild -> Readout TextNode with NumberFormat(0)
+        var ratioVal = (TextNode)((BoxNode)roSection.Children[1]).Children[1];
+        Assert.That(((NumberFormat)((TextSourceBound)ratioVal.Content).Format!).Precision, Is.EqualTo(2));
+        var floatSlider = (SliderNode)((BoxNode)roSection.Children[2]).Children[1];
+        Assert.That(floatSlider.Step, Is.EqualTo(0.01));
+        Assert.That(((CommandIdRef)floatSlider.Commit).Id, Is.EqualTo("_thing.draft"));
+        var guildVal = (TextNode)((BoxNode)roSection.Children[3]).Children[1];
+        Assert.That(((NumberFormat)((TextSourceBound)guildVal.Content).Format!).Precision, Is.EqualTo(0));
+
+        // Empty doc -> safe unsupported literal TextNode
+        var emptySection = (BoxNode)root.Children[1];
+        Assert.That(((TextNode)emptySection.Children[0]).Content, Is.TypeOf<TextLiteral>());
+
+        // Primitive repeat item -> readout with empty MemberPath
+        var repeatSection = (BoxNode)((RepeatNode)root.Children[2]).Template;
+        var primVal = (TextNode)((BoxNode)repeatSection.Children[0]).Children[1];
+        Assert.That(((TextSourceBound)primVal.Content).Member.Steps, Is.Empty);
+    }
+}
