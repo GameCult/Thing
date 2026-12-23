@@ -5,7 +5,7 @@
 //! This is the one place device px become logical px (divided by the scale) and scroll offsets
 //! apply. Paint order is `LaidTree` order, which layout owns; render only looks nodes up.
 
-mod command;
+mod ir;
 mod leaf;
 mod plot;
 mod scroll;
@@ -14,7 +14,11 @@ use std::collections::HashMap;
 
 use thing_contract::{Anchor, BoxNode, ColorRef, Node, NodeId, Rgba};
 
-pub use command::{RenderCommand, balanced};
+pub use ir::{
+    Affine2D, CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, IrIndex,
+    IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin, StrokeStyle,
+    TextRunRef, balanced, validate,
+};
 pub use scroll::{ScrollOffsets, clamp};
 
 use crate::bind::{Bound, BoundTree, Field};
@@ -80,11 +84,11 @@ pub struct Placed {
     pub content: Option<Rect>,
 }
 
-/// The frame: commands in paint order, `placed` in the same order, and the diagnostics of the
+/// The frame: IR in paint order, `placed` in the same order, and the diagnostics of the
 /// frame (layout's, then render's).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rendered {
-    pub commands: Vec<RenderCommand>,
+    pub ir: RenderIr,
     pub placed: Vec<Placed>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -116,7 +120,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         inner: Vec::with_capacity(laid.nodes.len()),
         stack: Vec::new(),
         clips: Vec::new(),
-        out: Rendered { commands: Vec::new(), placed: Vec::new(), diagnostics: laid.diagnostics.clone() },
+        out: Rendered { ir: RenderIr::default(), placed: Vec::new(), diagnostics: laid.diagnostics.clone() },
     };
     for i in 0..laid.nodes.len() {
         painter.enter(i, text);
@@ -170,7 +174,7 @@ fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
 impl<'a> Painter<'a> {
     fn logical(&self, rect: Rect, shift: (f32, f32)) -> Rect {
         let k = self.k;
-        Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: rect.w / k, h: rect.h / k }
+        Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: (rect.w / k).max(0.0), h: (rect.h / k).max(0.0) }
     }
 
     pub(super) fn fault(&mut self, node: &NodeId, token: &str) -> Rgba {
@@ -241,7 +245,13 @@ impl<'a> Painter<'a> {
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
-            self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+            self.out.ir.push_op(RenderOp::StrokeRect {
+                rect,
+                radii: CornerRadii::ZERO,
+                width: 1.0,
+                fill: FillPaint::Solid(color),
+                shadow: None,
+            });
         }
         // Focus ring: after its own paint (and mark ring), before its children and own clip.
         if self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && focus.node == &laid.id) {
@@ -250,16 +260,23 @@ impl<'a> Painter<'a> {
                 _ => rect,
             };
             let color = self.named(&laid.id, "thing.focus");
-            self.out.commands.push(RenderCommand::StrokeRect { rect: ring, radius: 0.0, width: 1.0, color });
+            self.out.ir.push_op(RenderOp::StrokeRect {
+                rect: ring,
+                radii: CornerRadii::ZERO,
+                width: 1.0,
+                fill: FillPaint::Solid(color),
+                shadow: None,
+            });
         }
         if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
             let border = self.border(b).map_or(0.0, |(_, width)| width);
-            self.out.commands.push(RenderCommand::ClipPush { rect: clip, radius: (radius(b.paint.radius) - border).max(0.0) });
+            let radii = CornerRadii::uniform(radius(b.paint.radius)).inset(border);
+            self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
             self.clips.push(clip);
         } else if is_compact(laid) {
             // A Compact control's content may run past its last row: cut it to the rect the form states.
-            self.out.commands.push(RenderCommand::ClipPush { rect, radius: 0.0 });
+            self.out.ir.push_op(RenderOp::ClipPush { rect, radii: CornerRadii::ZERO });
             self.clips.push(rect);
         }
     }
@@ -268,23 +285,41 @@ impl<'a> Painter<'a> {
         match node {
             Node::Box(b) => {
                 let id = &b.common.id;
+                let radii = CornerRadii::uniform(radius(b.paint.radius));
                 if let Some(background) = &b.paint.background {
                     let color = self.color(id, background);
-                    self.out.commands.push(RenderCommand::FillRect { rect, radius: radius(b.paint.radius), color });
+                    self.out.ir.push_op(RenderOp::FillRect {
+                        rect,
+                        radii,
+                        fill: FillPaint::Solid(color),
+                        shadow: None,
+                    });
                 }
                 if let Some((color, width)) = self.border(b) {
                     let color = self.color(id, color);
-                    self.out.commands.push(RenderCommand::StrokeRect { rect, radius: radius(b.paint.radius), width, color });
+                    self.out.ir.push_op(RenderOp::StrokeRect {
+                        rect,
+                        radii,
+                        width,
+                        fill: FillPaint::Solid(color),
+                        shadow: None,
+                    });
                 }
             }
             Node::Overlay(o) if o.modal => {
                 let color = self.named(&o.common.id, "thing.scrim");
                 let (w, h) = self.input.viewport;
-                self.out.commands.push(RenderCommand::FillRect { rect: Rect { x: 0.0, y: 0.0, w, h }, radius: 0.0, color });
+                self.out.ir.push_op(RenderOp::FillRect {
+                    rect: Rect { x: 0.0, y: 0.0, w, h },
+                    radii: CornerRadii::ZERO,
+                    fill: FillPaint::Solid(color),
+                    shadow: None,
+                });
             }
             Node::Embed(e) => {
-                let (slot_kind, slot_id) = (e.slot_kind.clone(), e.slot_id.clone());
-                self.out.commands.push(RenderCommand::Embed { rect, slot_kind, slot_id });
+                let slot_kind = self.out.ir.push_str(&e.slot_kind);
+                let slot_id = self.out.ir.push_str(&e.slot_id);
+                self.out.ir.push_op(RenderOp::Embed { rect, slot_kind, slot_id });
             }
             Node::Use(u) => self.placeholder(&u.common.id, rect),
             Node::Text(n) => {
@@ -296,7 +331,13 @@ impl<'a> Painter<'a> {
                     }
                     Some(Bound::Error(_)) => {
                         let color = self.named(&n.common.id, "thing.error");
-                        self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+                        self.out.ir.push_op(RenderOp::StrokeRect {
+                            rect,
+                            radii: CornerRadii::ZERO,
+                            width: 1.0,
+                            fill: FillPaint::Solid(color),
+                            shadow: None,
+                        });
                     }
                     _ => {}
                 }
@@ -332,12 +373,12 @@ impl<'a> Painter<'a> {
         let Some(padding) = node.clip else {
             if is_compact(node) {
                 self.clips.pop();
-                self.out.commands.push(RenderCommand::ClipPop);
+                self.out.ir.push_op(RenderOp::ClipPop);
             }
             return;
         };
         self.clips.pop();
-        self.out.commands.push(RenderCommand::ClipPop);
+        self.out.ir.push_op(RenderOp::ClipPop);
         let Some(max) = node.max_scroll else { return };
         let offset = self.input.scroll.of(node);
         let thickness = match self.input.metrics {
@@ -346,15 +387,26 @@ impl<'a> Painter<'a> {
         } * self.k;
         let shift = self.shift[i];
         let thumb = self.named(&node.id, "thing.scrollbar.thumb");
+        let (pw, ph) = (padding.w.max(0.0), padding.h.max(0.0));
         if max.1 > 0.0 {
-            let (y, h) = thumb_span(padding.y, padding.h, max.1, offset.1);
-            let rect = self.logical(Rect { x: padding.x + padding.w - thickness, y, w: thickness, h }, shift);
-            self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb.clone() });
+            let (y, h) = thumb_span(padding.y, ph, max.1, offset.1);
+            let rect = self.logical(Rect { x: padding.x + pw - thickness, y, w: thickness, h }, shift);
+            self.out.ir.push_op(RenderOp::FillRect {
+                rect,
+                radii: CornerRadii::ZERO,
+                fill: FillPaint::Solid(thumb),
+                shadow: None,
+            });
         }
         if max.0 > 0.0 {
-            let (x, w) = thumb_span(padding.x, padding.w, max.0, offset.0);
-            let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
-            self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb });
+            let (x, w) = thumb_span(padding.x, pw, max.0, offset.0);
+            let rect = self.logical(Rect { x, y: padding.y + ph - thickness, w, h: thickness }, shift);
+            self.out.ir.push_op(RenderOp::FillRect {
+                rect,
+                radii: CornerRadii::ZERO,
+                fill: FillPaint::Solid(thumb),
+                shadow: None,
+            });
         }
     }
 }

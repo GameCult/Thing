@@ -183,7 +183,7 @@ pub struct ThemeToken {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, CultSlots)]
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
 pub struct Rgba {
     #[cultcache(key = 0)]
     pub r: u8,

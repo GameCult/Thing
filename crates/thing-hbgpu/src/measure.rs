@@ -16,8 +16,8 @@ use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    FaceId, FontAxis, FontError, FontFeature, FontMetrics, FontTag, HbFontStore, QuantizedAxes,
-    ShapedGlyph, TextDir,
+    merge_axes, FaceId, FontAxis, FontError, FontFeature, FontMetrics, FontTag, HbFontStore,
+    QuantizedAxes, ShapedGlyph, TextDir,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,10 +161,19 @@ struct RegisteredFont {
     axes: Vec<FontAxis>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct ResolvedStyle {
+    font: FontId,
+    size: f32,
+    axes: Vec<FontAxis>,
+    features: Vec<FontFeature>,
+}
+
 pub struct HbGpuMeasure {
     store: HbFontStore,
     fonts: Vec<RegisteredFont>,
-    styles: BTreeMap<String, (FontId, f32)>,
+    styles: BTreeMap<String, ResolvedStyle>,
+    theme_errors: Vec<(String, FontError)>,
     fallback: FontFallbackChain,
     shape_scratch: Vec<ShapedGlyph>,
 }
@@ -181,11 +190,16 @@ impl HbGpuMeasure {
             store: HbFontStore::new(),
             fonts: Vec::new(),
             styles: BTreeMap::new(),
+            theme_errors: Vec::new(),
             fallback: FontFallbackChain::new(),
             shape_scratch: Vec::new(),
         };
         measure.set_theme(&Theme::std());
         measure
+    }
+
+    pub fn theme_errors(&self) -> &[(String, FontError)] {
+        &self.theme_errors
     }
 
     pub fn register_face(&mut self, bytes: &[u8], face_index: u32) -> Result<FaceId, FontError> {
@@ -262,16 +276,20 @@ impl HbGpuMeasure {
         self.shape_paragraph_inner(req, false, true)
     }
 
-    fn resolve_style(&self, token: &str) -> (FontId, f32) {
-        self.styles.get(token).copied().unwrap_or((FontId(0), 16.0))
+    fn resolve_style(&self, token: &str) -> Option<&ResolvedStyle> {
+        self.styles.get(token)
     }
 
     fn line_height(&mut self, style_token: &str) -> f32 {
-        let (font_id, font_size) = self.resolve_style(style_token);
-        if let Some(reg) = self.fonts.get(font_id.0 as usize).cloned()
-            && let Ok(metrics) = self.font_line_metrics(reg.face, &reg.axes, font_size)
-        {
-            return metrics.line_height;
+        let (font_id, font_size, style_axes) = match self.resolve_style(style_token) {
+            Some(s) => (s.font, s.size, s.axes.clone()),
+            None => (FontId(0), 16.0, Vec::new()),
+        };
+        if let Some(reg) = self.fonts.get(font_id.0 as usize).cloned() {
+            let merged_axes = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
+            if let Ok(metrics) = self.font_line_metrics(reg.face, &merged_axes, font_size) {
+                return metrics.line_height;
+            }
         }
         font_size
     }
@@ -714,7 +732,10 @@ impl HbGpuMeasure {
     ) -> ((f32, f32), Vec<TextLine>) {
         let collect_lines = collect.is_some();
         let geometry = collect.unwrap_or(false);
-        let (font_id, font_size) = self.resolve_style(style_token);
+        let (font_id, font_size, style_axes, style_features) = match self.resolve_style(style_token) {
+            Some(s) => (s.font, s.size, s.axes.clone(), s.features.clone()),
+            None => (FontId(0), 16.0, Vec::new(), Vec::new()),
+        };
         let cap = max_lines.map_or(usize::MAX, |n| n as usize);
         let Some(reg) = self.fonts.get(font_id.0 as usize).cloned() else {
             let boundaries = (collect_lines && geometry).then(|| {
@@ -743,12 +764,13 @@ impl HbGpuMeasure {
             None
         };
 
+        let merged_axes = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
         let spans = [RichSpan {
             text,
             face: reg.face,
             size_px: font_size,
-            axes: &reg.axes,
-            features: &[],
+            axes: &merged_axes,
+            features: &style_features,
         }];
         let req = ShapeParagraph {
             spans: &spans,
@@ -814,6 +836,7 @@ impl HbGpuMeasure {
 impl Measure for HbGpuMeasure {
     fn set_theme(&mut self, theme: &Theme) {
         self.styles.clear();
+        self.theme_errors.clear();
         for (token, style) in &theme.text {
             let font = style.font.unwrap_or(FontId(0));
             let size = if style.size.is_finite() && style.size > 0.0 {
@@ -821,7 +844,28 @@ impl Measure for HbGpuMeasure {
             } else {
                 16.0
             };
-            self.styles.insert(token.clone(), (font, size));
+            let axes = match QuantizedAxes::from_axes(&style.axes) {
+                Ok(qa) => qa.to_font_axes(),
+                Err(err) => {
+                    self.theme_errors.push((token.clone(), err));
+                    Vec::new()
+                }
+            };
+            let features = if style.features.iter().all(|f| f.start <= f.end) {
+                style.features.clone()
+            } else {
+                self.theme_errors.push((token.clone(), FontError::InvalidFeature));
+                Vec::new()
+            };
+            self.styles.insert(
+                token.clone(),
+                ResolvedStyle {
+                    font,
+                    size,
+                    axes,
+                    features,
+                },
+            );
         }
     }
 

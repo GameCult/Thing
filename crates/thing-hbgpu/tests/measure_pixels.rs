@@ -18,14 +18,14 @@ use thing_core::layout::{
     TextLayout, TextRequest,
 };
 use thing_core::port::{Address, Ledger, StateValue};
-use thing_core::render::RenderCommand;
+use thing_core::render::{RenderOp, TextRunRef};
 use thing_core::resolve::{resolve, Limits};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_hbgpu::{
-    FontAxis, FontError, FontFallbackChain, FontFeature, FontTag, HbGpuMeasure, RichSpan,
-    ShapeParagraph, TextDir,
+    merge_axes, FontAxis, FontError, FontFallbackChain, FontFeature, FontTag, HbGpuMeasure,
+    RichSpan, ShapeParagraph, TextDir,
 };
 use thing_testkit::build::{
     boxed, command, common, count, edges, lit_bool, lit_text, nid, path, plain_paint, px,
@@ -114,15 +114,15 @@ fn variation_axes_change_advances() {
     theme.text.get_mut("body").unwrap().font = Some(light);
     theme.text.insert(
         "heavy".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(heavy), size: 16.0, cells: CellStyle::default() },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(heavy), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "condensed".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(condensed), size: 16.0, cells: CellStyle::default() },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(condensed), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "slanted".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(slanted), size: 16.0, cells: CellStyle::default() },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(slanted), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     m.set_theme(&theme);
 
@@ -340,8 +340,8 @@ fn measure_agrees_with_text_and_controls() {
     assert!((min_capped.0 - word_w.0).abs() < 1e-3);
 
     let mut bad_theme = Theme::std();
-    bad_theme.text.insert("zero".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: 0.0, cells: CellStyle::default() });
-    bad_theme.text.insert("nan".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: f32::NAN, cells: CellStyle::default() });
+    bad_theme.text.insert("zero".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: 0.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("nan".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: f32::NAN, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
     m.set_theme(&bad_theme);
     let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, geometry: false }, 100.0);
     let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, geometry: false }, 100.0);
@@ -529,10 +529,13 @@ fn core_frame_and_set_theme_round_trip() {
         Ports { state: &mut state, ids: &mut SeqIds::new() },
     );
     let text_cmds1: Vec<_> = out1
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Glyphs { font, size, glyphs }, color, .. } => Some((*font, *size, glyphs.len(), color.clone())),
+            RenderOp::Text { run: TextRunRef::Glyphs { font, size, glyphs, .. }, color, .. } => {
+                Some((*font, *size, out1.ir.glyphs(*glyphs).unwrap().len(), *color))
+            }
             _ => None,
         })
         .collect();
@@ -545,7 +548,7 @@ fn core_frame_and_set_theme_round_trip() {
     let custom_color = Rgba { r: 0x11, g: 0x22, b: 0x33, a: 0xff };
     theme.text.insert(
         "body".to_string(),
-        TextStyle { color: custom_color.clone(), font: Some(f1), size: 22.0, cells: CellStyle::default() },
+        TextStyle { color: custom_color, font: Some(f1), size: 22.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     core.set_theme(theme);
 
@@ -554,10 +557,13 @@ fn core_frame_and_set_theme_round_trip() {
         Ports { state: &mut state, ids: &mut SeqIds::new() },
     );
     let text_cmds2: Vec<_> = out2
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Glyphs { font, size, glyphs }, color, .. } => Some((*font, *size, glyphs.len(), color.clone())),
+            RenderOp::Text { run: TextRunRef::Glyphs { font, size, glyphs, .. }, color, .. } => {
+                Some((*font, *size, out2.ir.glyphs(*glyphs).unwrap().len(), *color))
+            }
             _ => None,
         })
         .collect();
@@ -645,16 +651,17 @@ fn controls_and_text_never_clip_under_device_rounding() {
                     Ports { state: &mut state, ids: &mut SeqIds::new() },
                 );
                 assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
-                let text_count = out.commands.iter().filter(|c| matches!(c, RenderCommand::Text { .. })).count();
+                let text_count = out.ir.ops.iter().filter(|c| matches!(c, RenderOp::Text { .. })).count();
                 // 2 lines (Leaf::Text) + 1 (single TextInput) + 3 (multiline TextInput) + 1 (Select) = 7.
-                assert_eq!(text_count, 7, "font={font_label} size={size} scale={scale} clipped text: {:?}", out.commands);
+                assert_eq!(text_count, 7, "font={font_label} size={size} scale={scale} clipped text: {:?}", out.ir.ops);
 
                 if size >= 28.0 {
                     let stroke_heights: Vec<f32> = out
-                        .commands
+                        .ir
+                        .ops
                         .iter()
                         .filter_map(|c| match c {
-                            RenderCommand::StrokeRect { rect, .. } => Some(rect.h),
+                            RenderOp::StrokeRect { rect, .. } => Some(rect.h),
                             _ => None,
                         })
                         .collect();
@@ -963,11 +970,12 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                 // 1 (btn-wrap) + 1 (btn-max1) + 1 (wrap-box) + 1 (text-max1)
                 // + 1 (single-in) + 3 (multi-in) + 1 (pick) = 9
                 let texts: Vec<_> = out
-                    .commands
+                    .ir
+                    .ops
                     .iter()
                     .filter_map(|c| match c {
-                        RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
-                            Some((*origin, glyphs.len()))
+                        RenderOp::Text { origin, run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                            Some((*origin, out.ir.glyphs(*glyphs).unwrap().len()))
                         }
                         _ => None,
                     })
@@ -989,10 +997,11 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
 
                 // StrokeRects in paint order: btn-wrap (0), btn-max1 (1), wrap-box (2), single-in (3), multi-in (4), pick (5).
                 let strokes: Vec<_> = out
-                    .commands
+                    .ir
+                    .ops
                     .iter()
                     .filter_map(|c| match c {
-                        RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+                        RenderOp::StrokeRect { rect, .. } => Some(*rect),
                         _ => None,
                     })
                     .collect();
@@ -1187,25 +1196,29 @@ fn textinput_height_respects_larger_placeholder_style() {
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let text_cmds: Vec<_> = out
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Glyphs { size, glyphs, .. }, .. } => Some((*size, glyphs.len())),
+            RenderOp::Text { run: TextRunRef::Glyphs { size, glyphs, .. }, .. } => {
+                Some((*size, out.ir.glyphs(*glyphs).unwrap().len()))
+            }
             _ => None,
         })
         .collect();
     // 1 single-line placeholder + 3 multiline placeholder lines = 4 Text commands, all at 24.0px.
-    assert_eq!(text_cmds.len(), 4, "placeholder clipped: {:?}", out.commands);
+    assert_eq!(text_cmds.len(), 4, "placeholder clipped: {:?}", out.ir.ops);
     for (sz, count) in text_cmds {
         assert_eq!(sz, 24.0);
         assert!(count > 0);
     }
 
     let strokes: Vec<f32> = out
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::StrokeRect { rect, .. } => Some(rect.h),
+            RenderOp::StrokeRect { rect, .. } => Some(rect.h),
             _ => None,
         })
         .collect();
@@ -1920,4 +1933,135 @@ fn leading_u3001_before_hiragana_keeps_single_script_run() {
     assert_eq!(mixed.lines[0].runs.len(), 2);
     assert_eq!(mixed.lines[0].runs[0].source, (0, 5));
     assert_eq!(mixed.lines[0].runs[1].source, (5, 11));
+}
+
+#[test]
+fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallback() {
+    let base = [
+        FontAxis { tag: FontTag::WGHT, value: 700.0 },
+        FontAxis { tag: FontTag::WDTH, value: 100.0 },
+        FontAxis { tag: FontTag::SLNT, value: 0.0 },
+    ];
+    let overrides = [FontAxis { tag: FontTag::SLNT, value: -10.0 }];
+    let merged = merge_axes(&base, &overrides).unwrap();
+    assert!(merged.contains(&FontAxis { tag: FontTag::WGHT, value: 700.0 }));
+    assert!(merged.contains(&FontAxis { tag: FontTag::WDTH, value: 100.0 }));
+    assert!(merged.contains(&FontAxis { tag: FontTag::SLNT, value: -10.0 }));
+    assert_eq!(
+        merge_axes(&base, &[FontAxis { tag: FontTag::SLNT, value: f32::NAN }]),
+        Err(FontError::InvalidAxis)
+    );
+
+    let var = font_bytes("UbuntuSans[wdth,wght].ttf");
+    let mut m = HbGpuMeasure::new();
+    let light = m.register_font(var.clone(), 200.0, 100.0, 0.0).unwrap();
+    let heavy_reg = m.register_font(var, 800.0, 100.0, 0.0).unwrap();
+
+    // Overriding WGHT via TextStyle on a light registered font matches the heavy registered font,
+    // while overriding SLNT on a wght=700 font preserves wght=700 across shaping & line_height.
+    let mut theme = Theme::std();
+    theme.text.insert(
+        "light_base".into(),
+        TextStyle {
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            font: Some(light),
+            size: 16.0,
+            cells: CellStyle::default(),
+            axes: vec![],
+            features: vec![],
+            palette: None,
+            shadow: None,
+        },
+    );
+    theme.text.insert(
+        "light_plus_slnt".into(),
+        TextStyle {
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            font: Some(heavy_reg),
+            size: 16.0,
+            cells: CellStyle::default(),
+            axes: vec![FontAxis { tag: FontTag::SLNT, value: -8.0 }],
+            features: vec![],
+            palette: None,
+            shadow: None,
+        },
+    );
+    theme.text.insert(
+        "heavy_direct".into(),
+        TextStyle {
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            font: Some(heavy_reg),
+            size: 16.0,
+            cells: CellStyle::default(),
+            axes: vec![],
+            features: vec![],
+            palette: None,
+            shadow: None,
+        },
+    );
+    m.set_theme(&theme);
+    assert!(m.theme_errors().is_empty());
+
+    let node = NodeId::new("n");
+    let sample = "MMMMMM wwwwww";
+    let w_light = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_base", wrap: false, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    ).0;
+    let w_heavy_slnt = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_plus_slnt", wrap: false, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    ).0;
+    let w_heavy_direct = m.measure(
+        &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "heavy_direct", wrap: false, max_lines: None },
+        Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+    ).0;
+    assert!(w_heavy_slnt > w_light, "overriding SLNT must preserve registered wght=800 ({w_heavy_slnt} vs {w_light})");
+    assert!((w_heavy_slnt - w_heavy_direct).abs() < 1e-3);
+
+    // Invalid axis and feature range record errors in theme_errors and fall back so text still shapes.
+    let mut bad_theme = Theme::std();
+    bad_theme.text.insert(
+        "bad_axis".into(),
+        TextStyle {
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            font: Some(light),
+            size: 16.0,
+            cells: CellStyle::default(),
+            axes: vec![FontAxis { tag: FontTag::WGHT, value: f32::NAN }],
+            features: vec![],
+            palette: None,
+            shadow: None,
+        },
+    );
+    bad_theme.text.insert(
+        "bad_feat".into(),
+        TextStyle {
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            font: Some(light),
+            size: 16.0,
+            cells: CellStyle::default(),
+            axes: vec![],
+            features: vec![FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: 2 }],
+            palette: None,
+            shadow: None,
+        },
+    );
+    m.set_theme(&bad_theme);
+    assert_eq!(
+        m.theme_errors(),
+        &[
+            ("bad_axis".to_string(), FontError::InvalidAxis),
+            ("bad_feat".to_string(), FontError::InvalidFeature),
+        ]
+    );
+
+    let laid_axis = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_axis", wrap: false, max_lines: None, geometry: false }, 200.0);
+    let laid_feat = m.text(&TextRequest { node: &node, text: "Hello", style_token: "bad_feat", wrap: false, max_lines: None, geometry: false }, 200.0);
+    assert!(!laid_axis.lines.is_empty());
+    assert!(!laid_feat.lines.is_empty());
+
+    // Subsequent clean set_theme clears theme_errors.
+    m.set_theme(&theme);
+    assert!(m.theme_errors().is_empty());
 }

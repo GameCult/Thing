@@ -12,9 +12,9 @@ use thing_contract::{CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{CellStyle, FontId, Metrics, Run};
+use thing_core::layout::{CellStyle, FontId, Metrics};
 use thing_core::port::{Address, IdSource};
-use thing_core::render::RenderCommand;
+use thing_core::render::{CornerRadii, FillPaint, RenderIr, RenderOp, TextRunRef, validate};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
@@ -679,6 +679,190 @@ impl ThingHost {
         }
     }
 
+    pub(crate) fn lower_ir_v1(&mut self, ir: &RenderIr) -> Result<(), FfiError> {
+        validate(ir).map_err(|err| FfiError::Internal(format!("invalid RenderIr: {err}")))?;
+        self.commands.clear();
+        self.glyphs.clear();
+        self.points.clear();
+
+        let fill_color = |fill: FillPaint| -> Result<Rgba, FfiError> {
+            match fill {
+                FillPaint::Solid(color) => Ok(color),
+                FillPaint::Gradient(idx) => ir
+                    .gradient(idx)
+                    .and_then(|g| ir.stops(g.stops))
+                    .and_then(|stops| stops.first())
+                    .map(|stop| stop.color)
+                    .ok_or_else(|| FfiError::Internal("missing gradient stop".into())),
+            }
+        };
+
+        let uniform_radius = |radii: CornerRadii, op: &str| -> Result<f32, FfiError> {
+            if !radii.is_uniform() {
+                return Err(FfiError::Internal(format!(
+                    "non-uniform CornerRadii unsupported in ABI v1 ({op})"
+                )));
+            }
+            Ok(radii.tl)
+        };
+
+        for &op in &ir.ops {
+            let packed = match op {
+                RenderOp::FillRect { rect, radii, fill, shadow: _ } => {
+                    let radius = uniform_radius(radii, "FillRect")?;
+                    let color = fill_color(fill)?;
+                    ThingCmd {
+                        kind: THING_CMD_FILL_RECT,
+                        color: rgba_to_ffi(color),
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        radius_or_size: radius,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::StrokeRect { rect, radii, width, fill, shadow: _ } => {
+                    let radius = uniform_radius(radii, "StrokeRect")?;
+                    let color = fill_color(fill)?;
+                    ThingCmd {
+                        kind: THING_CMD_STROKE_RECT,
+                        color: rgba_to_ffi(color),
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        radius_or_size: radius,
+                        stroke_width: width,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::Text { origin, run, color, shadow: _ } => match run {
+                    TextRunRef::Glyphs { font, size, glyphs, axes: _, palette: _ } => {
+                        let glyphs = ir
+                            .glyphs(glyphs)
+                            .ok_or_else(|| FfiError::Internal("invalid glyph span".into()))?;
+                        let len1 = u32_len(glyphs.len())?;
+                        let off1 = if len1 == 0 { 0 } else { u32_len(self.glyphs.len())? };
+                        self.glyphs.extend(glyphs.iter().map(|g| ThingGlyph { id: g.id, x: g.x, y: g.y }));
+                        ThingCmd {
+                            kind: THING_CMD_TEXT,
+                            color: rgba_to_ffi(color),
+                            x: origin.0,
+                            y: origin.1,
+                            radius_or_size: size,
+                            off1,
+                            len1,
+                            off2: font.0,
+                            ..ThingCmd::default()
+                        }
+                    }
+                    TextRunRef::Cells { .. } => {
+                        return Err(FfiError::Internal("unexpected cell text run in Pixels host".into()));
+                    }
+                },
+                RenderOp::Image { rect, uri, alt } => {
+                    let uri = ir
+                        .str(uri)
+                        .ok_or_else(|| FfiError::Internal("invalid image uri span".into()))?;
+                    let alt = ir
+                        .str(alt)
+                        .ok_or_else(|| FfiError::Internal("invalid image alt span".into()))?;
+                    let s1 = push_str(&mut self.bytes, uri)?;
+                    let s2 = push_str(&mut self.bytes, alt)?;
+                    ThingCmd {
+                        kind: THING_CMD_IMAGE,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        off1: s1.off,
+                        len1: s1.len,
+                        off2: s2.off,
+                        len2: s2.len,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::ClipPush { rect, radii } => {
+                    let radius = uniform_radius(radii, "ClipPush")?;
+                    ThingCmd {
+                        kind: THING_CMD_CLIP_PUSH,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        radius_or_size: radius,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::ClipPop => ThingCmd { kind: THING_CMD_CLIP_POP, ..ThingCmd::default() },
+                RenderOp::Polyline { points, width, cap: _, join: _, color } => {
+                    let points = ir
+                        .points(points)
+                        .ok_or_else(|| FfiError::Internal("invalid polyline points span".into()))?;
+                    let len1 = u32_len(points.len())?;
+                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
+                    self.points.extend(points.iter().map(|&(x, y)| ThingPoint { x, y }));
+                    ThingCmd {
+                        kind: THING_CMD_POLYLINE,
+                        color: rgba_to_ffi(color),
+                        stroke_width: width,
+                        off1,
+                        len1,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::Polygon { points, fill } => {
+                    let points = ir
+                        .points(points)
+                        .ok_or_else(|| FfiError::Internal("invalid polygon points span".into()))?;
+                    let color = fill_color(fill)?;
+                    let len1 = u32_len(points.len())?;
+                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
+                    self.points.extend(points.iter().map(|&(x, y)| ThingPoint { x, y }));
+                    ThingCmd {
+                        kind: THING_CMD_POLYGON,
+                        color: rgba_to_ffi(color),
+                        off1,
+                        len1,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::Embed { rect, slot_kind, slot_id } => {
+                    let slot_kind = ir
+                        .str(slot_kind)
+                        .ok_or_else(|| FfiError::Internal("invalid embed slot_kind span".into()))?;
+                    let slot_id = ir
+                        .str(slot_id)
+                        .ok_or_else(|| FfiError::Internal("invalid embed slot_id span".into()))?;
+                    let s1 = push_str(&mut self.bytes, slot_kind)?;
+                    let s2 = push_str(&mut self.bytes, slot_id)?;
+                    ThingCmd {
+                        kind: THING_CMD_EMBED,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                        off1: s1.off,
+                        len1: s1.len,
+                        off2: s2.off,
+                        len2: s2.len,
+                        ..ThingCmd::default()
+                    }
+                }
+                RenderOp::Path { .. }
+                | RenderOp::TransformPush { .. }
+                | RenderOp::TransformPop
+                | RenderOp::OpacityPush { .. }
+                | RenderOp::OpacityPop => {
+                    return Err(FfiError::Internal("v2 RenderOp unsupported in ABI v1".into()));
+                }
+            };
+            self.commands.push(packed);
+        }
+        Ok(())
+    }
+
     fn run_frame(&mut self, now_ms: i64, viewport_w: f32, viewport_h: f32, scale: f32) -> Result<*const ThingFrameView, FfiError> {
         if !viewport_w.is_finite() || !viewport_h.is_finite() || !scale.is_finite() {
             return Err(FfiError::InvalidArg("viewport and scale must be finite".into()));
@@ -703,120 +887,7 @@ impl ThingHost {
         );
         let hints = self.core.host_hints(None);
 
-        for cmd in output.commands {
-            let packed = match cmd {
-                RenderCommand::FillRect { rect, radius, color } => ThingCmd {
-                    kind: THING_CMD_FILL_RECT,
-                    color: rgba_to_ffi(color),
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                    radius_or_size: radius,
-                    ..ThingCmd::default()
-                },
-                RenderCommand::StrokeRect { rect, radius, width, color } => ThingCmd {
-                    kind: THING_CMD_STROKE_RECT,
-                    color: rgba_to_ffi(color),
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                    radius_or_size: radius,
-                    stroke_width: width,
-                    ..ThingCmd::default()
-                },
-                RenderCommand::Text { origin, run, color } => match run {
-                    Run::Glyphs { font, size, glyphs } => {
-                        let len1 = u32_len(glyphs.len())?;
-                        let off1 = if len1 == 0 { 0 } else { u32_len(self.glyphs.len())? };
-                        self.glyphs.extend(glyphs.into_iter().map(|g| ThingGlyph { id: g.id, x: g.x, y: g.y }));
-                        ThingCmd {
-                            kind: THING_CMD_TEXT,
-                            color: rgba_to_ffi(color),
-                            x: origin.0,
-                            y: origin.1,
-                            radius_or_size: size,
-                            off1,
-                            len1,
-                            off2: font.0,
-                            ..ThingCmd::default()
-                        }
-                    }
-                    Run::Cells { .. } => {
-                        return Err(FfiError::Internal("unexpected cell text run in Pixels host".into()));
-                    }
-                },
-                RenderCommand::Image { rect, uri, alt } => {
-                    let s1 = push_str(&mut self.bytes, &uri)?;
-                    let s2 = push_str(&mut self.bytes, &alt)?;
-                    ThingCmd {
-                        kind: THING_CMD_IMAGE,
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        off1: s1.off,
-                        len1: s1.len,
-                        off2: s2.off,
-                        len2: s2.len,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderCommand::ClipPush { rect, radius } => ThingCmd {
-                    kind: THING_CMD_CLIP_PUSH,
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                    radius_or_size: radius,
-                    ..ThingCmd::default()
-                },
-                RenderCommand::ClipPop => ThingCmd { kind: THING_CMD_CLIP_POP, ..ThingCmd::default() },
-                RenderCommand::Polyline { points, width, color } => {
-                    let len1 = u32_len(points.len())?;
-                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
-                    self.points.extend(points.into_iter().map(|(x, y)| ThingPoint { x, y }));
-                    ThingCmd {
-                        kind: THING_CMD_POLYLINE,
-                        color: rgba_to_ffi(color),
-                        stroke_width: width,
-                        off1,
-                        len1,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderCommand::Polygon { points, color } => {
-                    let len1 = u32_len(points.len())?;
-                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
-                    self.points.extend(points.into_iter().map(|(x, y)| ThingPoint { x, y }));
-                    ThingCmd {
-                        kind: THING_CMD_POLYGON,
-                        color: rgba_to_ffi(color),
-                        off1,
-                        len1,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderCommand::Embed { rect, slot_kind, slot_id } => {
-                    let s1 = push_str(&mut self.bytes, &slot_kind)?;
-                    let s2 = push_str(&mut self.bytes, &slot_id)?;
-                    ThingCmd {
-                        kind: THING_CMD_EMBED,
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        off1: s1.off,
-                        len1: s1.len,
-                        off2: s2.off,
-                        len2: s2.len,
-                        ..ThingCmd::default()
-                    }
-                }
-            };
-            self.commands.push(packed);
-        }
+        self.lower_ir_v1(&output.ir)?;
 
         for inv in &output.outbound {
             let off = u32_len(self.bytes.len())?;
@@ -1081,6 +1152,10 @@ pub unsafe extern "C" fn thing_host_set_theme(
                         italic: s.italic != 0,
                         underline: s.underline != 0,
                     },
+                    axes: Vec::new(),
+                    features: Vec::new(),
+                    palette: None,
+                    shadow: None,
                 },
             );
         }
@@ -1509,6 +1584,117 @@ mod tests {
         for (c, expected) in codes {
             assert_eq!(diag_code(c), expected);
         }
+    }
+
+    #[test]
+    fn lower_ir_v1_bridges_v1_ops_and_rejects_v2_and_non_uniform_radii() {
+        use thing_core::layout::{FontAxis, FontTag, Glyph, Rect};
+        use thing_core::render::{
+            Affine2D, DropShadow, Gradient, GradientKind, GradientStop, IrSpan, PathOp,
+            StrokeCap, StrokeJoin,
+        };
+        use thing_core::text::CellText;
+
+        let rect = Rect { x: 1.0, y: 2.0, w: 20.0, h: 10.0 };
+        let c0 = Rgba { r: 10, g: 20, b: 30, a: 255 };
+        let c1 = Rgba { r: 40, g: 50, b: 60, a: 255 };
+
+        // Happy path: uniform radii, Gradient first-stop downgrade, DropShadow/axes/palette/cap/join ignored, bytes preserved.
+        let mut host = ThingHost::new("test".into(), 1000);
+        host.bytes.extend_from_slice(b"keep");
+        let mut ir = RenderIr::default();
+        let shadow = ir.push_shadow(DropShadow { offset: (2.0, 2.0), blur_px: 4.0, color: c1 });
+        let stops = ir.push_stops(&[
+            GradientStop { offset: 0.0, color: c0 },
+            GradientStop { offset: 1.0, color: c1 },
+        ]);
+        let grad = ir.push_gradient(Gradient {
+            kind: GradientKind::Linear { start: (0.0, 0.0), end: (10.0, 0.0) },
+            stops,
+        });
+        let glyphs = ir.push_glyphs(&[Glyph { id: 65, x: 1.0, y: 2.0 }]);
+        let axes = ir.push_axes(&[FontAxis { tag: FontTag::WGHT, value: 700.0 }]);
+        let pts = ir.push_points(&[(0.0, 0.0), (5.0, 5.0), (10.0, 0.0)]);
+        let uri = ir.push_str("asset://x");
+        let alt = ir.push_str("alt");
+
+        ir.push_op(RenderOp::ClipPush { rect, radii: CornerRadii::uniform(3.0) });
+        ir.push_op(RenderOp::FillRect { rect, radii: CornerRadii::uniform(2.0), fill: FillPaint::Gradient(grad), shadow: Some(shadow) });
+        ir.push_op(RenderOp::StrokeRect { rect, radii: CornerRadii::uniform(1.0), width: 2.0, fill: FillPaint::Gradient(grad), shadow: Some(shadow) });
+        ir.push_op(RenderOp::Text {
+            origin: (3.0, 4.0),
+            run: TextRunRef::Glyphs { font: FontId(1), size: 14.0, glyphs, axes, palette: Some(0) },
+            color: c1,
+            shadow: Some(shadow),
+        });
+        ir.push_op(RenderOp::Polyline { points: pts, width: 1.5, cap: StrokeCap::Round, join: StrokeJoin::Bevel, color: c0 });
+        ir.push_op(RenderOp::Polygon { points: pts, fill: FillPaint::Gradient(grad) });
+        ir.push_op(RenderOp::Image { rect, uri, alt });
+        ir.push_op(RenderOp::ClipPop);
+
+        host.lower_ir_v1(&ir).unwrap();
+        assert_eq!(&host.bytes[..4], b"keep", "lower_ir_v1 must not clear self.bytes");
+        assert_eq!(host.commands.len(), 8);
+        assert_eq!(host.commands[1].kind, THING_CMD_FILL_RECT);
+        assert_eq!(host.commands[1].color, rgba_to_ffi(c0));
+        assert_eq!(host.commands[1].radius_or_size, 2.0);
+        assert_eq!(host.commands[2].kind, THING_CMD_STROKE_RECT);
+        assert_eq!(host.commands[2].color, rgba_to_ffi(c0));
+        assert_eq!(host.commands[3].kind, THING_CMD_TEXT);
+        assert_eq!(host.commands[3].len1, 1);
+        assert_eq!(host.commands[5].kind, THING_CMD_POLYGON);
+        assert_eq!(host.commands[5].color, rgba_to_ffi(c0));
+
+        // Reject all 5 v2 ops.
+        let v2_cases: Vec<Vec<RenderOp>> = vec![
+            vec![RenderOp::Path { origin: (0.0, 0.0), ops: IrSpan::EMPTY, cache_key: None, fill: Some(FillPaint::Solid(c0)), stroke: None, shadow: None }],
+            vec![RenderOp::TransformPush { matrix: Affine2D::IDENTITY }, RenderOp::TransformPop],
+            vec![RenderOp::OpacityPush { alpha: 0.5 }, RenderOp::OpacityPop],
+        ];
+        for ops in v2_cases {
+            let mut bad = RenderIr { ops, ..RenderIr::default() };
+            let _ = &mut bad;
+            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
+        }
+        // Also test TransformPop / OpacityPop individually (fail validate or v2 rejection).
+        for pop_op in [RenderOp::TransformPop, RenderOp::OpacityPop] {
+            let bad = RenderIr { ops: vec![pop_op], ..RenderIr::default() };
+            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
+        }
+        // Also Path with non-empty ops.
+        let mut path_ir = RenderIr::default();
+        let path_ops = path_ir.push_path_ops(&[PathOp::MoveTo { x: 0.0, y: 0.0 }]);
+        path_ir.push_op(RenderOp::Path { origin: (0.0, 0.0), ops: path_ops, cache_key: None, fill: Some(FillPaint::Solid(c0)), stroke: None, shadow: None });
+        assert!(matches!(host.lower_ir_v1(&path_ir), Err(FfiError::Internal(_))));
+
+        // Reject non-uniform CornerRadii on FillRect, StrokeRect, ClipPush.
+        let asym = CornerRadii { tl: 1.0, tr: 2.0, br: 1.0, bl: 1.0 };
+        for asym_ops in [
+            vec![RenderOp::FillRect { rect, radii: asym, fill: FillPaint::Solid(c0), shadow: None }],
+            vec![RenderOp::StrokeRect { rect, radii: asym, width: 1.0, fill: FillPaint::Solid(c0), shadow: None }],
+            vec![RenderOp::ClipPush { rect, radii: asym }, RenderOp::ClipPop],
+        ] {
+            let bad = RenderIr { ops: asym_ops, ..RenderIr::default() };
+            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
+        }
+
+        // Reject invalid RenderIr (e.g. out-of-bounds span).
+        let invalid_ir = RenderIr {
+            ops: vec![RenderOp::Image { rect, uri: IrSpan::new(5, 1), alt: IrSpan::EMPTY }],
+            ..RenderIr::default()
+        };
+        assert!(matches!(host.lower_ir_v1(&invalid_ir), Err(FfiError::Internal(_))));
+
+        // Reject TextRunRef::Cells.
+        let mut cells_ir = RenderIr::default();
+        let ct = cells_ir.push_cell_text(CellText::new("hi"));
+        cells_ir.push_op(RenderOp::Text {
+            origin: (0.0, 0.0),
+            run: TextRunRef::Cells { text: ct, style: CellStyle::default() },
+            color: c0,
+            shadow: None,
+        });
+        assert!(matches!(host.lower_ir_v1(&cells_ir), Err(FfiError::Internal(_))));
     }
 }
 

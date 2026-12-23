@@ -128,7 +128,7 @@ fn with_overlay_splices_for_layout_and_render_without_mutating_binder_or_resolve
     let input = RenderInput { scale: 1.0, metrics: Metrics::Pixels, viewport: (400.0, 300.0), scroll: &scroll, theme: &theme, session: Session::EMPTY };
     let rendered = render(&spliced, &laid, &input, &mut measure);
     assert!(rendered.diagnostics.is_empty(), "{:?}", rendered.diagnostics);
-    assert!(balanced(&rendered.commands));
+    assert!(balanced(&rendered.ir));
 
     for id in ["pick/session/0", "pick/session/1", "pick/session/2", "pick/session/3"] {
         let laid_node = laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap_or_else(|| panic!("missing laid {id}"));

@@ -7,7 +7,7 @@ use thing_core::bind::Binder;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextDir, TextRequest, layout};
 use thing_core::port::Ledger;
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -139,12 +139,13 @@ fn placed_node<'a>(placed: &'a [Placed], id: &str) -> &'a Placed {
 }
 
 fn fill_rects_of(output: &FrameOutput, token: &str) -> Vec<Rect> {
-    let color = Theme::std().colors[token].clone();
+    let color = Theme::std().colors[token];
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -562,12 +563,13 @@ fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
     );
     // Also verify Text render origin shifted left by view.0 > 0.
     let text_origin = out_home
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::Text { origin, .. } => Some(*origin),
+            RenderOp::Text { origin, .. } => Some(*origin),
             _ => None,
         })
-        .expect("Text command");
+        .expect("Text op");
     assert!(text_origin.0 < content.x, "expected view.0 > 0 horizontal scroll, got origin {text_origin:?} vs content {content:?}");
 }

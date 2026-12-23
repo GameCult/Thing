@@ -10,9 +10,9 @@ use thing_core::bind::Binder;
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::Ledger;
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, balanced, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, TextRunRef, balanced, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -126,15 +126,22 @@ impl Host {
 
 fn drawn_texts(output: &FrameOutput) -> Vec<(f32, f32, String)> {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
-                let s: String = glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect();
+            RenderOp::Text { origin, run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                let s: String = output
+                    .ir
+                    .glyphs(*glyphs)
+                    .unwrap()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.id))
+                    .collect();
                 Some((origin.0, origin.1, s))
             }
-            RenderCommand::Text { origin, run: Run::Cells { text, .. }, .. } => {
-                Some((origin.0, origin.1, text.as_str().to_string()))
+            RenderOp::Text { origin, run: TextRunRef::Cells { text, .. }, .. } => {
+                Some((origin.0, origin.1, output.ir.cell_text(*text).unwrap().as_str().to_string()))
             }
             _ => None,
         })
@@ -144,10 +151,11 @@ fn drawn_texts(output: &FrameOutput) -> Vec<(f32, f32, String)> {
 fn selection_rects(output: &FrameOutput) -> Vec<Rect> {
     let color = Theme::std().color("thing.selection").unwrap();
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -156,10 +164,11 @@ fn selection_rects(output: &FrameOutput) -> Vec<Rect> {
 fn surface_fills(output: &FrameOutput) -> Vec<Rect> {
     let color = Theme::std().color("thing.surface").unwrap();
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -219,7 +228,7 @@ fn open_and_choose_by_pointer_on_f04() {
         let opened = host.click(inside(select_rect));
         assert!(opened.diagnostics.is_empty(), "{mode:?}: {:?}", opened.diagnostics);
         assert!(opened.outbound.is_empty(), "{mode:?}");
-        assert!(balanced(&opened.commands), "{mode:?}");
+        assert!(balanced(&opened.ir), "{mode:?}");
         assert_eq!(surface_fills(&opened).len(), 1, "{mode:?}: popup list surface");
         let list_rect = surface_fills(&opened)[0];
         assert!((list_rect.x - select_rect.x).abs() < 1e-3 && (list_rect.y - select_rect.y).abs() < 1e-3, "{mode:?}: list opens over Select");
@@ -430,7 +439,7 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
         // Tab to "pick" and open chooser: list overflows viewport room so it has a scrollbar thumb.
         let thumb_color = Theme::std().color("thing.scrollbar.thumb").unwrap();
         let opened = host.frame(vec![tab(false), key(Key::Enter)]);
-        assert!(opened.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == thumb_color)), "{mode:?}: chooser scrolls");
+        assert!(opened.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == thumb_color)), "{mode:?}: chooser scrolls");
 
         // End jumps to Opt 14 and reveals it into the visible list rect.
         let at_end = host.frame(vec![key(Key::End)]);
@@ -484,10 +493,10 @@ fn overflow_boundary_in_pixels_and_cells_respects_room_below() {
         children.push(select_node("pick", opt_refs, "choose"));
         surface(column("root", None, Overflow::Visible, children), vec![decl("choose", &["pick"])])
     };
-    let has_clip = |out: &FrameOutput| out.commands.iter().any(|c| matches!(c, RenderCommand::ClipPush { .. }));
+    let has_clip = |out: &FrameOutput| out.ir.ops.iter().any(|c| matches!(c, RenderOp::ClipPush { .. }));
     let has_thumb = |out: &FrameOutput| {
         let thumb = Theme::std().color("thing.scrollbar.thumb").unwrap();
-        out.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == thumb))
+        out.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == thumb))
     };
 
     // Pixels: viewport height 160, 80px spacer above pick => room_below = 80px.
@@ -736,7 +745,7 @@ fn chooser_open_renders_same_list_across_pixels_scales_and_cells() {
         let mut host = Host::new(state, &doc, mode);
         let opened = host.frame(vec![tab(false), tab(false), tab(false), key(Key::Enter)]);
         assert!(opened.diagnostics.is_empty(), "{mode:?}: {:?}", opened.diagnostics);
-        assert!(balanced(&opened.commands), "{mode:?}");
+        assert!(balanced(&opened.ir), "{mode:?}");
         assert_eq!(surface_fills(&opened).len(), 1, "{mode:?}");
         assert_eq!(selection_rects(&opened).len(), 1, "{mode:?}");
         let texts = drawn_texts(&opened);

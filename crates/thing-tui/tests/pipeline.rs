@@ -44,7 +44,7 @@ impl Host {
             Ports { state: &mut self.state, ids: &mut self.ids },
         );
         let mut next = Screen::new(size.0, size.1);
-        paint(&output.commands, &mut next);
+        paint(&output.ir, &mut next);
         let ops = diff(&self.shown, &next);
         self.shown = next;
         ops

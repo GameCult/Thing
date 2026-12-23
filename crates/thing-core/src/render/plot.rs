@@ -5,7 +5,7 @@
 use thing_contract::{PlotMark, PlotNode};
 
 use super::Painter;
-use super::command::RenderCommand;
+use super::ir::{CornerRadii, FillPaint, RenderOp, StrokeCap, StrokeJoin};
 use crate::bind::{Bound, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::Rect;
@@ -117,7 +117,13 @@ impl Painter<'_> {
             self.dropped(n);
             return;
         }
-        let mut shapes = Vec::new();
+        enum PlotShape {
+            Bar(Rect),
+            Polyline(Vec<(f32, f32)>),
+            Polygon(Vec<(f32, f32)>),
+        }
+
+        let mut shapes: Vec<PlotShape> = Vec::new();
         let mut dropped = false;
         match n.mark {
             PlotMark::Bar => {
@@ -127,7 +133,7 @@ impl Painter<'_> {
                     let (y0, y1) = (top.min(base) as f32, top.max(base) as f32);
                     let bar = Rect { x: rect.x + slot * i as f32, y: y0, w: slot, h: y1 - y0 };
                     if v.is_finite() && [bar.x, bar.y, bar.w, bar.h].iter().all(|c| c.is_finite()) {
-                        shapes.push(RenderCommand::FillRect { rect: bar, radius: 0.0, color: color.clone() });
+                        shapes.push(PlotShape::Bar(bar));
                     } else {
                         dropped = true;
                     }
@@ -135,15 +141,15 @@ impl Painter<'_> {
             }
             PlotMark::Line | PlotMark::Area => {
                 let mut run: Vec<(f32, f32)> = Vec::new();
-                let flush = |run: &mut Vec<(f32, f32)>, shapes: &mut Vec<RenderCommand>| {
+                let flush = |run: &mut Vec<(f32, f32)>, shapes: &mut Vec<PlotShape>| {
                     if run.len() >= 2 {
                         let mut points = std::mem::take(run);
                         if n.mark == PlotMark::Area {
                             let (first, last) = (points[0].0, points[points.len() - 1].0);
                             points.extend([(last, base as f32), (first, base as f32)]);
-                            shapes.push(RenderCommand::Polygon { points, color: color.clone() });
+                            shapes.push(PlotShape::Polygon(points));
                         } else {
-                            shapes.push(RenderCommand::Polyline { points, width, color: color.clone() });
+                            shapes.push(PlotShape::Polyline(points));
                         }
                     }
                     run.clear();
@@ -166,8 +172,34 @@ impl Painter<'_> {
         if shapes.is_empty() {
             return;
         }
-        self.out.commands.push(RenderCommand::ClipPush { rect, radius: 0.0 });
-        self.out.commands.extend(shapes);
-        self.out.commands.push(RenderCommand::ClipPop);
+        self.out.ir.push_op(RenderOp::ClipPush { rect, radii: CornerRadii::ZERO });
+        for shape in shapes {
+            match shape {
+                PlotShape::Bar(bar) => self.out.ir.push_op(RenderOp::FillRect {
+                    rect: bar,
+                    radii: CornerRadii::ZERO,
+                    fill: FillPaint::Solid(color),
+                    shadow: None,
+                }),
+                PlotShape::Polyline(pts) => {
+                    let points = self.out.ir.push_points(&pts);
+                    self.out.ir.push_op(RenderOp::Polyline {
+                        points,
+                        width,
+                        cap: StrokeCap::Butt,
+                        join: StrokeJoin::Miter,
+                        color,
+                    });
+                }
+                PlotShape::Polygon(pts) => {
+                    let points = self.out.ir.push_points(&pts);
+                    self.out.ir.push_op(RenderOp::Polygon {
+                        points,
+                        fill: FillPaint::Solid(color),
+                    });
+                }
+            }
+        }
+        self.out.ir.push_op(RenderOp::ClipPop);
     }
 }

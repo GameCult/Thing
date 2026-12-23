@@ -3,8 +3,8 @@
 //! rounding policy. Everything a terminal cannot draw is listed in `representation`.
 
 use thing_contract::Rgba;
-use thing_core::layout::{CellStyle, Rect, Run};
-use thing_core::render::RenderCommand;
+use thing_core::layout::{CellStyle, Rect};
+use thing_core::render::{FillPaint, RenderIr, RenderOp, TextRunRef};
 use thing_core::text::CellText;
 
 use crate::screen::{Cell, Screen};
@@ -24,33 +24,57 @@ pub enum Representation {
     Approximated(&'static str),
 }
 
-/// The not-representable table: what a terminal cannot draw of each command, and what it draws
-/// instead. An exhaustive match, so a new command fails to compile until it has a row.
-pub fn representation(command: &RenderCommand) -> Representation {
-    use Representation::{Approximated, Drawn};
-    match command {
-        RenderCommand::FillRect { radius, .. } if *radius > 0.0 => Approximated("corner radius ignored: a square block of cells"),
-        RenderCommand::FillRect { .. } => Drawn,
-        RenderCommand::StrokeRect { width, .. } if *width > 1.0 => Approximated("stroke width ignored: one light line"),
-        RenderCommand::StrokeRect { .. } => Drawn,
-        RenderCommand::Text { run: Run::Glyphs { .. }, .. } => Approximated("a shaped glyph run has no cell form: nothing is drawn"),
-        RenderCommand::Text { .. } => Drawn,
-        RenderCommand::Image { .. } => Approximated("pixels are not drawn: a shaded block with the alt text on its first row"),
-        RenderCommand::ClipPush { radius, .. } if *radius > 0.0 => Approximated("clip radius ignored: a rectangle of cells"),
-        RenderCommand::ClipPush { .. } => Drawn,
-        RenderCommand::ClipPop => Drawn,
-        RenderCommand::Polyline { .. } => Approximated("braille dots, two by four to a cell; width ignored"),
-        RenderCommand::Polygon { .. } => Approximated("the cells whose centre is inside, as background"),
-        RenderCommand::Embed { .. } => Drawn,
+fn solid_or_first_stop(ir: &RenderIr, fill: FillPaint) -> Option<Rgba> {
+    match fill {
+        FillPaint::Solid(c) => Some(c),
+        FillPaint::Gradient(idx) => ir
+            .gradient(idx)
+            .and_then(|g| ir.stops(g.stops))
+            .and_then(|stops| stops.first())
+            .map(|stop| stop.color),
     }
 }
 
-/// Paint `commands` in order onto `screen`, which keeps what it held where nothing is drawn.
-pub fn paint(commands: &[RenderCommand], screen: &mut Screen) -> Painted {
+/// The not-representable table: what a terminal cannot draw of each op, and what it draws
+/// instead. An exhaustive match, so a new op fails to compile until it has a row.
+pub fn representation(ir: &RenderIr, op: &RenderOp) -> Representation {
+    let _ = ir;
+    use Representation::{Approximated, Drawn};
+    match op {
+        RenderOp::FillRect { shadow: Some(_), .. } => Approximated("drop shadow ignored in terminal"),
+        RenderOp::FillRect { fill: FillPaint::Gradient(_), .. } => Approximated("gradient approximated by first stop"),
+        RenderOp::FillRect { radii, .. } if radii.any_positive() => Approximated("corner radius ignored: a square block of cells"),
+        RenderOp::FillRect { .. } => Drawn,
+        RenderOp::StrokeRect { shadow: Some(_), .. } => Approximated("drop shadow ignored in terminal"),
+        RenderOp::StrokeRect { fill: FillPaint::Gradient(_), .. } => Approximated("gradient approximated by first stop"),
+        RenderOp::StrokeRect { width, .. } if *width > 1.0 => Approximated("stroke width ignored: one light line"),
+        RenderOp::StrokeRect { radii, .. } if !radii.is_uniform() => Approximated("asymmetric corner radii approximated"),
+        RenderOp::StrokeRect { .. } => Drawn,
+        RenderOp::Text { run: TextRunRef::Glyphs { .. }, .. } => Approximated("a shaped glyph run has no cell form: nothing is drawn"),
+        RenderOp::Text { shadow: Some(_), .. } => Approximated("drop shadow ignored in terminal"),
+        RenderOp::Text { .. } => Drawn,
+        RenderOp::Image { .. } => Approximated("pixels are not drawn: a shaded block with the alt text on its first row"),
+        RenderOp::ClipPush { radii, .. } if radii.any_positive() => Approximated("clip radius ignored: a rectangle of cells"),
+        RenderOp::ClipPush { .. } => Drawn,
+        RenderOp::ClipPop => Drawn,
+        RenderOp::Polyline { .. } => Approximated("braille dots, two by four to a cell; width ignored"),
+        RenderOp::Polygon { fill: FillPaint::Gradient(_), .. } => Approximated("the cells whose centre is inside, as first gradient stop"),
+        RenderOp::Polygon { .. } => Approximated("the cells whose centre is inside, as background"),
+        RenderOp::Embed { .. } => Drawn,
+        RenderOp::Path { .. } => Approximated("vector path ignored in terminal"),
+        RenderOp::TransformPush { .. } => Approximated("2d transform push ignored in terminal"),
+        RenderOp::TransformPop => Approximated("2d transform pop ignored in terminal"),
+        RenderOp::OpacityPush { .. } => Approximated("opacity push ignored in terminal"),
+        RenderOp::OpacityPop => Approximated("opacity pop ignored in terminal"),
+    }
+}
+
+/// Paint `ir` in order onto `screen`, which keeps what it held where nothing is drawn.
+pub fn paint(ir: &RenderIr, screen: &mut Screen) -> Painted {
     let whole = Span { c0: 0, c1: screen.cols as i64, r0: 0, r1: screen.rows as i64 };
     let mut canvas = Canvas { screen, clips: vec![whole], painted: Painted::default() };
-    for command in commands {
-        canvas.command(command);
+    for op in &ir.ops {
+        canvas.op(ir, op);
     }
     canvas.painted
 }
@@ -128,28 +152,49 @@ impl Canvas<'_> {
         lead as i64 >= clip.c0 && (lead + width) as i64 <= clip.c1
     }
 
-    fn command(&mut self, command: &RenderCommand) {
-        match command {
-            RenderCommand::FillRect { rect, color, .. } => self.fill(span_of(rect), color),
-            RenderCommand::StrokeRect { rect, radius, color, .. } => self.stroke(span_of(rect), *radius > 0.0, color),
-            RenderCommand::Text { origin, run: Run::Cells { text, style }, color } => {
-                let (col, row) = (cells(origin.0, 1.0).0, cells(origin.1, 1.0).0);
-                self.clusters(row, col, text, i64::MAX, Some(color), *style);
+    fn op(&mut self, ir: &RenderIr, op: &RenderOp) {
+        match op {
+            RenderOp::FillRect { rect, fill, .. } => {
+                if let Some(color) = solid_or_first_stop(ir, *fill) {
+                    self.fill(span_of(rect), &color);
+                }
             }
-            RenderCommand::Text { .. } => {}
-            RenderCommand::Image { rect, alt, .. } => self.image(span_of(rect), alt),
-            RenderCommand::ClipPush { rect, .. } => {
+            RenderOp::StrokeRect { rect, radii, fill, .. } => {
+                if let Some(color) = solid_or_first_stop(ir, *fill) {
+                    self.stroke(span_of(rect), radii.any_positive(), &color);
+                }
+            }
+            RenderOp::Text { origin, run: TextRunRef::Cells { text, style }, color, .. } => {
+                if let Some(cell_text) = ir.cell_text(*text) {
+                    let (col, row) = (cells(origin.0, 1.0).0, cells(origin.1, 1.0).0);
+                    self.clusters(row, col, cell_text, i64::MAX, Some(color), *style);
+                }
+            }
+            RenderOp::Text { .. } => {}
+            RenderOp::Image { rect, alt, .. } => {
+                let alt_str = ir.str(*alt).unwrap_or("");
+                self.image(span_of(rect), alt_str);
+            }
+            RenderOp::ClipPush { rect, .. } => {
                 let clip = self.clip().meet(span_of(rect));
                 self.clips.push(clip);
             }
-            RenderCommand::ClipPop => {
+            RenderOp::ClipPop => {
                 if self.clips.len() > 1 {
                     self.clips.pop();
                 }
             }
-            RenderCommand::Polyline { points, color, .. } => self.polyline(points, color),
-            RenderCommand::Polygon { points, color } => self.polygon(points, color),
-            RenderCommand::Embed { rect, slot_kind, slot_id } => {
+            RenderOp::Polyline { points, color, .. } => {
+                if let Some(pts) = ir.points(*points) {
+                    self.polyline(pts, color);
+                }
+            }
+            RenderOp::Polygon { points, fill } => {
+                if let (Some(pts), Some(color)) = (ir.points(*points), solid_or_first_stop(ir, *fill)) {
+                    self.polygon(pts, &color);
+                }
+            }
+            RenderOp::Embed { rect, slot_kind, slot_id } => {
                 let area = span_of(rect).meet(self.clip());
                 for r in area.r0..area.r1 {
                     for c in area.c0..area.c1 {
@@ -160,8 +205,15 @@ impl Canvas<'_> {
                         *self.screen.at(c as usize, r as usize) = Cell::blank();
                     }
                 }
-                self.painted.embeds.push((*rect, slot_kind.clone(), slot_id.clone()));
+                let kind = ir.str(*slot_kind).unwrap_or("").to_string();
+                let id = ir.str(*slot_id).unwrap_or("").to_string();
+                self.painted.embeds.push((*rect, kind, id));
             }
+            RenderOp::Path { .. }
+            | RenderOp::TransformPush { .. }
+            | RenderOp::TransformPop
+            | RenderOp::OpacityPush { .. }
+            | RenderOp::OpacityPop => {}
         }
     }
 

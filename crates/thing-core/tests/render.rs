@@ -8,12 +8,17 @@ use thing_core::bind::{Binder, BoundTree};
 use thing_core::command::{Activation, ActivationKind, Commands, Mark, NodeStates};
 use thing_core::diagnostic::Code;
 use thing_core::input::{Drafts, InputEvent, Key, Modifiers};
-use thing_core::layout::{LaidTree, LayoutFrame, Measure, Metrics, Run, layout};
+use thing_core::layout::{CellStyle, FontAxis, FontFeature, FontId, FontTag, LaidTree, LayoutFrame, Measure, Metrics, layout};
 use thing_core::port::{Address, Change, Entry, Ledger, Record};
 use thing_core::text::CellMeasure;
-use thing_core::render::{FocusView, Placed, RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, balanced, clamp, render};
+use thing_core::render::{
+    Affine2D, CornerRadii, DropShadow, FillPaint, FocusView, Gradient, GradientKind, GradientStop,
+    IrIndex, IrSpan, PathOp, Placed, RenderInput, RenderIr, RenderIrError, RenderOp, Rendered,
+    ScrollOffsets, Session, StrokeCap, StrokeJoin, StrokeStyle, TextRunRef, balanced, clamp, render,
+    validate,
+};
 use thing_core::resolve::{Limits, resolve};
-use thing_core::theme::Theme;
+use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_testkit::build::*;
@@ -110,16 +115,21 @@ fn points(points: &[(f32, f32)]) -> String {
     points.iter().map(|(x, y)| format!("{x},{y}")).collect::<Vec<_>>().join(" ")
 }
 
-fn line(command: &RenderCommand) -> String {
-    match command {
-        RenderCommand::FillRect { rect, radius, color } => format!("fill {} r{radius} {}", rect_text(rect), hex(color)),
-        RenderCommand::StrokeRect { rect, radius, width, color } => format!("stroke {} r{radius} w{width} {}", rect_text(rect), hex(color)),
-        RenderCommand::Text { origin, run, color } => match run {
-            Run::Glyphs { font, size, glyphs } => {
-                let glyphs: Vec<String> = glyphs.iter().map(|g| format!("{}@{},{}", g.id, g.x, g.y)).collect();
+fn line(ir: &RenderIr, op: &RenderOp) -> String {
+    let fill_text = |fill: &FillPaint| match fill {
+        FillPaint::Solid(c) => hex(c),
+        FillPaint::Gradient(idx) => format!("grad{}", idx.index),
+    };
+    match op {
+        RenderOp::FillRect { rect, radii, fill, .. } => format!("fill {} r{} {}", rect_text(rect), radii.tl, fill_text(fill)),
+        RenderOp::StrokeRect { rect, radii, width, fill, .. } => format!("stroke {} r{} w{width} {}", rect_text(rect), radii.tl, fill_text(fill)),
+        RenderOp::Text { origin, run, color, .. } => match run {
+            TextRunRef::Glyphs { font, size, glyphs, .. } => {
+                let glyphs: Vec<String> = ir.glyphs(*glyphs).unwrap().iter().map(|g| format!("{}@{},{}", g.id, g.x, g.y)).collect();
                 format!("text {} {} {} font{} size{size} [{}]", origin.0, origin.1, hex(color), font.0, glyphs.join(" "))
             }
-            Run::Cells { text, style } => {
+            TextRunRef::Cells { text, style } => {
+                let text = ir.cell_text(*text).unwrap();
                 let widths: Vec<String> = text.clusters().map(|(_, w)| w.to_string()).collect();
                 let widths = if text.clusters().all(|(_, w)| w == 1) { String::new() } else { format!(" widths={}", widths.join(",")) };
                 format!(
@@ -134,19 +144,30 @@ fn line(command: &RenderCommand) -> String {
                 )
             }
         },
-        RenderCommand::Image { rect, uri, alt } => format!("image {} {uri:?} {alt:?}", rect_text(rect)),
-        RenderCommand::ClipPush { rect, radius } => format!("clip-push {} r{radius}", rect_text(rect)),
-        RenderCommand::ClipPop => "clip-pop".to_string(),
-        RenderCommand::Polyline { points: p, width, color } => format!("polyline w{width} {} {}", hex(color), points(p)),
-        RenderCommand::Polygon { points: p, color } => format!("polygon {} {}", hex(color), points(p)),
-        RenderCommand::Embed { rect, slot_kind, slot_id } => format!("embed {} {slot_kind:?} {slot_id:?}", rect_text(rect)),
+        RenderOp::Image { rect, uri, alt } => {
+            format!("image {} {:?} {:?}", rect_text(rect), ir.str(*uri).unwrap(), ir.str(*alt).unwrap())
+        }
+        RenderOp::ClipPush { rect, radii } => format!("clip-push {} r{}", rect_text(rect), radii.tl),
+        RenderOp::ClipPop => "clip-pop".to_string(),
+        RenderOp::Polyline { points: p, width, color, .. } => {
+            format!("polyline w{width} {} {}", hex(color), points(ir.points(*p).unwrap()))
+        }
+        RenderOp::Polygon { points: p, fill } => format!("polygon {} {}", fill_text(fill), points(ir.points(*p).unwrap())),
+        RenderOp::Embed { rect, slot_kind, slot_id } => {
+            format!("embed {} {:?} {:?}", rect_text(rect), ir.str(*slot_kind).unwrap(), ir.str(*slot_id).unwrap())
+        }
+        RenderOp::Path { .. } => "path".to_string(),
+        RenderOp::TransformPush { .. } => "transform-push".to_string(),
+        RenderOp::TransformPop => "transform-pop".to_string(),
+        RenderOp::OpacityPush { alpha } => format!("opacity-push {alpha}"),
+        RenderOp::OpacityPop => "opacity-pop".to_string(),
     }
 }
 
 fn text_form(rendered: &Rendered) -> String {
     let mut out = String::new();
-    for command in &rendered.commands {
-        out += &line(command);
+    for op in &rendered.ir.ops {
+        out += &line(&rendered.ir, op);
         out += "\n";
     }
     for d in &rendered.diagnostics {
@@ -179,7 +200,7 @@ fn fixture_text(engine: Engine, fixture: Fixture, frame: &LayoutFrame, scroll: &
             Ok(rendered) => {
                 let mode = if frame.metrics == Metrics::Cells { "cells" } else { "pixels" };
                 out += &format!("surface {key} viewport {}x{} scale {} {mode}\n", frame.viewport.0, frame.viewport.1, frame.scale);
-                assert!(balanced(&rendered.commands), "{key}: clips are balanced");
+                assert!(balanced(&rendered.ir), "{key}: clips are balanced");
                 out += &text_form(&rendered);
             }
             Err(code) => out += &format!("surface {key} refused {code:?}\n"),
@@ -306,14 +327,14 @@ fn xywh(p: &Placed) -> (f32, f32, f32, f32) {
 }
 
 /// Clip depth after each command.
-fn depths(commands: &[RenderCommand]) -> Vec<usize> {
+fn depths(ops: &[RenderOp]) -> Vec<usize> {
     let mut depth = 0usize;
-    commands
+    ops
         .iter()
         .map(|c| {
             match c {
-                RenderCommand::ClipPush { .. } => depth += 1,
-                RenderCommand::ClipPop => depth -= 1,
+                RenderOp::ClipPush { .. } => depth += 1,
+                RenderOp::ClipPop => depth -= 1,
                 _ => {}
             }
             depth
@@ -323,10 +344,11 @@ fn depths(commands: &[RenderCommand]) -> Vec<usize> {
 
 fn fills(rendered: &Rendered) -> Vec<(f32, f32, f32, f32)> {
     rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::FillRect { rect, .. } => Some((rect.x, rect.y, rect.w, rect.h)),
+            RenderOp::FillRect { rect, .. } => Some((rect.x, rect.y, rect.w, rect.h)),
             _ => None,
         })
         .collect()
@@ -334,13 +356,14 @@ fn fills(rendered: &Rendered) -> Vec<(f32, f32, f32, f32)> {
 
 #[test]
 fn balance_is_judged_on_the_sequence() {
-    let push = || RenderCommand::ClipPush { rect: thing_core::layout::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, radius: 0.0 };
-    assert!(balanced(&[]));
-    assert!(balanced(&[push(), push(), RenderCommand::ClipPop, RenderCommand::ClipPop]));
-    assert!(!balanced(&[push()]));
-    assert!(!balanced(&[RenderCommand::ClipPop]));
-    assert!(!balanced(&[RenderCommand::ClipPop, push()]));
-    assert!(!balanced(&[push(), RenderCommand::ClipPop, RenderCommand::ClipPop]));
+    let push = || RenderOp::ClipPush { rect: thing_core::layout::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, radii: CornerRadii::ZERO };
+    let ir_of = |ops: Vec<RenderOp>| RenderIr { ops, ..RenderIr::default() };
+    assert!(balanced(&ir_of(vec![])));
+    assert!(balanced(&ir_of(vec![push(), push(), RenderOp::ClipPop, RenderOp::ClipPop])));
+    assert!(!balanced(&ir_of(vec![push()])));
+    assert!(!balanced(&ir_of(vec![RenderOp::ClipPop])));
+    assert!(!balanced(&ir_of(vec![RenderOp::ClipPop, push()])));
+    assert!(!balanced(&ir_of(vec![push(), RenderOp::ClipPop, RenderOp::ClipPop])));
 }
 
 #[test]
@@ -349,12 +372,13 @@ fn a_clip_closes_before_its_sibling_and_scrollbars_follow_it() {
     let root = flat("root", plain(), vec![pane("a"), pane("b")]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     let kinds: Vec<&str> = rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .map(|c| match c {
-            RenderCommand::ClipPush { .. } => "push",
-            RenderCommand::ClipPop => "pop",
-            RenderCommand::Embed { .. } => "embed",
+            RenderOp::ClipPush { .. } => "push",
+            RenderOp::ClipPop => "pop",
+            RenderOp::Embed { .. } => "embed",
             _ => "other",
         })
         .collect();
@@ -460,9 +484,9 @@ fn an_overlay_anchored_in_a_scroll_box_follows_the_scroll_and_is_not_clipped() {
         // A viewport overlay does not move.
         assert_eq!(xywh(placed(&moved, "fixed-box")), xywh(placed(&at0, "fixed-box")));
         // Not clipped by the box: every clip is closed before the first overlay command.
-        let first = moved.commands.iter().position(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == Theme::std().color("thing.control.fill").unwrap())).unwrap();
-        assert_eq!(depths(&moved.commands)[first], 0);
-        assert!(balanced(&moved.commands));
+        let first = moved.ir.ops.iter().position(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == Theme::std().color("thing.control.fill").unwrap())).unwrap();
+        assert_eq!(depths(&moved.ir.ops)[first], 0);
+        assert!(balanced(&moved.ir));
         assert!(placed(&moved, "pop-box").visible.is_some());
     }
 }
@@ -476,10 +500,11 @@ fn overlays_paint_after_the_main_tree_and_the_scrim_precedes_its_content() {
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     let theme = Theme::std();
     let colors: Vec<Rgba> = rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::FillRect { color, .. } => Some(color.clone()),
+            RenderOp::FillRect { fill: FillPaint::Solid(color), .. } => Some(*color),
             _ => None,
         })
         .collect();
@@ -530,8 +555,8 @@ fn an_unknown_token_is_the_visible_fallback_and_named_once() {
     ]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     let magenta = Rgba { r: 255, g: 0, b: 255, a: 255 };
-    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == magenta)));
-    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::Text { color, .. } if *color == magenta)));
+    assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == magenta)));
+    assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { color, .. } if *color == magenta)));
     let named: Vec<(&str, &str)> = rendered.diagnostics.iter().map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str())).collect();
     assert_eq!(named, [("b", "thing.nope"), ("t", "nope-style")]);
     assert!(rendered.diagnostics.iter().all(|d| d.code == Code::ThemeTokenUnknown));
@@ -552,10 +577,11 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
     let (_, rendered) = inline(root.clone(), &pixels(1.0), &ScrollOffsets::default());
     let t = xywh(placed(&rendered, "t"));
     let lines: Vec<(f32, f32, String)> = rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => Some((origin.0, origin.1, glyphs.iter().map(|g| char::from_u32(g.id).unwrap()).collect())),
+            RenderOp::Text { origin, run: TextRunRef::Glyphs { glyphs, .. }, .. } => Some((origin.0, origin.1, rendered.ir.glyphs(*glyphs).unwrap().iter().map(|g| char::from_u32(g.id).unwrap()).collect())),
             _ => None,
         })
         .collect();
@@ -566,10 +592,11 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
     let root = if let Node::Box(mut b) = root { b.style.size = size2(px(40.0), Dimension::Auto); b.style.padding = edges(px(0.0)); Node::Box(b) } else { unreachable!() };
     let (_, rendered) = inline(root, &cells, &ScrollOffsets::default());
     let texts: Vec<(f32, f32, String)> = rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, run: Run::Cells { text, .. }, .. } => Some((origin.0, origin.1, text.as_str().to_string())),
+            RenderOp::Text { origin, run: TextRunRef::Cells { text, .. }, .. } => Some((origin.0, origin.1, rendered.ir.cell_text(*text).unwrap().as_str().to_string())),
             _ => None,
         })
         .collect();
@@ -589,10 +616,10 @@ fn leaves_draw_what_this_cut_owns() {
     let theme = Theme::std();
     let u = placed(&rendered, "u");
     assert!(u.rect.w >= 16.0 && u.rect.h >= 16.0, "a Use placeholder is visible: {:?}", u.rect);
-    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == theme.color("thing.placeholder").unwrap())));
-    let strokes = rendered.commands.iter().filter(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == theme.color("thing.error").unwrap())).count();
+    assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == theme.color("thing.placeholder").unwrap())));
+    let strokes = rendered.ir.ops.iter().filter(|c| matches!(c, RenderOp::StrokeRect { fill: FillPaint::Solid(color), .. } if *color == theme.color("thing.error").unwrap())).count();
     assert!(strokes >= 1);
-    assert!(rendered.commands.iter().any(|c| matches!(c, RenderCommand::Embed { slot_id, .. } if slot_id == "x")));
+    assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::Embed { slot_id, .. } if rendered.ir.str(*slot_id) == Some("x"))));
     assert_eq!(rendered.placed.len(), laid.nodes.len());
 }
 
@@ -622,12 +649,12 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     let (btn, field) = (placed(&rendered, "btn").rect, placed(&rendered, "field").rect);
     let placeholder = |r: thing_core::layout::Rect| {
         [
-            RenderCommand::FillRect { rect: r, radius: 0.0, color: color("thing.placeholder") },
-            RenderCommand::StrokeRect { rect: r, radius: 0.0, width: 1.0, color: color("thing.error") },
+            RenderOp::FillRect { rect: r, radii: CornerRadii::ZERO, fill: FillPaint::Solid(color("thing.placeholder")), shadow: None },
+            RenderOp::StrokeRect { rect: r, radii: CornerRadii::ZERO, width: 1.0, fill: FillPaint::Solid(color("thing.error")), shadow: None },
         ]
     };
     let expected: Vec<_> = placeholder(btn).into_iter().chain(placeholder(field)).collect();
-    assert_eq!(rendered.commands, expected);
+    assert_eq!(rendered.ir.ops, expected);
 }
 
 #[test]
@@ -645,13 +672,13 @@ fn a_compact_buttons_overflowing_content_is_clipped_to_its_rect() {
     let node = laid.nodes.iter().find(|n| n.id.as_str() == "btn").unwrap();
     assert_eq!((node.rect.h, node.control.map(|c| c.form)), (2.0, Some(thing_core::layout::ControlForm::Compact)));
     let rect = placed(&out, "btn").rect;
-    let at = |want: fn(&RenderCommand) -> bool| out.commands.iter().position(want).expect("a command");
-    let (push, pop) = (at(|c| matches!(c, RenderCommand::ClipPush { .. })), at(|c| matches!(c, RenderCommand::ClipPop)));
-    assert_eq!(out.commands[push], RenderCommand::ClipPush { rect, radius: 0.0 });
-    let texts: Vec<usize> = (0..out.commands.len()).filter(|&i| matches!(out.commands[i], RenderCommand::Text { .. })).collect();
-    assert!(!texts.is_empty() && texts.iter().all(|&i| push < i && i < pop), "every label line between the push and the pop: {:?}", out.commands);
-    assert_eq!(out.commands.iter().filter(|c| matches!(c, RenderCommand::ClipPush { .. })).count(), 1);
-    assert!(balanced(&out.commands));
+    let at = |want: fn(&RenderOp) -> bool| out.ir.ops.iter().position(want).expect("a command");
+    let (push, pop) = (at(|c| matches!(c, RenderOp::ClipPush { .. })), at(|c| matches!(c, RenderOp::ClipPop)));
+    assert_eq!(out.ir.ops[push], RenderOp::ClipPush { rect, radii: CornerRadii::ZERO });
+    let texts: Vec<usize> = (0..out.ir.ops.len()).filter(|&i| matches!(out.ir.ops[i], RenderOp::Text { .. })).collect();
+    assert!(!texts.is_empty() && texts.iter().all(|&i| push < i && i < pop), "every label line between the push and the pop: {:?}", out.ir.ops);
+    assert_eq!(out.ir.ops.iter().filter(|c| matches!(c, RenderOp::ClipPush { .. })).count(), 1);
+    assert!(balanced(&out.ir));
 }
 
 #[test]
@@ -671,7 +698,7 @@ fn an_oversize_asset_extent_through_bind_is_an_invalid_measure_and_renders() {
     let invalid: Vec<&str> = laid.diagnostics.iter().filter(|d| d.code == Code::StyleValueInvalid).map(|d| d.detail.as_str()).collect();
     assert_eq!(invalid, ["measure"]);
     assert_eq!(rendered.diagnostics, laid.diagnostics);
-    assert!(balanced(&rendered.commands));
+    assert!(balanced(&rendered.ir));
     assert!(placed(&rendered, "after").rect.w == 10.0);
 }
 
@@ -776,9 +803,10 @@ fn random_documents_render_without_panic_balanced_and_equal() {
         let first = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
         let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
         assert_eq!(first, second, "round {round}");
-        with_image += first.commands.iter().any(|c| matches!(c, RenderCommand::Image { .. })) as u32;
-        with_plot += first.commands.iter().any(|c| matches!(c, RenderCommand::Polyline { .. } | RenderCommand::Polygon { .. })) as u32;
-        assert!(balanced(&first.commands), "round {round}");
+        with_image += first.ir.ops.iter().any(|c| matches!(c, RenderOp::Image { .. })) as u32;
+        with_plot += first.ir.ops.iter().any(|c| matches!(c, RenderOp::Polyline { .. } | RenderOp::Polygon { .. })) as u32;
+        assert!(balanced(&first.ir), "round {round}");
+        assert_eq!(validate(&first.ir), Ok(()), "round {round}: {:?}", first.ir.ops);
         assert_eq!(first.placed.len(), laid.nodes.len());
     }
     // A round that layout refuses renders nothing: keep them few enough that render is exercised.
@@ -793,14 +821,14 @@ fn a_clip_is_the_padding_box_and_its_radius_the_radius_less_the_border() {
     let root = flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, paint.clone(), vec![embed("e", 5.0, 5.0)])]);
     let (_, rendered) = inline(root.clone(), &pixels(2.0), &ScrollOffsets::default());
     let pane = placed(&rendered, "pane").rect;
-    let stroke = RenderCommand::StrokeRect { rect: pane, radius: 10.0, width: 3.0, color: paint.border.as_ref().unwrap().color_literal() };
-    let clip = RenderCommand::ClipPush { rect: thing_core::layout::Rect { x: pane.x + 3.0, y: pane.y + 3.0, w: pane.w - 6.0, h: pane.h - 6.0 }, radius: 7.0 };
-    assert_eq!(&rendered.commands[..2], [stroke, clip]);
+    let stroke = RenderOp::StrokeRect { rect: pane, radii: CornerRadii::uniform(10.0), width: 3.0, fill: FillPaint::Solid(paint.border.as_ref().unwrap().color_literal()), shadow: None };
+    let clip = RenderOp::ClipPush { rect: thing_core::layout::Rect { x: pane.x + 3.0, y: pane.y + 3.0, w: pane.w - 6.0, h: pane.h - 6.0 }, radii: CornerRadii::uniform(7.0) };
+    assert_eq!(&rendered.ir.ops[..2], [stroke, clip]);
     // A radius the border swallows leaves a square clip.
     let mut square = paint;
     square.radius = 2.0;
     let (_, rendered) = inline(flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, square, vec![])]), &pixels(1.0), &ScrollOffsets::default());
-    assert!(matches!(rendered.commands[1], RenderCommand::ClipPush { radius, .. } if radius == 0.0));
+    assert!(matches!(rendered.ir.ops[1], RenderOp::ClipPush { radii, .. } if radii == CornerRadii::ZERO));
 }
 
 trait Literal {
@@ -885,7 +913,18 @@ fn plotted(values: &[f64], mark: PlotMark, bounds: [Option<f64>; 4]) -> Rendered
 }
 
 fn polylines(rendered: &Rendered) -> Vec<Vec<(f32, f32)>> {
-    rendered.commands.iter().filter_map(|c| if let RenderCommand::Polyline { points, .. } = c { Some(points.clone()) } else { None }).collect()
+    rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| {
+            if let RenderOp::Polyline { points, .. } = c {
+                Some(rendered.ir.points(*points).unwrap().to_vec())
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn invalid(rendered: &Rendered) -> Vec<&str> {
@@ -894,10 +933,13 @@ fn invalid(rendered: &Rendered) -> Vec<&str> {
 
 fn lines_of(rendered: &Rendered) -> Vec<String> {
     rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Glyphs { glyphs, .. }, .. } => Some(glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()),
+            RenderOp::Text { run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                Some(rendered.ir.glyphs(*glyphs).unwrap().iter().filter_map(|g| char::from_u32(g.id)).collect())
+            }
             _ => None,
         })
         .collect()
@@ -905,7 +947,12 @@ fn lines_of(rendered: &Rendered) -> Vec<String> {
 
 fn fills_of(rendered: &Rendered, token: &str) -> Vec<Rect> {
     let want = color(token);
-    rendered.commands.iter().filter_map(|c| if let RenderCommand::FillRect { rect, color, .. } = c { (*color == want).then_some(*rect) } else { None }).collect()
+    rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| if let RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } = c { (*color == want).then_some(*rect) } else { None })
+        .collect()
 }
 
 #[test]
@@ -918,25 +965,36 @@ fn fit_table() {
         state.put(&provider, &catalog(&[("wide", 400, 200), ("tall", 100, 400), ("small", 40, 20)]));
         let rendered = with_state(&mut state, flat("root", sized(100.0, 100.0), vec![image("pic", asset, fit)]), &pixels(1.0));
         assert_eq!(placed(&rendered, "pic").rect, at, "{asset}: the image's rect");
-        rendered.commands
+        rendered.ir
     };
     let wide = rect(0.0, 0.0, 400.0, 100.0);
     let tall = rect(0.0, 0.0, 100.0, 100.0);
     let small = rect(0.0, 0.0, 100.0, 100.0);
-    let img = |r: Rect, uri: &str| RenderCommand::Image { rect: r, uri: format!("asset://{uri}"), alt: "alt".into() };
-    let clip = |at: Rect, inner: RenderCommand| [RenderCommand::ClipPush { rect: at, radius: 0.0 }, inner, RenderCommand::ClipPop].to_vec();
+    let expect_img = |clipped: bool, clip_r: Rect, img_r: Rect, asset: &str| {
+        let mut ir = RenderIr::default();
+        if clipped {
+            ir.push_op(RenderOp::ClipPush { rect: clip_r, radii: CornerRadii::ZERO });
+        }
+        let uri = ir.push_str(&format!("asset://{asset}"));
+        let alt = ir.push_str("alt");
+        ir.push_op(RenderOp::Image { rect: img_r, uri, alt });
+        if clipped {
+            ir.push_op(RenderOp::ClipPop);
+        }
+        ir
+    };
     for (asset, at) in [("wide", wide), ("tall", tall), ("small", small)] {
-        assert_eq!(run(asset, ImageFit::Fill, at), [img(at, asset)], "{asset}");
+        assert_eq!(run(asset, ImageFit::Fill, at), expect_img(false, at, at, asset), "{asset}");
     }
-    assert_eq!(run("wide", ImageFit::Contain, wide), [img(rect(100.0, 0.0, 200.0, 100.0), "wide")]);
-    assert_eq!(run("tall", ImageFit::Contain, tall), [img(rect(37.5, 0.0, 25.0, 100.0), "tall")]);
-    assert_eq!(run("small", ImageFit::Contain, small), [img(rect(0.0, 25.0, 100.0, 50.0), "small")]);
-    assert_eq!(run("wide", ImageFit::Cover, wide), clip(wide, img(rect(0.0, -50.0, 400.0, 200.0), "wide")));
-    assert_eq!(run("tall", ImageFit::Cover, tall), clip(tall, img(rect(0.0, -150.0, 100.0, 400.0), "tall")));
-    assert_eq!(run("small", ImageFit::Cover, small), clip(small, img(rect(-50.0, 0.0, 200.0, 100.0), "small")));
-    assert_eq!(run("wide", ImageFit::Unscaled, wide), clip(wide, img(rect(0.0, -50.0, 400.0, 200.0), "wide")));
-    assert_eq!(run("tall", ImageFit::Unscaled, tall), clip(tall, img(rect(0.0, -150.0, 100.0, 400.0), "tall")));
-    assert_eq!(run("small", ImageFit::Unscaled, small), clip(small, img(rect(30.0, 40.0, 40.0, 20.0), "small")));
+    assert_eq!(run("wide", ImageFit::Contain, wide), expect_img(false, wide, rect(100.0, 0.0, 200.0, 100.0), "wide"));
+    assert_eq!(run("tall", ImageFit::Contain, tall), expect_img(false, tall, rect(37.5, 0.0, 25.0, 100.0), "tall"));
+    assert_eq!(run("small", ImageFit::Contain, small), expect_img(false, small, rect(0.0, 25.0, 100.0, 50.0), "small"));
+    assert_eq!(run("wide", ImageFit::Cover, wide), expect_img(true, wide, rect(0.0, -50.0, 400.0, 200.0), "wide"));
+    assert_eq!(run("tall", ImageFit::Cover, tall), expect_img(true, tall, rect(0.0, -150.0, 100.0, 400.0), "tall"));
+    assert_eq!(run("small", ImageFit::Cover, small), expect_img(true, small, rect(-50.0, 0.0, 200.0, 100.0), "small"));
+    assert_eq!(run("wide", ImageFit::Unscaled, wide), expect_img(true, wide, rect(0.0, -50.0, 400.0, 200.0), "wide"));
+    assert_eq!(run("tall", ImageFit::Unscaled, tall), expect_img(true, tall, rect(0.0, -150.0, 100.0, 400.0), "tall"));
+    assert_eq!(run("small", ImageFit::Unscaled, small), expect_img(true, small, rect(30.0, 40.0, 40.0, 20.0), "small"));
 }
 
 #[test]
@@ -953,21 +1011,21 @@ fn a_missing_asset_is_one_placeholder_and_no_image_command() {
     let none = rect(0.0, 0.0, 0.0, 0.0);
     let placeholder = || {
         [
-            RenderCommand::FillRect { rect: none, radius: 0.0, color: color("thing.placeholder") },
-            RenderCommand::StrokeRect { rect: none, radius: 0.0, width: 1.0, color: color("thing.error") },
+            RenderOp::FillRect { rect: none, radii: CornerRadii::ZERO, fill: FillPaint::Solid(color("thing.placeholder")), shadow: None },
+            RenderOp::StrokeRect { rect: none, radii: CornerRadii::ZERO, width: 1.0, fill: FillPaint::Solid(color("thing.error")), shadow: None },
         ]
     };
     let three: Vec<_> = (0..3).flat_map(|_| placeholder()).collect();
-    assert_eq!(out.commands, three, "no catalog (Absent), a missing entry (Error) and a 0x0 entry");
+    assert_eq!(out.ir.ops, three, "no catalog (Absent), a missing entry (Error) and a 0x0 entry");
     // One zero side is no extent either.
     let out = with_state(&mut state, flat("root", plain(), vec![image("sliver", "sliver", ImageFit::Contain)]), &pixels(1.0));
-    assert!(!out.commands.iter().any(|c| matches!(c, RenderCommand::Image { .. })), "{:?}", out.commands);
+    assert!(!out.ir.ops.iter().any(|c| matches!(c, RenderOp::Image { .. })), "{:?}", out.ir.ops);
     // Where the placeholder has height but no width, the alt text has nowhere to go.
     let mut state = MemState::new();
     state.put(&provider, &catalog(&[("empty", 0, 0)]));
     let out = with_state(&mut state, flat("root", sized(100.0, 40.0), vec![image("pic", "empty", ImageFit::Contain)]), &pixels(1.0));
     assert_eq!(placed(&out, "pic").rect, rect(0.0, 0.0, 0.0, 40.0));
-    assert!(!out.commands.iter().any(|c| matches!(c, RenderCommand::Text { .. })), "{:?}", out.commands);
+    assert!(!out.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { .. })), "{:?}", out.ir.ops);
 }
 
 #[test]
@@ -978,11 +1036,11 @@ fn a_nan_splits_a_line_and_a_one_point_run_draws_nothing() {
         [vec![(0.0, 150.0), (75.0, 100.0)], vec![(225.0, 50.0), (300.0, 0.0)]],
         "y grows down, so the least value is the bottom"
     );
-    assert!(balanced(&split.commands));
+    assert!(balanced(&split.ir));
     let lone = plotted(&[1.0, f64::NAN, 2.0, f64::INFINITY, 3.0], PlotMark::Line, [None; 4]);
-    assert_eq!(lone.commands, []);
+    assert_eq!(lone.ir, RenderIr::default());
     assert_eq!(invalid(&lone), ["series"], "dropped points are said once");
-    assert_eq!(plotted(&[], PlotMark::Line, [None; 4]).commands, []);
+    assert_eq!(plotted(&[], PlotMark::Line, [None; 4]).ir, RenderIr::default());
     // Every point of one value: the equal ends widen by 1 and the line runs through the middle.
     assert_eq!(polylines(&plotted(&[5.0, 5.0], PlotMark::Line, [None; 4])), [vec![(0.0, 75.0), (300.0, 75.0)]]);
 }
@@ -991,8 +1049,8 @@ fn a_nan_splits_a_line_and_a_one_point_run_draws_nothing() {
 fn explicit_bounds_clip_and_a_bad_bound_takes_the_data_and_is_named() {
     let clipped = plotted(&[1.0, 2.0, 3.0], PlotMark::Line, [None, None, Some(0.0), Some(2.0)]);
     assert_eq!(polylines(&clipped), [vec![(0.0, 75.0), (150.0, 0.0), (300.0, -75.0)]]);
-    assert!(matches!(clipped.commands.first(), Some(RenderCommand::ClipPush { rect: r, .. }) if *r == rect(0.0, 0.0, 300.0, 150.0)));
-    assert!(matches!(clipped.commands.last(), Some(RenderCommand::ClipPop)));
+    assert!(matches!(clipped.ir.ops.first(), Some(RenderOp::ClipPush { rect: r, .. }) if *r == rect(0.0, 0.0, 300.0, 150.0)));
+    assert!(matches!(clipped.ir.ops.last(), Some(RenderOp::ClipPop)));
     assert_eq!(invalid(&clipped), Vec::<&str>::new());
     let nan = plotted(&[1.0, 3.0], PlotMark::Line, [None, None, None, Some(f64::NAN)]);
     assert_eq!(invalid(&nan), ["y_max"]);
@@ -1012,9 +1070,9 @@ fn bars_rise_from_the_baseline_and_an_area_closes_to_it() {
     let slots: Vec<_> = fills_of(&bars, "thing.plot.mark");
     // y domain [-1, 4]: the baseline (0) is at y 120; slot width is 300 / 3.
     assert_eq!(slots, [rect(0.0, 60.0, 100.0, 60.0), rect(100.0, 120.0, 100.0, 30.0), rect(200.0, 0.0, 100.0, 120.0)]);
-    assert!(balanced(&bars.commands));
+    assert!(balanced(&bars.ir));
     let area = plotted(&[1.0, 2.0], PlotMark::Area, [None; 4]);
-    let polygons: Vec<_> = area.commands.iter().filter_map(|c| if let RenderCommand::Polygon { points, .. } = c { Some(points.clone()) } else { None }).collect();
+    let polygons: Vec<_> = area.ir.ops.iter().filter_map(|c| if let RenderOp::Polygon { points, .. } = c { Some(area.ir.points(*points).unwrap().to_vec()) } else { None }).collect();
     // The baseline 0 clamps into the domain [1, 2]: the bottom.
     assert_eq!(polygons, [vec![(0.0, 150.0), (300.0, 0.0), (300.0, 150.0), (0.0, 150.0)]]);
 }
@@ -1039,16 +1097,17 @@ fn a_plot_lowers_to_a_bounded_number_of_vertices() {
         for (mark, bound) in [(PlotMark::Line, 1), (PlotMark::Area, 2), (PlotMark::Bar, 1)] {
             let out = plotted(&values, mark, [None; 4]);
             let vertices: usize = out
-                .commands
+                .ir
+                .ops
                 .iter()
                 .map(|c| match c {
-                    RenderCommand::Polyline { points, .. } | RenderCommand::Polygon { points, .. } => points.len(),
-                    RenderCommand::FillRect { .. } => 1,
+                    RenderOp::Polyline { points, .. } | RenderOp::Polygon { points, .. } => out.ir.points(*points).unwrap().len(),
+                    RenderOp::FillRect { .. } => 1,
                     _ => 0,
                 })
                 .sum();
             assert!(vertices <= bound * n, "{n} points gave {vertices}");
-            assert!(balanced(&out.commands));
+            assert!(balanced(&out.ir));
         }
     }
 }
@@ -1056,7 +1115,7 @@ fn a_plot_lowers_to_a_bounded_number_of_vertices() {
 #[test]
 fn a_plot_without_a_series_draws_nothing_and_a_refused_series_is_the_placeholder() {
     let absent = rendered(flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]));
-    assert_eq!(absent.commands, []);
+    assert_eq!(absent.ir, RenderIr::default());
     // The record is there but holds no Values: an Error site.
     let mut state = MemState::new();
     state.put_state(&ProviderId::new(PROVIDER), "s", &Swarm { id: "s".into(), name: "n".into(), load: 0.0 });
@@ -1069,10 +1128,10 @@ fn a_plot_without_a_series_draws_nothing_and_a_refused_series_is_the_placeholder
     let out = with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0));
     let whole = rect(0.0, 0.0, 300.0, 150.0);
     assert_eq!(
-        out.commands,
+        out.ir.ops,
         [
-            RenderCommand::FillRect { rect: whole, radius: 0.0, color: color("thing.placeholder") },
-            RenderCommand::StrokeRect { rect: whole, radius: 0.0, width: 1.0, color: color("thing.error") },
+            RenderOp::FillRect { rect: whole, radii: CornerRadii::ZERO, fill: FillPaint::Solid(color("thing.placeholder")), shadow: None },
+            RenderOp::StrokeRect { rect: whole, radii: CornerRadii::ZERO, width: 1.0, fill: FillPaint::Solid(color("thing.error")), shadow: None },
         ]
     );
 }
@@ -1131,7 +1190,7 @@ fn a_disabled_button_is_the_disabled_token_and_its_content_follows_the_chrome() 
     assert_eq!(fills_of(&on, "thing.control.disabled").len(), 0);
     assert_eq!(fills_of(&off, "thing.control.fill").len(), 0);
     assert_eq!(fills_of(&off, "thing.control.disabled").len(), 1);
-    assert!(matches!(on.commands.as_slice(), [RenderCommand::FillRect { .. }, RenderCommand::StrokeRect { .. }, RenderCommand::Text { .. }]));
+    assert!(matches!(on.ir.ops.as_slice(), [RenderOp::FillRect { .. }, RenderOp::StrokeRect { .. }, RenderOp::Text { .. }]));
 }
 
 #[test]
@@ -1147,8 +1206,8 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
         });
         rendered(flat("root", plain(), vec![node]))
     };
-    let text_color = |r: &Rendered| match r.commands.iter().find(|c| matches!(c, RenderCommand::Text { .. })) {
-        Some(RenderCommand::Text { color, .. }) => color.clone(),
+    let text_color = |r: &Rendered| match r.ir.ops.iter().find(|c| matches!(c, RenderOp::Text { .. })) {
+        Some(RenderOp::Text { color, .. }) => *color,
         _ => panic!("no text"),
     };
     let empty = input("");
@@ -1177,9 +1236,11 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
 }
 
 fn finite(rendered: &Rendered) -> bool {
-    rendered.commands.iter().all(|c| match c {
-        RenderCommand::Polyline { points, .. } | RenderCommand::Polygon { points, .. } => points.iter().all(|p| p.0.is_finite() && p.1.is_finite()),
-        RenderCommand::FillRect { rect, .. } | RenderCommand::ClipPush { rect, .. } => [rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()),
+    rendered.ir.ops.iter().all(|c| match c {
+        RenderOp::Polyline { points, .. } | RenderOp::Polygon { points, .. } => {
+            rendered.ir.points(*points).unwrap().iter().all(|p| p.0.is_finite() && p.1.is_finite())
+        }
+        RenderOp::FillRect { rect, .. } | RenderOp::ClipPush { rect, .. } => [rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()),
         _ => true,
     })
 }
@@ -1199,15 +1260,15 @@ fn every_emitted_plot_coordinate_is_a_finite_f32() {
         for bound in bounds {
             for values in [&hostile[..], &[0.0, 1.0], &[1e38, -1e38, 3e38], &[1.0, 2.0]] {
                 let out = plotted(values, mark.clone(), bound);
-                assert!(finite(&out), "{mark:?} {bound:?} {values:?}: {:?}", out.commands);
-                assert!(balanced(&out.commands));
+                assert!(finite(&out), "{mark:?} {bound:?} {values:?}: {:?}", out.ir.ops);
+                assert!(balanced(&out.ir));
                 assert!(invalid(&out).iter().filter(|d| **d == "series").count() <= 1, "said at most once");
             }
         }
     }
     // A span of 1e-300: one point sits on the axis, the other cannot be placed, and that is said once.
     let tiny = plotted(&[0.0, 1.0], PlotMark::Line, [None, None, None, Some(1e-300)]);
-    assert_eq!(tiny.commands, []);
+    assert_eq!(tiny.ir, RenderIr::default());
     assert_eq!(invalid(&tiny), ["series"]);
     assert_eq!(tiny.diagnostics.last().unwrap().node, Some(nid("p")));
     // A range of 1e300 either side: every point is placeable (mid-height) and nothing is dropped.
@@ -1222,7 +1283,7 @@ fn a_polyline_is_one_cell_wide_in_cells_and_two_px_in_pixels() {
         let mut state = MemState::new();
         state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: vec![1.0, 2.0] });
         let out = with_state(&mut state, flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]), frame);
-        out.commands.iter().find_map(|c| if let RenderCommand::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
+        out.ir.ops.iter().find_map(|c| if let RenderOp::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
     };
     assert_eq!(width(&pixels(1.0)), 2.0);
     assert_eq!(width(&frame(80.0, 30.0, 1.0, Metrics::Cells)), 1.0);
@@ -1247,10 +1308,11 @@ fn the_alt_line_of_a_placeholder_draws_only_when_it_fits() {
 fn cells_text_origins(root: Node) -> Vec<(f32, f32)> {
     let (_, rendered) = inline(root, &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
     rendered
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, .. } => Some(*origin),
+            RenderOp::Text { origin, .. } => Some(*origin),
             _ => None,
         })
         .collect()
@@ -1288,8 +1350,8 @@ fn cells_content_keeps_clear_of_every_bordered_controls_border() {
         submit: command("dismiss"),
     });
     let r = rendered(flat("root", plain(), vec![pixels_input]));
-    assert!(balanced(&r.commands));
-    assert!(r.commands.iter().any(|c| matches!(c, RenderCommand::Text { origin, .. } if origin.0 == 2.0)));
+    assert!(balanced(&r.ir));
+    assert!(r.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { origin, .. } if origin.0 == 2.0)));
 }
 
 #[test]
@@ -1332,10 +1394,11 @@ fn render_paints_the_form_layout_stated_for_a_cells_control() {
         };
         let (_, rendered) = inline(flat("root", style, vec![node]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
         let rects: Vec<(f32, f32)> = rendered
-            .commands
+            .ir
+            .ops
             .iter()
             .filter_map(|c| match c {
-                RenderCommand::StrokeRect { rect, .. } => Some((rect.y, rect.h)),
+                RenderOp::StrokeRect { rect, .. } => Some((rect.y, rect.h)),
                 _ => None,
             })
             .collect();
@@ -1416,8 +1479,8 @@ fn a_pixels_control_draws_its_content_in_logical_px_at_any_scale() {
         submit: command("dismiss"),
     });
     let out = with_state(&mut MemState::new(), flat("root", plain(), vec![input]), &pixels(2.0));
-    assert!(balanced(&out.commands));
-    assert!(out.commands.iter().any(|c| matches!(c, RenderCommand::Text { origin, .. } if origin.0 == 2.0)), "{:?}", out.commands);
+    assert!(balanced(&out.ir));
+    assert!(out.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { origin, .. } if origin.0 == 2.0)), "{:?}", out.ir.ops);
 }
 
 // ---- the session: drafts and node states draw over the bound tree ---------------------------
@@ -1464,10 +1527,10 @@ fn drafts_draw_over_the_bound_values_of_a_form() {
     golden::check(&golden_dir(), "render-f04-form-session.txt", text.as_bytes());
     // A number input's draft is its number or the text typed: both are drawn as the text they are.
     drafts.set(&surface, &nid("port"), InputValue::Text(TextValue { value: "9999".into() }));
-    assert_eq!(session_text(Fixture::F04Form, &drafts, &NodeStates::default()).1.commands, drawn.commands);
+    assert_eq!(session_text(Fixture::F04Form, &drafts, &NodeStates::default()).1.ir, drawn.ir);
     let (_, plain) = session_text(Fixture::F04Form, &Drafts::new(), &NodeStates::default());
-    assert_ne!(drawn.commands, plain.commands);
-    assert_eq!(plain.commands, fixture_runs(Fixture::F04Form, &pixels(1.0), &ScrollOffsets::default())[0].1.as_ref().unwrap().commands, "no drafts, no states: the bound frame");
+    assert_ne!(drawn.ir, plain.ir);
+    assert_eq!(plain.ir, fixture_runs(Fixture::F04Form, &pixels(1.0), &ScrollOffsets::default())[0].1.as_ref().unwrap().ir, "no drafts, no states: the bound frame");
 }
 
 /// f02 with its sign-in button pressed: the commands that came of it, and the world they live in.
@@ -1511,8 +1574,8 @@ fn a_busy_button_is_drawn_disabled_and_an_idle_one_is_not() {
     assert!(states.get(&nid("sign-in-button")).busy);
     let (text, busy) = session_text(Fixture::F02LoginEffect, &world.drafts, &states);
     golden::check(&golden_dir(), "render-f02-login-effect-busy.txt", text.as_bytes());
-    let disabled = Theme::std().colors["thing.control.disabled"].clone();
-    let fills = |rendered: &Rendered| rendered.commands.iter().filter(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == disabled)).count();
+    let disabled = Theme::std().colors["thing.control.disabled"];
+    let fills = |rendered: &Rendered| rendered.ir.ops.iter().filter(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == disabled)).count();
     let (_, idle) = session_text(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default());
     assert_eq!((fills(&idle), fills(&busy)), (0, 1));
 }
@@ -1530,12 +1593,12 @@ fn a_denied_mark_draws_one_error_stroke_over_the_marked_node() {
     assert_eq!(states.get(&nid("sign-in-button")).mark, Some(Mark::Denied { reason: "no".into() }));
     let (_, marked) = session_text(Fixture::F02LoginEffect, &world.drafts, &states);
     let (_, plain) = session_text(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default());
-    let error = Theme::std().colors["thing.error"].clone();
-    let strokes = |rendered: &Rendered| rendered.commands.iter().filter(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == error)).count();
+    let error = Theme::std().colors["thing.error"];
+    let strokes = |rendered: &Rendered| rendered.ir.ops.iter().filter(|c| matches!(c, RenderOp::StrokeRect { fill: FillPaint::Solid(color), .. } if *color == error)).count();
     assert_eq!((strokes(&plain), strokes(&marked)), (0, 1));
     let button = xywh(placed(&marked, "sign-in-button"));
-    let stroke = marked.commands.iter().find_map(|c| match c {
-        RenderCommand::StrokeRect { rect, color, .. } if *color == error => Some((rect.x, rect.y, rect.w, rect.h)),
+    let stroke = marked.ir.ops.iter().find_map(|c| match c {
+        RenderOp::StrokeRect { rect, fill: FillPaint::Solid(color), .. } if *color == error => Some((rect.x, rect.y, rect.w, rect.h)),
         _ => None,
     });
     assert_eq!(stroke, Some(button));
@@ -1551,17 +1614,17 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     let (_, hidden_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: false, window: true }));
     let (_, unfocused_win_f04) = session_text_with_focus(Fixture::F04Form, &drafts, &states, Some(FocusView { node: &enabled, visible: true, window: false }));
     let (_, plain_f04) = session_text(Fixture::F04Form, &drafts, &states);
-    assert_eq!(hidden_f04.commands, plain_f04.commands);
-    assert_eq!(unfocused_win_f04.commands, plain_f04.commands);
-    assert_ne!(drawn_f04.commands, plain_f04.commands);
+    assert_eq!(hidden_f04.ir, plain_f04.ir);
+    assert_eq!(unfocused_win_f04.ir, plain_f04.ir);
+    assert_ne!(drawn_f04.ir, plain_f04.ir);
 
     let confirm = nid("confirm");
     let (text_f05, drawn_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: true, window: true }));
     golden::check(&golden_dir(), "render-f05-modal-overlay-focus.txt", text_f05.as_bytes());
     let (_, hidden_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: false, window: true }));
     let (_, plain_f05) = session_text(Fixture::F05ModalOverlay, &drafts, &states);
-    assert_eq!(hidden_f05.commands, plain_f05.commands);
-    assert_ne!(drawn_f05.commands, plain_f05.commands);
+    assert_eq!(hidden_f05.ir, plain_f05.ir);
+    assert_ne!(drawn_f05.ir, plain_f05.ir);
 }
 
 #[test]
@@ -1589,8 +1652,8 @@ fn f04_chooser_open_golden() {
         Ports { state: &mut state, ids: &mut ids },
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
-    assert!(balanced(&out.commands));
-    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    assert!(balanced(&out.ir));
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-chooser.txt", text.as_bytes());
 }
@@ -1624,8 +1687,8 @@ fn f02_edit_golden() {
         Ports { state: &mut state, ids: &mut ids },
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
-    assert!(balanced(&out.commands));
-    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    assert!(balanced(&out.ir));
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f02-login-effect-edit.txt", text.as_bytes());
 }
@@ -1656,8 +1719,8 @@ fn f04_edit_golden() {
         Ports { state: &mut state, ids: &mut ids },
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
-    assert!(balanced(&out.commands));
-    let rendered = Rendered { commands: out.commands, placed: Vec::new(), diagnostics: out.diagnostics };
+    assert!(balanced(&out.ir));
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-edit.txt", text.as_bytes());
 }
@@ -1678,10 +1741,10 @@ fn text_input_caret_selection_and_composition_decorations() {
     state::script(Fixture::F04Form, &mut state);
     let port_id = nid("port");
     let count_color = |rendered: &Rendered, c: &Rgba| {
-        rendered.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::FillRect { color, .. } if color == c)).count()
+        rendered.ir.ops.iter().filter(|cmd| matches!(cmd, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if color == c)).count()
     };
     let count_stroke = |rendered: &Rendered, c: &Rgba| {
-        rendered.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::StrokeRect { color, .. } if color == c)).count()
+        rendered.ir.ops.iter().filter(|cmd| matches!(cmd, RenderOp::StrokeRect { fill: FillPaint::Solid(color), .. } if color == c)).count()
     };
 
     let (_, base) = session_text(Fixture::F04Form, &Drafts::new(), &NodeStates::default());
@@ -1690,7 +1753,7 @@ fn text_input_caret_selection_and_composition_decorations() {
     let (_, ptr_focus) = session_text_with_focus(Fixture::F04Form, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &port_id, visible: false, window: true }));
     assert_eq!(count_color(&ptr_focus, &caret_color), 1, "pointer focus must draw caret");
     assert_eq!(count_stroke(&ptr_focus, &focus_color), 0, "pointer focus must not draw focus ring");
-    assert!(balanced(&ptr_focus.commands));
+    assert!(balanced(&ptr_focus.ir));
 
     let (_, win_unfocused) = session_text_with_focus(Fixture::F04Form, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &port_id, visible: true, window: false }));
     assert_eq!(count_color(&win_unfocused, &caret_color), 0, "unfocused window must hide caret");
@@ -1727,23 +1790,25 @@ fn text_input_caret_selection_and_composition_decorations() {
         },
         Ports { state: &mut ml_state, ids: &mut ids },
     );
-    assert!(balanced(&sel_out.commands));
+    assert!(balanced(&sel_out.ir));
     let sel_indices: Vec<usize> = sel_out
-        .commands
+        .ir
+        .ops
         .iter()
         .enumerate()
-        .filter_map(|(i, cmd)| matches!(cmd, RenderCommand::FillRect { color, .. } if *color == sel_color).then_some(i))
+        .filter_map(|(i, cmd)| matches!(cmd, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == sel_color).then_some(i))
         .collect();
     let text_indices: Vec<usize> = sel_out
-        .commands
+        .ir
+        .ops
         .iter()
         .enumerate()
-        .filter_map(|(i, cmd)| matches!(cmd, RenderCommand::Text { .. }).then_some(i))
+        .filter_map(|(i, cmd)| matches!(cmd, RenderOp::Text { .. }).then_some(i))
         .collect();
     assert_eq!(sel_indices.len(), 2, "two-line selection must emit two FillRects");
     assert_eq!(text_indices.len(), 2);
     assert!(*sel_indices.iter().max().unwrap() < *text_indices.iter().min().unwrap(), "selection must draw under text");
-    assert!(!sel_out.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { color, .. } if *color == caret_color)), "non-collapsed selection hides caret");
+    assert!(!sel_out.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == caret_color)), "non-collapsed selection hides caret");
 
     // 3. Focused empty TextInput draws caret at (inner.x, inner.y)
     let f02_set = Fixture::F02LoginEffect.load();
@@ -1753,10 +1818,11 @@ fn text_input_caret_selection_and_composition_decorations() {
     let (_, empty_focused) = session_text_with_focus(Fixture::F02LoginEffect, &Drafts::new(), &NodeStates::default(), Some(FocusView { node: &user_id, visible: true, window: true }));
     let user_content = placed(&empty_focused, "username").content.expect("content rect");
     let empty_caret = empty_focused
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::FillRect { rect, color, .. } if *color == caret_color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == caret_color => Some(*rect),
             _ => None,
         })
         .expect("empty focused TextInput must draw caret");
@@ -1790,21 +1856,23 @@ fn text_input_caret_selection_and_composition_decorations() {
         Ports { state: &mut sc_state, ids: &mut sc_ids },
     );
     let drawn_lines: Vec<(f32, String)> = scrolled
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
-                Some((origin.1, glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()))
+            RenderOp::Text { origin, run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                Some((origin.1, scrolled.ir.glyphs(*glyphs).unwrap().iter().filter_map(|g| char::from_u32(g.id)).collect()))
             }
             _ => None,
         })
         .collect();
     assert_eq!(drawn_lines, vec![(2.0, "l3".to_string()), (18.0, "l4".to_string())]);
     let sc_caret = scrolled
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::FillRect { rect, color, .. } if *color == caret_color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == caret_color => Some(*rect),
             _ => None,
         })
         .expect("scrolled caret");
@@ -1821,11 +1889,12 @@ fn text_input_caret_selection_and_composition_decorations() {
         Ports { state: &mut sc_state, ids: &mut sc_ids },
     );
     let top_lines: Vec<(f32, String)> = at_top
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, run: Run::Glyphs { glyphs, .. }, .. } => {
-                Some((origin.1, glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect()))
+            RenderOp::Text { origin, run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                Some((origin.1, at_top.ir.glyphs(*glyphs).unwrap().iter().filter_map(|g| char::from_u32(g.id)).collect()))
             }
             _ => None,
         })
@@ -1834,13 +1903,14 @@ fn text_input_caret_selection_and_composition_decorations() {
 
     // 5. Scrolled selection & multi-line composition cull off-screen rects at exact view boundaries
     let count_color_in = |out: &thing_core::FrameOutput, c: &Rgba| {
-        out.commands.iter().filter(|cmd| matches!(cmd, RenderCommand::FillRect { color, .. } if *color == *c)).count()
+        out.ir.ops.iter().filter(|cmd| matches!(cmd, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == *c)).count()
     };
     let sel_rect_ys = |out: &thing_core::FrameOutput| -> Vec<f32> {
-        out.commands
+        out.ir
+            .ops
             .iter()
             .filter_map(|cmd| match cmd {
-                RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(rect.y),
+                RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == sel_color => Some(rect.y),
                 _ => None,
             })
             .collect()
@@ -1903,4 +1973,216 @@ fn text_input_caret_selection_and_composition_decorations() {
     );
     assert_eq!(count_color_in(&comp_bot_culled, &comp_color), 2, "composition at/below view.1+inner.h must be culled");
     let _ = set;
+}
+
+#[test]
+fn render_ir_lifo_span_bounds_debug_and_affine_then() {
+    struct NonDebug;
+    let span_nd: IrSpan<NonDebug> = IrSpan::new(3, 5);
+    let idx_nd: IrIndex<NonDebug> = IrIndex::new(7);
+    assert!(format!("{span_nd:?}").contains("off: 3"));
+    assert!(format!("{idx_nd:?}").contains("index: 7"));
+
+    // Strict LIFO: nested succeeds, interleaved fails.
+    let mut lifo_ok = RenderIr::default();
+    lifo_ok.push_op(RenderOp::ClipPush { rect: rect(0.0, 0.0, 10.0, 10.0), radii: CornerRadii::ZERO });
+    lifo_ok.push_op(RenderOp::TransformPush { matrix: Affine2D::IDENTITY });
+    lifo_ok.push_op(RenderOp::OpacityPush { alpha: 0.5 });
+    lifo_ok.push_op(RenderOp::OpacityPop);
+    lifo_ok.push_op(RenderOp::TransformPop);
+    lifo_ok.push_op(RenderOp::ClipPop);
+    assert!(balanced(&lifo_ok));
+    assert_eq!(validate(&lifo_ok), Ok(()));
+
+    let mut lifo_bad = RenderIr::default();
+    lifo_bad.push_op(RenderOp::ClipPush { rect: rect(0.0, 0.0, 10.0, 10.0), radii: CornerRadii::ZERO });
+    lifo_bad.push_op(RenderOp::TransformPush { matrix: Affine2D::IDENTITY });
+    lifo_bad.push_op(RenderOp::ClipPop);
+    lifo_bad.push_op(RenderOp::TransformPop);
+    assert!(!balanced(&lifo_bad));
+    assert_eq!(validate(&lifo_bad), Err(RenderIrError::UnbalancedStack));
+
+    // Empty-span start > len, checked_add overflow, and UTF-8 char boundary.
+    let mut span_ir = RenderIr::default();
+    span_ir.push_str("€"); // 3 bytes
+    assert_eq!(span_ir.str(IrSpan::new(10, 0)), None);
+    assert_eq!(span_ir.str(IrSpan::new(u32::MAX, 1)), None);
+    assert_eq!(span_ir.str(IrSpan::new(u32::MAX, u32::MAX)), None);
+    assert_eq!(span_ir.str(IrSpan::new(0, 1)), None);
+    assert_eq!(span_ir.str(IrSpan::new(0, 3)), Some("€"));
+    assert_eq!(span_ir.points(IrSpan::new(1, 0)), None);
+
+    let mut empty_oob = span_ir.clone();
+    empty_oob.push_op(RenderOp::Image { rect: rect(0.0, 0.0, 1.0, 1.0), uri: IrSpan::new(10, 0), alt: IrSpan::EMPTY });
+    assert!(matches!(validate(&empty_oob), Err(RenderIrError::InvalidSpan { table: "strings", .. })));
+
+    let mut overflow_span = span_ir.clone();
+    overflow_span.push_op(RenderOp::Polyline { points: IrSpan::new(u32::MAX, 2), width: 1.0, cap: StrokeCap::Butt, join: StrokeJoin::Miter, color: Rgba { r: 1, g: 2, b: 3, a: 255 } });
+    assert!(matches!(validate(&overflow_span), Err(RenderIrError::InvalidSpan { table: "points", .. })));
+
+    let mut bad_utf8 = span_ir;
+    bad_utf8.push_op(RenderOp::Embed { rect: rect(0.0, 0.0, 1.0, 1.0), slot_kind: IrSpan::new(0, 1), slot_id: IrSpan::EMPTY });
+    assert!(matches!(validate(&bad_utf8), Err(RenderIrError::InvalidUtf8 { off: 0, len: 1 })));
+
+    // Affine2D::then composition: rotate(+pi/2) in Y-down maps (1, 0) -> (0, 1), then translate(10, 20) -> (10, 21).
+    let xf = Affine2D::rotate(std::f32::consts::FRAC_PI_2).then(Affine2D::translate(10.0, 20.0));
+    let (px, py) = xf.transform_point((1.0, 0.0));
+    assert!((px - 10.0).abs() < 1e-5 && (py - 21.0).abs() < 1e-5, "got ({px}, {py})");
+    let inv = xf.inverse().unwrap();
+    let (rx, ry) = inv.transform_point((px, py));
+    assert!((rx - 1.0).abs() < 1e-5 && ry.abs() < 1e-5);
+    assert!(Affine2D::scale(0.0, 1.0).inverse().is_none());
+    assert!(Affine2D::scale(2.0, 3.0).is_axis_aligned_rect());
+    assert!(!Affine2D::rotate(0.25).is_axis_aligned_rect());
+}
+
+#[test]
+fn render_ir_validate_sweeps_side_tables_and_rejects_invalid_ops() {
+    let white = Rgba { r: 255, g: 255, b: 255, a: 255 };
+    let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+
+    // Unreferenced poison side-table entries fail unconditional sweep.
+    let mut poison_glyph = RenderIr::default();
+    poison_glyph.push_glyphs(&[thing_core::layout::Glyph { id: 1, x: f32::NAN, y: 0.0 }]);
+    assert!(validate(&poison_glyph).is_err());
+
+    let mut poison_pt = RenderIr::default();
+    poison_pt.push_points(&[(f32::INFINITY, 1.0)]);
+    assert!(validate(&poison_pt).is_err());
+
+    let mut poison_path = RenderIr::default();
+    poison_path.push_path_ops(&[PathOp::Line { x0: 0.0, y0: 0.0, w0: 1.0, x1: 5.0, y1: 0.0, w1: 1.0, cap: StrokeCap::Round }]);
+    assert!(validate(&poison_path).is_err());
+
+    let mut poison_shadow = RenderIr::default();
+    poison_shadow.push_shadow(DropShadow { offset: (0.0, 0.0), blur_px: -1.0, color: black });
+    assert!(validate(&poison_shadow).is_err());
+
+    let mut poison_axis = RenderIr::default();
+    poison_axis.push_axes(&[FontAxis { tag: FontTag::WGHT, value: f32::NAN }]);
+    assert!(validate(&poison_axis).is_err());
+
+    // Gradient edge cases: empty stops, out-of-range, decreasing, Radial radius <= 0.
+    let mut grad_empty = RenderIr::default();
+    grad_empty.push_gradient(Gradient { kind: GradientKind::Linear { start: (0.0, 0.0), end: (1.0, 0.0) }, stops: IrSpan::EMPTY });
+    assert!(validate(&grad_empty).is_err());
+
+    let mut grad_oob = RenderIr::default();
+    grad_oob.push_stops(&[GradientStop { offset: 1.5, color: white }]);
+    assert!(validate(&grad_oob).is_err());
+
+    let mut grad_dec = RenderIr::default();
+    let dec_stops = grad_dec.push_stops(&[
+        GradientStop { offset: 0.8, color: white },
+        GradientStop { offset: 0.2, color: black },
+    ]);
+    grad_dec.push_gradient(Gradient { kind: GradientKind::Linear { start: (0.0, 0.0), end: (1.0, 0.0) }, stops: dec_stops });
+    assert!(validate(&grad_dec).is_err());
+
+    let mut grad_rad = RenderIr::default();
+    let ok_stops = grad_rad.push_stops(&[GradientStop { offset: 0.0, color: white }]);
+    grad_rad.push_gradient(Gradient { kind: GradientKind::Radial { center: (0.0, 0.0), radius: 0.0 }, stops: ok_stops });
+    assert!(validate(&grad_rad).is_err());
+
+    // Negative w/h, NaN opacity, negative shadow, bad stroke widths & miter_limit < 1, DoubleStroke.
+    for bad_op in [
+        RenderOp::FillRect { rect: rect(0.0, 0.0, -1.0, 5.0), radii: CornerRadii::ZERO, fill: FillPaint::Solid(white), shadow: None },
+        RenderOp::FillRect { rect: rect(0.0, 0.0, 5.0, f32::NAN), radii: CornerRadii::ZERO, fill: FillPaint::Solid(white), shadow: None },
+        RenderOp::StrokeRect { rect: rect(0.0, 0.0, 5.0, 5.0), radii: CornerRadii::ZERO, width: 0.0, fill: FillPaint::Solid(white), shadow: None },
+        RenderOp::StrokeRect { rect: rect(0.0, 0.0, 5.0, 5.0), radii: CornerRadii::ZERO, width: f32::NAN, fill: FillPaint::Solid(white), shadow: None },
+        RenderOp::Polyline { points: IrSpan::EMPTY, width: -1.0, cap: StrokeCap::Butt, join: StrokeJoin::Miter, color: white },
+        RenderOp::ClipPush { rect: rect(0.0, 0.0, 5.0, -1.0), radii: CornerRadii::ZERO },
+    ] {
+        let mut ir = RenderIr::default();
+        ir.push_op(bad_op);
+        if matches!(bad_op, RenderOp::ClipPush { .. }) {
+            ir.push_op(RenderOp::ClipPop);
+        }
+        assert!(validate(&ir).is_err(), "expected error for {bad_op:?}");
+    }
+
+    for bad_alpha in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        let mut ir = RenderIr::default();
+        ir.push_op(RenderOp::OpacityPush { alpha: bad_alpha });
+        ir.push_op(RenderOp::OpacityPop);
+        assert_eq!(validate(&ir), Err(RenderIrError::InvalidOpacity));
+    }
+
+    // DoubleStroke rejection on pre-expanded PathOps with Path.stroke = Some(_).
+    for pre_op in [
+        PathOp::Line { x0: 0.0, y0: 0.0, w0: 1.0, x1: 10.0, y1: 0.0, w1: 1.0, cap: StrokeCap::Butt },
+        PathOp::Arc { cx: 5.0, cy: 5.0, radius: 4.0, start_rad: 0.0, end_rad: 1.0, stroke_width: 2.0 },
+        PathOp::Rect { x: 0.0, y: 0.0, w: 5.0, h: 5.0, stroke_width: Some(1.0) },
+        PathOp::Circle { cx: 5.0, cy: 5.0, r: 3.0, stroke_width: Some(1.0) },
+        PathOp::RoundedRect { x: 0.0, y: 0.0, w: 5.0, h: 5.0, radii: CornerRadii::uniform(1.0), stroke_width: Some(1.0) },
+    ] {
+        let mut ir = RenderIr::default();
+        let ops = ir.push_path_ops(&[pre_op]);
+        ir.push_op(RenderOp::Path {
+            origin: (0.0, 0.0),
+            ops,
+            cache_key: None,
+            fill: Some(FillPaint::Solid(white)),
+            stroke: Some(StrokeStyle::default()),
+            shadow: None,
+        });
+        assert_eq!(validate(&ir), Err(RenderIrError::DoubleStroke));
+    }
+
+    // StrokeStyle miter_limit < 1 or NaN rejected.
+    for bad_miter in [0.99, f32::NAN] {
+        let mut ir = RenderIr::default();
+        let ops = ir.push_path_ops(&[PathOp::MoveTo { x: 0.0, y: 0.0 }, PathOp::LineTo { x: 10.0, y: 0.0 }]);
+        ir.push_op(RenderOp::Path {
+            origin: (0.0, 0.0),
+            ops,
+            cache_key: None,
+            fill: None,
+            stroke: Some(StrokeStyle { miter_limit: bad_miter, ..StrokeStyle::default() }),
+            shadow: None,
+        });
+        assert!(validate(&ir).is_err());
+    }
+}
+
+#[test]
+fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
+    let mut theme = Theme::std();
+    let shadow = DropShadow { offset: (1.0, 2.0), blur_px: 3.0, color: Rgba { r: 0, g: 0, b: 0, a: 180 } };
+    let axes = vec![FontAxis { tag: FontTag::WGHT, value: 650.0 }];
+    let features = vec![FontFeature { tag: FontTag::CALT, value: 1, start: 0, end: 10 }];
+    theme.text.insert(
+        "hud".into(),
+        TextStyle {
+            color: Rgba { r: 240, g: 245, b: 255, a: 255 },
+            font: Some(FontId(0)),
+            size: 18.0,
+            cells: CellStyle::default(),
+            axes: axes.clone(),
+            features,
+            palette: Some(2),
+            shadow: Some(shadow),
+        },
+    );
+    let node = Node::Text(TextNode {
+        common: common("t"),
+        content: lit_text("HUD"),
+        style_token: "hud".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: false,
+    });
+    let tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![node]))).unwrap();
+    let frame = pixels(1.0);
+    let laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
+    let scroll = ScrollOffsets::default();
+    let rendered = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
+    assert_eq!(validate(&rendered.ir), Ok(()));
+    let text_op = rendered.ir.ops.iter().find_map(|op| match op {
+        RenderOp::Text { run: TextRunRef::Glyphs { axes: a, palette, .. }, shadow: s, .. } => Some((*a, *palette, *s)),
+        _ => None,
+    }).expect("glyph text op");
+    assert_eq!(rendered.ir.axes(text_op.0), Some(axes.as_slice()));
+    assert_eq!(text_op.1, Some(2));
+    assert_eq!(rendered.ir.shadow(text_op.2.unwrap()), Some(&shadow));
 }

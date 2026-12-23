@@ -8,9 +8,9 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger};
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, TextRunRef, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -57,12 +57,13 @@ fn down(at: (f32, f32)) -> InputEvent {
 }
 
 fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
-    let color = Theme::std().colors["thing.focus"].clone();
+    let color = Theme::std().colors["thing.focus"];
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::StrokeRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::StrokeRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -70,12 +71,19 @@ fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
 
 fn drawn_texts(output: &FrameOutput) -> Vec<String> {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::Text { run, .. } => Some(match run {
-                Run::Cells { text, .. } => text.as_str().to_string(),
-                Run::Glyphs { glyphs, .. } => glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect(),
+            RenderOp::Text { run, .. } => Some(match run {
+                TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
+                TextRunRef::Glyphs { glyphs, .. } => output
+                    .ir
+                    .glyphs(*glyphs)
+                    .unwrap()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.id))
+                    .collect(),
             }),
             _ => None,
         })
@@ -159,10 +167,11 @@ fn rect_of(placed: &[Placed], id: &str) -> Rect {
 
 fn first_text_y(output: &FrameOutput) -> f32 {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|cmd| match cmd {
-            RenderCommand::Text { origin, .. } => Some(origin.1),
+            RenderOp::Text { origin, .. } => Some(origin.1),
             _ => None,
         })
         .expect("a drawn text")
@@ -767,7 +776,7 @@ fn surface_delete_and_republish_clears_draft_focus_and_compose() {
     };
     host.state.delete(&addr);
     let deleted = host.frame(vec![]);
-    assert!(deleted.commands.is_empty());
+    assert!(deleted.ir.ops.is_empty());
 
     // Republish at v2 with fresh Initial: must draw "fresh" (no resurrected draft) and have no focus ring
     let mut doc2 = single_input_doc("field", "fresh", false, InputKind::Text);
@@ -786,12 +795,13 @@ fn surface_delete_and_republish_clears_draft_focus_and_compose() {
 }
 
 fn caret_rects(output: &FrameOutput) -> Vec<Rect> {
-    let color = Theme::std().colors["thing.caret"].clone();
+    let color = Theme::std().colors["thing.caret"];
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -799,10 +809,11 @@ fn caret_rects(output: &FrameOutput) -> Vec<Rect> {
 
 fn first_text_origin(output: &FrameOutput) -> (f32, f32) {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|cmd| match cmd {
-            RenderCommand::Text { origin, .. } => Some(*origin),
+            RenderOp::Text { origin, .. } => Some(*origin),
             _ => None,
         })
         .expect("a drawn text")
@@ -1093,13 +1104,20 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
 
 fn text_origin_for(output: &FrameOutput, needle: &str) -> (f32, f32) {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|cmd| match cmd {
-            RenderCommand::Text { origin, run, .. } => {
+            RenderOp::Text { origin, run, .. } => {
                 let txt: String = match run {
-                    Run::Cells { text, .. } => text.as_str().to_string(),
-                    Run::Glyphs { glyphs, .. } => glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect(),
+                    TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
+                    TextRunRef::Glyphs { glyphs, .. } => output
+                        .ir
+                        .glyphs(*glyphs)
+                        .unwrap()
+                        .iter()
+                        .filter_map(|g| char::from_u32(g.id))
+                        .collect(),
                 };
                 (txt == needle).then_some(*origin)
             }

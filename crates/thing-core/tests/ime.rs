@@ -10,7 +10,7 @@ use thing_core::bind::Binder;
 use thing_core::input::{IME_WINDOW, ImeRequest, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextRequest, layout};
 use thing_core::port::Ledger;
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
@@ -109,12 +109,13 @@ fn placed_node<'a>(placed: &'a [Placed], id: &str) -> &'a Placed {
 }
 
 fn caret_rects(output: &FrameOutput) -> Vec<Rect> {
-    let color = Theme::std().colors["thing.caret"].clone();
+    let color = Theme::std().colors["thing.caret"];
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()

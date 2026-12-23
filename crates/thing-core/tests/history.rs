@@ -9,7 +9,7 @@ use thing_core::bind::Binder;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger};
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
@@ -81,12 +81,13 @@ fn type_char(c: char) -> [InputEvent; 2] {
 }
 
 fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
-    let color = Theme::std().colors["thing.focus"].clone();
+    let color = Theme::std().colors["thing.focus"];
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::StrokeRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::StrokeRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -94,12 +95,19 @@ fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
 
 fn drawn_texts(output: &FrameOutput) -> Vec<String> {
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::Text { run, .. } => Some(match run {
-                thing_core::layout::Run::Cells { text, .. } => text.as_str().to_string(),
-                thing_core::layout::Run::Glyphs { glyphs, .. } => glyphs.iter().filter_map(|g| char::from_u32(g.id)).collect(),
+            RenderOp::Text { run, .. } => Some(match run {
+                thing_core::render::TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
+                thing_core::render::TextRunRef::Glyphs { glyphs, .. } => output
+                    .ir
+                    .glyphs(*glyphs)
+                    .unwrap()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.id))
+                    .collect(),
             }),
             _ => None,
         })

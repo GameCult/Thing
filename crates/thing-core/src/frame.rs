@@ -14,7 +14,7 @@ use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, Seen, edit};
 pub use crate::input::{CursorShape, HostHints};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
-use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, device_scale, render};
+use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
@@ -61,7 +61,7 @@ pub struct FrameInput {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FrameOutput {
-    pub commands: Vec<RenderCommand>,
+    pub ir: RenderIr,
     pub diagnostics: Vec<Diagnostic>,
     /// When the host should call `frame` again with nothing else to say; `None` while nothing in
     /// core depends on time.
@@ -270,9 +270,9 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let (commands, ime) = self.draw(viewport, scale, &mut diagnostics);
+        let (ir, ime) = self.draw(viewport, scale, &mut diagnostics);
         FrameOutput {
-            commands,
+            ir,
             diagnostics,
             next_wake: self.commands.next_deadline(),
             outbound: self.commands.take_outbound(),
@@ -392,16 +392,16 @@ impl Core {
         self.shown = self.wanted.clone();
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (Vec<RenderCommand>, Option<ImeRequest>) {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>) {
         let Some(address) = &self.shown else {
             self.last = None;
             self.last_drawn = false;
-            return (Vec::new(), None);
+            return (RenderIr::default(), None);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             self.last_drawn = false;
-            return (Vec::new(), None);
+            return (RenderIr::default(), None);
         };
         let mut spliced = None;
         if let Some(session) = self.input.session() {
@@ -447,12 +447,12 @@ impl Core {
                 Err(LayoutError::OutOfRange(diagnostic)) => {
                     diagnostics.push(diagnostic);
                     self.last_drawn = self.last.is_some();
-                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default(), None);
+                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None);
                 }
                 // The host's room, not a document fault: nothing is drawn and the last good frame stays.
                 Err(LayoutError::Frame(_)) => {
                     self.last_drawn = false;
-                    return (Vec::new(), None);
+                    return (RenderIr::default(), None);
                 }
             }
         };
@@ -476,11 +476,11 @@ impl Core {
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
         diagnostics.extend(rendered.diagnostics.iter().cloned());
-        let commands = rendered.commands.clone();
+        let ir = rendered.ir.clone();
         self.last = Some((drawn_tree, laid, rendered));
         self.last_scale = scale;
         self.last_drawn = true;
-        (commands, ime)
+        (ir, ime)
     }
 }
 

@@ -40,6 +40,37 @@ pub enum Leaf<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FontId(pub u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontTag(pub [u8; 4]);
+
+impl FontTag {
+    pub const WGHT: Self = Self(*b"wght");
+    pub const WDTH: Self = Self(*b"wdth");
+    pub const SLNT: Self = Self(*b"slnt");
+    pub const CALT: Self = Self(*b"calt");
+    pub const LIGA: Self = Self(*b"liga");
+    pub const SMCP: Self = Self(*b"smcp");
+    pub const KERN: Self = Self(*b"kern");
+
+    pub const fn to_be_u32(self) -> u32 {
+        u32::from_be_bytes(self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontAxis {
+    pub tag: FontTag,
+    pub value: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontFeature {
+    pub tag: FontTag,
+    pub value: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// One placed glyph of a line: the engine's glyph id and its position in the line, logical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {

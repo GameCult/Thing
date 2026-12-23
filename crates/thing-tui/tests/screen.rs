@@ -54,7 +54,7 @@ fn screen_of(state: &mut MemState, document: &SurfaceDocument) -> Result<(Screen
     let input = RenderInput { scale: 1.0, metrics: Metrics::Cells, viewport: frame.viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
     let rendered = render(&tree, &laid, &input, &mut CellMeasure);
     let mut screen = Screen::new(COLS, ROWS);
-    let painted = paint(&rendered.commands, &mut screen);
+    let painted = paint(&rendered.ir, &mut screen);
     Ok((screen, painted))
 }
 
@@ -130,7 +130,7 @@ fn f04_chooser_screen_golden() {
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
     let mut screen = Screen::new(COLS, ROWS);
-    let _painted = paint(&out.commands, &mut screen);
+    let _painted = paint(&out.ir, &mut screen);
     well_formed(&screen);
     let text = format!("surface {} {COLS}x{ROWS}\n{}", document.record_key(), screen.dump());
     golden::check(&golden_dir(), "screen-f04-form-chooser-cells.txt", text.as_bytes());
@@ -220,7 +220,7 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
     assert!(focused.diagnostics.is_empty(), "{:?}", focused.diagnostics);
 
     let mut screen = Screen::new(COLS, ROWS);
-    let _ = paint(&focused.commands, &mut screen);
+    let _ = paint(&focused.ir, &mut screen);
     well_formed(&screen);
 
     // Content rect of `overlong` is cols 1..9 on row 1; no glyph from its value may appear outside 1..9 on row 1
@@ -252,7 +252,7 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
         Ports { state: &mut state, ids: &mut ids },
     );
     let mut comp_screen = Screen::new(COLS, ROWS);
-    let _ = paint(&composing.commands, &mut comp_screen);
+    let _ = paint(&composing.ir, &mut comp_screen);
     well_formed(&comp_screen);
     assert_eq!(comp_screen.cell(1, 4).unwrap().glyph, "a");
     assert_eq!(comp_screen.cell(2, 4).unwrap().glyph, "b");

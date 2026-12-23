@@ -174,41 +174,10 @@ unsafe extern "C" {
 // Public Types
 // ============================================================================
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FontTag(pub [u8; 4]);
-
-impl FontTag {
-    pub const WGHT: Self = Self(*b"wght");
-    pub const WDTH: Self = Self(*b"wdth");
-    pub const SLNT: Self = Self(*b"slnt");
-    pub const CALT: Self = Self(*b"calt");
-    pub const LIGA: Self = Self(*b"liga");
-    pub const SMCP: Self = Self(*b"smcp");
-    pub const KERN: Self = Self(*b"kern");
-
-    pub const fn to_be_u32(self) -> u32 {
-        u32::from_be_bytes(self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FontAxis {
-    pub tag: FontTag,
-    pub value: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FontFeature {
-    pub tag: FontTag,
-    pub value: u32,
-    pub start: u32,
-    pub end: u32,
-}
+pub use thing_core::layout::{FontAxis, FontFeature, FontTag, TextDir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaceId(pub u32);
-
-pub use thing_core::layout::TextDir;
 
 /// Quantization: rejects NaN/Inf, normalizes -0.0 -> 0.0, step = 1/16 unit
 /// `((v * 16.0).round() as i32` checked against `i32` bounds), sorted ascending
@@ -262,6 +231,14 @@ impl QuantizedAxes {
             })
             .collect()
     }
+}
+
+/// Merge base font axes with per-style overrides using last-writer-wins per tag.
+pub fn merge_axes(base: &[FontAxis], overrides: &[FontAxis]) -> Result<Vec<FontAxis>, FontError> {
+    let mut combined = Vec::with_capacity(base.len() + overrides.len());
+    combined.extend_from_slice(base);
+    combined.extend_from_slice(overrides);
+    Ok(QuantizedAxes::from_axes(&combined)?.to_font_axes())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

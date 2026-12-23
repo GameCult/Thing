@@ -18,9 +18,9 @@ use thing_contract::{
 use thing_core::bind::Binder;
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger};
-use thing_core::render::RenderCommand;
+use thing_core::render::{FillPaint, RenderOp, TextRunRef};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -283,7 +283,7 @@ fn theme_tokens_resolve_in_theme_std() {
         Ports { state: &mut state, ids: &mut ids },
     );
     assert_eq!(out.diagnostics, vec![]);
-    assert!(!out.commands.is_empty());
+    assert!(!out.ir.ops.is_empty());
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn e2e_core_frame_wire_roundtrip() {
         Ports { state: &mut mem, ids: &mut ids },
     );
     assert_eq!(frame_initial.diagnostics, vec![]);
-    assert!(!frame_initial.commands.is_empty());
+    assert!(!frame_initial.ir.ops.is_empty());
 
     // Look up declared node IDs from surface command decls
     let save_id = save_cmd.unwrap().id().clone();
@@ -509,9 +509,10 @@ fn e2e_core_frame_wire_roundtrip() {
     );
     assert_eq!(f5.diagnostics, vec![]);
     // Verify title rendered updated state ("Enterprise"), confirming drafts cleared and new state bound
-    assert!(f5.commands.iter().any(|cmd| matches!(
+    assert!(f5.ir.ops.iter().any(|cmd| matches!(
         cmd,
-        RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "Enterprise"
+        RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. }
+            if f5.ir.cell_text(*text).is_some_and(|t| t.as_str() == "Enterprise")
     )));
 
     // Now test Mark::Denied: type "-5" into limit_node and press Save!
@@ -559,7 +560,7 @@ fn e2e_core_frame_wire_roundtrip() {
     assert_eq!(f7.diagnostics, vec![]);
     let err_color = Theme::std().color("thing.error").unwrap();
     assert!(
-        f7.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == err_color)),
+        f7.ir.ops.iter().any(|c| matches!(c, RenderOp::StrokeRect { fill: FillPaint::Solid(color), .. } if *color == err_color)),
         "Mark::Denied must draw an error stroke rect on the denied input node"
     );
 
@@ -868,10 +869,11 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
     let rendered_texts: Vec<&str> = f0
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
             _ => None,
         })
         .collect();
@@ -986,10 +988,11 @@ fn e2e_unedited_float_capture_and_reply_effects() {
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
     let rendered_texts: Vec<&str> = f0
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
             _ => None,
         })
         .collect();

@@ -10,7 +10,7 @@ use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger, StateValue};
-use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -120,10 +120,11 @@ impl Host {
 fn focus_rings(output: &FrameOutput) -> Vec<Rect> {
     let color = Theme::std().color("thing.focus").unwrap();
     output
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|cmd| match cmd {
-            RenderCommand::StrokeRect { rect, color: c, .. } if *c == color => Some(*rect),
+            RenderOp::StrokeRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some(*rect),
             _ => None,
         })
         .collect()
@@ -351,7 +352,7 @@ fn modal_trap_f05_opener_restore_and_escape() {
     // Wheel down on modal's pane, then Down key from row 0 scrolls the pane, then Shift+Tab reveals row 5 inside pane.
     let before_m = m_host.frame(vec![]);
     let after_m_down = m_host.frame(vec![key(Key::Down)]);
-    assert_ne!(before_m.commands, after_m_down.commands);
+    assert_ne!(before_m.ir, after_m_down.ir);
     // Reset to top via Home, then Shift+Tab wraps to row 5 (scrolled out below), revealing it inside mpane.
     m_host.frame(vec![key(Key::Home)]);
     let revealed_m = m_host.frame(vec![shift_tab()]);
@@ -603,7 +604,7 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
         // Before Tab: no focus, Down scrolls nothing.
         let before = host.frame(vec![]);
         let no_focus_down = host.frame(vec![key(Key::Down)]);
-        assert_eq!(before.commands, no_focus_down.commands, "{mode:?}");
+        assert_eq!(before.ir, no_focus_down.ir, "{mode:?}");
 
         // Tab focuses root scroller (only stop), showing its clip ring.
         let tabbed = host.frame(vec![key(Key::Tab)]);
@@ -611,25 +612,25 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
 
         // Down scrolls a line; Up returns to top.
         let after_down = host.frame(vec![key(Key::Down)]);
-        assert_ne!(tabbed.commands, after_down.commands, "{mode:?}");
+        assert_ne!(tabbed.ir, after_down.ir, "{mode:?}");
         let back_up = host.frame(vec![key(Key::Up)]);
-        assert_eq!(tabbed.commands, back_up.commands, "{mode:?}");
+        assert_eq!(tabbed.ir, back_up.ir, "{mode:?}");
 
         // PageDown scrolls by clip height; PageUp returns to top.
         let after_pgdn = host.frame(vec![key(Key::PageDown)]);
-        assert_ne!(tabbed.commands, after_pgdn.commands, "{mode:?}");
-        assert_ne!(after_down.commands, after_pgdn.commands, "{mode:?}");
+        assert_ne!(tabbed.ir, after_pgdn.ir, "{mode:?}");
+        assert_ne!(after_down.ir, after_pgdn.ir, "{mode:?}");
         let back_pgup = host.frame(vec![key(Key::PageUp)]);
-        assert_eq!(tabbed.commands, back_pgup.commands, "{mode:?}");
+        assert_eq!(tabbed.ir, back_pgup.ir, "{mode:?}");
 
         // End clamps at max; another Down stays identical.
         let at_end = host.frame(vec![key(Key::End)]);
         let past_end = host.frame(vec![key(Key::Down)]);
-        assert_eq!(at_end.commands, past_end.commands, "{mode:?}");
+        assert_eq!(at_end.ir, past_end.ir, "{mode:?}");
 
-        // Home returns to top (same commands as tabbed).
+        // Home returns to top (same IR as tabbed).
         let at_home = host.frame(vec![key(Key::Home)]);
-        assert_eq!(at_home.commands, tabbed.commands, "{mode:?}");
+        assert_eq!(at_home.ir, tabbed.ir, "{mode:?}");
     }
 
     // 1b. Bordered horizontal-only scroller: ring strokes its clip rect (padding box, inset from border rect) and Right/Left scroll horizontally.
@@ -645,9 +646,9 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     let h_ring = focus_rings(&h_tabbed)[0];
     assert_eq!(h_ring, Rect { x: hpane_rect.x + 4.0, y: hpane_rect.y + 4.0, w: hpane_rect.w - 8.0, h: hpane_rect.h - 8.0 });
     let h_right = h_host.frame(vec![key(Key::Right)]);
-    assert_ne!(h_tabbed.commands, h_right.commands);
+    assert_ne!(h_tabbed.ir, h_right.ir);
     let h_left = h_host.frame(vec![key(Key::Left)]);
-    assert_eq!(h_tabbed.commands, h_left.commands);
+    assert_eq!(h_tabbed.ir, h_left.ir);
 
     // 1c. Nested scrollers with non-zero clip origin: revealing deep button updates inner x/y and preserves valid outer scroll.
     let mut deep_row = column("deep-row", None, Overflow::Visible, vec![fixed("ix", 260.0, 30.0), button("deep", "go", 60.0, 30.0), fixed("ix_tail", 100.0, 30.0)]);
@@ -675,7 +676,7 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
         unit: WheelUnit::Units,
         modifiers: mods(),
     }]);
-    assert_ne!(before_wheel.commands, after_wheel.commands);
+    assert_ne!(before_wheel.ir, after_wheel.ir);
     let deep_revealed = n_host.frame(vec![key(Key::Tab)]);
     let n_ring = focus_rings(&deep_revealed)[0];
     let inner_dx = (deep_rect.x + deep_rect.w) - (inner_rect.x + inner_rect.w);
@@ -699,8 +700,8 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     let mut t_host = Host::new(MemState::new(), &tall_doc, MODES[0]);
     t_host.frame(vec![key(Key::Tab)]);
     let after_page = t_host.frame(vec![key(Key::PageDown)]);
-    let marker_y = after_page.commands.iter().find_map(|c| match c {
-        RenderCommand::FillRect { rect, color, .. } if *color == marker_color => Some(rect.y),
+    let marker_y = after_page.ir.ops.iter().find_map(|c| match c {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == marker_color => Some(rect.y),
         _ => None,
     });
     assert_eq!(marker_y, Some(100.0));
@@ -745,7 +746,7 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
             unit: WheelUnit::Units,
             modifiers: mods(),
         }]);
-        assert_ne!(scrolled.commands, before_scroll.commands);
+        assert_ne!(scrolled.ir, before_scroll.ir);
 
         let revealed = host.frame(vec![key(Key::Tab)]);
         let rings = focus_rings(&revealed);
