@@ -109,11 +109,70 @@ export interface ThemeToken { readonly name: string }
 /** Each channel is a byte: 0 to 255. */
 export interface Rgba { readonly r: number; readonly g: number; readonly b: number; readonly a: number }
 export type ColorRef = Arm<"Token", ThemeToken> | Arm<"Rgba", Rgba>;
-export interface Border { readonly color: ColorRef; readonly width: number }
-export interface Paint {
-  readonly background: ColorRef | null;
-  readonly border: Border | null;
+export interface CornerRadii {
+  readonly tl: number;
+  readonly tr: number;
+  readonly br: number;
+  readonly bl: number;
+}
+export interface DropShadow {
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly blurPx: number;
+  readonly color: ColorRef;
+}
+export type StrokeCap = Arm<"Butt"> | Arm<"Square"> | Arm<"Round">;
+export type StrokeJoin = Arm<"Miter"> | Arm<"Round"> | Arm<"Bevel">;
+export interface StrokeStyle {
+  readonly width: number;
+  readonly cap: StrokeCap;
+  readonly join: StrokeJoin;
+  readonly miterLimit: number;
+}
+export interface LinearGradient {
+  readonly startX: number;
+  readonly startY: number;
+  readonly endX: number;
+  readonly endY: number;
+}
+export interface RadialGradient {
+  readonly cx: number;
+  readonly cy: number;
   readonly radius: number;
+}
+export type GradientKind = Arm<"Linear", LinearGradient> | Arm<"Radial", RadialGradient>;
+export interface GradientStop {
+  readonly offset: number;
+  readonly color: ColorRef;
+}
+export interface Gradient {
+  readonly gradientKind: GradientKind;
+  readonly stops: readonly GradientStop[];
+}
+export interface SolidFill {
+  readonly color: ColorRef;
+}
+export type FillPaint = Arm<"Solid", SolidFill> | Arm<"Gradient", Gradient>;
+export interface Border {
+  readonly fill: FillPaint;
+  readonly width: number;
+}
+export interface Paint {
+  readonly background: FillPaint | null;
+  readonly border: Border | null;
+  readonly radii: CornerRadii;
+  readonly shadow: DropShadow | null;
+}
+export interface FontAxis {
+  readonly tag: string;
+  readonly value: number;
+}
+/** `value` and `start` are Count (>= 0); `end` is Count | null (`null` means full run). */
+export interface FontFeature {
+  readonly tag: string;
+  readonly value: number;
+  readonly start: number;
+  readonly end: number | null;
 }
 export type Role =
   | Arm<"Group">
@@ -207,7 +266,8 @@ export type Node =
   | Arm<"Plot", PlotNode>
   | Arm<"Embed", EmbedNode>
   | Arm<"Use", UseNode>
-  | Arm<"Slot", SlotNode>;
+  | Arm<"Slot", SlotNode>
+  | Arm<"Path", PathNode>;
 /**
  * Where a composition body places the nodes passed for its Slot parameter `param`. Only a child list of a composition
  * body holds one, and resolve refuses it elsewhere. It carries no NodeCommon: the argument's nodes, keeping their
@@ -223,7 +283,7 @@ export interface BoxNode {
   readonly role: Role;
   readonly children: readonly Node[];
 }
-/** `maxLines` is a Count: at least 0. */
+/** `maxLines` and `palette` are Count: at least 0. */
 export interface TextNode {
   readonly common: NodeCommon;
   readonly content: TextSource;
@@ -231,6 +291,79 @@ export interface TextNode {
   readonly wrap: boolean;
   readonly maxLines: number | null;
   readonly selectable: boolean;
+  readonly axes: readonly FontAxis[];
+  readonly features: readonly FontFeature[];
+  readonly palette: number | null;
+}
+export interface PathMoveTo { readonly x: number; readonly y: number }
+export interface PathLineTo { readonly x: number; readonly y: number }
+export interface PathQuadTo { readonly cx: number; readonly cy: number; readonly x: number; readonly y: number }
+export interface PathCubicTo {
+  readonly c1x: number;
+  readonly c1y: number;
+  readonly c2x: number;
+  readonly c2y: number;
+  readonly x: number;
+  readonly y: number;
+}
+export interface PathLine {
+  readonly x0: number;
+  readonly y0: number;
+  readonly w0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly w1: number;
+  readonly cap: StrokeCap;
+}
+export interface PathRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly strokeWidth: number | null;
+}
+export interface PathCircle {
+  readonly cx: number;
+  readonly cy: number;
+  readonly r: number;
+  readonly strokeWidth: number | null;
+}
+export interface PathRoundedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly radii: CornerRadii;
+  readonly strokeWidth: number | null;
+}
+export interface PathArc {
+  readonly cx: number;
+  readonly cy: number;
+  readonly radius: number;
+  readonly startRad: number;
+  readonly endRad: number;
+  readonly strokeWidth: number;
+}
+export type PathOp =
+  | Arm<"MoveTo", PathMoveTo>
+  | Arm<"LineTo", PathLineTo>
+  | Arm<"QuadTo", PathQuadTo>
+  | Arm<"CubicTo", PathCubicTo>
+  | Arm<"Close">
+  | Arm<"Line", PathLine>
+  | Arm<"Rect", PathRect>
+  | Arm<"Circle", PathCircle>
+  | Arm<"RoundedRect", PathRoundedRect>
+  | Arm<"Arc", PathArc>;
+export interface PathNode {
+  readonly common: NodeCommon;
+  readonly width: number;
+  readonly height: number;
+  readonly ops: readonly PathOp[];
+  readonly cacheKey: number | bigint | null;
+  readonly fill: FillPaint | null;
+  readonly stroke: StrokeStyle | null;
+  readonly shadow: DropShadow | null;
 }
 export type ImageFit = Arm<"Contain"> | Arm<"Cover"> | Arm<"Fill"> | Arm<"Unscaled">;
 export interface ImageNode {

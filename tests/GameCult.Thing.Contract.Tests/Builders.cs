@@ -77,13 +77,13 @@ internal static class Builders
             gridColumns ?? new List<Dimension>(),
             gridRows ?? new List<Dimension>());
 
-    public static Paint PlainPaint() => new(null, null, 0.0);
+    public static Paint PlainPaint() => new(null, null, CornerRadii.Zero, null);
 
     public static Node Boxed(string id, params Node[] children) =>
         new BoxNode(Common(id), Style(), PlainPaint(), new RoleGroup(), children.ToList());
 
     public static Node Text(string id, string content) =>
-        new TextNode(Common(id), LitText(content), "body", true, null, false);
+        new TextNode(Common(id), LitText(content), "body", true, null, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null);
 
     public static CommandInvocation Invocation() => new(
         "3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b",
@@ -146,7 +146,17 @@ internal static class Builders
                 justifyContent: new ContentAlignSpaceEvenly(),
                 gridColumns: new List<Dimension> { new DimensionFr(1), Px(120) },
                 gridRows: new List<Dimension> { new DimensionContent() }),
-            new Paint(new ThemeToken("surface.raised"), new Border(new Rgba(1, 2, 3, 255), 1.5), 4.0),
+            new Paint(
+                new Gradient(
+                    new LinearGradient(0.0, 0.0, 160.0, 80.0),
+                    new List<GradientStop>
+                    {
+                        new(0.0, new ThemeToken("surface.raised")),
+                        new(1.0, new Rgba(10, 20, 30, 255)),
+                    }),
+                new Border(new SolidFill(new Rgba(1, 2, 3, 255)), 1.5),
+                new CornerRadii(4.0, 6.0, 8.0, 2.0),
+                new DropShadow(0.0, 4.0, 8.0, new Rgba(0, 0, 0, 128))),
             new RoleRegion(),
             new List<Node> { Text("deep-text", "deep") });
 
@@ -154,11 +164,58 @@ internal static class Builders
             Common("rows"),
             new RecordsSource(null, "gamecult.thing.test.v1", "row-"),
             Names("id"),
-            new TextNode(Common("row-name"), ItemBind(Names("name")).Text(), "body", false, 2, true));
+            new TextNode(Common("row-name"), ItemBind(Names("name")).Text(), "body", false, 2, true, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null));
 
         var leaves = new List<Node>
         {
-            new TextNode(Common("t-bound"), boundText, "label", true, null, false),
+            new TextNode(
+                Common("t-bound"),
+                boundText,
+                "label",
+                true,
+                null,
+                false,
+                new List<FontAxis> { new("wght", 700.0), new("slnt", -8.0) },
+                new List<FontFeature> { new("liga", 1, 0, null), new("kern", 1, 0, 4) },
+                0),
+            new PathNode(
+                Common("path-bezier"),
+                48.0,
+                48.0,
+                new List<PathOp>
+                {
+                    new PathMoveTo(2.0, 20.0),
+                    new PathLineTo(12.0, 4.0),
+                    new PathQuadTo(18.0, 2.0, 22.0, 20.0),
+                    new PathCubicTo(24.0, 26.0, 8.0, 28.0, 2.0, 20.0),
+                    new PathOpClose(),
+                },
+                unchecked((long)0x1234_5678_9abc_def0UL),
+                new Gradient(
+                    new RadialGradient(24.0, 24.0, 20.0),
+                    new List<GradientStop>
+                    {
+                        new(0.0, new Rgba(255, 255, 255, 255)),
+                        new(1.0, new ThemeToken("thing.control.accent")),
+                    }),
+                new StrokeStyle(2.0, new StrokeCapRound(), new StrokeJoinBevel(), 4.0),
+                new DropShadow(1.0, 2.0, 3.0, new Rgba(0, 0, 0, 96))),
+            new PathNode(
+                Common("path-expanded"),
+                64.0,
+                64.0,
+                new List<PathOp>
+                {
+                    new PathLine(2.0, 2.0, 2.0, 30.0, 2.0, 4.0, new StrokeCapSquare()),
+                    new PathRect(4.0, 8.0, 12.0, 10.0, 1.5),
+                    new PathCircle(40.0, 16.0, 6.0, null),
+                    new PathRoundedRect(4.0, 24.0, 20.0, 12.0, new CornerRadii(2.0, 3.0, 4.0, 1.0), 1.0),
+                    new PathArc(44.0, 44.0, 12.0, -Math.PI / 2.0, Math.PI / 2.0, 3.0),
+                },
+                null,
+                new SolidFill(new Rgba(40, 120, 200, 255)),
+                null,
+                null),
             new ImageNode(Common("img"), "icons", "gear", new ImageFitCover(), LitText("a gear")),
             new ButtonNode(Common("go"), new List<Node> { Text("go-label", "Go") }, Command("go"), boundBool),
             new ToggleNode(Common("flag"), boundBool, new CommandRefParam("toggle")),
@@ -219,7 +276,7 @@ internal static class Builders
             PlainPaint(),
             new RoleGroup(),
             new List<Node>()));
-        children.Add(new TextNode(Common("t-param"), new TextSourceParam("title"), "title", true, null, false));
+        children.Add(new TextNode(Common("t-param"), new TextSourceParam("title"), "title", true, null, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null));
         children.Add(new ToggleNode(new NodeCommon("literal-number", new BoolSourceParam("v"), null), LitBool(false), Command("toggle")));
         children.Add(new SliderNode(Common("slider-literal"), -1.0, 1.0, 0.5, LitNumber(0.5), Command("set-level")));
         children.Add(new SliderNode(Common("slider-param"), 0.0, 10.0, 1.0, new NumberSourceParam("n"), Command("set-level")));

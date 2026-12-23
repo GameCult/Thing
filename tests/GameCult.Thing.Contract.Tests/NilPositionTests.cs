@@ -14,8 +14,8 @@ public sealed class NilPositionTests
 
     private static readonly Dictionary<string, Type> Kinds = new()
     {
-        ["surface-all-arms"] = typeof(SurfaceDocument),
-        ["composition-all-params"] = typeof(CompositionDocument),
+        ["surface-v2-all-arms"] = typeof(SurfaceDocument),
+        ["composition-v2-all-params"] = typeof(CompositionDocument),
         ["invocation-all-inputs"] = typeof(CommandInvocation),
         ["result-pending"] = typeof(CommandResult),
         ["result-completed"] = typeof(CommandResult),
@@ -28,7 +28,7 @@ public sealed class NilPositionTests
     };
 
     private static List<Row> Rows() =>
-        File.ReadAllLines(Wire.GoldenPath("nil-positions.tsv")).Select(line =>
+        File.ReadAllLines(Wire.GoldenPath("nil-positions-v2.tsv")).Select(line =>
         {
             var cells = line.Split('\t');
             Assert.That(cells, Has.Length.EqualTo(5), line);

@@ -21,7 +21,7 @@ public sealed class SlotNodeTests
     [Test]
     public void TheCompositionGoldenHoldsTheSlotLastInTheRootsChildren()
     {
-        var composition = (CompositionDocument)Wire.Read(typeof(CompositionDocument), Wire.Golden("composition-all-params.bin"));
+        var composition = (CompositionDocument)Wire.Read(typeof(CompositionDocument), Wire.Golden("composition-v2-all-params.bin"));
         var root = (BoxNode)composition.Body;
         var slot = (SlotNode)root.Children[^1];
         Assert.That(slot.Param.Name, Is.EqualTo("body"));

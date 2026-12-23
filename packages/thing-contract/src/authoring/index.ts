@@ -3,6 +3,7 @@ export {
   STD_COLOR_KEYS,
   STD_TEXT_KEYS,
   TextToken,
+  ZERO_RADII,
   auto,
   content,
   defaultBoxStyle,
@@ -15,6 +16,8 @@ export {
   px,
   rgba,
   size2,
+  solidFill,
+  uniformRadii,
 } from "./tokens.js";
 export type {
   CustomTextToken,
@@ -76,6 +79,7 @@ export type {
   NodeOptions,
   NumberInputOptions,
   OverlayOptions,
+  PathOptions,
   PlotOptions,
   RepeatOptions,
   RepeatUiBuilder,

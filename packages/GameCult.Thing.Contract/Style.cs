@@ -469,14 +469,204 @@ public sealed class BoxStyle
 }
 
 [MessagePackObject]
-public sealed class Border
+public sealed class CornerRadii
+{
+    [Key(0)] public double Tl { get; }
+    [Key(1)] public double Tr { get; }
+    [Key(2)] public double Br { get; }
+    [Key(3)] public double Bl { get; }
+
+    public static CornerRadii Zero { get; } = new(0.0, 0.0, 0.0, 0.0);
+
+    public static CornerRadii Uniform(double radius) => new(radius, radius, radius, radius);
+
+    public CornerRadii(double tl, double tr, double br, double bl)
+    {
+        Tl = tl;
+        Tr = tr;
+        Br = br;
+        Bl = bl;
+    }
+}
+
+[MessagePackObject]
+public sealed class DropShadow
+{
+    [Key(0)] public double OffsetX { get; }
+    [Key(1)] public double OffsetY { get; }
+    [Key(2)] public double BlurPx { get; }
+    [Key(3)] public ColorRef Color { get; }
+
+    public DropShadow(double offsetX, double offsetY, double blurPx, ColorRef color)
+    {
+        OffsetX = offsetX;
+        OffsetY = offsetY;
+        BlurPx = blurPx;
+        Color = ThingDomain.Present(color, "Color");
+    }
+}
+
+[Union(0, typeof(StrokeCapButt))]
+[Union(1, typeof(StrokeCapSquare))]
+[Union(2, typeof(StrokeCapRound))]
+public abstract class StrokeCap
+{
+    internal StrokeCap() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeCapButt : StrokeCap
+{
+    public StrokeCapButt() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeCapSquare : StrokeCap
+{
+    public StrokeCapSquare() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeCapRound : StrokeCap
+{
+    public StrokeCapRound() { }
+}
+
+[Union(0, typeof(StrokeJoinMiter))]
+[Union(1, typeof(StrokeJoinRound))]
+[Union(2, typeof(StrokeJoinBevel))]
+public abstract class StrokeJoin
+{
+    internal StrokeJoin() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeJoinMiter : StrokeJoin
+{
+    public StrokeJoinMiter() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeJoinRound : StrokeJoin
+{
+    public StrokeJoinRound() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeJoinBevel : StrokeJoin
+{
+    public StrokeJoinBevel() { }
+}
+
+[MessagePackObject]
+public sealed class StrokeStyle
+{
+    [Key(0)] public double Width { get; }
+    [Key(1)] public StrokeCap Cap { get; }
+    [Key(2)] public StrokeJoin Join { get; }
+    [Key(3)] public double MiterLimit { get; }
+
+    public StrokeStyle(double width, StrokeCap cap, StrokeJoin join, double miterLimit)
+    {
+        Width = width;
+        Cap = ThingDomain.Present(cap, "Cap");
+        Join = ThingDomain.Present(join, "Join");
+        MiterLimit = miterLimit;
+    }
+}
+
+[Union(0, typeof(LinearGradient))]
+[Union(1, typeof(RadialGradient))]
+public abstract class GradientKind
+{
+    internal GradientKind() { }
+}
+
+[MessagePackObject]
+public sealed class LinearGradient : GradientKind
+{
+    [Key(0)] public double StartX { get; }
+    [Key(1)] public double StartY { get; }
+    [Key(2)] public double EndX { get; }
+    [Key(3)] public double EndY { get; }
+
+    public LinearGradient(double startX, double startY, double endX, double endY)
+    {
+        StartX = startX;
+        StartY = startY;
+        EndX = endX;
+        EndY = endY;
+    }
+}
+
+[MessagePackObject]
+public sealed class RadialGradient : GradientKind
+{
+    [Key(0)] public double Cx { get; }
+    [Key(1)] public double Cy { get; }
+    [Key(2)] public double Radius { get; }
+
+    public RadialGradient(double cx, double cy, double radius)
+    {
+        Cx = cx;
+        Cy = cy;
+        Radius = radius;
+    }
+}
+
+[MessagePackObject]
+public sealed class GradientStop
+{
+    [Key(0)] public double Offset { get; }
+    [Key(1)] public ColorRef Color { get; }
+
+    public GradientStop(double offset, ColorRef color)
+    {
+        Offset = offset;
+        Color = ThingDomain.Present(color, "Color");
+    }
+}
+
+[Union(0, typeof(SolidFill))]
+[Union(1, typeof(Gradient))]
+public abstract class FillPaint
+{
+    internal FillPaint() { }
+}
+
+[MessagePackObject]
+public sealed class SolidFill : FillPaint
 {
     [Key(0)] public ColorRef Color { get; }
-    [Key(1)] public double Width { get; }
 
-    public Border(ColorRef color, double width)
+    public SolidFill(ColorRef color)
     {
         Color = ThingDomain.Present(color, "Color");
+    }
+}
+
+[MessagePackObject]
+public sealed class Gradient : FillPaint
+{
+    [Key(0)] public GradientKind GradientKind { get; }
+    [Key(1)] public ImmutableArray<GradientStop> Stops { get; }
+
+    public Gradient(GradientKind gradientKind, IReadOnlyList<GradientStop> stops)
+    {
+        GradientKind = ThingDomain.Present(gradientKind, "GradientKind");
+        Stops = ThingDomain.Items(stops, "Stops");
+    }
+}
+
+[MessagePackObject]
+public sealed class Border
+{
+    [Key(0)] public FillPaint Fill { get; }
+    [Key(1)] public double Width { get; }
+
+    public Border(FillPaint fill, double width)
+    {
+        Fill = ThingDomain.Present(fill, "Fill");
         Width = width;
     }
 }
@@ -484,14 +674,48 @@ public sealed class Border
 [MessagePackObject]
 public sealed class Paint
 {
-    [Key(0)] public ColorRef? Background { get; }
+    [Key(0)] public FillPaint? Background { get; }
     [Key(1)] public Border? Border { get; }
-    [Key(2)] public double Radius { get; }
+    [Key(2)] public CornerRadii Radii { get; }
+    [Key(3)] public DropShadow? Shadow { get; }
 
-    public Paint(ColorRef? background, Border? border, double radius)
+    public static Paint Default { get; } = new(null, null, CornerRadii.Zero, null);
+
+    public Paint(FillPaint? background, Border? border, CornerRadii radii, DropShadow? shadow)
     {
         Background = background;
         Border = border;
-        Radius = radius;
+        Radii = ThingDomain.Present(radii, "Radii");
+        Shadow = shadow;
+    }
+}
+
+[MessagePackObject]
+public sealed class FontAxis
+{
+    [Key(0)] public string Tag { get; }
+    [Key(1)] public double Value { get; }
+
+    public FontAxis(string tag, double value)
+    {
+        Tag = ThingDomain.FontTag(tag);
+        Value = value;
+    }
+}
+
+[MessagePackObject]
+public sealed class FontFeature
+{
+    [Key(0)] public string Tag { get; }
+    [Key(1)] public int Value { get; }
+    [Key(2)] public int Start { get; }
+    [Key(3)] public int? End { get; }
+
+    public FontFeature(string tag, int value, int start, int? end)
+    {
+        Tag = ThingDomain.FontTag(tag);
+        Value = ThingDomain.Count(value);
+        Start = ThingDomain.Count(start);
+        End = ThingDomain.Count(end);
     }
 }

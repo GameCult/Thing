@@ -160,7 +160,16 @@ internal sealed class FieldRowSpec : NodeSpec
 
 internal sealed class TextSpec : NodeSpec
 {
-    public TextSpec(TextSource content, string styleToken, bool wrap, int? maxLines, bool selectable, string? explicitId)
+    public TextSpec(
+        TextSource content,
+        string styleToken,
+        bool wrap,
+        int? maxLines,
+        bool selectable,
+        string? explicitId,
+        IReadOnlyList<FontAxis>? axes = null,
+        IReadOnlyList<FontFeature>? features = null,
+        int? palette = null)
         : base("text", explicitId)
     {
         Content = content;
@@ -168,6 +177,9 @@ internal sealed class TextSpec : NodeSpec
         Wrap = wrap;
         MaxLines = maxLines;
         Selectable = selectable;
+        Axes = axes ?? Array.Empty<FontAxis>();
+        Features = features ?? Array.Empty<FontFeature>();
+        Palette = palette;
     }
 
     public TextSource Content { get; }
@@ -175,8 +187,44 @@ internal sealed class TextSpec : NodeSpec
     public bool Wrap { get; }
     public int? MaxLines { get; }
     public bool Selectable { get; }
+    public IReadOnlyList<FontAxis> Axes { get; }
+    public IReadOnlyList<FontFeature> Features { get; }
+    public int? Palette { get; }
 
-    public override Node BuildNode() => new TextNode(BuildCommon(), Content, StyleToken, Wrap, MaxLines, Selectable);
+    public override Node BuildNode() => new TextNode(BuildCommon(), Content, StyleToken, Wrap, MaxLines, Selectable, Axes, Features, Palette);
+}
+
+internal sealed class PathSpec : NodeSpec
+{
+    public PathSpec(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        long? cacheKey,
+        FillPaint? fill,
+        StrokeStyle? stroke,
+        DropShadow? shadow,
+        string? explicitId)
+        : base("path", explicitId)
+    {
+        Width = width;
+        Height = height;
+        Ops = ops;
+        CacheKey = cacheKey;
+        Fill = fill;
+        Stroke = stroke;
+        Shadow = shadow;
+    }
+
+    public double Width { get; }
+    public double Height { get; }
+    public IReadOnlyList<PathOp> Ops { get; }
+    public long? CacheKey { get; }
+    public FillPaint? Fill { get; }
+    public StrokeStyle? Stroke { get; }
+    public DropShadow? Shadow { get; }
+
+    public override Node BuildNode() => new PathNode(BuildCommon(), Width, Height, Ops, CacheKey, Fill, Stroke, Shadow);
 }
 
 internal sealed class ImageSpec : NodeSpec
@@ -991,7 +1039,10 @@ public sealed class UiBuilder<TContext>
         var resolved = style ?? new LayoutStyle { Padding = Pad.All(12), Gap = 8 };
         return AddNode(new BoxSpec(
             resolved.ToBoxStyle(defaultGapX: Dim.Px(8), defaultGapY: Dim.Px(8)),
-            resolved.ToPaint(defaultBackground: ColorToken.Surface, defaultBorderColor: ColorToken.ControlBorder, defaultBorderWidth: 1.0, defaultRadius: 6.0),
+            resolved.ToPaint(
+                defaultBackground: new SolidFill(ColorToken.Surface),
+                defaultBorder: new Border(new SolidFill(ColorToken.ControlBorder), 1.0),
+                defaultRadii: CornerRadii.Uniform(6.0)),
             resolved.ToRole(new RoleRegion()),
             BuildChildren(build),
             id));
@@ -1065,6 +1116,35 @@ public sealed class UiBuilder<TContext>
     {
         if (content is null) throw new ArgumentNullException(nameof(content));
         return AddNode(new TextSpec(content.ToTextSource(), (style ?? TextToken.Body).Name, wrap, maxLines, selectable, id));
+    }
+
+    public NodeHandle TextRich(
+        UiText content,
+        TextToken? style = null,
+        bool wrap = true,
+        int? maxLines = null,
+        bool selectable = false,
+        IReadOnlyList<FontAxis>? axes = null,
+        IReadOnlyList<FontFeature>? features = null,
+        int? palette = null,
+        string? id = null)
+    {
+        if (content is null) throw new ArgumentNullException(nameof(content));
+        return AddNode(new TextSpec(content.ToTextSource(), (style ?? TextToken.Body).Name, wrap, maxLines, selectable, id, axes, features, palette));
+    }
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
+        string? id = null)
+    {
+        ThingDomain.Items(ops, nameof(ops));
+        return AddNode(new PathSpec(width, height, ops, cacheKey, fill, stroke, shadow, id));
     }
 
     public NodeHandle Readout(UiText label, UiText value, TextToken? labelStyle = null, TextToken? valueStyle = null, string? id = null)
@@ -1987,6 +2067,29 @@ public sealed class UiBuilder
 
     public NodeHandle Text(UiText content, TextToken? style = null, bool wrap = true, int? maxLines = null, bool selectable = false, string? id = null) =>
         _inner.Text(content, style, wrap, maxLines, selectable, id);
+
+    public NodeHandle TextRich(
+        UiText content,
+        TextToken? style = null,
+        bool wrap = true,
+        int? maxLines = null,
+        bool selectable = false,
+        IReadOnlyList<FontAxis>? axes = null,
+        IReadOnlyList<FontFeature>? features = null,
+        int? palette = null,
+        string? id = null) =>
+        _inner.TextRich(content, style, wrap, maxLines, selectable, axes, features, palette, id);
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
+        string? id = null) =>
+        _inner.Path(width, height, ops, cacheKey, fill, stroke, shadow, id);
 
     public NodeHandle Readout(UiText label, UiText value, TextToken? labelStyle = null, TextToken? valueStyle = null, string? id = null) =>
         _inner.Readout(label, value, labelStyle, valueStyle, id);

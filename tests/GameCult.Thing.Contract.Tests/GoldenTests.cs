@@ -9,14 +9,15 @@ public sealed class GoldenTests
 {
     private static readonly string[] RefusalGoldens =
     {
-        "result-thing1-flat", "node-unknown-arm", "outcome-unknown-arm", "result-extra-slot", "result-seq-zero",
-        "surface-version-negative", "surface-label-dotted", "asset-extent-negative", "rgba-channel-out-of-range",
+        "result-thing1-flat", "node-unknown-arm", "node-v2-unknown-arm", "outcome-unknown-arm", "result-extra-slot",
+        "result-seq-zero", "surface-version-negative", "surface-label-dotted", "font-tag-invalid",
+        "asset-extent-negative", "rgba-channel-out-of-range", "surface-all-arms", "composition-all-params",
     };
 
     private static IEnumerable<TestCaseData> ValueGoldens()
     {
-        yield return new TestCaseData("surface-all-arms", (Func<object>)FullSurface);
-        yield return new TestCaseData("composition-all-params", (Func<object>)FullComposition);
+        yield return new TestCaseData("surface-v2-all-arms", (Func<object>)FullSurface);
+        yield return new TestCaseData("composition-v2-all-params", (Func<object>)FullComposition);
         yield return new TestCaseData("invocation-all-inputs", (Func<object>)Invocation);
         foreach (var (name, _) in Results(Invocation()))
         {
@@ -62,7 +63,7 @@ public sealed class GoldenTests
     [Test]
     public void Thing1FlatMapIsRefused() => Refused(typeof(CommandResult), "result-thing1-flat");
 
-    [TestCase("node-unknown-arm", typeof(SurfaceDocument), "Node", "14")]
+    [TestCase("node-v2-unknown-arm", typeof(SurfaceDocument), "Node", "15")]
     [TestCase("outcome-unknown-arm", typeof(CommandResult), "Outcome", "4")]
     public void UnknownArmsAreRefusedNamingUnionAndKey(string golden, Type type, string union, string key)
     {
@@ -70,9 +71,18 @@ public sealed class GoldenTests
         Assert.That(text, Does.Contain($"{typeof(CommandResult).Namespace}.{union} has no arm for key {key}"));
     }
 
+    [TestCase("surface-all-arms", typeof(SurfaceDocument))]
+    [TestCase("composition-all-params", typeof(CompositionDocument))]
+    [TestCase("node-unknown-arm", typeof(SurfaceDocument))]
+    [TestCase("surface-version-negative", typeof(SurfaceDocument))]
+    [TestCase("surface-label-dotted", typeof(SurfaceDocument))]
+    public void HistoricalV1SurfaceAndCompositionGoldensAreRefusedWithoutCanary(string golden, Type type)
+    {
+        Refused(type, golden);
+    }
+
     [TestCase("result-seq-zero", typeof(CommandResult), "Seq")]
-    [TestCase("surface-version-negative", typeof(SurfaceDocument), "Version")]
-    [TestCase("surface-label-dotted", typeof(SurfaceDocument), "Segment")]
+    [TestCase("font-tag-invalid", typeof(SurfaceDocument), "FontTag")]
     [TestCase("asset-extent-negative", typeof(AssetCatalog), "Count")]
     public void DomainGoldensAreRefusedNamingTheDomain(string golden, Type type, string domain)
     {
@@ -109,15 +119,15 @@ public sealed class GoldenTests
     public void StoreRead()
     {
         var scratch = Path.Combine(Path.GetTempPath(), $"thing-contract-store-{Guid.NewGuid():N}.cc");
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "parity", "written-by-rs.cc"), scratch);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "parity", "written-by-rs-v2.cc"), scratch);
         try
         {
             using var cache = CultCacheMessagePack.Create(scratch, new CultCacheOpenOptions { Registry = Wire.Registry, ReadOnly = true });
 
             var cases = new (object Value, string Golden, string Key)[]
             {
-                (cache.GetAll<SurfaceDocument>().Single(), "surface-all-arms", "thing:surface:provider.a.main"),
-                (cache.GetAll<CompositionDocument>().Single(), "composition-all-params", "thing:composition:provider.a.panel.v3"),
+                (cache.GetAll<SurfaceDocument>().Single(), "surface-v2-all-arms", "thing:surface:provider.a.main"),
+                (cache.GetAll<CompositionDocument>().Single(), "composition-v2-all-params", "thing:composition:provider.a.panel.v3"),
                 (cache.GetAll<CommandInvocation>().Single(), "invocation-all-inputs", "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
                 (cache.GetAll<CommandResult>().Single(), "result-pending", "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
                 (cache.GetAll<AssetCatalog>().Single(), "asset-catalog", "thing:asset_catalog:provider.a.icons"),

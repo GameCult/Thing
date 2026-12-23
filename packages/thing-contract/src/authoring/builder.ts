@@ -1,16 +1,22 @@
-import { count } from "../domain.js";
+import { count, fontTag } from "../domain.js";
 import type {
   Anchor,
   Arg,
   CommandDecl,
   CommandRef,
   CompositionRef,
+  DropShadow,
+  FillPaint,
+  FontAxis,
+  FontFeature,
   ImageFit,
   MemberPath,
   Node,
   NodeCommon,
+  PathOp,
   PlotMark,
   SelectOption,
+  StrokeStyle,
   TextSource,
 } from "../types.js";
 import {
@@ -90,6 +96,16 @@ export interface TextOptions extends NodeOptions {
   readonly wrap?: boolean;
   readonly maxLines?: number | null;
   readonly selectable?: boolean;
+  readonly axes?: readonly FontAxis[];
+  readonly features?: readonly FontFeature[];
+  readonly palette?: number | null;
+}
+
+export interface PathOptions extends NodeOptions {
+  readonly cacheKey?: number | bigint | null;
+  readonly fill?: FillPaint | null;
+  readonly stroke?: StrokeStyle | null;
+  readonly shadow?: DropShadow | null;
 }
 
 export interface ImageOptions extends NodeOptions {
@@ -670,6 +686,14 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     const wrap = opts?.wrap ?? true;
     const maxLines = opts?.maxLines !== undefined && opts.maxLines !== null ? count.encode(opts.maxLines) : null;
     const selectable = opts?.selectable ?? false;
+    const axes: FontAxis[] = (opts?.axes ?? []).map((axis) => ({ tag: fontTag.encode(axis.tag), value: axis.value }));
+    const features: FontFeature[] = (opts?.features ?? []).map((feature) => ({
+      tag: fontTag.encode(feature.tag),
+      value: count.encode(feature.value),
+      start: count.encode(feature.start),
+      end: feature.end !== undefined && feature.end !== null ? count.encode(feature.end) : null,
+    }));
+    const palette = opts?.palette !== undefined && opts.palette !== null ? count.encode(opts.palette) : null;
 
     this.#entries.push({
       handle,
@@ -681,6 +705,34 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         wrap,
         maxLines,
         selectable,
+        axes,
+        features,
+        palette,
+      }),
+    });
+    return handle;
+  }
+
+  path(width: number, height: number, ops: readonly PathOp[], opts?: PathOptions): NodeHandle {
+    const handle = this.createNodeHandle(opts, "path");
+    const copiedOps = [...ops];
+    const cacheKey = opts?.cacheKey ?? null;
+    const fill = opts?.fill ?? null;
+    const stroke = opts?.stroke ?? null;
+    const shadow = opts?.shadow ?? null;
+
+    this.#entries.push({
+      handle,
+      materialize: () => ({
+        kind: "Path",
+        common: freezeCommon(getNodeCommonDraft(handle)),
+        width,
+        height,
+        ops: copiedOps,
+        cacheKey,
+        fill,
+        stroke,
+        shadow,
       }),
     });
     return handle;
@@ -1166,6 +1218,9 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
               wrap: true,
               maxLines: null,
               selectable: false,
+              axes: [],
+              features: [],
+              palette: null,
             });
           }
           children.push(built.entry.materialize());
@@ -1178,6 +1233,9 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
               wrap: false,
               maxLines: null,
               selectable: false,
+              axes: [],
+              features: [],
+              palette: null,
             });
           }
           return {
@@ -1304,6 +1362,9 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
             wrap: true,
             maxLines: null,
             selectable: false,
+            axes: [],
+            features: [],
+            palette: null,
           },
         ],
         onActivate: { kind: "Id", id: cmd.commandId },

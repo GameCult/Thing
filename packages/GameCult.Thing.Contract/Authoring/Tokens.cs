@@ -135,10 +135,10 @@ public sealed class LayoutStyle
     public IReadOnlyList<Dimension>? GridColumns { get; set; }
     public IReadOnlyList<Dimension>? GridRows { get; set; }
 
-    public ColorToken? Background { get; set; }
-    public ColorToken? BorderColor { get; set; }
-    public double BorderWidth { get; set; }
-    public double Radius { get; set; }
+    public FillPaint? Background { get; set; }
+    public Border? Border { get; set; }
+    public CornerRadii? Radii { get; set; }
+    public DropShadow? Shadow { get; set; }
     public Role? Role { get; set; }
 
     internal BoxStyle ToBoxStyle(
@@ -179,15 +179,16 @@ public sealed class LayoutStyle
             GridRows ?? defaultGridRows ?? Array.Empty<Dimension>());
     }
 
-    internal Paint ToPaint(ColorToken? defaultBackground = null, ColorToken? defaultBorderColor = null, double defaultBorderWidth = 0.0, double defaultRadius = 0.0)
-    {
-        var bg = (Background ?? defaultBackground)?.ToColorRef();
-        var borderColor = BorderColor ?? defaultBorderColor;
-        var borderWidth = BorderColor is not null ? BorderWidth : (defaultBorderColor is not null ? (BorderWidth > 0 ? BorderWidth : defaultBorderWidth) : 0.0);
-        Border? border = borderColor is not null ? new Border(borderColor.ToColorRef(), borderWidth) : null;
-        var radius = Radius > 0 ? Radius : defaultRadius;
-        return new Paint(bg, border, radius);
-    }
+    internal Paint ToPaint(
+        FillPaint? defaultBackground = null,
+        Border? defaultBorder = null,
+        CornerRadii? defaultRadii = null,
+        DropShadow? defaultShadow = null) =>
+        new(
+            Background ?? defaultBackground,
+            Border ?? defaultBorder,
+            Radii ?? defaultRadii ?? CornerRadii.Zero,
+            Shadow ?? defaultShadow);
 
     internal Role ToRole(Role? defaultRole = null) => Role ?? defaultRole ?? new RoleGroup();
 }

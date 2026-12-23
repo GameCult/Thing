@@ -46,6 +46,20 @@ public static class ThingDomain
         : value.IndexOf('.') >= 0 ? throw new ThingDomainException("Segment", "free of '.'")
         : value;
 
+    /// <summary>An OpenType axis or feature tag: exact 4 printable ASCII bytes (0x20..=0x7E).</summary>
+    public static string FontTag(string value)
+    {
+        if (value is null || value.Length != 4)
+            throw new ThingDomainException("FontTag", "4 printable ASCII bytes");
+        for (var i = 0; i < 4; i++)
+        {
+            var c = value[i];
+            if (c < 0x20 || c > 0x7E)
+                throw new ThingDomainException("FontTag", "4 printable ASCII bytes");
+        }
+        return value;
+    }
+
     /// <summary>A required slot: the value, or a refusal naming the slot when it is null.</summary>
     public static T Present<T>(T? value, string slot) where T : class =>
         value ?? throw new ThingDomainException(slot, "present");

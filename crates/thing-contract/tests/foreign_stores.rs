@@ -72,9 +72,35 @@ fn assert_v1_store_compatibility(cache: &cultcache_rs::CultCache, copy: &std::pa
     assert_eq!(cache.snapshot().len(), 5, "no record beyond the five");
 }
 
+fn assert_v2_store_compatibility(cache: &cultcache_rs::CultCache, copy: &std::path::Path) {
+    let catalog = SingleFileMessagePackBackingStore::new(copy).pull_schema_catalog().unwrap();
+    let find_entry = |schema_id: &str| {
+        resolve_schema_entry(&catalog, schema_id)
+            .or_else(|| catalog.iter().find(|e| e.schema_name == schema_id))
+            .unwrap_or_else(|| panic!("v2 catalog entry for {schema_id}"))
+    };
+    let surf_entry = find_entry(SurfaceDocument::TYPE);
+    assert_eq!(surf_entry.schema_version, SurfaceDocument::schema_version());
+    let comp_entry = find_entry(CompositionDocument::TYPE);
+    assert_eq!(comp_entry.schema_version, CompositionDocument::schema_version());
+
+    assert_record::<SurfaceDocument>(cache, "thing:surface:provider.a.main", "surface-v2-all-arms");
+    assert_record::<CompositionDocument>(cache, "thing:composition:provider.a.panel.v3", "composition-v2-all-params");
+    assert_record::<CommandInvocation>(cache, "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b", "invocation-all-inputs");
+    assert_record::<CommandResult>(cache, "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1", "result-pending");
+    assert_record::<AssetCatalog>(cache, "thing:asset_catalog:provider.a.icons", "asset-catalog");
+    assert_eq!(cache.snapshot().len(), 5, "no record beyond the five");
+}
+
 fn open_foreign(file: &str) {
     let copy = scratch("foreign", &std::fs::read(parity_dir().join(file)).unwrap());
     assert_v1_store_compatibility(&store::open(&copy), &copy);
+    let _ = std::fs::remove_dir_all(copy.parent().unwrap());
+}
+
+fn open_foreign_v2(file: &str) {
+    let copy = scratch("foreign-v2", &std::fs::read(parity_dir().join(file)).unwrap());
+    assert_v2_store_compatibility(&store::open(&copy), &copy);
     let _ = std::fs::remove_dir_all(copy.parent().unwrap());
 }
 
@@ -86,4 +112,14 @@ fn the_store_csharp_wrote_opens_to_five_records_that_re_encode_to_the_goldens() 
 #[test]
 fn the_store_typescript_wrote_opens_to_five_records_that_re_encode_to_the_goldens() {
     open_foreign("written-by-ts.cc");
+}
+
+#[test]
+fn the_v2_store_csharp_wrote_opens_to_five_records_that_re_encode_to_the_goldens() {
+    open_foreign_v2("written-by-cs-v2.cc");
+}
+
+#[test]
+fn the_v2_store_typescript_wrote_opens_to_five_records_that_re_encode_to_the_goldens() {
+    open_foreign_v2("written-by-ts-v2.cc");
 }

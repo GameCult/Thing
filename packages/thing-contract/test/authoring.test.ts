@@ -17,6 +17,7 @@ import {
   STD_TEXT_KEYS,
   TextToken,
   ThingWire,
+  ZERO_RADII,
   auto,
   content,
   edges,
@@ -29,6 +30,8 @@ import {
   px,
   rgba,
   size2,
+  solidFill,
+  uniformRadii,
 } from "@gamecult/thing-contract/authoring";
 
 import { CANARY, PINNED_CLOCK, assetCatalogValue, fullComposition, invocation } from "./builders.js";
@@ -1233,4 +1236,74 @@ test("ThingWire and handleInvocationWire round-trip via contract codecs without 
       assert.ok((STD_TEXT_KEYS as readonly string[]).includes(node.styleToken) || node.styleToken.length > 0);
     }
   }
+});
+
+test("authoring PathNode, Gradient Paint, and TextNode overrides round-trip via ThingWire", () => {
+  const v2Surface = ProviderSurface.defineStateless(
+    { providerId: "aetheria.hud", label: "gauge", version: 1, title: "Reactor" },
+    (ui) => {
+      ui.box(
+        {
+          id: "panel",
+          padding: px(12),
+          background: {
+            kind: "Gradient",
+            gradientKind: { kind: "Linear", startX: 0, startY: 0, endX: 120, endY: 40 },
+            stops: [
+              { offset: 0, color: ColorToken.Surface },
+              { offset: 1, color: rgba(24, 38, 60) },
+            ],
+          },
+          border: { fill: solidFill(ColorToken.ControlAccent), width: 1.5 },
+          radii: uniformRadii(8),
+          shadow: { offsetX: 0, offsetY: 4, blurPx: 8, color: rgba(0, 0, 0, 96) },
+        },
+        (panel) => {
+          panel.path(
+            120,
+            80,
+            [
+              { kind: "RoundedRect", x: 4, y: 4, w: 112, h: 72, radii: ZERO_RADII, strokeWidth: null },
+              { kind: "Arc", cx: 60, cy: 40, radius: 28, startRad: -Math.PI / 2, endRad: Math.PI / 2, strokeWidth: 4 },
+              { kind: "Line", x0: 60, y0: 40, w0: 3, x1: 84, y1: 24, w1: 1, cap: { kind: "Butt" } },
+            ],
+            {
+              id: "gauge-path",
+              cacheKey: 0x123456789abcdef0n,
+              fill: solidFill(ColorToken.ControlAccent),
+              stroke: { width: 2, cap: { kind: "Round" }, join: { kind: "Miter" }, miterLimit: 4 },
+              shadow: { offsetX: 0, offsetY: 4, blurPx: 8, color: rgba(0, 0, 0, 96) },
+            },
+          );
+          panel.text("98.4%", {
+            id: "gauge-text",
+            style: TextToken.Title,
+            wrap: false,
+            maxLines: 1,
+            selectable: false,
+            axes: [
+              { tag: "wght", value: 700 },
+              { tag: "wdth", value: 110 },
+            ],
+            features: [{ tag: "tnum", value: 1, start: 0, end: null }],
+            palette: 0,
+          });
+        },
+      );
+    },
+  );
+
+  const encoded = v2Surface.encodeSurface();
+  const decoded = ThingWire.decodeSurface(encoded.bytes);
+  assert.deepStrictEqual(decoded, v2Surface.document);
+  const panel = findNode(decoded.root, "panel", "Box");
+  assert.equal(panel.paint.background?.kind, "Gradient");
+  assert.deepEqual(panel.paint.radii, uniformRadii(8));
+  const pathNode = findNode(decoded.root, "gauge-path", "Path");
+  assert.equal(pathNode.cacheKey, 0x123456789abcdef0n);
+  assert.equal(pathNode.ops.length, 3);
+  const richText = findNode(decoded.root, "gauge-text", "Text");
+  assert.equal(richText.axes.length, 2);
+  assert.equal(richText.features.length, 1);
+  assert.equal(richText.palette, 0);
 });

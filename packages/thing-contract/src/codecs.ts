@@ -16,10 +16,10 @@
 import { codecs } from "@gamecult/cultcache-ts";
 import type { Codec } from "@gamecult/cultcache-ts";
 
-import { channel, count, present, segment, text, version } from "./domain.js";
+import { channel, count, fontTag, present, segment, text, version } from "./domain.js";
 import type * as T from "./types.js";
 
-const { string, boolean, float64, bytes, nullable, lazy, unit, list: sequence } = codecs;
+const { string, boolean, float64, int64, bytes, nullable, lazy, unit, list: sequence } = codecs;
 
 const named = (name: string): string => `GameCult.Thing.Contract.${name}`;
 
@@ -212,11 +212,71 @@ export const rgba = present(codecs.slots<T.Rgba>(
 ));
 const colorRefRaw = codecs.union<T.ColorRef>("ColorRef", { 0: ["Token", themeToken], 1: ["Rgba", rgba] }, named("ColorRef"));
 export const colorRef = present(colorRefRaw);
-const borderRaw = codecs.slots<T.Border>({ 0: ["color", colorRef], 1: ["width", float64] }, named("Border"));
+export const cornerRadii = present(codecs.slots<T.CornerRadii>(
+  { 0: ["tl", float64], 1: ["tr", float64], 2: ["br", float64], 3: ["bl", float64] },
+  named("CornerRadii"),
+));
+const dropShadowRaw = codecs.slots<T.DropShadow>(
+  { 0: ["offsetX", float64], 1: ["offsetY", float64], 2: ["blurPx", float64], 3: ["color", colorRef] },
+  named("DropShadow"),
+);
+export const dropShadow = present(dropShadowRaw);
+export const strokeCap = present(
+  codecs.union<T.StrokeCap>("StrokeCap", { 0: ["Butt", unit], 1: ["Square", unit], 2: ["Round", unit] }, named("StrokeCap")),
+);
+export const strokeJoin = present(
+  codecs.union<T.StrokeJoin>("StrokeJoin", { 0: ["Miter", unit], 1: ["Round", unit], 2: ["Bevel", unit] }, named("StrokeJoin")),
+);
+const strokeStyleRaw = codecs.slots<T.StrokeStyle>(
+  { 0: ["width", float64], 1: ["cap", strokeCap], 2: ["join", strokeJoin], 3: ["miterLimit", float64] },
+  named("StrokeStyle"),
+);
+export const strokeStyle = present(strokeStyleRaw);
+export const linearGradient = present(codecs.slots<T.LinearGradient>(
+  { 0: ["startX", float64], 1: ["startY", float64], 2: ["endX", float64], 3: ["endY", float64] },
+  named("LinearGradient"),
+));
+export const radialGradient = present(codecs.slots<T.RadialGradient>(
+  { 0: ["cx", float64], 1: ["cy", float64], 2: ["radius", float64] },
+  named("RadialGradient"),
+));
+export const gradientKind = present(
+  codecs.union<T.GradientKind>(
+    "GradientKind",
+    { 0: ["Linear", linearGradient], 1: ["Radial", radialGradient] },
+    named("GradientKind"),
+  ),
+);
+export const gradientStop = present(codecs.slots<T.GradientStop>(
+  { 0: ["offset", float64], 1: ["color", colorRef] },
+  named("GradientStop"),
+));
+export const gradient = present(codecs.slots<T.Gradient>(
+  { 0: ["gradientKind", gradientKind], 1: ["stops", readOnlyList(gradientStop)] },
+  named("Gradient"),
+));
+export const solidFill = present(codecs.slots<T.SolidFill>({ 0: ["color", colorRef] }, named("SolidFill")));
+const fillPaintRaw = codecs.union<T.FillPaint>(
+  "FillPaint",
+  { 0: ["Solid", solidFill], 1: ["Gradient", gradient] },
+  named("FillPaint"),
+);
+export const fillPaint = present(fillPaintRaw);
+const borderRaw = codecs.slots<T.Border>({ 0: ["fill", fillPaint], 1: ["width", float64] }, named("Border"));
 export const border = present(borderRaw);
 export const paint = present(codecs.slots<T.Paint>(
-  { 0: ["background", nullable(colorRefRaw)], 1: ["border", nullable(borderRaw)], 2: ["radius", float64] },
+  {
+    0: ["background", nullable(fillPaintRaw)],
+    1: ["border", nullable(borderRaw)],
+    2: ["radii", cornerRadii],
+    3: ["shadow", nullable(dropShadowRaw)],
+  },
   named("Paint"),
+));
+export const fontAxis = present(codecs.slots<T.FontAxis>({ 0: ["tag", fontTag], 1: ["value", float64] }, named("FontAxis")));
+export const fontFeature = present(codecs.slots<T.FontFeature>(
+  { 0: ["tag", fontTag], 1: ["value", count], 2: ["start", count], 3: ["end", nullable(count)] },
+  named("FontFeature"),
 ));
 export const role = present(
   codecs.union<T.Role>(
@@ -330,8 +390,72 @@ export const textNode = present(codecs.slots<T.TextNode>(
     3: ["wrap", boolean],
     4: ["maxLines", nullable(count)],
     5: ["selectable", boolean],
+    6: ["axes", readOnlyList(fontAxis)],
+    7: ["features", readOnlyList(fontFeature)],
+    8: ["palette", nullable(count)],
   },
   named("TextNode"),
+));
+export const pathMoveTo = present(codecs.slots<T.PathMoveTo>({ 0: ["x", float64], 1: ["y", float64] }, named("PathMoveTo")));
+export const pathLineTo = present(codecs.slots<T.PathLineTo>({ 0: ["x", float64], 1: ["y", float64] }, named("PathLineTo")));
+export const pathQuadTo = present(codecs.slots<T.PathQuadTo>(
+  { 0: ["cx", float64], 1: ["cy", float64], 2: ["x", float64], 3: ["y", float64] },
+  named("PathQuadTo"),
+));
+export const pathCubicTo = present(codecs.slots<T.PathCubicTo>(
+  { 0: ["c1x", float64], 1: ["c1y", float64], 2: ["c2x", float64], 3: ["c2y", float64], 4: ["x", float64], 5: ["y", float64] },
+  named("PathCubicTo"),
+));
+export const pathLine = present(codecs.slots<T.PathLine>(
+  { 0: ["x0", float64], 1: ["y0", float64], 2: ["w0", float64], 3: ["x1", float64], 4: ["y1", float64], 5: ["w1", float64], 6: ["cap", strokeCap] },
+  named("PathLine"),
+));
+export const pathRect = present(codecs.slots<T.PathRect>(
+  { 0: ["x", float64], 1: ["y", float64], 2: ["w", float64], 3: ["h", float64], 4: ["strokeWidth", nullable(float64)] },
+  named("PathRect"),
+));
+export const pathCircle = present(codecs.slots<T.PathCircle>(
+  { 0: ["cx", float64], 1: ["cy", float64], 2: ["r", float64], 3: ["strokeWidth", nullable(float64)] },
+  named("PathCircle"),
+));
+export const pathRoundedRect = present(codecs.slots<T.PathRoundedRect>(
+  { 0: ["x", float64], 1: ["y", float64], 2: ["w", float64], 3: ["h", float64], 4: ["radii", cornerRadii], 5: ["strokeWidth", nullable(float64)] },
+  named("PathRoundedRect"),
+));
+export const pathArc = present(codecs.slots<T.PathArc>(
+  { 0: ["cx", float64], 1: ["cy", float64], 2: ["radius", float64], 3: ["startRad", float64], 4: ["endRad", float64], 5: ["strokeWidth", float64] },
+  named("PathArc"),
+));
+export const pathOp = present(
+  codecs.union<T.PathOp>(
+    "PathOp",
+    {
+      0: ["MoveTo", pathMoveTo],
+      1: ["LineTo", pathLineTo],
+      2: ["QuadTo", pathQuadTo],
+      3: ["CubicTo", pathCubicTo],
+      4: ["Close", unit],
+      5: ["Line", pathLine],
+      6: ["Rect", pathRect],
+      7: ["Circle", pathCircle],
+      8: ["RoundedRect", pathRoundedRect],
+      9: ["Arc", pathArc],
+    },
+    named("PathOp"),
+  ),
+);
+export const pathNode = present(codecs.slots<T.PathNode>(
+  {
+    0: ["common", nodeCommon],
+    1: ["width", float64],
+    2: ["height", float64],
+    3: ["ops", readOnlyList(pathOp)],
+    4: ["cacheKey", nullable(int64)],
+    5: ["fill", nullable(fillPaintRaw)],
+    6: ["stroke", nullable(strokeStyleRaw)],
+    7: ["shadow", nullable(dropShadowRaw)],
+  },
+  named("PathNode"),
 ));
 export const imageFit = present(
   codecs.union<T.ImageFit>(
@@ -484,6 +608,7 @@ const nodeUnion = present(
       11: ["Embed", embedNode],
       12: ["Use", useNode],
       13: ["Slot", slotNode],
+      14: ["Path", pathNode],
     },
     named("Node"),
   ),

@@ -20,7 +20,7 @@ public sealed class UnitArmTests
     public void EveryDecodedUnitArmIsItsArmType()
     {
         var arms = UnitArms().ToList();
-        Assert.That(arms, Has.Count.EqualTo(58));
+        Assert.That(arms, Has.Count.EqualTo(65));
         foreach (var (union, arm) in arms)
         {
             var bytes = new byte[] { 0x92, (byte)arm.Key, 0x90 };

@@ -25,8 +25,8 @@ import { golden, goldensDir, nonEmptyLines } from "./builders.js";
 type Definition = Parameters<typeof decodeDocumentPayload>[0];
 
 const kinds: Record<string, Definition> = {
-  "surface-all-arms": surfaceDocument,
-  "composition-all-params": compositionDocument,
+  "surface-v2-all-arms": surfaceDocument,
+  "composition-v2-all-params": compositionDocument,
   "invocation-all-inputs": commandInvocationDocument,
   "result-pending": commandResultDocument,
   "result-completed": commandResultDocument,
@@ -46,7 +46,7 @@ interface Row {
   accept: boolean;
 }
 
-const rows: Row[] = nonEmptyLines(join(goldensDir, "nil-positions.tsv")).map((line) => {
+const rows: Row[] = nonEmptyLines(join(goldensDir, "nil-positions-v2.tsv")).map((line) => {
   const cells = line.split("\t");
   assert.equal(cells.length, 5, line);
   assert.ok(cells[4] === "ACCEPT" || cells[4] === "REFUSE", line);

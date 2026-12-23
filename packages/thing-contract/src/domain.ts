@@ -47,6 +47,19 @@ export const segment: Domain<string> = {
   valueType: true,
 };
 
+/** An OpenType axis or feature tag: 4 printable ASCII bytes (0x20..=0x7E). */
+export const fontTag: Domain<string> = {
+  ...bounded(codecs.string, (value) => {
+    if (value.length !== 4) return "FontTag must be 4 printable ASCII bytes";
+    for (let index = 0; index < 4; index++) {
+      const code = value.charCodeAt(index);
+      if (code < 0x20 || code > 0x7e) return "FontTag must be 4 printable ASCII bytes";
+    }
+    return null;
+  }),
+  valueType: true,
+};
+
 /** One colour channel: a byte. */
 export const channel = bounded(codecs.int32, (value) => (value >= 0 && value <= 255 ? null : "Rgba channel must be 0 to 255"));
 

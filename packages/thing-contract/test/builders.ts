@@ -107,7 +107,7 @@ export function style(): BoxStyle {
   };
 }
 
-export const plainPaint = (): Paint => ({ background: null, border: null, radius: 0 });
+export const plainPaint = (): Paint => ({ background: null, border: null, radii: { tl: 0, tr: 0, br: 0, bl: 0 }, shadow: null });
 
 export function boxNode(id: string, children: readonly Node[]): BoxNode {
   return { common: common(id), style: style(), paint: plainPaint(), role: { kind: "Group" }, children };
@@ -121,6 +121,9 @@ export const text = (id: string, content: string): Node => ({
   wrap: true,
   maxLines: null,
   selectable: false,
+  axes: [],
+  features: [],
+  palette: null,
 });
 
 export function invocation(): CommandInvocation {
@@ -182,9 +185,31 @@ export function fullSurface(): SurfaceDocument {
       justifyContent: { kind: "SpaceEvenly" },
     },
     paint: {
-      background: { kind: "Token", name: "surface.raised" },
-      border: { color: { kind: "Rgba", r: 1, g: 2, b: 3, a: 255 }, width: 1.5 },
-      radius: 4,
+      background: {
+        kind: "Gradient",
+        gradientKind: {
+          kind: "Linear",
+          startX: 0,
+          startY: 0,
+          endX: 160,
+          endY: 80,
+        },
+        stops: [
+          { offset: 0, color: { kind: "Token", name: "surface.raised" } },
+          { offset: 1, color: { kind: "Rgba", r: 10, g: 20, b: 30, a: 255 } },
+        ],
+      },
+      border: {
+        fill: { kind: "Solid", color: { kind: "Rgba", r: 1, g: 2, b: 3, a: 255 } },
+        width: 1.5,
+      },
+      radii: { tl: 4, tr: 6, br: 8, bl: 2 },
+      shadow: {
+        offsetX: 0,
+        offsetY: 4,
+        blurPx: 8,
+        color: { kind: "Rgba", r: 0, g: 0, b: 0, a: 128 },
+      },
     },
     role: { kind: "Region" },
     children: [text("deep-text", "deep")],
@@ -203,6 +228,9 @@ export function fullSurface(): SurfaceDocument {
       wrap: false,
       maxLines: 2,
       selectable: true,
+      axes: [],
+      features: [],
+      palette: null,
     },
   };
 
@@ -215,6 +243,56 @@ export function fullSurface(): SurfaceDocument {
       wrap: true,
       maxLines: null,
       selectable: false,
+      axes: [
+        { tag: "wght", value: 700 },
+        { tag: "slnt", value: -8 },
+      ],
+      features: [
+        { tag: "liga", value: 1, start: 0, end: null },
+        { tag: "kern", value: 1, start: 0, end: 4 },
+      ],
+      palette: 0,
+    },
+    {
+      kind: "Path",
+      common: common("path-bezier"),
+      width: 48,
+      height: 48,
+      ops: [
+        { kind: "MoveTo", x: 2, y: 20 },
+        { kind: "LineTo", x: 12, y: 4 },
+        { kind: "QuadTo", cx: 18, cy: 2, x: 22, y: 20 },
+        { kind: "CubicTo", c1x: 24, c1y: 26, c2x: 8, c2y: 28, x: 2, y: 20 },
+        { kind: "Close" },
+      ],
+      cacheKey: 0x123456789abcdef0n,
+      fill: {
+        kind: "Gradient",
+        gradientKind: { kind: "Radial", cx: 24, cy: 24, radius: 20 },
+        stops: [
+          { offset: 0, color: { kind: "Rgba", r: 255, g: 255, b: 255, a: 255 } },
+          { offset: 1, color: { kind: "Token", name: "thing.control.accent" } },
+        ],
+      },
+      stroke: { width: 2, cap: { kind: "Round" }, join: { kind: "Bevel" }, miterLimit: 4 },
+      shadow: { offsetX: 1, offsetY: 2, blurPx: 3, color: { kind: "Rgba", r: 0, g: 0, b: 0, a: 96 } },
+    },
+    {
+      kind: "Path",
+      common: common("path-expanded"),
+      width: 64,
+      height: 64,
+      ops: [
+        { kind: "Line", x0: 2, y0: 2, w0: 2, x1: 30, y1: 2, w1: 4, cap: { kind: "Square" } },
+        { kind: "Rect", x: 4, y: 8, w: 12, h: 10, strokeWidth: 1.5 },
+        { kind: "Circle", cx: 40, cy: 16, r: 6, strokeWidth: null },
+        { kind: "RoundedRect", x: 4, y: 24, w: 20, h: 12, radii: { tl: 2, tr: 3, br: 4, bl: 1 }, strokeWidth: 1 },
+        { kind: "Arc", cx: 44, cy: 44, radius: 12, startRad: -Math.PI / 2, endRad: Math.PI / 2, strokeWidth: 3 },
+      ],
+      cacheKey: null,
+      fill: { kind: "Solid", color: { kind: "Rgba", r: 40, g: 120, b: 200, a: 255 } },
+      stroke: null,
+      shadow: null,
     },
     { kind: "Image", common: common("img"), catalog: "icons", asset: "gear", fit: { kind: "Cover" }, alt: lit("a gear") },
     {
@@ -376,6 +454,9 @@ export function fullSurface(): SurfaceDocument {
     wrap: true,
     maxLines: null,
     selectable: false,
+    axes: [],
+    features: [],
+    palette: null,
   });
   children.push({
     kind: "Toggle",

@@ -4,10 +4,13 @@ import type {
   BoxStyle,
   ColorRef,
   ContentAlign,
+  CornerRadii,
   Dimension,
   Direction,
   Display,
+  DropShadow,
   Edges,
+  FillPaint,
   ItemAlign,
   Overflow,
   Paint,
@@ -185,9 +188,10 @@ export interface LayoutStyle {
   readonly basis?: Dimension;
   readonly gridColumns?: readonly Dimension[];
   readonly gridRows?: readonly Dimension[];
-  readonly background?: ColorRef | null;
+  readonly background?: FillPaint | null;
   readonly border?: Border | null;
-  readonly radius?: number;
+  readonly radii?: CornerRadii | null;
+  readonly shadow?: DropShadow | null;
   readonly role?: Role["kind"] | Role;
 }
 
@@ -238,8 +242,18 @@ export function defaultBoxStyle(): BoxStyle {
   };
 }
 
+export const ZERO_RADII: CornerRadii = Object.freeze({ tl: 0, tr: 0, br: 0, bl: 0 });
+
+export function uniformRadii(radius: number): CornerRadii {
+  return Object.freeze({ tl: radius, tr: radius, br: radius, bl: radius });
+}
+
+export function solidFill(color: ColorRef): FillPaint {
+  return Object.freeze({ kind: "Solid", color });
+}
+
 export function defaultPaint(): Paint {
-  return { background: null, border: null, radius: 0 };
+  return { background: null, border: null, radii: ZERO_RADII, shadow: null };
 }
 
 export function resolveBoxStyle(style?: LayoutStyle, defaults?: Partial<BoxStyle>): BoxStyle {
@@ -277,14 +291,11 @@ export function resolveBoxStyle(style?: LayoutStyle, defaults?: Partial<BoxStyle
 
 export function resolvePaint(style?: LayoutStyle): Paint {
   if (!style) return defaultPaint();
-  const radius = style.radius ?? 0;
-  if (typeof radius !== "number" || !Number.isFinite(radius) || radius < 0) {
-    throw new Error("Paint radius must be a finite non-negative number");
-  }
   return {
     background: style.background ?? null,
     border: style.border ?? null,
-    radius,
+    radii: style.radii ?? ZERO_RADII,
+    shadow: style.shadow ?? null,
   };
 }
 

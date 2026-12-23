@@ -161,7 +161,7 @@ public sealed class ReadOnlyListTests
 
     private static readonly (string Golden, Type Type)[] DecodedGoldens =
     {
-        ("surface-all-arms", typeof(SurfaceDocument)), ("composition-all-params", typeof(CompositionDocument)),
+        ("surface-v2-all-arms", typeof(SurfaceDocument)), ("composition-v2-all-params", typeof(CompositionDocument)),
         ("invocation-all-inputs", typeof(CommandInvocation)), ("asset-catalog", typeof(AssetCatalog)),
         ("result-pending", typeof(CommandResult)), ("result-completed", typeof(CommandResult)),
         ("result-completed-open-surface", typeof(CommandResult)), ("result-completed-open-external", typeof(CommandResult)),

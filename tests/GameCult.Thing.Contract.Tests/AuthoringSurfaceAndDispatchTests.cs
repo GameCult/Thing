@@ -523,10 +523,9 @@ public sealed class AuthoringSurfaceAndDispatchTests
             var s = ui.State<FormState>("f");
             var style = new LayoutStyle
             {
-                Background = ColorToken.Surface,
-                BorderColor = ColorToken.ControlBorder,
-                BorderWidth = 1.0,
-                Radius = 4.0,
+                Background = new SolidFill(ColorToken.Surface),
+                Border = new Border(new SolidFill(ColorToken.ControlBorder), 1.0),
+                Radii = CornerRadii.Uniform(4.0),
             };
             ui.Column(col =>
             {
@@ -541,8 +540,9 @@ public sealed class AuthoringSurfaceAndDispatchTests
         });
 
         var box = (BoxNode)surface.Document.Root;
-        Assert.That(((ThemeToken)box.Paint.Background!).Name, Is.EqualTo("thing.surface"));
-        Assert.That(((ThemeToken)box.Paint.Border!.Color).Name, Is.EqualTo("thing.control.border"));
+        Assert.That(((ThemeToken)((SolidFill)box.Paint.Background!).Color).Name, Is.EqualTo("thing.surface"));
+        Assert.That(((ThemeToken)((SolidFill)box.Paint.Border!.Fill).Color).Name, Is.EqualTo("thing.control.border"));
+        Assert.That(box.Paint.Radii.Tl, Is.EqualTo(4.0));
         Assert.That(((TextNode)box.Children[0]).StyleToken, Is.EqualTo("title"));
         Assert.That(((TextNode)box.Children[1]).StyleToken, Is.EqualTo("body"));
         Assert.That(((TextNode)box.Children[2]).StyleToken, Is.EqualTo("thing.text"));
@@ -583,6 +583,7 @@ internal static class TestNodeCommonExt
             PlotNode n => n.Common.Id,
             EmbedNode n => n.Common.Id,
             UseNode n => n.Common.Id,
+            PathNode n => n.Common.Id,
             _ => throw new InvalidOperationException($"Node {node.GetType().Name} has no Common"),
         };
 }
@@ -638,10 +639,9 @@ public sealed class AuthoringSurfaceCoverageTests
             Basis = Dim.Px(40),
             GridColumns = new Dimension[] { Dim.Fr(1), Dim.Fr(2) },
             GridRows = new Dimension[] { Dim.Auto },
-            Background = ColorToken.ControlFill,
-            BorderColor = ColorToken.Focus,
-            BorderWidth = 2,
-            Radius = 8,
+            Background = new SolidFill(ColorToken.ControlFill),
+            Border = new Border(new SolidFill(ColorToken.Focus), 2),
+            Radii = CornerRadii.Uniform(8),
             Role = new RoleToolbar(),
         };
 
@@ -667,7 +667,7 @@ public sealed class AuthoringSurfaceCoverageTests
         Assert.That(box.Style.Overflow, Is.TypeOf<OverflowScroll>());
         Assert.That(box.Style.Grow, Is.EqualTo(2));
         Assert.That(box.Style.Shrink, Is.EqualTo(0));
-        Assert.That(box.Paint.Radius, Is.EqualTo(8));
+        Assert.That(box.Paint.Radii.Tl, Is.EqualTo(8));
         Assert.That(box.Paint.Border!.Width, Is.EqualTo(2));
         Assert.That(box.Role, Is.TypeOf<RoleToolbar>());
     }
@@ -1042,8 +1042,8 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(handleBeforeBuild!.Id, Is.EqualTo("root/text.0"));
 
         var card = (BoxNode)root.Children[1];
-        Assert.That(((ThemeToken)card.Paint.Background!).Name, Is.EqualTo("thing.surface"));
-        Assert.That(card.Paint.Radius, Is.EqualTo(6.0));
+        Assert.That(((ThemeToken)((SolidFill)card.Paint.Background!).Color).Name, Is.EqualTo("thing.surface"));
+        Assert.That(card.Paint.Radii.Tl, Is.EqualTo(6.0));
         Assert.That(card.Role, Is.TypeOf<RoleRegion>());
 
         var sec = (BoxNode)root.Children[2];
@@ -1118,7 +1118,7 @@ public sealed class AuthoringSurfaceDeepAssertionTests
                 col.Button("GoAuto", autoCmd);
                 col.Button("CapList", (_, call) => Reply.Pending(call.Get(stdCardInput!)), captures: new NodeHandle[] { stdCardInput! });
                 _ = ageRange;
-            }, new LayoutStyle { Gap = 12, BorderColor = ColorToken.Error });
+            }, new LayoutStyle { Gap = 12, Border = new Border(new SolidFill(ColorToken.Error), 0) });
         }, wire: customWire);
 
         Assert.That(surface.Wire, Is.SameAs(customWire));
@@ -1303,9 +1303,8 @@ public sealed class AuthoringSurfaceDeepAssertionTests
                 body.Text("First");
                 body.Card(c => c.Text("Inner"), new LayoutStyle
                 {
-                    Background = ColorToken.Error,
-                    BorderColor = ColorToken.Focus,
-                    BorderWidth = 3,
+                    Background = new SolidFill(ColorToken.Error),
+                    Border = new Border(new SolidFill(ColorToken.Focus), 3),
                 });
             });
         });
@@ -1314,8 +1313,8 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(slotNodes[0].Id(), Is.EqualTo("use.0/text.0"));
         Assert.That(slotNodes[1].Id(), Is.EqualTo("use.0/box.1"));
         var innerCard = (BoxNode)slotNodes[1];
-        Assert.That(((ThemeToken)innerCard.Paint.Background!).Name, Is.EqualTo("thing.error"));
-        Assert.That(((ThemeToken)innerCard.Paint.Border!.Color).Name, Is.EqualTo("thing.focus"));
+        Assert.That(((ThemeToken)((SolidFill)innerCard.Paint.Background!).Color).Name, Is.EqualTo("thing.error"));
+        Assert.That(((ThemeToken)((SolidFill)innerCard.Paint.Border!.Fill).Color).Name, Is.EqualTo("thing.focus"));
         Assert.That(innerCard.Paint.Border!.Width, Is.EqualTo(3));
 
         // 3. Field custom labels, [CultInspectorLabel], multiline override, placeholder, int vs double NumberFormat precision
@@ -1728,5 +1727,79 @@ public sealed class AuthoringSurfaceDeepAssertionTests
             new RecordPayload("", Array.Empty<byte>()), new[] { new CapturedInput("zulLive", new NumberValue(-1)) },
             "c", "t", null, "zulLive", Array.Empty<string>()));
         Assert.That(ulOverflow.Outcome, Is.TypeOf<FailedOutcome>());
+    }
+
+    [Test]
+    public void PathNodeGradientPaintAndTextRichAuthoringRoundTripThroughThingWire()
+    {
+        var panelFill = new Gradient(
+            new LinearGradient(0, 0, 120, 40),
+            new[]
+            {
+                new GradientStop(0.0, ColorToken.Surface.ToColorRef()),
+                new GradientStop(1.0, ColorToken.FromRgba(24, 38, 60, 255)),
+            });
+        var frameBorder = new Border(new SolidFill(ColorToken.ControlAccent), 1.5);
+        var softShadow = new DropShadow(0, 4, 8, new Rgba(0, 0, 0, 96));
+
+        var surface = ProviderSurface.Define("aetheria.hud", "gauge", 1, "Reactor", ui =>
+        {
+            ui.Card(card =>
+            {
+                card.Path(
+                    width: 120,
+                    height: 80,
+                    ops: new PathOp[]
+                    {
+                        new PathRoundedRect(4, 4, 112, 72, CornerRadii.Uniform(8), strokeWidth: null),
+                        new PathArc(60, 40, 28, -Math.PI / 2, Math.PI / 2, strokeWidth: 4.0),
+                        new PathLine(60, 40, 3.0, 84, 24, 1.0, new StrokeCapButt()),
+                    },
+                    cacheKey: unchecked((long)0x1234_5678_9abc_def0UL),
+                    fill: new SolidFill(ColorToken.ControlAccent),
+                    stroke: new StrokeStyle(2.0, new StrokeCapRound(), new StrokeJoinMiter(), 4.0),
+                    shadow: softShadow,
+                    id: "gauge-path");
+
+                card.TextRich(
+                    "98.4%",
+                    style: TextToken.Title,
+                    wrap: false,
+                    maxLines: 1,
+                    selectable: false,
+                    axes: new[] { new FontAxis("wght", 700.0), new FontAxis("wdth", 110.0) },
+                    features: new[] { new FontFeature("tnum", 1, 0, null) },
+                    palette: 0,
+                    id: "gauge-text");
+            }, new LayoutStyle
+            {
+                Padding = Pad.All(12),
+                Background = panelFill,
+                Border = frameBorder,
+                Radii = new CornerRadii(8, 8, 2, 2),
+                Shadow = softShadow,
+            });
+        });
+
+        var bytes = surface.Wire.EncodeSurface(surface.Document);
+        var roundTripped = surface.Wire.DecodeSurface(bytes);
+        var rootBox = (BoxNode)roundTripped.Root;
+        Assert.That(rootBox.Paint.Background, Is.TypeOf<Gradient>());
+        Assert.That(rootBox.Paint.Radii.Tl, Is.EqualTo(8.0));
+        Assert.That(rootBox.Paint.Radii.Br, Is.EqualTo(2.0));
+        Assert.That(rootBox.Paint.Shadow!.BlurPx, Is.EqualTo(8.0));
+
+        var path = (PathNode)rootBox.Children[0];
+        Assert.That(path.Id(), Is.EqualTo("gauge-path"));
+        Assert.That(path.CacheKey, Is.EqualTo(unchecked((long)0x1234_5678_9abc_def0UL)));
+        Assert.That(path.Ops, Has.Length.EqualTo(3));
+
+        var rich = (TextNode)rootBox.Children[1];
+        Assert.That(rich.Id(), Is.EqualTo("gauge-text"));
+        Assert.That(rich.Axes, Has.Length.EqualTo(2));
+        Assert.That(rich.Axes[0].Tag, Is.EqualTo("wght"));
+        Assert.That(rich.Features, Has.Length.EqualTo(1));
+        Assert.That(rich.Features[0].Tag, Is.EqualTo("tnum"));
+        Assert.That(rich.Palette, Is.EqualTo(0));
     }
 }

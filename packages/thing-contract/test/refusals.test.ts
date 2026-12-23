@@ -14,6 +14,7 @@ import {
   assetCatalogDocument,
   codecs,
   commandResultDocument,
+  compositionDocument,
   domain,
   surfaceDocument,
 } from "@gamecult/thing-contract";
@@ -45,7 +46,13 @@ test("a Thing 1 flat map is not a command result", () => {
 });
 
 test("an unknown Node arm is refused naming the union and the key", () => {
-  assert.match(refusal(read(surfaceDocument, "node-unknown-arm.bin")), /Union Node: unknown arm key 14/);
+  assert.match(refusal(read(surfaceDocument, "node-v2-unknown-arm.bin")), /Union Node: unknown arm key 15/);
+});
+
+test("historical v1 surface and composition goldens are refused without leaking CANARY", () => {
+  refusal(read(surfaceDocument, "surface-all-arms.bin"));
+  refusal(read(compositionDocument, "composition-all-params.bin"));
+  refusal(read(surfaceDocument, "node-unknown-arm.bin"));
 });
 
 test("an unknown Outcome arm is refused naming the union and the key", () => {
@@ -63,6 +70,7 @@ test("each domain golden is refused naming its domain", () => {
   assert.match(refusal(read(commandResultDocument, "result-seq-zero.bin")), /Seq must be at least 1/);
   assert.match(refusal(read(surfaceDocument, "surface-version-negative.bin")), /Version must be at least 0/);
   assert.match(refusal(read(surfaceDocument, "surface-label-dotted.bin")), /Segment must be free of '\.'/);
+  assert.match(refusal(read(surfaceDocument, "font-tag-invalid.bin")), /FontTag must be 4 printable ASCII bytes/);
   assert.match(refusal(read(assetCatalogDocument, "asset-extent-negative.bin")), /Count must be at least 0/);
   assert.match(refusal(read(rgbaDocument, "rgba-channel-out-of-range.bin")), /Rgba channel must be 0 to 255/);
 });
@@ -97,6 +105,16 @@ test("each domain accepts its boundary values and refuses the step beyond, on bo
   assert.throws(() => domain.seq.decode(2 ** 31), /int32/);
   assert.throws(() => domain.seq.encode(0), /Seq must be at least 1/);
   assert.equal(domain.seq.encode(1), 1);
+  assert.equal(domain.fontTag.encode("wght"), "wght");
+  assert.equal(domain.fontTag.decode("   ~"), "   ~");
+  assert.throws(() => domain.fontTag.encode("wgt"), /FontTag must be 4 printable ASCII bytes/);
+  assert.throws(() => domain.fontTag.encode("wghtx"), /FontTag must be 4 printable ASCII bytes/);
+  assert.throws(() => domain.fontTag.decode("wgh\x1f"), /FontTag must be 4 printable ASCII bytes/);
+  assert.throws(() => domain.fontTag.decode("wgh\u00e9"), /FontTag must be 4 printable ASCII bytes/);
+  assert.throws(
+    () => domain.fontTag.encode(CANARY),
+    (err: unknown) => err instanceof Error && err.message === "FontTag must be 4 printable ASCII bytes" && !err.message.includes(CANARY),
+  );
   assert.equal(domain.version.decode(0), 0);
   assert.equal(domain.version.decode(2n ** 62n), 2n ** 62n);
   assert.throws(() => domain.version.decode(-1), /Version must be at least 0/);
