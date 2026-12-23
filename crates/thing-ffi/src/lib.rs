@@ -1,4 +1,4 @@
-//! Thin C99 FFI host over `thing-core`, `thing-state`, and `thing-contract`.
+//! Thin C99 FFI host over `thing-core`, `thing-state`, `thing-contract`, and `thing-hbgpu`.
 //! Every `ThingHost` is isolated and `Send` with zero process-global mutable state.
 
 use std::collections::HashMap;
@@ -12,16 +12,21 @@ use thing_contract::{CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{CellStyle, FontId, Metrics};
+use thing_core::layout::{CellStyle, FontId, Metrics, Rect};
 use thing_core::port::{Address, IdSource};
-use thing_core::render::{CornerRadii, FillPaint, RenderIr, RenderOp, TextRunRef, validate};
+use thing_core::render::{Affine2D, CornerRadii, DropShadow, RenderIr};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
-use thing_hbgpu::{FontError, HbGpuMeasure};
+use thing_hbgpu::{
+    AtlasConfig, AtlasError, AtlasLayout, AtlasTexelFormat, CompileError, FaceId,
+    FontAxis, FontError, FontFallbackChain, FontFeature, FontTag, GpuBatchKind, GpuFrame,
+    GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder, HbGpuMeasure, QuantizedAxes, ShaderKind,
+    ShaderLang, ShaderStage, harfbuzz_version, shader_source,
+};
 use thing_state::RecordStore;
 
-pub const THING_FFI_ABI_VERSION: u32 = 1;
+pub const THING_FFI_ABI_VERSION: u32 = 2;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -31,16 +36,54 @@ pub const THING_ERR_INVALID_FONT: i32 = -4;
 pub const THING_ERR_CODEC: i32 = -5;
 pub const THING_ERR_PANIC: i32 = -6;
 pub const THING_ERR_INTERNAL: i32 = -7;
+pub const THING_ERR_COMPILE: i32 = -8;
+pub const THING_ERR_NO_FRAME: i32 = -9;
 
-pub const THING_CMD_FILL_RECT: u32 = 0;
-pub const THING_CMD_STROKE_RECT: u32 = 1;
-pub const THING_CMD_TEXT: u32 = 2;
-pub const THING_CMD_IMAGE: u32 = 3;
-pub const THING_CMD_CLIP_PUSH: u32 = 4;
-pub const THING_CMD_CLIP_POP: u32 = 5;
-pub const THING_CMD_POLYLINE: u32 = 6;
-pub const THING_CMD_POLYGON: u32 = 7;
-pub const THING_CMD_EMBED: u32 = 8;
+pub const THING_SHADER_STAGE_VERTEX: u32 = 0;
+pub const THING_SHADER_STAGE_FRAGMENT: u32 = 1;
+
+pub const THING_SHADER_KIND_SHARED: u32 = 0;
+pub const THING_SHADER_KIND_DRAW: u32 = 1;
+pub const THING_SHADER_KIND_PAINT: u32 = 2;
+
+pub const THING_SHADER_LANG_GLSL: u32 = 0;
+pub const THING_SHADER_LANG_HLSL: u32 = 1;
+pub const THING_SHADER_LANG_MSL: u32 = 2;
+
+pub const THING_ATLAS_LAYOUT_LINEAR: u32 = 0;
+pub const THING_ATLAS_LAYOUT_TEX2D: u32 = 1;
+
+pub const THING_ATLAS_FORMAT_RGBA16I: u32 = 0;
+pub const THING_ATLAS_FORMAT_RGBA32I: u32 = 1;
+
+pub const THING_BATCH_SOLID_RECT: u32 = 0;
+pub const THING_BATCH_GRADIENT_RECT: u32 = 1;
+pub const THING_BATCH_HBGPU_DRAW: u32 = 2;
+pub const THING_BATCH_HBGPU_PAINT: u32 = 3;
+pub const THING_BATCH_IMAGE: u32 = 4;
+pub const THING_BATCH_EMBED: u32 = 5;
+
+pub const THING_GPU_INSTANCE_FLAG_SHADOW: u32 = 1 << 0;
+pub const THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
+
+pub const THING_COMPILE_ERR_NONE: u32 = 0;
+pub const THING_COMPILE_ERR_INVALID_IR: u32 = 1;
+pub const THING_COMPILE_ERR_UNSUPPORTED_STROKED: u32 = 2;
+pub const THING_COMPILE_ERR_UNSUPPORTED_CELLS: u32 = 3;
+pub const THING_COMPILE_ERR_UNKNOWN_FONT: u32 = 4;
+pub const THING_COMPILE_ERR_INVALID_GEOMETRY: u32 = 5;
+pub const THING_COMPILE_ERR_FONT: u32 = 6;
+pub const THING_COMPILE_ERR_ATLAS_CONFIG: u32 = 7;
+pub const THING_COMPILE_ERR_FRAME_NOT_STARTED: u32 = 8;
+pub const THING_COMPILE_ERR_COMPLETED_AHEAD: u32 = 9;
+pub const THING_COMPILE_ERR_NON_MONOTONIC_FRAME: u32 = 10;
+pub const THING_COMPILE_ERR_NON_MONOTONIC_DONE: u32 = 11;
+pub const THING_COMPILE_ERR_RESET_PENDING: u32 = 12;
+pub const THING_COMPILE_ERR_PERSISTENT_FULL: u32 = 13;
+pub const THING_COMPILE_ERR_DYNAMIC_RING_FULL: u32 = 14;
+pub const THING_COMPILE_ERR_BLOB_TOO_LARGE: u32 = 15;
+pub const THING_COMPILE_ERR_OUT_OF_BOUNDS: u32 = 16;
+pub const THING_COMPILE_ERR_ENCODE: u32 = 17;
 
 pub const THING_EFFECT_OPEN_SURFACE: u32 = 0;
 pub const THING_EFFECT_OPEN_EXTERNAL: u32 = 1;
@@ -108,38 +151,6 @@ pub struct ThingSpan {
 
 impl ThingSpan {
     const EMPTY: Self = Self { off: 0, len: 0 };
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ThingGlyph {
-    pub id: u32,
-    pub x: f32,
-    pub y: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ThingPoint {
-    pub x: f32,
-    pub y: f32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ThingCmd {
-    pub kind: u32,
-    pub color: ThingRgba,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub radius_or_size: f32,
-    pub stroke_width: f32,
-    pub off1: u32,
-    pub len1: u32,
-    pub off2: u32,
-    pub len2: u32,
 }
 
 #[repr(C)]
@@ -266,9 +277,58 @@ pub struct ThingThemeColor {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingFontAxis {
+    pub tag: u32,
+    pub value: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingFontFeature {
+    pub tag: u32,
+    pub value: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThingFallbackFont {
+    pub axes_ptr: *const ThingFontAxis,
+    pub face_id: u32,
+    pub inherit_axes: u32,
+    pub axes_len: u32,
+    pub _pad: u32,
+}
+
+impl Default for ThingFallbackFont {
+    fn default() -> Self {
+        Self {
+            axes_ptr: ptr::null(),
+            face_id: 0,
+            inherit_axes: 0,
+            axes_len: 0,
+            _pad: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingDropShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur_px: f32,
+    pub color: ThingRgba,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThingThemeStyle {
     pub name_ptr: *const u8,
+    pub axes_ptr: *const ThingFontAxis,
+    pub features_ptr: *const ThingFontFeature,
     pub name_len: u32,
     pub color: ThingRgba,
     pub has_font: u32,
@@ -277,6 +337,38 @@ pub struct ThingThemeStyle {
     pub bold: u32,
     pub italic: u32,
     pub underline: u32,
+    pub axes_len: u32,
+    pub features_len: u32,
+    pub has_palette: u32,
+    pub palette: u32,
+    pub has_shadow: u32,
+    pub shadow: ThingDropShadow,
+    pub _pad: u32,
+}
+
+impl Default for ThingThemeStyle {
+    fn default() -> Self {
+        Self {
+            name_ptr: ptr::null(),
+            axes_ptr: ptr::null(),
+            features_ptr: ptr::null(),
+            name_len: 0,
+            color: ThingRgba::default(),
+            has_font: 0,
+            font_id: 0,
+            size: 0.0,
+            bold: 0,
+            italic: 0,
+            underline: 0,
+            axes_len: 0,
+            features_len: 0,
+            has_palette: 0,
+            palette: 0,
+            has_shadow: 0,
+            shadow: ThingDropShadow::default(),
+            _pad: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -288,19 +380,242 @@ pub struct ThingStateMember {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingAtlasConfig {
+    pub total_texels: u32,
+    pub persistent_texels: u32,
+    pub reset_watermark_texels: u32,
+    pub layout: u32,
+    pub tex2d_width: u32,
+    pub texel_format: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThingHostConfig {
+    pub client_ptr: *const u8,
+    pub client_len: u32,
+    pub timeout_ms: u32,
+    pub atlas: ThingAtlasConfig,
+}
+
+impl Default for ThingHostConfig {
+    fn default() -> Self {
+        Self {
+            client_ptr: ptr::null(),
+            client_len: 0,
+            timeout_ms: 0,
+            atlas: ThingAtlasConfig::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingRadii {
+    pub tl: f32,
+    pub tr: f32,
+    pub br: f32,
+    pub bl: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingAffine2D {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub tx: f32,
+    pub ty: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingGradientStop {
+    pub offset: f32,
+    pub color: ThingRgba,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingGpuImage {
+    pub uri: ThingSpan,
+    pub alt: ThingSpan,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingGpuEmbed {
+    pub slot_kind: ThingSpan,
+    pub slot_id: ThingSpan,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingGpuClipRect {
+    pub rect: ThingRect,
+    pub radii: ThingRadii,
+    pub inv_transform: ThingAffine2D,
+    pub has_parent: u32,
+    pub parent: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingGpuBatch {
+    pub atlas_epoch: u64,
+    pub scissor: ThingRect,
+    pub kind: u32,
+    pub start: u32,
+    pub count: u32,
+    pub has_scissor: u32,
+    pub has_clip: u32,
+    pub clip_id: u32,
+}
+
+/// 116 bytes, align 4. Valid for C/C# Sequential layout and HLSL `StructuredBuffer<ThingGpuInstance>`;
+/// NOT raw HLSL `cbuffer` 16-byte packed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingGpuInstance {
+    pub bounds: [f32; 4],
+    pub radii: [f32; 4],
+    pub transform: ThingAffine2D,
+    pub color: [f32; 4],
+    pub gradient: [f32; 4],
+    pub opacity: f32,
+    pub stroke_width: f32,
+    pub shadow_blur_px: f32,
+    pub atlas_offset: u32,
+    pub flags: u32,
+    pub data_offset: u32,
+    pub data_len: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingAtlasChunk {
+    pub dst_texel_offset: u32,
+    pub texel_len: u32,
+    pub byte_offset: u32,
+    pub byte_len: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThingAtlasDelta {
+    pub chunks_ptr: *const ThingAtlasChunk,
+    pub staging_bytes_ptr: *const u8,
+    pub epoch: u64,
+    pub frame_id: u64,
+    pub chunks_len: u32,
+    pub staging_bytes_len: u32,
+    pub full_reset: u32,
+    pub texel_format: u32,
+}
+
+impl Default for ThingAtlasDelta {
+    fn default() -> Self {
+        Self {
+            chunks_ptr: ptr::null(),
+            staging_bytes_ptr: ptr::null(),
+            epoch: 0,
+            frame_id: 0,
+            chunks_len: 0,
+            staging_bytes_len: 0,
+            full_reset: 0,
+            texel_format: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThingGpuFrameView {
+    pub batches_ptr: *const ThingGpuBatch,
+    pub instances_ptr: *const ThingGpuInstance,
+    pub clips_ptr: *const ThingGpuClipRect,
+    pub stops_ptr: *const ThingGradientStop,
+    pub strings_ptr: *const u8,
+    pub images_ptr: *const ThingGpuImage,
+    pub embeds_ptr: *const ThingGpuEmbed,
+    pub atlas_epoch: u64,
+    pub atlas_layout: u32,
+    pub atlas_tex2d_width: u32,
+    pub batches_len: u32,
+    pub instances_len: u32,
+    pub clips_len: u32,
+    pub stops_len: u32,
+    pub strings_len: u32,
+    pub images_len: u32,
+    pub embeds_len: u32,
+    pub _pad: u32,
+    pub atlas_delta: ThingAtlasDelta,
+}
+
+impl Default for ThingGpuFrameView {
+    fn default() -> Self {
+        Self {
+            batches_ptr: ptr::null(),
+            instances_ptr: ptr::null(),
+            clips_ptr: ptr::null(),
+            stops_ptr: ptr::null(),
+            strings_ptr: ptr::null(),
+            images_ptr: ptr::null(),
+            embeds_ptr: ptr::null(),
+            atlas_epoch: 0,
+            atlas_layout: 0,
+            atlas_tex2d_width: 0,
+            batches_len: 0,
+            instances_len: 0,
+            clips_len: 0,
+            stops_len: 0,
+            strings_len: 0,
+            images_len: 0,
+            embeds_len: 0,
+            _pad: 0,
+            atlas_delta: ThingAtlasDelta::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingCompileError {
+    pub retiring_epoch: u64,
+    pub wait_for_frame_id: u64,
+    pub frame_id: u64,
+    pub completed_frame_id: u64,
+    pub prev_id: u64,
+    pub got_id: u64,
+    pub kind: u32,
+    pub font_id: u32,
+    pub needed: u32,
+    pub free_texels: u32,
+    pub texels: u32,
+    pub cap: u32,
+    pub offset: u32,
+    pub total_texels: u32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThingFrameView {
-    pub commands_ptr: *const ThingCmd,
-    pub glyphs_ptr: *const ThingGlyph,
-    pub points_ptr: *const ThingPoint,
     pub bytes_ptr: *const u8,
     pub outbound_ptr: *const ThingSpan,
     pub effects_ptr: *const ThingEffect,
     pub diagnostics_ptr: *const ThingDiagnostic,
     pub next_wake_ms: i64,
-    pub commands_len: u32,
-    pub glyphs_len: u32,
-    pub points_len: u32,
     pub bytes_len: u32,
     pub outbound_len: u32,
     pub effects_len: u32,
@@ -312,24 +627,17 @@ pub struct ThingFrameView {
     pub wants_keyboard: u32,
     pub cursor_shape: u32,
     pub is_confirming: u32,
-    pub _pad: u32,
     pub ime: ThingIme,
 }
 
 impl Default for ThingFrameView {
     fn default() -> Self {
         Self {
-            commands_ptr: ptr::null(),
-            glyphs_ptr: ptr::null(),
-            points_ptr: ptr::null(),
             bytes_ptr: ptr::null(),
             outbound_ptr: ptr::null(),
             effects_ptr: ptr::null(),
             diagnostics_ptr: ptr::null(),
             next_wake_ms: 0,
-            commands_len: 0,
-            glyphs_len: 0,
-            points_len: 0,
             bytes_len: 0,
             outbound_len: 0,
             effects_len: 0,
@@ -341,7 +649,6 @@ impl Default for ThingFrameView {
             wants_keyboard: 0,
             cursor_shape: THING_CURSOR_DEFAULT,
             is_confirming: 0,
-            _pad: 0,
             ime: ThingIme::default(),
         }
     }
@@ -364,20 +671,38 @@ struct FrameCache(ThingFrameView);
 // `Vec` arenas (never thread-local state), and all other `ThingHost` fields are `Send`.
 unsafe impl Send for FrameCache {}
 
+#[derive(Default)]
+struct GpuFrameCache(ThingGpuFrameView);
+
+// SAFETY: Every pointer inside `ThingGpuFrameView` borrows only `ThingHost`'s own heap-allocated
+// `Vec` arenas or `HbGpuAtlas`'s drained staging buffers (never thread-local state), and
+// `ThingHost` owns them exclusively.
+unsafe impl Send for GpuFrameCache {}
+
 pub struct ThingHost {
     core: Core,
     store: RecordStore,
     ids: SeqIds,
     schemas: HashMap<SchemaId, Vec<SchemaCatalogMember>>,
     pending: Vec<InputEvent>,
-    commands: Vec<ThingCmd>,
-    glyphs: Vec<ThingGlyph>,
-    points: Vec<ThingPoint>,
     bytes: Vec<u8>,
     outbound: Vec<ThingSpan>,
     effects: Vec<ThingEffect>,
     diagnostics: Vec<ThingDiagnostic>,
     frame_view: FrameCache,
+    last_ir: Option<RenderIr>,
+    encoder: HbGpuEncoder,
+    atlas: HbGpuAtlas,
+    compiler: GpuFrameCompiler,
+    gpu_batches: Vec<ThingGpuBatch>,
+    gpu_instances: Vec<ThingGpuInstance>,
+    gpu_clips: Vec<ThingGpuClipRect>,
+    gpu_stops: Vec<ThingGradientStop>,
+    gpu_strings: Vec<u8>,
+    gpu_images: Vec<ThingGpuImage>,
+    gpu_embeds: Vec<ThingGpuEmbed>,
+    gpu_chunks: Vec<ThingAtlasChunk>,
+    gpu_frame_view: GpuFrameCache,
     last_error: String,
 }
 
@@ -393,6 +718,8 @@ enum FfiError {
     InvalidUtf8(&'static str),
     InvalidFont(String),
     Codec(String),
+    Compile(String),
+    NoFrame(&'static str),
     Internal(String),
 }
 
@@ -404,14 +731,20 @@ impl FfiError {
             Self::InvalidUtf8(_) => THING_ERR_INVALID_UTF8,
             Self::InvalidFont(_) => THING_ERR_INVALID_FONT,
             Self::Codec(_) => THING_ERR_CODEC,
+            Self::Compile(_) => THING_ERR_COMPILE,
+            Self::NoFrame(_) => THING_ERR_NO_FRAME,
             Self::Internal(_) => THING_ERR_INTERNAL,
         }
     }
 
     fn into_message(self) -> String {
         match self {
-            Self::Null(msg) => msg.to_string(),
-            Self::InvalidArg(msg) | Self::InvalidFont(msg) | Self::Codec(msg) | Self::Internal(msg) => msg,
+            Self::Null(msg) | Self::NoFrame(msg) => msg.to_string(),
+            Self::InvalidArg(msg)
+            | Self::InvalidFont(msg)
+            | Self::Codec(msg)
+            | Self::Compile(msg)
+            | Self::Internal(msg) => msg,
             Self::InvalidUtf8(msg) => msg.to_string(),
         }
     }
@@ -499,6 +832,191 @@ fn push_str(arena: &mut Vec<u8>, s: &str) -> Result<ThingSpan, FfiError> {
 
 fn rgba_to_ffi(c: Rgba) -> ThingRgba {
     ThingRgba { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+fn rgba_from_ffi(c: ThingRgba) -> Rgba {
+    Rgba { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+fn rect_to_ffi(r: Rect) -> ThingRect {
+    ThingRect { x: r.x, y: r.y, w: r.w, h: r.h }
+}
+
+fn radii_to_ffi(r: CornerRadii) -> ThingRadii {
+    ThingRadii { tl: r.tl, tr: r.tr, br: r.br, bl: r.bl }
+}
+
+fn affine_to_ffi(m: Affine2D) -> ThingAffine2D {
+    ThingAffine2D { a: m.a, b: m.b, c: m.c, d: m.d, tx: m.tx, ty: m.ty }
+}
+
+fn u32_to_font_tag(tag: u32) -> FontTag {
+    FontTag(tag.to_be_bytes())
+}
+
+fn decode_shader_args(stage: u32, kind: u32, lang: u32) -> Result<(ShaderStage, ShaderKind, ShaderLang), FfiError> {
+    let stage = match stage {
+        THING_SHADER_STAGE_VERTEX => ShaderStage::Vertex,
+        THING_SHADER_STAGE_FRAGMENT => ShaderStage::Fragment,
+        _ => return Err(FfiError::InvalidArg("invalid shader stage".into())),
+    };
+    let kind = match kind {
+        THING_SHADER_KIND_SHARED => ShaderKind::Shared,
+        THING_SHADER_KIND_DRAW => ShaderKind::Draw,
+        THING_SHADER_KIND_PAINT => ShaderKind::Paint,
+        _ => return Err(FfiError::InvalidArg("invalid shader kind".into())),
+    };
+    let lang = match lang {
+        THING_SHADER_LANG_GLSL => ShaderLang::Glsl,
+        THING_SHADER_LANG_HLSL => ShaderLang::Hlsl,
+        THING_SHADER_LANG_MSL => ShaderLang::Msl,
+        _ => return Err(FfiError::InvalidArg("invalid or unsupported shader lang".into())),
+    };
+    Ok((stage, kind, lang))
+}
+
+fn decode_atlas_config(cfg: &ThingAtlasConfig) -> Result<AtlasConfig, FfiError> {
+    let layout = match cfg.layout {
+        THING_ATLAS_LAYOUT_LINEAR => {
+            if cfg.tex2d_width != 0 {
+                return Err(FfiError::InvalidArg(
+                    "tex2d_width must be 0 when atlas layout is LINEAR".into(),
+                ));
+            }
+            AtlasLayout::Linear
+        }
+        THING_ATLAS_LAYOUT_TEX2D => AtlasLayout::Tex2D { width: cfg.tex2d_width },
+        _ => return Err(FfiError::InvalidArg("invalid atlas layout".into())),
+    };
+    let texel_format = match cfg.texel_format {
+        THING_ATLAS_FORMAT_RGBA16I => AtlasTexelFormat::Rgba16I,
+        THING_ATLAS_FORMAT_RGBA32I => AtlasTexelFormat::Rgba32I,
+        _ => return Err(FfiError::InvalidArg("invalid atlas texel_format".into())),
+    };
+    Ok(AtlasConfig {
+        total_texels: cfg.total_texels,
+        persistent_texels: cfg.persistent_texels,
+        reset_watermark_texels: cfg.reset_watermark_texels,
+        layout,
+        texel_format,
+    })
+}
+
+fn batch_kind_to_ffi(kind: GpuBatchKind) -> u32 {
+    match kind {
+        GpuBatchKind::SolidRect => THING_BATCH_SOLID_RECT,
+        GpuBatchKind::GradientRect => THING_BATCH_GRADIENT_RECT,
+        GpuBatchKind::HbGpuDraw => THING_BATCH_HBGPU_DRAW,
+        GpuBatchKind::HbGpuPaint => THING_BATCH_HBGPU_PAINT,
+        GpuBatchKind::Image => THING_BATCH_IMAGE,
+        GpuBatchKind::Embed => THING_BATCH_EMBED,
+    }
+}
+
+fn texel_format_to_ffi(fmt: AtlasTexelFormat) -> u32 {
+    match fmt {
+        AtlasTexelFormat::Rgba16I => THING_ATLAS_FORMAT_RGBA16I,
+        AtlasTexelFormat::Rgba32I => THING_ATLAS_FORMAT_RGBA32I,
+    }
+}
+
+fn map_compile_error(err: &CompileError) -> ThingCompileError {
+    match err {
+        CompileError::InvalidIr(_) => ThingCompileError {
+            kind: THING_COMPILE_ERR_INVALID_IR,
+            ..ThingCompileError::default()
+        },
+        CompileError::UnsupportedStrokedPath => ThingCompileError {
+            kind: THING_COMPILE_ERR_UNSUPPORTED_STROKED,
+            ..ThingCompileError::default()
+        },
+        CompileError::UnsupportedCellsText => ThingCompileError {
+            kind: THING_COMPILE_ERR_UNSUPPORTED_CELLS,
+            ..ThingCompileError::default()
+        },
+        CompileError::UnknownFont(id) => ThingCompileError {
+            kind: THING_COMPILE_ERR_UNKNOWN_FONT,
+            font_id: id.0,
+            ..ThingCompileError::default()
+        },
+        CompileError::InvalidGeometry(_) => ThingCompileError {
+            kind: THING_COMPILE_ERR_INVALID_GEOMETRY,
+            ..ThingCompileError::default()
+        },
+        CompileError::Font(_) => ThingCompileError {
+            kind: THING_COMPILE_ERR_FONT,
+            ..ThingCompileError::default()
+        },
+        CompileError::Atlas(atlas_err) => match atlas_err {
+            AtlasError::InvalidConfig(_) => ThingCompileError {
+                kind: THING_COMPILE_ERR_ATLAS_CONFIG,
+                ..ThingCompileError::default()
+            },
+            AtlasError::FrameNotStarted => ThingCompileError {
+                kind: THING_COMPILE_ERR_FRAME_NOT_STARTED,
+                ..ThingCompileError::default()
+            },
+            AtlasError::CompletedAheadOfFrame { frame_id, completed_frame_id } => ThingCompileError {
+                kind: THING_COMPILE_ERR_COMPLETED_AHEAD,
+                frame_id: *frame_id,
+                completed_frame_id: *completed_frame_id,
+                ..ThingCompileError::default()
+            },
+            AtlasError::NonMonotonicFrameId { prev, got } => ThingCompileError {
+                kind: THING_COMPILE_ERR_NON_MONOTONIC_FRAME,
+                prev_id: *prev,
+                got_id: *got,
+                ..ThingCompileError::default()
+            },
+            AtlasError::NonMonotonicCompletedFrameId { prev, got } => ThingCompileError {
+                kind: THING_COMPILE_ERR_NON_MONOTONIC_DONE,
+                prev_id: *prev,
+                got_id: *got,
+                ..ThingCompileError::default()
+            },
+            AtlasError::ResetPending { retiring_epoch, wait_for_frame_id, completed_frame_id } => ThingCompileError {
+                kind: THING_COMPILE_ERR_RESET_PENDING,
+                retiring_epoch: *retiring_epoch,
+                wait_for_frame_id: *wait_for_frame_id,
+                completed_frame_id: *completed_frame_id,
+                ..ThingCompileError::default()
+            },
+            AtlasError::PersistentAtlasFull { needed, free, retiring_epoch, wait_for_frame_id } => ThingCompileError {
+                kind: THING_COMPILE_ERR_PERSISTENT_FULL,
+                needed: *needed,
+                free_texels: *free,
+                retiring_epoch: *retiring_epoch,
+                wait_for_frame_id: *wait_for_frame_id,
+                ..ThingCompileError::default()
+            },
+            AtlasError::DynamicRingFull { needed, free } => ThingCompileError {
+                kind: THING_COMPILE_ERR_DYNAMIC_RING_FULL,
+                needed: *needed,
+                free_texels: *free,
+                ..ThingCompileError::default()
+            },
+            AtlasError::BlobTooLarge { texels, cap } => ThingCompileError {
+                kind: THING_COMPILE_ERR_BLOB_TOO_LARGE,
+                texels: *texels,
+                cap: *cap,
+                ..ThingCompileError::default()
+            },
+            AtlasError::OutOfBounds { offset, total_texels } => ThingCompileError {
+                kind: THING_COMPILE_ERR_OUT_OF_BOUNDS,
+                offset: *offset,
+                total_texels: *total_texels,
+                ..ThingCompileError::default()
+            },
+            AtlasError::Font(_) => ThingCompileError {
+                kind: THING_COMPILE_ERR_FONT,
+                ..ThingCompileError::default()
+            },
+            AtlasError::Encode(_) => ThingCompileError {
+                kind: THING_COMPILE_ERR_ENCODE,
+                ..ThingCompileError::default()
+            },
+        },
+    }
 }
 
 fn diag_code(code: Code) -> u32 {
@@ -654,222 +1172,54 @@ unsafe fn decode_input_event(input: &ThingInput) -> Result<InputEvent, FfiError>
     }
 }
 
+enum RunCompileError {
+    Compile(String, ThingCompileError),
+    Ffi(FfiError),
+}
+
 impl ThingHost {
-    fn new(client: String, timeout_ms: u32) -> Self {
+    fn new(client: String, timeout_ms: u32, atlas_cfg: AtlasConfig) -> Result<Self, FfiError> {
+        let encoder = HbGpuEncoder::new()
+            .map_err(|err| FfiError::Internal(format!("HbGpuEncoder::new failed: {err:?}")))?;
+        let atlas = HbGpuAtlas::new(atlas_cfg)
+            .map_err(|err| FfiError::InvalidArg(format!("invalid atlas config: {err:?}")))?;
         let mut config = Config::new(Metrics::Pixels, client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
         let core = Core::new(config, Box::new(HbGpuMeasure::new()));
-        Self {
+        Ok(Self {
             core,
             store: RecordStore::new(),
             ids: SeqIds::default(),
             schemas: HashMap::new(),
             pending: Vec::new(),
-            commands: Vec::new(),
-            glyphs: Vec::new(),
-            points: Vec::new(),
             bytes: Vec::new(),
             outbound: Vec::new(),
             effects: Vec::new(),
             diagnostics: Vec::new(),
             frame_view: FrameCache::default(),
+            last_ir: None,
+            encoder,
+            atlas,
+            compiler: GpuFrameCompiler::new(),
+            gpu_batches: Vec::new(),
+            gpu_instances: Vec::new(),
+            gpu_clips: Vec::new(),
+            gpu_stops: Vec::new(),
+            gpu_strings: Vec::new(),
+            gpu_images: Vec::new(),
+            gpu_embeds: Vec::new(),
+            gpu_chunks: Vec::new(),
+            gpu_frame_view: GpuFrameCache::default(),
             last_error: String::new(),
-        }
+        })
     }
 
-    pub(crate) fn lower_ir_v1(&mut self, ir: &RenderIr) -> Result<(), FfiError> {
-        validate(ir).map_err(|err| FfiError::Internal(format!("invalid RenderIr: {err}")))?;
-        self.commands.clear();
-        self.glyphs.clear();
-        self.points.clear();
-
-        let fill_color = |fill: FillPaint| -> Result<Rgba, FfiError> {
-            match fill {
-                FillPaint::Solid(color) => Ok(color),
-                FillPaint::Gradient(idx) => ir
-                    .gradient(idx)
-                    .and_then(|g| ir.stops(g.stops))
-                    .and_then(|stops| stops.first())
-                    .map(|stop| stop.color)
-                    .ok_or_else(|| FfiError::Internal("missing gradient stop".into())),
-            }
-        };
-
-        let uniform_radius = |radii: CornerRadii, op: &str| -> Result<f32, FfiError> {
-            if !radii.is_uniform() {
-                return Err(FfiError::Internal(format!(
-                    "non-uniform CornerRadii unsupported in ABI v1 ({op})"
-                )));
-            }
-            Ok(radii.tl)
-        };
-
-        for &op in &ir.ops {
-            let packed = match op {
-                RenderOp::FillRect { rect, radii, fill, shadow: _ } => {
-                    let radius = uniform_radius(radii, "FillRect")?;
-                    let color = fill_color(fill)?;
-                    ThingCmd {
-                        kind: THING_CMD_FILL_RECT,
-                        color: rgba_to_ffi(color),
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        radius_or_size: radius,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::StrokeRect { rect, radii, width, fill, shadow: _ } => {
-                    let radius = uniform_radius(radii, "StrokeRect")?;
-                    let color = fill_color(fill)?;
-                    ThingCmd {
-                        kind: THING_CMD_STROKE_RECT,
-                        color: rgba_to_ffi(color),
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        radius_or_size: radius,
-                        stroke_width: width,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::Text { origin, run, color, shadow: _ } => match run {
-                    TextRunRef::Glyphs { font, size, glyphs, axes: _, palette: _ } => {
-                        let glyphs = ir
-                            .glyphs(glyphs)
-                            .ok_or_else(|| FfiError::Internal("invalid glyph span".into()))?;
-                        let len1 = u32_len(glyphs.len())?;
-                        let off1 = if len1 == 0 { 0 } else { u32_len(self.glyphs.len())? };
-                        self.glyphs.extend(glyphs.iter().map(|g| ThingGlyph { id: g.id, x: g.x, y: g.y }));
-                        ThingCmd {
-                            kind: THING_CMD_TEXT,
-                            color: rgba_to_ffi(color),
-                            x: origin.0,
-                            y: origin.1,
-                            radius_or_size: size,
-                            off1,
-                            len1,
-                            off2: font.0,
-                            ..ThingCmd::default()
-                        }
-                    }
-                    TextRunRef::Cells { .. } => {
-                        return Err(FfiError::Internal("unexpected cell text run in Pixels host".into()));
-                    }
-                },
-                RenderOp::Image { rect, uri, alt } => {
-                    let uri = ir
-                        .str(uri)
-                        .ok_or_else(|| FfiError::Internal("invalid image uri span".into()))?;
-                    let alt = ir
-                        .str(alt)
-                        .ok_or_else(|| FfiError::Internal("invalid image alt span".into()))?;
-                    let s1 = push_str(&mut self.bytes, uri)?;
-                    let s2 = push_str(&mut self.bytes, alt)?;
-                    ThingCmd {
-                        kind: THING_CMD_IMAGE,
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        off1: s1.off,
-                        len1: s1.len,
-                        off2: s2.off,
-                        len2: s2.len,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::ClipPush { rect, radii } => {
-                    let radius = uniform_radius(radii, "ClipPush")?;
-                    ThingCmd {
-                        kind: THING_CMD_CLIP_PUSH,
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        radius_or_size: radius,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::ClipPop => ThingCmd { kind: THING_CMD_CLIP_POP, ..ThingCmd::default() },
-                RenderOp::Polyline { points, width, cap: _, join: _, color } => {
-                    let points = ir
-                        .points(points)
-                        .ok_or_else(|| FfiError::Internal("invalid polyline points span".into()))?;
-                    let len1 = u32_len(points.len())?;
-                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
-                    self.points.extend(points.iter().map(|&(x, y)| ThingPoint { x, y }));
-                    ThingCmd {
-                        kind: THING_CMD_POLYLINE,
-                        color: rgba_to_ffi(color),
-                        stroke_width: width,
-                        off1,
-                        len1,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::Polygon { points, fill } => {
-                    let points = ir
-                        .points(points)
-                        .ok_or_else(|| FfiError::Internal("invalid polygon points span".into()))?;
-                    let color = fill_color(fill)?;
-                    let len1 = u32_len(points.len())?;
-                    let off1 = if len1 == 0 { 0 } else { u32_len(self.points.len())? };
-                    self.points.extend(points.iter().map(|&(x, y)| ThingPoint { x, y }));
-                    ThingCmd {
-                        kind: THING_CMD_POLYGON,
-                        color: rgba_to_ffi(color),
-                        off1,
-                        len1,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::Embed { rect, slot_kind, slot_id } => {
-                    let slot_kind = ir
-                        .str(slot_kind)
-                        .ok_or_else(|| FfiError::Internal("invalid embed slot_kind span".into()))?;
-                    let slot_id = ir
-                        .str(slot_id)
-                        .ok_or_else(|| FfiError::Internal("invalid embed slot_id span".into()))?;
-                    let s1 = push_str(&mut self.bytes, slot_kind)?;
-                    let s2 = push_str(&mut self.bytes, slot_id)?;
-                    ThingCmd {
-                        kind: THING_CMD_EMBED,
-                        x: rect.x,
-                        y: rect.y,
-                        w: rect.w,
-                        h: rect.h,
-                        off1: s1.off,
-                        len1: s1.len,
-                        off2: s2.off,
-                        len2: s2.len,
-                        ..ThingCmd::default()
-                    }
-                }
-                RenderOp::Path { .. }
-                | RenderOp::TransformPush { .. }
-                | RenderOp::TransformPop
-                | RenderOp::OpacityPush { .. }
-                | RenderOp::OpacityPop => {
-                    return Err(FfiError::Internal("v2 RenderOp unsupported in ABI v1".into()));
-                }
-            };
-            self.commands.push(packed);
-        }
-        Ok(())
-    }
-
-    fn run_frame(&mut self, now_ms: i64, viewport_w: f32, viewport_h: f32, scale: f32) -> Result<*const ThingFrameView, FfiError> {
+    fn run_step(&mut self, now_ms: i64, viewport_w: f32, viewport_h: f32, scale: f32) -> Result<*const ThingFrameView, FfiError> {
         if !viewport_w.is_finite() || !viewport_h.is_finite() || !scale.is_finite() {
             return Err(FfiError::InvalidArg("viewport and scale must be finite".into()));
         }
-        self.commands.clear();
-        self.glyphs.clear();
-        self.points.clear();
         self.bytes.clear();
         self.outbound.clear();
         self.effects.clear();
@@ -885,9 +1235,8 @@ impl ThingHost {
             },
             Ports { state: &mut self.store, ids: &mut self.ids },
         );
+        self.last_ir = Some(output.ir);
         let hints = self.core.host_hints(None);
-
-        self.lower_ir_v1(&output.ir)?;
 
         for inv in &output.outbound {
             let off = u32_len(self.bytes.len())?;
@@ -975,17 +1324,11 @@ impl ThingHost {
         };
 
         self.frame_view.0 = ThingFrameView {
-            commands_ptr: slice_ptr(&self.commands),
-            glyphs_ptr: slice_ptr(&self.glyphs),
-            points_ptr: slice_ptr(&self.points),
             bytes_ptr: slice_ptr(&self.bytes),
             outbound_ptr: slice_ptr(&self.outbound),
             effects_ptr: slice_ptr(&self.effects),
             diagnostics_ptr: slice_ptr(&self.diagnostics),
             next_wake_ms,
-            commands_len: u32_len(self.commands.len())?,
-            glyphs_len: u32_len(self.glyphs.len())?,
-            points_len: u32_len(self.points.len())?,
             bytes_len: u32_len(self.bytes.len())?,
             outbound_len: u32_len(self.outbound.len())?,
             effects_len: u32_len(self.effects.len())?,
@@ -997,10 +1340,154 @@ impl ThingHost {
             wants_keyboard: u32::from(hints.wants_keyboard),
             cursor_shape: hints.cursor_shape as u32,
             is_confirming: u32::from(self.core.confirming().is_some()),
-            _pad: 0,
             ime,
         };
         Ok(&self.frame_view.0 as *const ThingFrameView)
+    }
+
+    fn pack_gpu_frame(
+        &mut self,
+        frame: GpuFrame,
+        mut atlas_delta: ThingAtlasDelta,
+    ) -> Result<*const ThingGpuFrameView, FfiError> {
+        self.gpu_batches.clear();
+        self.gpu_instances.clear();
+        self.gpu_clips.clear();
+        self.gpu_stops.clear();
+        self.gpu_strings.clear();
+        self.gpu_images.clear();
+        self.gpu_embeds.clear();
+
+        self.gpu_batches.extend(frame.batches.into_iter().map(|b| ThingGpuBatch {
+            atlas_epoch: b.atlas_epoch,
+            scissor: b.scissor.map(rect_to_ffi).unwrap_or_default(),
+            kind: batch_kind_to_ffi(b.kind),
+            start: b.start,
+            count: b.count,
+            has_scissor: u32::from(b.scissor.is_some()),
+            has_clip: u32::from(b.clip_id.is_some()),
+            clip_id: b.clip_id.unwrap_or(0),
+        }));
+        self.gpu_instances.extend(frame.instances.into_iter().map(|inst| ThingGpuInstance {
+            bounds: inst.bounds,
+            radii: inst.radii,
+            transform: affine_to_ffi(inst.transform),
+            color: inst.color,
+            gradient: inst.gradient,
+            opacity: inst.opacity,
+            stroke_width: inst.stroke_width,
+            shadow_blur_px: inst.shadow_blur_px,
+            atlas_offset: inst.atlas_offset,
+            flags: inst.flags,
+            data_offset: inst.data_offset,
+            data_len: inst.data_len,
+        }));
+        self.gpu_clips.extend(frame.clips.into_iter().map(|c| ThingGpuClipRect {
+            rect: rect_to_ffi(c.rect),
+            radii: radii_to_ffi(c.radii),
+            inv_transform: affine_to_ffi(c.inv_transform),
+            has_parent: u32::from(c.parent.is_some()),
+            parent: c.parent.unwrap_or(0),
+        }));
+        self.gpu_stops.extend(frame.stops.into_iter().map(|s| ThingGradientStop {
+            offset: s.offset,
+            color: rgba_to_ffi(s.color),
+        }));
+        self.gpu_strings.extend_from_slice(frame.strings.as_bytes());
+        self.gpu_images.extend(frame.images.into_iter().map(|img| ThingGpuImage {
+            uri: ThingSpan { off: img.uri.off, len: img.uri.len },
+            alt: ThingSpan { off: img.alt.off, len: img.alt.len },
+        }));
+        self.gpu_embeds.extend(frame.embeds.into_iter().map(|emb| ThingGpuEmbed {
+            slot_kind: ThingSpan { off: emb.slot_kind.off, len: emb.slot_kind.len },
+            slot_id: ThingSpan { off: emb.slot_id.off, len: emb.slot_id.len },
+        }));
+
+        let (atlas_layout, atlas_tex2d_width) = match frame.atlas_layout {
+            AtlasLayout::Linear => (THING_ATLAS_LAYOUT_LINEAR, 0),
+            AtlasLayout::Tex2D { width } => (THING_ATLAS_LAYOUT_TEX2D, width),
+        };
+
+        atlas_delta.chunks_ptr = slice_ptr(&self.gpu_chunks);
+        atlas_delta.chunks_len = u32_len(self.gpu_chunks.len())?;
+
+        self.gpu_frame_view.0 = ThingGpuFrameView {
+            batches_ptr: slice_ptr(&self.gpu_batches),
+            instances_ptr: slice_ptr(&self.gpu_instances),
+            clips_ptr: slice_ptr(&self.gpu_clips),
+            stops_ptr: slice_ptr(&self.gpu_stops),
+            strings_ptr: slice_ptr(&self.gpu_strings),
+            images_ptr: slice_ptr(&self.gpu_images),
+            embeds_ptr: slice_ptr(&self.gpu_embeds),
+            atlas_epoch: frame.atlas_epoch,
+            atlas_layout,
+            atlas_tex2d_width,
+            batches_len: u32_len(self.gpu_batches.len())?,
+            instances_len: u32_len(self.gpu_instances.len())?,
+            clips_len: u32_len(self.gpu_clips.len())?,
+            stops_len: u32_len(self.gpu_stops.len())?,
+            strings_len: u32_len(self.gpu_strings.len())?,
+            images_len: u32_len(self.gpu_images.len())?,
+            embeds_len: u32_len(self.gpu_embeds.len())?,
+            _pad: 0,
+            atlas_delta,
+        };
+        Ok(&self.gpu_frame_view.0 as *const ThingGpuFrameView)
+    }
+
+    fn run_compile_gpu(
+        &mut self,
+        frame_id: u64,
+        completed_frame_id: u64,
+    ) -> Result<*const ThingGpuFrameView, RunCompileError> {
+        self.gpu_frame_view.0 = ThingGpuFrameView::default();
+        self.gpu_chunks.clear();
+
+        if frame_id == 0 {
+            return Err(RunCompileError::Ffi(FfiError::InvalidArg(
+                "frame_id must be >= 1 (0 is reserved as none-completed sentinel)".into(),
+            )));
+        }
+
+        let Some(ir) = self.last_ir.as_ref() else {
+            return Err(RunCompileError::Ffi(FfiError::NoFrame(
+                "no stepped frame available; call thing_host_step first",
+            )));
+        };
+        let measure = self
+            .core
+            .measure_as_mut::<HbGpuMeasure>()
+            .ok_or_else(|| RunCompileError::Ffi(FfiError::Internal("expected HbGpuMeasure".into())))?;
+
+        let compiled = self
+            .compiler
+            .compile(ir, measure, &mut self.encoder, &mut self.atlas, frame_id, completed_frame_id)
+            .map_err(|err| {
+                let mapped = map_compile_error(&err);
+                RunCompileError::Compile(err.to_string(), mapped)
+            })?;
+
+        let delta = compiled.atlas_delta;
+        self.gpu_chunks.extend(delta.chunks.iter().map(|c| ThingAtlasChunk {
+            dst_texel_offset: c.dst_texel_offset,
+            texel_len: c.texel_len,
+            byte_offset: c.byte_offset,
+            byte_len: c.byte_len,
+        }));
+        let atlas_delta = ThingAtlasDelta {
+            chunks_ptr: ptr::null(),
+            staging_bytes_ptr: slice_ptr(delta.staging_bytes),
+            epoch: delta.epoch,
+            frame_id: delta.frame_id,
+            chunks_len: 0,
+            staging_bytes_len: u32_len(delta.staging_bytes.len()).map_err(RunCompileError::Ffi)?,
+            full_reset: u32::from(delta.full_reset),
+            texel_format: texel_format_to_ffi(delta.texel_format),
+        };
+        let frame = compiled.frame;
+
+        self.pack_gpu_frame(frame, atlas_delta)
+            .map_err(RunCompileError::Ffi)
     }
 }
 
@@ -1010,23 +1497,98 @@ pub extern "C" fn thing_ffi_abi_version() -> u32 {
 }
 
 /// # Safety
-/// `out_host` must be a valid non-null writable pointer, and `client_ptr` (when `client_len > 0`)
+/// `out_ptr` and `out_len` must be valid non-null writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_ffi_harfbuzz_version(
+    out_ptr: *mut *const u8,
+    out_len: *mut u32,
+) -> i32 {
+    if !out_ptr.is_null() {
+        // SAFETY: Non-null `out_ptr` checked above.
+        unsafe { *out_ptr = ptr::null() };
+    }
+    if !out_len.is_null() {
+        // SAFETY: Non-null `out_len` checked above.
+        unsafe { *out_len = 0 };
+    }
+    if out_ptr.is_null() || out_len.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let (p, len) = str_ptr_len(harfbuzz_version())?;
+        // SAFETY: Non-null pointers checked above.
+        unsafe {
+            *out_ptr = p;
+            *out_len = len;
+        }
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
+}
+
+/// # Safety
+/// `out_ptr` and `out_len` must be valid non-null writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_ffi_shader_source(
+    stage: u32,
+    kind: u32,
+    lang: u32,
+    out_ptr: *mut *const u8,
+    out_len: *mut u32,
+) -> i32 {
+    if !out_ptr.is_null() {
+        // SAFETY: Non-null `out_ptr` checked above.
+        unsafe { *out_ptr = ptr::null() };
+    }
+    if !out_len.is_null() {
+        // SAFETY: Non-null `out_len` checked above.
+        unsafe { *out_len = 0 };
+    }
+    if out_ptr.is_null() || out_len.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let (s, k, l) = decode_shader_args(stage, kind, lang)?;
+        let src = shader_source(s, k, l)
+            .ok_or_else(|| FfiError::InvalidArg("unsupported shader combination".into()))?;
+        let (p, len) = str_ptr_len(src)?;
+        // SAFETY: Non-null pointers checked above.
+        unsafe {
+            *out_ptr = p;
+            *out_len = len;
+        }
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
+}
+
+/// # Safety
+/// `config` and `out_host` must be valid non-null pointers, and `config.client_ptr` (when `client_len > 0`)
 /// must point to `client_len` readable UTF-8 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thing_host_create(
-    client_ptr: *const u8,
-    client_len: u32,
-    timeout_ms: u32,
+    config: *const ThingHostConfig,
     out_host: *mut *mut ThingHost,
 ) -> i32 {
-    if out_host.is_null() {
+    if !out_host.is_null() {
+        // SAFETY: Non-null `out_host` checked above.
+        unsafe { *out_host = ptr::null_mut() };
+    }
+    if out_host.is_null() || config.is_null() {
         return THING_ERR_NULL;
     }
-    // SAFETY: Non-null pointer checked above.
-    unsafe { *out_host = ptr::null_mut() };
     match catch_unwind(AssertUnwindSafe(|| {
-        let client = unsafe { utf8_from_raw(client_ptr, client_len, "client_ptr is null")? }.to_string();
-        let host = Box::new(ThingHost::new(client, timeout_ms));
+        // SAFETY: Non-null `config` checked above.
+        let cfg = unsafe { &*config };
+        let client = unsafe { utf8_from_raw(cfg.client_ptr, cfg.client_len, "client_ptr is null")? }.to_string();
+        let atlas_cfg = decode_atlas_config(&cfg.atlas)?;
+        let host = Box::new(ThingHost::new(client, cfg.timeout_ms, atlas_cfg)?);
         // SAFETY: Non-null `out_host` checked above.
         unsafe { *out_host = Box::into_raw(host) };
         Ok::<(), FfiError>(())
@@ -1058,6 +1620,14 @@ pub unsafe extern "C" fn thing_host_last_error(
     out_ptr: *mut *const u8,
     out_len: *mut u32,
 ) -> i32 {
+    if !out_ptr.is_null() {
+        // SAFETY: Non-null `out_ptr` checked above.
+        unsafe { *out_ptr = ptr::null() };
+    }
+    if !out_len.is_null() {
+        // SAFETY: Non-null `out_len` checked above.
+        unsafe { *out_len = 0 };
+    }
     if host.is_null() || out_ptr.is_null() || out_len.is_null() {
         return THING_ERR_NULL;
     }
@@ -1078,19 +1648,29 @@ pub unsafe extern "C" fn thing_host_last_error(
 }
 
 /// # Safety
-/// `host` and `out_font_id` must be valid non-null pointers; `bytes_ptr` (when `bytes_len > 0`)
-/// must point to `bytes_len` readable bytes.
+/// `host`, `out_face_id`, and `out_font_id` must be valid non-null pointers; `bytes_ptr` (when
+/// `bytes_len > 0`) must point to `bytes_len` readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn thing_host_register_font(
+pub unsafe extern "C" fn thing_host_register_face(
     host: *mut ThingHost,
     bytes_ptr: *const u8,
     bytes_len: u32,
-    wght: f32,
-    wdth: f32,
-    slnt: f32,
+    face_index: u32,
+    out_face_id: *mut u32,
     out_font_id: *mut u32,
 ) -> i32 {
+    if !out_face_id.is_null() {
+        // SAFETY: Non-null `out_face_id` checked above.
+        unsafe { *out_face_id = 0 };
+    }
+    if !out_font_id.is_null() {
+        // SAFETY: Non-null `out_font_id` checked above.
+        unsafe { *out_font_id = 0 };
+    }
     ffi_call(host, |host| {
+        if out_face_id.is_null() {
+            return Err(FfiError::Null("out_face_id is null"));
+        }
         if out_font_id.is_null() {
             return Err(FfiError::Null("out_font_id is null"));
         }
@@ -1099,14 +1679,67 @@ pub unsafe extern "C" fn thing_host_register_font(
             .core
             .measure_as_mut::<HbGpuMeasure>()
             .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
-        let id = measure.register_font(bytes.to_vec(), wght, wdth, slnt).map_err(|err| match err {
+        let (face_id, font_id) = measure.register_face_font(bytes, face_index).map_err(|err| match err {
             FontError::InvalidFont | FontError::InvalidFaceIndex => FfiError::InvalidFont(err.to_string()),
             FontError::InvalidAxis | FontError::InvalidSize | FontError::InvalidFeature | FontError::UnknownFace(_) => {
                 FfiError::InvalidArg(err.to_string())
             }
         })?;
-        // SAFETY: Non-null `out_font_id` checked above.
-        unsafe { *out_font_id = id.0 };
+        // SAFETY: Non-null pointers checked above.
+        unsafe {
+            *out_face_id = face_id.0;
+            *out_font_id = font_id.0;
+        }
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` must be valid; `entries_ptr` (when `entries_len > 0`) and each entry's `axes_ptr` (when
+/// `axes_len > 0`) must point to valid arrays.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_set_font_fallback(
+    host: *mut ThingHost,
+    entries_ptr: *const ThingFallbackFont,
+    entries_len: u32,
+) -> i32 {
+    ffi_call(host, |host| {
+        let entries = unsafe { slice_from_raw(entries_ptr, entries_len, "entries_ptr is null")? };
+        let measure = host
+            .core
+            .measure_as_mut::<HbGpuMeasure>()
+            .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
+        let mut chain = FontFallbackChain::new();
+        for entry in entries {
+            let face = FaceId(entry.face_id);
+            measure
+                .store()
+                .face_upem(face)
+                .map_err(|err| FfiError::InvalidArg(err.to_string()))?;
+            if entry.inherit_axes != 0 {
+                if entry.axes_len != 0 {
+                    return Err(FfiError::InvalidArg(
+                        "fallback entry cannot set both inherit_axes and axes_len".into(),
+                    ));
+                }
+                chain.push_inheriting(face);
+            } else {
+                let raw_axes = unsafe {
+                    slice_from_raw(entry.axes_ptr, entry.axes_len, "fallback axes_ptr is null")?
+                };
+                let axes: Vec<FontAxis> = raw_axes
+                    .iter()
+                    .map(|a| FontAxis {
+                        tag: u32_to_font_tag(a.tag),
+                        value: a.value,
+                    })
+                    .collect();
+                chain
+                    .push_pinned(face, &axes)
+                    .map_err(|err| FfiError::InvalidArg(err.to_string()))?;
+            }
+        }
+        measure.set_fallback_chain(chain);
         Ok(())
     })
 }
@@ -1134,32 +1767,104 @@ pub unsafe extern "C" fn thing_host_set_theme(
         }
         for c in colors {
             let name = unsafe { utf8_from_raw(c.name_ptr, c.name_len, "theme color name_ptr is null")? };
-            theme.colors.insert(name.to_string(), Rgba { r: c.color.r, g: c.color.g, b: c.color.b, a: c.color.a });
+            theme.colors.insert(name.to_string(), rgba_from_ffi(c.color));
         }
-        for s in styles {
-            let name = unsafe { utf8_from_raw(s.name_ptr, s.name_len, "theme style name_ptr is null")? };
-            if !s.size.is_finite() || s.size <= 0.0 {
-                return Err(FfiError::InvalidArg("theme style size must be finite and positive".into()));
-            }
-            theme.text.insert(
-                name.to_string(),
-                TextStyle {
-                    color: Rgba { r: s.color.r, g: s.color.g, b: s.color.b, a: s.color.a },
-                    font: (s.has_font != 0).then_some(FontId(s.font_id)),
-                    size: s.size,
-                    cells: CellStyle {
-                        bold: s.bold != 0,
-                        italic: s.italic != 0,
-                        underline: s.underline != 0,
+        {
+            let measure = host
+                .core
+                .measure_as_mut::<HbGpuMeasure>()
+                .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
+            for s in styles {
+                let name = unsafe { utf8_from_raw(s.name_ptr, s.name_len, "theme style name_ptr is null")? };
+                if !s.size.is_finite() || s.size <= 0.0 {
+                    return Err(FfiError::InvalidArg("theme style size must be finite and positive".into()));
+                }
+                let font = if s.has_font != 0 {
+                    let fid = FontId(s.font_id);
+                    if measure.font_face(fid).is_none() {
+                        return Err(FfiError::InvalidArg(format!("unknown font_id {}", s.font_id)));
+                    }
+                    Some(fid)
+                } else {
+                    None
+                };
+
+                let raw_axes = unsafe {
+                    slice_from_raw(s.axes_ptr, s.axes_len, "theme style axes_ptr is null")?
+                };
+                let axes: Vec<FontAxis> = raw_axes
+                    .iter()
+                    .map(|a| FontAxis {
+                        tag: u32_to_font_tag(a.tag),
+                        value: a.value,
+                    })
+                    .collect();
+                let _ = QuantizedAxes::from_axes(&axes)
+                    .map_err(|err| FfiError::InvalidArg(err.to_string()))?;
+
+                let raw_features = unsafe {
+                    slice_from_raw(s.features_ptr, s.features_len, "theme style features_ptr is null")?
+                };
+                let mut features = Vec::with_capacity(raw_features.len());
+                for f in raw_features {
+                    if f.start > f.end {
+                        return Err(FfiError::InvalidArg(
+                            "theme style feature start exceeds end".into(),
+                        ));
+                    }
+                    features.push(FontFeature {
+                        tag: u32_to_font_tag(f.tag),
+                        value: f.value,
+                        start: f.start,
+                        end: f.end,
+                    });
+                }
+
+                let palette = (s.has_palette != 0).then_some(s.palette);
+                let shadow = if s.has_shadow != 0 {
+                    if !s.shadow.offset_x.is_finite()
+                        || !s.shadow.offset_y.is_finite()
+                        || !s.shadow.blur_px.is_finite()
+                        || s.shadow.blur_px < 0.0
+                    {
+                        return Err(FfiError::InvalidArg(
+                            "theme style shadow offsets must be finite and blur_px >= 0".into(),
+                        ));
+                    }
+                    Some(DropShadow {
+                        offset: (s.shadow.offset_x, s.shadow.offset_y),
+                        blur_px: s.shadow.blur_px,
+                        color: rgba_from_ffi(s.shadow.color),
+                    })
+                } else {
+                    None
+                };
+
+                theme.text.insert(
+                    name.to_string(),
+                    TextStyle {
+                        color: rgba_from_ffi(s.color),
+                        font,
+                        size: s.size,
+                        cells: CellStyle {
+                            bold: s.bold != 0,
+                            italic: s.italic != 0,
+                            underline: s.underline != 0,
+                        },
+                        axes,
+                        features,
+                        palette,
+                        shadow,
                     },
-                    axes: Vec::new(),
-                    features: Vec::new(),
-                    palette: None,
-                    shadow: None,
-                },
-            );
+                );
+            }
         }
         host.core.set_theme(theme);
+        let measure = host
+            .core
+            .measure_as_mut::<HbGpuMeasure>()
+            .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
+        debug_assert!(measure.theme_errors().is_empty());
         Ok(())
     })
 }
@@ -1359,9 +2064,50 @@ pub unsafe extern "C" fn thing_host_show_surface(
 /// # Safety
 /// `host` must be valid.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn thing_host_clear_surface(host: *mut ThingHost) -> i32 {
+pub unsafe extern "C" fn thing_host_clear_surface(host: *mut ThingHost, purge_drafts: u32) -> i32 {
     ffi_call(host, |host| {
-        host.core.clear_surface();
+        host.core.clear_surface_with_drafts(purge_drafts != 0);
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_clear_focus(host: *mut ThingHost) -> i32 {
+    ffi_call(host, |host| {
+        host.core.clear_focus();
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` must be valid; when `all_surfaces == 0`, `surface_ptr` must point to `surface_len`
+/// readable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_reset_drafts(
+    host: *mut ThingHost,
+    surface_ptr: *const u8,
+    surface_len: u32,
+    all_surfaces: u32,
+) -> i32 {
+    ffi_call(host, |host| {
+        if all_surfaces != 0 {
+            if surface_len > 0 {
+                return Err(FfiError::InvalidArg(
+                    "surface_len must be 0 when all_surfaces != 0".into(),
+                ));
+            }
+            host.core.reset_drafts(None);
+        } else {
+            if surface_len == 0 {
+                return Err(FfiError::InvalidArg(
+                    "surface_len must be > 0 when all_surfaces == 0".into(),
+                ));
+            }
+            let key = unsafe { utf8_from_raw(surface_ptr, surface_len, "surface_ptr is null")? };
+            host.core.reset_drafts(Some(key));
+        }
         Ok(())
     })
 }
@@ -1399,6 +2145,10 @@ pub unsafe extern "C" fn thing_host_confirm(host: *mut ThingHost, accept: u32, n
 /// `host` and `out_confirming` must be valid non-null pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thing_host_confirming(host: *mut ThingHost, out_confirming: *mut ThingConfirming) -> i32 {
+    if !out_confirming.is_null() {
+        // SAFETY: Non-null `out_confirming` checked above.
+        unsafe { *out_confirming = ThingConfirming::default() };
+    }
     ffi_call(host, |host| {
         if out_confirming.is_null() {
             return Err(FfiError::Null("out_confirming is null"));
@@ -1469,7 +2219,7 @@ pub unsafe extern "C" fn thing_host_resume(
 /// # Safety
 /// `host` and `out_frame` must be valid non-null pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn thing_host_frame(
+pub unsafe extern "C" fn thing_host_step(
     host: *mut ThingHost,
     now_ms: i64,
     viewport_w: f32,
@@ -1485,10 +2235,50 @@ pub unsafe extern "C" fn thing_host_frame(
         if out_frame.is_null() {
             return Err(FfiError::Null("out_frame is null"));
         }
-        let view_ptr = host.run_frame(now_ms, viewport_w, viewport_h, scale)?;
+        let view_ptr = host.run_step(now_ms, viewport_w, viewport_h, scale)?;
         // SAFETY: Non-null `out_frame` checked above.
         unsafe { *out_frame = view_ptr };
         Ok(())
+    })
+}
+
+/// # Safety
+/// `host` and `out_gpu` must be valid non-null pointers; `out_err` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_compile_gpu(
+    host: *mut ThingHost,
+    frame_id: u64,
+    completed_frame_id: u64,
+    out_gpu: *mut *const ThingGpuFrameView,
+    out_err: *mut ThingCompileError,
+) -> i32 {
+    if !out_gpu.is_null() {
+        // SAFETY: Non-null `out_gpu` checked above.
+        unsafe { *out_gpu = ptr::null() };
+    }
+    if !out_err.is_null() {
+        // SAFETY: Non-null `out_err` checked above.
+        unsafe { *out_err = ThingCompileError::default() };
+    }
+    ffi_call(host, |host| {
+        if out_gpu.is_null() {
+            return Err(FfiError::Null("out_gpu is null"));
+        }
+        match host.run_compile_gpu(frame_id, completed_frame_id) {
+            Ok(gpu_ptr) => {
+                // SAFETY: Non-null `out_gpu` checked above.
+                unsafe { *out_gpu = gpu_ptr };
+                Ok(())
+            }
+            Err(RunCompileError::Compile(msg, err)) => {
+                if !out_err.is_null() {
+                    // SAFETY: Non-null `out_err` checked above.
+                    unsafe { *out_err = err };
+                }
+                Err(FfiError::Compile(msg))
+            }
+            Err(RunCompileError::Ffi(err)) => Err(err),
+        }
     })
 }
 
@@ -1587,114 +2377,285 @@ mod tests {
     }
 
     #[test]
-    fn lower_ir_v1_bridges_v1_ops_and_rejects_v2_and_non_uniform_radii() {
-        use thing_core::layout::{FontAxis, FontTag, Glyph, Rect};
-        use thing_core::render::{
-            Affine2D, DropShadow, Gradient, GradientKind, GradientStop, IrSpan, PathOp,
-            StrokeCap, StrokeJoin,
+    fn map_compile_error_covers_all_18_variants() {
+        use thing_core::render::RenderIrError;
+        use thing_hbgpu::EncodeError;
+
+        let default = ThingCompileError::default();
+        assert_eq!(default.kind, THING_COMPILE_ERR_NONE);
+
+        let err_ir = map_compile_error(&CompileError::InvalidIr(RenderIrError::UnbalancedStack));
+        assert_eq!(err_ir.kind, THING_COMPILE_ERR_INVALID_IR);
+
+        assert_eq!(
+            map_compile_error(&CompileError::UnsupportedStrokedPath).kind,
+            THING_COMPILE_ERR_UNSUPPORTED_STROKED
+        );
+        assert_eq!(
+            map_compile_error(&CompileError::UnsupportedCellsText).kind,
+            THING_COMPILE_ERR_UNSUPPORTED_CELLS
+        );
+
+        let err_font_id = map_compile_error(&CompileError::UnknownFont(FontId(42)));
+        assert_eq!(err_font_id.kind, THING_COMPILE_ERR_UNKNOWN_FONT);
+        assert_eq!(err_font_id.font_id, 42);
+
+        assert_eq!(
+            map_compile_error(&CompileError::InvalidGeometry("bad")).kind,
+            THING_COMPILE_ERR_INVALID_GEOMETRY
+        );
+        assert_eq!(
+            map_compile_error(&CompileError::Font(FontError::InvalidAxis)).kind,
+            THING_COMPILE_ERR_FONT
+        );
+        assert_eq!(
+            map_compile_error(&CompileError::Atlas(AtlasError::InvalidConfig("cfg"))).kind,
+            THING_COMPILE_ERR_ATLAS_CONFIG
+        );
+        assert_eq!(
+            map_compile_error(&CompileError::Atlas(AtlasError::FrameNotStarted)).kind,
+            THING_COMPILE_ERR_FRAME_NOT_STARTED
+        );
+
+        let err_ahead = map_compile_error(&CompileError::Atlas(AtlasError::CompletedAheadOfFrame {
+            frame_id: 5,
+            completed_frame_id: 9,
+        }));
+        assert_eq!(err_ahead.kind, THING_COMPILE_ERR_COMPLETED_AHEAD);
+        assert_eq!((err_ahead.frame_id, err_ahead.completed_frame_id), (5, 9));
+
+        let err_non_mono_frame = map_compile_error(&CompileError::Atlas(AtlasError::NonMonotonicFrameId {
+            prev: 10,
+            got: 8,
+        }));
+        assert_eq!(err_non_mono_frame.kind, THING_COMPILE_ERR_NON_MONOTONIC_FRAME);
+        assert_eq!((err_non_mono_frame.prev_id, err_non_mono_frame.got_id), (10, 8));
+
+        let err_non_mono_done = map_compile_error(&CompileError::Atlas(AtlasError::NonMonotonicCompletedFrameId {
+            prev: 7,
+            got: 4,
+        }));
+        assert_eq!(err_non_mono_done.kind, THING_COMPILE_ERR_NON_MONOTONIC_DONE);
+        assert_eq!((err_non_mono_done.prev_id, err_non_mono_done.got_id), (7, 4));
+
+        let err_reset = map_compile_error(&CompileError::Atlas(AtlasError::ResetPending {
+            retiring_epoch: 2,
+            wait_for_frame_id: 11,
+            completed_frame_id: 6,
+        }));
+        assert_eq!(err_reset.kind, THING_COMPILE_ERR_RESET_PENDING);
+        assert_eq!(
+            (err_reset.retiring_epoch, err_reset.wait_for_frame_id, err_reset.completed_frame_id),
+            (2, 11, 6)
+        );
+
+        let err_full = map_compile_error(&CompileError::Atlas(AtlasError::PersistentAtlasFull {
+            needed: 120,
+            free: 40,
+            retiring_epoch: 3,
+            wait_for_frame_id: 15,
+        }));
+        assert_eq!(err_full.kind, THING_COMPILE_ERR_PERSISTENT_FULL);
+        assert_eq!(
+            (err_full.needed, err_full.free_texels, err_full.retiring_epoch, err_full.wait_for_frame_id),
+            (120, 40, 3, 15)
+        );
+
+        let err_dyn = map_compile_error(&CompileError::Atlas(AtlasError::DynamicRingFull {
+            needed: 90,
+            free: 12,
+        }));
+        assert_eq!(err_dyn.kind, THING_COMPILE_ERR_DYNAMIC_RING_FULL);
+        assert_eq!((err_dyn.needed, err_dyn.free_texels), (90, 12));
+
+        let err_blob = map_compile_error(&CompileError::Atlas(AtlasError::BlobTooLarge {
+            texels: 500,
+            cap: 256,
+        }));
+        assert_eq!(err_blob.kind, THING_COMPILE_ERR_BLOB_TOO_LARGE);
+        assert_eq!((err_blob.texels, err_blob.cap), (500, 256));
+
+        let err_oob = map_compile_error(&CompileError::Atlas(AtlasError::OutOfBounds {
+            offset: 300,
+            total_texels: 256,
+        }));
+        assert_eq!(err_oob.kind, THING_COMPILE_ERR_OUT_OF_BOUNDS);
+        assert_eq!((err_oob.offset, err_oob.total_texels), (300, 256));
+
+        assert_eq!(
+            map_compile_error(&CompileError::Atlas(AtlasError::Font(FontError::UnknownFace(FaceId(1))))).kind,
+            THING_COMPILE_ERR_FONT
+        );
+        assert_eq!(
+            map_compile_error(&CompileError::Atlas(AtlasError::Encode(EncodeError::InvalidPath))).kind,
+            THING_COMPILE_ERR_ENCODE
+        );
+    }
+
+    #[test]
+    fn decode_atlas_config_and_shader_args_validate_boundaries() {
+        let valid_linear = ThingAtlasConfig {
+            total_texels: 1024,
+            persistent_texels: 768,
+            reset_watermark_texels: 512,
+            layout: THING_ATLAS_LAYOUT_LINEAR,
+            tex2d_width: 0,
+            texel_format: THING_ATLAS_FORMAT_RGBA32I,
         };
-        use thing_core::text::CellText;
-
-        let rect = Rect { x: 1.0, y: 2.0, w: 20.0, h: 10.0 };
-        let c0 = Rgba { r: 10, g: 20, b: 30, a: 255 };
-        let c1 = Rgba { r: 40, g: 50, b: 60, a: 255 };
-
-        // Happy path: uniform radii, Gradient first-stop downgrade, DropShadow/axes/palette/cap/join ignored, bytes preserved.
-        let mut host = ThingHost::new("test".into(), 1000);
-        host.bytes.extend_from_slice(b"keep");
-        let mut ir = RenderIr::default();
-        let shadow = ir.push_shadow(DropShadow { offset: (2.0, 2.0), blur_px: 4.0, color: c1 });
-        let stops = ir.push_stops(&[
-            GradientStop { offset: 0.0, color: c0 },
-            GradientStop { offset: 1.0, color: c1 },
-        ]);
-        let grad = ir.push_gradient(Gradient {
-            kind: GradientKind::Linear { start: (0.0, 0.0), end: (10.0, 0.0) },
-            stops,
-        });
-        let glyphs = ir.push_glyphs(&[Glyph { id: 65, x: 1.0, y: 2.0 }]);
-        let axes = ir.push_axes(&[FontAxis { tag: FontTag::WGHT, value: 700.0 }]);
-        let pts = ir.push_points(&[(0.0, 0.0), (5.0, 5.0), (10.0, 0.0)]);
-        let uri = ir.push_str("asset://x");
-        let alt = ir.push_str("alt");
-
-        ir.push_op(RenderOp::ClipPush { rect, radii: CornerRadii::uniform(3.0) });
-        ir.push_op(RenderOp::FillRect { rect, radii: CornerRadii::uniform(2.0), fill: FillPaint::Gradient(grad), shadow: Some(shadow) });
-        ir.push_op(RenderOp::StrokeRect { rect, radii: CornerRadii::uniform(1.0), width: 2.0, fill: FillPaint::Gradient(grad), shadow: Some(shadow) });
-        ir.push_op(RenderOp::Text {
-            origin: (3.0, 4.0),
-            run: TextRunRef::Glyphs { font: FontId(1), size: 14.0, glyphs, axes, palette: Some(0) },
-            color: c1,
-            shadow: Some(shadow),
-        });
-        ir.push_op(RenderOp::Polyline { points: pts, width: 1.5, cap: StrokeCap::Round, join: StrokeJoin::Bevel, color: c0 });
-        ir.push_op(RenderOp::Polygon { points: pts, fill: FillPaint::Gradient(grad) });
-        ir.push_op(RenderOp::Image { rect, uri, alt });
-        ir.push_op(RenderOp::ClipPop);
-
-        host.lower_ir_v1(&ir).unwrap();
-        assert_eq!(&host.bytes[..4], b"keep", "lower_ir_v1 must not clear self.bytes");
-        assert_eq!(host.commands.len(), 8);
-        assert_eq!(host.commands[1].kind, THING_CMD_FILL_RECT);
-        assert_eq!(host.commands[1].color, rgba_to_ffi(c0));
-        assert_eq!(host.commands[1].radius_or_size, 2.0);
-        assert_eq!(host.commands[2].kind, THING_CMD_STROKE_RECT);
-        assert_eq!(host.commands[2].color, rgba_to_ffi(c0));
-        assert_eq!(host.commands[3].kind, THING_CMD_TEXT);
-        assert_eq!(host.commands[3].len1, 1);
-        assert_eq!(host.commands[5].kind, THING_CMD_POLYGON);
-        assert_eq!(host.commands[5].color, rgba_to_ffi(c0));
-
-        // Reject all 5 v2 ops.
-        let v2_cases: Vec<Vec<RenderOp>> = vec![
-            vec![RenderOp::Path { origin: (0.0, 0.0), ops: IrSpan::EMPTY, cache_key: None, fill: Some(FillPaint::Solid(c0)), stroke: None, shadow: None }],
-            vec![RenderOp::TransformPush { matrix: Affine2D::IDENTITY }, RenderOp::TransformPop],
-            vec![RenderOp::OpacityPush { alpha: 0.5 }, RenderOp::OpacityPop],
-        ];
-        for ops in v2_cases {
-            let mut bad = RenderIr { ops, ..RenderIr::default() };
-            let _ = &mut bad;
-            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
-        }
-        // Also test TransformPop / OpacityPop individually (fail validate or v2 rejection).
-        for pop_op in [RenderOp::TransformPop, RenderOp::OpacityPop] {
-            let bad = RenderIr { ops: vec![pop_op], ..RenderIr::default() };
-            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
-        }
-        // Also Path with non-empty ops.
-        let mut path_ir = RenderIr::default();
-        let path_ops = path_ir.push_path_ops(&[PathOp::MoveTo { x: 0.0, y: 0.0 }]);
-        path_ir.push_op(RenderOp::Path { origin: (0.0, 0.0), ops: path_ops, cache_key: None, fill: Some(FillPaint::Solid(c0)), stroke: None, shadow: None });
-        assert!(matches!(host.lower_ir_v1(&path_ir), Err(FfiError::Internal(_))));
-
-        // Reject non-uniform CornerRadii on FillRect, StrokeRect, ClipPush.
-        let asym = CornerRadii { tl: 1.0, tr: 2.0, br: 1.0, bl: 1.0 };
-        for asym_ops in [
-            vec![RenderOp::FillRect { rect, radii: asym, fill: FillPaint::Solid(c0), shadow: None }],
-            vec![RenderOp::StrokeRect { rect, radii: asym, width: 1.0, fill: FillPaint::Solid(c0), shadow: None }],
-            vec![RenderOp::ClipPush { rect, radii: asym }, RenderOp::ClipPop],
-        ] {
-            let bad = RenderIr { ops: asym_ops, ..RenderIr::default() };
-            assert!(matches!(host.lower_ir_v1(&bad), Err(FfiError::Internal(_))));
-        }
-
-        // Reject invalid RenderIr (e.g. out-of-bounds span).
-        let invalid_ir = RenderIr {
-            ops: vec![RenderOp::Image { rect, uri: IrSpan::new(5, 1), alt: IrSpan::EMPTY }],
-            ..RenderIr::default()
+        assert_eq!(
+            decode_atlas_config(&valid_linear).unwrap(),
+            AtlasConfig {
+                total_texels: 1024,
+                persistent_texels: 768,
+                reset_watermark_texels: 512,
+                layout: AtlasLayout::Linear,
+                texel_format: AtlasTexelFormat::Rgba32I,
+            }
+        );
+        let valid_tex2d = ThingAtlasConfig {
+            layout: THING_ATLAS_LAYOUT_TEX2D,
+            tex2d_width: 64,
+            texel_format: THING_ATLAS_FORMAT_RGBA16I,
+            ..valid_linear
         };
-        assert!(matches!(host.lower_ir_v1(&invalid_ir), Err(FfiError::Internal(_))));
+        assert_eq!(
+            decode_atlas_config(&valid_tex2d).unwrap().layout,
+            AtlasLayout::Tex2D { width: 64 }
+        );
 
-        // Reject TextRunRef::Cells.
-        let mut cells_ir = RenderIr::default();
-        let ct = cells_ir.push_cell_text(CellText::new("hi"));
-        cells_ir.push_op(RenderOp::Text {
-            origin: (0.0, 0.0),
-            run: TextRunRef::Cells { text: ct, style: CellStyle::default() },
-            color: c0,
-            shadow: None,
-        });
-        assert!(matches!(host.lower_ir_v1(&cells_ir), Err(FfiError::Internal(_))));
+        let bad_layout = ThingAtlasConfig { layout: 2, ..valid_linear };
+        assert!(matches!(decode_atlas_config(&bad_layout), Err(FfiError::InvalidArg(_))));
+
+        let bad_fmt = ThingAtlasConfig { texel_format: 2, ..valid_linear };
+        assert!(matches!(decode_atlas_config(&bad_fmt), Err(FfiError::InvalidArg(_))));
+
+        let bad_linear_w = ThingAtlasConfig { tex2d_width: 64, ..valid_linear };
+        assert!(matches!(decode_atlas_config(&bad_linear_w), Err(FfiError::InvalidArg(_))));
+
+        assert_eq!(
+            decode_shader_args(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_SHARED, THING_SHADER_LANG_HLSL).unwrap(),
+            (ShaderStage::Fragment, ShaderKind::Shared, ShaderLang::Hlsl)
+        );
+        // Reject unsupported shader lang (>= 3) and invalid stage/kind.
+        assert!(matches!(decode_shader_args(0, 0, 3), Err(FfiError::InvalidArg(_))));
+        assert!(matches!(decode_shader_args(2, 0, 0), Err(FfiError::InvalidArg(_))));
+        assert!(matches!(decode_shader_args(0, 3, 0), Err(FfiError::InvalidArg(_))));
+    }
+
+    #[test]
+    fn pack_gpu_frame_projects_all_gpu_tables_and_delta() {
+        use thing_hbgpu::{AtlasChunk, GpuBatch, GpuClipRect, GpuEmbed, GpuImage, GpuInstance};
+        use thing_core::render::GradientStop;
+
+        let mut host = ThingHost::new(
+            "test".into(),
+            1000,
+            AtlasConfig {
+                total_texels: 1024,
+                persistent_texels: 768,
+                reset_watermark_texels: 512,
+                layout: AtlasLayout::Tex2D { width: 64 },
+                texel_format: AtlasTexelFormat::Rgba16I,
+            },
+        )
+        .unwrap();
+
+        let frame = GpuFrame {
+            atlas_layout: AtlasLayout::Tex2D { width: 64 },
+            atlas_epoch: 3,
+            batches: vec![GpuBatch {
+                kind: GpuBatchKind::HbGpuPaint,
+                start: 0,
+                count: 1,
+                atlas_epoch: 3,
+                scissor: Some(Rect { x: 1.0, y: 2.0, w: 30.0, h: 40.0 }),
+                clip_id: Some(0),
+            }],
+            instances: vec![GpuInstance {
+                bounds: [0.0, 0.0, 10.0, 10.0],
+                radii: [1.0, 2.0, 3.0, 4.0],
+                transform: Affine2D::IDENTITY,
+                color: [1.0, 0.5, 0.25, 1.0],
+                opacity: 0.75,
+                stroke_width: 0.0,
+                shadow_blur_px: 2.0,
+                atlas_offset: 12,
+                flags: THING_GPU_INSTANCE_FLAG_SHADOW | THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT,
+                data_offset: 0,
+                data_len: 1,
+                gradient: [5.0, 6.0, 7.0, 0.0],
+            }],
+            clips: vec![GpuClipRect {
+                rect: Rect { x: 0.0, y: 0.0, w: 20.0, h: 20.0 },
+                radii: CornerRadii::uniform(4.0),
+                inv_transform: Affine2D::IDENTITY,
+                parent: None,
+            }],
+            stops: vec![GradientStop {
+                offset: 0.5,
+                color: Rgba { r: 10, g: 20, b: 30, a: 255 },
+            }],
+            strings: "asset://a".into(),
+            images: vec![GpuImage {
+                uri: thing_core::render::IrSpan::new(0, 9),
+                alt: thing_core::render::IrSpan::EMPTY,
+            }],
+            embeds: vec![GpuEmbed {
+                slot_kind: thing_core::render::IrSpan::new(0, 5),
+                slot_id: thing_core::render::IrSpan::new(8, 1),
+            }],
+        };
+
+        let staging = [0xAAu8; 16];
+        let chunks = [AtlasChunk {
+            dst_texel_offset: 12,
+            texel_len: 2,
+            byte_offset: 0,
+            byte_len: 16,
+        }];
+        host.gpu_chunks.extend(chunks.iter().map(|c| ThingAtlasChunk {
+            dst_texel_offset: c.dst_texel_offset,
+            texel_len: c.texel_len,
+            byte_offset: c.byte_offset,
+            byte_len: c.byte_len,
+        }));
+        let view_ptr = host
+            .pack_gpu_frame(
+                frame,
+                ThingAtlasDelta {
+                    chunks_ptr: ptr::null(),
+                    staging_bytes_ptr: staging.as_ptr(),
+                    epoch: 3,
+                    frame_id: 9,
+                    chunks_len: 0,
+                    staging_bytes_len: staging.len() as u32,
+                    full_reset: 1,
+                    texel_format: THING_ATLAS_FORMAT_RGBA16I,
+                },
+            )
+            .unwrap();
+
+        let view = unsafe { &*view_ptr };
+        assert_eq!(view.atlas_epoch, 3);
+        assert_eq!(view.atlas_layout, THING_ATLAS_LAYOUT_TEX2D);
+        assert_eq!(view.atlas_tex2d_width, 64);
+        assert_eq!(view.batches_len, 1);
+        assert_eq!(view.instances_len, 1);
+        assert_eq!(view.clips_len, 1);
+        assert_eq!(view.stops_len, 1);
+        assert_eq!(view.strings_len, 9);
+        assert_eq!(view.images_len, 1);
+        assert_eq!(view.embeds_len, 1);
+        assert_eq!(view.atlas_delta.epoch, 3);
+        assert_eq!(view.atlas_delta.frame_id, 9);
+        assert_eq!(view.atlas_delta.full_reset, 1);
+        assert_eq!(view.atlas_delta.texel_format, THING_ATLAS_FORMAT_RGBA16I);
+        assert_eq!(view.atlas_delta.chunks_len, 1);
+        assert_eq!(view.atlas_delta.staging_bytes_len, 16);
+        let inst = unsafe { &*view.instances_ptr };
+        assert_eq!(inst.gradient, [5.0, 6.0, 7.0, 0.0]);
+        assert_eq!(inst.opacity, 0.75);
+        assert_eq!(inst.flags, THING_GPU_INSTANCE_FLAG_SHADOW | THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT);
     }
 }
 

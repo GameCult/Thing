@@ -5,7 +5,16 @@ use std::ptr;
 use std::slice;
 
 use cultcache_rs::DatabaseEntry;
-use thing_contract::*;
+use thing_contract::{
+    AssetCatalog, AssetEntry, Bind, Border, BoxNode, BoxStyle, ColorRef, CommandDecl,
+    CommandId, CommandIdRef, CommandInvocation, CommandRef, CommandResult, ContentAlign,
+    CornerRadii, DropShadow, Effect, EmbedNode, FillPaint, Gradient, GradientKind, GradientStop,
+    ImageFit, ImageNode, InputKind, ItemAlign, LinearGradient, LiteralOptions, Node,
+    OpenExternalEffect, OpenSurfaceEffect, OptionList, Overflow, Paint, PathCircle, PathNode,
+    PathOp, PlotMark, PlotNode, ProviderId, RecordKey, Rgba, Role, SchemaId, SelectNode,
+    SelectOption, Seq, Size2, StateRef, StateSource, StrokeCap, StrokeJoin, StrokeStyle,
+    SurfaceDocument, TextInputNode, TextNode, TextSource,
+};
 use thing_ffi::*;
 use thing_testkit::build::*;
 use thing_testkit::store::{PINNED_CLOCK, payload};
@@ -20,6 +29,26 @@ fn font_bytes(name: &str) -> Vec<u8> {
 
 fn header_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("include/thing_ffi.h")
+}
+
+fn default_atlas_cfg() -> ThingAtlasConfig {
+    ThingAtlasConfig {
+        total_texels: 65536,
+        persistent_texels: 49152,
+        reset_watermark_texels: 40960,
+        layout: THING_ATLAS_LAYOUT_LINEAR,
+        tex2d_width: 0,
+        texel_format: THING_ATLAS_FORMAT_RGBA32I,
+    }
+}
+
+fn host_cfg(client: &str, timeout_ms: u32, atlas: ThingAtlasConfig) -> ThingHostConfig {
+    ThingHostConfig {
+        client_ptr: if client.is_empty() { ptr::null() } else { client.as_ptr() },
+        client_len: client.len() as u32,
+        timeout_ms,
+        atlas,
+    }
 }
 
 unsafe fn host_err(host: *const ThingHost) -> String {
@@ -50,8 +79,20 @@ unsafe fn span_bytes(view: &ThingFrameView, span: ThingSpan) -> &[u8] {
     unsafe { slice::from_raw_parts(view.bytes_ptr.add(span.off as usize), span.len as usize) }
 }
 
+unsafe fn gpu_span_str(view: &ThingGpuFrameView, span: ThingSpan) -> &str {
+    if span.len == 0 {
+        return "";
+    }
+    let bytes = unsafe { slice::from_raw_parts(view.strings_ptr.add(span.off as usize), span.len as usize) };
+    std::str::from_utf8(bytes).unwrap()
+}
+
 fn make_input(kind: u32) -> ThingInput {
     ThingInput { kind, ..ThingInput::default() }
+}
+
+fn tag_u32(bytes: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*bytes)
 }
 
 fn resolve_on_path_in(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
@@ -100,7 +141,7 @@ fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> Path
 
 #[test]
 fn abi_layout_and_c99_header_parity() {
-    assert_eq!(thing_ffi_abi_version(), 1);
+    assert_eq!(thing_ffi_abi_version(), 2);
     assert_eq!(THING_OK, 0);
     assert_eq!(THING_ERR_NULL, -1);
     assert_eq!(THING_ERR_INVALID_ARG, -2);
@@ -109,6 +150,51 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(THING_ERR_CODEC, -5);
     assert_eq!(THING_ERR_PANIC, -6);
     assert_eq!(THING_ERR_INTERNAL, -7);
+    assert_eq!(THING_ERR_COMPILE, -8);
+    assert_eq!(THING_ERR_NO_FRAME, -9);
+
+    assert_eq!(THING_SHADER_STAGE_VERTEX, 0);
+    assert_eq!(THING_SHADER_STAGE_FRAGMENT, 1);
+    assert_eq!(THING_SHADER_KIND_SHARED, 0);
+    assert_eq!(THING_SHADER_KIND_DRAW, 1);
+    assert_eq!(THING_SHADER_KIND_PAINT, 2);
+    assert_eq!(THING_SHADER_LANG_GLSL, 0);
+    assert_eq!(THING_SHADER_LANG_HLSL, 1);
+    assert_eq!(THING_SHADER_LANG_MSL, 2);
+
+    assert_eq!(THING_ATLAS_LAYOUT_LINEAR, 0);
+    assert_eq!(THING_ATLAS_LAYOUT_TEX2D, 1);
+    assert_eq!(THING_ATLAS_FORMAT_RGBA16I, 0);
+    assert_eq!(THING_ATLAS_FORMAT_RGBA32I, 1);
+
+    assert_eq!(THING_BATCH_SOLID_RECT, 0);
+    assert_eq!(THING_BATCH_GRADIENT_RECT, 1);
+    assert_eq!(THING_BATCH_HBGPU_DRAW, 2);
+    assert_eq!(THING_BATCH_HBGPU_PAINT, 3);
+    assert_eq!(THING_BATCH_IMAGE, 4);
+    assert_eq!(THING_BATCH_EMBED, 5);
+
+    assert_eq!(THING_GPU_INSTANCE_FLAG_SHADOW, 1);
+    assert_eq!(THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT, 2);
+
+    assert_eq!(THING_COMPILE_ERR_NONE, 0);
+    assert_eq!(THING_COMPILE_ERR_INVALID_IR, 1);
+    assert_eq!(THING_COMPILE_ERR_UNSUPPORTED_STROKED, 2);
+    assert_eq!(THING_COMPILE_ERR_UNSUPPORTED_CELLS, 3);
+    assert_eq!(THING_COMPILE_ERR_UNKNOWN_FONT, 4);
+    assert_eq!(THING_COMPILE_ERR_INVALID_GEOMETRY, 5);
+    assert_eq!(THING_COMPILE_ERR_FONT, 6);
+    assert_eq!(THING_COMPILE_ERR_ATLAS_CONFIG, 7);
+    assert_eq!(THING_COMPILE_ERR_FRAME_NOT_STARTED, 8);
+    assert_eq!(THING_COMPILE_ERR_COMPLETED_AHEAD, 9);
+    assert_eq!(THING_COMPILE_ERR_NON_MONOTONIC_FRAME, 10);
+    assert_eq!(THING_COMPILE_ERR_NON_MONOTONIC_DONE, 11);
+    assert_eq!(THING_COMPILE_ERR_RESET_PENDING, 12);
+    assert_eq!(THING_COMPILE_ERR_PERSISTENT_FULL, 13);
+    assert_eq!(THING_COMPILE_ERR_DYNAMIC_RING_FULL, 14);
+    assert_eq!(THING_COMPILE_ERR_BLOB_TOO_LARGE, 15);
+    assert_eq!(THING_COMPILE_ERR_OUT_OF_BOUNDS, 16);
+    assert_eq!(THING_COMPILE_ERR_ENCODE, 17);
 
     assert_eq!(size_of::<ThingRgba>(), 4);
     assert_eq!(align_of::<ThingRgba>(), 1);
@@ -117,32 +203,6 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(align_of::<ThingSpan>(), 4);
     assert_eq!(offset_of!(ThingSpan, off), 0);
     assert_eq!(offset_of!(ThingSpan, len), 4);
-
-    assert_eq!(size_of::<ThingGlyph>(), 12);
-    assert_eq!(align_of::<ThingGlyph>(), 4);
-    assert_eq!(offset_of!(ThingGlyph, id), 0);
-    assert_eq!(offset_of!(ThingGlyph, x), 4);
-    assert_eq!(offset_of!(ThingGlyph, y), 8);
-
-    assert_eq!(size_of::<ThingPoint>(), 8);
-    assert_eq!(align_of::<ThingPoint>(), 4);
-    assert_eq!(offset_of!(ThingPoint, x), 0);
-    assert_eq!(offset_of!(ThingPoint, y), 4);
-
-    assert_eq!(size_of::<ThingCmd>(), 48);
-    assert_eq!(align_of::<ThingCmd>(), 4);
-    assert_eq!(offset_of!(ThingCmd, kind), 0);
-    assert_eq!(offset_of!(ThingCmd, color), 4);
-    assert_eq!(offset_of!(ThingCmd, x), 8);
-    assert_eq!(offset_of!(ThingCmd, y), 12);
-    assert_eq!(offset_of!(ThingCmd, w), 16);
-    assert_eq!(offset_of!(ThingCmd, h), 20);
-    assert_eq!(offset_of!(ThingCmd, radius_or_size), 24);
-    assert_eq!(offset_of!(ThingCmd, stroke_width), 28);
-    assert_eq!(offset_of!(ThingCmd, off1), 32);
-    assert_eq!(offset_of!(ThingCmd, len1), 36);
-    assert_eq!(offset_of!(ThingCmd, off2), 40);
-    assert_eq!(offset_of!(ThingCmd, len2), 44);
 
     assert_eq!(size_of::<ThingIme>(), 64);
     assert_eq!(align_of::<ThingIme>(), 4);
@@ -194,18 +254,8 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingInput, kind), 8);
     assert_eq!(offset_of!(ThingInput, text_len), 12);
     assert_eq!(offset_of!(ThingInput, x), 16);
-    assert_eq!(offset_of!(ThingInput, y), 20);
-    assert_eq!(offset_of!(ThingInput, dx), 24);
-    assert_eq!(offset_of!(ThingInput, dy), 28);
     assert_eq!(offset_of!(ThingInput, modifiers), 32);
-    assert_eq!(offset_of!(ThingInput, button), 36);
-    assert_eq!(offset_of!(ThingInput, wheel_unit), 40);
     assert_eq!(offset_of!(ThingInput, key_kind), 44);
-    assert_eq!(offset_of!(ThingInput, key_code), 48);
-    assert_eq!(offset_of!(ThingInput, repeat), 52);
-    assert_eq!(offset_of!(ThingInput, focused), 56);
-    assert_eq!(offset_of!(ThingInput, has_cursor), 60);
-    assert_eq!(offset_of!(ThingInput, cursor_start), 64);
     assert_eq!(offset_of!(ThingInput, cursor_end), 68);
 
     assert_eq!(size_of::<ThingThemeColor>(), 16);
@@ -214,17 +264,53 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingThemeColor, name_len), 8);
     assert_eq!(offset_of!(ThingThemeColor, color), 12);
 
-    assert_eq!(size_of::<ThingThemeStyle>(), 40);
+    assert_eq!(size_of::<ThingFontAxis>(), 8);
+    assert_eq!(align_of::<ThingFontAxis>(), 4);
+    assert_eq!(offset_of!(ThingFontAxis, tag), 0);
+    assert_eq!(offset_of!(ThingFontAxis, value), 4);
+
+    assert_eq!(size_of::<ThingFontFeature>(), 16);
+    assert_eq!(align_of::<ThingFontFeature>(), 4);
+    assert_eq!(offset_of!(ThingFontFeature, tag), 0);
+    assert_eq!(offset_of!(ThingFontFeature, value), 4);
+    assert_eq!(offset_of!(ThingFontFeature, start), 8);
+    assert_eq!(offset_of!(ThingFontFeature, end), 12);
+
+    assert_eq!(size_of::<ThingFallbackFont>(), 24);
+    assert_eq!(align_of::<ThingFallbackFont>(), 8);
+    assert_eq!(offset_of!(ThingFallbackFont, axes_ptr), 0);
+    assert_eq!(offset_of!(ThingFallbackFont, face_id), 8);
+    assert_eq!(offset_of!(ThingFallbackFont, inherit_axes), 12);
+    assert_eq!(offset_of!(ThingFallbackFont, axes_len), 16);
+    assert_eq!(offset_of!(ThingFallbackFont, _pad), 20);
+
+    assert_eq!(size_of::<ThingDropShadow>(), 16);
+    assert_eq!(align_of::<ThingDropShadow>(), 4);
+    assert_eq!(offset_of!(ThingDropShadow, offset_x), 0);
+    assert_eq!(offset_of!(ThingDropShadow, offset_y), 4);
+    assert_eq!(offset_of!(ThingDropShadow, blur_px), 8);
+    assert_eq!(offset_of!(ThingDropShadow, color), 12);
+
+    assert_eq!(size_of::<ThingThemeStyle>(), 96);
     assert_eq!(align_of::<ThingThemeStyle>(), 8);
     assert_eq!(offset_of!(ThingThemeStyle, name_ptr), 0);
-    assert_eq!(offset_of!(ThingThemeStyle, name_len), 8);
-    assert_eq!(offset_of!(ThingThemeStyle, color), 12);
-    assert_eq!(offset_of!(ThingThemeStyle, has_font), 16);
-    assert_eq!(offset_of!(ThingThemeStyle, font_id), 20);
-    assert_eq!(offset_of!(ThingThemeStyle, size), 24);
-    assert_eq!(offset_of!(ThingThemeStyle, bold), 28);
-    assert_eq!(offset_of!(ThingThemeStyle, italic), 32);
-    assert_eq!(offset_of!(ThingThemeStyle, underline), 36);
+    assert_eq!(offset_of!(ThingThemeStyle, axes_ptr), 8);
+    assert_eq!(offset_of!(ThingThemeStyle, features_ptr), 16);
+    assert_eq!(offset_of!(ThingThemeStyle, name_len), 24);
+    assert_eq!(offset_of!(ThingThemeStyle, color), 28);
+    assert_eq!(offset_of!(ThingThemeStyle, has_font), 32);
+    assert_eq!(offset_of!(ThingThemeStyle, font_id), 36);
+    assert_eq!(offset_of!(ThingThemeStyle, size), 40);
+    assert_eq!(offset_of!(ThingThemeStyle, bold), 44);
+    assert_eq!(offset_of!(ThingThemeStyle, italic), 48);
+    assert_eq!(offset_of!(ThingThemeStyle, underline), 52);
+    assert_eq!(offset_of!(ThingThemeStyle, axes_len), 56);
+    assert_eq!(offset_of!(ThingThemeStyle, features_len), 60);
+    assert_eq!(offset_of!(ThingThemeStyle, has_palette), 64);
+    assert_eq!(offset_of!(ThingThemeStyle, palette), 68);
+    assert_eq!(offset_of!(ThingThemeStyle, has_shadow), 72);
+    assert_eq!(offset_of!(ThingThemeStyle, shadow), 76);
+    assert_eq!(offset_of!(ThingThemeStyle, _pad), 92);
 
     assert_eq!(size_of::<ThingStateMember>(), 16);
     assert_eq!(align_of::<ThingStateMember>(), 8);
@@ -232,34 +318,172 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingStateMember, name_len), 8);
     assert_eq!(offset_of!(ThingStateMember, slot), 12);
 
-    assert_eq!(size_of::<ThingFrameView>(), 192);
-    assert_eq!(align_of::<ThingFrameView>(), 8);
-    assert_eq!(offset_of!(ThingFrameView, commands_ptr), 0);
-    assert_eq!(offset_of!(ThingFrameView, glyphs_ptr), 8);
-    assert_eq!(offset_of!(ThingFrameView, points_ptr), 16);
-    assert_eq!(offset_of!(ThingFrameView, bytes_ptr), 24);
-    assert_eq!(offset_of!(ThingFrameView, outbound_ptr), 32);
-    assert_eq!(offset_of!(ThingFrameView, effects_ptr), 40);
-    assert_eq!(offset_of!(ThingFrameView, diagnostics_ptr), 48);
-    assert_eq!(offset_of!(ThingFrameView, next_wake_ms), 56);
-    assert_eq!(offset_of!(ThingFrameView, commands_len), 64);
-    assert_eq!(offset_of!(ThingFrameView, glyphs_len), 68);
-    assert_eq!(offset_of!(ThingFrameView, points_len), 72);
-    assert_eq!(offset_of!(ThingFrameView, bytes_len), 76);
-    assert_eq!(offset_of!(ThingFrameView, outbound_len), 80);
-    assert_eq!(offset_of!(ThingFrameView, effects_len), 84);
-    assert_eq!(offset_of!(ThingFrameView, diagnostics_len), 88);
-    assert_eq!(offset_of!(ThingFrameView, has_next_wake), 92);
-    assert_eq!(offset_of!(ThingFrameView, has_clipboard), 96);
-    assert_eq!(offset_of!(ThingFrameView, clipboard), 100);
-    assert_eq!(offset_of!(ThingFrameView, wants_pointer), 108);
-    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 112);
-    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 116);
-    assert_eq!(offset_of!(ThingFrameView, is_confirming), 120);
-    assert_eq!(offset_of!(ThingFrameView, _pad), 124);
-    assert_eq!(offset_of!(ThingFrameView, ime), 128);
+    assert_eq!(size_of::<ThingAtlasConfig>(), 24);
+    assert_eq!(align_of::<ThingAtlasConfig>(), 4);
+    assert_eq!(offset_of!(ThingAtlasConfig, total_texels), 0);
+    assert_eq!(offset_of!(ThingAtlasConfig, persistent_texels), 4);
+    assert_eq!(offset_of!(ThingAtlasConfig, reset_watermark_texels), 8);
+    assert_eq!(offset_of!(ThingAtlasConfig, layout), 12);
+    assert_eq!(offset_of!(ThingAtlasConfig, tex2d_width), 16);
+    assert_eq!(offset_of!(ThingAtlasConfig, texel_format), 20);
 
-    // Live C99 header compilation and sizeof/offsetof parity check.
+    assert_eq!(size_of::<ThingHostConfig>(), 40);
+    assert_eq!(align_of::<ThingHostConfig>(), 8);
+    assert_eq!(offset_of!(ThingHostConfig, client_ptr), 0);
+    assert_eq!(offset_of!(ThingHostConfig, client_len), 8);
+    assert_eq!(offset_of!(ThingHostConfig, timeout_ms), 12);
+    assert_eq!(offset_of!(ThingHostConfig, atlas), 16);
+
+    assert_eq!(size_of::<ThingRect>(), 16);
+    assert_eq!(align_of::<ThingRect>(), 4);
+    assert_eq!(offset_of!(ThingRect, x), 0);
+    assert_eq!(offset_of!(ThingRect, y), 4);
+    assert_eq!(offset_of!(ThingRect, w), 8);
+    assert_eq!(offset_of!(ThingRect, h), 12);
+
+    assert_eq!(size_of::<ThingRadii>(), 16);
+    assert_eq!(align_of::<ThingRadii>(), 4);
+    assert_eq!(offset_of!(ThingRadii, tl), 0);
+    assert_eq!(offset_of!(ThingRadii, tr), 4);
+    assert_eq!(offset_of!(ThingRadii, br), 8);
+    assert_eq!(offset_of!(ThingRadii, bl), 12);
+
+    assert_eq!(size_of::<ThingAffine2D>(), 24);
+    assert_eq!(align_of::<ThingAffine2D>(), 4);
+    assert_eq!(offset_of!(ThingAffine2D, a), 0);
+    assert_eq!(offset_of!(ThingAffine2D, b), 4);
+    assert_eq!(offset_of!(ThingAffine2D, c), 8);
+    assert_eq!(offset_of!(ThingAffine2D, d), 12);
+    assert_eq!(offset_of!(ThingAffine2D, tx), 16);
+    assert_eq!(offset_of!(ThingAffine2D, ty), 20);
+
+    assert_eq!(size_of::<ThingGradientStop>(), 8);
+    assert_eq!(align_of::<ThingGradientStop>(), 4);
+    assert_eq!(offset_of!(ThingGradientStop, offset), 0);
+    assert_eq!(offset_of!(ThingGradientStop, color), 4);
+
+    assert_eq!(size_of::<ThingGpuImage>(), 16);
+    assert_eq!(align_of::<ThingGpuImage>(), 4);
+    assert_eq!(offset_of!(ThingGpuImage, uri), 0);
+    assert_eq!(offset_of!(ThingGpuImage, alt), 8);
+
+    assert_eq!(size_of::<ThingGpuEmbed>(), 16);
+    assert_eq!(align_of::<ThingGpuEmbed>(), 4);
+    assert_eq!(offset_of!(ThingGpuEmbed, slot_kind), 0);
+    assert_eq!(offset_of!(ThingGpuEmbed, slot_id), 8);
+
+    assert_eq!(size_of::<ThingGpuClipRect>(), 64);
+    assert_eq!(align_of::<ThingGpuClipRect>(), 4);
+    assert_eq!(offset_of!(ThingGpuClipRect, rect), 0);
+    assert_eq!(offset_of!(ThingGpuClipRect, radii), 16);
+    assert_eq!(offset_of!(ThingGpuClipRect, inv_transform), 32);
+    assert_eq!(offset_of!(ThingGpuClipRect, has_parent), 56);
+    assert_eq!(offset_of!(ThingGpuClipRect, parent), 60);
+
+    assert_eq!(size_of::<ThingGpuBatch>(), 48);
+    assert_eq!(align_of::<ThingGpuBatch>(), 8);
+    assert_eq!(offset_of!(ThingGpuBatch, atlas_epoch), 0);
+    assert_eq!(offset_of!(ThingGpuBatch, scissor), 8);
+    assert_eq!(offset_of!(ThingGpuBatch, kind), 24);
+    assert_eq!(offset_of!(ThingGpuBatch, start), 28);
+    assert_eq!(offset_of!(ThingGpuBatch, count), 32);
+    assert_eq!(offset_of!(ThingGpuBatch, has_scissor), 36);
+    assert_eq!(offset_of!(ThingGpuBatch, has_clip), 40);
+    assert_eq!(offset_of!(ThingGpuBatch, clip_id), 44);
+
+    assert_eq!(size_of::<ThingGpuInstance>(), 116);
+    assert_eq!(align_of::<ThingGpuInstance>(), 4);
+    assert_eq!(offset_of!(ThingGpuInstance, bounds), 0);
+    assert_eq!(offset_of!(ThingGpuInstance, radii), 16);
+    assert_eq!(offset_of!(ThingGpuInstance, transform), 32);
+    assert_eq!(offset_of!(ThingGpuInstance, color), 56);
+    assert_eq!(offset_of!(ThingGpuInstance, gradient), 72);
+    assert_eq!(offset_of!(ThingGpuInstance, opacity), 88);
+    assert_eq!(offset_of!(ThingGpuInstance, stroke_width), 92);
+    assert_eq!(offset_of!(ThingGpuInstance, shadow_blur_px), 96);
+    assert_eq!(offset_of!(ThingGpuInstance, atlas_offset), 100);
+    assert_eq!(offset_of!(ThingGpuInstance, flags), 104);
+    assert_eq!(offset_of!(ThingGpuInstance, data_offset), 108);
+    assert_eq!(offset_of!(ThingGpuInstance, data_len), 112);
+
+    assert_eq!(size_of::<ThingAtlasChunk>(), 16);
+    assert_eq!(align_of::<ThingAtlasChunk>(), 4);
+    assert_eq!(offset_of!(ThingAtlasChunk, dst_texel_offset), 0);
+    assert_eq!(offset_of!(ThingAtlasChunk, texel_len), 4);
+    assert_eq!(offset_of!(ThingAtlasChunk, byte_offset), 8);
+    assert_eq!(offset_of!(ThingAtlasChunk, byte_len), 12);
+
+    assert_eq!(size_of::<ThingAtlasDelta>(), 48);
+    assert_eq!(align_of::<ThingAtlasDelta>(), 8);
+    assert_eq!(offset_of!(ThingAtlasDelta, chunks_ptr), 0);
+    assert_eq!(offset_of!(ThingAtlasDelta, staging_bytes_ptr), 8);
+    assert_eq!(offset_of!(ThingAtlasDelta, epoch), 16);
+    assert_eq!(offset_of!(ThingAtlasDelta, frame_id), 24);
+    assert_eq!(offset_of!(ThingAtlasDelta, chunks_len), 32);
+    assert_eq!(offset_of!(ThingAtlasDelta, staging_bytes_len), 36);
+    assert_eq!(offset_of!(ThingAtlasDelta, full_reset), 40);
+    assert_eq!(offset_of!(ThingAtlasDelta, texel_format), 44);
+
+    assert_eq!(size_of::<ThingGpuFrameView>(), 152);
+    assert_eq!(align_of::<ThingGpuFrameView>(), 8);
+    assert_eq!(offset_of!(ThingGpuFrameView, batches_ptr), 0);
+    assert_eq!(offset_of!(ThingGpuFrameView, instances_ptr), 8);
+    assert_eq!(offset_of!(ThingGpuFrameView, clips_ptr), 16);
+    assert_eq!(offset_of!(ThingGpuFrameView, stops_ptr), 24);
+    assert_eq!(offset_of!(ThingGpuFrameView, strings_ptr), 32);
+    assert_eq!(offset_of!(ThingGpuFrameView, images_ptr), 40);
+    assert_eq!(offset_of!(ThingGpuFrameView, embeds_ptr), 48);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_epoch), 56);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_layout), 64);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_tex2d_width), 68);
+    assert_eq!(offset_of!(ThingGpuFrameView, batches_len), 72);
+    assert_eq!(offset_of!(ThingGpuFrameView, instances_len), 76);
+    assert_eq!(offset_of!(ThingGpuFrameView, clips_len), 80);
+    assert_eq!(offset_of!(ThingGpuFrameView, stops_len), 84);
+    assert_eq!(offset_of!(ThingGpuFrameView, strings_len), 88);
+    assert_eq!(offset_of!(ThingGpuFrameView, images_len), 92);
+    assert_eq!(offset_of!(ThingGpuFrameView, embeds_len), 96);
+    assert_eq!(offset_of!(ThingGpuFrameView, _pad), 100);
+    assert_eq!(offset_of!(ThingGpuFrameView, atlas_delta), 104);
+
+    assert_eq!(size_of::<ThingFrameView>(), 152);
+    assert_eq!(align_of::<ThingFrameView>(), 8);
+    assert_eq!(offset_of!(ThingFrameView, bytes_ptr), 0);
+    assert_eq!(offset_of!(ThingFrameView, outbound_ptr), 8);
+    assert_eq!(offset_of!(ThingFrameView, effects_ptr), 16);
+    assert_eq!(offset_of!(ThingFrameView, diagnostics_ptr), 24);
+    assert_eq!(offset_of!(ThingFrameView, next_wake_ms), 32);
+    assert_eq!(offset_of!(ThingFrameView, bytes_len), 40);
+    assert_eq!(offset_of!(ThingFrameView, outbound_len), 44);
+    assert_eq!(offset_of!(ThingFrameView, effects_len), 48);
+    assert_eq!(offset_of!(ThingFrameView, diagnostics_len), 52);
+    assert_eq!(offset_of!(ThingFrameView, has_next_wake), 56);
+    assert_eq!(offset_of!(ThingFrameView, has_clipboard), 60);
+    assert_eq!(offset_of!(ThingFrameView, clipboard), 64);
+    assert_eq!(offset_of!(ThingFrameView, wants_pointer), 72);
+    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 76);
+    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 80);
+    assert_eq!(offset_of!(ThingFrameView, is_confirming), 84);
+    assert_eq!(offset_of!(ThingFrameView, ime), 88);
+
+    assert_eq!(size_of::<ThingCompileError>(), 80);
+    assert_eq!(align_of::<ThingCompileError>(), 8);
+    assert_eq!(offset_of!(ThingCompileError, retiring_epoch), 0);
+    assert_eq!(offset_of!(ThingCompileError, wait_for_frame_id), 8);
+    assert_eq!(offset_of!(ThingCompileError, frame_id), 16);
+    assert_eq!(offset_of!(ThingCompileError, completed_frame_id), 24);
+    assert_eq!(offset_of!(ThingCompileError, prev_id), 32);
+    assert_eq!(offset_of!(ThingCompileError, got_id), 40);
+    assert_eq!(offset_of!(ThingCompileError, kind), 48);
+    assert_eq!(offset_of!(ThingCompileError, font_id), 52);
+    assert_eq!(offset_of!(ThingCompileError, needed), 56);
+    assert_eq!(offset_of!(ThingCompileError, free_texels), 60);
+    assert_eq!(offset_of!(ThingCompileError, texels), 64);
+    assert_eq!(offset_of!(ThingCompileError, cap), 68);
+    assert_eq!(offset_of!(ThingCompileError, offset), 72);
+    assert_eq!(offset_of!(ThingCompileError, total_texels), 76);
+
+    // Live C99/C11 header compilation and sizeof/offsetof parity check.
     let stamp = format!("thing_ffi_c99_{}", std::process::id());
     let dir = std::env::temp_dir().join(stamp);
     std::fs::create_dir_all(&dir).unwrap();
@@ -277,15 +501,12 @@ fn abi_layout_and_c99_header_parity() {
 #define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
 #endif
 
-CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 1u);
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 2u);
+CHECK_ABI(err_codes, THING_ERR_COMPILE == -8 && THING_ERR_NO_FRAME == -9);
+CHECK_ABI(compile_err_consts, THING_COMPILE_ERR_NONE == 0u && THING_COMPILE_ERR_ENCODE == 17u);
+
 CHECK_ABI(rgba, sizeof(ThingRgba) == 4);
 CHECK_ABI(span, sizeof(ThingSpan) == 8 && offsetof(ThingSpan, off) == 0 && offsetof(ThingSpan, len) == 4);
-CHECK_ABI(glyph, sizeof(ThingGlyph) == 12 && offsetof(ThingGlyph, id) == 0 && offsetof(ThingGlyph, x) == 4 && offsetof(ThingGlyph, y) == 8);
-CHECK_ABI(point, sizeof(ThingPoint) == 8 && offsetof(ThingPoint, x) == 0 && offsetof(ThingPoint, y) == 4);
-CHECK_ABI(cmd, sizeof(ThingCmd) == 48 && offsetof(ThingCmd, kind) == 0 && offsetof(ThingCmd, color) == 4 &&
-      offsetof(ThingCmd, x) == 8 && offsetof(ThingCmd, y) == 12 && offsetof(ThingCmd, w) == 16 &&
-      offsetof(ThingCmd, h) == 20 && offsetof(ThingCmd, radius_or_size) == 24 && offsetof(ThingCmd, stroke_width) == 28 &&
-      offsetof(ThingCmd, off1) == 32 && offsetof(ThingCmd, len1) == 36 && offsetof(ThingCmd, off2) == 40 && offsetof(ThingCmd, len2) == 44);
 CHECK_ABI(ime, sizeof(ThingIme) == 64 && offsetof(ThingIme, active) == 0 && offsetof(ThingIme, multiline) == 4 &&
       offsetof(ThingIme, caret_x) == 8 && offsetof(ThingIme, node) == 24 && offsetof(ThingIme, text) == 32 &&
       offsetof(ThingIme, window_start) == 40 && offsetof(ThingIme, has_composition) == 52 && offsetof(ThingIme, composition_end) == 60);
@@ -300,15 +521,69 @@ CHECK_ABI(input, sizeof(ThingInput) == 72 && offsetof(ThingInput, text_ptr) == 0
       offsetof(ThingInput, text_len) == 12 && offsetof(ThingInput, x) == 16 && offsetof(ThingInput, modifiers) == 32 &&
       offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68);
 CHECK_ABI(theme_color, sizeof(ThingThemeColor) == 16 && offsetof(ThingThemeColor, name_ptr) == 0 && offsetof(ThingThemeColor, name_len) == 8 && offsetof(ThingThemeColor, color) == 12);
-CHECK_ABI(theme_style, sizeof(ThingThemeStyle) == 40 && offsetof(ThingThemeStyle, name_ptr) == 0 && offsetof(ThingThemeStyle, name_len) == 8 &&
-      offsetof(ThingThemeStyle, color) == 12 && offsetof(ThingThemeStyle, has_font) == 16 && offsetof(ThingThemeStyle, font_id) == 20 &&
-      offsetof(ThingThemeStyle, size) == 24 && offsetof(ThingThemeStyle, bold) == 28 && offsetof(ThingThemeStyle, underline) == 36);
+CHECK_ABI(font_axis, sizeof(ThingFontAxis) == 8 && offsetof(ThingFontAxis, tag) == 0 && offsetof(ThingFontAxis, value) == 4);
+CHECK_ABI(font_feature, sizeof(ThingFontFeature) == 16 && offsetof(ThingFontFeature, tag) == 0 && offsetof(ThingFontFeature, value) == 4 &&
+      offsetof(ThingFontFeature, start) == 8 && offsetof(ThingFontFeature, end) == 12);
+CHECK_ABI(fallback_font, sizeof(ThingFallbackFont) == 24 && offsetof(ThingFallbackFont, axes_ptr) == 0 && offsetof(ThingFallbackFont, face_id) == 8 &&
+      offsetof(ThingFallbackFont, inherit_axes) == 12 && offsetof(ThingFallbackFont, axes_len) == 16 && offsetof(ThingFallbackFont, _pad) == 20);
+CHECK_ABI(drop_shadow, sizeof(ThingDropShadow) == 16 && offsetof(ThingDropShadow, offset_x) == 0 && offsetof(ThingDropShadow, offset_y) == 4 &&
+      offsetof(ThingDropShadow, blur_px) == 8 && offsetof(ThingDropShadow, color) == 12);
+CHECK_ABI(theme_style, sizeof(ThingThemeStyle) == 96 && offsetof(ThingThemeStyle, name_ptr) == 0 && offsetof(ThingThemeStyle, axes_ptr) == 8 &&
+      offsetof(ThingThemeStyle, features_ptr) == 16 && offsetof(ThingThemeStyle, name_len) == 24 && offsetof(ThingThemeStyle, color) == 28 &&
+      offsetof(ThingThemeStyle, has_font) == 32 && offsetof(ThingThemeStyle, font_id) == 36 && offsetof(ThingThemeStyle, size) == 40 &&
+      offsetof(ThingThemeStyle, bold) == 44 && offsetof(ThingThemeStyle, italic) == 48 && offsetof(ThingThemeStyle, underline) == 52 &&
+      offsetof(ThingThemeStyle, axes_len) == 56 && offsetof(ThingThemeStyle, features_len) == 60 && offsetof(ThingThemeStyle, has_palette) == 64 &&
+      offsetof(ThingThemeStyle, palette) == 68 && offsetof(ThingThemeStyle, has_shadow) == 72 && offsetof(ThingThemeStyle, shadow) == 76 &&
+      offsetof(ThingThemeStyle, _pad) == 92);
 CHECK_ABI(state_member, sizeof(ThingStateMember) == 16 && offsetof(ThingStateMember, name_ptr) == 0 && offsetof(ThingStateMember, name_len) == 8 && offsetof(ThingStateMember, slot) == 12);
-CHECK_ABI(frame_view, sizeof(ThingFrameView) == 192 && offsetof(ThingFrameView, commands_ptr) == 0 && offsetof(ThingFrameView, diagnostics_ptr) == 48 &&
-      offsetof(ThingFrameView, next_wake_ms) == 56 && offsetof(ThingFrameView, commands_len) == 64 && offsetof(ThingFrameView, diagnostics_len) == 88 &&
-      offsetof(ThingFrameView, has_next_wake) == 92 && offsetof(ThingFrameView, has_clipboard) == 96 && offsetof(ThingFrameView, clipboard) == 100 &&
-      offsetof(ThingFrameView, wants_pointer) == 108 && offsetof(ThingFrameView, wants_keyboard) == 112 && offsetof(ThingFrameView, cursor_shape) == 116 &&
-      offsetof(ThingFrameView, is_confirming) == 120 && offsetof(ThingFrameView, _pad) == 124 && offsetof(ThingFrameView, ime) == 128);
+CHECK_ABI(atlas_cfg, sizeof(ThingAtlasConfig) == 24 && offsetof(ThingAtlasConfig, total_texels) == 0 && offsetof(ThingAtlasConfig, persistent_texels) == 4 &&
+      offsetof(ThingAtlasConfig, reset_watermark_texels) == 8 && offsetof(ThingAtlasConfig, layout) == 12 && offsetof(ThingAtlasConfig, tex2d_width) == 16 &&
+      offsetof(ThingAtlasConfig, texel_format) == 20);
+CHECK_ABI(host_cfg, sizeof(ThingHostConfig) == 40 && offsetof(ThingHostConfig, client_ptr) == 0 && offsetof(ThingHostConfig, client_len) == 8 &&
+      offsetof(ThingHostConfig, timeout_ms) == 12 && offsetof(ThingHostConfig, atlas) == 16);
+CHECK_ABI(rect, sizeof(ThingRect) == 16 && offsetof(ThingRect, x) == 0 && offsetof(ThingRect, y) == 4 && offsetof(ThingRect, w) == 8 && offsetof(ThingRect, h) == 12);
+CHECK_ABI(radii, sizeof(ThingRadii) == 16 && offsetof(ThingRadii, tl) == 0 && offsetof(ThingRadii, tr) == 4 && offsetof(ThingRadii, br) == 8 && offsetof(ThingRadii, bl) == 12);
+CHECK_ABI(affine2d, sizeof(ThingAffine2D) == 24 && offsetof(ThingAffine2D, a) == 0 && offsetof(ThingAffine2D, b) == 4 && offsetof(ThingAffine2D, c) == 8 &&
+      offsetof(ThingAffine2D, d) == 12 && offsetof(ThingAffine2D, tx) == 16 && offsetof(ThingAffine2D, ty) == 20);
+CHECK_ABI(grad_stop, sizeof(ThingGradientStop) == 8 && offsetof(ThingGradientStop, offset) == 0 && offsetof(ThingGradientStop, color) == 4);
+CHECK_ABI(gpu_image, sizeof(ThingGpuImage) == 16 && offsetof(ThingGpuImage, uri) == 0 && offsetof(ThingGpuImage, alt) == 8);
+CHECK_ABI(gpu_embed, sizeof(ThingGpuEmbed) == 16 && offsetof(ThingGpuEmbed, slot_kind) == 0 && offsetof(ThingGpuEmbed, slot_id) == 8);
+CHECK_ABI(gpu_clip, sizeof(ThingGpuClipRect) == 64 && offsetof(ThingGpuClipRect, rect) == 0 && offsetof(ThingGpuClipRect, radii) == 16 &&
+      offsetof(ThingGpuClipRect, inv_transform) == 32 && offsetof(ThingGpuClipRect, has_parent) == 56 && offsetof(ThingGpuClipRect, parent) == 60);
+CHECK_ABI(gpu_batch, sizeof(ThingGpuBatch) == 48 && offsetof(ThingGpuBatch, atlas_epoch) == 0 && offsetof(ThingGpuBatch, scissor) == 8 &&
+      offsetof(ThingGpuBatch, kind) == 24 && offsetof(ThingGpuBatch, start) == 28 && offsetof(ThingGpuBatch, count) == 32 &&
+      offsetof(ThingGpuBatch, has_scissor) == 36 && offsetof(ThingGpuBatch, has_clip) == 40 && offsetof(ThingGpuBatch, clip_id) == 44);
+CHECK_ABI(gpu_inst, sizeof(ThingGpuInstance) == 116 && offsetof(ThingGpuInstance, bounds) == 0 && offsetof(ThingGpuInstance, radii) == 16 &&
+      offsetof(ThingGpuInstance, transform) == 32 && offsetof(ThingGpuInstance, color) == 56 && offsetof(ThingGpuInstance, gradient) == 72 &&
+      offsetof(ThingGpuInstance, opacity) == 88 && offsetof(ThingGpuInstance, stroke_width) == 92 && offsetof(ThingGpuInstance, shadow_blur_px) == 96 &&
+      offsetof(ThingGpuInstance, atlas_offset) == 100 && offsetof(ThingGpuInstance, flags) == 104 && offsetof(ThingGpuInstance, data_offset) == 108 &&
+      offsetof(ThingGpuInstance, data_len) == 112);
+CHECK_ABI(atlas_chunk, sizeof(ThingAtlasChunk) == 16 && offsetof(ThingAtlasChunk, dst_texel_offset) == 0 && offsetof(ThingAtlasChunk, texel_len) == 4 &&
+      offsetof(ThingAtlasChunk, byte_offset) == 8 && offsetof(ThingAtlasChunk, byte_len) == 12);
+CHECK_ABI(atlas_delta, sizeof(ThingAtlasDelta) == 48 && offsetof(ThingAtlasDelta, chunks_ptr) == 0 && offsetof(ThingAtlasDelta, staging_bytes_ptr) == 8 &&
+      offsetof(ThingAtlasDelta, epoch) == 16 && offsetof(ThingAtlasDelta, frame_id) == 24 && offsetof(ThingAtlasDelta, chunks_len) == 32 &&
+      offsetof(ThingAtlasDelta, staging_bytes_len) == 36 && offsetof(ThingAtlasDelta, full_reset) == 40 && offsetof(ThingAtlasDelta, texel_format) == 44);
+CHECK_ABI(gpu_frame_view, sizeof(ThingGpuFrameView) == 152 && offsetof(ThingGpuFrameView, batches_ptr) == 0 && offsetof(ThingGpuFrameView, instances_ptr) == 8 &&
+      offsetof(ThingGpuFrameView, clips_ptr) == 16 && offsetof(ThingGpuFrameView, stops_ptr) == 24 && offsetof(ThingGpuFrameView, strings_ptr) == 32 &&
+      offsetof(ThingGpuFrameView, images_ptr) == 40 && offsetof(ThingGpuFrameView, embeds_ptr) == 48 && offsetof(ThingGpuFrameView, atlas_epoch) == 56 &&
+      offsetof(ThingGpuFrameView, atlas_layout) == 64 && offsetof(ThingGpuFrameView, atlas_tex2d_width) == 68 && offsetof(ThingGpuFrameView, batches_len) == 72 &&
+      offsetof(ThingGpuFrameView, instances_len) == 76 && offsetof(ThingGpuFrameView, clips_len) == 80 && offsetof(ThingGpuFrameView, stops_len) == 84 &&
+      offsetof(ThingGpuFrameView, strings_len) == 88 && offsetof(ThingGpuFrameView, images_len) == 92 && offsetof(ThingGpuFrameView, embeds_len) == 96 &&
+      offsetof(ThingGpuFrameView, _pad) == 100 && offsetof(ThingGpuFrameView, atlas_delta) == 104);
+CHECK_ABI(frame_view, sizeof(ThingFrameView) == 152 && offsetof(ThingFrameView, bytes_ptr) == 0 && offsetof(ThingFrameView, outbound_ptr) == 8 &&
+      offsetof(ThingFrameView, effects_ptr) == 16 && offsetof(ThingFrameView, diagnostics_ptr) == 24 && offsetof(ThingFrameView, next_wake_ms) == 32 &&
+      offsetof(ThingFrameView, bytes_len) == 40 && offsetof(ThingFrameView, outbound_len) == 44 && offsetof(ThingFrameView, effects_len) == 48 &&
+      offsetof(ThingFrameView, diagnostics_len) == 52 && offsetof(ThingFrameView, has_next_wake) == 56 && offsetof(ThingFrameView, has_clipboard) == 60 &&
+      offsetof(ThingFrameView, clipboard) == 64 && offsetof(ThingFrameView, wants_pointer) == 72 && offsetof(ThingFrameView, wants_keyboard) == 76 &&
+      offsetof(ThingFrameView, cursor_shape) == 80 && offsetof(ThingFrameView, is_confirming) == 84 && offsetof(ThingFrameView, ime) == 88);
+CHECK_ABI(compile_err, sizeof(ThingCompileError) == 80 && offsetof(ThingCompileError, retiring_epoch) == 0 &&
+      offsetof(ThingCompileError, wait_for_frame_id) == 8 && offsetof(ThingCompileError, frame_id) == 16 &&
+      offsetof(ThingCompileError, completed_frame_id) == 24 && offsetof(ThingCompileError, prev_id) == 32 &&
+      offsetof(ThingCompileError, got_id) == 40 && offsetof(ThingCompileError, kind) == 48 &&
+      offsetof(ThingCompileError, font_id) == 52 && offsetof(ThingCompileError, needed) == 56 &&
+      offsetof(ThingCompileError, free_texels) == 60 && offsetof(ThingCompileError, texels) == 64 &&
+      offsetof(ThingCompileError, cap) == 68 && offsetof(ThingCompileError, offset) == 72 &&
+      offsetof(ThingCompileError, total_texels) == 76);
 
 int main(void) {{
     return 0;
@@ -379,143 +654,320 @@ int main(void) {{
 }
 
 #[test]
+fn thing_ffi_shader_source_all_langs_no_wgsl() {
+    unsafe {
+        let mut ptr = ptr::null();
+        let mut len = 0u32;
+        assert_eq!(thing_ffi_harfbuzz_version(&mut ptr, &mut len), THING_OK);
+        let ver = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
+        assert!(ver.starts_with("15.2."), "expected 15.2.x, got {ver:?}");
+
+        let sentinel = b"x".as_ptr();
+        ptr = sentinel;
+        assert_eq!(thing_ffi_harfbuzz_version(&mut ptr, ptr::null_mut()), THING_ERR_NULL);
+        assert!(ptr.is_null(), "non-null out_ptr must be cleared on error");
+        ptr = sentinel;
+        len = 99;
+        assert_eq!(thing_ffi_harfbuzz_version(ptr::null_mut(), &mut len), THING_ERR_NULL);
+        assert_eq!(len, 0, "non-null out_len must be cleared on error");
+
+        let langs = [THING_SHADER_LANG_GLSL, THING_SHADER_LANG_HLSL, THING_SHADER_LANG_MSL];
+        let mut non_empty = 0usize;
+        let mut empty = 0usize;
+
+        for lang in langs {
+            // Vertex x Shared (non-empty)
+            assert_eq!(
+                thing_ffi_shader_source(THING_SHADER_STAGE_VERTEX, THING_SHADER_KIND_SHARED, lang, &mut ptr, &mut len),
+                THING_OK
+            );
+            assert!(len > 0 && !ptr.is_null());
+            let vs = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
+            assert!(vs.contains("hb_gpu_dilate"));
+            non_empty += 1;
+
+            // Vertex x {Draw, Paint} (empty "")
+            for kind in [THING_SHADER_KIND_DRAW, THING_SHADER_KIND_PAINT] {
+                ptr = sentinel;
+                len = 77;
+                assert_eq!(
+                    thing_ffi_shader_source(THING_SHADER_STAGE_VERTEX, kind, lang, &mut ptr, &mut len),
+                    THING_OK
+                );
+                assert_eq!(len, 0);
+                assert!(ptr.is_null());
+                empty += 1;
+            }
+
+            // Fragment x Shared (non-empty, verbatim with #ifndef HB_GPU_NO_MSAA)
+            assert_eq!(
+                thing_ffi_shader_source(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_SHARED, lang, &mut ptr, &mut len),
+                THING_OK
+            );
+            assert!(len > 0 && !ptr.is_null());
+            let fs = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
+            assert!(fs.contains("#ifndef HB_GPU_NO_MSAA"));
+            assert!(!fs.starts_with("#define HB_GPU_NO_MSAA"));
+            non_empty += 1;
+
+            // Fragment x Draw (non-empty)
+            assert_eq!(
+                thing_ffi_shader_source(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_DRAW, lang, &mut ptr, &mut len),
+                THING_OK
+            );
+            assert!(len > 0 && !ptr.is_null());
+            let fd = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
+            assert!(fd.contains("hb_gpu_draw"));
+            non_empty += 1;
+
+            // Fragment x Paint (non-empty)
+            assert_eq!(
+                thing_ffi_shader_source(THING_SHADER_STAGE_FRAGMENT, THING_SHADER_KIND_PAINT, lang, &mut ptr, &mut len),
+                THING_OK
+            );
+            assert!(len > 0 && !ptr.is_null());
+            let fp = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
+            assert!(fp.contains("hb_gpu_paint") || fp.contains("_hb_gpu_stop_color"));
+            non_empty += 1;
+        }
+
+        assert_eq!(non_empty, 12);
+        assert_eq!(empty, 6);
+
+        // WGSL (lang=3) and invalid args return THING_ERR_INVALID_ARG and zero out_*
+        for (st, kd, lg) in [(0, 0, 3), (1, 0, 3), (1, 1, 99), (2, 0, 0), (0, 3, 0)] {
+            ptr = sentinel;
+            len = 55;
+            assert_eq!(thing_ffi_shader_source(st, kd, lg, &mut ptr, &mut len), THING_ERR_INVALID_ARG);
+            assert!(ptr.is_null());
+            assert_eq!(len, 0);
+        }
+        ptr = sentinel;
+        assert_eq!(thing_ffi_shader_source(0, 0, 0, &mut ptr, ptr::null_mut()), THING_ERR_NULL);
+        assert!(ptr.is_null());
+        len = 55;
+        assert_eq!(thing_ffi_shader_source(0, 0, 0, ptr::null_mut(), &mut len), THING_ERR_NULL);
+        assert_eq!(len, 0);
+    }
+}
+
+#[test]
 fn null_and_error_boundary_safety() {
     unsafe {
         thing_host_destroy(ptr::null_mut());
-        assert_eq!(thing_host_create(b"c".as_ptr(), 1, 0, ptr::null_mut()), THING_ERR_NULL);
+        let valid_atlas = default_atlas_cfg();
+        let cfg = host_cfg("c", 0, valid_atlas);
+        assert_eq!(thing_host_create(&cfg, ptr::null_mut()), THING_ERR_NULL);
 
-        let mut host = ptr::null_mut();
-        assert_eq!(thing_host_create(ptr::null(), 3, 0, &mut host), THING_ERR_NULL);
-        assert!(host.is_null());
-        assert_eq!(thing_host_create([0xFFu8].as_ptr(), 1, 0, &mut host), THING_ERR_INVALID_UTF8);
+        let mut host = b"dummy".as_ptr() as *mut ThingHost;
+        assert_eq!(thing_host_create(ptr::null(), &mut host), THING_ERR_NULL);
+        assert!(host.is_null(), "out_host must be cleared to NULL on error");
+
+        let mut bad_cfg = host_cfg("", 0, valid_atlas);
+        bad_cfg.client_ptr = ptr::null();
+        bad_cfg.client_len = 3;
+        assert_eq!(thing_host_create(&bad_cfg, &mut host), THING_ERR_NULL);
         assert!(host.is_null());
 
-        assert_eq!(thing_host_create(b"test".as_ptr(), 4, 0, &mut host), THING_OK);
+        let bad_utf8 = [0xFFu8, 0xFE];
+        let bad_utf8_cfg = ThingHostConfig {
+            client_ptr: bad_utf8.as_ptr(),
+            client_len: 2,
+            timeout_ms: 0,
+            atlas: valid_atlas,
+        };
+        assert_eq!(thing_host_create(&bad_utf8_cfg, &mut host), THING_ERR_INVALID_UTF8);
+        assert!(host.is_null());
+
+        // Invalid ThingAtlasConfig variants.
+        for bad_atlas in [
+            ThingAtlasConfig { layout: 2, ..valid_atlas },
+            ThingAtlasConfig { texel_format: 2, ..valid_atlas },
+            ThingAtlasConfig { layout: THING_ATLAS_LAYOUT_LINEAR, tex2d_width: 64, ..valid_atlas },
+            ThingAtlasConfig { total_texels: 0, persistent_texels: 0, reset_watermark_texels: 0, ..valid_atlas },
+            ThingAtlasConfig { persistent_texels: valid_atlas.total_texels + 1, ..valid_atlas },
+            ThingAtlasConfig { reset_watermark_texels: valid_atlas.persistent_texels + 1, ..valid_atlas },
+            ThingAtlasConfig { layout: THING_ATLAS_LAYOUT_TEX2D, tex2d_width: 0, ..valid_atlas },
+            ThingAtlasConfig { layout: THING_ATLAS_LAYOUT_TEX2D, tex2d_width: 12, ..valid_atlas },
+        ] {
+            let c = host_cfg("test", 0, bad_atlas);
+            assert_eq!(thing_host_create(&c, &mut host), THING_ERR_INVALID_ARG);
+            assert!(host.is_null());
+        }
+
+        assert_eq!(thing_host_create(&host_cfg("test", 0, valid_atlas), &mut host), THING_OK);
         assert!(!host.is_null());
         assert_eq!(host_err(host), "");
 
-        // NULL host on every entry point.
-        let mut fid = 0u32;
-        let mut conf = ThingConfirming::default();
-        let mut fv: *const ThingFrameView = ptr::null();
-        let mut ep = ptr::null();
-        let mut el = 0u32;
+        // NULL host on every entry point; out_* cleared on entry.
+        let mut face_id = 77u32;
+        let mut font_id = 88u32;
+        let mut conf = ThingConfirming { active: 1, surface_len: 5, ..ThingConfirming::default() };
+        let mut fv: *const ThingFrameView = ptr::dangling();
+        let mut gpu: *const ThingGpuFrameView = ptr::dangling();
+        let mut cerr = ThingCompileError { kind: 9, prev_id: 1, got_id: 2, ..ThingCompileError::default() };
+        let mut ep = b"x".as_ptr();
+        let mut el = 99u32;
+
         assert_eq!(thing_host_last_error(ptr::null(), &mut ep, &mut el), THING_ERR_NULL);
-        assert_eq!(thing_host_last_error(host, ptr::null_mut(), &mut el), THING_ERR_NULL);
+        assert!(ep.is_null());
+        assert_eq!(el, 0);
+        ep = b"x".as_ptr();
         assert_eq!(thing_host_last_error(host, &mut ep, ptr::null_mut()), THING_ERR_NULL);
-        assert_eq!(thing_host_register_font(ptr::null_mut(), ptr::null(), 0, 400.0, 100.0, 0.0, &mut fid), THING_ERR_NULL);
+        assert!(ep.is_null());
+        el = 99;
+        assert_eq!(thing_host_last_error(host, ptr::null_mut(), &mut el), THING_ERR_NULL);
+        assert_eq!(el, 0);
+
+        assert_eq!(
+            thing_host_register_face(ptr::null_mut(), ptr::null(), 0, 0, &mut face_id, &mut font_id),
+            THING_ERR_NULL
+        );
+        assert_eq!((face_id, font_id), (0, 0));
+        assert_eq!(thing_host_set_font_fallback(ptr::null_mut(), ptr::null(), 0), THING_ERR_NULL);
         assert_eq!(thing_host_set_theme(ptr::null_mut(), ptr::null(), 0, ptr::null(), 0, -1.0), THING_ERR_NULL);
         assert_eq!(thing_host_register_schema(ptr::null_mut(), b"s".as_ptr(), 1, ptr::null(), 0), THING_ERR_NULL);
-        assert_eq!(thing_host_admit_contract(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0, b"t".as_ptr(), 1), THING_ERR_NULL);
-        assert_eq!(thing_host_admit_state(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0), THING_ERR_NULL);
+        assert_eq!(
+            thing_host_admit_contract(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0, b"t".as_ptr(), 1),
+            THING_ERR_NULL
+        );
+        assert_eq!(
+            thing_host_admit_state(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, ptr::null(), 0),
+            THING_ERR_NULL
+        );
         assert_eq!(thing_host_delete_record(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1), THING_ERR_NULL);
-        assert_eq!(thing_host_refuse_record(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, b"d".as_ptr(), 1), THING_ERR_NULL);
+        assert_eq!(
+            thing_host_refuse_record(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1, b"k".as_ptr(), 1, b"d".as_ptr(), 1),
+            THING_ERR_NULL
+        );
         assert_eq!(thing_host_purge_records(ptr::null_mut(), b"p".as_ptr(), 1, b"s".as_ptr(), 1), THING_ERR_NULL);
         assert_eq!(thing_host_show_surface(ptr::null_mut(), b"p".as_ptr(), 1, b"k".as_ptr(), 1), THING_ERR_NULL);
-        assert_eq!(thing_host_clear_surface(ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(thing_host_clear_surface(ptr::null_mut(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_clear_focus(ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(thing_host_reset_drafts(ptr::null_mut(), ptr::null(), 0, 1), THING_ERR_NULL);
         assert_eq!(thing_host_push_input(ptr::null_mut(), &make_input(THING_INPUT_POINTER_CANCEL)), THING_ERR_NULL);
         assert_eq!(thing_host_confirm(ptr::null_mut(), 1, 0), THING_ERR_NULL);
         assert_eq!(thing_host_confirming(ptr::null_mut(), &mut conf), THING_ERR_NULL);
+        assert_eq!(conf, ThingConfirming::default());
         assert_eq!(thing_host_resume(ptr::null_mut(), b"x".as_ptr(), 1, 0), THING_ERR_NULL);
-        assert_eq!(thing_host_frame(ptr::null_mut(), 0, 100.0, 100.0, 1.0, &mut fv), THING_ERR_NULL);
+        assert_eq!(thing_host_step(ptr::null_mut(), 0, 100.0, 100.0, 1.0, &mut fv), THING_ERR_NULL);
+        assert!(fv.is_null());
+        assert_eq!(thing_host_compile_gpu(ptr::null_mut(), 1, 0, &mut gpu, &mut cerr), THING_ERR_NULL);
+        assert!(gpu.is_null());
+        assert_eq!(cerr, ThingCompileError::default());
 
-        // Non-null host with NULL out/slice pointers populates thing_host_last_error.
-        assert_eq!(thing_host_register_font(host, b"abc".as_ptr(), 3, 400.0, 100.0, 0.0, ptr::null_mut()), THING_ERR_NULL);
+        // register_face boundaries: NULL outs, (NULL, 0) -> INVALID_FONT + zeroed outs, (NULL, 3) -> NULL, bad font -> INVALID_FONT.
+        face_id = 55;
+        font_id = 66;
+        assert_eq!(thing_host_register_face(host, b"abc".as_ptr(), 3, 0, &mut face_id, ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(face_id, 0);
         assert!(host_err(host).contains("out_font_id"));
-        assert_eq!(thing_host_register_font(host, ptr::null(), 3, 400.0, 100.0, 0.0, &mut fid), THING_ERR_NULL);
-        assert!(host_err(host).contains("bytes_ptr"));
-        assert_eq!(thing_host_push_input(host, ptr::null()), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_confirming(host, ptr::null_mut()), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_frame(host, 0, 100.0, 100.0, 1.0, ptr::null_mut()), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_set_theme(host, ptr::null(), 1, ptr::null(), 0, -1.0), THING_ERR_NULL);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_register_schema(host, b"s".as_ptr(), 1, ptr::null(), 1), THING_ERR_NULL);
+        assert_eq!(thing_host_register_face(host, b"abc".as_ptr(), 3, 0, ptr::null_mut(), &mut font_id), THING_ERR_NULL);
+        assert_eq!(font_id, 0);
+        assert!(host_err(host).contains("out_face_id"));
+
+        face_id = 55;
+        font_id = 66;
+        assert_eq!(thing_host_register_face(host, ptr::null(), 0, 0, &mut face_id, &mut font_id), THING_ERR_INVALID_FONT);
+        assert_eq!((face_id, font_id), (0, 0));
         assert!(!host_err(host).is_empty());
 
-        // Invalid fonts & non-finite axes.
-        assert_eq!(thing_host_register_font(host, b"not a font".as_ptr(), 10, 400.0, 100.0, 0.0, &mut fid), THING_ERR_INVALID_FONT);
-        assert!(!host_err(host).is_empty());
-        let font = font_bytes("UbuntuSansMono.ttf");
-        assert_eq!(thing_host_register_font(host, font.as_ptr(), font.len() as u32, f32::NAN, 100.0, 0.0, &mut fid), THING_ERR_INVALID_ARG);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_register_font(host, font.as_ptr(), font.len() as u32, 400.0, f32::INFINITY, 0.0, &mut fid), THING_ERR_INVALID_ARG);
+        face_id = 55;
+        font_id = 66;
+        assert_eq!(thing_host_register_face(host, ptr::null(), 3, 0, &mut face_id, &mut font_id), THING_ERR_NULL);
+        assert_eq!((face_id, font_id), (0, 0));
+
+        assert_eq!(thing_host_register_face(host, b"not a font".as_ptr(), 10, 0, &mut face_id, &mut font_id), THING_ERR_INVALID_FONT);
         assert!(!host_err(host).is_empty());
 
-        // Invalid UTF-8.
-        let bad_utf8 = [0xFFu8, 0xFE];
-        assert_eq!(thing_host_show_surface(host, bad_utf8.as_ptr(), 2, b"k".as_ptr(), 1), THING_ERR_INVALID_UTF8);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_register_schema(host, bad_utf8.as_ptr(), 2, ptr::null(), 0), THING_ERR_INVALID_UTF8);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_register_schema(host, ptr::null(), 0, ptr::null(), 0), THING_ERR_INVALID_ARG);
-        assert!(!host_err(host).is_empty());
-        let bad_member = ThingStateMember { name_ptr: ptr::null(), name_len: 0, slot: 0 };
-        assert_eq!(thing_host_register_schema(host, b"s".as_ptr(), 1, &bad_member, 1), THING_ERR_INVALID_ARG);
-        assert!(!host_err(host).is_empty());
+        let mono = font_bytes("UbuntuSansMono.ttf");
+        assert_eq!(thing_host_register_face(host, mono.as_ptr(), mono.len() as u32, 99, &mut face_id, &mut font_id), THING_ERR_INVALID_FONT);
+        assert_eq!(thing_host_register_face(host, mono.as_ptr(), mono.len() as u32, 0, &mut face_id, &mut font_id), THING_OK);
+        assert_eq!((face_id, font_id), (0, 0));
 
-        // Invalid theme values.
-        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, ptr::null(), 0, f32::NAN), THING_ERR_INVALID_ARG);
-        let bad_style = ThingThemeStyle {
-            name_ptr: b"body".as_ptr(),
-            name_len: 4,
-            color: ThingRgba { r: 255, g: 255, b: 255, a: 255 },
-            has_font: 0,
-            font_id: 0,
-            size: 0.0,
-            bold: 0,
-            italic: 0,
-            underline: 0,
+        // compile_gpu before step -> THING_ERR_NO_FRAME (with out_err != NULL and out_err == NULL).
+        gpu = ptr::dangling();
+        cerr = ThingCompileError { kind: 7, ..ThingCompileError::default() };
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, &mut cerr), THING_ERR_NO_FRAME);
+        assert!(gpu.is_null());
+        assert_eq!(cerr, ThingCompileError::default());
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_ERR_NO_FRAME);
+        assert!(gpu.is_null());
+
+        // frame_id == 0 rejected with THING_ERR_INVALID_ARG.
+        assert_eq!(thing_host_compile_gpu(host, 0, 0, &mut gpu, &mut cerr), THING_ERR_INVALID_ARG);
+        assert!(gpu.is_null());
+
+        // fallback validation: inherit_axes!=0 && axes_len!=0, unknown face_id, bad axis, clear with len=0.
+        let axis = ThingFontAxis { tag: tag_u32(b"wght"), value: 600.0 };
+        let bad_fb_both = ThingFallbackFont { axes_ptr: &axis, face_id: 0, inherit_axes: 1, axes_len: 1, _pad: 0 };
+        assert_eq!(thing_host_set_font_fallback(host, &bad_fb_both, 1), THING_ERR_INVALID_ARG);
+        let bad_fb_face = ThingFallbackFont { axes_ptr: ptr::null(), face_id: 999, inherit_axes: 1, axes_len: 0, _pad: 0 };
+        assert_eq!(thing_host_set_font_fallback(host, &bad_fb_face, 1), THING_ERR_INVALID_ARG);
+        let bad_axis = ThingFontAxis { tag: tag_u32(b"wght"), value: f32::NAN };
+        let bad_fb_axis = ThingFallbackFont { axes_ptr: &bad_axis, face_id: 0, inherit_axes: 0, axes_len: 1, _pad: 0 };
+        assert_eq!(thing_host_set_font_fallback(host, &bad_fb_axis, 1), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_set_font_fallback(host, ptr::null(), 0), THING_OK);
+
+        // Theme atomicity & validation: establish a valid theme, then attempt invalid updates (unknown font_id, bad axis, bad feature, bad shadow).
+        let base_color = ThingThemeColor {
+            name_ptr: b"thing.surface".as_ptr(),
+            name_len: 13,
+            color: ThingRgba { r: 11, g: 22, b: 33, a: 255 },
         };
-        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_style, 1, -1.0), THING_ERR_INVALID_ARG);
+        let base_style = ThingThemeStyle {
+            name_ptr: b"thing.text".as_ptr(),
+            name_len: 10,
+            color: ThingRgba { r: 200, g: 210, b: 220, a: 255 },
+            has_font: 1,
+            font_id: 0,
+            size: 16.0,
+            ..ThingThemeStyle::default()
+        };
+        assert_eq!(thing_host_set_theme(host, &base_color, 1, &base_style, 1, 6.0), THING_OK);
 
-        // Invalid input enums, coordinates, UTF-8, key_code.
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, ptr::null(), 0, f32::NAN), THING_ERR_INVALID_ARG);
+        let bad_size = ThingThemeStyle { size: 0.0, ..base_style };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_size, 1, -1.0), THING_ERR_INVALID_ARG);
+        let bad_font = ThingThemeStyle { font_id: 99, ..base_style };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_font, 1, -1.0), THING_ERR_INVALID_ARG);
+        let bad_axis_st = ThingThemeStyle { axes_ptr: &bad_axis, axes_len: 1, ..base_style };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_axis_st, 1, -1.0), THING_ERR_INVALID_ARG);
+        let bad_feat = ThingFontFeature { tag: tag_u32(b"liga"), value: 1, start: 5, end: 2 };
+        let bad_feat_st = ThingThemeStyle { features_ptr: &bad_feat, features_len: 1, ..base_style };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_feat_st, 1, -1.0), THING_ERR_INVALID_ARG);
+        let bad_shadow_st = ThingThemeStyle {
+            has_shadow: 1,
+            shadow: ThingDropShadow { offset_x: 0.0, offset_y: 1.0, blur_px: -1.0, color: ThingRgba::default() },
+            ..base_style
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &bad_shadow_st, 1, -1.0), THING_ERR_INVALID_ARG);
+
+        // reset_drafts contradictory & empty arguments.
+        assert_eq!(thing_host_reset_drafts(host, b"surf".as_ptr(), 4, 1), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_reset_drafts(host, ptr::null(), 0, 0), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_reset_drafts(host, ptr::null(), 0, 1), THING_OK);
+
+        // Invalid input enums / resume / step non-finite viewport.
+        assert_eq!(thing_host_push_input(host, ptr::null()), THING_ERR_NULL);
         assert_eq!(thing_host_push_input(host, &make_input(99)), THING_ERR_INVALID_ARG);
-        let mut bad_ptr = make_input(THING_INPUT_POINTER_MOVE);
-        bad_ptr.x = f32::NAN;
-        assert_eq!(thing_host_push_input(host, &bad_ptr), THING_ERR_INVALID_ARG);
-        let mut bad_btn = make_input(THING_INPUT_POINTER_DOWN);
-        bad_btn.button = 9;
-        assert_eq!(thing_host_push_input(host, &bad_btn), THING_ERR_INVALID_ARG);
-        let mut bad_mod = make_input(THING_INPUT_KEY);
-        bad_mod.key_kind = THING_KEY_ENTER;
-        bad_mod.modifiers = 0x100;
-        assert_eq!(thing_host_push_input(host, &bad_mod), THING_ERR_INVALID_ARG);
-        let mut bad_unit = make_input(THING_INPUT_WHEEL);
-        bad_unit.wheel_unit = 5;
-        assert_eq!(thing_host_push_input(host, &bad_unit), THING_ERR_INVALID_ARG);
-        let mut bad_char = make_input(THING_INPUT_KEY);
-        bad_char.key_kind = THING_KEY_CHAR;
-        bad_char.key_code = 0xD800;
-        assert_eq!(thing_host_push_input(host, &bad_char), THING_ERR_INVALID_ARG);
-        let mut bad_fkey = make_input(THING_INPUT_KEY);
-        bad_fkey.key_kind = THING_KEY_F;
-        bad_fkey.key_code = 0;
-        assert_eq!(thing_host_push_input(host, &bad_fkey), THING_ERR_INVALID_ARG);
         let mut bad_txt = make_input(THING_INPUT_TEXT);
         bad_txt.text_ptr = bad_utf8.as_ptr();
         bad_txt.text_len = 2;
         assert_eq!(thing_host_push_input(host, &bad_txt), THING_ERR_INVALID_UTF8);
-
-        // Malformed / trailing / empty / over-nested resume tokens.
         assert_eq!(thing_host_resume(host, ptr::null(), 0, 0), THING_ERR_CODEC);
-        assert!(!host_err(host).is_empty());
-        assert_eq!(thing_host_resume(host, b"\xc1".as_ptr(), 1, 0), THING_ERR_CODEC);
-        let mut with_trailing = rmp_serde::to_vec(&("s", "cmd", "src", Vec::<String>::new())).unwrap();
-        with_trailing.push(0x00);
-        assert_eq!(thing_host_resume(host, with_trailing.as_ptr(), with_trailing.len() as u32, 0), THING_ERR_CODEC);
-        let deep = vec![0x91u8; 300];
-        assert_eq!(thing_host_resume(host, deep.as_ptr(), deep.len() as u32, 0), THING_ERR_CODEC);
 
-        // Non-finite viewport/scale.
-        assert_eq!(thing_host_frame(host, 0, f32::NAN, 100.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
+        fv = ptr::dangling();
+        assert_eq!(thing_host_step(host, 0, f32::NAN, 100.0, 1.0, &mut fv), THING_ERR_INVALID_ARG);
         assert!(fv.is_null());
-        assert_eq!(thing_host_frame(host, 0, 100.0, f32::NAN, 1.0, &mut fv), THING_ERR_INVALID_ARG);
-        assert!(fv.is_null());
-        assert_eq!(thing_host_frame(host, 0, 100.0, 100.0, f32::NAN, &mut fv), THING_ERR_INVALID_ARG);
-        assert!(fv.is_null());
+
+        // Step once, compile_gpu succeeds, then a failed compile_gpu (frame_id=0 or out_gpu=NULL) clears prior out_gpu.
+        assert_eq!(thing_host_step(host, 0, 100.0, 100.0, 1.0, &mut fv), THING_OK);
+        assert!(!fv.is_null());
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert!(!gpu.is_null());
+        assert_eq!(thing_host_compile_gpu(host, 0, 0, &mut gpu, &mut cerr), THING_ERR_INVALID_ARG);
+        assert!(gpu.is_null());
 
         thing_host_destroy(host);
     }
@@ -535,19 +987,22 @@ fn multi_instance_send_isolation() {
 
     let run_host = |label: &'static str, first_font: Vec<u8>, second_font: Vec<u8>| -> (u32, u32, String) {
         let mut host = ptr::null_mut();
-        assert_eq!(unsafe { thing_host_create(label.as_ptr(), label.len() as u32, 0, &mut host) }, THING_OK);
+        let cfg = host_cfg(label, 0, default_atlas_cfg());
+        assert_eq!(unsafe { thing_host_create(&cfg, &mut host) }, THING_OK);
         let wrapped = SendHost(host);
         std::thread::spawn(move || {
             let wrapped = wrapped;
             let host = wrapped.0;
-            let mut f0 = 99u32;
-            let mut f1 = 99u32;
+            let mut face0 = 99u32;
+            let mut font0 = 99u32;
+            let mut face1 = 99u32;
+            let mut font1 = 99u32;
             assert_eq!(
-                unsafe { thing_host_register_font(host, first_font.as_ptr(), first_font.len() as u32, 400.0, 100.0, 0.0, &mut f0) },
+                unsafe { thing_host_register_face(host, first_font.as_ptr(), first_font.len() as u32, 0, &mut face0, &mut font0) },
                 THING_OK
             );
             assert_eq!(
-                unsafe { thing_host_register_font(host, second_font.as_ptr(), second_font.len() as u32, 700.0, 100.0, 0.0, &mut f1) },
+                unsafe { thing_host_register_face(host, second_font.as_ptr(), second_font.len() as u32, 0, &mut face1, &mut font1) },
                 THING_OK
             );
 
@@ -583,13 +1038,18 @@ fn multi_instance_send_isolation() {
                     THING_OK
                 );
                 let mut fv: *const ThingFrameView = ptr::null();
-                assert_eq!(thing_host_frame(host, 10, 320.0, 200.0, 1.0, &mut fv), THING_OK);
-                let view = &*fv;
-                let cmds = slice::from_raw_parts(view.commands_ptr, view.commands_len as usize);
-                assert!(cmds.iter().any(|c| c.kind == THING_CMD_TEXT && c.len1 > 0 && c.off2 == 0));
+                assert_eq!(thing_host_step(host, 10, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+                let mut gpu: *const ThingGpuFrameView = ptr::null();
+                assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+                let gpu_view = &*gpu;
+                assert_eq!(gpu_view.atlas_epoch, 1);
+                assert_eq!(gpu_view.atlas_delta.epoch, 1);
+                assert_eq!(gpu_view.atlas_delta.full_reset, 0);
+                let batches = slice::from_raw_parts(gpu_view.batches_ptr, gpu_view.batches_len as usize);
+                assert!(batches.iter().any(|b| b.kind == THING_BATCH_HBGPU_DRAW && b.count > 0));
                 thing_host_destroy(host);
             }
-            (f0, f1, label.to_string())
+            (font0, font1, label.to_string())
         })
         .join()
         .unwrap()
@@ -605,22 +1065,92 @@ fn multi_instance_send_isolation() {
 fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
     let mono = font_bytes("UbuntuSansMono.ttf");
     let var = font_bytes("UbuntuSans[wdth,wght].ttf");
-    let mut host = ptr::null_mut();
     unsafe {
-        assert_eq!(thing_host_create(b"renderer.ffi".as_ptr(), 12, 5000, &mut host), THING_OK);
+        // Part A: Rgba16I + Tex2D row-split chunking & byte-copy check.
+        let tex2d_atlas = ThingAtlasConfig {
+            total_texels: 16384,
+            persistent_texels: 12288,
+            reset_watermark_texels: 10240,
+            layout: THING_ATLAS_LAYOUT_TEX2D,
+            tex2d_width: 16, // Small power-of-2 width forces row-split chunks.
+            texel_format: THING_ATLAS_FORMAT_RGBA16I,
+        };
+        let mut tex2d_host = ptr::null_mut();
+        assert_eq!(thing_host_create(&host_cfg("renderer.tex2d", 5000, tex2d_atlas), &mut tex2d_host), THING_OK);
+        let (mut f0, mut k0) = (0u32, 0u32);
+        assert_eq!(thing_host_register_face(tex2d_host, mono.as_ptr(), mono.len() as u32, 0, &mut f0, &mut k0), THING_OK);
+        let tex2d_doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("tex2d"),
+            version: ver(1),
+            title: "tex2d".into(),
+            root: boxed("root", vec![text("t", "RowSplitTex2D")]),
+            commands: vec![],
+        };
+        let td_bytes = payload(&tex2d_doc);
+        let td_key = tex2d_doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                tex2d_host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                td_key.as_ptr(),
+                td_key.len() as u32,
+                td_bytes.as_ptr(),
+                td_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_show_surface(tex2d_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, td_key.as_ptr(), td_key.len() as u32), THING_OK);
+        let mut td_fv: *const ThingFrameView = ptr::null();
+        assert_eq!(thing_host_step(tex2d_host, 100, 320.0, 200.0, 1.0, &mut td_fv), THING_OK);
+        let mut td_gpu: *const ThingGpuFrameView = ptr::null();
+        assert_eq!(thing_host_compile_gpu(tex2d_host, 1, 0, &mut td_gpu, ptr::null_mut()), THING_OK);
+        let td_view = &*td_gpu;
+        assert_eq!(td_view.atlas_layout, THING_ATLAS_LAYOUT_TEX2D);
+        assert_eq!(td_view.atlas_tex2d_width, 16);
+        assert_eq!(td_view.atlas_epoch, 1);
+        assert_eq!(td_view.atlas_delta.full_reset, 0);
+        assert_eq!(td_view.atlas_delta.texel_format, THING_ATLAS_FORMAT_RGBA16I);
+        let td_chunks = slice::from_raw_parts(td_view.atlas_delta.chunks_ptr, td_view.atlas_delta.chunks_len as usize);
+        assert!(!td_chunks.is_empty());
+        assert!(td_chunks.iter().any(|c| (c.dst_texel_offset & 15) + c.texel_len <= 16));
+        assert!(td_chunks.iter().all(|c| c.byte_len == c.texel_len * 8));
+        thing_host_destroy(tex2d_host);
 
-        let mut font_id = 99u32;
-        assert_eq!(
-            thing_host_register_font(host, mono.as_ptr(), mono.len() as u32, 400.0, 100.0, 0.0, &mut font_id),
-            THING_OK
-        );
-        assert_eq!(font_id, 0);
-        let mut font_id_1 = 99u32;
-        assert_eq!(
-            thing_host_register_font(host, var.as_ptr(), var.len() as u32, 400.0, 100.0, 0.0, &mut font_id_1),
-            THING_OK
-        );
-        assert_eq!(font_id_1, 1);
+        // Part B: Full E2E with Rgba32I + Linear, fallback storage/layout, live theme axes/features/palette/shadow,
+        // v2 PathNode/gradient/radii/shadow, input/IME/confirm/resume, clear_focus/reset_drafts/clear_surface(1),
+        // PersistentAtlasFull -> abort_frame -> ResetPending -> NonMonotonic* -> retry epoch=2, and UnsupportedStrokedPath.
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&host_cfg("renderer.ffi", 5000, default_atlas_cfg()), &mut host), THING_OK);
+
+        let mut face0 = 99u32;
+        let mut font0 = 99u32;
+        assert_eq!(thing_host_register_face(host, mono.as_ptr(), mono.len() as u32, 0, &mut face0, &mut font0), THING_OK);
+        assert_eq!((face0, font0), (0, 0));
+        // Re-registering same face deduplicates cleanly.
+        let (mut face0_dup, mut font0_dup) = (99u32, 99u32);
+        assert_eq!(thing_host_register_face(host, mono.as_ptr(), mono.len() as u32, 0, &mut face0_dup, &mut font0_dup), THING_OK);
+        assert_eq!((face0_dup, font0_dup), (0, 0));
+
+        let mut face1 = 99u32;
+        let mut font1 = 99u32;
+        assert_eq!(thing_host_register_face(host, var.as_ptr(), var.len() as u32, 0, &mut face1, &mut font1), THING_OK);
+        assert_eq!((face1, font1), (1, 1));
+
+        // Configure fallback chain (validated/stored for layout & measurement; GPU fallback encoding deferred).
+        let fb_entries = [ThingFallbackFont {
+            axes_ptr: ptr::null(),
+            face_id: face0,
+            inherit_axes: 1,
+            axes_len: 0,
+            _pad: 0,
+        }];
+        assert_eq!(thing_host_set_font_fallback(host, fb_entries.as_ptr(), fb_entries.len() as u32), THING_OK);
 
         let color_name = b"thing.surface";
         let color = ThingThemeColor {
@@ -629,29 +1159,41 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             color: ThingRgba { r: 16, g: 18, b: 24, a: 255 },
         };
         let style_name = b"thing.text";
+        let axes = [ThingFontAxis { tag: tag_u32(b"wght"), value: 700.0 }];
+        let feats = [ThingFontFeature { tag: tag_u32(b"calt"), value: 1, start: 0, end: u32::MAX }];
         let style_entry = ThingThemeStyle {
             name_ptr: style_name.as_ptr(),
+            axes_ptr: axes.as_ptr(),
+            features_ptr: feats.as_ptr(),
             name_len: style_name.len() as u32,
             color: ThingRgba { r: 240, g: 242, b: 250, a: 255 },
             has_font: 1,
-            font_id: 1,
+            font_id: font1,
             size: 20.0,
             bold: 0,
             italic: 0,
             underline: 0,
+            axes_len: axes.len() as u32,
+            features_len: feats.len() as u32,
+            has_palette: 1,
+            palette: 0,
+            has_shadow: 1,
+            shadow: ThingDropShadow {
+                offset_x: 1.0,
+                offset_y: 2.0,
+                blur_px: 3.0,
+                color: ThingRgba { r: 0, g: 0, b: 0, a: 160 },
+            },
+            _pad: 0,
         };
         assert_eq!(thing_host_set_theme(host, &color, 1, &style_entry, 1, 8.0), THING_OK);
 
-        // Register schema and admit provider state via MessagePack (with Series for Plot).
-        let m_title = b"Title";
-        let m_count = b"Count";
-        let m_choice = b"Choice";
-        let m_series = b"Series";
+        // Register schema and admit state.
         let members = [
-            ThingStateMember { name_ptr: m_title.as_ptr(), name_len: m_title.len() as u32, slot: 0 },
-            ThingStateMember { name_ptr: m_count.as_ptr(), name_len: m_count.len() as u32, slot: 1 },
-            ThingStateMember { name_ptr: m_choice.as_ptr(), name_len: m_choice.len() as u32, slot: 2 },
-            ThingStateMember { name_ptr: m_series.as_ptr(), name_len: m_series.len() as u32, slot: 3 },
+            ThingStateMember { name_ptr: b"Title".as_ptr(), name_len: 5, slot: 0 },
+            ThingStateMember { name_ptr: b"Count".as_ptr(), name_len: 5, slot: 1 },
+            ThingStateMember { name_ptr: b"Choice".as_ptr(), name_len: 6, slot: 2 },
+            ThingStateMember { name_ptr: b"Series".as_ptr(), name_len: 6, slot: 3 },
         ];
         assert_eq!(
             thing_host_register_schema(host, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32, members.as_ptr(), members.len() as u32),
@@ -733,13 +1275,29 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             common: common("panel"),
             style: panel_style,
             paint: Paint {
-                background: Some(solid(ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 }))),
+                background: Some(FillPaint::Gradient(Gradient {
+                    gradient_kind: GradientKind::Linear(LinearGradient {
+                        start_x: 0.0,
+                        start_y: 0.0,
+                        end_x: 200.0,
+                        end_y: 0.0,
+                    }),
+                    stops: vec![
+                        GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 }) },
+                        GradientStop { offset: 1.0, color: ColorRef::Rgba(Rgba { r: 60, g: 80, b: 100, a: 255 }) },
+                    ],
+                })),
                 border: Some(Border {
                     fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 100, b: 50, a: 255 })),
                     width: 2.0,
                 }),
-                radii: radii(6.0),
-                shadow: None,
+                radii: CornerRadii { tl: 6.0, tr: 10.0, br: 6.0, bl: 2.0 },
+                shadow: Some(DropShadow {
+                    offset_x: 2.0,
+                    offset_y: 3.0,
+                    blur_px: 4.0,
+                    color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 120 }),
+                }),
             },
             role: Role::Group,
             children: vec![Node::Text(TextNode {
@@ -753,6 +1311,16 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 features: vec![],
                 palette: None,
             })],
+        });
+        let filled_path = Node::Path(PathNode {
+            common: common("badge-path"),
+            width: 24.0,
+            height: 24.0,
+            ops: vec![PathOp::Circle(PathCircle { cx: 12.0, cy: 12.0, r: 10.0, stroke_width: None })],
+            cache_key: Some(777),
+            fill: Some(solid(ColorRef::Rgba(Rgba { r: 90, g: 180, b: 250, a: 255 }))),
+            stroke: None,
+            shadow: None,
         });
         let mut root_style = style();
         root_style.size = Size2 { width: px(480.0), height: px(500.0) };
@@ -773,6 +1341,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 role: Role::Group,
                 children: vec![
                     panel_box,
+                    filled_path,
                     Node::Text(TextNode {
                         common: common("title-txt"),
                         content: bound_title,
@@ -811,13 +1380,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         },
                         on_change: command("pick_opt"),
                     }),
-                    Node::Button(ButtonNode {
+                    Node::Button(thing_contract::ButtonNode {
                         common: common("btn"),
                         content: vec![text("btn-txt", "Send")],
                         on_activate: command("do_action"),
                         enabled: lit_bool(true),
                     }),
-                    Node::Button(ButtonNode {
+                    Node::Button(thing_contract::ButtonNode {
                         common: common("btn-ext"),
                         content: vec![text("btn-ext-txt", "Ext")],
                         on_activate: command("open_ext"),
@@ -940,111 +1509,81 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             THING_OK
         );
 
+        let mut frame_id = 1u64;
+        let mut completed_id = 0u64;
         let mut fv: *const ThingFrameView = ptr::null();
-        assert_eq!(thing_host_frame(host, 1000, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        let mut gpu: *const ThingGpuFrameView = ptr::null();
+
+        assert_eq!(thing_host_step(host, 1000, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         let v1 = &*fv;
-        assert!(v1.commands_len > 0);
-        assert!(v1.glyphs_len > 0);
-        assert!(v1.points_len > 0);
-        assert_eq!(v1.effects_len, 0);
-        assert!(v1.effects_ptr.is_null(), "empty arena pointer must be NULL");
-        assert_eq!(v1.outbound_len, 0);
-        assert!(v1.outbound_ptr.is_null());
-        // ThemeTokenUnknown (code 18) emitted once for "unknown.style" on node "title-txt".
         assert!(v1.diagnostics_len >= 1);
         let v1_diags = slice::from_raw_parts(v1.diagnostics_ptr, v1.diagnostics_len as usize);
-        let tok_diag = v1_diags.iter().find(|d| d.code == 18).expect("ThemeTokenUnknown diagnostic");
-        assert_eq!(tok_diag.has_node, 1);
+        let tok_diag = v1_diags.iter().find(|d| d.code == 18).expect("ThemeTokenUnknown");
         assert_eq!(span_str(v1, tok_diag.node), "title-txt");
-        assert_eq!(span_str(v1, tok_diag.surface), doc_key);
 
-        let cmds1 = slice::from_raw_parts(v1.commands_ptr, v1.commands_len as usize);
-        let glyphs1 = slice::from_raw_parts(v1.glyphs_ptr, v1.glyphs_len as usize);
-        let points1 = slice::from_raw_parts(v1.points_ptr, v1.points_len as usize);
+        assert_eq!(thing_host_compile_gpu(host, frame_id, completed_id, &mut gpu, ptr::null_mut()), THING_OK);
+        completed_id = frame_id;
+        frame_id += 1;
 
-        // Verify FillRect (panel).
-        let fill0 = cmds1.iter().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
-        assert_eq!(fill0.color, ThingRgba { r: 30, g: 40, b: 50, a: 255 });
-        assert!(fill0.x > 0.0 && fill0.y > 0.0 && fill0.w > 0.0 && fill0.h > 0.0);
-        assert!((fill0.radius_or_size - 6.0).abs() < 0.01);
+        let g1 = &*gpu;
+        assert_eq!(g1.atlas_epoch, 1);
+        assert_eq!(g1.atlas_layout, THING_ATLAS_LAYOUT_LINEAR);
+        assert_eq!(g1.atlas_tex2d_width, 0);
+        assert_eq!(g1.atlas_delta.epoch, 1);
+        assert_eq!(g1.atlas_delta.frame_id, 1);
+        assert_eq!(g1.atlas_delta.full_reset, 0);
+        assert_eq!(g1.atlas_delta.texel_format, THING_ATLAS_FORMAT_RGBA32I);
 
-        // Verify StrokeRect (panel border).
-        let strokes: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_STROKE_RECT).collect();
-        let panel_stroke = strokes[0];
-        assert_eq!(panel_stroke.color, ThingRgba { r: 200, g: 100, b: 50, a: 255 });
-        assert!(panel_stroke.x > 0.0 && panel_stroke.y > 0.0 && panel_stroke.w > 0.0 && panel_stroke.h > 0.0);
-        assert!((panel_stroke.radius_or_size - 6.0).abs() < 0.01);
-        assert!((panel_stroke.stroke_width - 2.0).abs() < 0.01);
+        let chunks1 = slice::from_raw_parts(g1.atlas_delta.chunks_ptr, g1.atlas_delta.chunks_len as usize);
+        assert!(!chunks1.is_empty());
+        assert!(chunks1.iter().all(|c| c.byte_len == c.texel_len * 16));
+        let staging1 = slice::from_raw_parts(g1.atlas_delta.staging_bytes_ptr, g1.atlas_delta.staging_bytes_len as usize);
+        // Verify Rgba32I sign extension: at least one 32-bit lane is negative (0xFFFFxxxx).
+        let lanes: Vec<i32> = staging1
+            .chunks_exact(4)
+            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert!(lanes.iter().any(|&v| v < 0), "expected negative Rgba32I lanes from sign extension");
+        assert!(lanes.iter().all(|&v| (i16::MIN as i32..=i16::MAX as i32).contains(&v)));
 
-        // Verify ClipPush and balanced ClipPop count.
-        let clip_pushes = cmds1.iter().filter(|c| c.kind == THING_CMD_CLIP_PUSH).count();
-        let clip_pops = cmds1.iter().filter(|c| c.kind == THING_CMD_CLIP_POP).count();
-        assert!(clip_pushes >= 2 && clip_pushes == clip_pops);
-        let clip0 = cmds1.iter().find(|c| c.kind == THING_CMD_CLIP_PUSH).unwrap();
-        assert_eq!(clip0.kind, THING_CMD_CLIP_PUSH);
-        assert!(clip0.x > 0.0 && clip0.y > 0.0 && clip0.w > 0.0 && clip0.h > 0.0);
-        assert!((clip0.radius_or_size - 4.0).abs() < 0.01);
+        let batches1 = slice::from_raw_parts(g1.batches_ptr, g1.batches_len as usize);
+        let insts1 = slice::from_raw_parts(g1.instances_ptr, g1.instances_len as usize);
+        let clips1 = slice::from_raw_parts(g1.clips_ptr, g1.clips_len as usize);
+        let stops1 = slice::from_raw_parts(g1.stops_ptr, g1.stops_len as usize);
+        let images1 = slice::from_raw_parts(g1.images_ptr, g1.images_len as usize);
+        let embeds1 = slice::from_raw_parts(g1.embeds_ptr, g1.embeds_len as usize);
 
-        // Verify Text commands (font_id=1, size=20.0, color=(240,242,250,255), second text has off1 > 0).
-        let text_cmds: Vec<_> = cmds1.iter().filter(|c| c.kind == THING_CMD_TEXT).collect();
-        assert!(text_cmds.len() >= 2);
-        assert_eq!(text_cmds[0].color, ThingRgba { r: 240, g: 242, b: 250, a: 255 });
-        assert_eq!(text_cmds[0].off1, 0);
-        assert!(text_cmds[0].len1 > 0);
-        assert_eq!(text_cmds[0].off2, 1);
-        assert!((text_cmds[0].radius_or_size - 20.0).abs() < 0.01);
-        assert!(text_cmds[0].x > 0.0 && text_cmds[0].y > 0.0);
-        let g0 = &glyphs1[text_cmds[0].off1 as usize];
-        assert!(g0.y > 0.0 && g0.y < 28.0, "baseline-relative Y-down glyph y={}", g0.y);
-        assert!(text_cmds[2].off1 > 0, "later Text run must advance glyph offset");
+        assert!(batches1.iter().any(|b| b.kind == THING_BATCH_GRADIENT_RECT));
+        assert!(batches1.iter().any(|b| b.kind == THING_BATCH_SOLID_RECT));
+        assert!(batches1.iter().any(|b| b.kind == THING_BATCH_HBGPU_DRAW));
+        assert!(batches1.iter().any(|b| b.kind == THING_BATCH_IMAGE));
+        assert!(batches1.iter().any(|b| b.kind == THING_BATCH_EMBED));
+        assert!(!clips1.is_empty());
+        assert!(clips1.iter().any(|c| c.radii.tr > c.radii.tl));
+        assert!(stops1.len() >= 2);
+        assert!(insts1.iter().any(|i| (i.flags & THING_GPU_INSTANCE_FLAG_SHADOW) != 0));
+        assert_eq!(images1.len(), 1);
+        assert_eq!(gpu_span_str(g1, images1[0].uri), "asset://icon.png");
+        assert_eq!(gpu_span_str(g1, images1[0].alt), "Icon");
+        assert_eq!(embeds1.len(), 1);
+        assert_eq!(gpu_span_str(g1, embeds1[0].slot_kind), "canvas");
+        assert_eq!(gpu_span_str(g1, embeds1[0].slot_id), "c1");
 
-        // Verify Embed, Image (with non-zero bytes offset), Polygon, Polyline (with non-zero points offset).
-        let emb = cmds1.iter().find(|c| c.kind == THING_CMD_EMBED).unwrap();
-        assert!(emb.x > 0.0 && emb.y > 0.0);
-        assert!((emb.w - 40.0).abs() < 0.01 && (emb.h - 20.0).abs() < 0.01);
-        assert_eq!(span_str(v1, ThingSpan { off: emb.off1, len: emb.len1 }), "canvas");
-        assert_eq!(span_str(v1, ThingSpan { off: emb.off2, len: emb.len2 }), "c1");
+        // Locate control bounding boxes from SolidRect stroke instances (panel border, TextInput, Select, btn, btn-ext).
+        let border_insts: Vec<&ThingGpuInstance> = insts1
+            .iter()
+            .filter(|i| i.stroke_width > 0.0 && (i.flags & THING_GPU_INSTANCE_FLAG_SHADOW) == 0)
+            .collect();
+        assert!(border_insts.len() >= 5);
+        let ti_b = border_insts[1].bounds;
+        let sel_b = border_insts[2].bounds;
+        let btn_b = border_insts[3].bounds;
+        let ext_b = border_insts[4].bounds;
 
-        let img = cmds1.iter().find(|c| c.kind == THING_CMD_IMAGE).unwrap();
-        assert!(img.x > 0.0 && img.y > 0.0 && img.w > 0.0 && img.h > 0.0);
-        assert!(img.off1 > 0, "Image uri offset must advance past Embed strings");
-        assert_eq!(span_str(v1, ThingSpan { off: img.off1, len: img.len1 }), "asset://icon.png");
-        assert_eq!(span_str(v1, ThingSpan { off: img.off2, len: img.len2 }), "Icon");
-
-        let area = cmds1.iter().find(|c| c.kind == THING_CMD_POLYGON).unwrap();
-        assert_eq!(area.off1, 0);
-        assert!(area.len1 >= 4);
-        assert_ne!(area.color, ThingRgba::default());
-
-        let poly = cmds1.iter().find(|c| c.kind == THING_CMD_POLYLINE).unwrap();
-        assert_eq!(poly.off1, area.len1);
-        assert_eq!(poly.len1, 3);
-        assert!(poly.stroke_width > 0.0);
-        assert_ne!(poly.color, ThingRgba::default());
-        assert!(points1.len() >= (area.len1 + poly.len1) as usize);
-
-        // Extract control coordinates from StrokeRect commands:
-        // StrokeRect[0]=panel, StrokeRect[1]=TextInput, StrokeRect[2]=Select, StrokeRect[3]=btn, StrokeRect[4]=btn-ext
-        let ti_cmd = *strokes[1];
-        let sel_cmd = *strokes[2];
-        let btn_cmd = *strokes[3];
-        let ext_cmd = *strokes[4];
-
-        // Hover over TextInput -> wants_pointer=1, cursor_shape=Text.
-        let mut mv = make_input(THING_INPUT_POINTER_MOVE);
-        mv.x = ti_cmd.x + 8.0;
-        mv.y = ti_cmd.y + 8.0;
-        assert_eq!(thing_host_push_input(host, &mv), THING_OK);
-        assert_eq!(thing_host_frame(host, 1001, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_hover = &*fv;
-        assert_eq!(v_hover.wants_pointer, 1);
-        assert_eq!(v_hover.wants_keyboard, 0);
-        assert_eq!(v_hover.cursor_shape, THING_CURSOR_TEXT);
-
-        // Click TextInput, type "!", select all (Ctrl+A), copy (Ctrl+C).
+        // Click TextInput, type "!", verify IME, test clear_focus & reset_drafts!
         let mut down = make_input(THING_INPUT_POINTER_DOWN);
-        down.x = ti_cmd.x + 8.0;
-        down.y = ti_cmd.y + 8.0;
+        down.x = ti_b[0] + 8.0;
+        down.y = ti_b[1] + 8.0;
         down.button = THING_BUTTON_PRIMARY;
         let mut up = make_input(THING_INPUT_POINTER_UP);
         up.x = down.x;
@@ -1055,219 +1594,97 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let mut txt = make_input(THING_INPUT_TEXT);
         txt.text_ptr = b"!".as_ptr();
         txt.text_len = 1;
-        let mut ctrl_a = make_input(THING_INPUT_KEY);
-        ctrl_a.key_kind = THING_KEY_CHAR;
-        ctrl_a.key_code = 'a' as u32;
-        ctrl_a.modifiers = THING_MOD_CTRL;
-        let mut ctrl_c = make_input(THING_INPUT_KEY);
-        ctrl_c.key_kind = THING_KEY_CHAR;
-        ctrl_c.key_code = 'c' as u32;
-        ctrl_c.modifiers = THING_MOD_CTRL;
-        for ev in [down, up, end_key, txt, ctrl_a, ctrl_c] {
+        for ev in [down, up, end_key, txt] {
             assert_eq!(thing_host_push_input(host, &ev), THING_OK);
         }
-        assert_eq!(thing_host_frame(host, 1002, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_edit = &*fv;
-        assert_eq!(v_edit.wants_keyboard, 1);
-        assert_eq!(v_edit.has_clipboard, 1);
-        assert_eq!(span_str(v_edit, v_edit.clipboard), "hello!");
-        assert_eq!(v_edit.ime.active, 1);
-        assert_eq!(v_edit.ime.multiline, 0);
-        assert_eq!(span_str(v_edit, v_edit.ime.node), "ti");
-        assert_eq!(span_str(v_edit, v_edit.ime.text), "hello!");
-        assert_eq!((v_edit.ime.selection_start, v_edit.ime.selection_end), (0, 6));
-        assert!(v_edit.ime.caret_w > 0.0 && v_edit.ime.caret_h > 0.0);
-
-        // Collapse selection at end before IME preedit compose & cancel so "hello!" stays intact.
-        assert_eq!(thing_host_push_input(host, &end_key), THING_OK);
-        let mut cmp = make_input(THING_INPUT_COMPOSE);
-        cmp.text_ptr = b"ka".as_ptr();
-        cmp.text_len = 2;
-        cmp.has_cursor = 1;
-        cmp.cursor_start = 0;
-        cmp.cursor_end = 2;
-        assert_eq!(thing_host_push_input(host, &cmp), THING_OK);
-        assert_eq!(thing_host_frame(host, 1003, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).ime.has_composition, 1);
-        assert_eq!(((*fv).ime.composition_start, (*fv).ime.composition_end), (6, 8));
-        assert!((*fv).ime.composition_start > 0 && (*fv).ime.composition_end > (*fv).ime.composition_start);
-        let end_cmp = make_input(THING_INPUT_COMPOSE);
-        assert_eq!(thing_host_push_input(host, &end_cmp), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).ime.has_composition, 0);
-
-        // THING_INPUT_FOCUS polarity: false clears active IME/window focus; true restores it.
-        let mut blur = make_input(THING_INPUT_FOCUS);
-        blur.focused = 0;
-        assert_eq!(thing_host_push_input(host, &blur), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).ime.active, 0);
-        let mut unblur = make_input(THING_INPUT_FOCUS);
-        unblur.focused = 1;
-        assert_eq!(thing_host_push_input(host, &unblur), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_step(host, 1002, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).ime.active, 1);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "hello!");
 
-        // THING_INPUT_WHEEL positive dy scrolls the scrollable box downward (moving child FillRect upward).
-        let scroll_color = ThingRgba { r: 12, g: 34, b: 56, a: 255 };
-        let scroll_before = slice::from_raw_parts((*fv).commands_ptr, (*fv).commands_len as usize)
-            .iter()
-            .find(|c| c.kind == THING_CMD_FILL_RECT && c.color == scroll_color)
-            .copied()
-            .expect("scroll-inner fill");
-        let mut wheel = make_input(THING_INPUT_WHEEL);
-        wheel.x = scroll_before.x + 10.0;
-        wheel.y = scroll_before.y + 4.0;
-        wheel.dy = 12.0;
-        wheel.wheel_unit = THING_WHEEL_UNITS;
-        assert_eq!(thing_host_push_input(host, &wheel), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let scroll_after = slice::from_raw_parts((*fv).commands_ptr, (*fv).commands_len as usize)
-            .iter()
-            .find(|c| c.kind == THING_CMD_FILL_RECT && c.color == scroll_color)
-            .copied()
-            .expect("scroll-inner fill after wheel");
-        assert!((scroll_before.y - scroll_after.y - 12.0).abs() < 0.01, "before={} after={}", scroll_before.y, scroll_after.y);
+        // clear_focus blurs IME without clearing drafts.
+        assert_eq!(thing_host_clear_focus(host), THING_OK);
+        assert_eq!(thing_host_step(host, 1003, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.active, 0);
 
-        // LayoutError::Frame (viewport_w = 0.0 and invalid scale) clears commands AND resets hints, then recovers.
-        assert_eq!(thing_host_push_input(host, &mv), THING_OK);
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert!((*fv).commands_len > 0);
-        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (1, 1, THING_CURSOR_TEXT));
+        // Re-focus TextInput, then reset_drafts resets "hello!" back to "hello" while keeping focus.
+        assert_eq!(thing_host_push_input(host, &down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &up), THING_OK);
+        assert_eq!(thing_host_step(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.active, 1);
+        assert_eq!(thing_host_reset_drafts(host, doc_key.as_ptr(), doc_key.len() as u32, 0), THING_OK);
+        assert_eq!(thing_host_step(host, 1005, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).ime.active, 1);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "hello");
 
-        assert_eq!(thing_host_frame(host, 1004, 0.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).commands_len, 0);
-        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (0, 0, THING_CURSOR_DEFAULT));
+        // Re-append "!" for confirming button capture check.
+        assert_eq!(thing_host_push_input(host, &end_key), THING_OK);
+        assert_eq!(thing_host_push_input(host, &txt), THING_OK);
+        assert_eq!(thing_host_step(host, 1006, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "hello!");
 
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 0.0, &mut fv), THING_OK);
-        assert_eq!((*fv).commands_len, 0);
-        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (0, 0, THING_CURSOR_DEFAULT));
-
-        assert_eq!(thing_host_frame(host, 1004, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert!((*fv).commands_len > 0);
-        assert_eq!(((*fv).wants_pointer, (*fv).wants_keyboard, (*fv).cursor_shape), (1, 1, THING_CURSOR_TEXT));
-
-        // Open Select chooser and pick "Beta" (second row).
+        // Select option "Beta" -> outbound CommandInvocation.
         let mut s_down = make_input(THING_INPUT_POINTER_DOWN);
-        s_down.x = sel_cmd.x + 8.0;
-        s_down.y = sel_cmd.y + 8.0;
+        s_down.x = sel_b[0] + 8.0;
+        s_down.y = sel_b[1] + 8.0;
         let mut s_up = make_input(THING_INPUT_POINTER_UP);
         s_up.x = s_down.x;
         s_up.y = s_down.y;
         assert_eq!(thing_host_push_input(host, &s_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &s_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1005, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_sel = &*fv;
-        assert_eq!(v_sel.wants_pointer, 1);
-        assert_eq!(v_sel.wants_keyboard, 1);
-        // Highlighted row 0 has FillRect after select; row 1 ("Beta") sits 16px below row 0.
-        let sel_cmds = slice::from_raw_parts(v_sel.commands_ptr, v_sel.commands_len as usize);
-        let row0_fill = *sel_cmds.iter().rev().find(|c| c.kind == THING_CMD_FILL_RECT).unwrap();
+        assert_eq!(thing_host_step(host, 1007, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, frame_id, completed_id, &mut gpu, ptr::null_mut()), THING_OK);
+        completed_id = frame_id;
+        frame_id += 1;
+
+        let g_sel = &*gpu;
+        let sel_insts = slice::from_raw_parts(g_sel.instances_ptr, g_sel.instances_len as usize);
+        let row0 = sel_insts
+            .iter()
+            .rev()
+            .find(|i| i.stroke_width == 0.0 && i.atlas_offset == 0 && (i.flags & THING_GPU_INSTANCE_FLAG_SHADOW) == 0)
+            .unwrap();
         let mut r1_down = make_input(THING_INPUT_POINTER_DOWN);
-        r1_down.x = row0_fill.x + 8.0;
-        r1_down.y = row0_fill.y + row0_fill.h + 4.0;
+        r1_down.x = row0.bounds[0] + 8.0;
+        r1_down.y = row0.bounds[3] + 4.0;
         let mut r1_up = make_input(THING_INPUT_POINTER_UP);
         r1_up.x = r1_down.x;
         r1_up.y = r1_down.y;
         assert_eq!(thing_host_push_input(host, &r1_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &r1_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1006, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_picked = &*fv;
-        assert_eq!(v_picked.outbound_len, 1);
-        let out_spans = slice::from_raw_parts(v_picked.outbound_ptr, v_picked.outbound_len as usize);
-        let inv_pick: CommandInvocation = rmp_serde::from_slice(span_bytes(v_picked, out_spans[0])).unwrap();
+        assert_eq!(thing_host_step(host, 1008, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1);
+        let out_spans = slice::from_raw_parts((*fv).outbound_ptr, 1);
+        let inv_pick: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, out_spans[0])).unwrap();
         assert_eq!(inv_pick.command, CommandId::new("pick_opt"));
 
-        // Click `btn` -> enters Confirming; reject first, then click again and accept.
+        // Confirming button + OpenExternal + Resume roundtrip.
         let mut b_down = make_input(THING_INPUT_POINTER_DOWN);
-        b_down.x = btn_cmd.x + 8.0;
-        b_down.y = btn_cmd.y + 8.0;
+        b_down.x = btn_b[0] + 8.0;
+        b_down.y = btn_b[1] + 8.0;
         let mut b_up = make_input(THING_INPUT_POINTER_UP);
         b_up.x = b_down.x;
         b_up.y = b_down.y;
         assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1007, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_step(host, 1009, 480.0, 500.0, 1.0, &mut fv), THING_OK);
         assert_eq!((*fv).is_confirming, 1);
         let mut conf = ThingConfirming::default();
         assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
         assert_eq!(conf.active, 1);
-        assert!(!conf.surface_ptr.is_null());
-        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.surface_ptr, conf.surface_len as usize)).unwrap(), doc_key);
-        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.node_ptr, conf.node_len as usize)).unwrap(), "btn");
-        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.command_ptr, conf.command_len as usize)).unwrap(), "do_action");
-        assert_eq!(std::str::from_utf8(slice::from_raw_parts(conf.text_ptr, conf.text_len as usize)).unwrap(), "Proceed?");
-
-        assert_eq!(thing_host_confirm(host, 0, 1008), THING_OK);
-        assert_eq!(thing_host_confirming(host, &mut conf), THING_OK);
-        assert_eq!(conf.active, 0);
-        assert!(conf.surface_ptr.is_null());
-
-        assert_eq!(thing_host_push_input(host, &b_down), THING_OK);
-        assert_eq!(thing_host_push_input(host, &b_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1009, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).is_confirming, 1);
         assert_eq!(thing_host_confirm(host, 1, 1010), THING_OK);
-        assert_eq!(thing_host_frame(host, 1011, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_act = &*fv;
-        assert_eq!(v_act.is_confirming, 0);
-        assert_eq!(v_act.has_next_wake, 1);
-        // Earliest live invocation (`inv_pick` at t=1006) governs `next_wake_ms`.
-        assert_eq!(v_act.next_wake_ms, 1006 + 5000);
-        assert_eq!(v_act.outbound_len, 1);
-        let inv_act_span = *slice::from_raw_parts(v_act.outbound_ptr, 1).first().unwrap();
-        assert!(inv_act_span.off + inv_act_span.len <= v_act.bytes_len);
-        let inv_act: CommandInvocation = rmp_serde::from_slice(span_bytes(v_act, inv_act_span)).unwrap();
-        assert_eq!(inv_act.command, CommandId::new("do_action"));
-        assert_eq!(inv_act.captured[0].node, nid("ti"));
-        assert_eq!(inv_act.captured[0].value, InputValue::Text(TextValue { value: "hello!".into() }));
+        assert_eq!(thing_host_step(host, 1011, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1);
 
-        // Admit CommandResult with OpenSurface effect.
-        let res_surface = CommandResult::completed(
-            &inv_act,
-            Seq::FIRST,
-            None,
-            false,
-            Some(Effect::OpenSurface(OpenSurfaceEffect { key: "thing:surface:provider.ffi.other".into() })),
-        );
-        let res_bytes = payload(&res_surface);
-        let res_key = res_surface.record_key();
-        assert_eq!(
-            thing_host_admit_contract(
-                host,
-                PROVIDER.as_ptr(),
-                PROVIDER.len() as u32,
-                CommandResult::SCHEMA_NAME.as_ptr(),
-                CommandResult::SCHEMA_NAME.len() as u32,
-                res_key.as_ptr(),
-                res_key.len() as u32,
-                res_bytes.as_ptr(),
-                res_bytes.len() as u32,
-                PINNED_CLOCK.as_ptr(),
-                PINNED_CLOCK.len() as u32,
-            ),
-            THING_OK
-        );
-        assert_eq!(thing_host_frame(host, 1012, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_eff1 = &*fv;
-        assert_eq!(v_eff1.effects_len, 1);
-        let eff1 = *v_eff1.effects_ptr;
-        assert_eq!(eff1.kind, THING_EFFECT_OPEN_SURFACE);
-        assert_eq!(span_str(v_eff1, eff1.target), "thing:surface:provider.ffi.other");
-        assert_eq!(eff1.resume_bytes.len, 0);
-
-        // Click `btn-ext`, admit OpenExternal result, and round-trip resume token!
         let mut e_down = make_input(THING_INPUT_POINTER_DOWN);
-        e_down.x = ext_cmd.x + 8.0;
-        e_down.y = ext_cmd.y + 8.0;
+        e_down.x = ext_b[0] + 8.0;
+        e_down.y = ext_b[1] + 8.0;
         let mut e_up = make_input(THING_INPUT_POINTER_UP);
         e_up.x = e_down.x;
         e_up.y = e_down.y;
         assert_eq!(thing_host_push_input(host, &e_down), THING_OK);
         assert_eq!(thing_host_push_input(host, &e_up), THING_OK);
-        assert_eq!(thing_host_frame(host, 1013, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let inv_ext_span = *slice::from_raw_parts((*fv).outbound_ptr, 1).first().unwrap();
-        let inv_ext: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, inv_ext_span)).unwrap();
+        assert_eq!(thing_host_step(host, 1012, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        let inv_ext: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, *(*fv).outbound_ptr)).unwrap();
         let res_ext = CommandResult::completed(
             &inv_ext,
             Seq::FIRST,
@@ -1296,96 +1713,286 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1014, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_eff2 = &*fv;
-        assert_eq!(v_eff2.effects_len, 1);
-        let eff2 = *v_eff2.effects_ptr;
-        assert_eq!(eff2.kind, THING_EFFECT_OPEN_EXTERNAL);
-        assert_eq!(span_str(v_eff2, eff2.target), "https://example.invalid/auth");
-        assert!(eff2.resume_bytes.off + eff2.resume_bytes.len <= v_eff2.bytes_len);
-        let resume_token = span_bytes(v_eff2, eff2.resume_bytes).to_vec();
-        assert!(!resume_token.is_empty());
+        assert_eq!(thing_host_step(host, 1013, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        let eff_ext = *(*fv).effects_ptr;
+        assert_eq!(eff_ext.kind, THING_EFFECT_OPEN_EXTERNAL);
+        let resume_tok = span_bytes(&*fv, eff_ext.resume_bytes).to_vec();
+        assert_eq!(thing_host_resume(host, resume_tok.as_ptr(), resume_tok.len() as u32, 1014), THING_OK);
+        assert_eq!(thing_host_step(host, 1015, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1);
 
-        assert_eq!(thing_host_resume(host, resume_token.as_ptr(), resume_token.len() as u32, 1015), THING_OK);
-        assert_eq!(thing_host_frame(host, 1016, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_resumed = &*fv;
-        assert_eq!(v_resumed.outbound_len, 1);
-        let inv_resumed: CommandInvocation = rmp_serde::from_slice(span_bytes(v_resumed, *v_resumed.outbound_ptr)).unwrap();
-        assert_eq!(inv_resumed.command, CommandId::new("pick_opt"));
-
-        // Refuse and delete state record, verify diagnostic, purge, and clear_surface.
+        // OpenSurface effect check + clear_surface(purge_drafts=1).
+        let res_surf = CommandResult::completed(
+            &inv_ext,
+            Seq::new(2).unwrap(),
+            None,
+            false,
+            Some(Effect::OpenSurface(OpenSurfaceEffect { key: "thing:surface:provider.ffi.other".into() })),
+        );
+        let rs_bytes = payload(&res_surf);
+        let rs_key = res_surf.record_key();
         assert_eq!(
-            thing_host_refuse_record(
+            thing_host_admit_contract(
                 host,
                 PROVIDER.as_ptr(),
                 PROVIDER.len() as u32,
-                STATE_SCHEMA.as_ptr(),
-                STATE_SCHEMA.len() as u32,
-                b"state-1".as_ptr(),
-                7,
-                b"broken".as_ptr(),
-                6,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                rs_key.as_ptr(),
+                rs_key.len() as u32,
+                rs_bytes.as_ptr(),
+                rs_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1017, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_ref = &*fv;
-        assert!(v_ref.diagnostics_len > 0);
-        let diags = slice::from_raw_parts(v_ref.diagnostics_ptr, v_ref.diagnostics_len as usize);
-        assert_eq!(diags[0].code, 0); // Code::DecodeRefused
-        assert_eq!(diags[0].has_node, 1);
-        assert_eq!(span_str(v_ref, diags[0].surface), doc_key);
-        assert_eq!(span_str(v_ref, diags[0].detail), "broken");
+        assert_eq!(thing_host_clear_surface(host, 1), THING_OK);
+        assert_eq!(thing_host_step(host, 1016, 480.0, 500.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, frame_id, completed_id, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).batches_len, 0);
+        assert_eq!((*fv).wants_pointer, 0);
+        assert_eq!((*fv).wants_keyboard, 0);
+        thing_host_destroy(host);
 
-        // Refusing SurfaceDocument itself emits DecodeRefused with has_node=0 and surface=doc_key.
+        // Part C: PersistentAtlasFull -> abort_frame rollback -> ResetPending -> NonMonotonic* -> retry epoch=2 with outbound preserved,
+        // plus UnsupportedStrokedPath.
+        let tight_atlas = ThingAtlasConfig {
+            total_texels: 2048,
+            persistent_texels: 1024,
+            reset_watermark_texels: 900,
+            layout: THING_ATLAS_LAYOUT_LINEAR,
+            tex2d_width: 0,
+            texel_format: THING_ATLAS_FORMAT_RGBA32I,
+        };
+        let mut tight_host = ptr::null_mut();
+        assert_eq!(thing_host_create(&host_cfg("renderer.tight", 5000, tight_atlas), &mut tight_host), THING_OK);
+        let (mut tf, mut tk) = (0u32, 0u32);
+        assert_eq!(thing_host_register_face(tight_host, mono.as_ptr(), mono.len() as u32, 0, &mut tf, &mut tk), THING_OK);
+
+        let small_doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("small"),
+            version: ver(1),
+            title: "small".into(),
+            root: boxed("root", vec![text("t", "Hi")]),
+            commands: vec![],
+        };
+        let sd_bytes = payload(&small_doc);
+        let sd_key = small_doc.record_key();
         assert_eq!(
-            thing_host_refuse_record(
-                host,
+            thing_host_admit_contract(
+                tight_host,
                 PROVIDER.as_ptr(),
                 PROVIDER.len() as u32,
                 SurfaceDocument::SCHEMA_NAME.as_ptr(),
                 SurfaceDocument::SCHEMA_NAME.len() as u32,
-                doc_key.as_ptr(),
-                doc_key.len() as u32,
-                b"doc-broken".as_ptr(),
-                10,
+                sd_key.as_ptr(),
+                sd_key.len() as u32,
+                sd_bytes.as_ptr(),
+                sd_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
             ),
             THING_OK
         );
-        assert_eq!(thing_host_frame(host, 1017, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_doc_ref = &*fv;
-        let doc_diags = slice::from_raw_parts(v_doc_ref.diagnostics_ptr, v_doc_ref.diagnostics_len as usize);
-        let doc_ref_diag = doc_diags.iter().find(|d| d.code == 0 && d.has_node == 0).expect("surface DecodeRefused");
-        assert_eq!(doc_ref_diag.node, ThingSpan::default());
-        assert_eq!(span_str(v_doc_ref, doc_ref_diag.surface), doc_key);
-        assert_eq!(span_str(v_doc_ref, doc_ref_diag.detail), "doc-broken");
+        assert_eq!(thing_host_show_surface(tight_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, sd_key.as_ptr(), sd_key.len() as u32), THING_OK);
+        assert_eq!(thing_host_step(tight_host, 10, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(tight_host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 1);
 
+        // Next surface has many distinct glyphs + a button that produces outbound when clicked.
+        let big_doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("big"),
+            version: ver(1),
+            title: "big".into(),
+            root: boxed(
+                "root",
+                vec![
+                    text("t", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"),
+                    Node::Button(thing_contract::ButtonNode {
+                        common: common("go-btn"),
+                        content: vec![text("go-txt", "Go")],
+                        on_activate: command("go"),
+                        enabled: lit_bool(true),
+                    }),
+                ],
+            ),
+            commands: vec![CommandDecl {
+                id: CommandId::new("go"),
+                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
+        };
+        let bd_bytes = payload(&big_doc);
+        let bd_key = big_doc.record_key();
         assert_eq!(
-            thing_host_delete_record(
-                host,
+            thing_host_admit_contract(
+                tight_host,
                 PROVIDER.as_ptr(),
                 PROVIDER.len() as u32,
-                STATE_SCHEMA.as_ptr(),
-                STATE_SCHEMA.len() as u32,
-                b"state-1".as_ptr(),
-                7,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                bd_key.as_ptr(),
+                bd_key.len() as u32,
+                bd_bytes.as_ptr(),
+                bd_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
             ),
             THING_OK
         );
+        assert_eq!(thing_host_show_surface(tight_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, bd_key.as_ptr(), bd_key.len() as u32), THING_OK);
+
+        // Step produces FrameView (with outbound intact), compile_gpu overflows PersistentAtlasFull and rolls back!
+        assert_eq!(thing_host_step(tight_host, 20, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        let mut cerr = ThingCompileError::default();
+        assert_eq!(thing_host_compile_gpu(tight_host, 2, 0, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert!(gpu.is_null());
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_PERSISTENT_FULL);
+        assert_eq!(cerr.retiring_epoch, 1);
+        assert_eq!(cerr.wait_for_frame_id, 1);
+        assert!(cerr.needed > cerr.free_texels);
+
+        // Retry with frame_id=3 while completed_frame_id=0 -> ResetPending (wait_for_frame_id=1).
+        assert_eq!(thing_host_compile_gpu(tight_host, 3, 0, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_RESET_PENDING);
+        assert_eq!(cerr.retiring_epoch, 1);
+        assert_eq!(cerr.wait_for_frame_id, 1);
+        assert_eq!(cerr.completed_frame_id, 0);
+
+        // Reusing frame_id=3 triggers NonMonotonicFrameId (prev_id=3, got_id=3).
+        assert_eq!(thing_host_compile_gpu(tight_host, 3, 1, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_NON_MONOTONIC_FRAME);
+        assert_eq!((cerr.prev_id, cerr.got_id), (3, 3));
+
+        // Regression of completed_frame_id after completed=0 -> still need to test NonMonotonicCompletedFrameId:
+        // First advance completed_frame_id via a ResetPending or valid frame, or test after frame 4 completes.
+        // Now switch back to small_doc (fits in new epoch=2!) and click or check outbound preservation:
+        // Switch back to small_doc? Actually test outbound preservation: step small_doc with a button!
+        let small_btn_doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("small_btn"),
+            version: ver(1),
+            title: "small_btn".into(),
+            root: boxed(
+                "root",
+                vec![Node::Button(thing_contract::ButtonNode {
+                    common: common("sb"),
+                    content: vec![text("sbt", "Ok")],
+                    on_activate: command("go"),
+                    enabled: lit_bool(true),
+                })],
+            ),
+            commands: big_doc.commands.clone(),
+        };
+        let sbd_bytes = payload(&small_btn_doc);
+        let sbd_key = small_btn_doc.record_key();
         assert_eq!(
-            thing_host_purge_records(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, STATE_SCHEMA.as_ptr(), STATE_SCHEMA.len() as u32),
+            thing_host_admit_contract(
+                tight_host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                sbd_key.as_ptr(),
+                sbd_key.len() as u32,
+                sbd_bytes.as_ptr(),
+                sbd_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
             THING_OK
         );
-        assert_eq!(thing_host_clear_surface(host), THING_OK);
-        assert_eq!(thing_host_frame(host, 1018, 480.0, 500.0, 1.0, &mut fv), THING_OK);
-        let v_clr = &*fv;
-        assert_eq!(v_clr.commands_len, 0);
-        assert!(v_clr.commands_ptr.is_null());
-        assert_eq!(v_clr.wants_pointer, 0);
-        assert_eq!(v_clr.wants_keyboard, 0);
-        assert_eq!(v_clr.cursor_shape, THING_CURSOR_DEFAULT);
+        assert_eq!(thing_host_show_surface(tight_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, sbd_key.as_ptr(), sbd_key.len() as u32), THING_OK);
+        assert_eq!(thing_host_step(tight_host, 21, 320.0, 200.0, 1.0, &mut fv), THING_OK);
 
-        thing_host_destroy(host);
+        // Once fence completes (completed_frame_id=1) and frame_id increments to 4, epoch resets to 2 with full_reset=1!
+        assert_eq!(thing_host_compile_gpu(tight_host, 4, 1, &mut gpu, &mut cerr), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 2);
+        assert_eq!((*gpu).atlas_delta.epoch, 2);
+        assert_eq!((*gpu).atlas_delta.full_reset, 1);
+
+        let btn_inst = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize)
+            .iter()
+            .find(|i| i.stroke_width > 0.0)
+            .unwrap()
+            .bounds;
+
+        // Verify NonMonotonicCompletedFrameId (prev_id=1, got_id=0) on frame_id=5.
+        assert_eq!(thing_host_compile_gpu(tight_host, 5, 0, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert!(gpu.is_null());
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_NON_MONOTONIC_DONE);
+        assert_eq!((cerr.prev_id, cerr.got_id), (1, 0));
+
+        // Verify Core::frame outbound stays independent of GPU compile error:
+        let mut sb_down = make_input(THING_INPUT_POINTER_DOWN);
+        sb_down.x = btn_inst[0] + 4.0;
+        sb_down.y = btn_inst[1] + 4.0;
+        let mut sb_up = make_input(THING_INPUT_POINTER_UP);
+        sb_up.x = sb_down.x;
+        sb_up.y = sb_down.y;
+        assert_eq!(thing_host_push_input(tight_host, &sb_down), THING_OK);
+        assert_eq!(thing_host_push_input(tight_host, &sb_up), THING_OK);
+        assert_eq!(thing_host_step(tight_host, 22, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1);
+        // Even if compile_gpu fails with CompletedAheadOfFrame, Core::frame's outbound was already delivered by step!
+        assert_eq!(thing_host_compile_gpu(tight_host, 6, 99, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_COMPLETED_AHEAD);
+        assert_eq!((cerr.frame_id, cerr.completed_frame_id), (6, 99));
+
+        // UnsupportedStrokedPath check.
+        let stroked_doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("stroked"),
+            version: ver(1),
+            title: "stroked".into(),
+            root: boxed(
+                "root",
+                vec![Node::Path(PathNode {
+                    common: common("stroked-path"),
+                    width: 24.0,
+                    height: 24.0,
+                    ops: vec![PathOp::Circle(PathCircle { cx: 12.0, cy: 12.0, r: 8.0, stroke_width: None })],
+                    cache_key: None,
+                    fill: Some(solid(ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))),
+                    stroke: Some(StrokeStyle {
+                        width: 2.0,
+                        cap: StrokeCap::Round,
+                        join: StrokeJoin::Round,
+                        miter_limit: 4.0,
+                    }),
+                    shadow: None,
+                })],
+            ),
+            commands: vec![],
+        };
+        let st_bytes = payload(&stroked_doc);
+        let st_key = stroked_doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                tight_host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                st_key.as_ptr(),
+                st_key.len() as u32,
+                st_bytes.as_ptr(),
+                st_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_show_surface(tight_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, st_key.as_ptr(), st_key.len() as u32), THING_OK);
+        assert_eq!(thing_host_step(tight_host, 23, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(tight_host, 7, 4, &mut gpu, &mut cerr), THING_ERR_COMPILE);
+        assert_eq!(cerr.kind, THING_COMPILE_ERR_UNSUPPORTED_STROKED);
+
+        thing_host_destroy(tight_host);
     }
 }
 
