@@ -9,6 +9,7 @@ use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use thing_core::bind::Bound;
 use thing_core::layout::{
     Avail, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest,
+    TextRunSpan,
 };
 use thing_core::theme::Theme;
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
@@ -313,6 +314,7 @@ impl HbGpuMeasure {
                     run: Run::Glyphs { font: font_id, size: font_size, glyphs: Vec::new() },
                     source: (start_u32, end_u32),
                     stops,
+                    spans: Vec::new(),
                 });
             }
         }
@@ -765,7 +767,22 @@ impl HbGpuMeasure {
                 .into_iter()
                 .map(|line| {
                     let mut glyphs = Vec::new();
+                    let mut spans = if geometry {
+                        Vec::with_capacity(line.runs.len())
+                    } else {
+                        Vec::new()
+                    };
                     for run in line.runs {
+                        if geometry {
+                            let a = line.x_origin + run.x_offset;
+                            let b = a + run.advance;
+                            spans.push(TextRunSpan {
+                                dir: run.dir,
+                                byte_range: run.source,
+                                x_min: a.min(b),
+                                x_max: a.max(b),
+                            });
+                        }
                         glyphs.extend(run.glyphs.into_iter().map(|g| Glyph {
                             id: g.glyph_id,
                             x: g.x,
@@ -782,6 +799,7 @@ impl HbGpuMeasure {
                         },
                         source: line.source,
                         stops: if geometry { line.stops } else { Vec::new() },
+                        spans,
                     }
                 })
                 .collect()

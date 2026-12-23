@@ -163,6 +163,28 @@ impl Input {
         }
     }
 
+    pub(crate) fn blur(&mut self, surface: Option<&str>, drafts: &mut Drafts) {
+        if let Some(surface) = surface {
+            self.cancel(surface, drafts);
+            if let Some(focused) = self.focus.node() {
+                drafts.end_compose(surface, focused);
+            }
+        } else {
+            self.pointer.press = None;
+        }
+        self.focus.set(None, false);
+        self.session = None;
+    }
+
+    pub(crate) fn drop_draft_state(&mut self, close_session: bool) {
+        if matches!(self.pointer.press, Some(Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_))) {
+            self.pointer.press = None;
+        }
+        if close_session {
+            self.session = None;
+        }
+    }
+
     pub(crate) fn session(&self) -> Option<&SessionOverlay> {
         self.session.as_ref()
     }
@@ -214,7 +236,7 @@ impl Input {
     }
 
     #[cfg(test)]
-    pub(super) fn focus(&self) -> &Focus {
+    pub(crate) fn focus(&self) -> &Focus {
         &self.focus
     }
 
@@ -278,7 +300,7 @@ impl Input {
         self.cancel(surface, owners.drafts);
         let index = seen.tree.index();
         if let Some(session) = &mut self.session {
-            if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, at, seen.k())
+            if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
             {
                 if let Some(idx) = session.row_index(seen.laid, i) {
@@ -293,7 +315,8 @@ impl Input {
             return Vec::new();
         }
         let mut said = Vec::new();
-        let hit = target(seen.rendered, seen.laid, &index, at, seen.k());
+        let ignored = seen.tree.session_ids();
+        let hit = target(seen.rendered, seen.laid, &index, Some(&ignored), at, seen.k());
         let was_focused = hit.as_ref().is_some_and(|t| self.focus.node() == Some(&t.node));
         let old_focus = self.focus.node().cloned();
         match &hit {
@@ -371,7 +394,8 @@ impl Input {
                 None => return Vec::new(),
             },
             Some(Press::Target(pressed)) => {
-                if target(seen.rendered, seen.laid, &seen.tree.index(), at, seen.k()).as_ref() != Some(&pressed) {
+                let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+                if target(seen.rendered, seen.laid, &seen.tree.index(), ignored.as_ref(), at, seen.k()).as_ref() != Some(&pressed) {
                     return Vec::new();
                 }
                 match pressed.control {
@@ -385,7 +409,7 @@ impl Input {
             Some(Press::SessionRow(row_id)) => {
                 let Some(session) = &self.session else { return Vec::new() };
                 let index = seen.tree.index();
-                let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, at, seen.k()) else {
+                let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, None, at, seen.k()) else {
                     return Vec::new();
                 };
                 let Some((hit_id, row)) = session.target(seen.laid, i) else {
@@ -464,7 +488,8 @@ pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &Lai
 /// modal only the modal's own subtree is reachable. Offsets are held in device px (Pixels) or cells.
 fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit, session: Option<&SessionOverlay>, seen: &Seen<'_>, scroll: &mut ScrollOffsets) {
     let index = seen.tree.index();
-    let Some(Reach::Node(start) | Reach::Scrim(start)) = reach(seen.rendered, seen.laid, &index, at, seen.k()) else { return };
+    let ignored = session.is_none().then(|| seen.tree.session_ids());
+    let Some(Reach::Node(start) | Reach::Scrim(start)) = reach(seen.rendered, seen.laid, &index, ignored.as_ref(), at, seen.k()) else { return };
     if let Some(session) = session
         && !session.contains(seen.laid, start)
     {

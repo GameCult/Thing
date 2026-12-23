@@ -208,11 +208,7 @@ pub struct FontFeature {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaceId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextDir {
-    Ltr,
-    Rtl,
-}
+pub use thing_core::layout::TextDir;
 
 /// Quantization: rejects NaN/Inf, normalizes -0.0 -> 0.0, step = 1/16 unit
 /// `((v * 16.0).round() as i32` checked against `i32` bounds), sorted ascending

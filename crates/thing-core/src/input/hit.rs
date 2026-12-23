@@ -5,7 +5,7 @@
 //! Paint order is the only layer order: the last placed node under the point wins, overlays are last,
 //! and a modal overlay shuts out everything painted before it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thing_contract::{Node, NodeId};
 
@@ -86,13 +86,27 @@ pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&NodeId, &Node>) -> u
         .map_or(0, |m| m + 1)
 }
 
-pub(super) fn reach(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Reach> {
+pub(super) fn reach(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    index: &HashMap<&NodeId, &Node>,
+    ignore: Option<&HashSet<&NodeId>>,
+    point: (f32, f32),
+    k: f32,
+) -> Option<Reach> {
     let floor = modal_floor(laid, index);
     let modal = floor.checked_sub(1);
     // A non-modal overlay's root is only where its content is anchored: it is the viewport or the
     // anchor's rect, not something drawn, so a press that misses the content goes on through it.
     let transparent = |i: usize| laid.nodes[i].parent.is_none() && matches!(index.get(&laid.nodes[i].id), Some(Node::Overlay(_)));
-    let top = rendered.placed.iter().enumerate().skip(floor).rev().find(|(i, placed)| !transparent(*i) && placed.visible.is_some_and(|seen| covers(seen, point, k)));
+    let ignored = |i: usize| ignore.is_some_and(|set| set.contains(&laid.nodes[i].id));
+    let top = rendered
+        .placed
+        .iter()
+        .enumerate()
+        .skip(floor)
+        .rev()
+        .find(|(i, placed)| !ignored(*i) && !transparent(*i) && placed.visible.is_some_and(|seen| covers(seen, point, k)));
     match (top, modal) {
         (Some((i, _)), _) => Some(Reach::Node(i)),
         (None, Some(m)) => Some(Reach::Scrim(m)),
@@ -126,8 +140,15 @@ fn nearest_control(laid: &LaidTree, index: &HashMap<&NodeId, &Node>, start: usiz
 /// The node `point` activates: the nearest activatable node at or above the topmost one under it
 /// (a Button's label hits the Button), or a modal's scrim. A point on a Box, on text outside a
 /// control or on a non-modal overlay's root targets nothing.
-pub(super) fn target(rendered: &Rendered, laid: &LaidTree, index: &HashMap<&NodeId, &Node>, point: (f32, f32), k: f32) -> Option<Target> {
-    match reach(rendered, laid, index, point, k)? {
+pub(super) fn target(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    index: &HashMap<&NodeId, &Node>,
+    ignore: Option<&HashSet<&NodeId>>,
+    point: (f32, f32),
+    k: f32,
+) -> Option<Target> {
+    match reach(rendered, laid, index, ignore, point, k)? {
         Reach::Scrim(m) => Some(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim }),
         Reach::Node(i) => nearest_control(laid, index, i),
     }
@@ -182,7 +203,7 @@ pub(crate) fn hints(
         };
         (true, cursor)
     } else if let Some(session) = session {
-        let cursor = match point.and_then(|at| reach(rendered, laid, &index, at, k)) {
+        let cursor = match point.and_then(|at| reach(rendered, laid, &index, None, at, k)) {
             Some(Reach::Node(i)) if session.contains(laid, i) && session.row_index(laid, i).is_some() => CursorShape::Pointer,
             _ => CursorShape::Default,
         };
@@ -190,7 +211,7 @@ pub(crate) fn hints(
     } else {
         match point {
             None => (floor > 0, CursorShape::Default),
-            Some(at) => match reach(rendered, laid, &index, at, k) {
+            Some(at) => match reach(rendered, laid, &index, Some(&tree.session_ids()), at, k) {
                 None => (false, CursorShape::Default),
                 Some(Reach::Scrim(_)) => (true, CursorShape::Default),
                 Some(Reach::Node(i)) => {

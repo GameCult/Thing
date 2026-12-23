@@ -73,8 +73,27 @@ pub struct TextRequest<'a> {
     pub geometry: bool,
 }
 
+/// Visual reading direction of a shaped text run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextDir {
+    Ltr,
+    Rtl,
+}
+
+/// One shaped visual run span inside a laid `TextLine`, in text-local 0-based coordinates
+/// (already shifted by `line.x_origin`; `x_min` may be negative for RTL hanging whitespace).
+/// Populated when `TextRequest::geometry` is true; empty when false.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextRunSpan {
+    pub dir: TextDir,
+    pub byte_range: (u32, u32),
+    pub x_min: f32,
+    pub x_max: f32,
+}
+
 /// One cluster boundary inside a laid `TextLine`: `byte` is its UTF-8 offset in `request.text`,
 /// and `x` is its distance from the line's origin in logical px (Pixels) or cells (Cells).
+/// Populated when `TextRequest::geometry` is true; empty when false.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
     pub byte: u32,
@@ -82,6 +101,8 @@ pub struct Stop {
 }
 
 /// One line: `y` and `height` are measured from the top of the node, in logical px or cells.
+/// `stops` and `spans` share one text-local 0-based coordinate frame when `TextRequest::geometry`
+/// is true (both empty when false); `spans` may carry negative `x_min` for RTL hanging whitespace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
     pub y: f32,
@@ -89,6 +110,7 @@ pub struct TextLine {
     pub run: Run,
     pub source: (u32, u32),
     pub stops: Vec<Stop>,
+    pub spans: Vec<TextRunSpan>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

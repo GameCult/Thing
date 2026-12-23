@@ -62,6 +62,11 @@ impl Focus {
         &self.order
     }
 
+    #[cfg(test)]
+    pub(crate) fn traps(&self) -> &[(NodeId, Option<NodeId>)] {
+        &self.traps
+    }
+
     pub(crate) fn view(&self) -> Option<FocusView<'_>> {
         self.node.as_ref().map(|node| FocusView { node, visible: self.visible, window: self.window })
     }

@@ -54,6 +54,50 @@ fn make_input(kind: u32) -> ThingInput {
     ThingInput { kind, ..ThingInput::default() }
 }
 
+fn resolve_on_path_in(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let path_str = path_var.to_string_lossy();
+    for raw_dir in path_str.split(sep) {
+        let dir_str = raw_dir.trim().trim_matches('"');
+        if dir_str.is_empty() {
+            continue;
+        }
+        let cand = std::path::Path::new(dir_str).join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        if cfg!(windows) && std::path::Path::new(name).extension().is_none() {
+            let with_exe = std::path::Path::new(dir_str).join(format!("{name}.exe"));
+            if with_exe.is_file() {
+                return Some(with_exe);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    resolve_on_path_in(name, &path_var)
+}
+
+fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> PathBuf {
+    let trimmed = cc.trim();
+    let path = PathBuf::from(trimmed);
+    let mut comps = path.components();
+    let is_bare_normal = comps
+        .next()
+        .is_some_and(|c| matches!(c, std::path::Component::Normal(_)))
+        && comps.next().is_none();
+    if is_bare_normal
+        && let Some(pv) = path_var
+        && let Some(found) = resolve_on_path_in(trimmed, pv)
+    {
+        return found;
+    }
+    path
+}
+
 #[test]
 fn abi_layout_and_c99_header_parity() {
     assert_eq!(thing_ffi_abi_version(), 1);
@@ -274,37 +318,16 @@ int main(void) {{
     );
     std::fs::write(&c_src, c_code).unwrap();
     let cc_env = std::env::var("CC").ok().filter(|s| !s.trim().is_empty());
-    let resolve_on_path = |name: &str| -> Option<std::path::PathBuf> {
-        let path_var = std::env::var_os("PATH")?;
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        let path_str = path_var.to_string_lossy();
-        for raw_dir in path_str.split(sep) {
-            let dir_str = raw_dir.trim().trim_matches('"');
-            if dir_str.is_empty() {
-                continue;
-            }
-            let cand = std::path::Path::new(dir_str).join(name);
-            if cand.is_file() {
-                return Some(cand);
-            }
-            if cfg!(windows) && std::path::Path::new(name).extension().is_none() {
-                let with_exe = std::path::Path::new(dir_str).join(format!("{name}.exe"));
-                if with_exe.is_file() {
-                    return Some(with_exe);
-                }
-            }
-        }
-        None
-    };
-    let candidates: Vec<std::path::PathBuf> = match cc_env {
-        Some(cc) => vec![std::path::PathBuf::from(cc)],
+    let path_env = std::env::var_os("PATH");
+    let candidates: Vec<PathBuf> = match cc_env {
+        Some(cc) => vec![resolve_cc_candidate_in(&cc, path_env.as_deref())],
         None if cfg!(windows) => ["cl.exe", "gcc", "clang", "cc"]
             .into_iter()
-            .filter_map(|name| resolve_on_path(name).or_else(|| Some(std::path::PathBuf::from(name))))
+            .filter_map(|name| resolve_on_path(name).or_else(|| Some(PathBuf::from(name))))
             .collect(),
         None => ["cc", "gcc", "clang"]
             .into_iter()
-            .map(std::path::PathBuf::from)
+            .map(PathBuf::from)
             .collect(),
     };
     let mut compile = None;
@@ -1353,4 +1376,29 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
 
         thing_host_destroy(host);
     }
+}
+
+#[test]
+fn resolve_on_path_in_handles_stray_quotes_and_trimmed_bare_cc() {
+    let dir = std::env::temp_dir().join(format!("thing_ffi_path_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin_name = if cfg!(windows) { "fake-cc.exe" } else { "fake-cc" };
+    let expected = dir.join(bin_name);
+    std::fs::write(&expected, b"").unwrap();
+
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let path_str = format!(
+        "\"\"{sep} \"  \" {sep} \"nonexistent_stray_quote_dir{sep}\"{}\"",
+        dir.display()
+    );
+    let path_os = std::ffi::OsString::from(path_str);
+
+    assert_eq!(resolve_on_path_in("fake-cc", &path_os).as_deref(), Some(expected.as_path()));
+    assert_eq!(resolve_cc_candidate_in("  fake-cc  ", Some(&path_os)), expected);
+    // Non-bare relative or absolute paths must NOT be rewritten via PATH lookup.
+    let rel = format!(".{}fake-cc", std::path::MAIN_SEPARATOR);
+    assert_eq!(resolve_cc_candidate_in(&rel, Some(&path_os)), PathBuf::from(&rel));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

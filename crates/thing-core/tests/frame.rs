@@ -5,7 +5,7 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Metrics, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
@@ -1378,4 +1378,708 @@ fn host_hints_reset_on_frame_error_and_recover() {
         core.host_hints(Some(btn_pt)),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
     );
+}
+
+#[test]
+fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghost_session_hits() {
+    let modal_flag = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+            key: RecordKey::new("modal"),
+        }),
+        member: path(&["Open"]),
+        format: None,
+    });
+    let flag_addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+        key: RecordKey::new("modal"),
+    };
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(400.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
+
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("blur"),
+        version: ver(1),
+        title: "blur".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![
+                Node::Select(SelectNode {
+                    common: common("sel"),
+                    options: OptionList::Literal(LiteralOptions {
+                        options: vec![
+                            SelectOption { value: "a".into(), label: "Alpha".into() },
+                            SelectOption { value: "b".into(), label: "Beta".into() },
+                            SelectOption { value: "c".into(), label: "Gamma".into() },
+                        ],
+                    }),
+                    value: record_bind(path(&["Choice"]), None),
+                    on_change: command("pick"),
+                }),
+                sized_box(
+                    "under-scroll",
+                    160.0,
+                    32.0,
+                    plain_paint(),
+                    Overflow::Scroll,
+                    vec![
+                        Node::Button(ButtonNode {
+                            common: common("under-btn"),
+                            content: vec![text("under-btn-txt", "Under")],
+                            on_activate: command("under"),
+                            enabled: lit_bool(true),
+                        }),
+                        sized_box("under-spacer", 160.0, 120.0, plain_paint(), Overflow::Visible, vec![]),
+                    ],
+                ),
+                Node::Slider(SliderNode {
+                    common: common("sld"),
+                    min: 0.0,
+                    max: 10.0,
+                    step: 1.0,
+                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    commit: command("slide"),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("abc"),
+                    multiline: false,
+                    submit: command("submit"),
+                }),
+                Node::Button(ButtonNode {
+                    common: common("opener"),
+                    content: vec![text("opener-txt", "Open")],
+                    on_activate: command("open"),
+                    enabled: lit_bool(true),
+                }),
+                Node::Overlay(OverlayNode {
+                    common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
+                    anchor: Anchor::Viewport,
+                    modal: true,
+                    dismiss: command("dismiss"),
+                    children: vec![Node::Button(ButtonNode {
+                        common: common("modal-btn"),
+                        content: vec![text("modal-btn-txt", "ModalBtn")],
+                        on_activate: command("modal_cmd"),
+                        enabled: lit_bool(true),
+                    })],
+                }),
+            ],
+        }),
+        commands: vec!["pick", "under", "slide", "submit", "open", "dismiss", "modal_cmd"]
+            .into_iter()
+            .map(|id| CommandDecl {
+                id: CommandId::new(id),
+                payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                captures: vec![nid("ti"), nid("sld")],
+                confirm: None,
+            })
+            .collect(),
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+
+    let first = run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    let strokes: Vec<_> = first
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let fills: Vec<_> = first
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    // strokes: [0]=sel, [1]=under-btn, [2]=ti, [3]=opener
+    let sel_rect = strokes[0];
+    let under_btn_rect = strokes[1];
+    let ti_rect = strokes[2];
+    let opener_rect = strokes[3];
+    // sld track is fills[0] (root/scroll/spacer are plain_paint), knob is fills[1]
+    let sld_rect = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    // 1. Open Select overlay over under-scroll / under-btn, then clear_focus() -> zero ghost overlay hits.
+    let opened = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sel_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(sel_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let sel_color = Theme::std().color("thing.selection").unwrap();
+    let row0 = opened
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(*rect),
+            _ => None,
+        })
+        .expect("session row0");
+    let row_pt = mid(under_btn_rect);
+    assert!(row_pt.0 >= row0.x && row_pt.0 < row0.x + row0.w);
+    assert_eq!(
+        core.host_hints(Some(row_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+
+    core.clear_focus();
+    // Immediately before next frame(): ghost overlay is ignored, wants_keyboard is false, and host_hints sees under-btn.
+    assert_eq!(
+        core.host_hints(Some(row_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    // Clicking row_pt on the next frame activates "under" (not "pick"), and wheel scrolls "under-scroll" (not ghost overlay).
+    let after_blur = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Wheel { at: row_pt, delta: (0.0, 20.0), unit: WheelUnit::Units, modifiers: Modifiers::default() },
+                InputEvent::PointerDown { at: row_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: row_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(after_blur.outbound.len(), 1);
+    assert_eq!(after_blur.outbound[0].command, CommandId::new("under"));
+    let scrolled_under_btn = after_blur
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    assert!(scrolled_under_btn.y < under_btn_rect.y, "wheel must scroll underlying scroller");
+
+    // 2. Slider drag + clear_focus() restores prior value and cancels commit.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    core.clear_focus();
+    let sld_up = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(sld_up.outbound.is_empty());
+    let restored_knob = sld_up
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    assert!((restored_knob.x - fills[1].x).abs() < 1e-3);
+
+    // 3. IME compose + clear_focus() ends compose without committing preedit.
+    let focused_ti = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Compose { text: "pre".into(), cursor: Some((0, 3)) },
+            ],
+        },
+    );
+    assert!(focused_ti.ime.is_some());
+    assert!(core.host_hints(None).wants_keyboard);
+    core.clear_focus();
+    assert!(!core.host_hints(None).wants_keyboard);
+    let after_compose_blur = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::Text("X".into())],
+        },
+    );
+    assert!(after_compose_blur.ime.is_none());
+    let texts: Vec<_> = after_compose_blur
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            RenderCommand::Text { run: thing_core::layout::Run::Glyphs { glyphs, .. }, .. } => Some(glyphs.len()),
+            _ => None,
+        })
+        .collect();
+    // "abc" has 3 glyphs (not "abcpre" or "abcX").
+    assert!(texts.contains(&3));
+
+    // 4. Modal trap preserved across clear_focus() + wants_keyboard true with modal + opener restored on close.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(opener_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerCancel,
+            ],
+        },
+    );
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
+    run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    assert!(core.host_hints(None).wants_keyboard);
+
+    core.clear_focus();
+    // Modal floor > 0 keeps wants_keyboard true even while focus is cleared.
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Closing modal restores saved opener focus.
+    state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    let activate_opener = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false }],
+        },
+    );
+    assert_eq!(activate_opener.outbound.len(), 1);
+    assert_eq!(activate_opener.outbound[0].command, CommandId::new("open"));
+}
+
+#[test]
+fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection() {
+    let make_doc = |label: &str| {
+        let mut root_style = style();
+        root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+        root_style.margin = edges(px(0.0));
+        root_style.padding = edges(px(0.0));
+        root_style.gap = size2(px(0.0), px(0.0));
+        root_style.align_items = ItemAlign::Start;
+        root_style.justify_content = ContentAlign::Start;
+        SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg(label),
+            version: ver(1),
+            title: label.into(),
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: root_style,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![
+                    Node::TextInput(TextInputNode {
+                        common: common("ti"),
+                        input_kind: InputKind::Text,
+                        placeholder: lit_text(""),
+                        initial: lit_text("init"),
+                        multiline: false,
+                        submit: command("submit"),
+                    }),
+                    Node::Slider(SliderNode {
+                        common: common("sld"),
+                        min: 0.0,
+                        max: 10.0,
+                        step: 1.0,
+                        value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                        commit: command("slide"),
+                    }),
+                    Node::Select(SelectNode {
+                        common: common("sel"),
+                        options: OptionList::Literal(LiteralOptions {
+                            options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }],
+                        }),
+                        value: record_bind(path(&["Choice"]), None),
+                        on_change: command("pick"),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: common("check"),
+                        content: vec![text("check-txt", "Check")],
+                        on_activate: command("check"),
+                        enabled: lit_bool(true),
+                    }),
+                ],
+            }),
+            commands: vec!["submit", "slide", "pick", "check"]
+                .into_iter()
+                .map(|id| CommandDecl {
+                    id: CommandId::new(id),
+                    payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                    captures: vec![nid("ti")],
+                    confirm: None,
+                })
+                .collect(),
+        }
+    };
+    let doc_a = make_doc("reset-a");
+    let doc_b = make_doc("reset-b");
+    let mut state = MemState::new();
+    state.put(&doc_a.provider_id, &doc_a);
+    state.put(&doc_b.provider_id, &doc_b);
+    let mut core = fresh(Metrics::Pixels);
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    // Put draft on doc_b ("initB").
+    show(&mut core, &doc_b);
+    let fb = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let ti_b = fb.commands.iter().find_map(|c| match c { RenderCommand::StrokeRect { rect, .. } => Some(*rect), _ => None }).unwrap();
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("B".into()),
+            ],
+        },
+    );
+
+    // Switch to doc_a, edit ti-a ("initA") and open sel chooser.
+    show(&mut core, &doc_a);
+    let fa = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let strokes: Vec<_> = fa.commands.iter().filter_map(|c| match c { RenderCommand::StrokeRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let fills: Vec<_> = fa.commands.iter().filter_map(|c| match c { RenderCommand::FillRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let (ti_a, sel_a, check_a) = (strokes[0], strokes[1], strokes[2]);
+    let sld_a = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("A".into()),
+                InputEvent::PointerDown { at: mid(sel_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(sel_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Purging doc_b leaves doc_a's open chooser and draft untouched.
+    core.reset_drafts(Some(&doc_b.record_key()));
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Purging doc_a closes doc_a's chooser immediately and discards ti-a's draft.
+    core.reset_drafts(Some(&doc_a.record_key()));
+    assert!(!core.host_hints(None).wants_keyboard);
+    let sub_a = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub_a.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+
+    // Mid-drag reset_drafts must NOT resurrect Slider prior on PointerCancel or PointerUp.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sld_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_a.x + sld_a.w * 0.9, mid(sld_a).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    core.reset_drafts(Some(&doc_a.record_key()));
+    let after_cancel = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerCancel],
+        },
+    );
+    assert!(after_cancel.outbound.is_empty());
+    let knob_after = after_cancel.commands.iter().filter_map(|c| match c { RenderCommand::FillRect { rect, .. } => Some(*rect), _ => None }).nth(1).unwrap();
+    assert!((knob_after.x - fills[1].x).abs() < 1e-3);
+
+    // Edit doc_a again, then reset_drafts(None) purges all surfaces.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("Z".into()),
+            ],
+        },
+    );
+    core.reset_drafts(None);
+    let sub_a2 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(check_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(check_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sub_a2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+
+    show(&mut core, &doc_b);
+    run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sub_b = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub_b.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+}
+
+#[test]
+fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag_switch() {
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("clear-drafts"),
+        version: ver(1),
+        title: "clear-drafts".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![
+                Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("base"),
+                    multiline: false,
+                    submit: command("submit"),
+                }),
+                Node::Slider(SliderNode {
+                    common: common("sld"),
+                    min: 0.0,
+                    max: 10.0,
+                    step: 1.0,
+                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    commit: command("slide"),
+                }),
+                Node::Button(ButtonNode {
+                    common: common("check"),
+                    content: vec![text("check-txt", "Check")],
+                    on_activate: command("check"),
+                    enabled: lit_bool(true),
+                }),
+            ],
+        }),
+        commands: vec![
+            CommandDecl {
+                id: CommandId::new("submit"),
+                payload_schema: SchemaId::new("gamecult.thing.test.submit.v1"),
+                captures: vec![nid("ti")],
+                confirm: None,
+            },
+            CommandDecl {
+                id: CommandId::new("slide"),
+                payload_schema: SchemaId::new("gamecult.thing.test.slide.v1"),
+                captures: vec![nid("sld")],
+                confirm: None,
+            },
+            CommandDecl {
+                id: CommandId::new("check"),
+                payload_schema: SchemaId::new("gamecult.thing.test.check.v1"),
+                captures: vec![nid("ti")],
+                confirm: None,
+            },
+        ],
+    };
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh(Metrics::Pixels);
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    show(&mut core, &doc);
+    let f1 = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let strokes: Vec<_> = f1.commands.iter().filter_map(|c| match c { RenderCommand::StrokeRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let (ti_rect, check_rect) = (strokes[0], strokes[1]);
+    let fills: Vec<_> = f1.commands.iter().filter_map(|c| match c { RenderCommand::FillRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let sld_rect = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+
+    // Edit ti and start a Slider drag.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("!".into()),
+                InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+
+    // clear_surface_with_drafts(true) purges immediately even if show(same) cancels the switch before frame().
+    core.clear_surface_with_drafts(true);
+    show(&mut core, &doc);
+    let f_cancelled = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(f_cancelled.outbound.is_empty(), "mid-drag clear_surface_with_drafts must not commit slider");
+    let sub1 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "base".into() }));
+
+    // clear_surface_with_drafts(false) preserves drafts when shown is cleared, and a subsequent
+    // clear_surface_with_drafts(true) while shown is None must NOT purge a pending wanted surface.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::Text("KEEP".into())],
+        },
+    );
+    core.clear_surface_with_drafts(false);
+    let cleared = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    assert!(cleared.commands.is_empty());
+
+    // Set wanted = Some(doc) while shown is None, then call clear_surface_with_drafts(true).
+    show(&mut core, &doc);
+    core.clear_surface_with_drafts(true);
+    show(&mut core, &doc);
+    run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sub2 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(check_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(check_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "baseKEEP".into() }));
 }

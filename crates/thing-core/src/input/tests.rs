@@ -297,13 +297,13 @@ fn device_k(rig: &Rig) -> f32 {
 
 /// The node, or the modal whose scrim it is, that a point reaches.
 fn hit_node(rig: &Rig, at: (f32, f32)) -> Option<String> {
-    match reach(&rig.rendered, &rig.laid, &index_of(rig), at, device_k(rig))? {
+    match reach(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))? {
         Reach::Node(i) | Reach::Scrim(i) => Some(rig.laid.nodes[i].id.as_str().to_string()),
     }
 }
 
 fn rig_target(rig: &Rig, at: (f32, f32)) -> Option<Target> {
-    target(&rig.rendered, &rig.laid, &index_of(rig), at, device_k(rig))
+    target(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))
 }
 
 // ----- hit-testing agrees with the laid geometry -----

@@ -2,7 +2,7 @@
 //! coordinates (logical px in Pixels, cells in Cells). Nothing here shapes text or re-derives scale.
 
 use super::edit::Dir;
-use crate::layout::{Metrics, Rect, Run, Stop, TextLine};
+use crate::layout::{Metrics, Rect, Stop, TextDir, TextLine, TextRunSpan};
 use crate::render::device_scale;
 
 /// Caret width in text-local units: 1 cell in Cells, 1 device pixel (`1 / device_scale`) in Pixels.
@@ -54,31 +54,28 @@ fn nearest_stop(stops: &[Stop], target_x: f32) -> Option<&Stop> {
     })
 }
 
-fn stop_x_at_or_before(stops: &[Stop], byte: usize) -> f32 {
-    stops
-        .iter()
-        .rfind(|s| (s.byte as usize) <= byte)
-        .or_else(|| stops.first())
-        .map_or(0.0, |s| s.x)
+fn span_edge_x(span: &TextRunSpan, is_end: bool) -> f32 {
+    match (span.dir, is_end) {
+        (TextDir::Ltr, false) | (TextDir::Rtl, true) => span.x_min,
+        (TextDir::Ltr, true) | (TextDir::Rtl, false) => span.x_max,
+    }
 }
 
-fn line_end_x(line: &TextLine) -> f32 {
-    if line.stops.last().is_some_and(|s| s.byte == line.source.1) {
-        return line.stops.last().map_or(0.0, |s| s.x);
+fn span_stop_x(stops: &[Stop], span: &TextRunSpan, byte: usize, is_end: bool) -> f32 {
+    let (r0, r1) = (span.byte_range.0 as usize, span.byte_range.1 as usize);
+    if byte <= r0 {
+        return span_edge_x(span, false);
     }
-    match &line.run {
-        Run::Cells { text, .. } => text.width() as f32,
-        Run::Glyphs { size, .. } => {
-            let last = line.stops.last().map_or(0.0, |s| s.x);
-            let advance = if line.stops.len() >= 2 {
-                let n = line.stops.len();
-                (line.stops[n - 1].x - line.stops[n - 2].x).max(0.0)
-            } else {
-                (*size * 0.5).max(0.0)
-            };
-            last + advance
-        }
+    if byte >= r1 {
+        return span_edge_x(span, true);
     }
+    stops
+        .iter()
+        .rfind(|s| {
+            let b = s.byte as usize;
+            b >= r0 && b < r1 && b <= byte && s.x.is_finite()
+        })
+        .map_or_else(|| span_edge_x(span, is_end), |s| s.x)
 }
 
 fn line_index_at_y(lines: &[TextLine], y: f32) -> usize {
@@ -100,35 +97,63 @@ pub(crate) fn caret_box(lines: &[TextLine], byte: usize, caret_w: f32) -> Option
     Some(Rect { x: stop.x, y: line.y, w: caret_w, h: line.height })
 }
 
-/// Selection rectangles in text-local coordinates: one rect per overlapping line, skipping
-/// zero-width spans (such as hanging spaces or bare paragraph terminators).
+/// Selection rectangles in text-local coordinates: visual, left-to-right, finite, coalesced
+/// intervals derived from `line.spans` and `line.stops`, skipping zero-width or empty spans.
 pub(crate) fn selection_rects(lines: &[TextLine], from: usize, to: usize) -> Vec<Rect> {
+    const MERGE_EPS: f32 = 1e-4;
     let (lo, hi) = (from.min(to), from.max(to));
     if lo == hi {
         return Vec::new();
     }
     let mut rects = Vec::new();
     for line in lines {
-        if line.stops.is_empty() {
+        if line.spans.is_empty() {
             continue;
         }
         let (s0, s1) = (line.source.0 as usize, line.source.1 as usize);
-        if s1 <= lo || s0 >= hi {
+        let line_start = lo.max(s0);
+        let line_end = hi.min(s1);
+        if line_start >= line_end {
             continue;
         }
-        let start = lo.max(s0);
-        let end = hi.min(s1);
-        if start >= end {
+        let mut intervals: Vec<(f32, f32)> = Vec::new();
+        for span in &line.spans {
+            if !span.x_min.is_finite() || !span.x_max.is_finite() || span.x_max <= span.x_min {
+                continue;
+            }
+            let seg_start = line_start.max(span.byte_range.0 as usize);
+            let seg_end = line_end.min(span.byte_range.1 as usize);
+            if seg_start >= seg_end {
+                continue;
+            }
+            let x0 = span_stop_x(&line.stops, span, seg_start, false);
+            let x1 = span_stop_x(&line.stops, span, seg_end, true);
+            let x_lo = x0.min(x1).clamp(span.x_min, span.x_max);
+            let x_hi = x0.max(x1).clamp(span.x_min, span.x_max);
+            let w = x_hi - x_lo;
+            if x_lo.is_finite() && x_hi.is_finite() && w.is_finite() && w > 0.0 {
+                intervals.push((x_lo, x_hi));
+            }
+        }
+        if intervals.is_empty() {
             continue;
         }
-        let x0 = stop_x_at_or_before(&line.stops, start);
-        let x1 = if end >= line.source.1 as usize {
-            line_end_x(line)
-        } else {
-            stop_x_at_or_before(&line.stops, end)
-        };
-        if x1 > x0 {
-            rects.push(Rect { x: x0, y: line.y, w: x1 - x0, h: line.height });
+        intervals.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        let mut merged: Vec<(f32, f32)> = Vec::with_capacity(intervals.len());
+        for (x_lo, x_hi) in intervals {
+            if let Some(prev) = merged.last_mut()
+                && x_lo <= prev.1 + MERGE_EPS
+            {
+                prev.1 = prev.1.max(x_hi);
+            } else {
+                merged.push((x_lo, x_hi));
+            }
+        }
+        for (x_lo, x_hi) in merged {
+            let w = x_hi - x_lo;
+            if x_lo.is_finite() && x_hi.is_finite() && w.is_finite() && w > 0.0 {
+                rects.push(Rect { x: x_lo, y: line.y, w, h: line.height });
+            }
         }
     }
     rects
@@ -145,7 +170,7 @@ pub(crate) fn offset_at(lines: &[TextLine], point: (f32, f32)) -> usize {
     nearest_stop(stops, point.0).map_or(lines[idx].source.0 as usize, |s| s.byte as usize)
 }
 
-/// Visual edge of the line holding `byte` (`Home` / `End`).
+/// Logical start or end byte of the line holding `byte` (`Home` / `End`).
 pub(crate) fn line_edge(lines: &[TextLine], byte: usize, dir: Dir) -> usize {
     let Some((idx, _)) = line_for_byte(lines, byte) else { return byte };
     let stops = usable_stops(lines, idx);
@@ -190,7 +215,11 @@ pub(crate) fn reveal(view: (f32, f32), caret: Rect, content_size: (f32, f32)) ->
 /// Maximum view offset `(max_x, max_y)` for `lines` inside `content_size`, leaving room for a
 /// trailing caret of width `caret_w` so clamping pulls back dead air when text shrinks.
 pub(crate) fn max_view(lines: &[TextLine], content_size: (f32, f32), caret_w: f32) -> (f32, f32) {
-    let max_stop_x = lines.iter().filter_map(|l| l.stops.last()).map(|s| s.x).fold(0.0_f32, f32::max);
+    let max_stop_x = lines
+        .iter()
+        .flat_map(|l| l.stops.iter().map(|s| s.x).chain(l.spans.iter().map(|sp| sp.x_max)))
+        .filter(|x| x.is_finite())
+        .fold(0.0_f32, f32::max);
     let total_w = max_stop_x + caret_w;
     let total_h = lines.last().map_or(0.0, |l| l.y + l.height);
     (
@@ -206,7 +235,7 @@ mod tests {
     use thing_contract::NodeId;
 
     use super::*;
-    use crate::layout::{CellStyle, FontId, Glyph, Measure, TextRequest};
+    use crate::layout::{CellStyle, FontId, Glyph, Measure, Run, TextRequest};
     use crate::text::CellMeasure;
 
     fn layout_cells(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
@@ -269,12 +298,23 @@ mod tests {
                     .enumerate()
                     .map(|(col, c)| Glyph { id: c as u32, x: cw * col as f32, y: 0.0 })
                     .collect();
+                let spans = if !line_text.is_empty() {
+                    vec![TextRunSpan {
+                        dir: TextDir::Ltr,
+                        byte_range: source,
+                        x_min: 0.0,
+                        x_max: cw * line_text.chars().count() as f32,
+                    }]
+                } else {
+                    Vec::new()
+                };
                 out.push(TextLine {
                     y: out.len() as f32 * height,
                     height,
                     run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs },
                     source,
                     stops,
+                    spans,
                 });
                 let _ = CellStyle::default();
             }
@@ -496,5 +536,119 @@ mod tests {
         assert_eq!(reveal((3.0, 4.0), Rect { x: 4.0, y: 4.0, w: 1.0, h: 1.0 }, (10.0, f32::NAN)), (3.0, 0.0));
         // When 0 < room < len, lo > hi and reveal clamps cleanly without panicking
         assert_eq!(reveal((0.0, 0.0), Rect { x: 2.0, y: 3.0, w: 1.0, h: 2.0 }, (0.5, 1.0)), (2.0, 3.0));
+    }
+
+    fn rtl_line(
+        y: f32,
+        height: f32,
+        source: (u32, u32),
+        stops: Vec<Stop>,
+        spans: Vec<TextRunSpan>,
+    ) -> TextLine {
+        TextLine {
+            y,
+            height,
+            run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs: Vec::new() },
+            source,
+            stops,
+            spans,
+        }
+    }
+
+    #[test]
+    fn bidi_rtl_selection_rects_and_max_view_edge_cases() {
+        // 1. Pure RTL line ("אבגד", 8 bytes, 40px wide, stops run right-to-left: 40 -> 0)
+        let pure_rtl = vec![rtl_line(
+            0.0,
+            16.0,
+            (0, 8),
+            vec![
+                Stop { byte: 0, x: 40.0 },
+                Stop { byte: 2, x: 30.0 },
+                Stop { byte: 4, x: 20.0 },
+                Stop { byte: 6, x: 10.0 },
+                Stop { byte: 8, x: 0.0 },
+            ],
+            vec![TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 8), x_min: 0.0, x_max: 40.0 }],
+        )];
+        assert_eq!(selection_rects(&pure_rtl, 0, 8), vec![Rect { x: 0.0, y: 0.0, w: 40.0, h: 16.0 }]);
+        assert_eq!(selection_rects(&pure_rtl, 2, 6), vec![Rect { x: 10.0, y: 0.0, w: 20.0, h: 16.0 }]);
+        // max_view uses span.x_max (40.0), not stops.last().x (0.0)
+        assert_eq!(max_view(&pure_rtl, (20.0, 16.0), 1.0), (21.0, 0.0));
+
+        // 2. Mixed BiDi ("Hello שלום end": 0..6 LTR [0..60], 6..14 RTL [60..100], 14..18 LTR [100..140])
+        // Notice seam stop(6) == 100.0 and stop(14) == 100.0!
+        let mixed = vec![rtl_line(
+            0.0,
+            16.0,
+            (0, 18),
+            vec![
+                Stop { byte: 0, x: 0.0 },
+                Stop { byte: 3, x: 30.0 },
+                Stop { byte: 6, x: 100.0 },
+                Stop { byte: 8, x: 90.0 },
+                Stop { byte: 10, x: 80.0 },
+                Stop { byte: 12, x: 70.0 },
+                Stop { byte: 14, x: 100.0 },
+                Stop { byte: 18, x: 140.0 },
+            ],
+            vec![
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (0, 6), x_min: 0.0, x_max: 60.0 },
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (6, 14), x_min: 60.0, x_max: 100.0 },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (14, 18), x_min: 100.0, x_max: 140.0 },
+            ],
+        )];
+        // Selecting the RTL middle span (6..14) must not collapse on seam stop(6) == stop(14).
+        assert_eq!(selection_rects(&mixed, 6, 14), vec![Rect { x: 60.0, y: 0.0, w: 40.0, h: 16.0 }]);
+        // Cross-boundary logical selection (3..10) emits two discontinuous visual rects.
+        assert_eq!(
+            selection_rects(&mixed, 3, 10),
+            vec![
+                Rect { x: 30.0, y: 0.0, w: 30.0, h: 16.0 },
+                Rect { x: 80.0, y: 0.0, w: 20.0, h: 16.0 },
+            ]
+        );
+        // Selecting full line coalesces all three touching spans into one rect.
+        assert_eq!(selection_rects(&mixed, 0, 18), vec![Rect { x: 0.0, y: 0.0, w: 140.0, h: 16.0 }]);
+
+        // 3. Missing-stop fallback uses span_edge_x(span, is_end) (never 0.0) and coalesces adjacent spans
+        let no_stops = vec![rtl_line(
+            0.0,
+            16.0,
+            (10, 30),
+            Vec::new(),
+            vec![
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (20, 30), x_min: 50.0, x_max: 100.0 },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (10, 20), x_min: 100.0, x_max: 140.0 },
+            ],
+        )];
+        assert_eq!(
+            selection_rects(&no_stops, 12, 28),
+            vec![Rect { x: 50.0, y: 0.0, w: 90.0, h: 16.0 }]
+        );
+
+        // 4. Non-finite stops, non-finite/inverted spans, and negative x_min (RTL hanging whitespace)
+        let poisoned = vec![rtl_line(
+            0.0,
+            16.0,
+            (0, 12),
+            vec![
+                Stop { byte: 0, x: f32::NAN },
+                Stop { byte: 4, x: 10.0 },
+                Stop { byte: 8, x: f32::INFINITY },
+            ],
+            vec![
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 6), x_min: -12.0, x_max: 30.0 },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (6, 8), x_min: f32::NAN, x_max: 40.0 },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (8, 12), x_min: 50.0, x_max: 40.0 },
+            ],
+        )];
+        // Negative x_min is preserved (not clamped to 0.0); non-finite stop at 0 falls back to span_edge_x(false) = 30.0.
+        assert_eq!(
+            selection_rects(&poisoned, 2, 12),
+            vec![Rect { x: -12.0, y: 0.0, w: 42.0, h: 16.0 }]
+        );
+        // max_view ignores NaN/Inf stops and NaN spans.
+        assert_eq!(max_view(&poisoned, (10.0, 16.0), 1.0), (31.0, 0.0));
     }
 }
