@@ -106,6 +106,7 @@ ThingHbFont* thing_hb_font_create(ThingHbFace* face);
 void         thing_hb_font_destroy(ThingHbFont* font);
 void         thing_hb_font_set_variations(ThingHbFont* font, const ThingHbAxis* axes, uint32_t count);
 void         thing_hb_font_get_metrics(ThingHbFont* font, ThingHbFontMetrics* out_metrics);
+uint32_t     thing_hb_font_nominal_glyph(ThingHbFont* font, uint32_t unicode);
 
 uint32_t thing_hb_shape_utf8(
     ThingHbFont*          font,

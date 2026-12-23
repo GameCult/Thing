@@ -1,8 +1,16 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CStr;
+use std::fmt;
 use std::os::raw::c_char;
 use std::ptr::{self, NonNull};
+
+pub mod measure;
+
+pub use measure::{
+    FallbackFont, FontFallbackChain, HbGpuMeasure, RichSpan, ShapeParagraph, ShapedLine,
+    ShapedLineGlyph, ShapedParagraph, ShapedRun, TextLineMetrics,
+};
 
 // ============================================================================
 // Native FFI bindings (private to crate)
@@ -115,6 +123,7 @@ unsafe extern "C" {
     fn thing_hb_font_destroy(font: *mut ThingHbFont);
     fn thing_hb_font_set_variations(font: *mut ThingHbFont, axes: *const ThingHbAxis, count: u32);
     fn thing_hb_font_get_metrics(font: *mut ThingHbFont, out_metrics: *mut ThingHbFontMetrics);
+    fn thing_hb_font_nominal_glyph(font: *mut ThingHbFont, unicode: u32) -> u32;
 
     fn thing_hb_shape_utf8(
         font: *mut ThingHbFont,
@@ -247,6 +256,16 @@ impl QuantizedAxes {
     pub fn as_slice(&self) -> &[QuantizedAxis] {
         &self.0
     }
+
+    pub fn to_font_axes(&self) -> Vec<FontAxis> {
+        self.0
+            .iter()
+            .map(|qa| FontAxis {
+                tag: qa.tag,
+                value: (qa.q_value as f32) / 16.0,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,8 +302,25 @@ pub enum FontError {
     InvalidFont,
     InvalidFaceIndex,
     InvalidAxis,
+    InvalidSize,
+    InvalidFeature,
     UnknownFace(FaceId),
 }
+
+impl fmt::Display for FontError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFont => f.write_str("empty or unparseable font data"),
+            Self::InvalidFaceIndex => f.write_str("font face index out of range"),
+            Self::InvalidAxis => f.write_str("font variation axis must be finite and in range"),
+            Self::InvalidSize => f.write_str("font size must be finite and positive"),
+            Self::InvalidFeature => f.write_str("font feature range invalid"),
+            Self::UnknownFace(id) => write!(f, "unknown font face id {}", id.0),
+        }
+    }
+}
+
+impl std::error::Error for FontError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EncodeError {
@@ -921,6 +957,24 @@ impl HbFontStore {
 
         entry.variants.insert(q_axes, font);
         Ok((font, upem))
+    }
+
+    pub fn face_upem(&self, face: FaceId) -> Result<u16, FontError> {
+        self.faces
+            .get(face.0 as usize)
+            .map(|entry| entry.upem)
+            .ok_or(FontError::UnknownFace(face))
+    }
+
+    pub fn nominal_glyph(
+        &mut self,
+        face: FaceId,
+        axes: &[FontAxis],
+        ch: char,
+    ) -> Result<Option<u32>, FontError> {
+        let (font, _) = self.get_or_create_font(face, axes)?;
+        let gid = unsafe { thing_hb_font_nominal_glyph(font.as_ptr(), ch as u32) };
+        Ok((gid != 0).then_some(gid))
     }
 
     pub fn font_metrics(

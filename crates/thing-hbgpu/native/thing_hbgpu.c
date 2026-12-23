@@ -330,6 +330,15 @@ void thing_hb_font_get_metrics(ThingHbFont* font, ThingHbFontMetrics* out_metric
     }
 }
 
+uint32_t thing_hb_font_nominal_glyph(ThingHbFont* font, uint32_t unicode) {
+    if (!font || !font->font) return 0u;
+    hb_codepoint_t gid = 0u;
+    if (!hb_font_get_nominal_glyph(font->font, (hb_codepoint_t)unicode, &gid)) {
+        return 0u;
+    }
+    return (uint32_t)gid;
+}
+
 uint32_t thing_hb_shape_utf8(
     ThingHbFont*          font,
     const uint8_t*        utf8,
