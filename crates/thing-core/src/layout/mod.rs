@@ -112,6 +112,11 @@ fn clean(v: f32) -> f32 {
     if v == 0.0 || !v.is_finite() { 0.0 } else { v }
 }
 
+/// Clamp finite negative extents to zero without coercing `NaN`.
+fn non_neg(v: f32) -> f32 {
+    if v.is_finite() && v < 0.0 { 0.0 } else { v }
+}
+
 /// Why a frame was refused: nothing is laid out in a room that is not a finite positive size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameError {
@@ -222,11 +227,11 @@ fn solve<'a>(
             let round = |v: f32| (v + 0.5).floor();
             (round(overflow.right), round(overflow.bottom))
         });
-        let content = reached.map(|(cw, ch)| (clean(cw.max(w)), clean(ch.max(h))));
+        let content = reached.map(|(cw, ch)| (clean(non_neg(cw.max(w))), clean(non_neg(ch.max(h)))));
         let max_scroll = reached.map(|(cw, ch)| {
-            let inner_w = w - laid.border.left - laid.border.right;
-            let inner_h = h - laid.border.top - laid.border.bottom;
-            (clean((cw - inner_w).max(0.0)), clean((ch - inner_h).max(0.0)))
+            let inner_w = non_neg(w - laid.border.left - laid.border.right);
+            let inner_h = non_neg(h - laid.border.top - laid.border.bottom);
+            (clean(non_neg(cw - inner_w)), clean(non_neg(ch - inner_h)))
         });
         // Precision is a property of the whole layout: a position or an extent past the bound
         // (a sum along an axis included) refuses it, so no value is silently rounded.
@@ -242,12 +247,17 @@ fn solve<'a>(
         let clip = entry.clip.then(|| Rect {
             x: clean(x + laid.border.left),
             y: clean(y + laid.border.top),
-            w: clean(w - laid.border.left - laid.border.right),
-            h: clean(h - laid.border.top - laid.border.bottom),
+            w: clean(non_neg(w - laid.border.left - laid.border.right)),
+            h: clean(non_neg(h - laid.border.top - laid.border.bottom)),
         });
         let control = entry.control.map(|_| LaidControl {
             form,
-            content: Rect { x: clean(x + ix), y: clean(y + iy), w: clean(w - 2.0 * ix), h: clean(h - 2.0 * iy) },
+            content: Rect {
+                x: clean(x + ix),
+                y: clean(y + iy),
+                w: clean(non_neg(w - 2.0 * ix)),
+                h: clean(non_neg(h - 2.0 * iy)),
+            },
         });
         nodes.push(LaidNode {
             id: entry.id.clone(),

@@ -846,11 +846,13 @@ impl Literal for Border {
 
 #[test]
 fn a_scrollbar_is_one_cell_thick_in_cells_and_the_theme_thickness_in_pixels() {
-    let pane = || flat("root", BoxStyle { overflow: Overflow::Scroll, ..sized(10.0, 5.0) }, vec![embed("e", 5.0, 20.0)]);
+    let pane = || flat("root", BoxStyle { overflow: Overflow::Scroll, ..sized(40.0, 32.0) }, vec![embed("e", 20.0, 80.0)]);
     let (_, cells) = inline(pane(), &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
     assert_eq!(fills(&cells).iter().map(|f| f.2).collect::<Vec<_>>(), [1.0]);
+    assert!(fills(&cells).iter().all(|f| f.3 > 0.0));
     let (_, device) = inline(pane(), &pixels(2.0), &ScrollOffsets::default());
     assert_eq!(fills(&device).iter().map(|f| f.2).collect::<Vec<_>>(), [Theme::std().scrollbar]);
+    assert!(fills(&device).iter().all(|f| f.3 > 0.0));
 }
 
 // ---- leaves ------------------------------------------------------------------------------
@@ -2185,4 +2187,83 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
     assert_eq!(rendered.ir.axes(text_op.0), Some(axes.as_slice()));
     assert_eq!(text_op.1, Some(2));
     assert_eq!(rendered.ir.shadow(text_op.2.unwrap()), Some(&shadow));
+}
+
+#[test]
+fn border_exceeding_laid_size_clamps_clip_and_skips_zero_scrollbar_thumbs() {
+    use thing_core::layout::LaidNode;
+
+    let thumb_color = color("thing.scrollbar.thumb");
+    for border_w in [15.0f64, 5000.0] {
+        let mut style = BoxStyle { overflow: Overflow::Scroll, ..sized(20.0, 20.0) };
+        style.min_size = size2(px(0.0), px(0.0));
+        let paint = Paint {
+            background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
+            border: Some(Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }), width: border_w }),
+            radius: 0.0,
+        };
+        let pane = bx("pane", style, paint, vec![]);
+        let root = flat("root", plain(), vec![pane]);
+        let frame = pixels(1.0);
+        let (laid, rendered) = inline(root, &frame, &ScrollOffsets::default());
+
+        let laid_pane = laid.nodes.iter().find(|n| n.id.as_str() == "pane").unwrap();
+        let clip = laid_pane.clip.expect("scroll box has clip");
+        assert!(clip.w >= 0.0 && clip.h >= 0.0, "border={border_w}: negative clip {clip:?}");
+        assert_eq!(laid_pane.max_scroll, Some((0.0, 0.0)), "border={border_w}: inflated max_scroll");
+        assert_eq!(fills_of(&rendered, "thing.scrollbar.thumb"), vec![], "border={border_w}: no zero-extent thumb");
+        assert!(
+            !rendered.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == thumb_color)),
+            "border={border_w}: unexpected scrollbar FillRect"
+        );
+        assert_eq!(validate(&rendered.ir), Ok(()));
+    }
+
+    // Painter::close skips zero-extent scrollbar thumbs even if max_scroll > 0 with 0-width/0-height clip,
+    // and Painter::logical preserves NaN so validate(&ir) catches it instead of swallowing it.
+    let tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![bx("s", BoxStyle { overflow: Overflow::Scroll, ..sized(20.0, 20.0) }, filled("thing.surface"), vec![])]))).unwrap();
+    let frame = pixels(1.0);
+    let zero_clip_laid = LaidTree {
+        nodes: vec![
+            LaidNode {
+                id: nid("root"),
+                parent: None,
+                rect: rect(0.0, 0.0, 800.0, 600.0),
+                content: None,
+                max_scroll: None,
+                clip: None,
+                control: None,
+            },
+            LaidNode {
+                id: nid("s"),
+                parent: Some(0),
+                rect: rect(0.0, 0.0, 20.0, 20.0),
+                content: Some((20.0, 100.0)),
+                max_scroll: Some((50.0, 50.0)),
+                clip: Some(rect(0.0, 0.0, 0.0, 10.0)),
+                control: None,
+            },
+        ],
+        diagnostics: vec![],
+    };
+    let scroll = ScrollOffsets::default();
+    let theme = Theme::std();
+    let rendered_zero_clip = render(&tree, &zero_clip_laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
+    assert_eq!(fills_of(&rendered_zero_clip, "thing.scrollbar.thumb"), vec![]);
+    assert_eq!(validate(&rendered_zero_clip.ir), Ok(()));
+
+    let nan_laid = LaidTree {
+        nodes: vec![LaidNode {
+            id: nid("s"),
+            parent: None,
+            rect: rect(0.0, 0.0, f32::NAN, 20.0),
+            content: None,
+            max_scroll: None,
+            clip: None,
+            control: None,
+        }],
+        diagnostics: vec![],
+    };
+    let rendered_nan = render(&tree, &nan_laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
+    assert!(matches!(validate(&rendered_nan.ir), Err(RenderIrError::InvalidGeometry(_))));
 }

@@ -174,7 +174,7 @@ fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
 impl<'a> Painter<'a> {
     fn logical(&self, rect: Rect, shift: (f32, f32)) -> Rect {
         let k = self.k;
-        Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: (rect.w / k).max(0.0), h: (rect.h / k).max(0.0) }
+        Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: rect.w / k, h: rect.h / k }
     }
 
     pub(super) fn fault(&mut self, node: &NodeId, token: &str) -> Rgba {
@@ -387,26 +387,29 @@ impl<'a> Painter<'a> {
         } * self.k;
         let shift = self.shift[i];
         let thumb = self.named(&node.id, "thing.scrollbar.thumb");
-        let (pw, ph) = (padding.w.max(0.0), padding.h.max(0.0));
-        if max.1 > 0.0 {
-            let (y, h) = thumb_span(padding.y, ph, max.1, offset.1);
-            let rect = self.logical(Rect { x: padding.x + pw - thickness, y, w: thickness, h }, shift);
-            self.out.ir.push_op(RenderOp::FillRect {
-                rect,
-                radii: CornerRadii::ZERO,
-                fill: FillPaint::Solid(thumb),
-                shadow: None,
-            });
+        if max.1 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
+            let (y, h) = thumb_span(padding.y, padding.h, max.1, offset.1);
+            let rect = self.logical(Rect { x: padding.x + padding.w - thickness, y, w: thickness, h }, shift);
+            if rect.w > 0.0 && rect.h > 0.0 {
+                self.out.ir.push_op(RenderOp::FillRect {
+                    rect,
+                    radii: CornerRadii::ZERO,
+                    fill: FillPaint::Solid(thumb),
+                    shadow: None,
+                });
+            }
         }
-        if max.0 > 0.0 {
-            let (x, w) = thumb_span(padding.x, pw, max.0, offset.0);
-            let rect = self.logical(Rect { x, y: padding.y + ph - thickness, w, h: thickness }, shift);
-            self.out.ir.push_op(RenderOp::FillRect {
-                rect,
-                radii: CornerRadii::ZERO,
-                fill: FillPaint::Solid(thumb),
-                shadow: None,
-            });
+        if max.0 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
+            let (x, w) = thumb_span(padding.x, padding.w, max.0, offset.0);
+            let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
+            if rect.w > 0.0 && rect.h > 0.0 {
+                self.out.ir.push_op(RenderOp::FillRect {
+                    rect,
+                    radii: CornerRadii::ZERO,
+                    fill: FillPaint::Solid(thumb),
+                    shadow: None,
+                });
+            }
         }
     }
 }
