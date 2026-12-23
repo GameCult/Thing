@@ -5,8 +5,14 @@ use std::fmt;
 use std::os::raw::c_char;
 use std::ptr::{self, NonNull};
 
+pub mod gpu_frame;
 pub mod measure;
 
+pub use gpu_frame::{
+    CompileError, CompiledFrame, GpuBatch, GpuBatchKind, GpuClipRect, GpuEmbed, GpuFrame,
+    GpuFrameCompiler, GpuImage, GpuInstance, GPU_INSTANCE_FLAG_RADIAL_GRADIENT,
+    GPU_INSTANCE_FLAG_SHADOW,
+};
 pub use measure::{
     FallbackFont, FontFallbackChain, HbGpuMeasure, RichSpan, ShapeParagraph, ShapedLine,
     ShapedLineGlyph, ShapedParagraph, ShapedRun, TextLineMetrics,
@@ -1156,11 +1162,27 @@ struct DynFrameSpan {
     ranges: Vec<(u32, u32)>,
 }
 
+struct FrameRollback {
+    prev_last_frame_id: Option<u64>,
+    prev_persistent_cursor: u32,
+    prev_pending_chunks_len: usize,
+    prev_pending_staging_len: usize,
+    prev_pending_full_reset: bool,
+    prev_dyn_head: u32,
+    prev_dyn_tail: u32,
+    prev_dyn_in_flight_len: usize,
+    added_glyph_keys: Vec<(FaceId, u32, QuantizedAxes)>,
+    added_paint_keys: Vec<(FaceId, u32, QuantizedAxes, u32)>,
+    added_static_path_keys: Vec<u64>,
+}
+
 pub struct HbGpuAtlas {
     config: AtlasConfig,
     last_frame_id: Option<u64>,
     last_completed_frame_id: Option<u64>,
+    last_served_frame_id: u64,
     current_frame_active: bool,
+    frame_rollback: Option<FrameRollback>,
     epoch: u64,
     pending_full_reset: bool,
     persistent_state: PersistentState,
@@ -1223,7 +1245,9 @@ impl HbGpuAtlas {
             config,
             last_frame_id: None,
             last_completed_frame_id: None,
+            last_served_frame_id: 0,
             current_frame_active: false,
+            frame_rollback: None,
             epoch: 1,
             pending_full_reset: false,
             persistent_state: PersistentState::Active,
@@ -1241,6 +1265,10 @@ impl HbGpuAtlas {
             drained_staging_bytes: Vec::new(),
             scratch_rgba16i: Vec::new(),
         })
+    }
+
+    pub fn config(&self) -> AtlasConfig {
+        self.config
     }
 
     pub fn begin_frame(
@@ -1271,6 +1299,8 @@ impl HbGpuAtlas {
             });
         }
 
+        let prev_last_frame_id = self.last_frame_id;
+
         // Retire dynamic ring spans completed by the GPU.
         while let Some(front) = self.dyn_in_flight.front() {
             if front.frame_id <= completed_frame_id {
@@ -1289,13 +1319,14 @@ impl HbGpuAtlas {
         self.last_frame_id = Some(frame_id);
         self.last_completed_frame_id = Some(completed_frame_id);
 
-        match self.persistent_state {
+        let outcome = match self.persistent_state {
             PersistentState::PendingReset {
                 retiring_epoch,
                 last_served_frame_id,
             } => {
                 if completed_frame_id < last_served_frame_id {
                     self.current_frame_active = false;
+                    self.frame_rollback = None;
                     return Err(AtlasError::ResetPending {
                         retiring_epoch,
                         wait_for_frame_id: last_served_frame_id,
@@ -1313,14 +1344,68 @@ impl HbGpuAtlas {
                 self.pending_full_reset = true;
                 self.persistent_state = PersistentState::Active;
                 self.current_frame_active = true;
-                Ok(BeginFrameOutcome::Reset {
+                BeginFrameOutcome::Reset {
                     new_epoch: self.epoch,
-                })
+                }
             }
             PersistentState::Active => {
                 self.current_frame_active = true;
-                Ok(BeginFrameOutcome::Active { epoch: self.epoch })
+                BeginFrameOutcome::Active { epoch: self.epoch }
             }
+        };
+
+        self.frame_rollback = Some(FrameRollback {
+            prev_last_frame_id,
+            prev_persistent_cursor: self.persistent_cursor,
+            prev_pending_chunks_len: self.pending_chunks.len(),
+            prev_pending_staging_len: self.pending_staging_bytes.len(),
+            prev_pending_full_reset: self.pending_full_reset,
+            prev_dyn_head: self.dyn_head,
+            prev_dyn_tail: self.dyn_tail,
+            prev_dyn_in_flight_len: self.dyn_in_flight.len(),
+            added_glyph_keys: Vec::new(),
+            added_paint_keys: Vec::new(),
+            added_static_path_keys: Vec::new(),
+        });
+
+        Ok(outcome)
+    }
+
+    /// Roll back all allocations, pending chunks, cache inserts, and `last_frame_id` from the
+    /// active frame, keeping `last_completed_frame_id` and prior `Reset` state intact. If a
+    /// `PendingReset` was armed during the aborted frame, its `wait_for_frame_id` is rewritten to
+    /// `last_served_frame_id` (the last actually drained GPU frame, or 0 if none) so fence-driven
+    /// callers never deadlock on an unsubmitted `frame_id`.
+    pub fn abort_frame(&mut self) -> Option<u64> {
+        if let Some(snap) = self.frame_rollback.take() {
+            self.persistent_cursor = snap.prev_persistent_cursor;
+            for key in snap.added_glyph_keys {
+                self.glyph_cache.remove(&key);
+            }
+            for key in snap.added_paint_keys {
+                self.paint_cache.remove(&key);
+            }
+            for key in snap.added_static_path_keys {
+                self.static_path_cache.remove(&key);
+            }
+            self.pending_chunks.truncate(snap.prev_pending_chunks_len);
+            self.pending_staging_bytes
+                .truncate(snap.prev_pending_staging_len);
+            self.dyn_head = snap.prev_dyn_head;
+            self.dyn_tail = snap.prev_dyn_tail;
+            self.dyn_in_flight.truncate(snap.prev_dyn_in_flight_len);
+            self.pending_full_reset = snap.prev_pending_full_reset;
+            self.last_frame_id = snap.prev_last_frame_id;
+            self.current_frame_active = false;
+        }
+        if let PersistentState::PendingReset { retiring_epoch, .. } = self.persistent_state {
+            self.persistent_state = PersistentState::PendingReset {
+                retiring_epoch,
+                last_served_frame_id: self.last_served_frame_id,
+            };
+            Some(self.last_served_frame_id)
+        } else {
+            None
         }
     }
 
@@ -1416,12 +1501,18 @@ impl HbGpuAtlas {
         let extents =
             store.encode_glyph(enc, face, glyph_id, axes, &mut self.scratch_rgba16i)?;
         if self.scratch_rgba16i.is_empty() {
-            self.glyph_cache.insert(key, None);
+            self.glyph_cache.insert(key.clone(), None);
+            if let Some(rb) = self.frame_rollback.as_mut() {
+                rb.added_glyph_keys.push(key);
+            }
             return Ok(None);
         }
 
         let blob = self.alloc_persistent(frame_id, extents)?;
-        self.glyph_cache.insert(key, Some(blob));
+        self.glyph_cache.insert(key.clone(), Some(blob));
+        if let Some(rb) = self.frame_rollback.as_mut() {
+            rb.added_glyph_keys.push(key);
+        }
         Ok(Some(blob))
     }
 
@@ -1451,12 +1542,18 @@ impl HbGpuAtlas {
             &mut self.scratch_rgba16i,
         )?;
         if self.scratch_rgba16i.is_empty() {
-            self.paint_cache.insert(key, None);
+            self.paint_cache.insert(key.clone(), None);
+            if let Some(rb) = self.frame_rollback.as_mut() {
+                rb.added_paint_keys.push(key);
+            }
             return Ok(None);
         }
 
         let blob = self.alloc_persistent(frame_id, extents)?;
-        self.paint_cache.insert(key, Some(blob));
+        self.paint_cache.insert(key.clone(), Some(blob));
+        if let Some(rb) = self.frame_rollback.as_mut() {
+            rb.added_paint_keys.push(key);
+        }
         Ok(Some(blob))
     }
 
@@ -1476,11 +1573,17 @@ impl HbGpuAtlas {
         let extents = enc.encode_path(design_upem, cmds, &mut self.scratch_rgba16i)?;
         if self.scratch_rgba16i.is_empty() {
             self.static_path_cache.insert(key, None);
+            if let Some(rb) = self.frame_rollback.as_mut() {
+                rb.added_static_path_keys.push(key);
+            }
             return Ok(None);
         }
 
         let blob = self.alloc_persistent(frame_id, extents)?;
         self.static_path_cache.insert(key, Some(blob));
+        if let Some(rb) = self.frame_rollback.as_mut() {
+            rb.added_static_path_keys.push(key);
+        }
         Ok(Some(blob))
     }
 
@@ -1630,6 +1733,12 @@ impl HbGpuAtlas {
     }
 
     pub fn drain_delta(&mut self) -> AtlasDelta<'_> {
+        self.frame_rollback = None;
+        if self.current_frame_active
+            && let Some(frame_id) = self.last_frame_id
+        {
+            self.last_served_frame_id = frame_id;
+        }
         self.drained_chunks.clear();
         self.drained_staging_bytes.clear();
         std::mem::swap(&mut self.drained_chunks, &mut self.pending_chunks);
