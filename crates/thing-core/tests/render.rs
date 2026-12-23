@@ -303,7 +303,12 @@ fn flat(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
 }
 
 fn filled(color: &str) -> Paint {
-    Paint { background: Some(ColorRef::Token(ThemeToken { name: color.into() })), border: None, radius: 0.0 }
+    Paint {
+        background: Some(solid(ColorRef::Token(ThemeToken { name: color.into() }))),
+        border: None,
+        radii: radii(0.0),
+        shadow: None,
+    }
 }
 
 fn embed(id: &str, w: f64, h: f64) -> Node {
@@ -516,7 +521,12 @@ fn overlays_paint_after_the_main_tree_and_the_scrim_precedes_its_content() {
 
 #[test]
 fn diagnostics_inside_an_overlay_reach_the_frame() {
-    let bad = Paint { background: Some(ColorRef::Token(ThemeToken { name: "nope".into() })), border: None, radius: 0.0 };
+    let bad = Paint {
+        background: Some(solid(ColorRef::Token(ThemeToken { name: "nope".into() }))),
+        border: None,
+        radii: radii(0.0),
+        shadow: None,
+    };
     let invalid = BoxStyle { padding: edges(px(-3.0)), ..plain() };
     let root = flat("root", plain(), vec![overlay("pop", Anchor::Viewport, false, vec![bx("inside", invalid, bad, vec![])])]);
     let (laid, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
@@ -551,7 +561,7 @@ fn scale_divides_device_coordinates() {
 fn an_unknown_token_is_the_visible_fallback_and_named_once() {
     let root = flat("root", plain(), vec![
         bx("b", sized(10.0, 10.0), filled("thing.nope"), vec![]),
-        Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false }),
+        Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None }),
     ]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
     let magenta = Rgba { r: 255, g: 0, b: 255, a: 255 };
@@ -571,6 +581,9 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
         wrap: true,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     })]);
     let width = BoxStyle { size: size2(px(34.0), Dimension::Auto), ..plain() };
     let root = if let Node::Box(mut b) = root { b.style.size = width.size; Node::Box(b) } else { unreachable!() };
@@ -605,7 +618,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
 
 #[test]
 fn leaves_draw_what_this_cut_owns() {
-    let error_text = Node::Text(TextNode { common: common("e"), content: TextSource::Bound(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false });
+    let error_text = Node::Text(TextNode { common: common("e"), content: TextSource::Bound(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None });
     let use_node = Node::Use(UseNode {
         common: common("u"),
         composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
@@ -727,7 +740,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             let pick = next();
             match (pick % 13, depth) {
                 (0, _) => embed(&id, sizes[(next() % 10) as usize], sizes[(next() % 10) as usize]),
-                (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false }),
+                (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None }),
                 (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss") }),
                 (4, _) => Node::Slider(SliderNode {
                     common: common(&id),
@@ -759,9 +772,10 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     style.padding = edges(px(sizes[(next() % 10) as usize].min(40.0)));
                     style.direction = if next() % 2 == 0 { Direction::Row } else { Direction::Column };
                     let paint = Paint {
-                        background: (next() % 2 == 0).then(|| ColorRef::Token(ThemeToken { name: tokens[(next() % 4) as usize].into() })),
-                        border: (next() % 3 == 0).then(|| Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 4 }), width: sizes[(next() % 10) as usize] }),
-                        radius: sizes[(next() % 10) as usize],
+                        background: (next() % 2 == 0).then(|| solid(ColorRef::Token(ThemeToken { name: tokens[(next() % 4) as usize].into() }))),
+                        border: (next() % 3 == 0).then(|| Border { fill: solid(ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 4 })), width: sizes[(next() % 10) as usize] }),
+                        radii: radii(sizes[(next() % 10) as usize]),
+                        shadow: None,
                     };
                     let children = (0..(next() % 4)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
                     bx(&id, style, paint, children)
@@ -817,7 +831,12 @@ fn random_documents_render_without_panic_balanced_and_equal() {
 
 #[test]
 fn a_clip_is_the_padding_box_and_its_radius_the_radius_less_the_border() {
-    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 9, g: 8, b: 7, a: 6 }), width: 3.0 }), radius: 10.0 };
+    let paint = Paint {
+        background: None,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 9, g: 8, b: 7, a: 6 })), width: 3.0 }),
+        radii: radii(10.0),
+        shadow: None,
+    };
     let root = flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, paint.clone(), vec![embed("e", 5.0, 5.0)])]);
     let (_, rendered) = inline(root.clone(), &pixels(2.0), &ScrollOffsets::default());
     let pane = placed(&rendered, "pane").rect;
@@ -826,7 +845,7 @@ fn a_clip_is_the_padding_box_and_its_radius_the_radius_less_the_border() {
     assert_eq!(&rendered.ir.ops[..2], [stroke, clip]);
     // A radius the border swallows leaves a square clip.
     let mut square = paint;
-    square.radius = 2.0;
+    square.radii = radii(2.0);
     let (_, rendered) = inline(flat("root", plain(), vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, square, vec![])]), &pixels(1.0), &ScrollOffsets::default());
     assert!(matches!(rendered.ir.ops[1], RenderOp::ClipPush { radii, .. } if radii == CornerRadii::ZERO));
 }
@@ -837,9 +856,12 @@ trait Literal {
 
 impl Literal for Border {
     fn color_literal(&self) -> Rgba {
-        match &self.color {
-            ColorRef::Rgba(rgba) => rgba.clone(),
-            ColorRef::Token(_) => unreachable!(),
+        match &self.fill {
+            thing_contract::FillPaint::Solid(s) => match &s.color {
+                ColorRef::Rgba(rgba) => rgba.clone(),
+                ColorRef::Token(_) => unreachable!(),
+            },
+            thing_contract::FillPaint::Gradient(_) => unreachable!(),
         }
     }
 }
@@ -2173,6 +2195,9 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     let tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![node]))).unwrap();
     let frame = pixels(1.0);
@@ -2198,9 +2223,10 @@ fn border_exceeding_laid_size_clamps_clip_and_skips_zero_scrollbar_thumbs() {
         let mut style = BoxStyle { overflow: Overflow::Scroll, ..sized(20.0, 20.0) };
         style.min_size = size2(px(0.0), px(0.0));
         let paint = Paint {
-            background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
-            border: Some(Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }), width: border_w }),
-            radius: 0.0,
+            background: Some(solid(ColorRef::Token(ThemeToken { name: "thing.surface".into() }))),
+            border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 })), width: border_w }),
+            radii: radii(0.0),
+            shadow: None,
         };
         let pane = bx("pane", style, paint, vec![]);
         let root = flat("root", plain(), vec![pane]);
@@ -2266,4 +2292,457 @@ fn border_exceeding_laid_size_clamps_clip_and_skips_zero_scrollbar_thumbs() {
     };
     let rendered_nan = render(&tree, &nan_laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
     assert!(matches!(validate(&rendered_nan.ir), Err(RenderIrError::InvalidGeometry(_))));
+}
+
+#[test]
+fn asymmetric_radii_clip_inset_and_invalid_radii_single_diagnostic() {
+    let paint = Paint {
+        background: Some(solid(ColorRef::Rgba(Rgba { r: 10, g: 20, b: 30, a: 255 }))),
+        border: Some(Border {
+            fill: solid(ColorRef::Rgba(Rgba { r: 40, g: 50, b: 60, a: 255 })),
+            width: 3.0,
+        }),
+        radii: thing_contract::CornerRadii { tl: 10.0, tr: 4.0, br: 12.0, bl: 2.0 },
+        shadow: None,
+    };
+    let root = flat(
+        "root",
+        plain(),
+        vec![bx("pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, paint, vec![])],
+    );
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(validate(&rendered.ir), Ok(()));
+    assert!(rendered.diagnostics.is_empty());
+    assert!(matches!(
+        &rendered.ir.ops[0],
+        RenderOp::FillRect { radii, .. } if *radii == CornerRadii { tl: 10.0, tr: 4.0, br: 12.0, bl: 2.0 }
+    ));
+    assert!(matches!(
+        &rendered.ir.ops[2],
+        RenderOp::ClipPush { radii, .. } if *radii == CornerRadii { tl: 7.0, tr: 1.0, br: 9.0, bl: 0.0 }
+    ));
+
+    // Invalid corner radius on a clipped BoxNode emits StyleValueInvalid ONCE (not twice for Fill+Clip).
+    let bad_paint = Paint {
+        background: Some(solid(ColorRef::Rgba(Rgba { r: 10, g: 20, b: 30, a: 255 }))),
+        border: None,
+        radii: thing_contract::CornerRadii { tl: -2.0, tr: 8.0, br: f64::NAN, bl: 4.0 },
+        shadow: None,
+    };
+    let bad_root = flat(
+        "root",
+        plain(),
+        vec![bx("bad-pane", BoxStyle { overflow: Overflow::Clip, ..sized(100.0, 50.0) }, bad_paint, vec![])],
+    );
+    let (_, bad_rendered) = inline(bad_root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(validate(&bad_rendered.ir), Ok(()));
+    let style_diags: Vec<_> = bad_rendered
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Code::StyleValueInvalid && d.node.as_ref().map(|n| n.as_str()) == Some("bad-pane"))
+        .collect();
+    assert_eq!(style_diags.len(), 1, "clipped BoxNode must emit lower_radii diagnostic only once: {style_diags:?}");
+    assert!(matches!(
+        &bad_rendered.ir.ops[0],
+        RenderOp::FillRect { radii, .. } if *radii == CornerRadii { tl: 0.0, tr: 8.0, br: 0.0, bl: 4.0 }
+    ));
+}
+
+#[test]
+fn box_drop_shadow_emits_at_most_once_and_drops_invalid() {
+    let sh = thing_contract::DropShadow {
+        offset_x: 1.0,
+        offset_y: 2.0,
+        blur_px: 4.0,
+        color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+    };
+    let bg = solid(ColorRef::Rgba(Rgba { r: 10, g: 10, b: 10, a: 255 }));
+    let border = Border {
+        fill: solid(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 20, a: 255 })),
+        width: 2.0,
+    };
+
+    // bg + border: shadow on FillRect only.
+    let both_root = flat(
+        "root",
+        plain(),
+        vec![bx(
+            "both",
+            sized(40.0, 40.0),
+            Paint { background: Some(bg.clone()), border: Some(border.clone()), radii: radii(0.0), shadow: Some(sh.clone()) },
+            vec![],
+        )],
+    );
+    let (_, both_r) = inline(both_root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(both_r.ir.shadows.len(), 1);
+    assert!(matches!(both_r.ir.ops[0], RenderOp::FillRect { shadow: Some(_), .. }));
+    assert!(matches!(both_r.ir.ops[1], RenderOp::StrokeRect { shadow: None, .. }));
+
+    // border only: shadow on StrokeRect.
+    let border_root = flat(
+        "root",
+        plain(),
+        vec![bx(
+            "border-only",
+            sized(40.0, 40.0),
+            Paint { background: None, border: Some(border), radii: radii(0.0), shadow: Some(sh.clone()) },
+            vec![],
+        )],
+    );
+    let (_, border_r) = inline(border_root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(border_r.ir.shadows.len(), 1);
+    assert!(matches!(border_r.ir.ops[0], RenderOp::StrokeRect { shadow: Some(_), .. }));
+
+    // neither bg nor border: shadow dropped (0 shadows in side table).
+    let neither_root = flat(
+        "root",
+        plain(),
+        vec![bx(
+            "neither",
+            sized(40.0, 40.0),
+            Paint { background: None, border: None, radii: radii(0.0), shadow: Some(sh) },
+            vec![],
+        )],
+    );
+    let (_, neither_r) = inline(neither_root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(neither_r.ir.shadows.len(), 0);
+    assert!(neither_r.ir.ops.is_empty());
+}
+
+#[test]
+fn gradient_lowering_and_invalid_gradient_rejection() {
+    let lin = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+        gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
+            start_x: 0.0,
+            start_y: 0.0,
+            end_x: 40.0,
+            end_y: 40.0,
+        }),
+        stops: vec![
+            thing_contract::GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 255, g: 0, b: 0, a: 255 }) },
+            thing_contract::GradientStop { offset: 1.0, color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 255, a: 255 }) },
+        ],
+    });
+    let rad_bad_radius = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+        gradient_kind: thing_contract::GradientKind::Radial(thing_contract::RadialGradient {
+            cx: 10.0,
+            cy: 10.0,
+            radius: 0.0,
+        }),
+        stops: vec![thing_contract::GradientStop {
+            offset: 0.0,
+            color: ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+        }],
+    });
+    let non_monotonic_stops = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+        gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
+            start_x: 0.0,
+            start_y: 0.0,
+            end_x: 10.0,
+            end_y: 10.0,
+        }),
+        stops: vec![
+            thing_contract::GradientStop { offset: 0.8, color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }) },
+            thing_contract::GradientStop { offset: 0.2, color: ColorRef::Rgba(Rgba { r: 4, g: 5, b: 6, a: 255 }) },
+        ],
+    });
+    let root = flat(
+        "root",
+        plain(),
+        vec![
+            bx("ok", sized(20.0, 20.0), Paint { background: Some(lin), border: None, radii: radii(0.0), shadow: None }, vec![]),
+            bx("bad-rad", sized(20.0, 20.0), Paint { background: Some(rad_bad_radius), border: None, radii: radii(0.0), shadow: None }, vec![]),
+            bx("bad-stops", sized(20.0, 20.0), Paint { background: Some(non_monotonic_stops), border: None, radii: radii(0.0), shadow: None }, vec![]),
+        ],
+    );
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(validate(&rendered.ir), Ok(()));
+    assert_eq!(rendered.ir.gradients.len(), 1);
+    assert_eq!(rendered.ir.stops.len(), 2);
+    assert_eq!(rendered.ir.ops.len(), 1);
+    let bad_nodes: Vec<_> = rendered
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Code::StyleValueInvalid)
+        .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
+        .collect();
+    assert_eq!(bad_nodes, ["bad-rad", "bad-stops"]);
+}
+
+#[test]
+fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
+    let ok_fill = solid(ColorRef::Rgba(Rgba { r: 20, g: 200, b: 80, a: 255 }));
+    let sh = thing_contract::DropShadow {
+        offset_x: 1.0,
+        offset_y: 1.0,
+        blur_px: 2.0,
+        color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+    };
+
+    // Valid Path 1: bezier + Close + StrokeStyle + cache_key
+    let p_bezier = path_node(
+        "p-bezier",
+        30.0,
+        30.0,
+        vec![
+            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 0.0, y: 0.0 }),
+            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 10.0, y: 0.0 }),
+            thing_contract::PathOp::QuadTo(thing_contract::PathQuadTo { cx: 15.0, cy: 5.0, x: 10.0, y: 10.0 }),
+            thing_contract::PathOp::CubicTo(thing_contract::PathCubicTo {
+                c1x: 8.0,
+                c1y: 12.0,
+                c2x: 4.0,
+                c2y: 12.0,
+                x: 0.0,
+                y: 10.0,
+            }),
+            thing_contract::PathOp::Close,
+        ],
+        Some(0xfeed_beef_cafe_babe_u64 as i64),
+        Some(ok_fill.clone()),
+        Some(thing_contract::StrokeStyle {
+            width: 2.0,
+            cap: thing_contract::StrokeCap::Round,
+            join: thing_contract::StrokeJoin::Round,
+            miter_limit: 4.0,
+        }),
+        Some(sh.clone()),
+    );
+
+    // Valid Path 2: all pre-expanded ops (Line/Rect/Circle/RoundedRect/Arc)
+    let p_expanded = path_node(
+        "p-expanded",
+        40.0,
+        40.0,
+        vec![
+            thing_contract::PathOp::Line(thing_contract::PathLine {
+                x0: 0.0,
+                y0: 0.0,
+                w0: 2.0,
+                x1: 10.0,
+                y1: 0.0,
+                w1: 2.0,
+                cap: thing_contract::StrokeCap::Butt,
+            }),
+            thing_contract::PathOp::Rect(thing_contract::PathRect { x: 2.0, y: 2.0, w: 8.0, h: 6.0, stroke_width: Some(1.0) }),
+            thing_contract::PathOp::Circle(thing_contract::PathCircle { cx: 20.0, cy: 20.0, r: 5.0, stroke_width: None }),
+            thing_contract::PathOp::RoundedRect(thing_contract::PathRoundedRect {
+                x: 4.0,
+                y: 10.0,
+                w: 12.0,
+                h: 8.0,
+                radii: thing_contract::CornerRadii { tl: 1.0, tr: 2.0, br: 3.0, bl: 4.0 },
+                stroke_width: Some(1.0),
+            }),
+            thing_contract::PathOp::Arc(thing_contract::PathArc {
+                cx: 30.0,
+                cy: 30.0,
+                radius: 8.0,
+                start_rad: 0.0,
+                end_rad: 1.5,
+                stroke_width: 2.0,
+            }),
+        ],
+        None,
+        Some(ok_fill.clone()),
+        None,
+        None,
+    );
+
+    // Invalid Path 3: DoubleStroke (Arc + StrokeStyle) with valid gradient & shadow -> must drop WHOLE op & not push into ir.paths/ir.gradients/ir.shadows!
+    let p_double_stroke = path_node(
+        "p-double-stroke",
+        20.0,
+        20.0,
+        vec![thing_contract::PathOp::Arc(thing_contract::PathArc {
+            cx: 10.0,
+            cy: 10.0,
+            radius: 5.0,
+            start_rad: 0.0,
+            end_rad: 1.0,
+            stroke_width: 2.0,
+        })],
+        None,
+        Some(thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+            gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
+                start_x: 0.0,
+                start_y: 0.0,
+                end_x: 10.0,
+                end_y: 10.0,
+            }),
+            stops: vec![thing_contract::GradientStop {
+                offset: 0.0,
+                color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }),
+            }],
+        })),
+        Some(thing_contract::StrokeStyle {
+            width: 1.0,
+            cap: thing_contract::StrokeCap::Butt,
+            join: thing_contract::StrokeJoin::Miter,
+            miter_limit: 4.0,
+        }),
+        Some(sh.clone()),
+    );
+
+    // Invalid Path 4: Round-cap PathOp::Line
+    let p_round_line = path_node(
+        "p-round-line",
+        20.0,
+        20.0,
+        vec![thing_contract::PathOp::Line(thing_contract::PathLine {
+            x0: 0.0,
+            y0: 0.0,
+            w0: 2.0,
+            x1: 10.0,
+            y1: 0.0,
+            w1: 2.0,
+            cap: thing_contract::StrokeCap::Round,
+        })],
+        None,
+        Some(ok_fill.clone()),
+        None,
+        None,
+    );
+
+    // Invalid Path 5: NaN MoveTo coordinate
+    let p_bad_op = path_node(
+        "p-bad-op",
+        20.0,
+        20.0,
+        vec![thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: f64::NAN, y: 0.0 })],
+        None,
+        Some(ok_fill),
+        None,
+        None,
+    );
+
+    let root = flat("root", plain(), vec![p_bezier, p_expanded, p_double_stroke, p_round_line, p_bad_op]);
+    let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
+    assert_eq!(validate(&rendered.ir), Ok(()));
+    assert_eq!(rendered.ir.gradients.len(), 0, "dropped path must not push gradient");
+    assert_eq!(rendered.ir.shadows.len(), 1, "only p-bezier shadow pushed");
+    assert_eq!(rendered.ir.paths.len(), 10, "5 ops from p-bezier + 5 ops from p-expanded");
+    let path_ops: Vec<_> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Path { ops, cache_key, .. } => Some((*ops, *cache_key)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(path_ops.len(), 2);
+    assert_eq!(path_ops[0].1, Some(0xfeed_beef_cafe_babe));
+    assert!(matches!(rendered.ir.path_ops(path_ops[0].0).unwrap().last(), Some(PathOp::Close)));
+    assert_eq!(path_ops[1].1, None);
+    let bad_nodes: Vec<_> = rendered
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Code::StyleValueInvalid)
+        .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
+        .collect();
+    assert_eq!(bad_nodes, ["p-double-stroke", "p-round-line", "p-bad-op"]);
+}
+
+#[test]
+fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
+    let mut state = MemState::new();
+    state.put_state(
+        &ProviderId::new(PROVIDER),
+        "r1",
+        &thing_testkit::state::Swarm { id: "alpha".into(), name: "Alpha".into(), load: 0.5 },
+    );
+    state.put_state(
+        &ProviderId::new(PROVIDER),
+        "r2",
+        &thing_testkit::state::Swarm { id: "beta".into(), name: "Beta".into(), load: 0.7 },
+    );
+
+    let repeat = Node::Repeat(RepeatNode {
+        common: common("rows"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key_prefix: "r".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(Node::Text(TextNode {
+            common: common("row-txt"),
+            content: TextSource::Bound(item_bind(path(&["Name"]))),
+            style_token: "body".into(),
+            wrap: false,
+            max_lines: None,
+            selectable: false,
+            axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::new("wght").unwrap(), value: 650.0 }],
+            features: vec![],
+            palette: Some(count(4)),
+        })),
+    });
+
+    // Empty text and max_lines == Some(0) still emit had_invalid ONCE per node outside the for line loop.
+    let empty_bad = Node::Text(TextNode {
+        common: common("empty-bad"),
+        content: lit_text(""),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: false,
+        axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::new("wght").unwrap(), value: f64::NAN }],
+        features: vec![],
+        palette: None,
+    });
+    let zero_lines_bad = Node::Text(TextNode {
+        common: common("zero-bad"),
+        content: lit_text("hello"),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: Some(count(0)),
+        selectable: false,
+        axes: vec![],
+        features: vec![thing_contract::FontFeature {
+            tag: thing_contract::FontTag::new("liga").unwrap(),
+            value: count(1),
+            start: count(5),
+            end: Some(count(1)),
+        }],
+        palette: None,
+    });
+
+    let doc = surface_of(flat("root", plain(), vec![repeat, empty_bad, zero_lines_bad]));
+    let tree = bind(&mut state, &doc).unwrap();
+    let frame = pixels(1.0);
+    let laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
+    let scroll = ScrollOffsets::default();
+    let rendered = render(&tree, &laid, &input(&frame, &scroll, &Theme::std()), &mut *measure(&frame));
+    assert_eq!(validate(&rendered.ir), Ok(()));
+
+    let glyph_texts: Vec<_> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text { run: TextRunRef::Glyphs { axes, palette, .. }, .. } => {
+                Some((rendered.ir.axes(*axes).unwrap().to_vec(), *palette))
+            }
+            _ => None,
+        })
+        .collect();
+    // 2 Repeat instances + 1 empty_bad (zero_bad emits 0 lines because max_lines == Some(0)).
+    assert_eq!(glyph_texts.len(), 3, "2 Repeat instances + 1 empty text line");
+    let repeat_texts: Vec<_> = glyph_texts.iter().filter(|(_, p)| *p == Some(4)).collect();
+    assert_eq!(repeat_texts.len(), 2);
+    for (axes, palette) in repeat_texts {
+        assert_eq!(axes.len(), 1);
+        assert_eq!(axes[0].tag.0, *b"wght");
+        assert_eq!(axes[0].value, 650.0);
+        assert_eq!(*palette, Some(4));
+    }
+
+    let invalid_nodes: Vec<_> = rendered
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Code::StyleValueInvalid)
+        .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
+        .collect();
+    assert_eq!(invalid_nodes, ["empty-bad", "zero-bad"]);
 }

@@ -241,7 +241,19 @@ mod tests {
     fn layout_cells(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
         let node = NodeId::new("n");
         CellMeasure
-            .text(&TextRequest { node: &node, text, style_token: "thing.text", wrap, max_lines, geometry: true }, width)
+            .text(
+                &TextRequest {
+                    node: &node,
+                    text,
+                    style_token: "thing.text",
+                    wrap,
+                    max_lines,
+                    geometry: true,
+                    axes: &[],
+                    features: &[],
+                },
+                width,
+            )
             .lines
     }
 

@@ -12,7 +12,9 @@ use crate::bind::{Bound, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
 use crate::input::{caret, edit};
-use crate::layout::{ControlForm, FontAxis, LaidControl, Measure, Metrics, Rect, Run, TextRequest};
+use crate::layout::{
+    ControlForm, FontAxis, FontFeature, LaidControl, Measure, Metrics, Rect, Run, TextRequest, merge_axes_slice,
+};
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
 /// px), and whether it must be clipped to `rect`.
@@ -84,12 +86,40 @@ impl<'a> Painter<'a> {
 
     /// The lines of `content` the engine breaks at `at.w`, those that end within `room` of the top.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_text(&mut self, id: &NodeId, content: &str, token: &str, wrap: bool, max_lines: Option<u32>, at: Rect, room: f32, text: &mut dyn Measure) {
-        let (color, axes_vec, palette, shadow_opt) = match self.input.theme.text.get(token) {
+    pub(super) fn draw_text(
+        &mut self,
+        id: &NodeId,
+        content: &str,
+        token: &str,
+        wrap: bool,
+        max_lines: Option<u32>,
+        at: Rect,
+        room: f32,
+        text: &mut dyn Measure,
+        node_axes: &[FontAxis],
+        node_features: &[FontFeature],
+        node_palette: Option<u32>,
+        had_invalid: bool,
+    ) {
+        if had_invalid {
+            self.style_invalid(id, "text");
+        }
+        let (color, style_axes, style_palette, shadow_opt) = match self.input.theme.text.get(token) {
             Some(style) => (style.color, style.axes.clone(), style.palette, style.shadow),
             None => (self.fault(id, token), Vec::new(), None, None),
         };
-        let request = TextRequest { node: id, text: content, style_token: token, wrap, max_lines, geometry: false };
+        let axes_vec = merge_axes_slice(&style_axes, node_axes);
+        let palette = node_palette.or(style_palette);
+        let request = TextRequest {
+            node: id,
+            text: content,
+            style_token: token,
+            wrap,
+            max_lines,
+            geometry: false,
+            axes: node_axes,
+            features: node_features,
+        };
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
@@ -184,7 +214,7 @@ impl<'a> Painter<'a> {
             Some(Bound::Options(options)) => options.iter().find(|o| o.value == value).map_or(value.as_str(), |o| o.label.as_str()),
             _ => value.as_str(),
         };
-        self.draw_text(id, label, "thing.text", false, Some(1), inner, inner.h, text);
+        self.draw_text(id, label, "thing.text", false, Some(1), inner, inner.h, text, &[], &[], None, false);
     }
 
     pub(super) fn text_input(&mut self, n: &TextInputNode, rect: Rect, control: LaidControl, text: &mut dyn Measure) {
@@ -197,7 +227,20 @@ impl<'a> Painter<'a> {
         let focused = self.input.session.focus.is_some_and(|focus| focus.window && focus.node == id);
         if disp.text.is_empty() {
             if let Some(placeholder) = self.shown_text(id, Field::Placeholder) {
-                self.draw_text(id, &placeholder, "thing.text.placeholder", n.multiline, if n.multiline { None } else { Some(1) }, inner, inner.h, text);
+                self.draw_text(
+                    id,
+                    &placeholder,
+                    "thing.text.placeholder",
+                    n.multiline,
+                    if n.multiline { None } else { Some(1) },
+                    inner,
+                    inner.h,
+                    text,
+                    &[],
+                    &[],
+                    None,
+                    false,
+                );
             }
             if focused {
                 let req = edit::request(id, n.multiline, &disp);
@@ -300,7 +343,7 @@ impl<'a> Painter<'a> {
             _ => {
                 self.placeholder(id, rect);
                 if !alt.is_empty() && rect.w > 0.0 {
-                    self.draw_text(id, &alt, "thing.text", true, Some(1), rect, rect.h, text);
+                    self.draw_text(id, &alt, "thing.text", true, Some(1), rect, rect.h, text, &[], &[], None, false);
                 }
                 return;
             }

@@ -80,6 +80,9 @@ fn param_text(id: &str, name: &str) -> Node {
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     })
 }
 
@@ -149,6 +152,7 @@ fn id_of(node: &Node) -> &str {
         Node::Plot(n) => n.common.id.as_str(),
         Node::Embed(n) => n.common.id.as_str(),
         Node::Use(n) => n.common.id.as_str(),
+        Node::Path(n) => n.common.id.as_str(),
         Node::Slot(_) => "<slot>",
     }
 }

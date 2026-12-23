@@ -35,6 +35,7 @@ fn id(node: &Node) -> Option<&NodeId> {
         Node::Plot(n) => Some(&n.common.id),
         Node::Embed(n) => Some(&n.common.id),
         Node::Use(n) => Some(&n.common.id),
+        Node::Path(n) => Some(&n.common.id),
         Node::Slot(_) => None,
     }
 }

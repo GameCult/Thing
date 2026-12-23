@@ -231,6 +231,7 @@ pub(crate) fn hints(
                                             || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(border, k)).is_some()
                                     }
                                     Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
+                                    Node::Path(p) => p.fill.is_some() || p.stroke.is_some(),
                                     Node::Text(t) => t.selectable,
                                     _ => false,
                                 }

@@ -549,9 +549,10 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         format: None,
     });
     let painted = Paint {
-        background: Some(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 })),
+        background: Some(solid(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 }))),
         border: None,
-        radius: 0.0,
+        radii: radii(0.0),
+        shadow: None,
     };
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(400.0) };
@@ -626,6 +627,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 wrap: false,
                 max_lines: None,
                 selectable: true,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             }),
             Node::Text(TextNode {
                 common: common("plain-text"),
@@ -634,6 +638,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 wrap: false,
                 max_lines: None,
                 selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             }),
             sized_box(
                 "scroller-fit",
@@ -1024,8 +1031,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
 fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     let border_paint = |width: f64| Paint {
         background: None,
-        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 }), width }),
-        radius: 0.0,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 })), width }),
+        radii: radii(0.0),
+        shadow: None,
     };
     let series_addr = Address {
         provider: ProviderId::new(PROVIDER),

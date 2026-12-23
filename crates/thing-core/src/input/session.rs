@@ -4,9 +4,9 @@
 
 use thing_contract::{
     Anchor, AnchorNode, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ColorRef, CommandRef,
-    ContentAlign, Dimension, Direction, Display, Edges, ItemAlign, Node, NodeCommon, NodeId,
-    Overflow, OverlayNode, Paint, ParamName, Position, Role, Scalar, Size2, TextLiteral, TextNode,
-    TextSource, ThemeToken, Wrap,
+    ContentAlign, CornerRadii, Dimension, Direction, Display, Edges, FillPaint, ItemAlign, Node,
+    NodeCommon, NodeId, Overflow, OverlayNode, Paint, ParamName, Position, Role, Scalar, Size2,
+    SolidFill, TextLiteral, TextNode, TextSource, ThemeToken, Wrap,
 };
 
 use crate::layout::{CELL_PX, LaidTree, Metrics};
@@ -139,8 +139,13 @@ impl SessionOverlay {
                 wrap: false,
                 max_lines: None,
                 selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             });
-            let background = (idx == self.highlight).then(|| ColorRef::Token(ThemeToken { name: "thing.selection".into() }));
+            let background = (idx == self.highlight).then(|| {
+                FillPaint::Solid(SolidFill { color: ColorRef::Token(ThemeToken { name: "thing.selection".into() }) })
+            });
             children.push(Node::Box(BoxNode {
                 common: common(row_id.clone()),
                 style: column_style(
@@ -150,7 +155,12 @@ impl SessionOverlay {
                     edges(Dimension::Auto),
                     Overflow::Visible,
                 ),
-                paint: Paint { background, border: None, radius: 0.0 },
+                paint: Paint {
+                    background,
+                    border: None,
+                    radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+                    shadow: None,
+                },
                 role: Role::ListItem,
                 children: vec![text],
             }));
@@ -181,9 +191,17 @@ impl SessionOverlay {
                 overflow,
             ),
             paint: Paint {
-                background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
-                border: Some(Border { color: ColorRef::Token(ThemeToken { name: "thing.control.border".into() }), width: 1.0 }),
-                radius: 0.0,
+                background: Some(FillPaint::Solid(SolidFill {
+                    color: ColorRef::Token(ThemeToken { name: "thing.surface".into() }),
+                })),
+                border: Some(Border {
+                    fill: FillPaint::Solid(SolidFill {
+                        color: ColorRef::Token(ThemeToken { name: "thing.control.border".into() }),
+                    }),
+                    width: 1.0,
+                }),
+                radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+                shadow: None,
             },
             role: Role::List,
             children,

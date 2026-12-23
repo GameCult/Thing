@@ -331,12 +331,15 @@ impl<'a> Builder<'a, '_> {
             Node::Text(n) => {
                 let id = &n.common.id;
                 if !self.hidden(id) {
+                    let overrides = self.tree.text_overrides(id);
                     let leaf = Leaf::Text {
                         node: id,
                         content: self.value(id, Field::Content),
                         style_token: &n.style_token,
                         wrap: n.wrap,
                         max_lines: n.max_lines.map(|lines| lines.get().max(0) as u32),
+                        axes: overrides.map_or(&[], |o| o.axes.as_slice()),
+                        features: overrides.map_or(&[], |o| o.features.as_slice()),
                     };
                     self.leaf(id, parent, leaf, out);
                 }
@@ -384,6 +387,16 @@ impl<'a> Builder<'a, '_> {
                         ..Style::default()
                     };
                     let index = self.entry(&n.common.id, parent, &Overflow::Visible);
+                    let id = self.taffy.new_leaf(style).expect("taffy: insert");
+                    self.entries[index].node = id;
+                    out.push(id);
+                }
+            }
+            Node::Path(p) => {
+                if !self.hidden(&p.common.id) {
+                    let (style, invalid) = embed_style(p.width, p.height, self.dev);
+                    self.report(&p.common.id, invalid);
+                    let index = self.entry(&p.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");
                     self.entries[index].node = id;
                     out.push(id);

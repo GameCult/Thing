@@ -95,6 +95,15 @@ pub struct Instance {
     pub root: thing_contract::Node,
 }
 
+/// Per-`TextNode` typography overrides converted once from wire fields in `bind::walk`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextOverrides {
+    pub axes: Vec<crate::layout::FontAxis>,
+    pub features: Vec<crate::layout::FontFeature>,
+    pub palette: Option<u32>,
+    pub had_invalid: bool,
+}
+
 /// The values of one resolved document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundTree {
@@ -102,6 +111,7 @@ pub struct BoundTree {
     values: HashMap<(NodeId, Field), Bound>,
     instances: HashMap<NodeId, Vec<Instance>>,
     repeat_errors: HashMap<NodeId, BindError>,
+    text_overrides: HashMap<NodeId, TextOverrides>,
     session_overlay: Option<thing_contract::Node>,
 }
 
@@ -122,6 +132,11 @@ impl BoundTree {
     /// Why a Repeat has no instances, when it is in error.
     pub fn repeat_error(&self, repeat: &NodeId) -> Option<&BindError> {
         self.repeat_errors.get(repeat)
+    }
+
+    /// Typography overrides converted once from wire `TextNode` fields.
+    pub fn text_overrides(&self, node: &NodeId) -> Option<&TextOverrides> {
+        self.text_overrides.get(node)
     }
 
     /// Every bound site, instances' included, sorted by node id and field.
@@ -189,6 +204,7 @@ pub struct Applied {
 struct Owned {
     values: Vec<(NodeId, Field)>,
     repeats: Vec<NodeId>,
+    text_overrides: Vec<NodeId>,
     ids: Vec<NodeId>,
     nodes: usize,
     interests: HashSet<Interest>,
@@ -258,6 +274,9 @@ impl Surface {
                     old_errors.insert(repeat, error.code);
                 }
             }
+            for node_id in owned.text_overrides {
+                self.bound.text_overrides.remove(&node_id);
+            }
         }
 
         let mut taken = self.tree_ids.clone();
@@ -281,6 +300,7 @@ impl Surface {
             let mut owned = Owned {
                 values: Vec::new(),
                 repeats: Vec::new(),
+                text_overrides: Vec::new(),
                 ids: part.ids,
                 nodes: part.nodes,
                 interests: part.interests,
@@ -310,6 +330,10 @@ impl Surface {
                 }
                 owned.repeats.push(repeat.clone());
                 self.bound.instances.insert(repeat, instances);
+            }
+            for (node_id, overrides) in part.text_overrides {
+                owned.text_overrides.push(node_id.clone());
+                self.bound.text_overrides.insert(node_id, overrides);
             }
             self.parts.insert(unit, owned);
         }
@@ -350,12 +374,14 @@ impl Binder {
                 values: HashMap::new(),
                 instances: HashMap::new(),
                 repeat_errors: HashMap::new(),
+                text_overrides: HashMap::new(),
                 session_overlay: None,
             },
             tree_ids: HashSet::new(),
             parts: HashMap::new(),
         });
         surface.bound.tree = tree;
+        surface.bound.text_overrides.clear();
         surface.tree_ids = ids;
         let (dirty, diagnostics) = surface.run(&self.limits, port, ledger, None);
         Applied { dirty: BTreeMap::from([(key, dirty)]).into_iter().filter(|(_, ids)| !ids.is_empty()).collect(), diagnostics }

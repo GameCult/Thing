@@ -57,6 +57,9 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     let row_box = Node::Box(BoxNode {
         common: common(row_id),
@@ -77,9 +80,10 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
             ..style()
         },
         paint: Paint {
-            background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
+            background: Some(solid(ColorRef::Token(ThemeToken { name: "thing.surface".into() }))),
             border: None,
-            radius: 0.0,
+            radii: radii(0.0),
+            shadow: None,
         },
         role: Role::List,
         children: vec![row_box],

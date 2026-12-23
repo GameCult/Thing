@@ -28,7 +28,15 @@ pub struct Constraint {
 /// A leaf node with the values it shows, borrowed from the bound tree.
 #[derive(Clone, Copy, Debug)]
 pub enum Leaf<'a> {
-    Text { node: &'a NodeId, content: &'a Bound, style_token: &'a str, wrap: bool, max_lines: Option<u32> },
+    Text {
+        node: &'a NodeId,
+        content: &'a Bound,
+        style_token: &'a str,
+        wrap: bool,
+        max_lines: Option<u32>,
+        axes: &'a [FontAxis],
+        features: &'a [FontFeature],
+    },
     TextInput { node: &'a NodeId, multiline: bool, placeholder: &'a Bound, value: &'a Bound },
     Toggle { node: &'a NodeId },
     Slider { node: &'a NodeId },
@@ -93,6 +101,19 @@ pub enum Run {
     Cells { text: CellText, style: CellStyle },
 }
 
+/// Last-writer-wins per-tag merge of `overrides` over `base`.
+pub fn merge_axes_slice(base: &[FontAxis], overrides: &[FontAxis]) -> Vec<FontAxis> {
+    let mut merged = Vec::with_capacity(base.len() + overrides.len());
+    for axis in base.iter().chain(overrides.iter()) {
+        if let Some(existing) = merged.iter_mut().find(|a: &&mut FontAxis| a.tag == axis.tag) {
+            existing.value = axis.value;
+        } else {
+            merged.push(*axis);
+        }
+    }
+    merged
+}
+
 /// The Text leaf a line breaker is asked to lay out.
 #[derive(Clone, Copy, Debug)]
 pub struct TextRequest<'a> {
@@ -102,6 +123,8 @@ pub struct TextRequest<'a> {
     pub wrap: bool,
     pub max_lines: Option<u32>,
     pub geometry: bool,
+    pub axes: &'a [FontAxis],
+    pub features: &'a [FontFeature],
 }
 
 /// Visual reading direction of a shaped text run.

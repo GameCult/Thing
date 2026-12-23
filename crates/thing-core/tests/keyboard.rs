@@ -636,7 +636,10 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     // 1b. Bordered horizontal-only scroller: ring strokes its clip rect (padding box, inset from border rect) and Right/Left scroll horizontally.
     let mut hpane = column("hpane", Some((160.0, 80.0)), Overflow::Scroll, vec![fixed("wide", 400.0, 40.0)]);
     if let Node::Box(b) = &mut hpane {
-        b.paint.border = Some(Border { color: ColorRef::Rgba(Rgba { r: 74, g: 74, b: 96, a: 255 }), width: 4.0 });
+        b.paint.border = Some(Border {
+            fill: solid(ColorRef::Rgba(Rgba { r: 74, g: 74, b: 96, a: 255 })),
+            width: 4.0,
+        });
     }
     let hdoc = surface(column("root", None, Overflow::Visible, vec![hpane]), vec![]);
     let hrig = placement(MemState::new(), &hdoc, MODES[0]);
@@ -689,7 +692,12 @@ fn key_scroll_and_reveal_in_pixels_and_cells() {
     let marker = Node::Box(BoxNode {
         common: common("marker"),
         style: BoxStyle { size: size2(px(100.0), px(100.0)), ..style() },
-        paint: Paint { background: Some(ColorRef::Rgba(marker_color.clone())), border: None, radius: 0.0 },
+        paint: Paint {
+            background: Some(solid(ColorRef::Rgba(marker_color.clone()))),
+            border: None,
+            radii: radii(0.0),
+            shadow: None,
+        },
         role: Role::Group,
         children: vec![],
     });

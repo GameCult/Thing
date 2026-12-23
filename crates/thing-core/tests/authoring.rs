@@ -248,9 +248,17 @@ fn theme_tokens_resolve_in_theme_std() {
         ui.column(|ui| {
             for &color in ColorToken::ALL {
                 let paint = Paint {
-                    background: Some(color.into_color_ref()),
-                    border: Some(thing_contract::Border { color: color.into_color_ref(), width: 1.0 }),
-                    radius: 2.0,
+                    background: Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                        color: color.into_color_ref(),
+                    })),
+                    border: Some(thing_contract::Border {
+                        fill: thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                            color: color.into_color_ref(),
+                        }),
+                        width: 1.0,
+                    }),
+                    radii: thing_contract::CornerRadii::uniform(2.0),
+                    shadow: None,
                 };
                 ui.row_styled(
                     BoxStyle { size: size2(px(32.0), px(16.0)), ..BoxStyle::default() },

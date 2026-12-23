@@ -31,6 +31,9 @@ fn text(id: &str, content: TextSource, style_token: &str) -> Node {
         wrap: true,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     })
 }
 
@@ -66,7 +69,12 @@ fn column(id: &str, children: Vec<Node>) -> Node {
         grid_columns: vec![],
         grid_rows: vec![],
     };
-    let paint = Paint { background: None, border: None, radius: 0.0 };
+    let paint = Paint {
+        background: None,
+        border: None,
+        radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+        shadow: None,
+    };
     Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })
 }
 
