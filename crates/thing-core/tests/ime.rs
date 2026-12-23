@@ -1,10 +1,8 @@
 //! Cut 9b-2d: TextInput pointer press/drag/Shift+click, SessionOverlay interaction,
 //! FrameOutput.ime (caret rect, ImeWindow 100 kB cluster bounds, zero-extra-shaping),
-//! cancel/focus-loss/surface-switch/delete across FixedMeasure, PixelMeasure, and CellMeasure.
+//! cancel/focus-loss/surface-switch/delete across FixedMeasure and CellMeasure.
 
 mod support;
-
-use std::path::PathBuf;
 
 use support::*;
 use thing_contract::*;
@@ -14,7 +12,7 @@ use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextRequest, layou
 use thing_core::port::Ledger;
 use thing_core::render::{Placed, RenderCommand, RenderInput, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
-use thing_core::text::{CellMeasure, PixelMeasure};
+use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
@@ -23,19 +21,6 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
 use unicode_segmentation::UnicodeSegmentation;
-
-fn font_bytes(name: &str) -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../Resources/Fonts")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-}
-
-fn pixel_measure() -> PixelMeasure {
-    let mut m = PixelMeasure::new();
-    m.register_font(font_bytes("UbuntuSansMono.ttf"), 400.0, 100.0, 0.0).unwrap();
-    m
-}
 
 fn viewport(metrics: Metrics) -> (f32, f32) {
     match metrics {
@@ -155,12 +140,10 @@ fn assert_rect_close(a: Rect, b: Rect, ctx: &str) {
 }
 
 #[test]
-fn press_places_caret_across_fixed_pixel_and_cell_measures() {
+fn press_places_caret_across_fixed_and_cell_measures() {
     let samples = [
         ("Fixed@1.0", Metrics::Pixels, 1.0_f32, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>),
         ("Fixed@1.5", Metrics::Pixels, 1.5_f32, Box::new(FixedMeasure::pixels()), Box::new(FixedMeasure::pixels())),
-        ("Pixel@1.0", Metrics::Pixels, 1.0_f32, Box::new(pixel_measure()), Box::new(pixel_measure())),
-        ("Pixel@1.5", Metrics::Pixels, 1.5_f32, Box::new(pixel_measure()), Box::new(pixel_measure())),
         ("Cells", Metrics::Cells, 1.0_f32, Box::new(CellMeasure), Box::new(CellMeasure)),
     ];
 
@@ -174,7 +157,6 @@ fn press_places_caret_across_fixed_pixel_and_cell_measures() {
         // Compute stop x positions using the same Measure as Core
         let mut stop_m: Box<dyn Measure> = match label {
             "Fixed@1.0" | "Fixed@1.5" => Box::new(FixedMeasure::pixels()),
-            "Pixel@1.0" | "Pixel@1.5" => Box::new(pixel_measure()),
             _ => Box::new(CellMeasure),
         };
         stop_m.set_theme(&Theme::std());
@@ -205,27 +187,22 @@ fn press_places_caret_across_fixed_pixel_and_cell_measures() {
 #[test]
 fn multiline_press_selects_correct_line() {
     let doc = single_input_doc("field", "first\nsecond", true);
-    for (metrics, scale, m1, m2) in [
-        (Metrics::Pixels, 1.0_f32, Box::new(pixel_measure()) as Box<dyn Measure>, Box::new(pixel_measure()) as Box<dyn Measure>),
-        (Metrics::Cells, 1.0_f32, Box::new(CellMeasure) as Box<dyn Measure>, Box::new(CellMeasure) as Box<dyn Measure>),
-    ] {
-        let placed = placed_for(&doc, metrics, scale, m1);
-        let content = placed_node(&placed, "field").content.expect("content");
-        let mut m = if metrics == Metrics::Cells { Box::new(CellMeasure) as Box<dyn Measure> } else { Box::new(pixel_measure()) };
-        m.set_theme(&Theme::std());
-        let id = NodeId::new("field");
-        let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true }, content.w);
-        assert!(tl.lines.len() >= 2);
-        let line1 = &tl.lines[1];
-        let stop = line1.stops.iter().find(|s| s.byte == 8).expect("byte 8 on line 1");
-        let click_pt = (content.x + stop.x, content.y + line1.y + line1.height * 0.5);
+    let placed = placed_for(&doc, Metrics::Cells, 1.0_f32, Box::new(CellMeasure));
+    let content = placed_node(&placed, "field").content.expect("content");
+    let mut m = CellMeasure;
+    m.set_theme(&Theme::std());
+    let id = NodeId::new("field");
+    let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true }, content.w);
+    assert!(tl.lines.len() >= 2);
+    let line1 = &tl.lines[1];
+    let stop = line1.stops.iter().find(|s| s.byte == 8).expect("byte 8 on line 1");
+    let click_pt = (content.x + stop.x, content.y + line1.y + line1.height * 0.5);
 
-        let mut host = Host::new(MemState::new(), &doc, metrics, scale, m2);
-        let out = host.frame(vec![down(click_pt), up(click_pt)]);
-        let ime = out.ime.expect("ime");
-        assert!(ime.multiline);
-        assert_eq!(ime.window.selection, (8, 8));
-    }
+    let mut host = Host::new(MemState::new(), &doc, Metrics::Cells, 1.0_f32, Box::new(CellMeasure));
+    let out = host.frame(vec![down(click_pt), up(click_pt)]);
+    let ime = out.ime.expect("ime");
+    assert!(ime.multiline);
+    assert_eq!(ime.window.selection, (8, 8));
 }
 
 #[test]

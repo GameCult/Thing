@@ -147,6 +147,16 @@ impl Core {
         self.wanted = None;
     }
 
+    /// Mutable access to the active `Measure` implementation.
+    pub fn measure_mut(&mut self) -> &mut dyn Measure {
+        self.measure.as_mut()
+    }
+
+    /// Downcast the active `Measure` implementation to concrete type `M`.
+    pub fn measure_as_mut<M: Measure + 'static>(&mut self) -> Option<&mut M> {
+        (self.measure.as_mut() as &mut dyn std::any::Any).downcast_mut::<M>()
+    }
+
     /// Host input-routing and cursor hints derived from the last drawn frame, live input state,
     /// and live command busyness.
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
