@@ -693,4 +693,44 @@ fn path_encoding_scales_primitives_and_guardrails() {
         ),
         Err(EncodeError::ExtentsOverflow)
     );
+
+    // Negative-dimension Rect normalization (filled and stroked match canonical CCW positive w/h)
+    for stroke_width in [None, Some(10.0)] {
+        let mut pos_buf = Vec::new();
+        let pos_ext = enc
+            .encode_path(
+                1000,
+                &[PathCmd::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 100.0,
+                    h: 100.0,
+                    stroke_width,
+                }],
+                &mut pos_buf,
+            )
+            .expect("canonical rect");
+        for (x, y, w, h) in [
+            (100.0, 0.0, -100.0, 100.0),
+            (0.0, 100.0, 100.0, -100.0),
+            (100.0, 100.0, -100.0, -100.0),
+        ] {
+            let mut neg_buf = Vec::new();
+            let neg_ext = enc
+                .encode_path(
+                    1000,
+                    &[PathCmd::Rect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        stroke_width,
+                    }],
+                    &mut neg_buf,
+                )
+                .expect("neg-dim rect");
+            assert_eq!(neg_ext, pos_ext);
+            assert_eq!(neg_buf, pos_buf);
+        }
+    }
 }

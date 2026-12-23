@@ -1281,6 +1281,8 @@ impl HbGpuAtlas {
                 self.glyph_cache.clear();
                 self.paint_cache.clear();
                 self.static_path_cache.clear();
+                self.pending_chunks.clear();
+                self.pending_staging_bytes.clear();
                 self.pending_full_reset = true;
                 self.persistent_state = PersistentState::Active;
                 self.current_frame_active = true;
@@ -1329,26 +1331,29 @@ impl HbGpuAtlas {
             });
         }
 
+        if let PersistentState::PendingReset {
+            retiring_epoch,
+            last_served_frame_id,
+        } = self.persistent_state
+        {
+            return Err(AtlasError::ResetPending {
+                retiring_epoch,
+                wait_for_frame_id: last_served_frame_id,
+                completed_frame_id: self.last_completed_frame_id.unwrap_or(0),
+            });
+        }
+
         let free = self.config.persistent_texels - self.persistent_cursor;
-        if texels > free || !matches!(self.persistent_state, PersistentState::Active) {
-            let (retiring_epoch, wait_for_frame_id) = match self.persistent_state {
-                PersistentState::Active => {
-                    self.persistent_state = PersistentState::PendingReset {
-                        retiring_epoch: self.epoch,
-                        last_served_frame_id: frame_id,
-                    };
-                    (self.epoch, frame_id)
-                }
-                PersistentState::PendingReset {
-                    retiring_epoch,
-                    last_served_frame_id,
-                } => (retiring_epoch, last_served_frame_id),
+        if texels > free {
+            self.persistent_state = PersistentState::PendingReset {
+                retiring_epoch: self.epoch,
+                last_served_frame_id: frame_id,
             };
             return Err(AtlasError::PersistentAtlasFull {
                 needed: texels,
                 free,
-                retiring_epoch,
-                wait_for_frame_id,
+                retiring_epoch: self.epoch,
+                wait_for_frame_id: frame_id,
             });
         }
 

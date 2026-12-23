@@ -552,3 +552,113 @@ fn dynamic_ring_traces_a_and_b_and_zero_texel_guard() {
         })
     );
 }
+
+#[test]
+fn reset_clears_undrained_chunks_and_pending_reset_rejects_same_frame_alloc() {
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut raw = Vec::new();
+    enc.encode_path(1000, &rect_cmd(100.0), &mut raw).unwrap();
+    let unit = (raw.len() / 4) as u32;
+    assert!(unit > 0);
+
+    // 1. Undrained epoch-1 persistent + dynamic chunks must not leak across Reset into epoch 2.
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 4 * unit,
+        persistent_texels: 2 * unit - 1,
+        reset_watermark_texels: 2 * unit - 1,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba16I,
+    })
+    .unwrap();
+
+    atlas.begin_frame(1, 0).unwrap();
+    let p1 = atlas
+        .get_or_encode_static_path(&mut enc, 1, 1000, &rect_cmd(100.0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(p1.epoch, 1);
+    assert_eq!(p1.atlas_offset, 0);
+    let d1 = atlas
+        .allocate_dynamic_path(&mut enc, 1000, &rect_cmd(100.0))
+        .unwrap()
+        .unwrap();
+    assert!(d1.is_dynamic);
+
+    // Trigger PendingReset without calling drain_delta() on frame 1.
+    assert_eq!(
+        atlas.get_or_encode_static_path(&mut enc, 2, 1000, &rect_cmd(100.0)),
+        Err(AtlasError::PersistentAtlasFull {
+            needed: unit,
+            free: unit - 1,
+            retiring_epoch: 1,
+            wait_for_frame_id: 1,
+        })
+    );
+    // Subsequent persistent alloc in frame 1 while already PendingReset returns ResetPending, not PersistentAtlasFull.
+    assert_eq!(
+        atlas.get_or_encode_static_path(&mut enc, 3, 1000, &rect_cmd(100.0)),
+        Err(AtlasError::ResetPending {
+            retiring_epoch: 1,
+            wait_for_frame_id: 1,
+            completed_frame_id: 0,
+        })
+    );
+
+    // Frame 2 retires frame 1 -> Reset { new_epoch: 2 } clears stale epoch-1 pending chunks/staging.
+    assert_eq!(
+        atlas.begin_frame(2, 1),
+        Ok(BeginFrameOutcome::Reset { new_epoch: 2 })
+    );
+    let p2 = atlas
+        .get_or_encode_static_path(&mut enc, 4, 1000, &rect_cmd(100.0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(p2.epoch, 2);
+    assert_eq!(p2.atlas_offset, 0);
+
+    let delta = atlas.drain_delta();
+    assert_eq!(delta.epoch, 2);
+    assert!(delta.full_reset);
+    assert_eq!(delta.chunks.len(), 1);
+    assert_eq!(delta.chunks[0].dst_texel_offset, 0);
+    assert_eq!(delta.chunks[0].texel_len, unit);
+    assert_eq!(delta.staging_bytes.len(), (unit as usize) * 8);
+
+    // 2. Post-drain watermark transition to PendingReset rejects later same-frame persistent alloc with ResetPending.
+    let mut wm = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 2 * unit,
+        persistent_texels: 2 * unit,
+        reset_watermark_texels: unit,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba16I,
+    })
+    .unwrap();
+    wm.begin_frame(1, 0).unwrap();
+    assert!(wm
+        .get_or_encode_static_path(&mut enc, 10, 1000, &rect_cmd(100.0))
+        .unwrap()
+        .is_some());
+    let wm_delta = wm.drain_delta();
+    assert!(!wm_delta.full_reset);
+
+    assert_eq!(
+        wm.get_or_encode_static_path(&mut enc, 11, 1000, &rect_cmd(100.0)),
+        Err(AtlasError::ResetPending {
+            retiring_epoch: 1,
+            wait_for_frame_id: 1,
+            completed_frame_id: 0,
+        })
+    );
+    assert_eq!(
+        wm.begin_frame(2, 0),
+        Err(AtlasError::ResetPending {
+            retiring_epoch: 1,
+            wait_for_frame_id: 1,
+            completed_frame_id: 0,
+        })
+    );
+    assert_eq!(
+        wm.begin_frame(3, 1),
+        Ok(BeginFrameOutcome::Reset { new_epoch: 2 })
+    );
+}

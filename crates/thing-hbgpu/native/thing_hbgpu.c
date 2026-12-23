@@ -721,8 +721,14 @@ int32_t thing_hb_encode_path(
                     hb_gpu_draw_clear(enc->draw);
                     return -1;
                 }
+                float x = c->args[0];
+                float y = c->args[1];
+                float w = c->args[2];
+                float h = c->args[3];
+                if (w < 0.0f) { x += w; w = -w; }
+                if (h < 0.0f) { y += h; h = -h; }
                 hb_draw_rectangle(dfuncs, enc->draw, &st,
-                    c->args[0], c->args[1], c->args[2], c->args[3],
+                    x, y, w, h,
                     filled ? NAN : sw);
                 break;
             }
