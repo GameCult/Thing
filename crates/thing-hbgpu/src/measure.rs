@@ -206,6 +206,32 @@ impl HbGpuMeasure {
         self.store.register_face(bytes, face_index)
     }
 
+    /// Register raw font bytes at `face_index` and bind an empty-axis default [`FontId`],
+    /// deduplicating by `(FaceId, QuantizedAxes::default())`.
+    pub fn register_face_font(
+        &mut self,
+        bytes: &[u8],
+        face_index: u32,
+    ) -> Result<(FaceId, FontId), FontError> {
+        let face = self.store.register_face(bytes, face_index)?;
+        let q_axes = QuantizedAxes::default();
+        if let Some((idx, _)) = self
+            .fonts
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.face == face && f.q_axes == q_axes)
+        {
+            return Ok((face, FontId(idx as u32)));
+        }
+        let id = FontId(self.fonts.len() as u32);
+        self.fonts.push(RegisteredFont {
+            face,
+            q_axes,
+            axes: Vec::new(),
+        });
+        Ok((face, id))
+    }
+
     /// Register raw font bytes at the given `(wght, wdth, slnt)` variation coordinates and assign a
     /// deterministic sequential [`FontId`] (deduplicating identical `(FaceId, QuantizedAxes)`).
     pub fn register_font(
