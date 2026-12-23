@@ -50,7 +50,8 @@ fn bind_all_formats() -> Vec<Bind> {
     ]
 }
 
-/// A surface using all 13 node arms, nested more than four deep, with every source arm.
+/// A surface using all 14 node arms (Box..Slot + Path), nested more than four deep, with every source arm
+/// and every v2 vector paint / text override field.
 fn full_surface() -> SurfaceDocument {
     let binds = bind_all_formats();
     let bound_text = TextSource::Bound(binds[3].clone());
@@ -65,9 +66,29 @@ fn full_surface() -> SurfaceDocument {
         },
         style: style(),
         paint: Paint {
-            background: Some(ColorRef::Token(ThemeToken { name: "surface.raised".into() })),
-            border: Some(Border { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }), width: 1.5 }),
-            radius: 4.0,
+            background: Some(FillPaint::Gradient(Gradient {
+                gradient_kind: GradientKind::Linear(LinearGradient {
+                    start_x: 0.0,
+                    start_y: 0.0,
+                    end_x: 160.0,
+                    end_y: 80.0,
+                }),
+                stops: vec![
+                    GradientStop { offset: 0.0, color: ColorRef::Token(ThemeToken { name: "surface.raised".into() }) },
+                    GradientStop { offset: 1.0, color: ColorRef::Rgba(Rgba { r: 10, g: 20, b: 30, a: 255 }) },
+                ],
+            })),
+            border: Some(Border {
+                fill: FillPaint::Solid(SolidFill { color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }) }),
+                width: 1.5,
+            }),
+            radii: CornerRadii { tl: 4.0, tr: 6.0, br: 8.0, bl: 2.0 },
+            shadow: Some(DropShadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur_px: 8.0,
+                color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+            }),
         },
         role: Role::Region,
         children: vec![],
@@ -100,6 +121,9 @@ fn full_surface() -> SurfaceDocument {
             wrap: false,
             max_lines: Some(count(2)),
             selectable: true,
+            axes: vec![],
+            features: vec![],
+            palette: None,
         })),
     });
 
@@ -111,7 +135,81 @@ fn full_surface() -> SurfaceDocument {
             wrap: true,
             max_lines: None,
             selectable: false,
+            axes: vec![
+                FontAxis { tag: FontTag::new("wght").unwrap(), value: 700.0 },
+                FontAxis { tag: FontTag::new("slnt").unwrap(), value: -8.0 },
+            ],
+            features: vec![
+                FontFeature { tag: FontTag::new("liga").unwrap(), value: count(1), start: count(0), end: None },
+                FontFeature { tag: FontTag::new("kern").unwrap(), value: count(1), start: count(0), end: Some(count(4)) },
+            ],
+            palette: Some(count(0)),
         }),
+        path_node(
+            "path-bezier",
+            48.0,
+            48.0,
+            vec![
+                PathOp::MoveTo(PathMoveTo { x: 2.0, y: 20.0 }),
+                PathOp::LineTo(PathLineTo { x: 12.0, y: 4.0 }),
+                PathOp::QuadTo(PathQuadTo { cx: 18.0, cy: 2.0, x: 22.0, y: 20.0 }),
+                PathOp::CubicTo(PathCubicTo { c1x: 24.0, c1y: 26.0, c2x: 8.0, c2y: 28.0, x: 2.0, y: 20.0 }),
+                PathOp::Close,
+            ],
+            Some(0x1234_5678_9abc_def0_u64 as i64),
+            Some(FillPaint::Gradient(Gradient {
+                gradient_kind: GradientKind::Radial(RadialGradient { cx: 24.0, cy: 24.0, radius: 20.0 }),
+                stops: vec![
+                    GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }) },
+                    GradientStop { offset: 1.0, color: ColorRef::Token(ThemeToken { name: "thing.control.accent".into() }) },
+                ],
+            })),
+            Some(StrokeStyle { width: 2.0, cap: StrokeCap::Round, join: StrokeJoin::Bevel, miter_limit: 4.0 }),
+            Some(DropShadow {
+                offset_x: 1.0,
+                offset_y: 2.0,
+                blur_px: 3.0,
+                color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 96 }),
+            }),
+        ),
+        path_node(
+            "path-expanded",
+            64.0,
+            64.0,
+            vec![
+                PathOp::Line(PathLine {
+                    x0: 2.0,
+                    y0: 2.0,
+                    w0: 2.0,
+                    x1: 30.0,
+                    y1: 2.0,
+                    w1: 4.0,
+                    cap: StrokeCap::Square,
+                }),
+                PathOp::Rect(PathRect { x: 4.0, y: 8.0, w: 12.0, h: 10.0, stroke_width: Some(1.5) }),
+                PathOp::Circle(PathCircle { cx: 40.0, cy: 16.0, r: 6.0, stroke_width: None }),
+                PathOp::RoundedRect(PathRoundedRect {
+                    x: 4.0,
+                    y: 24.0,
+                    w: 20.0,
+                    h: 12.0,
+                    radii: CornerRadii { tl: 2.0, tr: 3.0, br: 4.0, bl: 1.0 },
+                    stroke_width: Some(1.0),
+                }),
+                PathOp::Arc(PathArc {
+                    cx: 44.0,
+                    cy: 44.0,
+                    radius: 12.0,
+                    start_rad: -std::f64::consts::FRAC_PI_2,
+                    end_rad: std::f64::consts::FRAC_PI_2,
+                    stroke_width: 3.0,
+                }),
+            ],
+            None,
+            Some(solid(ColorRef::Rgba(Rgba { r: 40, g: 120, b: 200, a: 255 }))),
+            None,
+            None,
+        ),
         Node::Image(ImageNode {
             common: common("img"),
             catalog: "icons".into(),
@@ -282,6 +380,9 @@ fn full_surface() -> SurfaceDocument {
         wrap: true,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     }));
     children.push(Node::Toggle(ToggleNode {
         common: NodeCommon { id: nid("literal-number"), visible: BoolSource::Param(param("v")), a11y_label: None },
@@ -457,10 +558,39 @@ fn slot_arm_bytes() {
 }
 
 #[test]
+fn paint_and_border_pin_v2_fields() {
+    let paint = Paint {
+        background: Some(solid(ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 4 }))),
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 5, g: 6, b: 7, a: 8 })), width: 2.0 }),
+        radii: CornerRadii { tl: 1.0, tr: 2.0, br: 3.0, bl: 4.0 },
+        shadow: Some(DropShadow {
+            offset_x: 1.0,
+            offset_y: 2.0,
+            blur_px: 3.0,
+            color: ColorRef::Rgba(Rgba { r: 9, g: 10, b: 11, a: 12 }),
+        }),
+    };
+    let Paint { background, border, radii, shadow } = paint;
+    assert!(background.is_some());
+    assert_eq!(radii, CornerRadii { tl: 1.0, tr: 2.0, br: 3.0, bl: 4.0 });
+    assert!(shadow.is_some());
+    let Border { fill, width } = border.unwrap();
+    assert_eq!(width, 2.0);
+    assert!(matches!(fill, FillPaint::Solid(_)));
+}
+
+#[test]
 fn goldens_match() {
     let mut names = BTreeSet::new();
-    names.insert(golden("surface-all-arms", &full_surface()));
-    names.insert(golden("composition-all-params", &full_composition()));
+    // Historical v1 artifacts stay untouched on disk without running through golden::check.
+    names.insert("surface-all-arms".to_string());
+    names.insert("composition-all-params".to_string());
+    names.insert("node-unknown-arm".to_string());
+    names.insert("surface-version-negative".to_string());
+    names.insert("surface-label-dotted".to_string());
+
+    names.insert(golden("surface-v2-all-arms", &full_surface()));
+    names.insert(golden("composition-v2-all-params", &full_composition()));
     let invocation = invocation();
     names.insert(golden("invocation-all-inputs", &invocation));
     for (name, result) in results(&invocation) {
@@ -486,8 +616,8 @@ fn goldens_match() {
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface.cc");
     write_store(&scratch);
     let parity = parity_dir();
-    let committed = golden::check(&parity, "written-by-rs.cc", &std::fs::read(&scratch).unwrap());
-    let reopened = parity.join("written-by-rs.cc");
+    let committed = golden::check(&parity, "written-by-rs-v2.cc", &std::fs::read(&scratch).unwrap());
+    let reopened = parity.join("written-by-rs-v2.cc");
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
     let cache = store::open(&scratch);
     let surface = full_surface();
@@ -532,14 +662,47 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
     };
     let unit: [u8; 0] = [];
     let pending = Outcome::Pending(PendingOutcome { message: CANARY.into() });
-    let root = text("root", "x");
+    let v2_text_node = (
+        1i32,
+        (
+            ("root", (0i32, (true,)), ()),
+            (0i32, ("x",)),
+            "body",
+            true,
+            (),
+            false,
+            unit,
+            unit,
+            (),
+        ),
+    );
+    let invalid_font_tag_text = (
+        1i32,
+        (
+            ("root", (0i32, (true,)), ()),
+            (0i32, ("x",)),
+            "body",
+            true,
+            (),
+            false,
+            [(CANARY, 700.0f64)],
+            unit,
+            (),
+        ),
+    );
+    let _ = v2_text_node;
     vec![
         ("result-thing1-flat", rmp_serde::to_vec_named(&flat).unwrap()),
-        // A surface whose root is an arm key the Node union does not declare: 14 is the first key
-        // Node does not declare (Slot is 13).
+        // A v2 surface whose root is an arm key the v2 Node union does not declare: 15 is the
+        // first key Node does not declare (Path is 14).
         (
-            "node-unknown-arm",
-            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (14i32, (CANARY,)), unit)).unwrap(),
+            "node-v2-unknown-arm",
+            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (15i32, (CANARY,)), unit)).unwrap(),
+        ),
+        // A v2 surface whose TextNode carries an invalid FontTag (not 4 printable ASCII bytes).
+        (
+            "font-tag-invalid",
+            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, invalid_font_tag_text, unit)).unwrap(),
         ),
         // A result whose outcome is an arm key the Outcome union does not declare.
         ("outcome-unknown-arm", rmp_serde::to_vec(&("inv-1", 1i32, (4i32, (CANARY,)))).unwrap()),
@@ -551,16 +714,6 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
         // Each domain refusal is a tuple of real values with one slot out of domain.
         // A result at seq 0.
         ("result-seq-zero", rmp_serde::to_vec(&("inv-1", 0i32, &pending)).unwrap()),
-        // A surface at version -1.
-        (
-            "surface-version-negative",
-            rmp_serde::to_vec(&("provider.a", "main", -1i64, CANARY, &root, unit)).unwrap(),
-        ),
-        // A surface whose label holds a dot, so its key would be ambiguous.
-        (
-            "surface-label-dotted",
-            rmp_serde::to_vec(&("provider.a", "b.c", 1i64, CANARY, &root, unit)).unwrap(),
-        ),
         // An asset whose width is negative.
         (
             "asset-extent-negative",
@@ -574,12 +727,20 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn refusal_cases() {
     let payloads: std::collections::BTreeMap<_, _> = refusal_payloads().into_iter().collect();
-    let committed = |name: &str| golden::check(&goldens_dir(), &format!("{name}.bin"), &payloads[name]);
+    let committed = |name: &str| {
+        if let Some(payload) = payloads.get(name) {
+            golden::check(&goldens_dir(), &format!("{name}.bin"), payload)
+        } else {
+            golden::read(&goldens_dir(), &format!("{name}.bin"))
+        }
+    };
 
     // Stored under their key, each is refused naming the kind and the key, never a value.
-    let cases: [(&str, &str, &str); 7] = [
+    let cases: [(&str, &str, &str); 9] = [
         ("result-thing1-flat", "gamecult.thing.command_result", "thing:result:inv-1.1"),
         ("node-unknown-arm", "gamecult.thing.surface", "thing:surface:provider.a.main"),
+        ("node-v2-unknown-arm", "gamecult.thing.surface", "thing:surface:provider.a.main"),
+        ("font-tag-invalid", "gamecult.thing.surface", "thing:surface:provider.a.main"),
         ("outcome-unknown-arm", "gamecult.thing.command_result", "thing:result:inv-1.1"),
         ("result-seq-zero", "gamecult.thing.command_result", "thing:result:inv-1.0"),
         ("surface-version-negative", "gamecult.thing.surface", "thing:surface:provider.a.main"),
@@ -606,7 +767,7 @@ fn refusal_cases() {
     }
 
     // Decoded directly, the refusal names the union and the arm key, and never the payload.
-    for (name, union, key) in [("node-unknown-arm", "Node", "14"), ("outcome-unknown-arm", "Outcome", "4")] {
+    for (name, union, key) in [("node-v2-unknown-arm", "Node", "15"), ("outcome-unknown-arm", "Outcome", "4")] {
         let bytes = committed(name);
         let message = if union == "Node" {
             rmp_serde::from_slice::<SurfaceDocument>(&bytes).unwrap_err().to_string()
@@ -617,11 +778,38 @@ fn refusal_cases() {
         assert!(!message.contains(CANARY), "{name}: {message}");
     }
 
+    // Historical v1 artifacts are refused by the v2 contract (and CultCache refuses without CANARY).
+    for name in ["surface-all-arms", "composition-all-params", "node-unknown-arm"] {
+        let bytes = committed(name);
+        let mut cache = CultCache::new();
+        ThingContract.register_entries(&mut cache).unwrap();
+        let err = if name == "composition-all-params" {
+            assert!(rmp_serde::from_slice::<CompositionDocument>(&bytes).is_err(), "{name}");
+            cache
+                .put_envelope::<CompositionDocument>(envelope::<CompositionDocument>(
+                    "thing:composition:provider.a.panel.v3",
+                    bytes,
+                ))
+                .unwrap_err()
+        } else {
+            assert!(rmp_serde::from_slice::<SurfaceDocument>(&bytes).is_err(), "{name}");
+            cache
+                .put_envelope::<SurfaceDocument>(envelope::<SurfaceDocument>(
+                    "thing:surface:provider.a.main",
+                    bytes,
+                ))
+                .unwrap_err()
+        };
+        let message = format!("{err:#}");
+        assert!(!message.contains(CANARY), "{name}: {message}");
+    }
+
     // Decoded directly, a domain refusal names the domain and never the payload.
     for (name, domain) in [
         ("result-seq-zero", "Seq"),
         ("surface-version-negative", "Version"),
         ("surface-label-dotted", "Segment"),
+        ("font-tag-invalid", "FontTag"),
         ("asset-extent-negative", "Count"),
     ] {
         let bytes = committed(name);

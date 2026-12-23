@@ -3,6 +3,8 @@
 
 use cultcache_rs::{CultSlots, CultUnion};
 
+use crate::domain::{Count, FontTag};
+
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct Scalar {
     #[cultcache(key = 0)]
@@ -203,10 +205,127 @@ pub enum ColorRef {
     Rgba(Rgba),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct CornerRadii {
+    #[cultcache(key = 0)]
+    pub tl: f64,
+    #[cultcache(key = 1)]
+    pub tr: f64,
+    #[cultcache(key = 2)]
+    pub br: f64,
+    #[cultcache(key = 3)]
+    pub bl: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct DropShadow {
+    #[cultcache(key = 0)]
+    pub offset_x: f64,
+    #[cultcache(key = 1)]
+    pub offset_y: f64,
+    #[cultcache(key = 2)]
+    pub blur_px: f64,
+    #[cultcache(key = 3)]
+    pub color: ColorRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CultUnion)]
+pub enum StrokeCap {
+    #[cultcache(key = 0)]
+    Butt,
+    #[cultcache(key = 1)]
+    Square,
+    #[cultcache(key = 2)]
+    Round,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CultUnion)]
+pub enum StrokeJoin {
+    #[cultcache(key = 0)]
+    Miter,
+    #[cultcache(key = 1)]
+    Round,
+    #[cultcache(key = 2)]
+    Bevel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct StrokeStyle {
+    #[cultcache(key = 0)]
+    pub width: f64,
+    #[cultcache(key = 1)]
+    pub cap: StrokeCap,
+    #[cultcache(key = 2)]
+    pub join: StrokeJoin,
+    #[cultcache(key = 3)]
+    pub miter_limit: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct LinearGradient {
+    #[cultcache(key = 0)]
+    pub start_x: f64,
+    #[cultcache(key = 1)]
+    pub start_y: f64,
+    #[cultcache(key = 2)]
+    pub end_x: f64,
+    #[cultcache(key = 3)]
+    pub end_y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct RadialGradient {
+    #[cultcache(key = 0)]
+    pub cx: f64,
+    #[cultcache(key = 1)]
+    pub cy: f64,
+    #[cultcache(key = 2)]
+    pub radius: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultUnion)]
+pub enum GradientKind {
+    #[cultcache(key = 0)]
+    Linear(LinearGradient),
+    #[cultcache(key = 1)]
+    Radial(RadialGradient),
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct GradientStop {
+    #[cultcache(key = 0)]
+    pub offset: f64,
+    #[cultcache(key = 1)]
+    pub color: ColorRef,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct Gradient {
+    /// Named `gradient_kind` to avoid TS union-tag `kind` collision.
+    #[cultcache(key = 0)]
+    pub gradient_kind: GradientKind,
+    #[cultcache(key = 1)]
+    pub stops: Vec<GradientStop>,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct SolidFill {
+    #[cultcache(key = 0)]
+    pub color: ColorRef,
+}
+
+#[derive(Clone, Debug, PartialEq, CultUnion)]
+pub enum FillPaint {
+    #[cultcache(key = 0)]
+    Solid(SolidFill),
+    #[cultcache(key = 1)]
+    Gradient(Gradient),
+}
+
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct Border {
     #[cultcache(key = 0)]
-    pub color: ColorRef,
+    pub fill: FillPaint,
     #[cultcache(key = 1)]
     pub width: f64,
 }
@@ -214,11 +333,34 @@ pub struct Border {
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct Paint {
     #[cultcache(key = 0)]
-    pub background: Option<ColorRef>,
+    pub background: Option<FillPaint>,
     #[cultcache(key = 1)]
     pub border: Option<Border>,
     #[cultcache(key = 2)]
-    pub radius: f64,
+    pub radii: CornerRadii,
+    #[cultcache(key = 3)]
+    pub shadow: Option<DropShadow>,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct FontAxis {
+    #[cultcache(key = 0)]
+    pub tag: FontTag,
+    #[cultcache(key = 1)]
+    pub value: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct FontFeature {
+    #[cultcache(key = 0)]
+    pub tag: FontTag,
+    #[cultcache(key = 1)]
+    pub value: Count,
+    #[cultcache(key = 2)]
+    pub start: Count,
+    /// `None` means full run (`u32::MAX` in `thing-core`).
+    #[cultcache(key = 3)]
+    pub end: Option<Count>,
 }
 
 /// The accessibility role of a box. The accessibility tree itself is core's.

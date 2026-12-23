@@ -85,13 +85,14 @@ use cultcache_rs::DatabaseEntry;
 use crate::{
     AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ButtonNode,
     CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef, CommandInvocation,
-    CommandRef, CommandResult, CompositionRef, ContentAlign, Count, Dimension, Direction, Display, Edges, Effect,
-    EmbedNode, Format, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath,
-    MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect,
-    Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba,
-    Role, Scalar, SchemaId, Segment, SelectOption, Seq, Size2, SliderNode,
-    SlotArg, StateRef, SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken,
-    ToggleNode, UseNode, Version, Wrap, wire,
+    CommandRef, CommandResult, CompositionRef, ContentAlign, CornerRadii, Count, Dimension, Direction, Display,
+    DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, Format, ImageFit, ImageNode, InputKind,
+    InputValue, ItemAlign, MemberIndex, MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg,
+    NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PathNode,
+    PathOp, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba, Role, Scalar,
+    SchemaId, Segment, SelectOption, Seq, Size2, SliderNode, SlotArg, SolidFill, StateRef, StrokeStyle,
+    SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken, ToggleNode, UseNode,
+    Version, Wrap, wire,
 };
 
 pub use crate::StateSource;
@@ -153,8 +154,20 @@ impl Default for Size2 {
     fn default() -> Self { size2(auto(), auto()) }
 }
 
+impl CornerRadii {
+    pub const ZERO: Self = Self { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 };
+
+    pub const fn uniform(r: f64) -> Self {
+        Self { tl: r, tr: r, br: r, bl: r }
+    }
+}
+
+impl Default for CornerRadii {
+    fn default() -> Self { Self::ZERO }
+}
+
 impl Default for Paint {
-    fn default() -> Self { Self { background: None, border: None, radius: 0.0 } }
+    fn default() -> Self { Self { background: None, border: None, radii: CornerRadii::ZERO, shadow: None } }
 }
 
 impl Default for BoxStyle {
@@ -1499,9 +1512,13 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     pub fn card(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         let style = BoxStyle { padding: edges(px(8.0)), gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
         let paint = Paint {
-            background: Some(ColorToken::Surface.into_color_ref()),
-            border: Some(Border { color: ColorToken::ControlBorder.into_color_ref(), width: 1.0 }),
-            radius: 4.0,
+            background: Some(FillPaint::Solid(SolidFill { color: ColorToken::Surface.into_color_ref() })),
+            border: Some(Border {
+                fill: FillPaint::Solid(SolidFill { color: ColorToken::ControlBorder.into_color_ref() }),
+                width: 1.0,
+            }),
+            radii: CornerRadii::uniform(4.0),
+            shadow: None,
         };
         self.push_box("card", style, paint, Role::Region, build);
     }
@@ -1544,6 +1561,21 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         max_lines: Option<Count>,
         selectable: bool,
     ) {
+        self.text_rich(content, style, wrap, max_lines, selectable, Vec::new(), Vec::new(), None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_rich(
+        &mut self,
+        content: impl IntoTextSource,
+        style: TextToken,
+        wrap: bool,
+        max_lines: Option<Count>,
+        selectable: bool,
+        axes: Vec<FontAxis>,
+        features: Vec<FontFeature>,
+        palette: Option<Count>,
+    ) {
         let id = self.next_node_id("text");
         self.children.push(Node::Text(TextNode {
             common: default_common(id),
@@ -1552,6 +1584,33 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             wrap,
             max_lines,
             selectable,
+            axes,
+            features,
+            palette,
+        }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn path(
+        &mut self,
+        width: f64,
+        height: f64,
+        ops: Vec<PathOp>,
+        cache_key: Option<i64>,
+        fill: Option<FillPaint>,
+        stroke: Option<StrokeStyle>,
+        shadow: Option<DropShadow>,
+    ) {
+        let id = self.next_node_id("path");
+        self.children.push(Node::Path(PathNode {
+            common: default_common(id),
+            width,
+            height,
+            ops,
+            cache_key,
+            fill,
+            stroke,
+            shadow,
         }));
     }
 
@@ -1722,6 +1781,9 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
                 wrap: false,
                 max_lines: Some(Count::new(1).expect("1 >= 0")),
                 selectable: false,
+                axes: Vec::new(),
+                features: Vec::new(),
+                palette: None,
             })],
             on_activate: cmd.as_ref(),
             enabled: opts.enabled,
@@ -1991,6 +2053,9 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
             wrap: true,
             max_lines: None,
             selectable: true,
+            axes: Vec::new(),
+            features: Vec::new(),
+            palette: None,
         });
         self.ui.push_row(slug, meta.label, control);
     }
@@ -2006,6 +2071,9 @@ impl<'a, Edit: 'static> InspectEmitter<'a, Edit> {
             wrap: false,
             max_lines: Some(Count::new(1).expect("1 >= 0")),
             selectable: true,
+            axes: Vec::new(),
+            features: Vec::new(),
+            palette: None,
         });
         self.ui.push_row(slug, meta.label, control);
     }

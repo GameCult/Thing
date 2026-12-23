@@ -9,7 +9,9 @@ use crate::domain::{Count, Segment, Version};
 use crate::command::{CommandDecl, CommandRef};
 use crate::keys::{NodeId, ProviderId, composition_key, surface_key};
 use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, ParamName, TextSource};
-use crate::style::{BoxStyle, Paint, Role};
+use crate::style::{
+    BoxStyle, CornerRadii, DropShadow, FillPaint, FontAxis, FontFeature, Paint, Role, StrokeCap, StrokeStyle,
+};
 
 /// What every node carries.
 #[derive(Clone, Debug, PartialEq, CultSlots)]
@@ -53,6 +55,8 @@ pub enum Node {
     Use(UseNode),
     #[cultcache(key = 13)]
     Slot(SlotNode),
+    #[cultcache(key = 14)]
+    Path(PathNode),
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]
@@ -83,6 +87,178 @@ pub struct TextNode {
     pub max_lines: Option<Count>,
     #[cultcache(key = 5)]
     pub selectable: bool,
+    #[cultcache(key = 6)]
+    pub axes: Vec<FontAxis>,
+    #[cultcache(key = 7)]
+    pub features: Vec<FontFeature>,
+    #[cultcache(key = 8)]
+    pub palette: Option<Count>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathMoveTo {
+    #[cultcache(key = 0)]
+    pub x: f64,
+    #[cultcache(key = 1)]
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathLineTo {
+    #[cultcache(key = 0)]
+    pub x: f64,
+    #[cultcache(key = 1)]
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathQuadTo {
+    #[cultcache(key = 0)]
+    pub cx: f64,
+    #[cultcache(key = 1)]
+    pub cy: f64,
+    #[cultcache(key = 2)]
+    pub x: f64,
+    #[cultcache(key = 3)]
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathCubicTo {
+    #[cultcache(key = 0)]
+    pub c1x: f64,
+    #[cultcache(key = 1)]
+    pub c1y: f64,
+    #[cultcache(key = 2)]
+    pub c2x: f64,
+    #[cultcache(key = 3)]
+    pub c2y: f64,
+    #[cultcache(key = 4)]
+    pub x: f64,
+    #[cultcache(key = 5)]
+    pub y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathLine {
+    #[cultcache(key = 0)]
+    pub x0: f64,
+    #[cultcache(key = 1)]
+    pub y0: f64,
+    #[cultcache(key = 2)]
+    pub w0: f64,
+    #[cultcache(key = 3)]
+    pub x1: f64,
+    #[cultcache(key = 4)]
+    pub y1: f64,
+    #[cultcache(key = 5)]
+    pub w1: f64,
+    #[cultcache(key = 6)]
+    pub cap: StrokeCap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathRect {
+    #[cultcache(key = 0)]
+    pub x: f64,
+    #[cultcache(key = 1)]
+    pub y: f64,
+    #[cultcache(key = 2)]
+    pub w: f64,
+    #[cultcache(key = 3)]
+    pub h: f64,
+    #[cultcache(key = 4)]
+    pub stroke_width: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathCircle {
+    #[cultcache(key = 0)]
+    pub cx: f64,
+    #[cultcache(key = 1)]
+    pub cy: f64,
+    #[cultcache(key = 2)]
+    pub r: f64,
+    #[cultcache(key = 3)]
+    pub stroke_width: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathRoundedRect {
+    #[cultcache(key = 0)]
+    pub x: f64,
+    #[cultcache(key = 1)]
+    pub y: f64,
+    #[cultcache(key = 2)]
+    pub w: f64,
+    #[cultcache(key = 3)]
+    pub h: f64,
+    #[cultcache(key = 4)]
+    pub radii: CornerRadii,
+    #[cultcache(key = 5)]
+    pub stroke_width: Option<f64>,
+}
+
+/// Y-down clockwise-positive arc (`0 = +X`, `+pi/2 = +Y down`).
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+pub struct PathArc {
+    #[cultcache(key = 0)]
+    pub cx: f64,
+    #[cultcache(key = 1)]
+    pub cy: f64,
+    #[cultcache(key = 2)]
+    pub radius: f64,
+    #[cultcache(key = 3)]
+    pub start_rad: f64,
+    #[cultcache(key = 4)]
+    pub end_rad: f64,
+    #[cultcache(key = 5)]
+    pub stroke_width: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, CultUnion)]
+pub enum PathOp {
+    #[cultcache(key = 0)]
+    MoveTo(PathMoveTo),
+    #[cultcache(key = 1)]
+    LineTo(PathLineTo),
+    #[cultcache(key = 2)]
+    QuadTo(PathQuadTo),
+    #[cultcache(key = 3)]
+    CubicTo(PathCubicTo),
+    #[cultcache(key = 4)]
+    Close,
+    #[cultcache(key = 5)]
+    Line(PathLine),
+    #[cultcache(key = 6)]
+    Rect(PathRect),
+    #[cultcache(key = 7)]
+    Circle(PathCircle),
+    #[cultcache(key = 8)]
+    RoundedRect(PathRoundedRect),
+    #[cultcache(key = 9)]
+    Arc(PathArc),
+}
+
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+pub struct PathNode {
+    #[cultcache(key = 0)]
+    pub common: NodeCommon,
+    #[cultcache(key = 1)]
+    pub width: f64,
+    #[cultcache(key = 2)]
+    pub height: f64,
+    #[cultcache(key = 3)]
+    pub ops: Vec<PathOp>,
+    /// Two's-complement bit representation of a u64 ops content hash.
+    #[cultcache(key = 4)]
+    pub cache_key: Option<i64>,
+    #[cultcache(key = 5)]
+    pub fill: Option<FillPaint>,
+    #[cultcache(key = 6)]
+    pub stroke: Option<StrokeStyle>,
+    #[cultcache(key = 7)]
+    pub shadow: Option<DropShadow>,
 }
 
 #[derive(Clone, Debug, PartialEq, CultUnion)]
@@ -433,7 +609,7 @@ pub struct ParamDecl {
 /// A provider's surface: a tree of nodes and the commands it declares. A change of structure
 /// republishes the record with a higher `version`.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface.v1")]
+#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface.v2")]
 pub struct SurfaceDocument {
     #[cultcache(key = 0)]
     pub provider_id: ProviderId,
@@ -457,7 +633,7 @@ impl SurfaceDocument {
 
 /// A reusable subtree with typed parameters. Compositions never own commands.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition.v1")]
+#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition.v2")]
 pub struct CompositionDocument {
     #[cultcache(key = 0)]
     pub publisher: String,

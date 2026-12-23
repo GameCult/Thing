@@ -419,6 +419,7 @@ fn lazy_draft_command_and_labeled_control_ids() {
             Node::Plot(n) => &n.common.id,
             Node::Embed(n) => &n.common.id,
             Node::Use(n) => &n.common.id,
+            Node::Path(n) => &n.common.id,
             Node::Slot(_) => continue,
         };
         assert!(seen_ids.insert(id.clone()), "duplicate node id {}", id.as_str());
@@ -1121,7 +1122,12 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
             );
             ui.column_styled(
                 BoxStyle { size: size2(pct(100.0), content()), margin: edges(auto()), ..BoxStyle::default() },
-                thing_contract::Paint { background: Some(rgba(10, 20, 30, 255)), ..Default::default() },
+                thing_contract::Paint {
+                    background: Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                        color: rgba(10, 20, 30, 255),
+                    })),
+                    ..Default::default()
+                },
                 |ui| {
                     ui.card(|ui| {
                         ui.section("Metrics", |ui| {
@@ -1223,7 +1229,7 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     assert_eq!(e_xy.bottom, px(4.0));
     assert_eq!(thing_contract::Edges::default(), edges(px(0.0)));
     assert_eq!(thing_contract::Size2::default(), size2(auto(), auto()));
-    assert_eq!(thing_contract::Paint::default().radius, 0.0);
+    assert_eq!(thing_contract::Paint::default().radii, thing_contract::CornerRadii::ZERO);
     let bs = BoxStyle::default();
     assert_eq!(bs.shrink, 1.0);
     assert_eq!(bs.grow, 0.0);
@@ -1288,15 +1294,23 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     )));
     assert!(all_nodes.iter().any(|n| matches!(
         n,
-        Node::Box(b) if b.style.direction == thing_contract::Direction::Column && b.paint.background == Some(rgba(10, 20, 30, 255))
+        Node::Box(b) if b.style.direction == thing_contract::Direction::Column
+            && b.paint.background == Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill { color: rgba(10, 20, 30, 255) }))
     )));
     assert!(all_nodes.iter().any(|n| matches!(
         n,
-        Node::Box(b) if b.role == Role::Region && b.style.padding == edges(px(8.0)) && b.style.gap == size2(px(0.0), px(4.0)) && b.paint.radius == 4.0 && b.paint.border.is_some()
+        Node::Box(b) if b.role == Role::Region
+            && b.style.padding == edges(px(8.0))
+            && b.style.gap == size2(px(0.0), px(4.0))
+            && b.paint.radii == thing_contract::CornerRadii::uniform(4.0)
+            && b.paint.border.is_some()
     )));
     assert!(all_nodes.iter().any(|n| matches!(
         n,
-        Node::Box(b) if b.role == Role::Region && b.paint.radius == 0.0 && b.style.padding == edges(px(0.0)) && b.style.gap == size2(px(0.0), px(4.0))
+        Node::Box(b) if b.role == Role::Region
+            && b.paint.radii == thing_contract::CornerRadii::ZERO
+            && b.style.padding == edges(px(0.0))
+            && b.style.gap == size2(px(0.0), px(4.0))
             && matches!(b.children.first(), Some(Node::Text(t)) if t.style_token == "title")
     )));
     assert_eq!(resume_cmd.as_ref().unwrap().id().as_str(), "cmd.0.resume_here");
@@ -1769,5 +1783,62 @@ fn wire_helpers_and_type_invariant() {
     assert_eq!(decoded_res, res);
     assert!(wire::decode_invocation(&[]).is_err());
     assert!(wire::decode_result(&[]).is_err());
+}
+
+#[test]
+fn authoring_path_and_text_rich_emit_v2_nodes() {
+    let surface = ProviderSurface::<()>::build(
+        provider(),
+        seg("v2"),
+        ver(1),
+        "V2",
+        |ui| {
+            ui.path(
+                48.0,
+                48.0,
+                vec![thing_contract::PathOp::Arc(thing_contract::PathArc {
+                    cx: 24.0,
+                    cy: 24.0,
+                    radius: 18.0,
+                    start_rad: -std::f64::consts::FRAC_PI_2,
+                    end_rad: std::f64::consts::FRAC_PI_2,
+                    stroke_width: 4.0,
+                })],
+                Some(0x1234_5678_9abc_def0_u64 as i64),
+                Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                    color: ColorToken::ControlAccent.into_color_ref(),
+                })),
+                None,
+                None,
+            );
+            ui.text_rich(
+                "75%",
+                TextToken::Title,
+                false,
+                Some(Count::new(1).unwrap()),
+                false,
+                vec![thing_contract::FontAxis {
+                    tag: thing_contract::FontTag::new("wght").unwrap(),
+                    value: 700.0,
+                }],
+                vec![thing_contract::FontFeature {
+                    tag: thing_contract::FontTag::new("liga").unwrap(),
+                    value: Count::new(1).unwrap(),
+                    start: Count::new(0).unwrap(),
+                    end: None,
+                }],
+                Some(Count::new(0).unwrap()),
+            );
+        },
+    );
+    let Node::Box(root) = &surface.document().root else { panic!("expected root box") };
+    assert!(matches!(
+        &root.children[0],
+        Node::Path(p) if p.width == 48.0 && p.height == 48.0 && p.cache_key == Some(0x1234_5678_9abc_def0_u64 as i64)
+    ));
+    assert!(matches!(
+        &root.children[1],
+        Node::Text(t) if t.axes.len() == 1 && t.features.len() == 1 && t.palette == Some(Count::new(0).unwrap())
+    ));
 }
 }

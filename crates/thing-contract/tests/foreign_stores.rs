@@ -37,9 +37,12 @@ fn assert_record<T: DatabaseEntry + Debug>(cache: &cultcache_rs::CultCache, key:
     assert_eq!(rmp_serde::to_vec(value).unwrap(), expected, "{golden_name}: re-encodes to its golden");
 }
 
-fn assert_five_records(cache: &cultcache_rs::CultCache) {
-    assert_record::<SurfaceDocument>(cache, "thing:surface:provider.a.main", "surface-all-arms");
-    assert_record::<CompositionDocument>(cache, "thing:composition:provider.a.panel.v3", "composition-all-params");
+fn assert_v1_store_compatibility(cache: &cultcache_rs::CultCache) {
+    assert!(cache.get_all_with_keys::<SurfaceDocument>().is_err(), "v1 surface must be refused by v2 contract");
+    assert!(
+        cache.get_all_with_keys::<CompositionDocument>().is_err(),
+        "v1 composition must be refused by v2 contract"
+    );
     assert_record::<CommandInvocation>(cache, "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b", "invocation-all-inputs");
     assert_record::<CommandResult>(cache, "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1", "result-pending");
     assert_record::<AssetCatalog>(cache, "thing:asset_catalog:provider.a.icons", "asset-catalog");
@@ -48,7 +51,7 @@ fn assert_five_records(cache: &cultcache_rs::CultCache) {
 
 fn open_foreign(file: &str) {
     let copy = scratch("foreign", &std::fs::read(parity_dir().join(file)).unwrap());
-    assert_five_records(&store::open(&copy));
+    assert_v1_store_compatibility(&store::open(&copy));
     let _ = std::fs::remove_dir_all(copy.parent().unwrap());
 }
 
