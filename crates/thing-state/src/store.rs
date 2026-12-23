@@ -74,19 +74,58 @@ macro_rules! by_schema {
     };
 }
 
+/// Run `$body` with `$t` bound to whichever of the five contract kinds matches `$schema` by
+/// `TYPE` or `SCHEMA_NAME`, or `$none` otherwise.
+macro_rules! by_contract_kind {
+    ($schema:expr, $t:ident => $body:expr, else $none:expr) => {
+        match $schema {
+            s if s == SurfaceDocument::TYPE || s == SurfaceDocument::SCHEMA_NAME => {
+                type $t = SurfaceDocument;
+                $body
+            }
+            s if s == CompositionDocument::TYPE || s == CompositionDocument::SCHEMA_NAME => {
+                type $t = CompositionDocument;
+                $body
+            }
+            s if s == CommandInvocation::TYPE || s == CommandInvocation::SCHEMA_NAME => {
+                type $t = CommandInvocation;
+                $body
+            }
+            s if s == CommandResult::TYPE || s == CommandResult::SCHEMA_NAME => {
+                type $t = CommandResult;
+                $body
+            }
+            s if s == AssetCatalog::TYPE || s == AssetCatalog::SCHEMA_NAME => {
+                type $t = AssetCatalog;
+                $body
+            }
+            _ => $none,
+        }
+    };
+}
+
 /// Whether `schema` names a contract kind: one `admit_contract` decodes by type. Any other schema
 /// is provider state, which arrives through `admit_state` with its member rows.
 pub fn is_contract(schema: &SchemaId) -> bool {
     by_schema!(schema.as_str(), _T => true, else false)
 }
 
-/// Verify that a store's schema catalog publishes `schema_id` with exact `schemaVersion == T::schema_version()`.
+/// Verify that a store's schema catalog publishes `schema_id` (falling back to `T::TYPE` /
+/// `schema_name == T::TYPE` for content-addressed `sha256:...` C# catalog entries) with exact
+/// `schemaVersion == T::schema_version()`.
 pub fn verify_contract_version<T: DatabaseEntry>(
     catalog: &[SchemaCatalogEntry],
     schema_id: &str,
 ) -> Result<(), String> {
     let expected = T::schema_version();
-    match resolve_schema_entry(catalog, schema_id) {
+    let entry = resolve_schema_entry(catalog, schema_id)
+        .or_else(|| resolve_schema_entry(catalog, T::TYPE))
+        .or_else(|| {
+            catalog
+                .iter()
+                .find(|e| e.schema_name == T::TYPE || e.schema_id == T::TYPE)
+        });
+    match entry {
         Some(entry) if entry.schema_version == expected => Ok(()),
         Some(entry) => Err(format!(
             "{schema_id}: schemaVersion mismatch (got {:?}, expected {:?})",
@@ -96,16 +135,25 @@ pub fn verify_contract_version<T: DatabaseEntry>(
     }
 }
 
-/// Gate a Thing contract `schema` against the store's `catalog` `schemaVersion` before payload decoding.
-pub fn verify_contract_catalog(catalog: &[SchemaCatalogEntry], schema: &str) -> Result<(), String> {
-    if schema == CommandInvocation::SCHEMA_NAME {
-        return verify_contract_version::<CommandInvocation>(catalog, CommandInvocation::SCHEMA_NAME);
-    }
-    by_schema!(
-        schema,
-        T => verify_contract_version::<T>(catalog, T::SCHEMA_NAME),
+/// Gate a Thing contract `contract_kind` (matching `T::TYPE` or `T::SCHEMA_NAME`), optionally
+/// preferring the envelope's `entry_id` (e.g. `sha256:...`), against the store's `catalog`
+/// `schemaVersion` before payload decoding.
+pub fn verify_contract_catalog_entry(
+    catalog: &[SchemaCatalogEntry],
+    contract_kind: &str,
+    entry_id: Option<&str>,
+) -> Result<(), String> {
+    by_contract_kind!(
+        contract_kind,
+        T => verify_contract_version::<T>(catalog, entry_id.unwrap_or(contract_kind)),
         else Ok(())
     )
+}
+
+/// Gate a Thing contract `schema` (matching `T::TYPE` or `T::SCHEMA_NAME`) against the store's
+/// `catalog` `schemaVersion` before payload decoding.
+pub fn verify_contract_catalog(catalog: &[SchemaCatalogEntry], schema: &str) -> Result<(), String> {
+    verify_contract_catalog_entry(catalog, schema, None)
 }
 
 /// Pull a backing store's schema catalog and fail closed if any present contract entry has a
@@ -113,9 +161,27 @@ pub fn verify_contract_catalog(catalog: &[SchemaCatalogEntry], schema: &str) -> 
 pub fn verify_store_catalog(backing: &SingleFileMessagePackBackingStore) -> Result<Vec<SchemaCatalogEntry>, String> {
     let catalog = backing.pull_schema_catalog().map_err(|e| format!("{e:#}"))?;
     for entry in &catalog {
-        verify_contract_catalog(&catalog, &entry.schema_id)?;
-        if entry.schema_name != entry.schema_id {
-            verify_contract_catalog(&catalog, &entry.schema_name)?;
+        let key = if by_contract_kind!(entry.schema_id.as_str(), _T => true, else false) {
+            Some(entry.schema_id.as_str())
+        } else if by_contract_kind!(entry.schema_name.as_str(), _T => true, else false) {
+            Some(entry.schema_name.as_str())
+        } else {
+            None
+        };
+        if let Some(kind_key) = key {
+            by_contract_kind!(
+                kind_key,
+                T => {
+                    let expected = T::schema_version();
+                    if entry.schema_version != expected {
+                        return Err(format!(
+                            "{}: schemaVersion mismatch (got {:?}, expected {:?})",
+                            entry.schema_id, entry.schema_version, expected
+                        ));
+                    }
+                },
+                else {}
+            );
         }
     }
     Ok(catalog)

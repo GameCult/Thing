@@ -1,8 +1,10 @@
 //! Provider state through MemState: decoded by name from a Rust-written store, refused from a
 //! store that published no member rows, and held one record per key as CultCache holds them.
 
-use cultcache_rs::DatabaseEntry;
-use thing_contract::{CompositionDocument, ProviderId, SchemaId, SurfaceDocument};
+use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
+use thing_contract::{
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, ProviderId, SchemaId, SurfaceDocument,
+};
 use thing_state::StateDecodeError;
 use thing_core::port::{Address, Change, Entry, Interest, Lookup, Prefix, Record, StatePort, StateValue};
 use thing_testkit::fixture::Fixture;
@@ -287,4 +289,116 @@ fn consumer_version_gate_refuses_v1_and_missing_catalog_before_payload_decode() 
     let gated_addr = at(SurfaceDocument::SCHEMA_NAME, &doc.record_key());
     let Lookup::Refused(gated_refusal) = gated_state.read(&gated_addr) else { panic!("missing catalog must refuse") };
     assert!(gated_refusal.detail.contains("missing catalog schemaVersion"), "{}", gated_refusal.detail);
+}
+
+#[test]
+fn load_store_admits_all_five_v2_kinds_and_handles_sha256_and_spoofed_versions() {
+    // 1. written-by-rs-v2.cc loads all 5 contract kinds (including v1-versioned AssetCatalog,
+    //    CommandResult, CommandInvocation) with 0 refusals.
+    let v2_store = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
+    let mut state = MemState::new();
+    state.load_store(&ProviderId::new(PROVIDER), &v2_store);
+    for (schema, key) in [
+        (SurfaceDocument::SCHEMA_NAME, "thing:surface:provider.a.main"),
+        (CompositionDocument::SCHEMA_NAME, "thing:composition:provider.a.panel.v3"),
+        (AssetCatalog::SCHEMA_NAME, "thing:asset_catalog:provider.a.icons"),
+        (CommandResult::SCHEMA_NAME, "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
+        (CommandInvocation::TYPE, "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
+    ] {
+        assert!(
+            matches!(state.read(&at(schema, key)), Lookup::Present(_)),
+            "expected Present for {schema} at {key}, got {:?}",
+            state.read(&at(schema, key))
+        );
+    }
+
+    // 2. C#-style sha256:... catalog entry: v2 SurfaceDocument is accepted; v1 is refused.
+    type WireCat = (String, String, String, String, String, Vec<String>, Vec<SchemaCatalogMember>);
+    type WireRec = (String, String, String, Vec<u8>);
+    type WireStore = (String, Vec<WireCat>, Vec<WireRec>);
+
+    let dir = std::env::temp_dir().join(format!("thing-state-sha-gate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: thing_testkit::build::seg("sha"),
+        version: thing_testkit::build::ver(1),
+        title: "sha".into(),
+        root: thing_testkit::build::boxed("root", vec![]),
+        commands: vec![],
+    };
+    let cache = thing_testkit::store::memory();
+    let (env, _) = cache.prepare_entry(&doc.record_key(), &doc).unwrap();
+    let sha_id = "sha256:00112233445566778899aabbccddeeff";
+
+    for (ver_str, expect_present) in [("gamecult.thing.surface.v2", true), ("gamecult.thing.surface.v1", false)] {
+        let p = dir.join(format!("{ver_str}.cc"));
+        let wire: WireStore = (
+            "cultcache.store.v1".into(),
+            vec![(
+                sha_id.into(),
+                SurfaceDocument::TYPE.into(),
+                ver_str.into(),
+                sha_id.into(),
+                "{}".into(),
+                vec![],
+                SurfaceDocument::schema_members(),
+            )],
+            vec![(
+                doc.record_key(),
+                sha_id.into(),
+                thing_testkit::store::PINNED_CLOCK.into(),
+                env.payload.clone(),
+            )],
+        );
+        std::fs::write(&p, rmp_serde::to_vec(&wire).unwrap()).unwrap();
+        let mut s = MemState::new();
+        s.load_store(&ProviderId::new(PROVIDER), &p);
+        let got = s.read(&at(SurfaceDocument::SCHEMA_NAME, &doc.record_key()));
+        if expect_present {
+            assert!(matches!(got, Lookup::Present(_)), "{ver_str}: {got:?}");
+        } else {
+            let Lookup::Refused(refusal) = got else { panic!("{ver_str} must be refused") };
+            assert!(refusal.detail.contains("schemaVersion mismatch"), "{}", refusal.detail);
+        }
+    }
+
+    // 3. Spoofed/empty schemaVersion is rejected on ALL 5 contract kinds when loaded from a store.
+    let v2_bytes = std::fs::read(&v2_store).unwrap();
+    let (header, orig_catalog, orig_records): WireStore = rmp_serde::from_slice(&v2_bytes).unwrap();
+
+    for bad_ver in ["v99", "", "wrong.version"] {
+        let bad_path = dir.join(format!("bad-{}.cc", if bad_ver.is_empty() { "empty" } else { bad_ver }));
+        let bad_catalog: Vec<WireCat> = orig_catalog
+            .iter()
+            .cloned()
+            .map(|(id, name, _ver, hash, json, compat, members)| {
+                (id, name, bad_ver.into(), hash, json, compat, members)
+            })
+            .collect();
+        let bad_wire: WireStore = (header.clone(), bad_catalog, orig_records.clone());
+        std::fs::write(&bad_path, rmp_serde::to_vec(&bad_wire).unwrap()).unwrap();
+
+        let mut bad_state = MemState::new();
+        bad_state.load_store(&ProviderId::new(PROVIDER), &bad_path);
+        for (schema, key) in [
+            (SurfaceDocument::SCHEMA_NAME, "thing:surface:provider.a.main"),
+            (CompositionDocument::SCHEMA_NAME, "thing:composition:provider.a.panel.v3"),
+            (AssetCatalog::SCHEMA_NAME, "thing:asset_catalog:provider.a.icons"),
+            (CommandResult::SCHEMA_NAME, "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
+            (CommandInvocation::TYPE, "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
+        ] {
+            let Lookup::Refused(refusal) = bad_state.read(&at(schema, key)) else {
+                panic!("{schema} ({bad_ver}) must be refused");
+            };
+            assert!(
+                refusal.detail.contains("schemaVersion mismatch"),
+                "{schema} ({bad_ver}): {}",
+                refusal.detail
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

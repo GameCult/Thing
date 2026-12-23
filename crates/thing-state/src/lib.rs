@@ -14,7 +14,10 @@
 
 mod store;
 
-pub use store::{RecordStore, is_contract, verify_contract_catalog, verify_contract_version, verify_store_catalog};
+pub use store::{
+    RecordStore, is_contract, verify_contract_catalog, verify_contract_catalog_entry, verify_contract_version,
+    verify_store_catalog,
+};
 
 use std::cell::RefCell;
 use std::collections::HashSet;

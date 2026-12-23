@@ -624,7 +624,9 @@ fn goldens_match() {
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
     assert_eq!(SurfaceDocument::schema_version(), "gamecult.thing.surface.v2");
     assert_eq!(CompositionDocument::schema_version(), "gamecult.thing.composition.v2");
-    let catalog = SingleFileMessagePackBackingStore::new(&reopened).pull_schema_catalog().unwrap();
+    let reopened_copy = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface-reopened.cc");
+    std::fs::copy(&reopened, &reopened_copy).unwrap();
+    let catalog = SingleFileMessagePackBackingStore::new(&reopened_copy).pull_schema_catalog().unwrap();
     assert_eq!(
         resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
         "gamecult.thing.surface.v2"

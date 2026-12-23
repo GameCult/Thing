@@ -2,12 +2,14 @@
 //! store holds, refuses, queues and lists. Contract records are AssetCatalogs (the smallest
 //! contract kind); provider state is a one-member array.
 
-use cultcache_rs::{CultCache, CultCacheRegistry, SchemaCatalogEntry, SchemaCatalogMember};
+use cultcache_rs::{CultCache, CultCacheRegistry, SchemaCatalogEntry, SchemaCatalogMember, SingleFileMessagePackBackingStore};
 use thing_contract::*;
 use thing_core::port::{
     Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
 };
-use thing_state::{RecordStore, is_contract, verify_contract_catalog};
+use thing_state::{
+    RecordStore, is_contract, verify_contract_catalog, verify_contract_catalog_entry, verify_store_catalog,
+};
 
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
 const SURFACE: &str = "gamecult.thing.surface";
@@ -425,4 +427,126 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
     ];
     assert_eq!(verify_contract_catalog(&v2, SurfaceDocument::SCHEMA_NAME), Ok(()));
     assert_eq!(verify_contract_catalog(&v2, CompositionDocument::SCHEMA_NAME), Ok(()));
+
+    // All 5 contract kinds match by TYPE and SCHEMA_NAME and reject spoofed/empty schemaVersion.
+    let s_ver = SurfaceDocument::schema_version();
+    let c_ver = CompositionDocument::schema_version();
+    let i_ver = CommandInvocation::schema_version();
+    let r_ver = CommandResult::schema_version();
+    let a_ver = AssetCatalog::schema_version();
+    let valid_all = vec![
+        entry(SurfaceDocument::TYPE, &s_ver),
+        entry(CompositionDocument::TYPE, &c_ver),
+        entry(CommandInvocation::TYPE, &i_ver),
+        entry(CommandResult::TYPE, &r_ver),
+        entry(AssetCatalog::TYPE, &a_ver),
+    ];
+    for key in [
+        SurfaceDocument::TYPE,
+        SurfaceDocument::SCHEMA_NAME,
+        CompositionDocument::TYPE,
+        CompositionDocument::SCHEMA_NAME,
+        CommandInvocation::TYPE,
+        CommandInvocation::SCHEMA_NAME,
+        CommandResult::TYPE,
+        CommandResult::SCHEMA_NAME,
+        AssetCatalog::TYPE,
+        AssetCatalog::SCHEMA_NAME,
+    ] {
+        assert_eq!(verify_contract_catalog(&valid_all, key), Ok(()), "valid {key}");
+    }
+
+    for bad_ver in ["v99", "", "wrong.version"] {
+        let bad_all = vec![
+            entry(SurfaceDocument::TYPE, bad_ver),
+            entry(CompositionDocument::TYPE, bad_ver),
+            entry(CommandInvocation::TYPE, bad_ver),
+            entry(CommandResult::TYPE, bad_ver),
+            entry(AssetCatalog::TYPE, bad_ver),
+        ];
+        for key in [
+            SurfaceDocument::TYPE,
+            SurfaceDocument::SCHEMA_NAME,
+            CompositionDocument::TYPE,
+            CompositionDocument::SCHEMA_NAME,
+            CommandInvocation::TYPE,
+            CommandInvocation::SCHEMA_NAME,
+            CommandResult::TYPE,
+            CommandResult::SCHEMA_NAME,
+            AssetCatalog::TYPE,
+            AssetCatalog::SCHEMA_NAME,
+        ] {
+            let err = verify_contract_catalog(&bad_all, key).unwrap_err();
+            assert!(err.contains("schemaVersion mismatch"), "{key} ({bad_ver}): {err}");
+        }
+    }
+
+    // C#-style sha256:... content-addressed catalog entries resolve via schema_name == T::TYPE.
+    let sha_entry = |schema_id: &str, schema_name: &str, schema_version: &str| SchemaCatalogEntry {
+        schema_id: schema_id.into(),
+        schema_name: schema_name.into(),
+        schema_version: schema_version.into(),
+        content_hash: schema_id.into(),
+        compatible_schema_ids: vec![],
+        members: vec![],
+    };
+    let sha_v2 = vec![sha_entry(
+        "sha256:0123456789abcdef",
+        SurfaceDocument::TYPE,
+        "gamecult.thing.surface.v2",
+    )];
+    assert_eq!(verify_contract_catalog(&sha_v2, SurfaceDocument::TYPE), Ok(()));
+    assert_eq!(
+        verify_contract_catalog_entry(&sha_v2, SurfaceDocument::TYPE, Some("sha256:0123456789abcdef")),
+        Ok(())
+    );
+    let sha_v1 = vec![sha_entry(
+        "sha256:fedcba9876543210",
+        SurfaceDocument::TYPE,
+        "gamecult.thing.surface.v1",
+    )];
+    assert!(verify_contract_catalog(&sha_v1, SurfaceDocument::TYPE).is_err());
+    assert!(
+        verify_contract_catalog_entry(&sha_v1, SurfaceDocument::TYPE, Some("sha256:fedcba9876543210"))
+            .unwrap_err()
+            .contains("gamecult.thing.surface.v1")
+    );
+}
+
+#[test]
+fn verify_store_catalog_validates_v2_and_rejects_spoofed_sha256_store() {
+    let dir = std::env::temp_dir().join(format!("thing-state-verify-store-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let v2_copy = dir.join("written-by-rs-v2.cc");
+    let committed = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
+    std::fs::copy(&committed, &v2_copy).unwrap();
+    let v2_backing = SingleFileMessagePackBackingStore::new(&v2_copy);
+    assert!(verify_store_catalog(&v2_backing).is_ok());
+    drop(v2_backing);
+
+    let spoofed_path = dir.join("spoofed.cc");
+    type WireCat = (String, String, String, String, String, Vec<String>, Vec<SchemaCatalogMember>);
+    type WireRec = (String, String, String, Vec<u8>);
+    let wire_store: (String, Vec<WireCat>, Vec<WireRec>) = (
+        "cultcache.store.v1".into(),
+        vec![(
+            "sha256:spoofed".into(),
+            SurfaceDocument::TYPE.into(),
+            "v99".into(),
+            "sha256:spoofed".into(),
+            "{}".into(),
+            vec![],
+            vec![],
+        )],
+        vec![],
+    );
+    std::fs::write(&spoofed_path, rmp_serde::to_vec(&wire_store).unwrap()).unwrap();
+    let spoofed_backing = SingleFileMessagePackBackingStore::new(&spoofed_path);
+    let err = verify_store_catalog(&spoofed_backing).unwrap_err();
+    assert!(err.contains("schemaVersion mismatch") && err.contains("v99"), "{err}");
+    drop(spoofed_backing);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
