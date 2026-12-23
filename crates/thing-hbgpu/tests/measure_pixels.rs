@@ -1560,3 +1560,364 @@ fn u2028_keeps_paragraph_base_dir_and_hard_vs_soft_stops() {
         .unwrap();
     assert_eq!(neg_wrap.lines.len(), 3, "negative wrap_width clamps to 0.0 -> 1 cluster per line");
 }
+
+#[test]
+fn rtl_trailing_whitespace_hangs_left_without_overflow() {
+    let mut m = HbGpuMeasure::new();
+    let mono_bytes = font_bytes("UbuntuSansMono.ttf");
+    let mono_face = m.register_face(&mono_bytes, 0).unwrap();
+    let mono_id = m.register_font(mono_bytes, 400.0, 100.0, 0.0).unwrap();
+    let mut theme = Theme::std();
+    theme.text.get_mut("body").unwrap().font = Some(mono_id);
+    theme.text.get_mut("body").unwrap().size = 16.0;
+    m.set_theme(&theme);
+
+    let base_rtl = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let body_w = base_rtl.lines[0].width;
+    let space_w = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: Some(TextDir::Ltr),
+        })
+        .unwrap()
+        .lines[0]
+        .runs[0]
+        .advance;
+
+    // 1. Single-line RTL with trailing spaces under wide wrap_width=200.0:
+    // spaces hang left of the non-hanging body so body & stop[0] align cleanly to 200.0.
+    let wide = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: Some(200.0),
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    assert_eq!(wide.lines.len(), 1);
+    let wl = &wide.lines[0];
+    let total_adv: f32 = wl.runs.iter().map(|r| r.advance).sum();
+    assert!((wl.width - body_w).abs() < 1e-3);
+    assert!((total_adv - (body_w + space_w)).abs() < 1e-3);
+    assert!((wl.x_origin - (200.0 - total_adv)).abs() < 1e-3);
+    assert!((wl.stops[0].x - 200.0).abs() < 1e-3, "stop[0] must align to 200.0: {:?}", wl.stops);
+    let max_gx = wl.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(f32::NEG_INFINITY, f32::max);
+    let min_gx = wl.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x).fold(f32::INFINITY, f32::min);
+    assert!((max_gx - 200.0).abs() < 1e-3, "RTL glyphs overflowed right edge: {max_gx}");
+    assert!((min_gx - (200.0 - total_adv)).abs() < 1e-3, "hanging spaces misaligned: {min_gx}");
+
+    // 2. Tight wrap_width == body_w: hanging spaces sit at [-space_w, 0.0], body at [0.0, body_w].
+    let tight = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: Some(body_w),
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let tl = &tight.lines[0];
+    assert!((tl.x_origin + space_w).abs() < 1e-3, "expected x_origin=-space_w, got {}", tl.x_origin);
+    assert!((tl.stops[0].x - body_w).abs() < 1e-3, "tight RTL stop[0] overflowed: {:?}", tl.stops);
+    let tight_max_gx = tl.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(f32::NEG_INFINITY, f32::max);
+    assert!((tight_max_gx - body_w).abs() < 1e-3);
+
+    // 3. Hard-broken RTL ("שלום   \nעולם") via Measure::text: both lines align right edge to 200.0.
+    let node = NodeId::new("n");
+    let hard = m.text(
+        &TextRequest { node: &node, text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   \n\u{5e2}\u{5d5}\u{5dc}\u{5dd}", style_token: "body", wrap: true, max_lines: None, geometry: true },
+        200.0,
+    );
+    assert_eq!(hard.lines.len(), 2);
+    assert!((hard.lines[0].stops[0].x - 200.0).abs() < 1e-3);
+    assert!((hard.lines[1].stops[0].x - 200.0).abs() < 1e-3);
+
+    // 4. Soft-wrapped RTL ("שלום   hello" at wrap_width=60.0): line 0 and line 1 both align to 60.0.
+    let soft = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   hello", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: Some(60.0),
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    assert_eq!(soft.lines.len(), 2);
+    assert!((soft.lines[0].stops[0].x - 60.0).abs() < 1e-3, "soft line 0 overflowed: {:?}", soft.lines[0].stops);
+    let l0_max_gx = soft.lines[0].runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(f32::NEG_INFINITY, f32::max);
+    assert!((l0_max_gx - 60.0).abs() < 1e-3);
+    assert!((soft.lines[1].stops.last().unwrap().x - 60.0).abs() < 1e-3);
+
+    // 5. U+2028 line separator inside RTL paragraph ("שלום  \u{2028}hello" at 300.0): line 0 aligns to 300.0.
+    let ls = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}  \u{2028}hello", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: Some(300.0),
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    assert_eq!(ls.lines.len(), 2);
+    assert_eq!(ls.lines[0].base_dir, TextDir::Rtl);
+    assert_eq!(ls.lines[1].base_dir, TextDir::Rtl);
+    assert!((ls.lines[0].stops[0].x - 300.0).abs() < 1e-3, "U+2028 line 0 stop[0] overflowed: {:?}", ls.lines[0].stops);
+    assert!((ls.lines[1].stops.last().unwrap().x - 300.0).abs() < 1e-3);
+
+    // 6. LTR control: trailing spaces stay right-hanging with x_origin == 0.0 and width == body_w.
+    let ltr = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "abcd   ", face: mono_face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: Some(200.0),
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    assert_eq!(ltr.lines[0].x_origin, 0.0);
+    assert!((ltr.lines[0].width - body_w).abs() < 1e-3);
+    assert_eq!(ltr.lines[0].stops[0].x, 0.0);
+    assert!((ltr.lines[0].stops.last().unwrap().x - (body_w + space_w)).abs() < 1e-3);
+}
+
+#[test]
+fn uax9_class_b_separators_fs_gs_rs_split_hard_paragraphs() {
+    let mut m = HbGpuMeasure::new();
+    let mono = m.register_face(&font_bytes("UbuntuSansMono.ttf"), 0).unwrap();
+
+    for sep in ['\x1c', '\x1d', '\x1e'] {
+        let ltr_then_rtl = format!("hello{sep}\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+        let res1 = m
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: &ltr_then_rtl, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+                wrap_width: Some(200.0),
+                max_lines: None,
+                base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(res1.lines.len(), 2, "sep {sep:?} must split hard paragraph");
+        assert_eq!(res1.lines[0].base_dir, TextDir::Ltr);
+        assert_eq!(res1.lines[1].base_dir, TextDir::Rtl);
+        assert_eq!(res1.lines[0].source, (0, 6));
+        assert!(res1.lines[0].stops.iter().any(|s| s.byte == 5));
+        assert!(res1.lines[0].stops.iter().all(|s| s.byte < res1.lines[0].source.1));
+
+        let rtl_then_ltr = format!("\u{5e9}\u{5dc}\u{5d5}\u{5dd}{sep}hello");
+        let res2 = m
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: &rtl_then_ltr, face: mono, size_px: 16.0, axes: &[], features: &[] }],
+                wrap_width: Some(200.0),
+                max_lines: None,
+                base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(res2.lines.len(), 2, "sep {sep:?} must split hard paragraph");
+        assert_eq!(res2.lines[0].base_dir, TextDir::Rtl);
+        assert_eq!(res2.lines[1].base_dir, TextDir::Ltr);
+        assert_eq!(res2.lines[1].x_origin, 0.0);
+        assert_eq!(res2.lines[0].stops.last().unwrap().byte, 8);
+    }
+}
+
+#[test]
+fn non_breaking_spaces_are_not_treated_as_hanging_whitespace() {
+    let ttf = build_test_ttf(
+        800,
+        -200,
+        0,
+        &[
+            ('a' as u32, 1000),
+            (0x00A0, 1000), // NBSP
+            (0x2007, 1000), // FIGURE SPACE
+            (0x202F, 1000), // NARROW NBSP
+        ],
+    );
+    let mut m = HbGpuMeasure::new();
+    let face = m.register_face(&ttf, 0).unwrap();
+
+    for nbsp in ["\u{00A0}", "\u{2007}", "\u{202F}"] {
+        let text = format!("aa{nbsp}");
+        // At size_px=10.0, each glyph is 10px wide (30px total). Must wrap at 25.0 instead of hanging!
+        let wrapped = m
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[] }],
+                wrap_width: Some(25.0),
+                max_lines: None,
+                base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(wrapped.lines.len(), 2, "{nbsp:?} must wrap at 25.0");
+        assert!((wrapped.lines[0].width - 20.0).abs() < 1e-3);
+        assert!((wrapped.lines[1].width - 10.0).abs() < 1e-3);
+
+        let unwrapped = m
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: &text, face, size_px: 10.0, axes: &[], features: &[] }],
+                wrap_width: None,
+                max_lines: None,
+                base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(unwrapped.lines.len(), 1);
+        assert!((unwrapped.lines[0].width - 30.0).abs() < 1e-3, "{nbsp:?} must count toward line.width");
+    }
+}
+
+#[test]
+fn feature_slicing_produces_real_liga_and_kern_deltas() {
+    let mut m = HbGpuMeasure::new();
+    let var = m.register_face(&font_bytes("UbuntuSans[wdth,wght].ttf"), 0).unwrap();
+
+    // LIGA on "fi \u{5e9} fi": first "fi" (0..2) liga=0, second "fi" (5..u32::MAX) liga=1.
+    // Verifies overlapping features take effect, disjoint ranges are ignored, and u32::MAX survives slicing.
+    let liga_text = "fi \u{5e9} fi";
+    let liga_off = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan {
+                text: liga_text,
+                face: var,
+                size_px: 16.0,
+                axes: &[],
+                features: &[FontFeature { tag: FontTag::LIGA, value: 0, start: 0, end: u32::MAX }],
+            }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let liga_sliced = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan {
+                text: liga_text,
+                face: var,
+                size_px: 16.0,
+                axes: &[],
+                features: &[
+                    FontFeature { tag: FontTag::LIGA, value: 0, start: 0, end: 2 },
+                    FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: u32::MAX },
+                ],
+            }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let runs_off = &liga_off.lines[0].runs;
+    let runs_sliced = &liga_sliced.lines[0].runs;
+    // First sub-run ("fi ") has liga=0 in both -> 3 glyphs ('f', 'i', ' ').
+    assert_eq!(runs_off[0].glyphs.len(), 3);
+    assert_eq!(runs_sliced[0].glyphs.len(), 3);
+    assert_eq!(
+        runs_off[0].glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>(),
+        runs_sliced[0].glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>()
+    );
+    // Last sub-run ("fi") has liga=0 in off (2 glyphs) vs liga=1 via u32::MAX in sliced (1 ligature glyph).
+    let last_off = runs_off.last().unwrap();
+    let last_sliced = runs_sliced.last().unwrap();
+    assert_eq!(last_off.glyphs.len(), 2, "liga=0 must keep 'f' and 'i' separate");
+    assert_eq!(last_sliced.glyphs.len(), 1, "liga=1 with u32::MAX end must ligate 'fi'");
+    assert_ne!(last_sliced.glyphs[0].glyph_id, last_off.glyphs[0].glyph_id);
+
+    // KERN on "AV \u{5e9} AV": kern=0 vs kern=1 sliced only onto the first "AV" (0..2).
+    let kern_text = "AV \u{5e9} AV";
+    let kern_off = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan {
+                text: kern_text,
+                face: var,
+                size_px: 32.0,
+                axes: &[],
+                features: &[FontFeature { tag: FontTag::KERN, value: 0, start: 0, end: u32::MAX }],
+            }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let kern_sliced = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan {
+                text: kern_text,
+                face: var,
+                size_px: 32.0,
+                axes: &[],
+                features: &[
+                    FontFeature { tag: FontTag::KERN, value: 1, start: 0, end: 2 },
+                    FontFeature { tag: FontTag::KERN, value: 0, start: 5, end: u32::MAX },
+                ],
+            }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    let first_off_adv = kern_off.lines[0].runs[0].advance;
+    let first_kern_adv = kern_sliced.lines[0].runs[0].advance;
+    assert!(
+        first_kern_adv < first_off_adv - 0.5,
+        "kern=1 on 'AV' must reduce advance: kern_on={first_kern_adv} vs kern_off={first_off_adv}"
+    );
+    let last_off_adv = kern_off.lines[0].runs.last().unwrap().advance;
+    let last_kern_adv = kern_sliced.lines[0].runs.last().unwrap().advance;
+    assert!(
+        (last_off_adv - last_kern_adv).abs() < 1e-4,
+        "disjoint kern=1 (0..2) must not bleed into trailing 'AV': {last_off_adv} vs {last_kern_adv}"
+    );
+}
+
+#[test]
+fn leading_u3001_before_hiragana_keeps_single_script_run() {
+    let ttf = build_test_ttf(
+        800,
+        -200,
+        0,
+        &[
+            (' ' as u32, 400),
+            ('h' as u32, 500),
+            ('e' as u32, 500),
+            ('l' as u32, 500),
+            ('o' as u32, 500),
+            (0x3001, 1000),
+            (0x3042, 1000),
+        ],
+    );
+    let mut m = HbGpuMeasure::new();
+    let face = m.register_face(&ttf, 0).unwrap();
+
+    for single in ["\u{3001}\u{3042}", " \u{3001}\u{3042}", "\u{3042}\u{3001}"] {
+        let shaped = m
+            .shape_paragraph(&ShapeParagraph {
+                spans: &[RichSpan { text: single, face, size_px: 16.0, axes: &[], features: &[] }],
+                wrap_width: None,
+                max_lines: None,
+                base_dir: None,
+            })
+            .unwrap();
+        assert_eq!(shaped.lines.len(), 1);
+        assert_eq!(
+            shaped.lines[0].runs.len(),
+            1,
+            "{single:?} must unify into a single script run: {:?}",
+            shaped.lines[0].runs
+        );
+        assert_eq!(shaped.lines[0].runs[0].source, (0, single.len() as u32));
+    }
+
+    // Mid-paragraph U+3001 before Hiragana switches once into Hiragana (2 runs, not 3).
+    let mixed = m
+        .shape_paragraph(&ShapeParagraph {
+            spans: &[RichSpan { text: "hello\u{3001}\u{3042}", face, size_px: 16.0, axes: &[], features: &[] }],
+            wrap_width: None,
+            max_lines: None,
+            base_dir: None,
+        })
+        .unwrap();
+    assert_eq!(mixed.lines[0].runs.len(), 2);
+    assert_eq!(mixed.lines[0].runs[0].source, (0, 5));
+    assert_eq!(mixed.lines[0].runs[1].source, (5, 11));
+}

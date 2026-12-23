@@ -11,7 +11,7 @@ use thing_core::layout::{
     Avail, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest,
 };
 use thing_core::theme::Theme;
-use unicode_bidi::{BidiInfo, Level};
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -396,6 +396,7 @@ impl HbGpuMeasure {
 
         let mut prev_para_rtl = false;
         let mut shaped_lines: Vec<ShapedLine> = Vec::new();
+        let mut line_hanging_ws: Vec<f32> = Vec::new();
         let mut computed_min_w = 0.0f32;
         let mut pending_min_paragraphs: Vec<PreparedParagraph<'_>> = Vec::new();
 
@@ -443,11 +444,13 @@ impl HbGpuMeasure {
                         runs: Vec::new(),
                         stops: if collect_stops { vec![Stop { byte, x: 0.0 }] } else { Vec::new() },
                     });
+                    line_hanging_ws.push(0.0);
                 }
                 continue;
             }
 
             let bidi = BidiInfo::new(para_content, explicit_level);
+            debug_assert_eq!(bidi.paragraphs.len(), 1);
             let bidi_para = &bidi.paragraphs[0];
             let base_dir = if bidi_para.level.is_rtl() {
                 TextDir::Rtl
@@ -491,7 +494,7 @@ impl HbGpuMeasure {
                 char_cursor = scan;
 
                 let is_line_sep = g_str == "\u{2028}";
-                let is_whitespace = !is_line_sep && g_str.chars().all(char::is_whitespace);
+                let is_whitespace = !is_line_sep && g_str.chars().all(is_hanging_whitespace);
 
                 let variant_idx = if is_line_sep {
                     span_variants[span_index]
@@ -555,7 +558,7 @@ impl HbGpuMeasure {
                 );
                 let remaining = cap - shaped_lines.len();
                 for line in broken.into_iter().take(remaining) {
-                    let shaped = build_shaped_line(
+                    let (shaped, hanging_w) = build_shaped_line(
                         &mut self.store,
                         &mut self.shape_scratch,
                         &full_text,
@@ -573,6 +576,7 @@ impl HbGpuMeasure {
                         collect_stops,
                     )?;
                     shaped_lines.push(shaped);
+                    line_hanging_ws.push(hanging_w);
                 }
             }
         }
@@ -608,6 +612,7 @@ impl HbGpuMeasure {
                                 Vec::new()
                             },
                         });
+                        line_hanging_ws.push(0.0);
                     }
                     PreparedParagraph::Text {
                         para_content,
@@ -630,7 +635,7 @@ impl HbGpuMeasure {
                         );
                         let remaining = cap - shaped_lines.len();
                         for line in broken.into_iter().take(remaining) {
-                            let shaped = build_shaped_line(
+                            let (shaped, hanging_w) = build_shaped_line(
                                 &mut self.store,
                                 &mut self.shape_scratch,
                                 &full_text,
@@ -648,6 +653,7 @@ impl HbGpuMeasure {
                                 collect_stops,
                             )?;
                             shaped_lines.push(shaped);
+                            line_hanging_ws.push(hanging_w);
                         }
                     }
                 }
@@ -662,11 +668,11 @@ impl HbGpuMeasure {
             effective_wrap.unwrap_or(max_line_w)
         };
         let mut cur_y = 0.0f32;
-        for line in &mut shaped_lines {
+        for (line, hanging_w) in shaped_lines.iter_mut().zip(line_hanging_ws.iter().copied()) {
             line.y = cur_y;
             cur_y += line.metrics.line_height;
             line.x_origin = if line.base_dir == TextDir::Rtl {
-                (align_w - line.width).max(0.0)
+                (align_w - line.width).max(0.0) - hanging_w
             } else {
                 0.0
             };
@@ -916,7 +922,10 @@ fn split_hard_paragraphs(text: &str) -> Vec<HardParagraph> {
         let ch_len = ch.len_utf8();
         let sep_len = match ch {
             '\r' if bytes.get(idx + 1) == Some(&b'\n') => Some(2),
-            '\r' | '\n' | '\x0b' | '\x0c' | '\u{0085}' | '\u{2029}' => Some(ch_len),
+            '\r' | '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{0085}' | '\u{2029}' => {
+                Some(ch_len)
+            }
+            _ if bidi_class(ch) == BidiClass::B => Some(ch_len),
             _ => None,
         };
         if let Some(sep_len) = sep_len {
@@ -979,6 +988,11 @@ fn is_common_or_inherited(s: Script) -> bool {
     s == Script::Common || s == Script::Inherited || s == Script::Unknown
 }
 
+fn is_hanging_whitespace(ch: char) -> bool {
+    // Exclude non-breaking spaces (GL in UAX #14): they occupy advance width and must not hang.
+    ch.is_whitespace() && !matches!(ch, '\u{00A0}' | '\u{2007}' | '\u{202F}')
+}
+
 fn is_default_ignorable(ch: char) -> bool {
     ch.is_control()
         || matches!(
@@ -998,28 +1012,40 @@ fn script_to_tag(
         .unwrap_or(FontTag(*b"Latn"))
 }
 
+fn pick_forward_script(tail: &str, swe: ScriptWithExtensionsBorrowed<'_>) -> Script {
+    let mut cands: Vec<Script> = Vec::new();
+    for ch in tail.chars() {
+        let set = swe.get_script_extensions_val(ch);
+        if !set.iter().any(|s| !is_common_or_inherited(s)) {
+            continue;
+        }
+        if cands.is_empty() {
+            cands.extend(set.iter().filter(|&s| !is_common_or_inherited(s)));
+        } else {
+            if !cands.iter().any(|s| set.contains(s)) {
+                break;
+            }
+            cands.retain(|s| set.contains(s));
+        }
+        if cands.len() == 1 {
+            break;
+        }
+    }
+    cands.first().copied().unwrap_or(Script::Latin)
+}
+
 fn resolve_paragraph_scripts(
     para_content: &str,
     swe: ScriptWithExtensionsBorrowed<'_>,
     prop_names: PropertyNamesShortBorrowed<'_, Script>,
 ) -> Vec<(usize, char, FontTag)> {
-    let mut active = Script::Latin;
-    for ch in para_content.chars() {
-        let set = swe.get_script_extensions_val(ch);
-        if let Some(first_specific) = set.iter().find(|&s| !is_common_or_inherited(s)) {
-            active = first_specific;
-            break;
-        }
-    }
+    let mut active = pick_forward_script(para_content, swe);
 
     let mut out = Vec::new();
     for (byte_idx, ch) in para_content.char_indices() {
         let set = swe.get_script_extensions_val(ch);
-        let mut specific_iter = set.iter().filter(|&s| !is_common_or_inherited(s));
-        if let Some(first_specific) = specific_iter.next()
-            && !set.contains(&active)
-        {
-            active = first_specific;
+        if set.iter().any(|s| !is_common_or_inherited(s)) && !set.contains(&active) {
+            active = pick_forward_script(&para_content[byte_idx..], swe);
         }
         out.push((byte_idx, ch, script_to_tag(active, prop_names)));
     }
@@ -1395,42 +1421,35 @@ fn build_shaped_line(
     clusters: &[ClusterInfo],
     line: &BrokenLine,
     collect_stops: bool,
-) -> Result<ShapedLine, FontError> {
+) -> Result<(ShapedLine, f32), FontError> {
     if line.content_ci.is_empty() {
         let span_idx = span_index_for_byte(span_ranges, line.source.0 as usize);
         let var = &variants[span_variants[span_idx]];
         let fm = store.font_metrics(var.face, &var.axes)?;
         let metrics = TextLineMetrics::from_font_metrics(fm, spans[span_idx].size_px);
-        return Ok(ShapedLine {
-            y: 0.0,
-            metrics,
-            source: line.source,
-            base_dir,
-            width: 0.0,
-            x_origin: 0.0,
-            runs: Vec::new(),
-            stops: if collect_stops {
-                vec![Stop { byte: line.newline_global, x: 0.0 }]
-            } else {
-                Vec::new()
+        return Ok((
+            ShapedLine {
+                y: 0.0,
+                metrics,
+                source: line.source,
+                base_dir,
+                width: 0.0,
+                x_origin: 0.0,
+                runs: Vec::new(),
+                stops: if collect_stops {
+                    vec![Stop { byte: line.newline_global, x: 0.0 }]
+                } else {
+                    Vec::new()
+                },
             },
-        });
+            0.0,
+        ));
     }
 
     let line_clusters = &clusters[line.content_ci.clone()];
     let line_para_start = line_clusters[0].para_range.start;
     let line_para_end = line_clusters[line_clusters.len() - 1].para_range.end;
     let line_para_range = line_para_start..line_para_end;
-
-    // Hanging trailing whitespace width on this line (in logical suffix).
-    let mut trimmed_len = line_clusters.len();
-    while trimmed_len > 0 && line_clusters[trimmed_len - 1].is_whitespace {
-        trimmed_len -= 1;
-    }
-    let hanging_w: f32 = line_clusters[trimmed_len..]
-        .iter()
-        .map(|c| c.advance)
-        .sum();
 
     // Stage 7: UAX #9 L1-L2 visual reordering per line.
     let (levels, level_runs) = bidi.visual_runs(bidi_para, line_para_range);
@@ -1443,6 +1462,7 @@ fn build_shaped_line(
     // Cluster visual spans indexed by `ci - line.content_ci.start`: `(left, right, dir)`.
     let mut cluster_visual: Vec<Option<(f32, f32, TextDir)>> =
         vec![None; line_clusters.len()];
+    let mut cluster_visual_adv: Vec<f32> = vec![0.0; line_clusters.len()];
 
     for level_run in level_runs {
         if level_run.is_empty() {
@@ -1553,6 +1573,7 @@ fn build_shaped_line(
                 let local_ci = sub_clusters
                     .partition_point(|c| c.para_range.start <= para_byte)
                     .saturating_sub(1);
+                cluster_visual_adv[sub.start + local_ci] += adv;
                 let g_left = pen_x;
                 let g_right = pen_x + adv;
                 local_bounds[local_ci] = Some(match local_bounds[local_ci] {
@@ -1654,16 +1675,29 @@ fn build_shaped_line(
         Vec::new()
     };
 
-    let width = (cursor_x - hanging_w).max(0.0);
+    let mut trimmed_len = line_clusters.len();
+    while trimmed_len > 0 && line_clusters[trimmed_len - 1].is_whitespace {
+        trimmed_len -= 1;
+    }
+    let raw_hanging_w: f32 = cluster_visual_adv[trimmed_len..].iter().sum();
+    let width = if trimmed_len == 0 {
+        0.0
+    } else {
+        (cursor_x - raw_hanging_w).max(0.0)
+    };
+    let hanging_w = (cursor_x - width).max(0.0);
 
-    Ok(ShapedLine {
-        y: 0.0,
-        metrics,
-        source: line.source,
-        base_dir,
-        width,
-        x_origin: 0.0,
-        runs: runs_out,
-        stops,
-    })
+    Ok((
+        ShapedLine {
+            y: 0.0,
+            metrics,
+            source: line.source,
+            base_dir,
+            width,
+            x_origin: 0.0,
+            runs: runs_out,
+            stops,
+        },
+        hanging_w,
+    ))
 }

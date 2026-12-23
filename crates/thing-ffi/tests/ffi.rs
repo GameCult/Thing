@@ -225,44 +225,48 @@ fn abi_layout_and_c99_header_parity() {
     let hdr = header_path();
     let c_code = format!(
         r#"#include <stddef.h>
-#include <stdio.h>
 #include "{hdr}"
 
-#define CHECK(cond) do {{ if (!(cond)) {{ fprintf(stderr, "ABI check failed: %s\n", #cond); return 1; }} }} while (0)
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define CHECK_ABI(id, cond) _Static_assert((cond), #cond)
+#else
+#define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
+#endif
+
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 1u);
+CHECK_ABI(rgba, sizeof(ThingRgba) == 4);
+CHECK_ABI(span, sizeof(ThingSpan) == 8 && offsetof(ThingSpan, off) == 0 && offsetof(ThingSpan, len) == 4);
+CHECK_ABI(glyph, sizeof(ThingGlyph) == 12 && offsetof(ThingGlyph, id) == 0 && offsetof(ThingGlyph, x) == 4 && offsetof(ThingGlyph, y) == 8);
+CHECK_ABI(point, sizeof(ThingPoint) == 8 && offsetof(ThingPoint, x) == 0 && offsetof(ThingPoint, y) == 4);
+CHECK_ABI(cmd, sizeof(ThingCmd) == 48 && offsetof(ThingCmd, kind) == 0 && offsetof(ThingCmd, color) == 4 &&
+      offsetof(ThingCmd, x) == 8 && offsetof(ThingCmd, y) == 12 && offsetof(ThingCmd, w) == 16 &&
+      offsetof(ThingCmd, h) == 20 && offsetof(ThingCmd, radius_or_size) == 24 && offsetof(ThingCmd, stroke_width) == 28 &&
+      offsetof(ThingCmd, off1) == 32 && offsetof(ThingCmd, len1) == 36 && offsetof(ThingCmd, off2) == 40 && offsetof(ThingCmd, len2) == 44);
+CHECK_ABI(ime, sizeof(ThingIme) == 64 && offsetof(ThingIme, active) == 0 && offsetof(ThingIme, multiline) == 4 &&
+      offsetof(ThingIme, caret_x) == 8 && offsetof(ThingIme, node) == 24 && offsetof(ThingIme, text) == 32 &&
+      offsetof(ThingIme, window_start) == 40 && offsetof(ThingIme, has_composition) == 52 && offsetof(ThingIme, composition_end) == 60);
+CHECK_ABI(effect, sizeof(ThingEffect) == 20 && offsetof(ThingEffect, kind) == 0 && offsetof(ThingEffect, target) == 4 && offsetof(ThingEffect, resume_bytes) == 12);
+CHECK_ABI(diagnostic, sizeof(ThingDiagnostic) == 32 && offsetof(ThingDiagnostic, code) == 0 && offsetof(ThingDiagnostic, has_node) == 4 &&
+      offsetof(ThingDiagnostic, surface) == 8 && offsetof(ThingDiagnostic, node) == 16 && offsetof(ThingDiagnostic, detail) == 24);
+CHECK_ABI(confirming, sizeof(ThingConfirming) == 56 && offsetof(ThingConfirming, surface_ptr) == 0 && offsetof(ThingConfirming, node_ptr) == 8 &&
+      offsetof(ThingConfirming, command_ptr) == 16 && offsetof(ThingConfirming, text_ptr) == 24 && offsetof(ThingConfirming, active) == 32 &&
+      offsetof(ThingConfirming, surface_len) == 36 && offsetof(ThingConfirming, node_len) == 40 && offsetof(ThingConfirming, command_len) == 44 &&
+      offsetof(ThingConfirming, text_len) == 48 && offsetof(ThingConfirming, _pad) == 52);
+CHECK_ABI(input, sizeof(ThingInput) == 72 && offsetof(ThingInput, text_ptr) == 0 && offsetof(ThingInput, kind) == 8 &&
+      offsetof(ThingInput, text_len) == 12 && offsetof(ThingInput, x) == 16 && offsetof(ThingInput, modifiers) == 32 &&
+      offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68);
+CHECK_ABI(theme_color, sizeof(ThingThemeColor) == 16 && offsetof(ThingThemeColor, name_ptr) == 0 && offsetof(ThingThemeColor, name_len) == 8 && offsetof(ThingThemeColor, color) == 12);
+CHECK_ABI(theme_style, sizeof(ThingThemeStyle) == 40 && offsetof(ThingThemeStyle, name_ptr) == 0 && offsetof(ThingThemeStyle, name_len) == 8 &&
+      offsetof(ThingThemeStyle, color) == 12 && offsetof(ThingThemeStyle, has_font) == 16 && offsetof(ThingThemeStyle, font_id) == 20 &&
+      offsetof(ThingThemeStyle, size) == 24 && offsetof(ThingThemeStyle, bold) == 28 && offsetof(ThingThemeStyle, underline) == 36);
+CHECK_ABI(state_member, sizeof(ThingStateMember) == 16 && offsetof(ThingStateMember, name_ptr) == 0 && offsetof(ThingStateMember, name_len) == 8 && offsetof(ThingStateMember, slot) == 12);
+CHECK_ABI(frame_view, sizeof(ThingFrameView) == 192 && offsetof(ThingFrameView, commands_ptr) == 0 && offsetof(ThingFrameView, diagnostics_ptr) == 48 &&
+      offsetof(ThingFrameView, next_wake_ms) == 56 && offsetof(ThingFrameView, commands_len) == 64 && offsetof(ThingFrameView, diagnostics_len) == 88 &&
+      offsetof(ThingFrameView, has_next_wake) == 92 && offsetof(ThingFrameView, has_clipboard) == 96 && offsetof(ThingFrameView, clipboard) == 100 &&
+      offsetof(ThingFrameView, wants_pointer) == 108 && offsetof(ThingFrameView, wants_keyboard) == 112 && offsetof(ThingFrameView, cursor_shape) == 116 &&
+      offsetof(ThingFrameView, is_confirming) == 120 && offsetof(ThingFrameView, _pad) == 124 && offsetof(ThingFrameView, ime) == 128);
 
 int main(void) {{
-    CHECK(THING_FFI_ABI_VERSION == 1u);
-    CHECK(sizeof(ThingRgba) == 4);
-    CHECK(sizeof(ThingSpan) == 8 && offsetof(ThingSpan, off) == 0 && offsetof(ThingSpan, len) == 4);
-    CHECK(sizeof(ThingGlyph) == 12 && offsetof(ThingGlyph, id) == 0 && offsetof(ThingGlyph, x) == 4 && offsetof(ThingGlyph, y) == 8);
-    CHECK(sizeof(ThingPoint) == 8 && offsetof(ThingPoint, x) == 0 && offsetof(ThingPoint, y) == 4);
-    CHECK(sizeof(ThingCmd) == 48 && offsetof(ThingCmd, kind) == 0 && offsetof(ThingCmd, color) == 4 &&
-          offsetof(ThingCmd, x) == 8 && offsetof(ThingCmd, y) == 12 && offsetof(ThingCmd, w) == 16 &&
-          offsetof(ThingCmd, h) == 20 && offsetof(ThingCmd, radius_or_size) == 24 && offsetof(ThingCmd, stroke_width) == 28 &&
-          offsetof(ThingCmd, off1) == 32 && offsetof(ThingCmd, len1) == 36 && offsetof(ThingCmd, off2) == 40 && offsetof(ThingCmd, len2) == 44);
-    CHECK(sizeof(ThingIme) == 64 && offsetof(ThingIme, active) == 0 && offsetof(ThingIme, multiline) == 4 &&
-          offsetof(ThingIme, caret_x) == 8 && offsetof(ThingIme, node) == 24 && offsetof(ThingIme, text) == 32 &&
-          offsetof(ThingIme, window_start) == 40 && offsetof(ThingIme, has_composition) == 52 && offsetof(ThingIme, composition_end) == 60);
-    CHECK(sizeof(ThingEffect) == 20 && offsetof(ThingEffect, kind) == 0 && offsetof(ThingEffect, target) == 4 && offsetof(ThingEffect, resume_bytes) == 12);
-    CHECK(sizeof(ThingDiagnostic) == 32 && offsetof(ThingDiagnostic, code) == 0 && offsetof(ThingDiagnostic, has_node) == 4 &&
-          offsetof(ThingDiagnostic, surface) == 8 && offsetof(ThingDiagnostic, node) == 16 && offsetof(ThingDiagnostic, detail) == 24);
-    CHECK(sizeof(ThingConfirming) == 56 && offsetof(ThingConfirming, surface_ptr) == 0 && offsetof(ThingConfirming, node_ptr) == 8 &&
-          offsetof(ThingConfirming, command_ptr) == 16 && offsetof(ThingConfirming, text_ptr) == 24 && offsetof(ThingConfirming, active) == 32 &&
-          offsetof(ThingConfirming, surface_len) == 36 && offsetof(ThingConfirming, node_len) == 40 && offsetof(ThingConfirming, command_len) == 44 &&
-          offsetof(ThingConfirming, text_len) == 48 && offsetof(ThingConfirming, _pad) == 52);
-    CHECK(sizeof(ThingInput) == 72 && offsetof(ThingInput, text_ptr) == 0 && offsetof(ThingInput, kind) == 8 &&
-          offsetof(ThingInput, text_len) == 12 && offsetof(ThingInput, x) == 16 && offsetof(ThingInput, modifiers) == 32 &&
-          offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68);
-    CHECK(sizeof(ThingThemeColor) == 16 && offsetof(ThingThemeColor, name_ptr) == 0 && offsetof(ThingThemeColor, name_len) == 8 && offsetof(ThingThemeColor, color) == 12);
-    CHECK(sizeof(ThingThemeStyle) == 40 && offsetof(ThingThemeStyle, name_ptr) == 0 && offsetof(ThingThemeStyle, name_len) == 8 &&
-          offsetof(ThingThemeStyle, color) == 12 && offsetof(ThingThemeStyle, has_font) == 16 && offsetof(ThingThemeStyle, font_id) == 20 &&
-          offsetof(ThingThemeStyle, size) == 24 && offsetof(ThingThemeStyle, bold) == 28 && offsetof(ThingThemeStyle, underline) == 36);
-    CHECK(sizeof(ThingStateMember) == 16 && offsetof(ThingStateMember, name_ptr) == 0 && offsetof(ThingStateMember, name_len) == 8 && offsetof(ThingStateMember, slot) == 12);
-    CHECK(sizeof(ThingFrameView) == 192 && offsetof(ThingFrameView, commands_ptr) == 0 && offsetof(ThingFrameView, diagnostics_ptr) == 48 &&
-          offsetof(ThingFrameView, next_wake_ms) == 56 && offsetof(ThingFrameView, commands_len) == 64 && offsetof(ThingFrameView, diagnostics_len) == 88 &&
-          offsetof(ThingFrameView, has_next_wake) == 92 && offsetof(ThingFrameView, has_clipboard) == 96 && offsetof(ThingFrameView, clipboard) == 100 &&
-          offsetof(ThingFrameView, wants_pointer) == 108 && offsetof(ThingFrameView, wants_keyboard) == 112 && offsetof(ThingFrameView, cursor_shape) == 116 &&
-          offsetof(ThingFrameView, is_confirming) == 120 && offsetof(ThingFrameView, _pad) == 124 && offsetof(ThingFrameView, ime) == 128);
     return 0;
 }}
 "#,
