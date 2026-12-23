@@ -30,9 +30,9 @@ use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_hbgpu::{
-    AtlasConfig, AtlasLayout, AtlasTexelFormat, GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder,
-    HbGpuMeasure, RichSpan, ShapeParagraph, TextDir, FontAxis, FontError, FontFallbackChain,
-    FontFeature, FontTag, merge_axes,
+    AtlasConfig, AtlasLayout, AtlasTexelFormat, GpuBatchKind, GpuFrameCompiler, HbGpuAtlas,
+    HbGpuEncoder, HbGpuMeasure, RichSpan, ShapeParagraph, TextDir, FontAxis, FontError,
+    FontFallbackChain, FontFeature, FontTag, merge_axes,
 };
 use thing_testkit::build::{
     boxed, command, common, count, edges, lit_bool, lit_text, nid, path, plain_paint, px,
@@ -2098,6 +2098,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     if let Some(style) = theme.text.get_mut("title") {
         style.font = Some(regular);
         style.axes = vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }];
+        style.palette = Some(5);
     }
     if let Some(style) = theme.text.get_mut("body") {
         style.font = Some(regular);
@@ -2230,7 +2231,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
                         None,
                     );
                     ui.text_rich(
-                        "75%",
+                        "Gauge75%",
                         TextToken::Title,
                         false,
                         Some(count(1)),
@@ -2276,6 +2277,61 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     );
     assert_eq!(validate(&rendered.ir), Ok(()));
 
+    // Verify ui.text_rich node_axes (wght=500.0) overrode style_axes (wght=700.0) and
+    // node_palette (Some(0)) overrode style.palette (Some(5)) in RenderIr and shaping!
+    let (ir_axes, ir_palette, ir_glyphs) = rendered
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::Text {
+                run: TextRunRef::Glyphs { axes, palette, glyphs, .. },
+                ..
+            } => Some((
+                rendered.ir.axes(*axes).unwrap().to_vec(),
+                *palette,
+                rendered.ir.glyphs(*glyphs).unwrap().to_vec(),
+            )),
+            _ => None,
+        })
+        .expect("RenderOp::Text for Gauge75%");
+    assert_eq!(ir_axes, vec![FontAxis { tag: FontTag::WGHT, value: 500.0 }]);
+    assert_eq!(ir_palette, Some(0));
+
+    let shaped_500 = m.text(
+        &TextRequest {
+            node: &node,
+            text: "Gauge75%",
+            style_token: "title",
+            wrap: false,
+            max_lines: Some(1),
+            geometry: false,
+            axes: &[FontAxis { tag: FontTag::WGHT, value: 500.0 }],
+            features: &[],
+        },
+        200.0,
+    );
+    let shaped_700 = m.text(
+        &TextRequest {
+            node: &node,
+            text: "Gauge75%",
+            style_token: "title",
+            wrap: false,
+            max_lines: Some(1),
+            geometry: false,
+            axes: &[],
+            features: &[],
+        },
+        200.0,
+    );
+    let Run::Glyphs { glyphs: g500, .. } = &shaped_500.lines[0].run else { panic!() };
+    let Run::Glyphs { glyphs: g700, .. } = &shaped_700.lines[0].run else { panic!() };
+    assert_eq!(ir_glyphs, *g500, "rendered glyphs must be shaped at node wght=500.0");
+    assert!(
+        g500.iter().zip(g700.iter()).any(|(a, b)| (a.x - b.x).abs() > 1e-2),
+        "wght=500.0 vs wght=700.0 must differ in shaped positions"
+    );
+
     let mut atlas = HbGpuAtlas::new(AtlasConfig {
         total_texels: 262_144,
         persistent_texels: 196_608,
@@ -2288,6 +2344,15 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     let mut compiler = GpuFrameCompiler::new();
     let compiled = compiler.compile(&rendered.ir, &mut m, &mut enc, &mut atlas, 1, 0).expect("compile");
     assert!(!compiled.frame.batches.is_empty());
+    // palette: Some(0) from ui.text_rich routes the non-space glyphs of "Gauge75%" through HbGpuPaint.
+    let paint_glyph_count: u32 = compiled
+        .frame
+        .batches
+        .iter()
+        .filter(|b| b.kind == GpuBatchKind::HbGpuPaint)
+        .map(|b| b.count)
+        .sum();
+    assert_eq!(paint_glyph_count, ir_glyphs.len() as u32);
 
     // Verify surface-v2-all-arms.bin also decodes cleanly via CultCache payload decoder.
     let v2_golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

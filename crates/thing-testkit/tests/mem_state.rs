@@ -9,8 +9,8 @@ use thing_testkit::build::*;
 use thing_testkit::golden;
 use thing_testkit::mem_state::{Call, MemState};
 
-const SURFACE: &str = "gamecult.thing.surface.v2";
-const COMPOSITION: &str = "gamecult.thing.composition.v2";
+const SURFACE: &str = "gamecult.thing.surface";
+const COMPOSITION: &str = "gamecult.thing.composition";
 const RESULT: &str = "gamecult.thing.command_result.v1";
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
 // A value that must never appear in a refusal; node-unknown-arm.bin carries it.

@@ -2,7 +2,7 @@
 //! store that published no member rows, and held one record per key as CultCache holds them.
 
 use cultcache_rs::DatabaseEntry;
-use thing_contract::{ProviderId, SchemaId};
+use thing_contract::{CompositionDocument, ProviderId, SchemaId, SurfaceDocument};
 use thing_state::StateDecodeError;
 use thing_core::port::{Address, Change, Entry, Interest, Lookup, Prefix, Record, StatePort, StateValue};
 use thing_testkit::fixture::Fixture;
@@ -194,7 +194,7 @@ fn put_state_refuses_a_type_that_is_not_its_schema_id() {
 #[should_panic(expected = "is a contract kind")]
 fn put_state_raw_refuses_a_contract_schema() {
     let mut state = MemState::new();
-    state.put_state_raw(at("gamecult.thing.surface.v2", "k"), vec![0x90], &Swarm::schema_members());
+    state.put_state_raw(at("gamecult.thing.surface", "k"), vec![0x90], &Swarm::schema_members());
 }
 
 #[test]
@@ -244,4 +244,47 @@ fn load_store_falls_back_to_the_entry_type_when_an_envelope_has_no_schema_id() {
     let Lookup::Refused(refusal) = found else { panic!("{found:?}") };
     assert_eq!(refusal.kind, SchemaId::new(SWARM_SCHEMA));
     assert_eq!(refusal.address, at(SWARM_SCHEMA, "k"));
+}
+
+#[test]
+fn consumer_version_gate_refuses_v1_and_missing_catalog_before_payload_decode() {
+    // 1. Historical v1 store (written-by-cs.cc / written-by-rs.cc): SurfaceDocument and
+    //    CompositionDocument carry schemaVersion = .v1 in the store catalog, so MemState::load_store
+    //    refuses them by schemaVersion BEFORE payload decoding.
+    let v1_store = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/thing-contract-parity/written-by-rs.cc");
+    let mut state = MemState::new();
+    state.load_store(&ProviderId::new(PROVIDER), &v1_store);
+    let surf_addr = at(SurfaceDocument::SCHEMA_NAME, "thing:surface:provider.a.main");
+    let Lookup::Refused(surf_refusal) = state.read(&surf_addr) else { panic!("v1 surface must be refused") };
+    assert!(surf_refusal.detail.contains("schemaVersion"), "must fail at schemaVersion gate: {}", surf_refusal.detail);
+    assert!(surf_refusal.detail.contains("gamecult.thing.surface.v1"), "{}", surf_refusal.detail);
+    assert!(surf_refusal.detail.contains("gamecult.thing.surface.v2"), "{}", surf_refusal.detail);
+
+    let comp_addr = at(CompositionDocument::SCHEMA_NAME, "thing:composition:provider.a.panel.v3");
+    let Lookup::Refused(comp_refusal) = state.read(&comp_addr) else { panic!("v1 composition must be refused") };
+    assert!(comp_refusal.detail.contains("schemaVersion"), "{}", comp_refusal.detail);
+
+    // 2. A legacy catalog-less .cc file holding a VALID v2 SurfaceDocument payload is STILL
+    //    refused fail-closed because catalog schemaVersion is absent!
+    let dir = std::env::temp_dir().join(format!("thing-state-nogate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("nocatalog.cc");
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: thing_testkit::build::seg("gate"),
+        version: thing_testkit::build::ver(1),
+        title: "gate".into(),
+        root: thing_testkit::build::boxed("root", vec![]),
+        commands: vec![],
+    };
+    let cache = thing_testkit::store::memory();
+    let (mut env, _) = cache.prepare_entry(&doc.record_key(), &doc).unwrap();
+    env.stored_at = thing_testkit::store::PINNED_CLOCK.into();
+    std::fs::write(&path, rmp_serde::to_vec_named(&vec![env]).unwrap()).unwrap();
+    let mut gated_state = MemState::new();
+    gated_state.load_store(&ProviderId::new(PROVIDER), &path);
+    let _ = std::fs::remove_dir_all(&dir);
+    let gated_addr = at(SurfaceDocument::SCHEMA_NAME, &doc.record_key());
+    let Lookup::Refused(gated_refusal) = gated_state.read(&gated_addr) else { panic!("missing catalog must refuse") };
+    assert!(gated_refusal.detail.contains("missing catalog schemaVersion"), "{}", gated_refusal.detail);
 }

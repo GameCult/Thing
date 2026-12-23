@@ -2,7 +2,10 @@
 //! byte for byte, and each holds the shapes its row of the fixture table names.
 //! `THING_BLESS=1` on this test rewrites them; any other run compares.
 
-use cultcache_rs::{CultCacheEnvelope, PayloadTooDeep, check_payload_depth};
+use cultcache_rs::{
+    CultCacheEnvelope, PayloadTooDeep, SingleFileMessagePackBackingStore, check_payload_depth,
+    resolve_schema_entry,
+};
 use thing_contract::*;
 use thing_testkit::fixture::{Fixture, FixtureSet};
 use thing_testkit::golden;
@@ -54,6 +57,37 @@ fn every_fixture_round_trips_through_the_contract() {
             "{}: the store holds the documents and nothing else",
             fixture.file_name()
         );
+        // Persisted .cc store catalog must stamp .v2 schemaVersion on disk (no silent .v1 stamping).
+        assert!(
+            committed.windows(b"gamecult.thing.surface.v2".len()).any(|w| w == b"gamecult.thing.surface.v2"),
+            "{}: on-disk bytes must carry gamecult.thing.surface.v2",
+            fixture.file_name()
+        );
+        let cat_dir = std::env::temp_dir().join(format!("thing-fixture-cat-{}-{}", std::process::id(), fixture.file_name()));
+        std::fs::create_dir_all(&cat_dir).unwrap();
+        let cat_copy = cat_dir.join(fixture.file_name());
+        std::fs::write(&cat_copy, &committed).unwrap();
+        let catalog = SingleFileMessagePackBackingStore::new(&cat_copy).pull_schema_catalog().unwrap();
+        let _ = std::fs::remove_dir_all(&cat_dir);
+        assert_eq!(
+            resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
+            "gamecult.thing.surface.v2",
+            "{}: catalog surface schemaVersion",
+            fixture.file_name()
+        );
+        if !loaded.compositions.is_empty() {
+            assert!(
+                committed.windows(b"gamecult.thing.composition.v2".len()).any(|w| w == b"gamecult.thing.composition.v2"),
+                "{}: on-disk bytes must carry gamecult.thing.composition.v2",
+                fixture.file_name()
+            );
+            assert_eq!(
+                resolve_schema_entry(&catalog, CompositionDocument::TYPE).unwrap().schema_version,
+                "gamecult.thing.composition.v2",
+                "{}: catalog composition schemaVersion",
+                fixture.file_name()
+            );
+        }
     }
     // The payload one Box level past f11's chain is a raw file, not a store.
     assert_eq!(Fixture::write_deep_refused(), Fixture::deep_refused_payload());
@@ -167,7 +201,7 @@ fn a_state_holds_every_fixture_document_under_its_publisher() {
     let set = load(Fixture::F09CompositionStack);
     let at = Address {
         provider: ProviderId::new(set.compositions[0].publisher.clone()),
-        schema: SchemaId::new("gamecult.thing.composition.v2"),
+        schema: SchemaId::new("gamecult.thing.composition"),
         key: RecordKey::new(set.compositions[0].record_key()),
     };
     assert!(matches!(state.read(&at), Lookup::Present(_)));
@@ -449,7 +483,7 @@ fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
         r#type: "gamecult.thing.surface".into(),
         payload: refused,
         stored_at: store::PINNED_CLOCK.into(),
-        schema_id: Some("gamecult.thing.surface.v2".into()),
+        schema_id: Some("gamecult.thing.surface".into()),
     };
     let error = cache.put_raw_envelope(envelope).unwrap_err();
     assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");

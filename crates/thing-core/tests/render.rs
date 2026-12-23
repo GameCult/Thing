@@ -2713,7 +2713,15 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
     let frame = pixels(1.0);
     let laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
     let scroll = ScrollOffsets::default();
-    let rendered = render(&tree, &laid, &input(&frame, &scroll, &Theme::std()), &mut *measure(&frame));
+    let mut theme = Theme::std();
+    if let Some(style) = theme.text.get_mut("body") {
+        style.axes = vec![thing_core::layout::FontAxis {
+            tag: thing_core::layout::FontTag::WGHT,
+            value: 400.0,
+        }];
+        style.palette = Some(9);
+    }
+    let rendered = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
     assert_eq!(validate(&rendered.ir), Ok(()));
 
     let glyph_texts: Vec<_> = rendered
