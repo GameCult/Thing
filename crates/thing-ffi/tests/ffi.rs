@@ -220,7 +220,8 @@ fn abi_layout_and_c99_header_parity() {
     let dir = std::env::temp_dir().join(stamp);
     std::fs::create_dir_all(&dir).unwrap();
     let c_src = dir.join("check_abi.c");
-    let exe = dir.join("check_abi");
+    let exe = dir.join(if cfg!(windows) { "check_abi.exe" } else { "check_abi" });
+    let obj = dir.join("check_abi.obj");
     let hdr = header_path();
     let c_code = format!(
         r#"#include <stddef.h>
@@ -268,16 +269,76 @@ int main(void) {{
         hdr = hdr.to_string_lossy().replace('\\', "/")
     );
     std::fs::write(&c_src, c_code).unwrap();
-    let compile = Command::new("cc")
-        .args(["-std=c99", "-Wall", "-Wextra", "-Werror"])
-        .arg(&c_src)
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .expect("cc must be available to verify C99 header parity");
+    let cc_env = std::env::var("CC").ok().filter(|s| !s.trim().is_empty());
+    let resolve_on_path = |name: &str| -> Option<std::path::PathBuf> {
+        let path_var = std::env::var_os("PATH")?;
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let path_str = path_var.to_string_lossy();
+        for raw_dir in path_str.split(sep) {
+            let dir_str = raw_dir.trim().trim_matches('"');
+            if dir_str.is_empty() {
+                continue;
+            }
+            let cand = std::path::Path::new(dir_str).join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+            if cfg!(windows) && std::path::Path::new(name).extension().is_none() {
+                let with_exe = std::path::Path::new(dir_str).join(format!("{name}.exe"));
+                if with_exe.is_file() {
+                    return Some(with_exe);
+                }
+            }
+        }
+        None
+    };
+    let candidates: Vec<std::path::PathBuf> = match cc_env {
+        Some(cc) => vec![std::path::PathBuf::from(cc)],
+        None if cfg!(windows) => ["cl.exe", "gcc", "clang", "cc"]
+            .into_iter()
+            .filter_map(|name| resolve_on_path(name).or_else(|| Some(std::path::PathBuf::from(name))))
+            .collect(),
+        None => ["cc", "gcc", "clang"]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect(),
+    };
+    let mut compile = None;
+    let mut used_compiler = std::path::PathBuf::new();
+    for compiler in &candidates {
+        let is_cl = compiler
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("cl"));
+        let mut cmd = Command::new(compiler);
+        if is_cl {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX"])
+                .arg(format!("/Fe:{}", exe.display()))
+                .arg(format!("/Fo:{}", obj.display()))
+                .arg(&c_src);
+        } else {
+            cmd.args(["-std=c99", "-Wall", "-Wextra", "-Werror"])
+                .arg(&c_src)
+                .arg("-o")
+                .arg(&exe);
+        }
+        match cmd.output() {
+            Ok(out) => {
+                used_compiler = compiler.clone();
+                compile = Some(out);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("failed to invoke C compiler '{}': {e}", compiler.display()),
+        }
+    }
+    let compile = compile.unwrap_or_else(|| {
+        panic!("no C compiler found among {candidates:?} to verify C header parity")
+    });
     assert!(
         compile.status.success(),
-        "C99 compile failed:\nstdout: {}\nstderr: {}",
+        "C ABI compile failed with {}:\nstdout: {}\nstderr: {}",
+        used_compiler.display(),
         String::from_utf8_lossy(&compile.stdout),
         String::from_utf8_lossy(&compile.stderr)
     );

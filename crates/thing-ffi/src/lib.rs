@@ -6,20 +6,19 @@ use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
-use std::sync::{Arc, Mutex};
 
 use cultcache_rs::{SchemaCatalogMember, check_payload_depth};
 use thing_contract::{CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{CellStyle, Constraint, FontId, Leaf, Measure, Metrics, Run, TextLayout, TextRequest};
+use thing_core::layout::{CellStyle, FontId, Metrics, Run};
 use thing_core::port::{Address, IdSource};
 use thing_core::render::RenderCommand;
-use thing_core::text::{FontError, PixelMeasure};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
+use thing_hbgpu::{FontError, HbGpuMeasure};
 use thing_state::RecordStore;
 
 pub const THING_FFI_ABI_VERSION: u32 = 1;
@@ -348,23 +347,6 @@ impl Default for ThingFrameView {
     }
 }
 
-#[derive(Clone)]
-struct SharedPixels(Arc<Mutex<PixelMeasure>>);
-
-impl Measure for SharedPixels {
-    fn set_theme(&mut self, theme: &Theme) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).set_theme(theme);
-    }
-
-    fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).measure(leaf, constraint)
-    }
-
-    fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).text(request, width)
-    }
-}
-
 #[derive(Default)]
 struct SeqIds(u128);
 
@@ -384,7 +366,6 @@ unsafe impl Send for FrameCache {}
 
 pub struct ThingHost {
     core: Core,
-    pixels: SharedPixels,
     store: RecordStore,
     ids: SeqIds,
     schemas: HashMap<SchemaId, Vec<SchemaCatalogMember>>,
@@ -675,15 +656,13 @@ unsafe fn decode_input_event(input: &ThingInput) -> Result<InputEvent, FfiError>
 
 impl ThingHost {
     fn new(client: String, timeout_ms: u32) -> Self {
-        let pixels = SharedPixels(Arc::new(Mutex::new(PixelMeasure::new())));
         let mut config = Config::new(Metrics::Pixels, client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
-        let core = Core::new(config, Box::new(pixels.clone()));
+        let core = Core::new(config, Box::new(HbGpuMeasure::new()));
         Self {
             core,
-            pixels,
             store: RecordStore::new(),
             ids: SeqIds::default(),
             schemas: HashMap::new(),
@@ -1045,10 +1024,15 @@ pub unsafe extern "C" fn thing_host_register_font(
             return Err(FfiError::Null("out_font_id is null"));
         }
         let bytes = unsafe { slice_from_raw(bytes_ptr, bytes_len, "bytes_ptr is null")? };
-        let mut guard = host.pixels.0.lock().unwrap_or_else(|e| e.into_inner());
-        let id = guard.register_font(bytes.to_vec(), wght, wdth, slnt).map_err(|err| match err {
-            FontError::InvalidFont => FfiError::InvalidFont(err.to_string()),
-            FontError::InvalidAxis => FfiError::InvalidArg(err.to_string()),
+        let measure = host
+            .core
+            .measure_as_mut::<HbGpuMeasure>()
+            .ok_or_else(|| FfiError::Internal("expected HbGpuMeasure".into()))?;
+        let id = measure.register_font(bytes.to_vec(), wght, wdth, slnt).map_err(|err| match err {
+            FontError::InvalidFont | FontError::InvalidFaceIndex => FfiError::InvalidFont(err.to_string()),
+            FontError::InvalidAxis | FontError::InvalidSize | FontError::InvalidFeature | FontError::UnknownFace(_) => {
+                FfiError::InvalidArg(err.to_string())
+            }
         })?;
         // SAFETY: Non-null `out_font_id` checked above.
         unsafe { *out_font_id = id.0 };
