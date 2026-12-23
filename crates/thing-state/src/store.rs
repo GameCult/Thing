@@ -12,9 +12,13 @@
 
 use std::collections::HashMap;
 
-use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, SchemaCatalogMember};
+use cultcache_rs::{
+    CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, SchemaCatalogEntry,
+    SchemaCatalogMember, SingleFileMessagePackBackingStore, resolve_schema_entry,
+};
 use thing_contract::{
-    AssetCatalog, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId, SurfaceDocument, ThingContract,
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId,
+    SurfaceDocument, ThingContract,
 };
 use thing_core::port::{
     Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
@@ -74,6 +78,47 @@ macro_rules! by_schema {
 /// is provider state, which arrives through `admit_state` with its member rows.
 pub fn is_contract(schema: &SchemaId) -> bool {
     by_schema!(schema.as_str(), _T => true, else false)
+}
+
+/// Verify that a store's schema catalog publishes `schema_id` with exact `schemaVersion == T::schema_version()`.
+pub fn verify_contract_version<T: DatabaseEntry>(
+    catalog: &[SchemaCatalogEntry],
+    schema_id: &str,
+) -> Result<(), String> {
+    let expected = T::schema_version();
+    match resolve_schema_entry(catalog, schema_id) {
+        Some(entry) if entry.schema_version == expected => Ok(()),
+        Some(entry) => Err(format!(
+            "{schema_id}: schemaVersion mismatch (got {:?}, expected {:?})",
+            entry.schema_version, expected
+        )),
+        None => Err(format!("{schema_id}: missing catalog schemaVersion (expected {:?})", expected)),
+    }
+}
+
+/// Gate a Thing contract `schema` against the store's `catalog` `schemaVersion` before payload decoding.
+pub fn verify_contract_catalog(catalog: &[SchemaCatalogEntry], schema: &str) -> Result<(), String> {
+    if schema == CommandInvocation::SCHEMA_NAME {
+        return verify_contract_version::<CommandInvocation>(catalog, CommandInvocation::SCHEMA_NAME);
+    }
+    by_schema!(
+        schema,
+        T => verify_contract_version::<T>(catalog, T::SCHEMA_NAME),
+        else Ok(())
+    )
+}
+
+/// Pull a backing store's schema catalog and fail closed if any present contract entry has a
+/// mismatched or empty `schemaVersion`.
+pub fn verify_store_catalog(backing: &SingleFileMessagePackBackingStore) -> Result<Vec<SchemaCatalogEntry>, String> {
+    let catalog = backing.pull_schema_catalog().map_err(|e| format!("{e:#}"))?;
+    for entry in &catalog {
+        verify_contract_catalog(&catalog, &entry.schema_id)?;
+        if entry.schema_name != entry.schema_id {
+            verify_contract_catalog(&catalog, &entry.schema_name)?;
+        }
+    }
+    Ok(catalog)
 }
 
 /// What a provider key holds of provider state.

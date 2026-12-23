@@ -1,12 +1,13 @@
-//! The stores the other two runtimes wrote. `written-by-cs.cc` and `written-by-ts.cc` in
-//! `tests/thing-contract-parity` are read here, never written: each opens to exactly the five
-//! records, each re-encodes to its value golden, and each sits under the key the other runtimes
-//! key it by. The file is copied first: reading a store creates a lock file beside it.
+//! The historical v1 stores the other two runtimes wrote. `written-by-cs.cc` and `written-by-ts.cc`
+//! in `tests/thing-contract-parity` are read here, never written: v2 `SurfaceDocument` and
+//! `CompositionDocument` reject their v1 `schemaVersion` and wire shape, while unchanged
+//! `CommandInvocation`, `CommandResult`, and `AssetCatalog` decode identically to their v1 goldens.
+//! The file is copied first: reading a store creates a lock file beside it.
 
 use std::fmt::Debug;
 use std::path::PathBuf;
 
-use cultcache_rs::DatabaseEntry;
+use cultcache_rs::{DatabaseEntry, SingleFileMessagePackBackingStore, resolve_schema_entry};
 use thing_contract::*;
 use thing_testkit::{golden, store};
 
@@ -37,11 +38,33 @@ fn assert_record<T: DatabaseEntry + Debug>(cache: &cultcache_rs::CultCache, key:
     assert_eq!(rmp_serde::to_vec(value).unwrap(), expected, "{golden_name}: re-encodes to its golden");
 }
 
-fn assert_v1_store_compatibility(cache: &cultcache_rs::CultCache) {
-    assert!(cache.get_all_with_keys::<SurfaceDocument>().is_err(), "v1 surface must be refused by v2 contract");
+fn assert_v1_store_compatibility(cache: &cultcache_rs::CultCache, copy: &std::path::Path) {
+    let catalog = SingleFileMessagePackBackingStore::new(copy).pull_schema_catalog().unwrap();
+    let find_v1_entry = |schema_id: &str| {
+        resolve_schema_entry(&catalog, schema_id)
+            .or_else(|| catalog.iter().find(|e| e.schema_name == schema_id))
+            .unwrap_or_else(|| panic!("v1 catalog entry for {schema_id}"))
+    };
+    let surf_entry = find_v1_entry(SurfaceDocument::TYPE);
+    assert_eq!(surf_entry.schema_version, "gamecult.thing.surface.v1");
+    assert_ne!(surf_entry.schema_version, SurfaceDocument::schema_version());
+    let comp_entry = find_v1_entry(CompositionDocument::TYPE);
+    assert_eq!(comp_entry.schema_version, "gamecult.thing.composition.v1");
+    assert_ne!(comp_entry.schema_version, CompositionDocument::schema_version());
+
+    let surf_err = format!("{:#}", cache.get_all_with_keys::<SurfaceDocument>().unwrap_err());
     assert!(
-        cache.get_all_with_keys::<CompositionDocument>().is_err(),
-        "v1 composition must be refused by v2 contract"
+        surf_err.contains("gamecult.thing.surface")
+            && surf_err.contains("MessagePack")
+            && !surf_err.contains("All arms"),
+        "v1 surface must be refused naming kind without echoing title: {surf_err}"
+    );
+    let comp_err = format!("{:#}", cache.get_all_with_keys::<CompositionDocument>().unwrap_err());
+    assert!(
+        comp_err.contains("gamecult.thing.composition")
+            && comp_err.contains("MessagePack")
+            && !comp_err.contains("All arms"),
+        "v1 composition must be refused naming kind without echoing payload: {comp_err}"
     );
     assert_record::<CommandInvocation>(cache, "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b", "invocation-all-inputs");
     assert_record::<CommandResult>(cache, "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1", "result-pending");
@@ -51,7 +74,7 @@ fn assert_v1_store_compatibility(cache: &cultcache_rs::CultCache) {
 
 fn open_foreign(file: &str) {
     let copy = scratch("foreign", &std::fs::read(parity_dir().join(file)).unwrap());
-    assert_v1_store_compatibility(&store::open(&copy));
+    assert_v1_store_compatibility(&store::open(&copy), &copy);
     let _ = std::fs::remove_dir_all(copy.parent().unwrap());
 }
 

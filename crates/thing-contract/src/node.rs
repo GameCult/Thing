@@ -1,7 +1,7 @@
 //! Thing Script: the closed node union, the surface document that holds a tree of nodes, and the
-//! composition document that names a reusable subtree. Arm keys are fixed: Slot (13) is the arm
-//! added after the first twelve, and a decoder from before it refuses a record holding one
-//! (CultCache's unknown-arm rule).
+//! composition document that names a reusable subtree. Arm keys are fixed: Slot (13) and Path (14)
+//! are the arms added after the first thirteen, and a decoder from before them refuses a record
+//! holding a newer arm (CultCache's unknown-arm rule).
 
 use cultcache_rs::{CultSlots, CultUnion, DatabaseEntry};
 
@@ -609,7 +609,7 @@ pub struct ParamDecl {
 /// A provider's surface: a tree of nodes and the commands it declares. A change of structure
 /// republishes the record with a higher `version`.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface.v2")]
+#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface", version = "gamecult.thing.surface.v2")]
 pub struct SurfaceDocument {
     #[cultcache(key = 0)]
     pub provider_id: ProviderId,
@@ -633,7 +633,7 @@ impl SurfaceDocument {
 
 /// A reusable subtree with typed parameters. Compositions never own commands.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition.v2")]
+#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition", version = "gamecult.thing.composition.v2")]
 pub struct CompositionDocument {
     #[cultcache(key = 0)]
     pub publisher: String,

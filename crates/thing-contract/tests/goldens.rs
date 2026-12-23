@@ -7,7 +7,10 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 
 use thing_testkit::{build::*, golden, store};
-use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry};
+use cultcache_rs::{
+    CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, SingleFileMessagePackBackingStore,
+    resolve_schema_entry,
+};
 use thing_contract::*;
 
 fn goldens_dir() -> PathBuf {
@@ -619,6 +622,19 @@ fn goldens_match() {
     let committed = golden::check(&parity, "written-by-rs-v2.cc", &std::fs::read(&scratch).unwrap());
     let reopened = parity.join("written-by-rs-v2.cc");
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
+    assert_eq!(SurfaceDocument::schema_version(), "gamecult.thing.surface.v2");
+    assert_eq!(CompositionDocument::schema_version(), "gamecult.thing.composition.v2");
+    let catalog = SingleFileMessagePackBackingStore::new(&reopened).pull_schema_catalog().unwrap();
+    assert_eq!(
+        resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
+        "gamecult.thing.surface.v2"
+    );
+    assert_eq!(
+        resolve_schema_entry(&catalog, CompositionDocument::TYPE).unwrap().schema_version,
+        "gamecult.thing.composition.v2"
+    );
+    assert!(committed.windows(b"gamecult.thing.surface.v2".len()).any(|w| w == b"gamecult.thing.surface.v2"));
+    assert!(committed.windows(b"gamecult.thing.composition.v2".len()).any(|w| w == b"gamecult.thing.composition.v2"));
     let cache = store::open(&scratch);
     let surface = full_surface();
     assert_eq!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap(), Some(surface));
@@ -662,20 +678,6 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
     };
     let unit: [u8; 0] = [];
     let pending = Outcome::Pending(PendingOutcome { message: CANARY.into() });
-    let v2_text_node = (
-        1i32,
-        (
-            ("root", (0i32, (true,)), ()),
-            (0i32, ("x",)),
-            "body",
-            true,
-            (),
-            false,
-            unit,
-            unit,
-            (),
-        ),
-    );
     let invalid_font_tag_text = (
         1i32,
         (
@@ -690,7 +692,6 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
             (),
         ),
     );
-    let _ = v2_text_node;
     vec![
         ("result-thing1-flat", rmp_serde::to_vec_named(&flat).unwrap()),
         // A v2 surface whose root is an arm key the v2 Node union does not declare: 15 is the

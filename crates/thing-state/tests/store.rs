@@ -2,15 +2,15 @@
 //! store holds, refuses, queues and lists. Contract records are AssetCatalogs (the smallest
 //! contract kind); provider state is a one-member array.
 
-use cultcache_rs::{CultCache, CultCacheRegistry, SchemaCatalogMember};
+use cultcache_rs::{CultCache, CultCacheRegistry, SchemaCatalogEntry, SchemaCatalogMember};
 use thing_contract::*;
 use thing_core::port::{
     Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
 };
-use thing_state::{RecordStore, is_contract};
+use thing_state::{RecordStore, is_contract, verify_contract_catalog};
 
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
-const SURFACE: &str = "gamecult.thing.surface.v2";
+const SURFACE: &str = "gamecult.thing.surface";
 const STATE: &str = "gamecult.thing.test.v1";
 const CLOCK: &str = "2026-01-01T00:00:00Z";
 
@@ -391,4 +391,38 @@ fn changes_queue_only_under_a_matching_interest_and_unsubscribing_recalls_nothin
     assert!(store.drain().is_empty());
     let id = store.subscribe(Interest::Prefix(prefix("p", CATALOG, "")));
     assert_eq!(id, SubscriptionId(2), "ids are never reused");
+}
+
+#[test]
+fn verify_contract_catalog_gates_surface_and_composition_v2() {
+    let entry = |schema_id: &str, schema_version: &str| SchemaCatalogEntry {
+        schema_id: schema_id.into(),
+        schema_name: schema_id.into(),
+        schema_version: schema_version.into(),
+        content_hash: schema_id.into(),
+        compatible_schema_ids: vec![],
+        members: vec![],
+    };
+
+    // Absent catalog entry fails closed.
+    assert!(verify_contract_catalog(&[], SurfaceDocument::SCHEMA_NAME).is_err());
+    assert!(verify_contract_catalog(&[], CompositionDocument::SCHEMA_NAME).is_err());
+
+    // v1 catalog entry fails closed.
+    let v1 = vec![
+        entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v1"),
+        entry(CompositionDocument::TYPE, "gamecult.thing.composition.v1"),
+    ];
+    let err_s = verify_contract_catalog(&v1, SurfaceDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_s.contains("gamecult.thing.surface.v1") && err_s.contains("gamecult.thing.surface.v2"), "{err_s}");
+    let err_c = verify_contract_catalog(&v1, CompositionDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_c.contains("gamecult.thing.composition.v1") && err_c.contains("gamecult.thing.composition.v2"), "{err_c}");
+
+    // v2 catalog entry passes.
+    let v2 = vec![
+        entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v2"),
+        entry(CompositionDocument::TYPE, "gamecult.thing.composition.v2"),
+    ];
+    assert_eq!(verify_contract_catalog(&v2, SurfaceDocument::SCHEMA_NAME), Ok(()));
+    assert_eq!(verify_contract_catalog(&v2, CompositionDocument::SCHEMA_NAME), Ok(()));
 }
