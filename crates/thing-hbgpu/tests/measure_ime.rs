@@ -244,6 +244,8 @@ fn press_places_caret_with_hbgpu_measure() {
                 wrap: false,
                 max_lines: Some(1),
                 geometry: true,
+                axes: &[],
+                features: &[],
             },
             content.w,
         );
@@ -292,6 +294,8 @@ fn multiline_press_selects_correct_line_hbgpu() {
             wrap: true,
             max_lines: None,
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );
@@ -329,6 +333,8 @@ fn pure_rtl_selection_and_caret_with_hbgpu_measure() {
             wrap: false,
             max_lines: Some(1),
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );
@@ -402,6 +408,8 @@ fn mixed_bidi_discontinuous_selection_matches_x_origin_plus_run_offset() {
             wrap: false,
             max_lines: Some(1),
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );
@@ -472,6 +480,8 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
             wrap: true,
             max_lines: None,
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );
@@ -495,6 +505,8 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
             wrap: true,
             max_lines: None,
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );
@@ -519,6 +531,8 @@ fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
             wrap: true,
             max_lines: None,
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         45.0,
     );
@@ -542,6 +556,8 @@ fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
             wrap: false,
             max_lines: Some(1),
             geometry: true,
+            axes: &[],
+            features: &[],
         },
         content.w,
     );

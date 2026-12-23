@@ -733,9 +733,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             common: common("panel"),
             style: panel_style,
             paint: Paint {
-                background: Some(ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 })),
-                border: Some(Border { color: ColorRef::Rgba(Rgba { r: 200, g: 100, b: 50, a: 255 }), width: 2.0 }),
-                radius: 6.0,
+                background: Some(solid(ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 }))),
+                border: Some(Border {
+                    fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 100, b: 50, a: 255 })),
+                    width: 2.0,
+                }),
+                radii: radii(6.0),
+                shadow: None,
             },
             role: Role::Group,
             children: vec![Node::Text(TextNode {
@@ -745,6 +749,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 wrap: false,
                 max_lines: None,
                 selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             })],
         });
         let mut root_style = style();
@@ -773,6 +780,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         wrap: false,
                         max_lines: None,
                         selectable: false,
+                        axes: vec![],
+                        features: vec![],
+                        palette: None,
                     }),
                     Node::TextInput(TextInputNode {
                         common: common("ti"),
@@ -869,9 +879,10 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                                 ..style()
                             },
                             paint: Paint {
-                                background: Some(ColorRef::Rgba(Rgba { r: 12, g: 34, b: 56, a: 255 })),
+                                background: Some(solid(ColorRef::Rgba(Rgba { r: 12, g: 34, b: 56, a: 255 }))),
                                 border: None,
-                                radius: 0.0,
+                                radii: radii(0.0),
+                                shadow: None,
                             },
                             role: Role::Group,
                             children: vec![],

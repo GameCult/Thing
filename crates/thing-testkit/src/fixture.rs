@@ -208,6 +208,9 @@ fn swarm_dashboard() -> SurfaceDocument {
         wrap: false,
         max_lines: Some(count(1)),
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     let minds = Node::Repeat(RepeatNode {
         common: common("minds"),
@@ -224,6 +227,9 @@ fn swarm_dashboard() -> SurfaceDocument {
             wrap: false,
             max_lines: Some(count(1)),
             selectable: true,
+            axes: vec![],
+            features: vec![],
+            palette: None,
         })),
     });
     let restart = Node::Button(ButtonNode {
@@ -239,7 +245,12 @@ fn swarm_dashboard() -> SurfaceDocument {
     let root = Node::Box(BoxNode {
         common: common("root"),
         style: grid,
-        paint: Paint { background: Some(token("thing.surface")), border: None, radius: 8.0 },
+        paint: Paint {
+            background: Some(solid(token("thing.surface"))),
+            border: None,
+            radii: radii(8.0),
+            shadow: None,
+        },
         role: Role::Group,
         children: vec![load_text, minds, restart],
     });
@@ -323,6 +334,9 @@ fn stack_card() -> CompositionDocument {
         wrap: true,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("card-rows"),
@@ -335,6 +349,9 @@ fn stack_card() -> CompositionDocument {
             wrap: false,
             max_lines: None,
             selectable: false,
+            axes: vec![],
+            features: vec![],
+            palette: None,
         })),
     });
     let act = Node::Button(ButtonNode {
@@ -409,6 +426,9 @@ fn hostile() -> Vec<SurfaceDocument> {
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     vec![
         hostile_surface("undeclared-command", vec![undeclared]),
@@ -569,6 +589,9 @@ fn input_target() -> FixtureSet {
         wrap: false,
         max_lines: Some(count(1)),
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     // An absolute Box over the Image: insets from the root's top and left edges, a fixed size.
     let mut over = style();
@@ -663,9 +686,10 @@ fn modal_overlay() -> SurfaceDocument {
         common: common("dialog"),
         style: style(),
         paint: Paint {
-            background: Some(ColorRef::Rgba(Rgba { r: 0x2c, g: 0x2c, b: 0x3e, a: 0xff })),
+            background: Some(solid(ColorRef::Rgba(Rgba { r: 0x2c, g: 0x2c, b: 0x3e, a: 0xff }))),
             border: None,
-            radius: 6.0,
+            radii: radii(6.0),
+            shadow: None,
         },
         role: Role::Dialog,
         children: vec![
@@ -703,6 +727,9 @@ fn scroll_list() -> SurfaceDocument {
             wrap: false,
             max_lines: Some(count(1)),
             selectable: false,
+            axes: vec![],
+            features: vec![],
+            palette: None,
         })],
     });
     let items = Node::Repeat(RepeatNode {
@@ -818,6 +845,9 @@ fn text_edge() -> SurfaceDocument {
                 wrap: true,
                 max_lines: None,
                 selectable: true,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             })
         })
         .collect();

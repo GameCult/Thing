@@ -106,7 +106,15 @@ pub fn style() -> BoxStyle {
 }
 
 pub fn plain_paint() -> Paint {
-    Paint { background: None, border: None, radius: 0.0 }
+    Paint { background: None, border: None, radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }, shadow: None }
+}
+
+pub fn solid(color: ColorRef) -> FillPaint {
+    FillPaint::Solid(SolidFill { color })
+}
+
+pub fn radii(r: f64) -> CornerRadii {
+    CornerRadii { tl: r, tr: r, br: r, bl: r }
 }
 
 pub fn boxed(id: &str, children: Vec<Node>) -> Node {
@@ -121,6 +129,31 @@ pub fn text(id: &str, content: &str) -> Node {
         wrap: true,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
+    })
+}
+
+pub fn path_node(
+    id: &str,
+    width: f64,
+    height: f64,
+    ops: Vec<PathOp>,
+    cache_key: Option<i64>,
+    fill: Option<FillPaint>,
+    stroke: Option<StrokeStyle>,
+    shadow: Option<DropShadow>,
+) -> Node {
+    Node::Path(PathNode {
+        common: common(id),
+        width,
+        height,
+        ops,
+        cache_key,
+        fill,
+        stroke,
+        shadow,
     })
 }
 

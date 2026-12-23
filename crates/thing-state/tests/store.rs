@@ -10,7 +10,7 @@ use thing_core::port::{
 use thing_state::{RecordStore, is_contract};
 
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
-const SURFACE: &str = "gamecult.thing.surface.v1";
+const SURFACE: &str = "gamecult.thing.surface.v2";
 const STATE: &str = "gamecult.thing.test.v1";
 const CLOCK: &str = "2026-01-01T00:00:00Z";
 

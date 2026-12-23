@@ -194,7 +194,7 @@ fn put_state_refuses_a_type_that_is_not_its_schema_id() {
 #[should_panic(expected = "is a contract kind")]
 fn put_state_raw_refuses_a_contract_schema() {
     let mut state = MemState::new();
-    state.put_state_raw(at("gamecult.thing.surface.v1", "k"), vec![0x90], &Swarm::schema_members());
+    state.put_state_raw(at("gamecult.thing.surface.v2", "k"), vec![0x90], &Swarm::schema_members());
 }
 
 #[test]

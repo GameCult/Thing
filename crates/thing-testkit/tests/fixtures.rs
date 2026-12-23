@@ -167,7 +167,7 @@ fn a_state_holds_every_fixture_document_under_its_publisher() {
     let set = load(Fixture::F09CompositionStack);
     let at = Address {
         provider: ProviderId::new(set.compositions[0].publisher.clone()),
-        schema: SchemaId::new("gamecult.thing.composition.v1"),
+        schema: SchemaId::new("gamecult.thing.composition.v2"),
         key: RecordKey::new(set.compositions[0].record_key()),
     };
     assert!(matches!(state.read(&at), Lookup::Present(_)));
@@ -217,6 +217,7 @@ fn arm(node: &Node) -> &'static str {
         Node::Embed(_) => "Embed",
         Node::Use(_) => "Use",
         Node::Slot(_) => "Slot",
+        Node::Path(_) => "Path",
     }
 }
 
@@ -448,7 +449,7 @@ fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
         r#type: "gamecult.thing.surface".into(),
         payload: refused,
         stored_at: store::PINNED_CLOCK.into(),
-        schema_id: Some("gamecult.thing.surface.v1".into()),
+        schema_id: Some("gamecult.thing.surface.v2".into()),
     };
     let error = cache.put_raw_envelope(envelope).unwrap_err();
     assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");

@@ -9,8 +9,8 @@ use thing_testkit::build::*;
 use thing_testkit::golden;
 use thing_testkit::mem_state::{Call, MemState};
 
-const SURFACE: &str = "gamecult.thing.surface.v1";
-const COMPOSITION: &str = "gamecult.thing.composition.v1";
+const SURFACE: &str = "gamecult.thing.surface.v2";
+const COMPOSITION: &str = "gamecult.thing.composition.v2";
 const RESULT: &str = "gamecult.thing.command_result.v1";
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
 // A value that must never appear in a refusal; node-unknown-arm.bin carries it.
@@ -62,6 +62,11 @@ fn unknown_arm() -> Vec<u8> {
     golden::read(&dir, "node-unknown-arm.bin")
 }
 
+fn unknown_arm_v2() -> Vec<u8> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../thing-contract/tests/goldens");
+    golden::read(&dir, "node-v2-unknown-arm.bin")
+}
+
 #[test]
 fn port_is_object_safe() {
     let one = surface("provider.a", "one");
@@ -96,6 +101,16 @@ fn a_refusal_is_not_absence() {
     assert!(!refusal.detail.contains(CANARY), "the detail echoed a value: {}", refusal.detail);
     assert_eq!(state.read(&at), Lookup::Refused(refusal.clone()));
     assert_eq!(state.list(&prefix("provider.a", SURFACE, "thing:")), vec![Lookup::Refused(refusal.clone())]);
+
+    // A v2 unknown-arm (arm 15) payload is likewise refused without echoing the CANARY.
+    state.put_raw(at.clone(), unknown_arm_v2());
+    let drained_v2 = state.drain();
+    assert_eq!(drained_v2.len(), 1, "one change for v2 unknown arm: {drained_v2:?}");
+    let Change::Refused(refusal_v2) = &drained_v2[0] else { panic!("not a refusal: {drained_v2:?}") };
+    assert_eq!(refusal_v2.address, at);
+    assert_eq!(refusal_v2.kind, SchemaId::new(SURFACE));
+    assert!(refusal_v2.detail.contains(at.key.as_str()), "the detail names the key: {}", refusal_v2.detail);
+    assert!(!refusal_v2.detail.contains(CANARY), "the detail echoed a value: {}", refusal_v2.detail);
 
     // A valid record replaces the refusal; a refusal over a valid record leaves the address
     // refused, not the older record.

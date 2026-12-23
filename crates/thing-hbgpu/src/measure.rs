@@ -721,12 +721,15 @@ impl HbGpuMeasure {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn measure_text_impl(
         &mut self,
         text: &str,
         style_token: &str,
         wrap: bool,
         max_lines: Option<u32>,
+        node_axes: &[FontAxis],
+        node_features: &[FontFeature],
         room: Avail,
         collect: Option<bool>,
     ) -> ((f32, f32), Vec<TextLine>) {
@@ -764,13 +767,16 @@ impl HbGpuMeasure {
             None
         };
 
-        let merged_axes = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
+        let base = merge_axes(&reg.axes, &style_axes).unwrap_or_else(|_| reg.axes.clone());
+        let merged_axes = merge_axes(&base, node_axes).unwrap_or(base);
+        let mut features = style_features;
+        features.extend(node_features.iter().filter(|f| f.start <= f.end).copied());
         let spans = [RichSpan {
             text,
             face: reg.face,
             size_px: font_size,
             axes: &merged_axes,
-            features: &style_features,
+            features: &features,
         }];
         let req = ShapeParagraph {
             spans: &spans,
@@ -871,7 +877,7 @@ impl Measure for HbGpuMeasure {
 
     fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32) {
         match leaf {
-            Leaf::Text { content, style_token, wrap, max_lines, .. } => {
+            Leaf::Text { content, style_token, wrap, max_lines, axes, features, .. } => {
                 let text = match content {
                     Bound::Text(text) => text.as_str(),
                     _ => "",
@@ -880,7 +886,7 @@ impl Measure for HbGpuMeasure {
                     .map(Avail::Definite)
                     .unwrap_or(constraint.available[0]);
                 let (size, _) =
-                    self.measure_text_impl(text, style_token, *wrap, *max_lines, room, None);
+                    self.measure_text_impl(text, style_token, *wrap, *max_lines, axes, features, room, None);
                 size
             }
             Leaf::TextInput { multiline, .. } => {
@@ -912,6 +918,8 @@ impl Measure for HbGpuMeasure {
             request.style_token,
             request.wrap,
             request.max_lines,
+            request.axes,
+            request.features,
             Avail::Definite(width),
             Some(request.geometry),
         );
