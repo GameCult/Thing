@@ -1074,6 +1074,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "thing-hbgpu"
+version = "0.1.0"
+
+[[package]]
 name = "thing-state"
 version = "0.1.0"
 dependencies = [
