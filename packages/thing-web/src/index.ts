@@ -230,7 +230,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     resizeCanvasForDpr(canvas, cssWidth, cssHeight, dpr);
     const frame = host.frame(Math.trunc(Date.now()), cssWidth, cssHeight, dpr);
     try {
-      paintFrame(ctx, frame, host, resources, {
+      paintFrame<HTMLImageElement>(ctx, frame, host, resources, {
         dpr,
         cssWidth,
         cssHeight,

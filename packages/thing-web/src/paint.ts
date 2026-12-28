@@ -59,7 +59,7 @@ export interface FontGlyphCache {
   paths: Map<number, Path2DLike | null>;
 }
 
-export type ImageCacheEntry<TImage extends ImageLike = ImageLike> =
+export type ImageCacheEntry<TImage extends ImageLike = HTMLImageElement> =
   | { status: "loading"; img: TImage }
   | { status: "ready"; img: TImage }
   | { status: "error"; img: TImage };
