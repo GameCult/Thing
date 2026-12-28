@@ -2047,16 +2047,21 @@ fn column_flow_with_auto_fill_min_emits_diagnostic_and_falls_back_to_row_flow() 
     }
 
     // Explicit grid_columns with Column/ColumnDense remains valid with zero diagnostics.
-    let mut explicit = plain();
-    explicit.display = Display::Grid;
-    explicit.grid_columns = vec![px(100.0), px(100.0)];
-    explicit.grid_rows = vec![px(50.0), px(50.0)];
-    explicit.grid_auto_flow = GridAutoFlow::ColumnDense;
-    explicit.grid_auto_fill_min = px(200.0);
-    let laid_exp = lay(bx("eg", explicit, vec![tile("t1", 1, 1, vec![]), tile("t2", 1, 1, vec![])]), 400.0, 200.0);
-    assert!(laid_exp.diagnostics.is_empty());
-    assert_eq!(rect(&laid_exp, "t1"), (0.0, 0.0, 100.0, 50.0));
-    assert_eq!(rect(&laid_exp, "t2"), (0.0, 50.0, 100.0, 50.0));
+    for (flow, expected_t2) in [
+        (GridAutoFlow::Column, (0.0, 50.0, 100.0, 50.0)),
+        (GridAutoFlow::ColumnDense, (0.0, 50.0, 100.0, 50.0)),
+    ] {
+        let mut explicit = plain();
+        explicit.display = Display::Grid;
+        explicit.grid_columns = vec![px(100.0), px(100.0)];
+        explicit.grid_rows = vec![px(50.0), px(50.0)];
+        explicit.grid_auto_flow = flow;
+        explicit.grid_auto_fill_min = px(200.0);
+        let laid_exp = lay(bx("eg", explicit, vec![tile("t1", 1, 1, vec![]), tile("t2", 1, 1, vec![])]), 400.0, 200.0);
+        assert!(laid_exp.diagnostics.is_empty());
+        assert_eq!(rect(&laid_exp, "t1"), (0.0, 0.0, 100.0, 50.0));
+        assert_eq!(rect(&laid_exp, "t2"), expected_t2);
+    }
 }
 
 #[test]
