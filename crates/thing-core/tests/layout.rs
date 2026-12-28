@@ -1867,4 +1867,27 @@ fn dense_grid_in_flex_row_and_repeat_and_cells() {
     assert_eq!(rect(&laid_cells, "c1"), (0.0, 0.0, 20.0, 3.0));
     assert_eq!(rect(&laid_cells, "c2"), (21.0, 0.0, 20.0, 3.0));
     assert_eq!(rect(&laid_cells, "c3"), (0.0, 4.0, 20.0, 3.0));
+
+    // Padding and border on the auto-fill grid itself reduce inner_w:
+    // 441px outer - 16px*2 padding - 4px*2 border = 401px inner_w < 200+8+200=408 -> 1 col (clamps 2x1 to 401px),
+    // while adding instead of subtracting even one 4px border yields 409px >= 408 -> 2 cols.
+    let mut padded_grid = plain();
+    padded_grid.display = Display::Grid;
+    padded_grid.grid_auto_flow = GridAutoFlow::RowDense;
+    padded_grid.grid_auto_fill_min = px(200.0);
+    padded_grid.grid_auto_rows = px(100.0);
+    padded_grid.gap = size2(px(8.0), px(8.0));
+    padded_grid.padding = edges(px(16.0));
+    let bordered_paint = Paint {
+        background: None,
+        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }),
+        radius: 0.0,
+    };
+    let laid_padded = lay(
+        bx_paint("pb", padded_grid, bordered_paint, vec![tile("p1", 1, 1, vec![]), tile("p2", 2, 1, vec![])]),
+        441.0,
+        400.0,
+    );
+    assert_eq!(rect(&laid_padded, "p1"), (20.0, 20.0, 401.0, 100.0));
+    assert_eq!(rect(&laid_padded, "p2"), (20.0, 128.0, 401.0, 100.0));
 }
