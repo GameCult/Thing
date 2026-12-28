@@ -107,6 +107,15 @@ SurfaceDocument {
                 basis: Auto,
                 grid_columns: [],
                 grid_rows: [],
+                grid_auto_flow: Row,
+                grid_auto_rows: Auto,
+                grid_auto_fill_min: Auto,
+                grid_column_span: Count(
+                    0,
+                ),
+                grid_row_span: Count(
+                    0,
+                ),
             },
             paint: Paint {
                 background: None,
@@ -225,6 +234,15 @@ SurfaceDocument {
                             basis: Auto,
                             grid_columns: [],
                             grid_rows: [],
+                            grid_auto_flow: Row,
+                            grid_auto_rows: Auto,
+                            grid_auto_fill_min: Auto,
+                            grid_column_span: Count(
+                                0,
+                            ),
+                            grid_row_span: Count(
+                                0,
+                            ),
                         },
                         paint: Paint {
                             background: None,
@@ -406,6 +424,15 @@ SurfaceDocument {
                             basis: Auto,
                             grid_columns: [],
                             grid_rows: [],
+                            grid_auto_flow: Row,
+                            grid_auto_rows: Auto,
+                            grid_auto_fill_min: Auto,
+                            grid_column_span: Count(
+                                0,
+                            ),
+                            grid_row_span: Count(
+                                0,
+                            ),
                         },
                         paint: Paint {
                             background: None,
@@ -660,6 +687,15 @@ SurfaceDocument {
                                         basis: Auto,
                                         grid_columns: [],
                                         grid_rows: [],
+                                        grid_auto_flow: Row,
+                                        grid_auto_rows: Auto,
+                                        grid_auto_fill_min: Auto,
+                                        grid_column_span: Count(
+                                            0,
+                                        ),
+                                        grid_row_span: Count(
+                                            0,
+                                        ),
                                     },
                                     paint: Paint {
                                         background: None,
