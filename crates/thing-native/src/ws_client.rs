@@ -282,18 +282,39 @@ mod tests {
     }
 
     #[test]
-    fn ws_thread_roundtrips_binary_frames_and_shuts_down_cleanly() {
+    fn ws_thread_roundtrips_binary_frames_reconnects_and_shuts_down_cleanly() {
+        let cfg = ws_config();
+        assert_eq!(cfg.max_frame_size, Some(MAX_FRAME_BYTES));
+        assert_eq!(cfg.max_message_size, Some(MAX_FRAME_BYTES));
+
+        let shutdown = AtomicBool::new(false);
+        let reconnect = AtomicBool::new(true);
+        assert!(sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect));
+        shutdown.store(true, Ordering::Release);
+        assert!(!sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect));
+
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
 
         let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut ws = tungstenite::accept(stream).unwrap();
-            ws.send(Message::Binary(vec![0x05, 0, 0, 0, 1, b'a'].into()))
+            let (stream1, _) = listener.accept().unwrap();
+            let mut ws1 = tungstenite::accept(stream1).unwrap();
+            ws1.send(Message::Binary(vec![0x05, 0, 0, 0, 1, b'a'].into()))
                 .unwrap();
-            let msg = ws.read().unwrap();
-            assert_eq!(msg, Message::Binary(vec![0x10, 1, 2, 3].into()));
-            let _ = ws.close(None);
+            let msg1 = ws1.read().unwrap();
+            assert_eq!(msg1, Message::Binary(vec![0x10, 1, 2, 3].into()));
+            // Hold open briefly until client requests reconnect and closes
+            while let Ok(msg) = ws1.read() {
+                if matches!(msg, Message::Close(_)) {
+                    break;
+                }
+            }
+
+            let (stream2, _) = listener.accept().unwrap();
+            let mut ws2 = tungstenite::accept(stream2).unwrap();
+            ws2.send(Message::Binary(vec![0x05, 0, 0, 0, 1, b'b'].into()))
+                .unwrap();
+            let _ = ws2.close(None);
         });
 
         let (wake_tx, wake_rx) = mpsc::channel();
@@ -306,7 +327,30 @@ mod tests {
         let ev2 = wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(ev2, NativeEvent::WsFrame(vec![0x05, 0, 0, 0, 1, b'a']));
 
+        // Wait >200ms so read timeout triggers outbound drain while server waits on read()
+        thread::sleep(Duration::from_millis(250));
         out_tx.send(vec![0x10, 1, 2, 3]).unwrap();
+
+        thread::sleep(Duration::from_millis(250));
+        handle.request_reconnect();
+
+        let mut saw_second_connect = false;
+        let mut saw_second_frame = false;
+        for _ in 0..8 {
+            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+                match ev {
+                    NativeEvent::WsConnected => saw_second_connect = true,
+                    NativeEvent::WsFrame(b) if b == vec![0x05, 0, 0, 0, 1, b'b'] => {
+                        saw_second_frame = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_second_connect);
+        assert!(saw_second_frame);
+
         server.join().unwrap();
         handle.shutdown();
     }

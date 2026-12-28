@@ -286,6 +286,8 @@ mod tests {
         assert!(CliOptions::parse(["--y", "abc"]).is_err());
         assert!(CliOptions::parse(["--font", ""]).is_err());
         assert!(CliOptions::parse(["--widget=1"]).is_err());
+        assert!(CliOptions::parse(["-h=1"]).is_err());
+        assert!(CliOptions::parse(["foo=bar"]).is_err());
         assert!(CliOptions::parse(["--unknown"]).is_err());
     }
 }

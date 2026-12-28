@@ -685,6 +685,128 @@ mod tests {
         assert_eq!(f_sent.outbound_frames.len(), 1);
 
         assert!(host.frame(150, 0.0, 200.0, 1.0).is_err());
-        assert!(host.frame(150, 400.0, 200.0, f32::NAN).is_err());
+        assert!(host.frame(150, 400.0, 0.0, 1.0).is_err());
+        assert!(host.frame(150, 400.0, 200.0, 0.0).is_err());
+        assert!(host.frame(150, f32::NAN, 200.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn verifies_all_contract_kinds_hints_measure_clear_and_resume() {
+        use thing_contract::{
+            AssetCatalog, CommandResult, CompositionDocument, ParamDecl, ParamKind, Segment,
+            wire::encode_asset_catalog, wire::encode_composition, wire::encode_result,
+        };
+        use thing_core::input::CursorShape;
+
+        let mut host = NativeHost::new("renderer.native", 0);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let mut custom_theme = Theme::std();
+        custom_theme.text.get_mut("thing.text").unwrap().size = 24.0;
+        host.set_theme(custom_theme);
+        let node = NodeId::new("measure");
+        let layout = host.measure_text(
+            &TextRequest {
+                node: &node,
+                text: "Hello",
+                style_token: "thing.text",
+                wrap: false,
+                max_lines: Some(1),
+                geometry: false,
+            },
+            200.0,
+        );
+        assert_eq!(layout.lines.len(), 1);
+        assert!(layout.lines[0].height >= 20.0);
+
+        let comp = CompositionDocument {
+            publisher: "real.pub".into(),
+            name: Segment::new("card").unwrap(),
+            version: Version::new(1).unwrap(),
+            params: vec![ParamDecl {
+                name: "x".into(),
+                kind: ParamKind::Text,
+            }],
+            body: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("croot"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: build::style(),
+                paint: Paint {
+                    background: None,
+                    border: None,
+                    radius: 0.0,
+                },
+                role: Role::Group,
+                children: vec![],
+            }),
+        };
+        let (comp_key, comp_payload) = encode_composition(&comp).unwrap();
+        let comp_rec = Record::Composition(comp.clone());
+        assert!(verify_contract_record("real.pub", &comp_key, &comp_rec).is_ok());
+        assert!(verify_contract_record("evil.pub", &comp_key, &comp_rec).is_err());
+        assert!(verify_contract_record("real.pub", "wrong:key", &comp_rec).is_err());
+
+        let cat = AssetCatalog {
+            provider_id: ProviderId::new("real.pub"),
+            catalog_id: Segment::new("icons").unwrap(),
+            version: Version::new(1).unwrap(),
+            assets: vec![],
+        };
+        let (cat_key, cat_payload) = encode_asset_catalog(&cat).unwrap();
+        let cat_rec = Record::Catalog(cat);
+        assert!(verify_contract_record("real.pub", &cat_key, &cat_rec).is_ok());
+        assert!(verify_contract_record("evil.pub", &cat_key, &cat_rec).is_err());
+        assert!(verify_contract_record("real.pub", "wrong:key", &cat_rec).is_err());
+
+        let inv = build::invocation();
+        let res = CommandResult::completed(&inv, thing_contract::Seq::FIRST, None, false, None);
+        let (res_key, _) = encode_result(&res).unwrap();
+        let res_rec = Record::Result(res);
+        assert!(verify_contract_record("real.pub", &res_key, &res_rec).is_ok());
+        assert!(verify_contract_record("real.pub", "wrong:key", &res_rec).is_err());
+
+        let _ = (comp_payload, cat_payload);
+
+        let doc = simple_surface("ygg.dash", "home", None);
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: "gamecult.thing.surface.v1".into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+        host.frame(100, 400.0, 200.0, 1.0).unwrap();
+
+        let hints = host.host_hints(Some((10.0, 10.0)));
+        assert!(hints.wants_pointer);
+        assert_eq!(hints.cursor_shape, CursorShape::Pointer);
+
+        let r = Resume {
+            surface_key: key,
+            command: CommandId::new("run"),
+            source: NodeId::new("go"),
+            items: vec![],
+        };
+        host.resume(&r, 110);
+        let f_a = host.frame(120, 400.0, 200.0, 1.0).unwrap();
+        host.resume(&r, 130);
+        let f_b = host.frame(140, 400.0, 200.0, 1.0).unwrap();
+        assert_eq!(f_a.outbound_frames.len(), 1);
+        assert_eq!(f_b.outbound_frames.len(), 1);
+        assert_ne!(f_a.outbound_frames[0], f_b.outbound_frames[0]);
+
+        host.clear_surface();
+        let f_cleared = host.frame(150, 400.0, 200.0, 1.0).unwrap();
+        assert!(f_cleared.commands.is_empty());
+        host.reset_store();
     }
 }

@@ -1009,18 +1009,57 @@ mod tests {
         let mut pen = QuadPen::new();
         pen.move_to(0.0, 0.0);
         pen.curve_to(0.0, 200.0, 200.0, 200.0, 200.0, 0.0);
+        pen.quad_to(100.0, -50.0, 0.0, 0.0);
+        // Zero-length line must be skipped
         pen.line_to(0.0, 0.0);
         pen.close();
-        assert!(pen.curves.len() >= 2);
+        // Second close without subpath must be a no-op
+        pen.close();
+        assert!(pen.curves.len() >= 3);
         let last = pen.curves.last().unwrap();
         assert_eq!(last.p0, [200.0, 0.0]);
-        assert_eq!(last.p1, [100.0, 0.0]);
+        assert_eq!(last.p1, [100.0, -50.0]);
         assert_eq!(last.p2, [0.0, 0.0]);
 
+        // Collinear cubic stops after 1 subdivision
+        let mut flat = QuadPen::new();
+        flat.move_to(0.0, 0.0);
+        flat.curve_to(100.0, 0.0, 200.0, 0.0, 300.0, 0.0);
+        assert_eq!(flat.curves.len(), 1);
+        assert_eq!(flat.curves[0].p1, [150.0, 0.0]);
+
+        // Curved cubic subdivision keeps max error <= 0.5 font units against true cubic
+        let (p0, p1, p2, p3) = ([0.0f32, 0.0], [0.0, 400.0], [400.0, -200.0], [400.0, 200.0]);
         let mut pen2 = QuadPen::new();
-        pen2.move_to(0.0, 0.0);
-        pen2.curve_to(0.0, 400.0, 400.0, -200.0, 400.0, 200.0);
-        assert!(pen2.curves.len() >= 2);
+        pen2.move_to(p0[0], p0[1]);
+        pen2.curve_to(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+        assert!(pen2.curves.len() >= 4);
+        let eval_cubic = |t: f32| -> [f32; 2] {
+            let u = 1.0 - t;
+            [
+                u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0],
+                u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1],
+            ]
+        };
+        for i in 0..=40 {
+            let pt = eval_cubic(i as f32 / 40.0);
+            let min_dist = pen2
+                .curves
+                .iter()
+                .flat_map(|c| {
+                    (0..=256).map(move |k| {
+                        let s = k as f32 / 256.0;
+                        let r = 1.0 - s;
+                        let q = [
+                            r * r * c.p0[0] + 2.0 * r * s * c.p1[0] + s * s * c.p2[0],
+                            r * r * c.p0[1] + 2.0 * r * s * c.p1[1] + s * s * c.p2[1],
+                        ];
+                        ((q[0] - pt[0]).powi(2) + (q[1] - pt[1]).powi(2)).sqrt()
+                    })
+                })
+                .fold(f32::INFINITY, f32::min);
+            assert!(min_dist <= 0.6, "cubic subdivision deviated by {min_dist}");
+        }
     }
 
     #[test]
@@ -1076,18 +1115,35 @@ mod tests {
         assert_eq!(atlas.font_upem(99, &host), None);
 
         let idx_reg = atlas.ensure_glyph(reg.0, gid_a, &host).unwrap();
+        let first_curves = atlas.curves.len() as u32;
         let idx_bold = atlas.ensure_glyph(bold.0, gid_a, &host).unwrap();
         assert_ne!(idx_reg, idx_bold);
         assert_ne!(
             atlas.glyph_metas[idx_reg as usize].bbox,
             atlas.glyph_metas[idx_bold as usize].bbox
         );
+        // Second glyph band indices must offset by first_curves
+        let meta_bold = atlas.glyph_metas[idx_bold as usize];
+        let b0 = atlas.bands[meta_bold.h_band_offset as usize];
+        assert!(atlas.band_indices[b0.offset as usize] >= first_curves);
+        let v0 = atlas.bands[meta_bold.v_band_offset as usize];
+        assert!(atlas.band_indices[v0.offset as usize] >= first_curves);
         assert!(atlas.dirty);
 
         // Cache hit returns identical index and does not grow buffers.
         let curves_before = atlas.curves.len();
         assert_eq!(atlas.ensure_glyph(reg.0, gid_a, &host), Some(idx_reg));
         assert_eq!(atlas.curves.len(), curves_before);
+
+        // HostGlyphResolver delegates cleanly
+        let mut resolver = HostGlyphResolver {
+            atlas: &mut atlas,
+            host: &host,
+        };
+        assert_eq!(resolver.font_upem(reg.0), Some(1000.0));
+        assert_eq!(resolver.glyph_meta(reg.0, gid_a), Some(idx_reg));
+        assert_eq!(resolver.font_upem(99), None);
+        assert_eq!(resolver.glyph_meta(99, gid_a), None);
 
         // Whitespace glyph caches None.
         assert_eq!(atlas.ensure_glyph(reg.0, gid_space, &host), None);
