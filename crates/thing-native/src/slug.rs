@@ -4,6 +4,7 @@
 //! textured images, and rounded clip-stack evaluation on `wgpu 30`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use bytemuck::{Pod, Zeroable};
 use skrifa::instance::{Location, Size};
@@ -77,7 +78,14 @@ impl QuadPen {
         }
     }
 
+    fn pt_finite(p: [f32; 2]) -> bool {
+        p[0].is_finite() && p[1].is_finite()
+    }
+
     fn push_quad(&mut self, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2]) {
+        if !Self::pt_finite(p0) || !Self::pt_finite(p1) || !Self::pt_finite(p2) {
+            return;
+        }
         let max_x = p0[0].max(p1[0]).max(p2[0]);
         let max_y = p0[1].max(p1[1]).max(p2[1]);
         self.curves.push(Curve {
@@ -89,6 +97,9 @@ impl QuadPen {
     }
 
     fn push_line(&mut self, p0: [f32; 2], p2: [f32; 2]) {
+        if !Self::pt_finite(p0) || !Self::pt_finite(p2) {
+            return;
+        }
         if (p2[0] - p0[0]).abs() < 1e-6 && (p2[1] - p0[1]).abs() < 1e-6 {
             return;
         }
@@ -104,11 +115,21 @@ impl QuadPen {
         p3: [f32; 2],
         depth: u32,
     ) {
+        if !Self::pt_finite(p0)
+            || !Self::pt_finite(p1)
+            || !Self::pt_finite(p2)
+            || !Self::pt_finite(p3)
+        {
+            return;
+        }
         // Upper bound on max Euclidean distance between cubic B(t) and midpoint quadratic Q(t):
         // ||p0 - 3*p1 + 3*p2 - p3|| / (18 * sqrt(3)) ~ / 31.17; / 16.0 is safely conservative.
         let dx = p0[0] - 3.0 * p1[0] + 3.0 * p2[0] - p3[0];
         let dy = p0[1] - 3.0 * p1[1] + 3.0 * p2[1] - p3[1];
         let err = (dx * dx + dy * dy).sqrt() / 16.0;
+        if !err.is_finite() {
+            return;
+        }
         if err <= 0.5 || depth >= 8 {
             let q1 = [
                 0.75 * (p1[0] + p2[0]) - 0.25 * (p0[0] + p3[0]),
@@ -131,24 +152,49 @@ impl QuadPen {
 
 impl OutlinePen for QuadPen {
     fn move_to(&mut self, x: f32, y: f32) {
+        if !x.is_finite() || !y.is_finite() {
+            self.has_subpath = false;
+            return;
+        }
         self.start = [x, y];
         self.cur = [x, y];
         self.has_subpath = true;
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
+        if !self.has_subpath || !x.is_finite() || !y.is_finite() {
+            return;
+        }
         let next = [x, y];
         self.push_line(self.cur, next);
         self.cur = next;
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        if !self.has_subpath
+            || !cx0.is_finite()
+            || !cy0.is_finite()
+            || !x.is_finite()
+            || !y.is_finite()
+        {
+            return;
+        }
         let next = [x, y];
         self.push_quad(self.cur, [cx0, cy0], next);
         self.cur = next;
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        if !self.has_subpath
+            || !cx0.is_finite()
+            || !cy0.is_finite()
+            || !cx1.is_finite()
+            || !cy1.is_finite()
+            || !x.is_finite()
+            || !y.is_finite()
+        {
+            return;
+        }
         let next = [x, y];
         self.subdivide_cubic(self.cur, [cx0, cy0], [cx1, cy1], next, 0);
         self.cur = next;
@@ -794,6 +840,10 @@ impl SlugRenderer {
         })
     }
 
+    pub fn set_asset_dir(&mut self, asset_dir: Option<PathBuf>) {
+        self.image_cache.set_asset_dir(asset_dir);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_and_upload(
         &mut self,
@@ -823,13 +873,17 @@ impl SlugRenderer {
             on_embed,
         );
 
-        // Upload any newly resolved image textures referenced by image batches.
-        for cmd in commands {
-            if let RenderCommand::Image { uri, .. } = cmd {
-                if let Some((tex_id, decoded)) = self.image_cache.resolve(uri) {
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.uploaded_images.entry(tex_id)
-                    {
+        for evicted_id in self.image_cache.take_evicted() {
+            self.uploaded_images.remove(&evicted_id);
+        }
+
+        // Upload only image textures referenced by surviving (non-clipped) image batches.
+        for batch in &self.scene.batches {
+            if let DrawBatchKind::Images { tex_id, .. } = batch.kind {
+                if let std::collections::hash_map::Entry::Vacant(e) =
+                    self.uploaded_images.entry(tex_id)
+                {
+                    if let Some(decoded) = self.image_cache.get_by_id(tex_id) {
                         let bg = Self::upload_rgba_texture(
                             device,
                             queue,
@@ -1149,5 +1203,22 @@ mod tests {
         assert_eq!(atlas.ensure_glyph(reg.0, gid_space, &host), None);
         assert_eq!(atlas.ensure_glyph(reg.0, gid_space, &host), None);
         let _ = FontId(0);
+    }
+
+    #[test]
+    fn quad_pen_rejects_nan_and_inf_coordinates() {
+        let mut pen = QuadPen::new();
+        pen.move_to(0.0, 0.0);
+        pen.curve_to(f32::NAN, 100.0, 200.0, 100.0, 300.0, 0.0);
+        pen.quad_to(50.0, f32::INFINITY, 100.0, 0.0);
+        pen.line_to(f32::NEG_INFINITY, 10.0);
+        pen.close();
+        assert!(pen.curves.is_empty(), "expected 0 curves on non-finite input, got {}", pen.curves.len());
+
+        let mut bad_start = QuadPen::new();
+        bad_start.move_to(f32::NAN, 0.0);
+        bad_start.line_to(10.0, 10.0);
+        bad_start.close();
+        assert!(bad_start.curves.is_empty());
     }
 }

@@ -7,6 +7,7 @@ pub struct CliOptions {
     pub url: Option<String>,
     pub demo: bool,
     pub fonts: Vec<PathBuf>,
+    pub asset_dir: Option<PathBuf>,
     pub widget: bool,
     pub acrylic: bool,
     pub opacity: f32,
@@ -27,6 +28,7 @@ impl Default for CliOptions {
             url: None,
             demo: false,
             fonts: Vec::new(),
+            asset_dir: None,
             widget: false,
             acrylic: false,
             opacity: 1.0,
@@ -50,6 +52,7 @@ Options:
   --url <ws://...>     Connect to a Thing 2 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
   --demo               Run the offline dense bento showcase (default when --url is omitted)
   --font <path>        Register a font file (repeatable)
+  --asset-dir <dir>    Allow local file:// / path Image URIs strictly inside <dir>
   --widget             Undecorated transparent widget with 6px edge resize and drag move
   --acrylic            Enable Windows 11 Acrylic translucency (graceful fallback elsewhere)
   --opacity <0..=1>    Window opacity (default: 1.0)
@@ -147,6 +150,13 @@ impl CliOptions {
                     }
                     opts.fonts.push(PathBuf::from(v));
                 }
+                "--asset-dir" => {
+                    let v = take_val(&mut i, inline_val, "--asset-dir")?;
+                    if v.is_empty() {
+                        return Err("--asset-dir path cannot be empty".into());
+                    }
+                    opts.asset_dir = Some(PathBuf::from(v));
+                }
                 "--opacity" => {
                     let v = take_val(&mut i, inline_val, "--opacity")?;
                     let parsed: f32 = v
@@ -221,6 +231,8 @@ mod tests {
         let opts = CliOptions::parse(Vec::<String>::new()).unwrap();
         assert!(opts.demo);
         assert!(opts.url.is_none());
+        assert!(opts.fonts.is_empty());
+        assert!(opts.asset_dir.is_none());
         assert_eq!(opts.width, 960);
         assert_eq!(opts.height, 640);
         assert_eq!(opts.opacity, 1.0);
@@ -237,6 +249,7 @@ mod tests {
             "--font",
             "/tmp/a.ttf",
             "--font=/tmp/b.ttf",
+            "--asset-dir=/tmp/assets",
             "--widget",
             "--acrylic",
             "--opacity=0.85",
@@ -255,6 +268,7 @@ mod tests {
         assert_eq!(opts.url.as_deref(), Some("ws://10.77.0.1:18080/ws"));
         assert!(!opts.demo);
         assert_eq!(opts.fonts, vec![PathBuf::from("/tmp/a.ttf"), PathBuf::from("/tmp/b.ttf")]);
+        assert_eq!(opts.asset_dir, Some(PathBuf::from("/tmp/assets")));
         assert!(opts.widget);
         assert!(opts.acrylic);
         assert!((opts.opacity - 0.85).abs() < 1e-6);
@@ -285,6 +299,8 @@ mod tests {
         assert!(CliOptions::parse(["--x", "abc"]).is_err());
         assert!(CliOptions::parse(["--y", "abc"]).is_err());
         assert!(CliOptions::parse(["--font", ""]).is_err());
+        assert!(CliOptions::parse(["--asset-dir", ""]).is_err());
+        assert!(CliOptions::parse(["--asset-dir"]).is_err());
         assert!(CliOptions::parse(["--widget=1"]).is_err());
         assert!(CliOptions::parse(["-h=1"]).is_err());
         assert!(CliOptions::parse(["foo=bar"]).is_err());

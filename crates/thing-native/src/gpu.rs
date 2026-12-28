@@ -1,5 +1,6 @@
 //! `wgpu 30` surface management and headless offscreen texture readback over [`SlugRenderer`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -59,7 +60,7 @@ pub struct GpuWindowState {
 }
 
 impl GpuWindowState {
-    pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self> {
+    pub fn new(window: Arc<Window>, transparent: bool, asset_dir: Option<PathBuf>) -> Result<Self> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
@@ -105,8 +106,8 @@ impl GpuWindowState {
         let alpha_mode = if transparent {
             [
                 wgpu::CompositeAlphaMode::PreMultiplied,
-                wgpu::CompositeAlphaMode::PostMultiplied,
                 wgpu::CompositeAlphaMode::Inherit,
+                wgpu::CompositeAlphaMode::Opaque,
             ]
             .into_iter()
             .find(|m| caps.alpha_modes.contains(m))
@@ -132,7 +133,8 @@ impl GpuWindowState {
         };
         surface.configure(&device, &config);
 
-        let renderer = SlugRenderer::new(&device, &queue, format);
+        let mut renderer = SlugRenderer::new(&device, &queue, format);
+        renderer.set_asset_dir(asset_dir);
         Ok(Self {
             surface,
             device,
@@ -165,12 +167,9 @@ impl GpuWindowState {
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) -> SurfaceFrameOutcome {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(tex) => tex,
-            wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                // Present this frame, then caller can reconfigure if desired.
-                tex
-            }
+        let (frame, suboptimal) = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return SurfaceFrameOutcome::Skipped;
             }
@@ -209,7 +208,11 @@ impl GpuWindowState {
         self.renderer.record_pass(&mut encoder, &view, clear);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
-        SurfaceFrameOutcome::Presented
+        if suboptimal {
+            SurfaceFrameOutcome::Reconfigure
+        } else {
+            SurfaceFrameOutcome::Presented
+        }
     }
 }
 
@@ -346,6 +349,71 @@ mod tests {
                 .filter(|px| px[0] != 0x1e || px[1] != 0x1e || px[2] != 0x2e)
                 .count();
             assert!(non_bg > 1000, "expected rendered demo pixels, got {non_bg}");
+        }
+    }
+
+    #[test]
+    fn offscreen_clip_depth_40_and_degenerate_sdfs_when_adapter_present() {
+        use thing_contract::Rgba;
+        use thing_core::layout::Rect;
+
+        let host = NativeHost::new("renderer.native", 15_000);
+        let mut cmds = Vec::new();
+        cmds.push(RenderCommand::ClipPush {
+            rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
+            radius: 40.0,
+        });
+        for _ in 0..39 {
+            cmds.push(RenderCommand::ClipPush {
+                rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
+                radius: 0.0,
+            });
+        }
+        cmds.push(RenderCommand::FillRect {
+            rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
+            radius: 0.0,
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+        });
+        for _ in 0..40 {
+            cmds.push(RenderCommand::ClipPop);
+        }
+
+        // Degenerate shapes at (150, 20) must leave background untouched.
+        cmds.push(RenderCommand::FillRect {
+            rect: Rect { x: 150.0, y: 20.0, w: 0.0, h: 0.0 },
+            radius: 0.0,
+            color: Rgba { r: 255, g: 0, b: 0, a: 255 },
+        });
+        cmds.push(RenderCommand::StrokeRect {
+            rect: Rect { x: 150.0, y: 50.0, w: 20.0, h: 20.0 },
+            radius: 0.0,
+            width: 0.0,
+            color: Rgba { r: 0, g: 0, b: 255, a: 255 },
+        });
+        cmds.push(RenderCommand::Polyline {
+            points: vec![(120.0, 90.0), (180.0, 90.0)],
+            width: 0.0,
+            color: Rgba { r: 255, g: 255, b: 0, a: 255 },
+        });
+        cmds.push(RenderCommand::Polygon {
+            points: vec![(120.0, 10.0), (180.0, 70.0), (180.0, 10.0), (120.0, 70.0)],
+            color: Rgba { r: 0, g: 255, b: 0, a: 255 },
+        });
+
+        if let Some(rgba) = render_offscreen_rgba(&host, &cmds, 200, 120, 1.0, false).unwrap() {
+            let px = |x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 200 + x) * 4;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+            // Corner (2,2) is clipped by outer rounded ClipPush(radius=40) at depth 40.
+            assert_eq!(px(2, 2), [0x1e, 0x1e, 0x2e, 0xff]);
+            // Center (50,50) is white inside all 40 clips.
+            assert_eq!(px(50, 50), [255, 255, 255, 255]);
+            // Degenerate SDFs and bowtie must leave right half at background color.
+            assert_eq!(px(150, 20), [0x1e, 0x1e, 0x2e, 0xff]);
+            assert_eq!(px(150, 50), [0x1e, 0x1e, 0x2e, 0xff]);
+            assert_eq!(px(150, 90), [0x1e, 0x1e, 0x2e, 0xff]);
+            assert_eq!(px(150, 12), [0x1e, 0x1e, 0x2e, 0xff]);
         }
     }
 }

@@ -2,7 +2,7 @@
 //! plus `--widget` resize/drag hit-testing and host hotkey interception.
 
 use thing_core::input::{
-    CursorShape, InputEvent, Key as ThingKey, Modifiers, PointerButton, WheelUnit,
+    CursorShape, HostHints, InputEvent, Key as ThingKey, Modifiers, PointerButton, WheelUnit,
 };
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
@@ -139,9 +139,8 @@ pub fn resize_direction_to_cursor(dir: ResizeDirection) -> CursorIcon {
 pub fn widget_resize_direction(
     pos_logical: (f32, f32),
     size_logical: (f32, f32),
-    wants_pointer: bool,
 ) -> Option<ResizeDirection> {
-    if wants_pointer || size_logical.0 <= 0.0 || size_logical.1 <= 0.0 {
+    if size_logical.0 <= 0.0 || size_logical.1 <= 0.0 {
         return None;
     }
     let (x, y) = pos_logical;
@@ -171,12 +170,14 @@ pub fn widget_resize_direction(
 pub fn widget_should_drag_window(
     pos_logical: (f32, f32),
     modifiers: Modifiers,
-    wants_pointer: bool,
+    hints: HostHints,
 ) -> bool {
-    if wants_pointer {
-        return false;
+    if modifiers.alt {
+        return true;
     }
-    modifiers.alt || (pos_logical.1 >= 0.0 && pos_logical.1 < WIDGET_DRAG_TOP_PX)
+    pos_logical.1 >= 0.0
+        && pos_logical.1 < WIDGET_DRAG_TOP_PX
+        && hints.cursor_shape == CursorShape::Default
 }
 
 fn named_to_thing_key(named: NamedKey) -> Option<ThingKey> {
@@ -296,7 +297,8 @@ pub fn translate_key(
         }
     }
 
-    let is_chord = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    let is_altgr = modifiers.ctrl && modifiers.alt && !modifiers.meta;
+    let is_chord = (modifiers.ctrl || modifiers.alt || modifiers.meta) && !is_altgr;
     let mut events = Vec::new();
     match key.logical_key {
         WinitKey::Character(s) => {
@@ -308,9 +310,17 @@ pub fn translate_key(
                 });
             }
             if !is_chord {
-                let text = key.text.unwrap_or(s.as_str());
-                if !text.is_empty() && !text.chars().all(char::is_control) {
-                    events.push(InputEvent::Text(text.to_owned()));
+                if is_altgr {
+                    if let Some(text) = key.text {
+                        if !text.is_empty() && !text.chars().any(char::is_control) {
+                            events.push(InputEvent::Text(text.to_owned()));
+                        }
+                    }
+                } else {
+                    let text = key.text.unwrap_or(s.as_str());
+                    if !text.is_empty() && !text.chars().all(char::is_control) {
+                        events.push(InputEvent::Text(text.to_owned()));
+                    }
                 }
             }
         }
@@ -322,9 +332,17 @@ pub fn translate_key(
                     repeat: key.repeat,
                 });
                 if *named == NamedKey::Space && !is_chord {
-                    let text = key.text.unwrap_or(" ");
-                    if !text.is_empty() {
-                        events.push(InputEvent::Text(text.to_owned()));
+                    if is_altgr {
+                        if let Some(text) = key.text {
+                            if !text.is_empty() && !text.chars().any(char::is_control) {
+                                events.push(InputEvent::Text(text.to_owned()));
+                            }
+                        }
+                    } else {
+                        let text = key.text.unwrap_or(" ");
+                        if !text.is_empty() {
+                            events.push(InputEvent::Text(text.to_owned()));
+                        }
                     }
                 }
             }
@@ -496,27 +514,101 @@ mod tests {
             })
         );
 
-        // Outer 6px edge returns ResizeDirection only when !wants_pointer
+        // Outer 6px edge returns ResizeDirection even when a full-window scroll root sets wants_pointer.
         assert_eq!(
-            widget_resize_direction((2.0, 2.0), (400.0, 300.0), true),
-            None
-        );
-        assert_eq!(
-            widget_resize_direction((2.0, 2.0), (400.0, 300.0), false),
+            widget_resize_direction((2.0, 2.0), (400.0, 300.0)),
             Some(ResizeDirection::NorthWest)
         );
         assert_eq!(
-            widget_resize_direction((396.0, 296.0), (400.0, 300.0), false),
+            widget_resize_direction((396.0, 296.0), (400.0, 300.0)),
             Some(ResizeDirection::SouthEast)
         );
         assert_eq!(
-            widget_resize_direction((200.0, 3.0), (400.0, 300.0), false),
+            widget_resize_direction((200.0, 3.0), (400.0, 300.0)),
             Some(ResizeDirection::North)
         );
         assert_eq!(
-            widget_resize_direction((200.0, 100.0), (400.0, 300.0), false),
+            widget_resize_direction((200.0, 100.0), (400.0, 300.0)),
             None
         );
+
+        let scroll_root_hints = HostHints {
+            wants_pointer: true,
+            wants_keyboard: false,
+            cursor_shape: CursorShape::Default,
+        };
+        let button_hints = HostHints {
+            wants_pointer: true,
+            wants_keyboard: false,
+            cursor_shape: CursorShape::Pointer,
+        };
+        assert!(widget_should_drag_window((200.0, 12.0), Modifiers::default(), scroll_root_hints));
+        assert!(!widget_should_drag_window((200.0, 12.0), Modifiers::default(), button_hints));
+        assert!(widget_should_drag_window(
+            (200.0, 150.0),
+            Modifiers { alt: true, ..Default::default() },
+            button_hints,
+        ));
+        assert!(!widget_should_drag_window((200.0, 150.0), Modifiers::default(), scroll_root_hints));
+    }
+
+    #[test]
+    fn altgr_chords_emit_text_while_ctrl_shortcuts_do_not() {
+        let altgr = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        for ch in ["@", "€", "{", "}"] {
+            let tr = translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Character(SmolStr::new(ch)),
+                    text: Some(ch),
+                    pressed: true,
+                    repeat: false,
+                },
+                altgr,
+                false,
+            );
+            assert!(tr.host_action.is_none());
+            assert_eq!(
+                tr.events,
+                vec![
+                    InputEvent::Key {
+                        key: ThingKey::Char(ch.chars().next().unwrap()),
+                        modifiers: altgr,
+                        repeat: false,
+                    },
+                    InputEvent::Text(ch.to_owned()),
+                ]
+            );
+        }
+
+        // Ctrl+Alt without printable text (or with control text) must NOT synthesize Text.
+        let ctrl_alt_none = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Character(SmolStr::new("f")),
+                text: None,
+                pressed: true,
+                repeat: false,
+            },
+            altgr,
+            false,
+        );
+        assert_eq!(ctrl_alt_none.events.len(), 1);
+
+        let ctrl_c = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Character(SmolStr::new("c")),
+                text: Some("\x03"),
+                pressed: true,
+                repeat: false,
+            },
+            Modifiers { ctrl: true, ..Default::default() },
+            false,
+        );
+        assert_eq!(ctrl_c.events.len(), 1);
+        assert!(matches!(ctrl_c.events[0], InputEvent::Key { .. }));
     }
 
     #[test]

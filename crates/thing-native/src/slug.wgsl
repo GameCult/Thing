@@ -123,7 +123,7 @@ fn sd_capsule(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 fn eval_clip_alpha(frag_xy: vec2<f32>, clip_idx_in: i32) -> f32 {
     var idx = clip_idx_in;
     var mask = 1.0;
-    for (var step = 0u; step < 32u; step = step + 1u) {
+    for (var step = 0u; step < 256u; step = step + 1u) {
         if (idx < 0) {
             break;
         }

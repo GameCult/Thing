@@ -88,22 +88,23 @@ fn demo_tile_data_uri() -> String {
 }
 
 pub fn register_fonts(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<(), String> {
-    if !font_paths.is_empty() {
+    let title_font_id = if !font_paths.is_empty() {
         for path in font_paths {
             let bytes = std::fs::read(path)
                 .map_err(|e| format!("failed to read font {}: {e}", path.display()))?;
             host.register_font(bytes, 400.0, 100.0, 0.0)?;
         }
-        return Ok(());
-    }
-
-    host.register_font(EMBEDDED_UI_FONT.to_vec(), 400.0, 100.0, 0.0)?;
-    host.register_font(EMBEDDED_UI_FONT.to_vec(), 700.0, 87.5, 0.0)?;
-    host.register_font(EMBEDDED_MONO_FONT.to_vec(), 400.0, 100.0, 0.0)?;
+        if font_paths.len() > 1 { 1 } else { 0 }
+    } else {
+        host.register_font(EMBEDDED_UI_FONT.to_vec(), 400.0, 100.0, 0.0)?;
+        host.register_font(EMBEDDED_UI_FONT.to_vec(), 700.0, 87.5, 0.0)?;
+        host.register_font(EMBEDDED_MONO_FONT.to_vec(), 400.0, 100.0, 0.0)?;
+        1
+    };
 
     let mut theme = Theme::std();
     if let Some(title) = theme.text.get_mut("title") {
-        title.font = Some(thing_core::layout::FontId(1));
+        title.font = Some(thing_core::layout::FontId(title_font_id));
     }
     theme.colors.insert(
         "thing.surface".into(),
@@ -366,5 +367,59 @@ mod tests {
         assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Polygon { .. })));
         assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Polyline { .. })));
         assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Embed { .. })));
+    }
+
+    #[test]
+    fn register_fonts_with_override_keeps_title_font_and_translucent_surface() {
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let dir = std::env::temp_dir().join(format!("thing_native_font_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let font_path = dir.join("ui.ttf");
+        std::fs::write(&font_path, EMBEDDED_UI_FONT).unwrap();
+
+        register_fonts(&mut host, &[font_path]).unwrap();
+        assert_eq!(
+            host.theme().text.get("title").and_then(|s| s.font),
+            Some(thing_core::layout::FontId(0))
+        );
+        assert_eq!(
+            host.theme().colors.get("thing.surface").map(|c| c.a),
+            Some(0xd8)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn widget_edges_and_drag_work_over_scroll_root() {
+        use thing_core::input::{CursorShape, Modifiers};
+        use winit::window::ResizeDirection;
+
+        use crate::input::{widget_resize_direction, widget_should_drag_window};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let _demo = install_demo(&mut host, &[]).expect("install demo");
+        // Small viewport forces root Overflow::Scroll to overflow (max_scroll > 0 -> wants_pointer = true).
+        host.frame(1_767_225_600_000, 640.0, 320.0, 1.0).unwrap();
+
+        let edge_hints = host.host_hints(Some((2.0, 160.0)));
+        assert!(edge_hints.wants_pointer);
+        assert_eq!(
+            widget_resize_direction((2.0, 160.0), (640.0, 320.0)),
+            Some(ResizeDirection::West)
+        );
+
+        let top_hints = host.host_hints(Some((320.0, 8.0)));
+        assert!(top_hints.wants_pointer);
+        assert_eq!(top_hints.cursor_shape, CursorShape::Default);
+        assert!(widget_should_drag_window((320.0, 8.0), Modifiers::default(), top_hints));
+
+        let body_hints = host.host_hints(Some((100.0, 150.0)));
+        assert!(body_hints.wants_pointer);
+        assert!(!widget_should_drag_window((100.0, 150.0), Modifiers::default(), body_hints));
+        assert!(widget_should_drag_window(
+            (100.0, 150.0),
+            Modifiers { alt: true, ..Default::default() },
+            body_hints,
+        ));
     }
 }

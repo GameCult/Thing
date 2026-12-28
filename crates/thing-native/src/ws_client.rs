@@ -2,22 +2,26 @@
 //! (zero `tokio`/async runtime, zero TLS over WireGuard).
 
 use std::io;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use thing_contract::wire::ws::MAX_FRAME_BYTES;
-use tungstenite::client::connect_with_config;
+use tungstenite::client::{IntoClientRequest, client_with_config};
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WsError, Message};
+use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 use winit::event_loop::EventLoopProxy;
 
 pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+pub const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_millis(150);
+pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(200);
+pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +70,7 @@ pub fn ws_config() -> WebSocketConfig {
 pub struct WsHandle {
     shutdown: Arc<AtomicBool>,
     reconnect: Arc<AtomicBool>,
+    wake_cv: Arc<(Mutex<()>, Condvar)>,
     outbound_tx: Sender<Vec<u8>>,
     join: Option<JoinHandle<()>>,
 }
@@ -77,18 +82,21 @@ impl WsHandle {
         }
         let shutdown = Arc::new(AtomicBool::new(false));
         let reconnect = Arc::new(AtomicBool::new(false));
+        let wake_cv = Arc::new((Mutex::new(()), Condvar::new()));
         let (outbound_tx, outbound_rx) = mpsc::channel::<Vec<u8>>();
 
         let s_flag = shutdown.clone();
         let r_flag = reconnect.clone();
+        let cv = wake_cv.clone();
         let join = thread::Builder::new()
             .name("thing-native-ws".into())
-            .spawn(move || run_ws_loop(&url, &s_flag, &r_flag, outbound_rx, wake))
+            .spawn(move || run_ws_loop(&url, &s_flag, &r_flag, &cv, outbound_rx, wake))
             .map_err(|e| format!("failed to spawn WS thread: {e}"))?;
 
         Ok(Self {
             shutdown,
             reconnect,
+            wake_cv,
             outbound_tx,
             join: Some(join),
         })
@@ -100,10 +108,12 @@ impl WsHandle {
 
     pub fn request_reconnect(&self) {
         self.reconnect.store(true, Ordering::Release);
+        self.wake_cv.1.notify_all();
     }
 
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        self.wake_cv.1.notify_all();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -120,25 +130,116 @@ fn sleep_interruptible(
     dur: Duration,
     shutdown: &AtomicBool,
     reconnect: &AtomicBool,
+    wake_cv: &(Mutex<()>, Condvar),
 ) -> bool {
     let deadline = Instant::now() + dur;
-    while Instant::now() < deadline {
+    let mut guard = wake_cv.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
         if shutdown.load(Ordering::Acquire) {
             return false;
         }
         if reconnect.swap(false, Ordering::AcqRel) {
             return true;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        thread::sleep(remaining.min(Duration::from_millis(50)));
+        let now = Instant::now();
+        if now >= deadline {
+            return !shutdown.load(Ordering::Acquire);
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let (g, _) = wake_cv
+            .1
+            .wait_timeout(guard, remaining)
+            .unwrap_or_else(|e| e.into_inner());
+        guard = g;
     }
-    !shutdown.load(Ordering::Acquire)
+}
+
+fn connect_ws_interruptible(
+    url: &str,
+    config: WebSocketConfig,
+    shutdown: &AtomicBool,
+    reconnect: &AtomicBool,
+) -> Result<WebSocket<TcpStream>, String> {
+    let req = url
+        .into_client_request()
+        .map_err(|e| format!("invalid ws request: {e}"))?;
+    let host = req
+        .uri()
+        .host()
+        .ok_or_else(|| "missing host in ws:// URL".to_owned())?;
+    let port = req.uri().port_u16().unwrap_or(80);
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {host}:{port} failed: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("no socket addresses resolved for {host}:{port}"));
+    }
+
+    let mut tcp = None;
+    let mut last_err = None;
+    for addr in addrs {
+        if shutdown.load(Ordering::Acquire) {
+            return Err("shutdown requested".into());
+        }
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        format!(
+            "TCP connect timed out/failed: {}",
+            last_err.map_or_else(|| "unknown error".into(), |e| e.to_string())
+        )
+    })?;
+
+    tcp.set_read_timeout(Some(HANDSHAKE_IO_TIMEOUT))
+        .map_err(|e| format!("set handshake read timeout failed: {e}"))?;
+    tcp.set_write_timeout(Some(HANDSHAKE_IO_TIMEOUT))
+        .map_err(|e| format!("set handshake write timeout failed: {e}"))?;
+
+    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
+    let mut res = client_with_config(req, tcp, Some(config));
+    loop {
+        match res {
+            Ok((ws, _resp)) => {
+                let stream = ws.get_ref();
+                if let Err(err) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
+                    log::warn!("failed to set WS read timeout: {err}");
+                }
+                if let Err(err) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
+                    log::warn!("failed to set WS write timeout: {err}");
+                }
+                return Ok(ws);
+            }
+            Err(HandshakeError::Interrupted(mid)) => {
+                if shutdown.load(Ordering::Acquire) {
+                    return Err("shutdown requested during handshake".into());
+                }
+                if reconnect.swap(false, Ordering::AcqRel) {
+                    return Err("reconnect requested during handshake".into());
+                }
+                if Instant::now() >= deadline {
+                    return Err("WS handshake timed out".into());
+                }
+                res = mid.handshake();
+            }
+            Err(HandshakeError::Failure(err)) => {
+                return Err(format!("WS handshake failed: {err}"));
+            }
+        }
+    }
 }
 
 fn run_ws_loop<W: EventWake>(
     url: &str,
     shutdown: &AtomicBool,
     reconnect: &AtomicBool,
+    wake_cv: &(Mutex<()>, Condvar),
     outbound_rx: Receiver<Vec<u8>>,
     wake: W,
 ) {
@@ -147,13 +248,8 @@ fn run_ws_loop<W: EventWake>(
 
     while !shutdown.load(Ordering::Acquire) {
         reconnect.store(false, Ordering::Release);
-        match connect_with_config(url, Some(config), 4) {
-            Ok((mut ws, _resp)) => {
-                if let MaybeTlsStream::Plain(tcp) = ws.get_ref() {
-                    if let Err(err) = tcp.set_read_timeout(Some(READ_TIMEOUT)) {
-                        log::warn!("failed to set WS read timeout: {err}");
-                    }
-                }
+        match connect_ws_interruptible(url, config, shutdown, reconnect) {
+            Ok(mut ws) => {
                 backoff = INITIAL_BACKOFF;
                 if !wake.wake(NativeEvent::WsConnected) {
                     break;
@@ -164,6 +260,9 @@ fn run_ws_loop<W: EventWake>(
 
                 loop {
                     if shutdown.load(Ordering::Acquire) {
+                        let _ = ws
+                            .get_ref()
+                            .set_write_timeout(Some(Duration::from_millis(100)));
                         let _ = ws.close(None);
                         let _ = ws.flush();
                         return;
@@ -247,7 +346,7 @@ fn run_ws_loop<W: EventWake>(
             }
         }
 
-        if !sleep_interruptible(backoff, shutdown, reconnect) {
+        if !sleep_interruptible(backoff, shutdown, reconnect, wake_cv) {
             break;
         }
         backoff = next_backoff(backoff);
@@ -289,9 +388,10 @@ mod tests {
 
         let shutdown = AtomicBool::new(false);
         let reconnect = AtomicBool::new(true);
-        assert!(sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect));
+        let wake_cv = (Mutex::new(()), Condvar::new());
+        assert!(sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect, &wake_cv));
         shutdown.store(true, Ordering::Release);
-        assert!(!sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect));
+        assert!(!sleep_interruptible(Duration::from_secs(5), &shutdown, &reconnect, &wake_cv));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -353,5 +453,33 @@ mod tests {
 
         server.join().unwrap();
         handle.shutdown();
+    }
+
+    #[test]
+    fn stalled_handshake_shutdown_exits_under_500ms() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+
+        // Accept TCP and intentionally never reply to HTTP 101 upgrade.
+        let stall_server = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = accepted_tx.send(stream);
+            }
+        });
+
+        let (wake_tx, _wake_rx) = mpsc::channel();
+        let mut handle = WsHandle::spawn(format!("ws://{addr}/ws"), wake_tx).unwrap();
+        let _held_stream = accepted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(50));
+
+        let t0 = Instant::now();
+        handle.shutdown();
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "WsHandle::shutdown blocked for {elapsed:?} on stalled handshake"
+        );
+        let _ = stall_server.join();
     }
 }

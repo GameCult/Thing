@@ -16,10 +16,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::cli::CliOptions;
-use crate::commands::confirm_bar_commands;
+use crate::commands::{confirm_bar_commands, confirm_bar_contains};
 use crate::demo::{self, DemoState};
 use crate::gpu::{GpuWindowState, SurfaceFrameOutcome};
-use crate::host::NativeHost;
+use crate::host::{NativeFrame, NativeHost};
 use crate::input::{
     HostAction, KeyInput, cursor_shape_to_winit, physical_to_logical, resize_direction_to_cursor,
     translate_ime, translate_key, translate_modifiers, translate_mouse_button, translate_wheel,
@@ -34,11 +34,39 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn plan_control_flow(
+    now: i64,
+    next_wake: &mut Option<Timestamp>,
+    dirty: &mut bool,
+) -> (bool, Option<Duration>) {
+    if let Some(wake) = *next_wake {
+        if now >= wake.0 {
+            *dirty = true;
+            *next_wake = None;
+        }
+    }
+    let request_redraw = std::mem::take(dirty);
+    let wait_until = next_wake.map(|wake| Duration::from_millis((wake.0 - now).max(1) as u64));
+    (request_redraw, wait_until)
+}
+
+fn merge_demo_followup(first: NativeFrame, updated: NativeFrame) -> NativeFrame {
+    let mut merged = updated;
+    let mut effects = first.effects;
+    effects.extend(std::mem::take(&mut merged.effects));
+    merged.effects = effects;
+    merged.clipboard = merged.clipboard.take().or(first.clipboard);
+    merged
+}
+
 pub fn run(opts: CliOptions) -> Result<()> {
     let event_loop = EventLoop::<NativeEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let mut app = NativeApp::new(opts, proxy);
     event_loop.run_app(&mut app)?;
+    if let Some(err) = app.fatal_error.take() {
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -61,6 +89,7 @@ struct NativeApp {
     is_confirming: bool,
     next_wake: Option<Timestamp>,
     dirty: bool,
+    fatal_error: Option<anyhow::Error>,
 }
 
 impl NativeApp {
@@ -86,7 +115,22 @@ impl NativeApp {
             is_confirming: false,
             next_wake: None,
             dirty: true,
+            fatal_error: None,
         }
+    }
+
+    fn reset_session_state(&mut self) {
+        self.host.reset_store();
+        self.is_confirming = false;
+        self.next_wake = None;
+        self.last_hints = HostHints::default();
+        if self.ime_allowed {
+            self.ime_allowed = false;
+            if let Some(window) = &self.window {
+                window.set_ime_allowed(false);
+            }
+        }
+        self.dirty = true;
     }
 
     fn logical_size(&self, window: &Window) -> (f32, f32) {
@@ -102,19 +146,25 @@ impl NativeApp {
         )
     }
 
-    fn update_cursor(&self, window: &Window) {
+    fn update_cursor(&self, window: &Window, hints: HostHints) {
+        let size = self.logical_size(window);
         if self.opts.widget {
             if let Some(pos) = self.cursor_logical {
-                let size = self.logical_size(window);
-                if let Some(dir) =
-                    widget_resize_direction(pos, size, self.last_hints.wants_pointer)
-                {
+                if let Some(dir) = widget_resize_direction(pos, size) {
                     window.set_cursor(resize_direction_to_cursor(dir));
                     return;
                 }
             }
         }
-        window.set_cursor(cursor_shape_to_winit(self.last_hints.cursor_shape));
+        if self.is_confirming {
+            if let Some(pos) = self.cursor_logical {
+                if confirm_bar_contains(pos, size) {
+                    window.set_cursor(winit::window::CursorIcon::Default);
+                    return;
+                }
+            }
+        }
+        window.set_cursor(cursor_shape_to_winit(hints.cursor_shape));
     }
 
     fn init_session(&mut self) -> Result<()> {
@@ -175,6 +225,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             Ok(w) => Arc::new(w),
             Err(err) => {
                 log::error!("failed to create window: {err}");
+                self.fatal_error = Some(anyhow::anyhow!("failed to create window: {err}"));
                 event_loop.exit();
                 return;
             }
@@ -188,10 +239,11 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         }
 
         self.scale_factor = window.scale_factor();
-        match GpuWindowState::new(window.clone(), transparent) {
+        match GpuWindowState::new(window.clone(), transparent, self.opts.asset_dir.clone()) {
             Ok(gpu) => self.gpu = Some(gpu),
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
+                self.fatal_error = Some(err.context("initialize GPU renderer"));
                 event_loop.exit();
                 return;
             }
@@ -199,6 +251,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
 
         if let Err(err) = self.init_session() {
             log::error!("failed to initialize host session: {err}");
+            self.fatal_error = Some(err.context("initialize host session"));
             event_loop.exit();
             return;
         }
@@ -210,8 +263,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: NativeEvent) {
         match event {
             NativeEvent::WsConnected => {
-                self.host.reset_store();
-                self.dirty = true;
+                self.reset_session_state();
             }
             NativeEvent::WsFrame(bytes) => match self.host.apply_ws_frame(&bytes) {
                 Ok(mutated) => {
@@ -264,7 +316,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
                 self.cursor_logical = Some(logical);
-                self.update_cursor(&window);
+                let hints = self.host.host_hints(Some(logical));
+                self.last_hints = hints;
+                self.update_cursor(&window, hints);
                 self.host.push_event(InputEvent::PointerMove {
                     at: logical,
                     modifiers: self.modifiers,
@@ -273,22 +327,23 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
+                let size = self.logical_size(&window);
                 if self.opts.widget
                     && state == ElementState::Pressed
                     && button == MouseButton::Left
                 {
-                    let size = self.logical_size(&window);
-                    if let Some(dir) =
-                        widget_resize_direction(pos, size, self.last_hints.wants_pointer)
-                    {
+                    if let Some(dir) = widget_resize_direction(pos, size) {
                         let _ = window.drag_resize_window(dir);
                         return;
                     }
-                    if widget_should_drag_window(pos, self.modifiers, self.last_hints.wants_pointer)
-                    {
+                    let hints = self.host.host_hints(Some(pos));
+                    if widget_should_drag_window(pos, self.modifiers, hints) {
                         let _ = window.drag_window();
                         return;
                     }
+                }
+                if self.is_confirming && confirm_bar_contains(pos, size) {
+                    return;
                 }
                 if let Some(btn) = translate_mouse_button(button) {
                     let ev = match state {
@@ -343,13 +398,12 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                         if let Some(ws) = &self.ws {
                             ws.request_reconnect();
                         } else {
-                            self.host.reset_store();
+                            self.reset_session_state();
                             if let Ok(demo_state) =
                                 demo::install_demo(&mut self.host, &self.opts.fonts)
                             {
                                 self.demo = Some(demo_state);
                             }
-                            self.dirty = true;
                         }
                     }
                     Some(HostAction::Paste) => {
@@ -395,6 +449,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     Ok(f) => f,
                     Err(err) => {
                         log::error!("Core::frame error: {err}");
+                        self.next_wake = None;
                         return;
                     }
                 };
@@ -402,15 +457,15 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     if !frame.outbound_frames.is_empty() {
                         demo.process_outbound(&mut self.host, &frame.outbound_frames);
                         if let Ok(updated) = self.host.frame(now_ms(), lw, lh, scale) {
-                            frame = updated;
+                            frame = merge_demo_followup(frame, updated);
                         }
                     }
                 }
 
-                self.last_hints = frame.hints;
+                self.last_hints = self.host.host_hints(self.cursor_logical);
                 self.is_confirming = frame.confirming.is_some();
                 self.next_wake = frame.next_wake;
-                self.update_cursor(&window);
+                self.update_cursor(&window, self.last_hints);
 
                 let wants_ime = frame.ime.is_some();
                 if wants_ime != self.ime_allowed {
@@ -459,6 +514,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                         }
                         SurfaceFrameOutcome::Fatal(msg) => {
                             log::error!("fatal GPU surface error: {msg}");
+                            self.fatal_error = Some(anyhow::anyhow!("fatal GPU surface error: {msg}"));
                             event_loop.exit();
                         }
                     }
@@ -469,24 +525,16 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let now = now_ms();
-        if let Some(wake) = self.next_wake {
-            if now >= wake.0 {
-                self.dirty = true;
-            }
-        }
-        if self.dirty {
-            self.dirty = false;
+        let (request_redraw, wait_until) =
+            plan_control_flow(now_ms(), &mut self.next_wake, &mut self.dirty);
+        if request_redraw {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
         }
-        match self.next_wake {
-            Some(wake) => {
-                let remaining_ms = (wake.0 - now).max(0) as u64;
-                event_loop.set_control_flow(ControlFlow::WaitUntil(
-                    Instant::now() + Duration::from_millis(remaining_ms),
-                ));
+        match wait_until {
+            Some(dur) => {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + dur));
             }
             None => {
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -499,5 +547,69 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         if let Some(mut ws) = self.ws.take() {
             ws.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use thing_core::input::HostHints;
+
+    #[test]
+    fn control_flow_clears_past_next_wake_without_zero_ms_spin() {
+        let mut wake = Some(Timestamp(1000));
+        let mut dirty = false;
+        // Expired wake triggers one redraw, clears next_wake, and returns Wait (None).
+        let (redraw, wait) = plan_control_flow(1050, &mut wake, &mut dirty);
+        assert!(redraw);
+        assert!(wait.is_none());
+        assert!(wake.is_none());
+        assert!(!dirty);
+
+        // Next idle iteration with no redraw stays in Wait.
+        let (redraw2, wait2) = plan_control_flow(1050, &mut wake, &mut dirty);
+        assert!(!redraw2);
+        assert!(wait2.is_none());
+
+        // Future wake preserves WaitUntil >= 1ms.
+        let mut future_wake = Some(Timestamp(2000));
+        let (redraw3, wait3) = plan_control_flow(1500, &mut future_wake, &mut dirty);
+        assert!(!redraw3);
+        assert_eq!(wait3, Some(Duration::from_millis(500)));
+        assert_eq!(future_wake, Some(Timestamp(2000)));
+    }
+
+    #[test]
+    fn merge_demo_followup_preserves_first_frame_clipboard_and_effects() {
+        let first = NativeFrame {
+            commands: Vec::new(),
+            diagnostics: Vec::new(),
+            next_wake: None,
+            outbound_frames: Vec::new(),
+            effects: vec![HostEffect::OpenSurface {
+                key: "thing:surface:ygg.demo.one".into(),
+            }],
+            ime: None,
+            clipboard: Some("copied-token".into()),
+            hints: HostHints::default(),
+            confirming: None,
+        };
+        let second = NativeFrame {
+            commands: Vec::new(),
+            diagnostics: Vec::new(),
+            next_wake: Some(Timestamp(5000)),
+            outbound_frames: Vec::new(),
+            effects: vec![HostEffect::OpenSurface {
+                key: "thing:surface:ygg.demo.two".into(),
+            }],
+            ime: None,
+            clipboard: None,
+            hints: HostHints::default(),
+            confirming: None,
+        };
+        let merged = merge_demo_followup(first, second);
+        assert_eq!(merged.clipboard.as_deref(), Some("copied-token"));
+        assert_eq!(merged.effects.len(), 2);
+        assert_eq!(merged.next_wake, Some(Timestamp(5000)));
     }
 }

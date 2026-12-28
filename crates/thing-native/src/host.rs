@@ -4,6 +4,7 @@
 //! admission live here with zero windowing or GPU handles, so headless tests and mutation testing
 //! exercise the full admission and frame pipeline directly.
 
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +16,7 @@ use thing_core::command::{Confirming, HostEffect, Resume};
 use thing_core::diagnostic::Diagnostic;
 use thing_core::input::{HostHints, ImeRequest, InputEvent};
 use thing_core::layout::{Constraint, FontId, Leaf, Measure, Metrics, TextLayout, TextRequest};
-use thing_core::port::{Address, IdSource, Record};
+use thing_core::port::{Address, IdSource, Lookup, Record, StatePort};
 use thing_core::render::RenderCommand;
 use thing_core::text::PixelMeasure;
 use thing_core::theme::Theme;
@@ -135,6 +136,12 @@ fn verify_contract_record(provider_id: &str, record_key: &str, record: &Record) 
             Ok(())
         }
         Record::Result(doc) => {
+            if provider_id.is_empty() {
+                return Err("result frame provider_id cannot be empty".into());
+            }
+            if doc.invocation_id().is_empty() {
+                return Err("result invocation_id cannot be empty".into());
+            }
             if doc.record_key() != record_key {
                 return Err(format!(
                     "result record_key {:?} does not match frame key {:?}",
@@ -170,6 +177,10 @@ pub struct NativeHost {
     store: RecordStore,
     ids: SeqIds,
     pending: Vec<InputEvent>,
+    window_focused: bool,
+    drawn_once: bool,
+    needs_focus_sync: bool,
+    issued_invocations: HashMap<String, String>,
     outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
 }
 
@@ -192,8 +203,16 @@ impl NativeHost {
             store: RecordStore::new(),
             ids: SeqIds::default(),
             pending: Vec::new(),
+            window_focused: true,
+            drawn_once: false,
+            needs_focus_sync: false,
+            issued_invocations: HashMap::new(),
             outbound_tx: None,
         }
+    }
+
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
     }
 
     pub fn set_outbound_sender(&mut self, tx: Option<mpsc::Sender<Vec<u8>>>) {
@@ -260,10 +279,26 @@ impl NativeHost {
                     schema: SchemaId::new(&schema_name),
                     key: RecordKey::new(&record_key),
                 };
-                self.store.admit_contract(address, payload, &stored_at, |record| {
-                    verify_contract_record(&provider_id, &record_key, record)
+                let issued_invocations = &self.issued_invocations;
+                self.store.admit_contract(address.clone(), payload, &stored_at, |record| {
+                    verify_contract_record(&provider_id, &record_key, record)?;
+                    if let Record::Result(doc) = record {
+                        let expected = issued_invocations.get(doc.invocation_id()).ok_or_else(|| {
+                            format!(
+                                "result for unknown or unissued invocation {:?}",
+                                doc.invocation_id()
+                            )
+                        })?;
+                        if expected != &provider_id {
+                            return Err(format!(
+                                "result provider {:?} does not match invocation provider {:?}",
+                                provider_id, expected
+                            ));
+                        }
+                    }
+                    Ok(())
                 });
-                Ok(true)
+                Ok(matches!(self.store.read(&address), Lookup::Present(_)))
             }
             ws::Frame::AdmitState {
                 provider_id,
@@ -325,7 +360,10 @@ impl NativeHost {
         core.set_theme(self.theme.clone());
         self.core = core;
         self.store = RecordStore::new();
+        self.issued_invocations.clear();
         self.pending.clear();
+        self.drawn_once = false;
+        self.needs_focus_sync = !self.window_focused;
     }
 
     pub fn show_surface_key(&mut self, key: &str) -> Result<(), String> {
@@ -338,14 +376,22 @@ impl NativeHost {
 
     pub fn clear_surface(&mut self) {
         self.core.clear_surface();
+        self.drawn_once = false;
+        self.needs_focus_sync = !self.window_focused;
     }
 
     pub fn push_event(&mut self, event: InputEvent) {
+        if let InputEvent::Focus(focused) = event {
+            self.window_focused = focused;
+            self.needs_focus_sync = !self.drawn_once;
+        }
         self.pending.push(event);
     }
 
     pub fn push_events(&mut self, events: impl IntoIterator<Item = InputEvent>) {
-        self.pending.extend(events);
+        for event in events {
+            self.push_event(event);
+        }
     }
 
     pub fn confirm(&mut self, accept: bool, now_ms: i64) {
@@ -394,7 +440,11 @@ impl NativeHost {
         {
             return Err("viewport and scale must be finite and positive".into());
         }
-        let events = std::mem::take(&mut self.pending);
+        let had_drawn = self.drawn_once;
+        let mut events = std::mem::take(&mut self.pending);
+        if self.needs_focus_sync {
+            events.insert(0, InputEvent::Focus(self.window_focused));
+        }
         let output = self.core.frame(
             FrameInput {
                 now: Timestamp(now_ms),
@@ -407,6 +457,12 @@ impl NativeHost {
                 ids: &mut self.ids,
             },
         );
+        if had_drawn {
+            self.needs_focus_sync = false;
+        }
+        if !output.commands.is_empty() {
+            self.drawn_once = true;
+        }
         let hints = self.core.host_hints(None);
         let confirming = self.confirming();
 
@@ -415,6 +471,11 @@ impl NativeHost {
             let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
                 format!("outbound invocation surface key {:?} has no provider", inv.surface_key)
             })?;
+            if self.issued_invocations.len() >= 4096 {
+                self.issued_invocations.clear();
+            }
+            self.issued_invocations
+                .insert(inv.invocation_id.clone(), provider.to_string());
             let (_, payload) = wire::encode_invocation(inv)
                 .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
             let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
@@ -447,7 +508,7 @@ impl NativeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cultcache_rs::SchemaCatalogMember;
+    use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
     use thing_contract::{
         BoxNode, ButtonNode, CommandDecl, CommandId, CommandInvocation, Node, NodeCommon, NodeId,
         Paint, Role, Segment, SurfaceDocument, Version,
@@ -523,7 +584,7 @@ mod tests {
             payload: payload.clone(),
         })
         .unwrap();
-        assert!(host.apply_ws_frame(&spoofed_provider).unwrap());
+        assert!(!host.apply_ws_frame(&spoofed_provider).unwrap());
         host.apply_ws_frame(
             &ws::encode(&ws::Frame::MountSurface {
                 provider_id: "evil.provider".into(),
@@ -544,7 +605,7 @@ mod tests {
             payload: payload.clone(),
         })
         .unwrap();
-        assert!(host.apply_ws_frame(&spoofed_key).unwrap());
+        assert!(!host.apply_ws_frame(&spoofed_key).unwrap());
         host.show_surface_key("thing:surface:ygg.dash.other").unwrap();
         let f_bad_key = host.frame(1_767_225_600_005, 400.0, 200.0, 1.0).unwrap();
         assert!(f_bad_key.commands.is_empty());
@@ -808,5 +869,168 @@ mod tests {
         let f_cleared = host.frame(150, 400.0, 200.0, 1.0).unwrap();
         assert!(f_cleared.commands.is_empty());
         host.reset_store();
+    }
+
+    #[test]
+    fn reset_store_preserves_unfocused_window_state_and_refuses_spoofed_result() {
+        use thing_contract::{
+            CommandResult, InputKind, TextInputNode, wire::encode_result,
+        };
+        use thing_core::input::Key as ThingKey;
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let input_surface = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("input").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Input".into(),
+            commands: vec![CommandDecl {
+                id: CommandId::new("run"),
+                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: build::style(),
+                paint: Paint {
+                    background: None,
+                    border: None,
+                    radius: 0.0,
+                },
+                role: Role::Region,
+                children: vec![
+                    Node::TextInput(TextInputNode {
+                        common: NodeCommon {
+                            id: NodeId::new("ti"),
+                            visible: build::lit_bool(true),
+                            a11y_label: None,
+                        },
+                        multiline: false,
+                        input_kind: InputKind::Text,
+                        placeholder: build::lit_text("type"),
+                        initial: build::lit_text(""),
+                        submit: build::command("run"),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: NodeCommon {
+                            id: NodeId::new("go"),
+                            visible: build::lit_bool(true),
+                            a11y_label: None,
+                        },
+                        content: vec![build::text("go-label", "Go")],
+                        on_activate: build::command("run"),
+                        enabled: build::lit_bool(true),
+                    }),
+                ],
+            }),
+        };
+        let (surf_key, surf_payload) = wire::encode_surface(&input_surface).unwrap();
+        let admit_surf = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: surf_key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: surf_payload,
+        })
+        .unwrap();
+        let mount_surf = ws::encode(&ws::Frame::MountSurface {
+            provider_id: "ygg.dash".into(),
+            surface_key: surf_key,
+        })
+        .unwrap();
+
+        assert!(host.apply_ws_frame(&admit_surf).unwrap());
+        assert!(host.apply_ws_frame(&mount_surf).unwrap());
+        host.frame(80, 400.0, 200.0, 1.0).unwrap();
+        host.push_event(InputEvent::Focus(true));
+        host.push_event(InputEvent::Key {
+            key: ThingKey::Tab,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        let f_focused = host.frame(90, 400.0, 200.0, 1.0).unwrap();
+        assert!(f_focused.ime.is_some(), "focused TextInput must request IME");
+
+        host.push_event(InputEvent::Focus(false));
+        let f_before = host.frame(100, 400.0, 200.0, 1.0).unwrap();
+        assert!(f_before.ime.is_none(), "unfocused window must not request IME");
+
+        // After reset_store() + remount + Tab without re-sending Focus(false), IME must stay off.
+        host.reset_store();
+        assert!(!host.window_focused());
+        assert!(host.apply_ws_frame(&admit_surf).unwrap());
+        assert!(host.apply_ws_frame(&mount_surf).unwrap());
+        host.frame(105, 400.0, 200.0, 1.0).unwrap();
+        host.push_event(InputEvent::Key {
+            key: ThingKey::Tab,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        let f_after = host.frame(110, 400.0, 200.0, 1.0).unwrap();
+        assert!(
+            f_after.ime.is_none(),
+            "reset_store must re-apply tracked Focus(false) so ime_some remains false"
+        );
+
+        // Spoofed CommandResult from evil.provider must be refused (Ok(false)) both when
+        // invocation_id is unknown and when it belongs to ygg.dash.
+        let fake_inv = build::invocation();
+        let fake_res = CommandResult::completed(&fake_inv, thing_contract::Seq::FIRST, None, false, None);
+        let (res_key, res_payload) = encode_result(&fake_res).unwrap();
+        let spoof_res_frame = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "evil.provider".into(),
+            schema_name: CommandResult::SCHEMA_NAME.into(),
+            record_key: res_key,
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: res_payload,
+        })
+        .unwrap();
+        assert!(!host.apply_ws_frame(&spoof_res_frame).unwrap());
+
+        // Real invocation issued to ygg.dash, answered by evil.provider, must also be refused.
+        host.push_event(InputEvent::Focus(true));
+        host.frame(120, 400.0, 200.0, 1.0).unwrap();
+        host.resume(
+            &Resume {
+                surface_key: "thing:surface:ygg.dash.input".into(),
+                command: CommandId::new("run"),
+                source: NodeId::new("go"),
+                items: vec![],
+            },
+            125,
+        );
+        let f_inv = host.frame(130, 400.0, 200.0, 1.0).unwrap();
+        let real_inv = match ws::decode(&f_inv.outbound_frames[0]).unwrap() {
+            ws::Frame::CommandInvocation { payload, .. } => wire::decode_invocation(&payload).unwrap(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let real_res = CommandResult::completed(&real_inv, thing_contract::Seq::FIRST, None, false, None);
+        let (real_key, real_payload) = encode_result(&real_res).unwrap();
+        let evil_reply = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "evil.provider".into(),
+            schema_name: CommandResult::SCHEMA_NAME.into(),
+            record_key: real_key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: real_payload.clone(),
+        })
+        .unwrap();
+        assert!(!host.apply_ws_frame(&evil_reply).unwrap());
+
+        let valid_reply = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: CommandResult::SCHEMA_NAME.into(),
+            record_key: real_key,
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: real_payload,
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame(&valid_reply).unwrap());
     }
 }
