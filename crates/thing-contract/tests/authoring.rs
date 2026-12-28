@@ -1819,8 +1819,7 @@ fn bento_and_card_span_authoring_emit_dense_grid_slots() {
         });
     });
 
-    let Node::Box(root) = &surface.document().root else { panic!("root Box") };
-    let Node::Box(row) = &root.children[0] else { panic!("row Box") };
+    let Node::Box(row) = &surface.document().root else { panic!("row Box") };
     let Node::Box(bento) = &row.children[1] else { panic!("bento Box") };
     assert_eq!(bento.style.display, thing_contract::Display::Grid);
     assert_eq!(bento.style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
