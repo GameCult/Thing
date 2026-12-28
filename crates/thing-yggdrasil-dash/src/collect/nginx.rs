@@ -55,10 +55,6 @@ impl BoundedMap {
         self.counts.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.counts.is_empty()
-    }
-
     pub fn get(&self, key: &str) -> u64 {
         self.counts.get(key).copied().unwrap_or(0)
     }
@@ -694,9 +690,11 @@ mod tests {
         let log_path = dir.join("access.log");
         let geoip = GeoIpLookup::open(None, None);
 
-        // 1) Standard combined + leading-$host combined + IPv6 + /forge/ split + partial trailing line
+        // 1) Standard combined + leading-$host combined + IPv6 + /forge/ split + 3xx/4xx/5xx + "-" bytes + partial trailing line
         let line1 = "203.0.113.9 - - [28/Dec/2026:20:00:00 +0000] \"GET /index.html HTTP/1.1\" 200 512 \"https://example.org/foo\" \"Mozilla/5.0\"\n";
-        let line2 = "eureka.gamecult.org 2001:db8::42 - - [28/Dec/2026:20:00:10 +0000] \"GET /forge/GameCult/Eve/pulls?state=open HTTP/2.0\" 200 2048 \"-\" \"git/2.43\"\n";
+        let line2 = "eureka.gamecult.org 2001:db8::42 - - [28/Dec/2026:20:00:10 +0000] \"GET /forge/GameCult/Eve/pulls?state=open HTTP/2.0\" 301 - \"-\" \"git/2.43\"\n";
+        let line3 = "erycina.org 10.77.0.5 - - [28/Dec/2026:20:00:12 +0000] \"GET /missing HTTP/1.1\" 404 64 \"-\" \"curl\"\n";
+        let line4 = "erycina.org 192.168.1.9 - - [28/Dec/2026:20:00:14 +0000] \"POST /err HTTP/1.1\" 502 32 \"http://news.ycombinator.com/item\" \"curl\"\n";
         let partial = "erycina.org 10.77.0.5 - - [28/Dec/2026:20:00:20 +0000] \"GET /live";
 
         {
@@ -707,23 +705,41 @@ mod tests {
                 .unwrap();
             f.write_all(line1.as_bytes()).unwrap();
             f.write_all(line2.as_bytes()).unwrap();
+            f.write_all(line3.as_bytes()).unwrap();
+            f.write_all(line4.as_bytes()).unwrap();
             f.write_all(partial.as_bytes()).unwrap();
         }
 
         let mut tailer = NginxTailer::new(log_path.clone(), geoip);
+        assert_eq!(tailer.geoip_status(), "disabled");
         let read1 = tailer.poll().unwrap();
-        assert_eq!(read1, 2);
-        assert_eq!(tailer.lines_parsed, 2);
+        assert_eq!(read1, 4);
+        assert_eq!(tailer.lines_parsed, 4);
 
         let now_s = DateTime::parse_from_str("28/Dec/2026:20:00:30 +0000", "%d/%b/%Y:%H:%M:%S %z")
             .unwrap()
             .timestamp();
         let sum = tailer.rings.summarize(TimeWindow::M5, now_s);
-        assert_eq!(sum.total_requests, 2);
+        assert_eq!(sum.total_requests, 4);
+        assert_eq!(sum.s2xx, 1);
+        assert_eq!(sum.s3xx, 1);
+        assert_eq!(sum.s4xx, 1);
+        assert_eq!(sum.s5xx, 1);
+        assert_eq!(sum.bytes, 512 + 64 + 32);
+        assert!((sum.req_per_sec - (4.0 / 300.0)).abs() < 1e-6);
+        assert_eq!(sum.rpm_series.len(), 30);
+        assert_eq!(sum.forge_rpm_series.len(), 30);
+        assert!(sum.rpm_series.iter().any(|&v| v == 18.0));
+        assert!(sum.rpm_series.iter().any(|&v| v == 6.0));
+        assert!(sum.forge_rpm_series.iter().any(|&v| v == 6.0));
         assert_eq!(sum.forge_total, 1);
         assert_eq!(sum.forge_routes[0].label, "/forge/GameCult/Eve");
         assert!(sum.vhosts.iter().any(|r| r.label == "(default)"));
         assert!(sum.vhosts.iter().any(|r| r.label == "eureka.gamecult.org"));
+        assert!(sum.referers.iter().any(|r| r.label == "example.org"));
+        assert!(sum.referers.iter().any(|r| r.label == "(direct)" && r.value == "2"));
+        assert!(sum.countries.iter().any(|r| r.label == "local" && r.value == "2"));
+        assert!(sum.countries.iter().any(|r| r.label == "unknown" && r.value == "2"));
 
         // Finish partial line
         {
@@ -732,7 +748,7 @@ mod tests {
         }
         let read2 = tailer.poll().unwrap();
         assert_eq!(read2, 1);
-        assert_eq!(tailer.lines_parsed, 3);
+        assert_eq!(tailer.lines_parsed, 5);
 
         // Simulate logrotate (rename old file + write new file at same path)
         let rotated_path = dir.join("access.log.1");
@@ -745,24 +761,29 @@ mod tests {
 
         let read3 = tailer.poll().unwrap();
         assert_eq!(read3, 1);
-        assert_eq!(tailer.lines_parsed, 4);
+        assert_eq!(tailer.lines_parsed, 6);
         let sum2 = tailer.rings.summarize(TimeWindow::M5, now_s);
-        assert_eq!(sum2.total_requests, 4, "rolling buckets must survive rotation");
+        assert_eq!(sum2.total_requests, 6, "rolling buckets must survive rotation");
 
         // Simulate copytruncate (file becomes shorter than prior offset)
-        std::fs::write(
-            &log_path,
-            "erycina.org 198.51.100.8 - - [28/Dec/2026:20:00:28 +0000] \"GET / HTTP/1.1\" 200 10 \"-\" \"curl\"\n",
-        )
-        .unwrap();
-        // Force smaller length than current offset (offset is ~95, write shorter line? Make line shorter or write empty then shorter):
         std::fs::write(&log_path, "a 1.2.3.4 - - [28/Dec/2026:20:00:29 +0000] \"GET /\" 200 1 \"-\" \"x\"\n").unwrap();
         let read4 = tailer.poll().unwrap();
         assert_eq!(read4, 1);
-        assert_eq!(tailer.lines_parsed, 5);
+        assert_eq!(tailer.lines_parsed, 7);
 
-        // Verify 64-key per-bucket map cap
+        // Verify 1h & 24h summarization + downsample_rpm + 30-bucket 10s pruning
+        let sum_1h = tailer.rings.summarize(TimeWindow::H1, now_s);
+        assert_eq!(sum_1h.total_requests, 7);
+        assert_eq!(sum_1h.rpm_series.len(), 48);
+        assert!((sum_1h.req_per_sec - (7.0 / 3600.0)).abs() < 1e-6);
+        let sum_24h = tailer.rings.summarize(TimeWindow::H24, now_s);
+        assert_eq!(sum_24h.total_requests, 7);
+        assert_eq!(sum_24h.rpm_series.len(), 48);
+        assert!((sum_24h.req_per_sec - (7.0 / 86400.0)).abs() < 1e-6);
+
+        // Verify 64-key per-bucket map cap + get() on missing key + merge_into across 2 buckets
         let mut bucket = TrafficBucket::new(now_s);
+        let mut bucket2 = TrafficBucket::new(now_s + 10);
         let base_ev = ParsedAccess {
             vhost: String::new(),
             ip: "203.0.113.1".parse().unwrap(),
@@ -783,6 +804,33 @@ mod tests {
         }
         assert_eq!(bucket.vhosts.len(), MAX_BUCKET_KEYS);
         assert!(bucket.vhosts.get("(other)") > 0);
+        assert_eq!(bucket.vhosts.get("never-seen.example.org"), 0);
+
+        let mut ev_sum = base_ev.clone();
+        ev_sum.vhost = "host-0.example.org".to_string();
+        bucket2.record(&ev_sum);
+        let mut merged = HashMap::new();
+        bucket.vhosts.merge_into(&mut merged);
+        bucket2.vhosts.merge_into(&mut merged);
+        assert_eq!(merged.get("host-0.example.org").copied(), Some(2));
+
+        // Verify 10s ring cap at 30 buckets
+        let mut ring = TrafficRings::default();
+        for i in 0..35 {
+            let mut ev = base_ev.clone();
+            ev.vhost = "erycina.org".to_string();
+            ev.ts_s = now_s + i * 10;
+            ring.record(&ev);
+        }
+        assert_eq!(ring.buckets_10s.len(), 30);
+
+        // Verify is_local_ip & GeoIpLookup::lookup
+        assert!(is_local_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_local_ip("10.77.0.1".parse().unwrap()));
+        assert!(is_local_ip("::1".parse().unwrap()));
+        assert!(is_local_ip("fd00::1".parse().unwrap()));
+        assert!(!is_local_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_local_ip("2001:db8::1".parse().unwrap()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -329,12 +329,17 @@ mod tests {
         let frame = ws::decode(bytes).unwrap();
         let Frame::AdmitContract {
             schema_name,
+            stored_at,
             payload,
             ..
         } = frame
         else {
             panic!("expected AdmitContract CommandResult frame");
         };
+        assert!(
+            thing_contract::is_timestamp_text(&stored_at),
+            "stored_at must be valid RFC3339 timestamp: {stored_at:?}"
+        );
         assert_eq!(schema_name, CommandResult::SCHEMA_NAME);
         wire::decode_result(&payload).unwrap()
     }
@@ -418,5 +423,13 @@ mod tests {
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
         assert_eq!(provider.version().get(), 7);
         assert!(provider.layout().is_visible(WidgetId::Traffic));
+
+        // 6) Diff-only apply_source: identical source emits 0 frames, updated source emits changed AdmitState frames.
+        let s1 = demo.next_source(1_735_416_010);
+        let changed = provider.apply_source(s1.clone()).unwrap();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })));
+        let unchanged = provider.apply_source(s1).unwrap();
+        assert!(unchanged.is_empty());
     }
 }
