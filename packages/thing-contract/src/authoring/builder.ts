@@ -621,13 +621,11 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
   ): NodeHandle {
     return this.buildBoxNode(
       {
-        display: "Grid",
-        gridAutoFlow: "RowDense",
         gridAutoFillMin: px(opts.minColPx),
         gridAutoRows: px(opts.rowHeightPx),
         gap: opts.gap ?? size2(px(8)),
       },
-      opts,
+      { ...opts, display: "Grid", gridAutoFlow: "RowDense" },
       childrenFn,
       "bento",
     );

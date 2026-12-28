@@ -1276,4 +1276,20 @@ test("ui.bento emits dense grid BoxStyle slots and defaultBoxStyle initializes k
     [1, 2],
     [2, 2],
   ]);
+
+  // bento enforces display="Grid" and gridAutoFlow="RowDense" even if caller passes overrides.
+  const enforced = ProviderSurface.defineStateless(
+    { providerId: "provider.bento", label: "enforced", version: 1, title: "Enforced" },
+    (ui) => {
+      ui.bento(
+        { minColPx: 220, rowHeightPx: 140, display: "Flex", gridAutoFlow: "ColumnDense", grow: 1 },
+        (grid) => grid.text("x"),
+      );
+    },
+  );
+  const enforcedRoot = enforced.document.root;
+  assert.equal(enforcedRoot.kind, "Box");
+  assert.deepEqual(enforcedRoot.style.display, { kind: "Grid" });
+  assert.deepEqual(enforcedRoot.style.gridAutoFlow, { kind: "RowDense" });
+  assert.equal(enforcedRoot.style.grow, 1);
 });

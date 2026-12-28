@@ -1845,5 +1845,22 @@ fn bento_and_card_span_authoring_emit_dense_grid_slots() {
     let Node::Box(c3) = &nested.children[0] else { panic!("c3") };
     assert_eq!(c3.style.grid_column_span.get(), 1);
     assert_eq!(c3.style.grid_row_span.get(), 2);
+
+    // bento_styled enforces Display::Grid and GridAutoFlow::RowDense even if overridden.
+    let enforced = ProviderSurface::<()>::build(provider(), seg("bento-enforced"), ver(1), "BentoEnforced", |ui| {
+        ui.bento_styled(
+            BoxStyle {
+                display: thing_contract::Display::Flex,
+                grid_auto_flow: thing_contract::GridAutoFlow::ColumnDense,
+                grid_auto_fill_min: px(200.0),
+                ..BoxStyle::default()
+            },
+            Default::default(),
+            |g| g.text("x"),
+        );
+    });
+    let Node::Box(enforced_box) = &enforced.document().root else { panic!("enforced Box") };
+    assert_eq!(enforced_box.style.display, thing_contract::Display::Grid);
+    assert_eq!(enforced_box.style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
 }
 }

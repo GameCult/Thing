@@ -987,12 +987,12 @@ public sealed class UiBuilder<TContext>
         var gap = Dim.Px(gapPx);
         return AddNode(new BoxSpec(
             resolved.ToBoxStyle(
-                defaultDisplay: new DisplayGrid(),
                 defaultGapX: gap,
                 defaultGapY: gap,
-                defaultGridAutoFlow: new GridAutoFlowRowDense(),
                 defaultGridAutoRows: Dim.Px(rowHeightPx),
-                defaultGridAutoFillMin: Dim.Px(minColPx)),
+                defaultGridAutoFillMin: Dim.Px(minColPx),
+                forceDisplay: new DisplayGrid(),
+                forceGridAutoFlow: new GridAutoFlowRowDense()),
             resolved.ToPaint(),
             resolved.ToRole(),
             BuildChildren(build),

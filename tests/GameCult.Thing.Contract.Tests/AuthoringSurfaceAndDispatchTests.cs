@@ -703,6 +703,21 @@ public sealed class AuthoringSurfaceCoverageTests
         Assert.That(((BoxNode)bento.Children[2]).Style.GridRowSpan, Is.EqualTo(2));
         Assert.That(((BoxNode)bento.Children[3]).Style.GridColumnSpan, Is.EqualTo(2));
         Assert.That(((BoxNode)bento.Children[3]).Style.GridRowSpan, Is.EqualTo(2));
+
+        // Bento enforces DisplayGrid and GridAutoFlowRowDense even if caller passes overrides.
+        var enforcedBento = ProviderSurface.Define("game.tok", "bento-enforced", 1, "BentoEnforced", ui =>
+        {
+            ui.Bento(220, 140, 8, grid => grid.Card(c => c.Text("x")), new LayoutStyle
+            {
+                Display = new DisplayFlex(),
+                GridAutoFlow = new GridAutoFlowColumnDense(),
+                Grow = 1,
+            });
+        });
+        var enforcedBox = (BoxNode)enforcedBento.Document.Root;
+        Assert.That(enforcedBox.Style.Display, Is.TypeOf<DisplayGrid>());
+        Assert.That(enforcedBox.Style.GridAutoFlow, Is.TypeOf<GridAutoFlowRowDense>());
+        Assert.That(enforcedBox.Style.Grow, Is.EqualTo(1));
     }
 
     [Test]

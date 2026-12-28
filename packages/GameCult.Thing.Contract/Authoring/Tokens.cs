@@ -157,14 +157,16 @@ public sealed class LayoutStyle
         Dimension? defaultHeight = null,
         GridAutoFlow? defaultGridAutoFlow = null,
         Dimension? defaultGridAutoRows = null,
-        Dimension? defaultGridAutoFillMin = null)
+        Dimension? defaultGridAutoFillMin = null,
+        Display? forceDisplay = null,
+        GridAutoFlow? forceGridAutoFlow = null)
     {
         var gapScalar = Gap.HasValue ? Dim.Px(Gap.Value) : null;
         var gapX = GapX ?? gapScalar ?? defaultGapX ?? Dim.Zero;
         var gapY = GapY ?? gapScalar ?? defaultGapY ?? Dim.Zero;
 
         return new BoxStyle(
-            Display ?? defaultDisplay ?? new DisplayFlex(),
+            forceDisplay ?? Display ?? defaultDisplay ?? new DisplayFlex(),
             Direction ?? defaultDirection ?? new DirectionColumn(),
             Wrap ?? new WrapNoWrap(),
             new Size2(gapX, gapY),
@@ -185,7 +187,7 @@ public sealed class LayoutStyle
             Basis ?? Dim.Auto,
             GridColumns ?? defaultGridColumns ?? Array.Empty<Dimension>(),
             GridRows ?? defaultGridRows ?? Array.Empty<Dimension>(),
-            GridAutoFlow ?? defaultGridAutoFlow ?? new GridAutoFlowRow(),
+            forceGridAutoFlow ?? GridAutoFlow ?? defaultGridAutoFlow ?? new GridAutoFlowRow(),
             GridAutoRows ?? defaultGridAutoRows ?? Dim.Auto,
             GridAutoFillMin ?? defaultGridAutoFillMin ?? Dim.Auto,
             GridColumnSpan ?? 0,
