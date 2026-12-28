@@ -3,21 +3,21 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use thing_contract::wire::ws;
 use tungstenite::Message;
 use tungstenite::WebSocket;
 use tungstenite::handshake::server::create_response;
-use tungstenite::protocol::Role;
+use tungstenite::protocol::{Role, WebSocketConfig};
 
 use crate::provider::DashboardProvider;
 
@@ -94,28 +94,35 @@ pub fn serve(
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
+    serve_listener(listener, web_root, provider, hub, shutdown)
+}
+
+pub fn serve_listener(
+    listener: TcpListener,
+    web_root: PathBuf,
+    provider: Arc<Mutex<DashboardProvider>>,
+    hub: Arc<ClientHub>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
     let _ = listener.set_nonblocking(true);
     let active_http = Arc::new(AtomicUsize::new(0));
 
     while !shutdown.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                if active_http.load(Ordering::Relaxed) >= MAX_CLIENTS * 2 {
+                let Some(guard) =
+                    ActiveConnGuard::try_acquire(Arc::clone(&active_http), MAX_CLIENTS * 2)
+                else {
                     drop(stream);
                     continue;
-                }
+                };
                 let web_root = web_root.clone();
                 let provider = Arc::clone(&provider);
                 let hub = Arc::clone(&hub);
                 let shutdown = Arc::clone(&shutdown);
-                let active_http = Arc::clone(&active_http);
-                active_http.fetch_add(1, Ordering::Relaxed);
-                let _ = thread::Builder::new()
-                    .name("ygg-dash-conn".to_string())
-                    .spawn(move || {
-                        let _guard = ActiveConnGuard(active_http);
-                        handle_connection(stream, &web_root, &provider, &hub, &shutdown);
-                    });
+                let _ = spawn_conn(guard, move || {
+                    handle_connection(stream, &web_root, &provider, &hub, &shutdown);
+                });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(25));
@@ -129,10 +136,43 @@ pub fn serve(
 }
 
 struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl ActiveConnGuard {
+    fn try_acquire(counter: Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Relaxed);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(counter)),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
 impl Drop for ActiveConnGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+fn spawn_conn(
+    guard: ActiveConnGuard,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("ygg-dash-conn".to_string())
+        .spawn(move || {
+            let _guard = guard;
+            f();
+        })
 }
 
 fn handle_connection(
@@ -152,7 +192,11 @@ fn handle_connection(
             let _ = write_http_text(&mut stream, 431, "Request Header Fields Too Large", "headers too large\n");
             return;
         }
-        Err(_) => {
+        Err(HttpReadError::TimedOut) => {
+            let _ = write_http_text(&mut stream, 408, "Request Timeout", "request timeout\n");
+            return;
+        }
+        Err(HttpReadError::Malformed) => {
             let _ = write_http_text(&mut stream, 400, "Bad Request", "bad request\n");
             return;
         }
@@ -163,7 +207,7 @@ fn handle_connection(
         return;
     }
 
-    let path_only = req.target.split('?').next().unwrap_or(&req.target);
+    let path_only = req.target.split('?').next().unwrap_or(&req.target).to_string();
 
     if path_only == "/healthz" {
         let body = if req.method == "HEAD" { "" } else { "ok\n" };
@@ -172,7 +216,7 @@ fn handle_connection(
     }
 
     if path_only == "/ws" {
-        handle_ws_upgrade(stream, &req, provider, hub, shutdown);
+        handle_ws_upgrade(stream, req, provider, hub, shutdown);
         return;
     }
 
@@ -191,7 +235,7 @@ fn handle_connection(
     }
 
     if path_only.starts_with("/pkg/") || path_only.starts_with("/assets/") || path_only.starts_with("/dist/") {
-        if let Some(file_path) = resolve_static_path(web_root, path_only) {
+        if let Some(file_path) = resolve_static_path(web_root, &path_only) {
             if let Ok(bytes) = fs::read(&file_path) {
                 let mime = mime_for_path(&file_path);
                 let body = if req.method == "HEAD" { &[][..] } else { &bytes[..] };
@@ -211,6 +255,7 @@ struct ParsedHttpRequest {
     target: String,
     version: String,
     headers: Vec<(String, String)>,
+    leftover: Vec<u8>,
 }
 
 impl ParsedHttpRequest {
@@ -222,21 +267,75 @@ impl ParsedHttpRequest {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum HttpReadError {
     TooLarge,
     Malformed,
+    TimedOut,
+}
+
+struct PrefixedStream {
+    prefix: Cursor<Vec<u8>>,
+    stream: TcpStream,
+}
+
+impl Read for PrefixedStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let pos = self.prefix.position() as usize;
+        if pos < self.prefix.get_ref().len() {
+            let n = self.prefix.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for PrefixedStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn is_valid_http1_version(v: &str) -> bool {
+    v.strip_prefix("HTTP/1.")
+        .is_some_and(|minor| !minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn read_http_request(stream: &mut TcpStream) -> std::result::Result<ParsedHttpRequest, HttpReadError> {
+    read_http_request_with_timeout(stream, HTTP_READ_TIMEOUT)
+}
+
+fn read_http_request_with_timeout(
+    stream: &mut TcpStream,
+    timeout: Duration,
+) -> std::result::Result<ParsedHttpRequest, HttpReadError> {
     let mut buf = Vec::with_capacity(1024);
     let mut byte = [0u8; 1024];
     let mut header_end = None;
+    let deadline = Instant::now() + timeout;
 
     while buf.len() <= MAX_HTTP_HEADER_BYTES {
-        let n = stream.read(&mut byte).map_err(|_| HttpReadError::Malformed)?;
-        if n == 0 {
-            return Err(HttpReadError::Malformed);
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(HttpReadError::TimedOut);
+        };
+        if remaining.is_zero() {
+            return Err(HttpReadError::TimedOut);
         }
+        let _ = stream.set_read_timeout(Some(remaining));
+        let n = match stream.read(&mut byte) {
+            Ok(0) => return Err(HttpReadError::Malformed),
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::TimedOut || e.kind() == ErrorKind::WouldBlock => {
+                return Err(HttpReadError::TimedOut);
+            }
+            Err(_) => return Err(HttpReadError::Malformed),
+        };
         buf.extend_from_slice(&byte[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             header_end = Some(pos + 4);
@@ -259,6 +358,9 @@ fn read_http_request(stream: &mut TcpStream) -> std::result::Result<ParsedHttpRe
     let method = parts.next().ok_or(HttpReadError::Malformed)?.to_string();
     let target = parts.next().ok_or(HttpReadError::Malformed)?.to_string();
     let version = parts.next().ok_or(HttpReadError::Malformed)?.to_string();
+    if parts.next().is_some() || !is_valid_http1_version(&version) {
+        return Err(HttpReadError::Malformed);
+    }
 
     let mut headers = Vec::new();
     for line in lines {
@@ -269,17 +371,20 @@ fn read_http_request(stream: &mut TcpStream) -> std::result::Result<ParsedHttpRe
         headers.push((k.trim().to_string(), v.trim().to_string()));
     }
 
+    let leftover = buf[end..].to_vec();
+
     Ok(ParsedHttpRequest {
         method,
         target,
         version,
         headers,
+        leftover,
     })
 }
 
 fn handle_ws_upgrade(
     mut stream: TcpStream,
-    req: &ParsedHttpRequest,
+    req: ParsedHttpRequest,
     provider: &Arc<Mutex<DashboardProvider>>,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
@@ -306,6 +411,8 @@ fn handle_ws_upgrade(
         .uri(req.target.as_str());
     if req.version == "HTTP/1.1" {
         builder = builder.version(tungstenite::http::Version::HTTP_11);
+    } else if req.version == "HTTP/1.0" {
+        builder = builder.version(tungstenite::http::Version::HTTP_10);
     }
     for (k, v) in &req.headers {
         builder = builder.header(k.as_str(), v.as_str());
@@ -334,11 +441,20 @@ fn handle_ws_upgrade(
     }
 
     let _ = stream.set_read_timeout(Some(WS_POLL_TIMEOUT));
-    let mut socket = WebSocket::from_raw_socket(stream, Role::Server, None);
+    let ws_cfg = WebSocketConfig::default()
+        .max_message_size(Some(ws::MAX_FRAME_BYTES))
+        .max_frame_size(Some(ws::MAX_FRAME_BYTES));
+    let prefixed = PrefixedStream {
+        prefix: Cursor::new(req.leftover),
+        stream,
+    };
+    let mut socket = WebSocket::from_raw_socket(prefixed, Role::Server, Some(ws_cfg));
 
-    // Send full initial snapshot frames.
+    // Send full initial snapshot frames while holding provider lock and draining any
+    // pre-snapshot diffs so initial state and subsequent broadcasts never reorder.
     let initial = {
         let guard = provider.lock().unwrap_or_else(|e| e.into_inner());
+        while rx.try_recv().is_ok() {}
         guard.snapshot_frames()
     };
     match initial {
@@ -356,53 +472,70 @@ fn handle_ws_upgrade(
         }
     }
 
-    while !shutdown.load(Ordering::Relaxed) {
-        while let Ok(frame) = rx.try_recv() {
-            if socket.send(Message::Binary(frame.into())).is_err() {
-                hub.unregister(client_id);
-                return;
+    'ws_loop: while !shutdown.load(Ordering::Relaxed) {
+        loop {
+            match rx.try_recv() {
+                Ok(frame) => {
+                    if socket.send(Message::Binary(frame.into())).is_err() {
+                        break 'ws_loop;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Evicted by ClientHub (slow client): close socket cleanly so client reconnects.
+                    let _ = socket.close(None);
+                    let _ = socket.flush();
+                    break 'ws_loop;
+                }
             }
         }
 
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
+                // Hold provider lock across hub.broadcast() so commit and fan-out order match.
                 let outcome = {
                     let mut guard = provider.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.handle_invocation_frame(&bytes)
+                    let outcome = guard.handle_invocation_frame(&bytes);
+                    if let Ok(ref disp) = outcome {
+                        hub.broadcast(&disp.broadcasts);
+                    }
+                    outcome
                 };
                 match outcome {
                     Ok(disp) => {
                         // Reply CommandResult to calling client FIRST.
                         if socket.send(Message::Binary(disp.reply.into())).is_err() {
-                            break;
+                            break 'ws_loop;
                         }
-                        // Broadcast updated AdmitContract + AdmitState diffs to all clients.
-                        hub.broadcast(&disp.broadcasts);
                     }
                     Err(_) => {
-                        // Ignore malformed 0x10 frame without crashing the server; continue or close cleanly.
+                        // Ignore malformed 0x10 frame without crashing the server.
                     }
                 }
             }
             Ok(Message::Ping(payload)) => {
                 if socket.send(Message::Pong(payload)).is_err() {
-                    break;
+                    break 'ws_loop;
                 }
             }
             Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
                 // Wire protocol is binary-only.
                 let _ = socket.close(None);
-                break;
+                let _ = socket.flush();
+                break 'ws_loop;
             }
-            Ok(Message::Close(_)) => break,
+            Ok(Message::Close(_)) => break 'ws_loop,
             Err(tungstenite::Error::Io(ref e))
                 if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
-            Err(_) => break,
+            Err(_) => {
+                let _ = socket.close(None);
+                let _ = socket.flush();
+                break 'ws_loop;
+            }
         }
     }
 
-    let _ = ws::MAX_FRAME_BYTES; // keep ws module linkage clear
     hub.unregister(client_id);
 }
 
@@ -521,7 +654,101 @@ fn mime_for_path(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::demo::DemoGenerator;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestServer {
+        addr: SocketAddr,
+        hub: Arc<ClientHub>,
+        shutdown: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let source = DemoGenerator::new().next_source(1_735_416_000);
+            let provider = Arc::new(Mutex::new(DashboardProvider::new(source).unwrap()));
+            let hub = Arc::new(ClientHub::new());
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let web_root = std::env::temp_dir();
+
+            let hub_c = Arc::clone(&hub);
+            let shutdown_c = Arc::clone(&shutdown);
+            let handle = thread::spawn(move || {
+                let _ = serve_listener(listener, web_root, provider, hub_c, shutdown_c);
+            });
+            Self {
+                addr,
+                hub,
+                shutdown,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn ws_upgrade_raw(addr: SocketAddr, trailing: &[u8]) -> TcpStream {
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let mut wire = req.into_bytes();
+        wire.extend_from_slice(trailing);
+        sock.write_all(&wire).unwrap();
+        sock.flush().unwrap();
+
+        // Read HTTP 101 response byte-by-byte up to \r\n\r\n so client preserves WS bytes.
+        let mut resp = Vec::new();
+        let mut b = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            let n = sock.read(&mut b).unwrap();
+            assert!(n > 0, "unexpected EOF during 101 handshake");
+            resp.push(b[0]);
+        }
+        let resp_str = std::str::from_utf8(&resp).unwrap();
+        assert!(resp_str.starts_with("HTTP/1.1 101 "), "got {resp_str}");
+        sock
+    }
+
+    fn drain_initial_snapshot(ws: &mut WebSocket<TcpStream>) {
+        for i in 0..16 {
+            let msg = ws.read().unwrap_or_else(|e| panic!("snapshot frame {i}: {e}"));
+            assert!(matches!(msg, Message::Binary(_)), "expected binary snapshot frame {i}");
+        }
+    }
+
+    fn encode_masked_ws_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(14 + payload.len());
+        out.push((if fin { 0x80 } else { 0x00 }) | (opcode & 0x0f));
+        let len = payload.len();
+        if len < 126 {
+            out.push(0x80 | (len as u8));
+        } else if len <= u16::MAX as usize {
+            out.push(0x80 | 126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            out.push(0x80 | 127);
+            out.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        out.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i % 4]);
+        }
+        out
+    }
 
     #[test]
     fn static_path_traversal_refused_and_origin_guard() {
@@ -548,5 +775,123 @@ mod tests {
 
         let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ws_evicted_client_closes_cleanly() {
+        let srv = TestServer::start();
+        let sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut ws = WebSocket::from_raw_socket(sock, Role::Client, None);
+        drain_initial_snapshot(&mut ws);
+        assert_eq!(srv.hub.client_count(), 1);
+
+        // Overflow CLIENT_QUEUE_CAP (64) to evict the client from ClientHub.
+        let overflow: Vec<Vec<u8>> = (0..70).map(|i| vec![i as u8]).collect();
+        srv.hub.broadcast(&overflow);
+        assert_eq!(srv.hub.client_count(), 0);
+
+        // Server loop must see TryRecvError::Disconnected, close the WebSocket, and exit.
+        let mut saw_close_or_eof = false;
+        for _ in 0..80 {
+            match ws.read() {
+                Ok(Message::Binary(_)) => continue,
+                Ok(Message::Close(_)) | Err(_) => {
+                    saw_close_or_eof = true;
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+        assert!(saw_close_or_eof, "evicted slow client must be closed, not left zombie");
+    }
+
+    #[test]
+    fn ws_oversized_message_over_16mib_rejected_and_closed() {
+        let srv = TestServer::start();
+        let sock = ws_upgrade_raw(srv.addr, &[]);
+        let mut ws = WebSocket::from_raw_socket(sock, Role::Client, None);
+        drain_initial_snapshot(&mut ws);
+
+        // Send a 17 MiB fragmented binary message (two 8.5 MiB frames).
+        let half = vec![0x42u8; 8 * 1024 * 1024 + 512 * 1024];
+        let f1 = encode_masked_ws_frame(false, 0x02, &half);
+        let f2 = encode_masked_ws_frame(true, 0x00, &half);
+        {
+            let raw = ws.get_mut();
+            raw.write_all(&f1).unwrap();
+            raw.write_all(&f2).unwrap();
+            raw.flush().unwrap();
+        }
+
+        let closed = match ws.read() {
+            Ok(Message::Close(_)) | Err(_) => true,
+            _ => false,
+        };
+        assert!(closed, "17 MiB WS message must be rejected and closed");
+    }
+
+    #[test]
+    fn http_pipelined_ws_frame_is_preserved() {
+        let srv = TestServer::start();
+        let ping_frame = encode_masked_ws_frame(true, 0x09, b"pipe");
+        let sock = ws_upgrade_raw(srv.addr, &ping_frame);
+        let mut ws = WebSocket::from_raw_socket(sock, Role::Client, None);
+        drain_initial_snapshot(&mut ws);
+
+        let reply = ws.read().unwrap();
+        assert_eq!(reply, Message::Pong(b"pipe".to_vec().into()));
+    }
+
+    #[test]
+    fn http_extra_tokens_bad_version_and_header_deadline() {
+        let srv = TestServer::start();
+
+        for bad_req in [
+            "GET /healthz HTTP/1.1 EXTRA\r\nHost: localhost\r\n\r\n",
+            "GET /healthz GARBAGE\r\nHost: localhost\r\n\r\n",
+        ] {
+            let mut sock = TcpStream::connect(srv.addr).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            sock.write_all(bad_req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            sock.read_to_string(&mut resp).unwrap();
+            assert!(
+                resp.starts_with("HTTP/1.1 400 Bad Request"),
+                "expected 400 for {bad_req:?}, got {resp:?}"
+            );
+        }
+
+        // Slowloris total header deadline: trickle 1 byte every 30ms with 120ms deadline.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let mut c = TcpStream::connect(addr).unwrap();
+            for b in b"GET /healthz HTTP/1.1\r\nHost: slow\r\n" {
+                if c.write_all(&[*b]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let (mut server_sock, _) = listener.accept().unwrap();
+        let start = Instant::now();
+        let res = read_http_request_with_timeout(&mut server_sock, Duration::from_millis(120));
+        assert!(matches!(res, Err(HttpReadError::TimedOut)));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(server_sock);
+        let _ = client.join();
+    }
+
+    #[test]
+    fn active_conn_guard_releases_on_drop_and_respects_limit() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let g1 = ActiveConnGuard::try_acquire(Arc::clone(&counter), 2).unwrap();
+        let g2 = ActiveConnGuard::try_acquire(Arc::clone(&counter), 2).unwrap();
+        assert!(ActiveConnGuard::try_acquire(Arc::clone(&counter), 2).is_none());
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+        drop(g1);
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        drop(g2);
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
     }
 }

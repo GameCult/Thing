@@ -163,8 +163,12 @@ struct RtdDirectoryEnvelope {
 
 #[derive(Debug, Deserialize)]
 struct RtdServerEntry {
-    #[serde(default, alias = "id", alias = "serverId", alias = "server_id")]
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default, rename = "serverId", alias = "server_id")]
+    server_id: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     address: Option<String>,
     #[serde(default)]
@@ -202,8 +206,11 @@ pub fn parse_rtd_directory_json(bytes: &[u8]) -> Result<Vec<GameServerRow>, Stri
         .map(|(idx, s)| {
             let name = s
                 .name
-                .or(s.address)
-                .unwrap_or_else(|| format!("lobby-{}", idx + 1));
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| s.server_id.filter(|v| !v.trim().is_empty()))
+                .or_else(|| s.id.filter(|v| !v.trim().is_empty()))
+                .or_else(|| s.address.filter(|v| !v.trim().is_empty()))
+                .unwrap_or_else(|| "unknown".to_string());
             let humans = s.humans.unwrap_or(0);
             let max_h = s.max_humans.unwrap_or(0);
             let ping = s
@@ -411,12 +418,27 @@ mod tests {
         assert_eq!(rows2[0].name, "na-1");
         assert!(rows2[0].summary.contains("3/12 humans"));
 
-        // 3. Malformed JSON -> explicit parse-error
+        // 3. Live Yggdrasil payload with BOTH serverId and name in the same object,
+        //    plus serverId-only fallback and missing-identity "unknown" fallback.
+        let live_json = br#"[
+            {"serverId":"55e37149-1111-2222-3333-444455556666","name":"Yggdrasil Sion Lobby","map":"sion","humans":0,"maxHumans":12,"phase":"Lobby"},
+            {"serverId":"srv-only-1","humans":2,"maxHumans":8},
+            {"humans":1,"maxHumans":4}
+        ]"#;
+        let live_rows = parse_rtd_directory_json(live_json).unwrap();
+        assert_eq!(live_rows.len(), 3);
+        assert_eq!(live_rows[0].name, "Yggdrasil Sion Lobby");
+        assert!(live_rows[0].summary.contains("0/12 humans"));
+        assert!(live_rows[0].summary.contains("sion"));
+        assert_eq!(live_rows[1].name, "srv-only-1");
+        assert_eq!(live_rows[2].name, "unknown");
+
+        // 4. Malformed JSON -> explicit parse-error
         let bad = parse_rtd_directory_json(b"{not-valid-json");
         assert!(bad.is_err());
         assert!(bad.unwrap_err().contains("parse-error"));
 
-        // 4. Unreachable port fails cleanly without panic
+        // 5. Unreachable port fails cleanly without panic
         let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let dead_addr = dead_listener.local_addr().unwrap();
         drop(dead_listener);

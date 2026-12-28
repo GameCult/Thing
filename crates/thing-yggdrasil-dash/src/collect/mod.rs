@@ -235,7 +235,8 @@ pub struct LiveCollector {
     sys_snap: HostAndUnitsSnapshot,
     sys_health: CollectorHealth,
     cc_snap: CultCacheReadout,
-    cc_health: CollectorHealth,
+    hb_health: CollectorHealth,
+    inc_health: CollectorHealth,
     last_slow_poll: Option<Instant>,
 }
 
@@ -258,7 +259,8 @@ impl LiveCollector {
                 incidents_summary: "pending".to_string(),
                 incidents_status: "init".to_string(),
             },
-            cc_health: CollectorHealth::default(),
+            hb_health: CollectorHealth::default(),
+            inc_health: CollectorHealth::default(),
             last_slow_poll: None,
         }
     }
@@ -290,19 +292,25 @@ impl LiveCollector {
             }
 
             self.cc_snap = read_cultcache_snapshots(&self.cfg.heartbeat_cc, &self.cfg.incidents_cc);
-            if self.cc_snap.heartbeat_status == "live" || self.cc_snap.incidents_status == "live" {
-                self.cc_health.mark_ok(now_s);
-            } else {
-                self.cc_health
-                    .mark_err(format!("hb={}, inc={}", self.cc_snap.heartbeat_status, self.cc_snap.incidents_status));
-            }
+            update_cultcache_health(
+                &mut self.hb_health,
+                &mut self.inc_health,
+                &self.cc_snap,
+                now_s,
+            );
         }
 
         let stale_s = self.cfg.stale_after_s;
         let (nginx_st, nginx_dt) = self.nginx_health.status(now_s, stale_s, "unreadable");
         let (http_st, http_dt) = self.http_health.status(now_s, stale_s, "unreachable");
         let (sys_st, sys_dt) = self.sys_health.status(now_s, stale_s, &self.sys_snap.status);
-        let (_cc_st, cc_dt) = self.cc_health.status(now_s, stale_s, "unreadable");
+        let (hb_row, inc_row) = cultcache_status_rows(
+            &self.hb_health,
+            &self.inc_health,
+            &self.cc_snap,
+            now_s,
+            stale_s,
+        );
 
         let mut forge_checks = self.http_snap.forge_checks.clone();
         forge_checks.push(self.sys_snap.forge_runner.clone());
@@ -339,18 +347,8 @@ impl LiveCollector {
                 status: sys_st,
                 detail: sys_dt,
             },
-            StatusRow {
-                key: "heartbeat-cc".to_string(),
-                name: "heartbeat.cc".to_string(),
-                status: self.cc_snap.heartbeat_status.clone(),
-                detail: cc_dt.clone(),
-            },
-            StatusRow {
-                key: "incidents-cc".to_string(),
-                name: "incidents.cc".to_string(),
-                status: self.cc_snap.incidents_status.clone(),
-                detail: cc_dt,
-            },
+            hb_row,
+            inc_row,
         ];
 
         TelemetrySource {
@@ -415,4 +413,73 @@ pub fn spawn_collector_loop(
             }
         })
         .expect("spawn collector thread")
+}
+
+fn update_cultcache_health(
+    hb_health: &mut CollectorHealth,
+    inc_health: &mut CollectorHealth,
+    cc_snap: &CultCacheReadout,
+    now_s: i64,
+) {
+    if cc_snap.heartbeat_status == "live" {
+        hb_health.mark_ok(now_s);
+    } else {
+        hb_health.mark_err(format!("hb={}", cc_snap.heartbeat_status));
+    }
+    if cc_snap.incidents_status == "live" {
+        inc_health.mark_ok(now_s);
+    } else {
+        inc_health.mark_err(format!("inc={}", cc_snap.incidents_status));
+    }
+}
+
+fn cultcache_status_rows(
+    hb_health: &CollectorHealth,
+    inc_health: &CollectorHealth,
+    cc_snap: &CultCacheReadout,
+    now_s: i64,
+    stale_s: u64,
+) -> (StatusRow, StatusRow) {
+    let (hb_st, hb_dt) = hb_health.status(now_s, stale_s, &cc_snap.heartbeat_status);
+    let (inc_st, inc_dt) = inc_health.status(now_s, stale_s, &cc_snap.incidents_status);
+    (
+        StatusRow {
+            key: "heartbeat-cc".to_string(),
+            name: "heartbeat.cc".to_string(),
+            status: hb_st,
+            detail: hb_dt,
+        },
+        StatusRow {
+            key: "incidents-cc".to_string(),
+            name: "incidents.cc".to_string(),
+            status: inc_st,
+            detail: inc_dt,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cultcache_collectors_report_distinct_status_and_detail() {
+        let mut hb_health = CollectorHealth::default();
+        let mut inc_health = CollectorHealth::default();
+        let snap = CultCacheReadout {
+            heartbeat_summary: "2 active".to_string(),
+            heartbeat_status: "live".to_string(),
+            incidents_summary: "unreadable".to_string(),
+            incidents_status: "unreadable".to_string(),
+        };
+
+        update_cultcache_health(&mut hb_health, &mut inc_health, &snap, 1000);
+        let (hb_row, inc_row) = cultcache_status_rows(&hb_health, &inc_health, &snap, 1000, 30);
+
+        assert_eq!(hb_row.status, "live");
+        assert_eq!(hb_row.detail, "ok (0s ago)");
+        assert_eq!(inc_row.status, "unreadable");
+        assert_eq!(inc_row.detail, "inc=unreadable");
+        assert_ne!(hb_row.detail, inc_row.detail);
+    }
 }

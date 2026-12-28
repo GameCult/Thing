@@ -160,13 +160,10 @@ fn main() -> Result<()> {
     let hub_for_collector = Arc::clone(&hub);
     let collector_handle =
         spawn_collector_loop(cfg, Arc::clone(&shutdown), move |source| {
-            let frames = {
-                let mut guard = provider_for_collector
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                guard.apply_source(source)
-            };
-            if let Ok(frames) = frames {
+            let mut guard = provider_for_collector
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Ok(frames) = guard.apply_source(source) {
                 hub_for_collector.broadcast(&frames);
             }
         });

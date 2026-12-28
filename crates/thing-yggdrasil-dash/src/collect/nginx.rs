@@ -431,6 +431,7 @@ pub struct NginxTailer {
     geoip: GeoIpLookup,
     last_id: Option<(u64, u64)>,
     offset: u64,
+    discarding_oversized_line: bool,
     pub rings: TrafficRings,
     pub lines_parsed: u64,
     pub lines_skipped: u64,
@@ -443,6 +444,7 @@ impl NginxTailer {
             geoip,
             last_id: None,
             offset: 0,
+            discarding_oversized_line: false,
             rings: TrafficRings::default(),
             lines_parsed: 0,
             lines_skipped: 0,
@@ -465,6 +467,7 @@ impl NginxTailer {
         let truncated = self.last_id.is_some() && len < self.offset;
         if self.last_id.is_none() || rotated || truncated {
             self.last_id = Some(id);
+            self.discarding_oversized_line = false;
             if len > STARTUP_TAIL_BYTES {
                 let start = len - STARTUP_TAIL_BYTES;
                 file.seek(SeekFrom::Start(start))
@@ -489,6 +492,15 @@ impl NginxTailer {
             .map_err(|e| format!("read {}: {e}", self.path.display()))?;
 
         let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
+            // If we saturated the 16 MiB per-tick cap without seeing a newline, discard this
+            // oversized line chunk instead of stalling at self.offset forever.
+            if (buf.len() as u64) >= MAX_READ_BYTES_PER_TICK {
+                self.offset = self.offset.saturating_add(buf.len() as u64);
+                if !self.discarding_oversized_line {
+                    self.lines_skipped = self.lines_skipped.saturating_add(1);
+                    self.discarding_oversized_line = true;
+                }
+            }
             return Ok(0);
         };
         let complete = &buf[..=last_nl];
@@ -500,6 +512,11 @@ impl NginxTailer {
                 break;
             }
             consumed_bytes += slice.len();
+            if self.discarding_oversized_line {
+                // Skip remaining tail of the oversized line already counted in lines_skipped.
+                self.discarding_oversized_line = false;
+                continue;
+            }
             count += 1;
             let line = String::from_utf8_lossy(slice);
             let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -542,7 +559,7 @@ pub fn parse_nginx_line(line: &str, geoip: &GeoIpLookup) -> Option<ParsedAccess>
     } else {
         let (tok1, rest1) = split_ws_token(rest0)?;
         let ip = tok1.parse::<IpAddr>().ok()?;
-        let vhost = tok0.split(':').next().unwrap_or(tok0).to_ascii_lowercase();
+        let vhost = normalize_vhost(tok0);
         (vhost, ip, rest1)
     };
 
@@ -624,6 +641,21 @@ fn parse_quoted(s: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn normalize_vhost(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some(after_open) = lower.strip_prefix('[') {
+        if let Some(close) = after_open.find(']') {
+            return after_open[..close].to_string();
+        }
+    }
+    if let Some((host, port)) = lower.rsplit_once(':') {
+        if !host.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return host.to_string();
+        }
+    }
+    lower
+}
+
 fn normalize_referer(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "-" {
@@ -633,12 +665,15 @@ fn normalize_referer(raw: &str) -> String {
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
         .unwrap_or(trimmed);
-    let host_port = without_scheme.split('/').next().unwrap_or(without_scheme);
-    let host = host_port.split(':').next().unwrap_or(host_port);
+    let host_port = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    let host = normalize_vhost(host_port);
     if host.is_empty() {
         "(direct)".to_string()
     } else {
-        host.to_ascii_lowercase()
+        host
     }
 }
 
@@ -831,6 +866,59 @@ mod tests {
         assert!(is_local_ip("fd00::1".parse().unwrap()));
         assert!(!is_local_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_local_ip("2001:db8::1".parse().unwrap()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nginx_ipv6_vhost_slashless_referer_and_oversized_line() {
+        let geoip = GeoIpLookup::open(None, None);
+
+        // 1) Bracketed IPv6 $host with and without port
+        let ipv6_port = "[2001:db8::1]:443 203.0.113.10 - - [28/Dec/2026:20:00:00 +0000] \"GET / HTTP/1.1\" 200 128 \"https://example.com?a=1&secret=xyz\" \"curl\"";
+        let ev1 = parse_nginx_line(ipv6_port, &geoip).expect("ipv6 with port");
+        assert_eq!(ev1.vhost, "2001:db8::1");
+        assert_eq!(ev1.referer, "example.com");
+
+        let ipv6_bare = "[2001:DB8::2] 203.0.113.11 - - [28/Dec/2026:20:00:01 +0000] \"GET / HTTP/1.1\" 200 64 \"https://example.com:8443?q=secret\" \"curl\"";
+        let ev2 = parse_nginx_line(ipv6_bare, &geoip).expect("bare bracketed ipv6");
+        assert_eq!(ev2.vhost, "2001:db8::2");
+        assert_eq!(ev2.referer, "example.com");
+
+        let frag_ref = "erycina.org:443 203.0.113.12 - - [28/Dec/2026:20:00:02 +0000] \"GET / HTTP/1.1\" 200 64 \"https://[2001:db8::3]:8443#top\" \"curl\"";
+        let ev3 = parse_nginx_line(frag_ref, &geoip).expect("fragment + ipv6 referer");
+        assert_eq!(ev3.vhost, "erycina.org");
+        assert_eq!(ev3.referer, "2001:db8::3");
+
+        // 2) >16 MiB single line without '\n' must advance offset instead of stalling forever
+        //    Wait: write a 17 MiB file, skip past STARTUP_TAIL_BYTES? Let's test incremental append
+        //    so poll() starts at offset 0 and hits the >16 MiB single-line branch!
+        let dir = temp_dir("oversized");
+        let log_path = dir.join("access.log");
+        std::fs::write(&log_path, "").unwrap();
+
+        let mut tailer = NginxTailer::new(log_path.clone(), GeoIpLookup::open(None, None));
+        assert_eq!(tailer.poll().unwrap(), 0);
+
+        {
+            let mut f = File::options().append(true).open(&log_path).unwrap();
+            let chunk = vec![b'A'; 1024 * 1024];
+            for _ in 0..17 {
+                f.write_all(&chunk).unwrap();
+            }
+            f.write_all(b"\n").unwrap();
+            f.write_all(b"erycina.org 203.0.113.5 - - [28/Dec/2026:20:00:10 +0000] \"GET /ok HTTP/1.1\" 200 42 \"-\" \"curl\"\n").unwrap();
+        }
+
+        // First poll reads 16 MiB with no '\n' -> skips ahead instead of stalling
+        assert_eq!(tailer.poll().unwrap(), 0);
+        assert_eq!(tailer.offset, MAX_READ_BYTES_PER_TICK);
+        assert_eq!(tailer.lines_skipped, 1);
+
+        // Second poll discards the remaining 1 MiB oversized-line tail and parses the valid line
+        assert_eq!(tailer.poll().unwrap(), 1);
+        assert_eq!(tailer.lines_skipped, 1);
+        assert_eq!(tailer.lines_parsed, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

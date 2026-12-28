@@ -12,12 +12,14 @@ cargo build --release -p thing-yggdrasil-dash --features geoip --locked
 sudo install -m 0755 target/release/yggdrasil-dash /usr/local/bin/yggdrasil-dash
 ```
 
-Build `thing-web` WASM + TypeScript bundle (`packages/thing-web`):
+Build `thing-web` WASM + TypeScript bundle (`packages/thing-web`), and install the **required**
+Canvas 2D font (`PixelMeasure` runs with `system_fonts: false` and emits zero glyphs — blank text —
+if `assets/font.ttf` is missing):
 
 ```bash
 wasm-pack build crates/thing-web --target web --out-dir ../../packages/thing-web/pkg
 pnpm --dir packages/thing-web build
-# Optional font for Canvas 2D text shaping:
+# Required font for Canvas 2D text shaping (UbuntuSans[wdth,wght].ttf or UbuntuSansMono.ttf):
 mkdir -p packages/thing-web/assets
 cp "Resources/Fonts/UbuntuSans[wdth,wght].ttf" packages/thing-web/assets/font.ttf
 ```
@@ -25,6 +27,9 @@ cp "Resources/Fonts/UbuntuSans[wdth,wght].ttf" packages/thing-web/assets/font.tt
 ## 2. Nginx `$host` Log Format Snippet
 
 `yggdrasil-dash` auto-detects both standard `combined` and leading-`$host` combined lines.
+However, under standard `combined` (no leading `$host`), vhost falls back to `"(default)"` and
+**`ForgeWidget` reports `0 reqs`** even for live `/forge/...` traffic until nginx switches its
+`access_log` from `combined` to `vhost_combined`.
 To attribute traffic per vhost (`erycina.org`, `rtd.gamecult.org`, `eureka.gamecult.org`, etc.),
 add this 3-line `log_format` to `/etc/nginx/nginx.conf` and reference `vhost_combined` in your
 `access_log` directive, then `sudo nginx -t && sudo systemctl reload nginx`:
@@ -89,7 +94,7 @@ non-private addresses):
 ```ini
 [Unit]
 Description=Yggdrasil Live Dashboard (Thing 2 Private Provider)
-After=network-online.target wg-quick@wg0.service
+After=network-online.target wg-quick@wg-gamecult.service
 Wants=network-online.target
 
 [Service]
