@@ -313,9 +313,56 @@ mod tests {
 
         let truncated = &bytes[..bytes.len() - 2];
         assert_eq!(decode(truncated), Err(FrameError::UnexpectedEof));
+        // Truncated length prefix (< 4 bytes after tag).
+        assert_eq!(decode(&[TAG_MOUNT_SURFACE]), Err(FrameError::UnexpectedEof));
+        assert_eq!(decode(&[TAG_MOUNT_SURFACE, 0, 0]), Err(FrameError::UnexpectedEof));
+        assert_eq!(decode(&[TAG_MOUNT_SURFACE, 0, 0, 1]), Err(FrameError::UnexpectedEof));
+
+        // Two trailing bytes verify `bytes.len() - pos` subtraction rather than division.
+        let mut two_trailing = encode(&mount).unwrap();
+        two_trailing.extend_from_slice(&[0xaa, 0xbb]);
+        assert_eq!(decode(&two_trailing), Err(FrameError::TrailingBytes(2)));
 
         let bad_utf8 = vec![TAG_MOUNT_SURFACE, 0, 0, 0, 1, 0xff, 0, 0, 0, 1, b'a'];
         assert_eq!(decode(&bad_utf8), Err(FrameError::InvalidUtf8));
+    }
+
+    #[test]
+    fn frame_size_limit_and_error_display_are_exact() {
+        assert_eq!(MAX_FRAME_BYTES, 16 * 1024 * 1024);
+
+        // Exact MAX_FRAME_BYTES frame: 1 (tag) + 4 (provider len) + 0 + 4 (payload len) + payload.
+        let max_payload = vec![0x55u8; MAX_FRAME_BYTES - 9];
+        let max_frame = Frame::CommandInvocation {
+            provider_id: String::new(),
+            payload: max_payload,
+        };
+        let encoded = encode(&max_frame).expect("exact MAX_FRAME_BYTES must encode");
+        assert_eq!(encoded.len(), MAX_FRAME_BYTES);
+        assert_eq!(decode(&encoded), Ok(max_frame));
+
+        let too_big = Frame::CommandInvocation {
+            provider_id: String::new(),
+            payload: vec![0x55u8; MAX_FRAME_BYTES - 8],
+        };
+        assert_eq!(
+            encode(&too_big),
+            Err(FrameError::FrameTooLarge { len: MAX_FRAME_BYTES + 1 })
+        );
+
+        let errors = [
+            FrameError::EmptyFrame,
+            FrameError::FrameTooLarge { len: MAX_FRAME_BYTES + 1 },
+            FrameError::UnknownTag(0x99),
+            FrameError::UnexpectedEof,
+            FrameError::InvalidUtf8,
+            FrameError::TrailingBytes(2),
+            FrameError::MalformedCatalog("bad".into()),
+        ];
+        for err in errors {
+            let msg = err.to_string();
+            assert!(!msg.is_empty(), "FrameError::Display must not be empty");
+        }
     }
 
     #[test]

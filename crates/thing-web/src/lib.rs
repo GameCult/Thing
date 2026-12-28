@@ -318,6 +318,77 @@ fn check_now_ms(now_ms: f64) -> Result<i64, String> {
     Ok(now_ms.trunc() as i64)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_theme(
+    scrollbar: f32,
+    color_names: &str,
+    color_rgba: &[u32],
+    style_names: &str,
+    style_rgba: &[u32],
+    style_fonts: &[i32],
+    style_sizes: &[f32],
+    style_flags: &[u8],
+) -> Result<Theme, String> {
+    if !scrollbar.is_finite() {
+        return Err("scrollbar must be finite".into());
+    }
+    let mut theme = Theme::std();
+    if scrollbar >= 0.0 {
+        theme.scrollbar = scrollbar;
+    }
+    let c_names: Vec<&str> = if color_names.is_empty() {
+        Vec::new()
+    } else {
+        color_names.split('\0').collect()
+    };
+    if c_names.len() != color_rgba.len() {
+        return Err("color_names and color_rgba lengths differ".into());
+    }
+    for (name, &rgba) in c_names.into_iter().zip(color_rgba.iter()) {
+        theme.colors.insert(name.to_owned(), unpack_rgba(rgba));
+    }
+
+    let s_names: Vec<&str> = if style_names.is_empty() {
+        Vec::new()
+    } else {
+        style_names.split('\0').collect()
+    };
+    let n_styles = s_names.len();
+    if style_rgba.len() != n_styles
+        || style_fonts.len() != n_styles
+        || style_sizes.len() != n_styles
+        || style_flags.len() != n_styles
+    {
+        return Err("style array lengths differ".into());
+    }
+    for i in 0..n_styles {
+        let size = style_sizes[i];
+        if !size.is_finite() || size <= 0.0 {
+            return Err("theme style size must be finite and positive".into());
+        }
+        let font = if style_fonts[i] >= 0 {
+            Some(FontId(style_fonts[i] as u32))
+        } else {
+            None
+        };
+        let flags = style_flags[i];
+        theme.text.insert(
+            s_names[i].to_owned(),
+            TextStyle {
+                color: unpack_rgba(style_rgba[i]),
+                font,
+                size,
+                cells: CellStyle {
+                    bold: (flags & 1) != 0,
+                    italic: (flags & 2) != 0,
+                    underline: (flags & 4) != 0,
+                },
+            },
+        );
+    }
+    Ok(theme)
+}
+
 #[wasm_bindgen]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebConfirming {
@@ -1057,64 +1128,17 @@ impl ThingWeb {
         style_sizes: &[f32],
         style_flags: &[u8],
     ) -> Result<(), JsError> {
-        if !scrollbar.is_finite() {
-            return Err(JsError::new("scrollbar must be finite"));
-        }
-        let mut theme = Theme::std();
-        if scrollbar >= 0.0 {
-            theme.scrollbar = scrollbar;
-        }
-        let c_names: Vec<&str> = if color_names.is_empty() {
-            Vec::new()
-        } else {
-            color_names.split('\0').collect()
-        };
-        if c_names.len() != color_rgba.len() {
-            return Err(JsError::new("color_names and color_rgba lengths differ"));
-        }
-        for (name, &rgba) in c_names.into_iter().zip(color_rgba.iter()) {
-            theme.colors.insert(name.to_owned(), unpack_rgba(rgba));
-        }
-
-        let s_names: Vec<&str> = if style_names.is_empty() {
-            Vec::new()
-        } else {
-            style_names.split('\0').collect()
-        };
-        let n_styles = s_names.len();
-        if style_rgba.len() != n_styles
-            || style_fonts.len() != n_styles
-            || style_sizes.len() != n_styles
-            || style_flags.len() != n_styles
-        {
-            return Err(JsError::new("style array lengths differ"));
-        }
-        for i in 0..n_styles {
-            let size = style_sizes[i];
-            if !size.is_finite() || size <= 0.0 {
-                return Err(JsError::new("theme style size must be finite and positive"));
-            }
-            let font = if style_fonts[i] >= 0 {
-                Some(FontId(style_fonts[i] as u32))
-            } else {
-                None
-            };
-            let flags = style_flags[i];
-            theme.text.insert(
-                s_names[i].to_owned(),
-                TextStyle {
-                    color: unpack_rgba(style_rgba[i]),
-                    font,
-                    size,
-                    cells: CellStyle {
-                        bold: (flags & 1) != 0,
-                        italic: (flags & 2) != 0,
-                        underline: (flags & 4) != 0,
-                    },
-                },
-            );
-        }
-
+        let theme = build_theme(
+            scrollbar,
+            color_names,
+            color_rgba,
+            style_names,
+            style_rgba,
+            style_fonts,
+            style_sizes,
+            style_flags,
+        )
+        .map_err(|e| JsError::new(&e))?;
         self.0.set_theme(theme);
         Ok(())
     }
@@ -1583,21 +1607,159 @@ mod tests {
 
     #[test]
     fn color_key_modifier_and_button_decoders_round_trip() {
+        let font_bytes = ubuntu_sans();
+        assert_eq!(glyphs::parse_upem(&font_bytes), Some(1000));
+        assert_eq!(glyphs::parse_upem(&[]), None);
+
         let rgba = Rgba { r: 0x12, g: 0x34, b: 0x56, a: 0x78 };
         assert_eq!(unpack_rgba(pack_rgba(rgba.clone())), rgba);
         assert_eq!(
             decode_modifiers(MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_META).unwrap(),
             Modifiers { shift: true, ctrl: true, alt: true, meta: true }
         );
+        assert_eq!(decode_modifiers(MOD_SHIFT).unwrap(), Modifiers { shift: true, ctrl: false, alt: false, meta: false });
+        assert_eq!(decode_modifiers(MOD_CTRL).unwrap(), Modifiers { shift: false, ctrl: true, alt: false, meta: false });
+        assert_eq!(decode_modifiers(MOD_ALT).unwrap(), Modifiers { shift: false, ctrl: false, alt: true, meta: false });
+        assert_eq!(decode_modifiers(MOD_META).unwrap(), Modifiers { shift: false, ctrl: false, alt: false, meta: true });
         assert!(decode_modifiers(0x10).is_err());
+
         assert_eq!(decode_button(BUTTON_SECONDARY).unwrap(), PointerButton::Secondary);
         assert_eq!(decode_button(BUTTON_MIDDLE).unwrap(), PointerButton::Middle);
         assert!(decode_button(9).is_err());
         assert_eq!(decode_wheel_unit(WHEEL_LINES).unwrap(), WheelUnit::Lines);
         assert!(decode_wheel_unit(9).is_err());
+
         assert_eq!(decode_key(KEY_CHAR, 'q' as u32).unwrap(), Key::Char('q'));
+        assert_eq!(decode_key(KEY_ENTER, 0).unwrap(), Key::Enter);
+        assert_eq!(decode_key(KEY_TAB, 0).unwrap(), Key::Tab);
+        assert_eq!(decode_key(KEY_BACKSPACE, 0).unwrap(), Key::Backspace);
+        assert_eq!(decode_key(KEY_DELETE, 0).unwrap(), Key::Delete);
+        assert_eq!(decode_key(KEY_ESCAPE, 0).unwrap(), Key::Escape);
+        assert_eq!(decode_key(KEY_LEFT, 0).unwrap(), Key::Left);
+        assert_eq!(decode_key(KEY_RIGHT, 0).unwrap(), Key::Right);
+        assert_eq!(decode_key(KEY_UP, 0).unwrap(), Key::Up);
+        assert_eq!(decode_key(KEY_DOWN, 0).unwrap(), Key::Down);
+        assert_eq!(decode_key(KEY_HOME, 0).unwrap(), Key::Home);
+        assert_eq!(decode_key(KEY_END, 0).unwrap(), Key::End);
+        assert_eq!(decode_key(KEY_PAGE_UP, 0).unwrap(), Key::PageUp);
+        assert_eq!(decode_key(KEY_PAGE_DOWN, 0).unwrap(), Key::PageDown);
+        assert_eq!(decode_key(KEY_INSERT, 0).unwrap(), Key::Insert);
         assert_eq!(decode_key(KEY_F, 5).unwrap(), Key::F(5));
         assert!(decode_key(KEY_F, 0).is_err());
         assert!(decode_key(99, 0).is_err());
+
+        assert_eq!(check_now_ms(1234.9).unwrap(), 1234);
+        assert!(check_now_ms(f64::NAN).is_err());
+        assert!(check_now_ms(f64::INFINITY).is_err());
+
+        // Mid-surrogate UTF-8 offset clamps inward cleanly.
+        assert_eq!(utf8_to_utf16_offset("a😀", 3), 1);
+
+        let codes = [
+            (Code::DecodeRefused, 0),
+            (Code::UnresolvedUse, 1),
+            (Code::CompositionCycle, 2),
+            (Code::CompositionInvalid, 3),
+            (Code::UndeclaredCommand, 4),
+            (Code::DuplicateNodeId, 5),
+            (Code::UnboundParam, 6),
+            (Code::ExpansionLimit, 7),
+            (Code::TooDeepToResolve, 8),
+            (Code::BindSchemaMismatch, 9),
+            (Code::AssetMissing, 10),
+            (Code::BindMemberMissing, 11),
+            (Code::BindTypeMismatch, 12),
+            (Code::RepeatKeyDuplicate, 13),
+            (Code::StaleVersionIgnored, 14),
+            (Code::StyleValueInvalid, 15),
+            (Code::LayoutOutOfRange, 16),
+            (Code::OverlayAnchorMissing, 17),
+            (Code::ThemeTokenUnknown, 18),
+            (Code::MalformedResult, 19),
+            (Code::UnknownInvocation, 20),
+            (Code::ResultAfterTerminal, 21),
+            (Code::InvocationTimedOut, 22),
+            (Code::CaptureUnavailable, 23),
+            (Code::CaptureUndeclared, 24),
+            (Code::ActivationRefused, 25),
+            (Code::ActivationBlocked, 26),
+        ];
+        for (c, expected) in codes {
+            assert_eq!(diag_code(c), expected);
+        }
+    }
+
+    #[test]
+    fn build_theme_and_input_validation_guards() {
+        let t = build_theme(
+            9.0,
+            "accent",
+            &[0xff00ff80],
+            "body",
+            &[0x112233ff],
+            &[2],
+            &[18.0],
+            &[0b111],
+        )
+        .unwrap();
+        assert_eq!(t.scrollbar, 9.0);
+        assert_eq!(t.colors.get("accent").unwrap().a, 0x80);
+        let bs = t.text.get("body").unwrap();
+        assert_eq!(bs.font, Some(FontId(2)));
+        assert!(bs.cells.bold && bs.cells.italic && bs.cells.underline);
+        assert!(build_theme(f32::NAN, "", &[], "", &[], &[], &[], &[]).is_err());
+        assert!(build_theme(6.0, "a", &[], "", &[], &[], &[], &[]).is_err());
+        assert!(build_theme(6.0, "", &[], "s", &[0], &[-1], &[0.0], &[0]).is_err());
+
+        let mut host = WebHost::new("renderer.web", 15_000);
+        assert!(host.push_pointer_down(f32::NAN, 0.0, 0, 0).is_err());
+        assert!(host.push_pointer_down(0.0, f32::INFINITY, 0, 0).is_err());
+        assert!(host.push_pointer_move(f32::NAN, 0.0, 0).is_err());
+        assert!(host.push_pointer_move(0.0, f32::NAN, 0).is_err());
+        assert!(host.push_pointer_up(f32::NAN, 0.0, 0, 0).is_err());
+        assert!(host.push_pointer_up(0.0, f32::NAN, 0, 0).is_err());
+        assert!(host.push_wheel(f32::NAN, 0.0, 0.0, 0.0, 0, 0).is_err());
+        assert!(host.push_wheel(0.0, f32::NAN, 0.0, 0.0, 0, 0).is_err());
+        assert!(host.push_wheel(0.0, 0.0, f32::NAN, 0.0, 0, 0).is_err());
+        assert!(host.push_wheel(0.0, 0.0, 0.0, f32::NAN, 0, 0).is_err());
+        assert!(host.frame(0, f32::NAN, 100.0, 1.0).is_err());
+        assert!(host.frame(0, 100.0, f32::NAN, 1.0).is_err());
+        assert!(host.frame(0, 100.0, 100.0, f32::NAN).is_err());
+
+        // Verify SeqIds produces unique invocation IDs and verify_contract_record checks providers/keys.
+        let mut ids = SeqIds::default();
+        let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
+        ids.fill(&mut a);
+        ids.fill(&mut b);
+        assert_ne!(a, b);
+
+        let comp = thing_contract::CompositionDocument {
+            publisher: "pub.a".into(),
+            name: Segment::new("card").unwrap(),
+            version: Version::new(1).unwrap(),
+            params: vec![],
+            body: build::text("t", "hi"),
+        };
+        let comp_rec = Record::Composition(comp.clone());
+        assert!(verify_contract_record("pub.a", &comp.record_key(), &comp_rec).is_ok());
+        assert!(verify_contract_record("pub.b", &comp.record_key(), &comp_rec).is_err());
+        assert!(verify_contract_record("pub.a", "wrong", &comp_rec).is_err());
+
+        let cat = thing_contract::AssetCatalog {
+            provider_id: ProviderId::new("prov.a"),
+            catalog_id: Segment::new("icons").unwrap(),
+            version: Version::new(1).unwrap(),
+            assets: vec![],
+        };
+        let cat_rec = Record::Catalog(cat.clone());
+        assert!(verify_contract_record("prov.a", &cat.record_key(), &cat_rec).is_ok());
+        assert!(verify_contract_record("prov.b", &cat.record_key(), &cat_rec).is_err());
+        assert!(verify_contract_record("prov.a", "wrong", &cat_rec).is_err());
+
+        assert!(verify_contract_record(
+            "p",
+            "k",
+            &Record::State { schema: SchemaId::new("s"), value: thing_core::port::StateValue::Nil }
+        ).is_err());
     }
 }
