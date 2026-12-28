@@ -320,6 +320,7 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
     const container = doc.createElement("div");
 
     const ops: Array<{ op: string; args: unknown[] }> = [];
+    const takeOps = (): Array<{ op: string; args: unknown[] }> => ops.splice(0, ops.length);
     let nextWake = false;
     const host: ThingWebLike = {
       font_upem: () => 1000,
@@ -362,18 +363,16 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
 
     // Focus canvas -> hasHostFocus becomes true.
     canvas.dispatch("focusin");
-    assert.deepEqual(ops, [{ op: "push_focus", args: [true] }]);
+    assert.deepEqual(takeOps(), [{ op: "push_focus", args: [true] }]);
 
     // Initial open + reconnect both reset_store and re-push focus(true) when DOM has focus.
-    ops.length = 0;
     FakeWs.instances[0].triggerOpen();
-    assert.deepEqual(ops, [
+    assert.deepEqual(takeOps(), [
       { op: "reset_store", args: [] },
       { op: "push_focus", args: [true] },
     ]);
 
     // Embed child DOM element receives keydown without being intercepted or preventDefault()'d.
-    ops.length = 0;
     const embedChild = doc.createElement("input");
     container.appendChild(embedChild);
     let embedPrevented = false;
@@ -391,7 +390,7 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
       },
     });
     assert.equal(embedPrevented, false);
-    assert.deepEqual(ops, []);
+    assert.deepEqual(takeOps(), []);
 
     // Keydown directly on canvas or textarea IS forwarded to Thing.
     let canvasPrevented = false;
@@ -409,8 +408,9 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
       },
     });
     assert.equal(canvasPrevented, true);
-    assert.equal(ops.filter((o) => o.op === "push_key").length, 1);
-    assert.equal(ops.filter((o) => o.op === "push_text").length, 1);
+    const canvasOps = takeOps();
+    assert.equal(canvasOps.filter((o) => o.op === "push_key").length, 1);
+    assert.equal(canvasOps.filter((o) => o.op === "push_text").length, 1);
 
     // Next frame with has_next_wake() schedules a wake timer; dispose cancels rAF + timer + RO + WS.
     nextWake = true;
