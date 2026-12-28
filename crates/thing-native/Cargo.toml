@@ -1,0 +1,38 @@
+[package]
+name = "thing-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "thing_native"
+path = "src/lib.rs"
+
+[[bin]]
+name = "thing-native"
+path = "src/main.rs"
+
+[dependencies]
+thing-contract = { path = "../thing-contract" }
+thing-core = { path = "../thing-core" }
+thing-state = { path = "../thing-state" }
+anyhow = { workspace = true }
+cultcache-rs = { workspace = true }
+serde = { workspace = true }
+wgpu = "30.0.0"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+pollster = "1.0.3"
+bytemuck = { version = "1.25", features = ["derive"] }
+skrifa = "=0.49.0"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+arboard = { version = "3.7.0", default-features = false }
+png = "0.18.1"
+log = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+window-vibrancy = "0.9.0"
+
+[dev-dependencies]
+rmp-serde = { workspace = true }
+thing-testkit = { path = "../thing-testkit" }

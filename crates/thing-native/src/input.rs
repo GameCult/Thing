@@ -1,0 +1,631 @@
+//! Pure event translation between `winit 0.30.13` and `thing-core::input::InputEvent`,
+//! plus `--widget` resize/drag hit-testing and host hotkey interception.
+
+use thing_core::input::{
+    CursorShape, InputEvent, Key as ThingKey, Modifiers, PointerButton, WheelUnit,
+};
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, ResizeDirection};
+
+pub const WIDGET_RESIZE_BORDER_PX: f32 = 6.0;
+pub const WIDGET_DRAG_TOP_PX: f32 = 24.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostAction {
+    ToggleDecorations,
+    ToggleAlwaysOnTop,
+    ReconnectOrReset,
+    Exit,
+    Paste,
+    ConfirmAccept,
+    ConfirmCancel,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyTranslation {
+    pub host_action: Option<HostAction>,
+    pub events: Vec<InputEvent>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KeyInput<'a> {
+    pub logical_key: &'a WinitKey,
+    pub text: Option<&'a str>,
+    pub pressed: bool,
+    pub repeat: bool,
+}
+
+impl<'a> From<&'a KeyEvent> for KeyInput<'a> {
+    fn from(ev: &'a KeyEvent) -> Self {
+        Self {
+            logical_key: &ev.logical_key,
+            text: ev.text.as_deref(),
+            pressed: ev.state == ElementState::Pressed,
+            repeat: ev.repeat,
+        }
+    }
+}
+
+pub fn translate_modifiers(state: ModifiersState) -> Modifiers {
+    Modifiers {
+        shift: state.shift_key(),
+        ctrl: state.control_key(),
+        alt: state.alt_key(),
+        meta: state.super_key(),
+    }
+}
+
+pub fn translate_mouse_button(button: MouseButton) -> Option<PointerButton> {
+    match button {
+        MouseButton::Left => Some(PointerButton::Primary),
+        MouseButton::Right => Some(PointerButton::Secondary),
+        MouseButton::Middle => Some(PointerButton::Middle),
+        MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
+    }
+}
+
+pub fn physical_to_logical(pos: PhysicalPosition<f64>, scale_factor: f64) -> (f32, f32) {
+    let s = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    ((pos.x / s) as f32, (pos.y / s) as f32)
+}
+
+pub fn translate_wheel(
+    at_logical: (f32, f32),
+    delta: MouseScrollDelta,
+    scale_factor: f64,
+    modifiers: Modifiers,
+) -> InputEvent {
+    let s = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor as f32
+    } else {
+        1.0
+    };
+    match delta {
+        MouseScrollDelta::LineDelta(dx, dy) => InputEvent::Wheel {
+            at: at_logical,
+            delta: (-dx, -dy),
+            unit: WheelUnit::Lines,
+            modifiers,
+        },
+        MouseScrollDelta::PixelDelta(pos) => InputEvent::Wheel {
+            at: at_logical,
+            delta: (-(pos.x as f32) / s, -(pos.y as f32) / s),
+            unit: WheelUnit::Units,
+            modifiers,
+        },
+    }
+}
+
+pub fn translate_ime(ime: Ime) -> Option<InputEvent> {
+    match ime {
+        Ime::Enabled => None,
+        Ime::Preedit(text, cursor) => Some(InputEvent::Compose {
+            text,
+            cursor: cursor.map(|(start, end)| (start as u32, end as u32)),
+        }),
+        Ime::Commit(text) => Some(InputEvent::Text(text)),
+        Ime::Disabled => Some(InputEvent::Compose {
+            text: String::new(),
+            cursor: None,
+        }),
+    }
+}
+
+pub fn cursor_shape_to_winit(shape: CursorShape) -> CursorIcon {
+    match shape {
+        CursorShape::Default => CursorIcon::Default,
+        CursorShape::Pointer => CursorIcon::Pointer,
+        CursorShape::Text => CursorIcon::Text,
+        CursorShape::EwResize => CursorIcon::EwResize,
+        CursorShape::NsResize => CursorIcon::NsResize,
+    }
+}
+
+pub fn resize_direction_to_cursor(dir: ResizeDirection) -> CursorIcon {
+    match dir {
+        ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
+        ResizeDirection::East | ResizeDirection::West => CursorIcon::EwResize,
+        ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
+        ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
+    }
+}
+
+pub fn widget_resize_direction(
+    pos_logical: (f32, f32),
+    size_logical: (f32, f32),
+    wants_pointer: bool,
+) -> Option<ResizeDirection> {
+    if wants_pointer || size_logical.0 <= 0.0 || size_logical.1 <= 0.0 {
+        return None;
+    }
+    let (x, y) = pos_logical;
+    let (w, h) = size_logical;
+    if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        return None;
+    }
+    let border = WIDGET_RESIZE_BORDER_PX;
+    let left = x < border;
+    let right = x >= (w - border);
+    let top = y < border;
+    let bottom = y >= (h - border);
+
+    match (left, right, top, bottom) {
+        (true, false, true, false) => Some(ResizeDirection::NorthWest),
+        (false, true, true, false) => Some(ResizeDirection::NorthEast),
+        (true, false, false, true) => Some(ResizeDirection::SouthWest),
+        (false, true, false, true) => Some(ResizeDirection::SouthEast),
+        (true, false, false, false) => Some(ResizeDirection::West),
+        (false, true, false, false) => Some(ResizeDirection::East),
+        (false, false, true, false) => Some(ResizeDirection::North),
+        (false, false, false, true) => Some(ResizeDirection::South),
+        _ => None,
+    }
+}
+
+pub fn widget_should_drag_window(
+    pos_logical: (f32, f32),
+    modifiers: Modifiers,
+    wants_pointer: bool,
+) -> bool {
+    if wants_pointer {
+        return false;
+    }
+    modifiers.alt || (pos_logical.1 >= 0.0 && pos_logical.1 < WIDGET_DRAG_TOP_PX)
+}
+
+fn named_to_thing_key(named: NamedKey) -> Option<ThingKey> {
+    match named {
+        NamedKey::Enter => Some(ThingKey::Enter),
+        NamedKey::Tab => Some(ThingKey::Tab),
+        NamedKey::Backspace => Some(ThingKey::Backspace),
+        NamedKey::Delete => Some(ThingKey::Delete),
+        NamedKey::Escape => Some(ThingKey::Escape),
+        NamedKey::ArrowLeft => Some(ThingKey::Left),
+        NamedKey::ArrowRight => Some(ThingKey::Right),
+        NamedKey::ArrowUp => Some(ThingKey::Up),
+        NamedKey::ArrowDown => Some(ThingKey::Down),
+        NamedKey::Home => Some(ThingKey::Home),
+        NamedKey::End => Some(ThingKey::End),
+        NamedKey::PageUp => Some(ThingKey::PageUp),
+        NamedKey::PageDown => Some(ThingKey::PageDown),
+        NamedKey::Insert => Some(ThingKey::Insert),
+        NamedKey::Space => Some(ThingKey::Char(' ')),
+        NamedKey::F1 => Some(ThingKey::F(1)),
+        NamedKey::F2 => Some(ThingKey::F(2)),
+        NamedKey::F3 => Some(ThingKey::F(3)),
+        NamedKey::F4 => Some(ThingKey::F(4)),
+        NamedKey::F5 => Some(ThingKey::F(5)),
+        NamedKey::F6 => Some(ThingKey::F(6)),
+        NamedKey::F7 => Some(ThingKey::F(7)),
+        NamedKey::F8 => Some(ThingKey::F(8)),
+        NamedKey::F9 => Some(ThingKey::F(9)),
+        NamedKey::F10 => Some(ThingKey::F(10)),
+        NamedKey::F11 => Some(ThingKey::F(11)),
+        NamedKey::F12 => Some(ThingKey::F(12)),
+        NamedKey::F13 => Some(ThingKey::F(13)),
+        NamedKey::F14 => Some(ThingKey::F(14)),
+        NamedKey::F15 => Some(ThingKey::F(15)),
+        NamedKey::F16 => Some(ThingKey::F(16)),
+        NamedKey::F17 => Some(ThingKey::F(17)),
+        NamedKey::F18 => Some(ThingKey::F(18)),
+        NamedKey::F19 => Some(ThingKey::F(19)),
+        NamedKey::F20 => Some(ThingKey::F(20)),
+        NamedKey::F21 => Some(ThingKey::F(21)),
+        NamedKey::F22 => Some(ThingKey::F(22)),
+        NamedKey::F23 => Some(ThingKey::F(23)),
+        NamedKey::F24 => Some(ThingKey::F(24)),
+        _ => None,
+    }
+}
+
+pub fn translate_key(
+    key: KeyInput<'_>,
+    modifiers: Modifiers,
+    confirming: bool,
+) -> KeyTranslation {
+    if !key.pressed {
+        return KeyTranslation::default();
+    }
+
+    if !key.repeat {
+        if confirming {
+            match key.logical_key {
+                WinitKey::Named(NamedKey::Enter)
+                    if !modifiers.ctrl && !modifiers.alt && !modifiers.meta =>
+                {
+                    return KeyTranslation {
+                        host_action: Some(HostAction::ConfirmAccept),
+                        events: Vec::new(),
+                    };
+                }
+                WinitKey::Named(NamedKey::Escape)
+                    if !modifiers.ctrl && !modifiers.alt && !modifiers.meta =>
+                {
+                    return KeyTranslation {
+                        host_action: Some(HostAction::ConfirmCancel),
+                        events: Vec::new(),
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        if let WinitKey::Named(NamedKey::F11) = key.logical_key {
+            if !modifiers.ctrl && !modifiers.alt && !modifiers.meta && !modifiers.shift {
+                return KeyTranslation {
+                    host_action: Some(HostAction::ToggleDecorations),
+                    events: Vec::new(),
+                };
+            }
+        }
+
+        if modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+            if let WinitKey::Character(ch) = key.logical_key {
+                if modifiers.shift {
+                    if ch.eq_ignore_ascii_case("t") {
+                        return KeyTranslation {
+                            host_action: Some(HostAction::ToggleAlwaysOnTop),
+                            events: Vec::new(),
+                        };
+                    }
+                    if ch.eq_ignore_ascii_case("r") {
+                        return KeyTranslation {
+                            host_action: Some(HostAction::ReconnectOrReset),
+                            events: Vec::new(),
+                        };
+                    }
+                    if ch.eq_ignore_ascii_case("q") {
+                        return KeyTranslation {
+                            host_action: Some(HostAction::Exit),
+                            events: Vec::new(),
+                        };
+                    }
+                } else if ch.eq_ignore_ascii_case("v") {
+                    return KeyTranslation {
+                        host_action: Some(HostAction::Paste),
+                        events: Vec::new(),
+                    };
+                }
+            }
+        }
+    }
+
+    let is_chord = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    let mut events = Vec::new();
+    match key.logical_key {
+        WinitKey::Character(s) => {
+            if let Some(ch) = s.chars().next() {
+                events.push(InputEvent::Key {
+                    key: ThingKey::Char(ch),
+                    modifiers,
+                    repeat: key.repeat,
+                });
+            }
+            if !is_chord {
+                let text = key.text.unwrap_or(s.as_str());
+                if !text.is_empty() && !text.chars().all(char::is_control) {
+                    events.push(InputEvent::Text(text.to_owned()));
+                }
+            }
+        }
+        WinitKey::Named(named) => {
+            if let Some(thing_key) = named_to_thing_key(*named) {
+                events.push(InputEvent::Key {
+                    key: thing_key,
+                    modifiers,
+                    repeat: key.repeat,
+                });
+                if *named == NamedKey::Space && !is_chord {
+                    let text = key.text.unwrap_or(" ");
+                    if !text.is_empty() {
+                        events.push(InputEvent::Text(text.to_owned()));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    KeyTranslation {
+        host_action: None,
+        events,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::SmolStr;
+
+    #[test]
+    fn key_release_dropped_typing_emits_key_then_text_and_chords_drop_text() {
+        let mods_none = Modifiers::default();
+        let mods_ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        // Release dropped
+        let rel = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Character(SmolStr::new("a")),
+                text: Some("a"),
+                pressed: false,
+                repeat: false,
+            },
+            mods_none,
+            false,
+        );
+        assert!(rel.events.is_empty());
+        assert!(rel.host_action.is_none());
+
+        // Typing key emits Key then Text
+        let typed = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Character(SmolStr::new("A")),
+                text: Some("A"),
+                pressed: true,
+                repeat: false,
+            },
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(
+            typed.events,
+            vec![
+                InputEvent::Key {
+                    key: ThingKey::Char('A'),
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    repeat: false,
+                },
+                InputEvent::Text("A".into()),
+            ]
+        );
+
+        // Ctrl+C emits Key only
+        let chord = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Character(SmolStr::new("c")),
+                text: Some("\x03"),
+                pressed: true,
+                repeat: false,
+            },
+            mods_ctrl,
+            false,
+        );
+        assert_eq!(
+            chord.events,
+            vec![InputEvent::Key {
+                key: ThingKey::Char('c'),
+                modifiers: mods_ctrl,
+                repeat: false,
+            }]
+        );
+
+        // Enter emits Key only even if winit sets text: Some("\r")
+        let enter = translate_key(
+            KeyInput {
+                logical_key: &WinitKey::Named(NamedKey::Enter),
+                text: Some("\r"),
+                pressed: true,
+                repeat: false,
+            },
+            mods_none,
+            false,
+        );
+        assert_eq!(
+            enter.events,
+            vec![InputEvent::Key {
+                key: ThingKey::Enter,
+                modifiers: mods_none,
+                repeat: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn wheel_negates_signs_and_scales_physical_pixels() {
+        let ev_lines = translate_wheel(
+            (50.0, 60.0),
+            MouseScrollDelta::LineDelta(1.0, -3.0),
+            2.0,
+            Modifiers::default(),
+        );
+        assert_eq!(
+            ev_lines,
+            InputEvent::Wheel {
+                at: (50.0, 60.0),
+                delta: (-1.0, 3.0),
+                unit: WheelUnit::Lines,
+                modifiers: Modifiers::default(),
+            }
+        );
+
+        let ev_px = translate_wheel(
+            (50.0, 60.0),
+            MouseScrollDelta::PixelDelta(PhysicalPosition::new(20.0, -40.0)),
+            2.0,
+            Modifiers::default(),
+        );
+        assert_eq!(
+            ev_px,
+            InputEvent::Wheel {
+                at: (50.0, 60.0),
+                delta: (-10.0, 20.0),
+                unit: WheelUnit::Units,
+                modifiers: Modifiers::default(),
+            }
+        );
+
+        assert_eq!(
+            physical_to_logical(PhysicalPosition::new(300.0, 150.0), 1.5),
+            (200.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn ime_utf8_offsets_and_widget_resize_edges() {
+        assert_eq!(
+            translate_ime(Ime::Preedit("あa".into(), Some((3, 4)))),
+            Some(InputEvent::Compose {
+                text: "あa".into(),
+                cursor: Some((3, 4)),
+            })
+        );
+        assert_eq!(
+            translate_ime(Ime::Commit("確定".into())),
+            Some(InputEvent::Text("確定".into()))
+        );
+        assert_eq!(
+            translate_ime(Ime::Disabled),
+            Some(InputEvent::Compose {
+                text: String::new(),
+                cursor: None,
+            })
+        );
+
+        // Outer 6px edge returns ResizeDirection only when !wants_pointer
+        assert_eq!(
+            widget_resize_direction((2.0, 2.0), (400.0, 300.0), true),
+            None
+        );
+        assert_eq!(
+            widget_resize_direction((2.0, 2.0), (400.0, 300.0), false),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            widget_resize_direction((396.0, 296.0), (400.0, 300.0), false),
+            Some(ResizeDirection::SouthEast)
+        );
+        assert_eq!(
+            widget_resize_direction((200.0, 3.0), (400.0, 300.0), false),
+            Some(ResizeDirection::North)
+        );
+        assert_eq!(
+            widget_resize_direction((200.0, 100.0), (400.0, 300.0), false),
+            None
+        );
+    }
+
+    #[test]
+    fn host_hotkeys_and_confirm_intercepts() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Named(NamedKey::F11),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                Modifiers::default(),
+                false,
+            )
+            .host_action,
+            Some(HostAction::ToggleDecorations)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Character(SmolStr::new("T")),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                ctrl_shift,
+                false,
+            )
+            .host_action,
+            Some(HostAction::ToggleAlwaysOnTop)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Character(SmolStr::new("R")),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                ctrl_shift,
+                false,
+            )
+            .host_action,
+            Some(HostAction::ReconnectOrReset)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Character(SmolStr::new("Q")),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                ctrl_shift,
+                false,
+            )
+            .host_action,
+            Some(HostAction::Exit)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Character(SmolStr::new("v")),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                false,
+            )
+            .host_action,
+            Some(HostAction::Paste)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Named(NamedKey::Enter),
+                    text: Some("\r"),
+                    pressed: true,
+                    repeat: false,
+                },
+                Modifiers::default(),
+                true,
+            )
+            .host_action,
+            Some(HostAction::ConfirmAccept)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Named(NamedKey::Escape),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                Modifiers::default(),
+                true,
+            )
+            .host_action,
+            Some(HostAction::ConfirmCancel)
+        );
+    }
+}
