@@ -276,7 +276,7 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
   assert.equal(transforms[1][5], 62);
   // Base transform restored after Text command.
   assert.deepEqual(transforms[2], [2, 0, 0, 2, 0, 0]);
-  assert.equal(ctx.log.filter((e) => e.op === "fill").length, 2); // 1 rounded fillRect + 1 non-empty glyph (space skipped)
+  assert.equal(ctx.log.filter((e) => e.op === "fill").length, 3); // 1 rounded fillRect + 1 non-empty glyph (space skipped) + 1 polygon
   assert.equal(ctx.log.filter((e) => e.op === "drawImage").length, 0);
 
   // Trigger Image onload -> second paint draws image and hits Path2D & null-space caches!
