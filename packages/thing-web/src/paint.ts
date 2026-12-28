@@ -221,10 +221,10 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         let fontEntry = resources.glyphCache.get(fontId);
         if (!fontEntry) {
           const upem = glyphs.font_upem(fontId);
+          if (!(upem > 0)) break;
           fontEntry = { upem, paths: new Map() };
           resources.glyphCache.set(fontId, fontEntry);
         }
-        if (fontEntry.upem <= 0) break;
 
         const scale = radiusOrSize / fontEntry.upem;
         ctx.fillStyle = rgbaCss(colors[i]);

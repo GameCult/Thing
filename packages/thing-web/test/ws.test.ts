@@ -64,14 +64,83 @@ test("encodeWsFrame / decodeWsFrame round-trips all 6 frame tags", () => {
   }
 });
 
-test("wire::ws golden byte parity for MountSurface and CommandInvocation", () => {
-  // Pinned identically to crates/thing-contract/src/wire/ws.rs::tests::golden_mount_and_remove_bytes_are_pinned.
+test("wire::ws golden byte parity for all 6 frame tags (0x01..=0x05, 0x10)", () => {
+  // Pinned identically to crates/thing-contract/src/wire/ws.rs::tests::golden_all_six_tags_bytes_are_pinned.
+  const enc = new TextEncoder();
+
+  const schemaCatBytes = new Uint8Array([
+    0x01,
+    0, 0, 0, 1, 0x73,
+    0, 0, 0, 26,
+    0x91, 0x98, 0x00,
+    0xa4, ...enc.encode("hits"),
+    0xac, ...enc.encode("System.Int64"),
+    0xc2, 0xc2, 0xc0, 0xc2, 0xc0,
+  ]);
+  const schemaCatFrame: WsFrame = {
+    tag: TAG_SCHEMA_CATALOG,
+    schemaName: "s",
+    membersMsgpack: schemaCatBytes.slice(10),
+  };
+  assert.deepEqual(encodeWsFrame(schemaCatFrame), schemaCatBytes);
+  assert.deepEqual(decodeWsFrame(schemaCatBytes), schemaCatFrame);
+
+  const admitContractBytes = new Uint8Array([
+    0x02,
+    0, 0, 0, 1, 0x70,
+    0, 0, 0, 2, 0x73, 0x63,
+    0, 0, 0, 1, 0x6b,
+    0, 0, 0, 1, 0x74,
+    0, 0, 0, 2, 0x91, 0x01,
+  ]);
+  const admitContractFrame: WsFrame = {
+    tag: TAG_ADMIT_CONTRACT,
+    providerId: "p",
+    schemaName: "sc",
+    recordKey: "k",
+    storedAt: "t",
+    payload: new Uint8Array([0x91, 0x01]),
+  };
+  assert.deepEqual(encodeWsFrame(admitContractFrame), admitContractBytes);
+  assert.deepEqual(decodeWsFrame(admitContractBytes), admitContractFrame);
+
+  const admitStateBytes = new Uint8Array([
+    0x03,
+    0, 0, 0, 1, 0x70,
+    0, 0, 0, 2, 0x73, 0x63,
+    0, 0, 0, 1, 0x6b,
+    0, 0, 0, 2, 0x91, 0x2a,
+  ]);
+  const admitStateFrame: WsFrame = {
+    tag: TAG_ADMIT_STATE,
+    providerId: "p",
+    schemaName: "sc",
+    recordKey: "k",
+    payload: new Uint8Array([0x91, 0x2a]),
+  };
+  assert.deepEqual(encodeWsFrame(admitStateFrame), admitStateBytes);
+  assert.deepEqual(decodeWsFrame(admitStateBytes), admitStateFrame);
+
+  const removeBytes = new Uint8Array([
+    0x04,
+    0, 0, 0, 1, 0x70,
+    0, 0, 0, 2, 0x73, 0x63,
+    0, 0, 0, 1, 0x6b,
+  ]);
+  const removeFrame: WsFrame = {
+    tag: TAG_REMOVE_RECORD,
+    providerId: "p",
+    schemaName: "sc",
+    recordKey: "k",
+  };
+  assert.deepEqual(encodeWsFrame(removeFrame), removeBytes);
+  assert.deepEqual(decodeWsFrame(removeBytes), removeFrame);
+
   const mount = encodeWsFrame({
     tag: TAG_MOUNT_SURFACE,
     providerId: "ygg.dash",
     surfaceKey: "thing:surface:ygg.dash.main",
   });
-  const enc = new TextEncoder();
   assert.deepEqual(
     mount,
     new Uint8Array([

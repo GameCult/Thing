@@ -167,7 +167,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     ? new ThingWsClient({
         url: options.wsUrl,
         onReset: () => {
+          ime.reset();
           host.reset_store();
+          if (hasHostFocus) {
+            host.push_focus(true);
+          }
           scheduleFrame();
         },
         onFrame: (bytes) => {
@@ -361,6 +365,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
+    if (ev.target !== canvas && !ime.isActiveElement(ev.target)) return;
     ime.handleKeyDown(ev);
   };
 

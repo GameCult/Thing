@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
 import {
@@ -11,6 +12,8 @@ import {
   CMD_POLYLINE,
   CMD_STROKE_RECT,
   CMD_TEXT,
+  decodeWsFrame,
+  TAG_COMMAND_INVOCATION,
   type Canvas2DContextLike,
   type EmbedCommand,
   type GlyphSource,
@@ -343,4 +346,167 @@ test("image error state stops retries on subsequent paints", () => {
   });
   assert.equal(creates, 1, "failed image must not retry");
   assert.equal(ctx.log.filter((e) => e.op === "drawImage").length, 0);
+});
+
+test("PainterResources.glyphCache does not poison font_id when font_upem is 0 before registration", () => {
+  const frame = buildFrame({
+    commands: [{ kind: CMD_TEXT, color: packRgba(255, 255, 255, 255), x: 10, y: 20, radiusOrSize: 16, off1: 0, len1: 1, off2: 0 }],
+    glyphIds: [65],
+    glyphXy: [0, 12],
+  });
+  let registered = false;
+  const glyphs: GlyphSource = {
+    font_upem: (fid) => (registered && fid === 0 ? 1000 : 0),
+    glyph_outline: (fid, gid) => (registered && fid === 0 && gid === 65 ? "M0,0 L100,700 Z" : undefined),
+  };
+  const resources = new PainterResources<FakeImage>();
+
+  const ctx1 = new RecordingContext();
+  paintFrame(ctx1, frame, glyphs, resources, {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+    createPath2D: (d) => new FakePath2D(d),
+  });
+  assert.equal(resources.glyphCache.has(0), false, "unregistered font 0 must not poison glyphCache");
+  assert.equal(ctx1.log.filter((e) => e.op === "fill").length, 0);
+
+  registered = true;
+  const ctx2 = new RecordingContext();
+  paintFrame(ctx2, frame, glyphs, resources, {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+    createPath2D: (d) => new FakePath2D(d),
+  });
+  assert.equal(resources.glyphCache.get(0)?.upem, 1000);
+  assert.equal(ctx2.log.filter((e) => e.op === "fill").length, 1);
+});
+
+interface RealWebFrameFixture {
+  fontId: number;
+  fontUpem: number;
+  glyphOutlines: Record<string, string>;
+  cmdKinds: number[];
+  cmdColors: number[];
+  cmdFloats: number[];
+  cmdSpans: number[];
+  glyphIds: number[];
+  glyphXy: number[];
+  pointsXy: number[];
+  bytes: number[];
+  outboundSpans: number[];
+  imeActive: boolean;
+  imeNode: string;
+  imeText: string;
+  cursorShape: number;
+}
+
+test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 0x10 outbound invocation", () => {
+  const fixturePath = new URL("../../test/fixtures/real-webframe.json", import.meta.url);
+  const raw = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as RealWebFrameFixture;
+
+  const cmdKinds = new Uint32Array(raw.cmdKinds);
+  const cmdColors = new Uint32Array(raw.cmdColors);
+  const cmdFloats = new Float32Array(raw.cmdFloats);
+  const cmdSpans = new Uint32Array(raw.cmdSpans);
+  const glyphIds = new Uint32Array(raw.glyphIds);
+  const glyphXy = new Float32Array(raw.glyphXy);
+  const pointsXy = new Float32Array(raw.pointsXy);
+  const bytes = new Uint8Array(raw.bytes);
+  const outboundSpans = new Uint32Array(raw.outboundSpans);
+  const emptyU32 = new Uint32Array(0);
+
+  const frame: WebFrameLike = {
+    commands_len: () => cmdKinds.length,
+    cmd_kinds: () => cmdKinds,
+    cmd_colors: () => cmdColors,
+    cmd_floats: () => cmdFloats,
+    cmd_spans: () => cmdSpans,
+    glyph_ids: () => glyphIds,
+    glyph_xy: () => glyphXy,
+    points_xy: () => pointsXy,
+    bytes: () => bytes,
+    outbound_spans: () => outboundSpans,
+    effect_kinds: () => emptyU32,
+    effect_spans: () => emptyU32,
+    diag_codes: () => emptyU32,
+    diag_spans: () => emptyU32,
+    has_next_wake: () => false,
+    next_wake_ms: () => 0,
+    has_clipboard: () => false,
+    clipboard_text: () => "",
+    wants_pointer: () => false,
+    wants_keyboard: () => false,
+    cursor_shape: () => raw.cursorShape,
+    is_confirming: () => false,
+    ime_active: () => raw.imeActive,
+    ime_multiline: () => false,
+    ime_caret_x: () => 0,
+    ime_caret_y: () => 0,
+    ime_caret_w: () => 0,
+    ime_caret_h: () => 0,
+    ime_node: () => raw.imeNode,
+    ime_text: () => raw.imeText,
+    ime_selection_start: () => 0,
+    ime_selection_end: () => 0,
+    ime_has_composition: () => false,
+    ime_composition_start: () => 0,
+    ime_composition_end: () => 0,
+  };
+
+  const glyphs: GlyphSource = {
+    font_upem: (fid) => (fid === raw.fontId ? raw.fontUpem : 0),
+    glyph_outline: (fid, gid) => (fid === raw.fontId ? raw.glyphOutlines[String(gid)] : undefined),
+  };
+
+  const images: FakeImage[] = [];
+  const resources = new PainterResources<FakeImage>();
+  const ctx = new RecordingContext();
+  paintFrame(ctx, frame, glyphs, resources, {
+    dpr: 2,
+    cssWidth: 320,
+    cssHeight: 180,
+    createPath2D: (d) => new FakePath2D(d),
+    createImage: () => {
+      const img = new FakeImage();
+      images.push(img);
+      return img;
+    },
+  });
+
+  assert.equal(images.length, 1);
+  assert.equal(images[0].src, "asset://ygg.dash/logo.png");
+  assert.ok(ctx.log.some((e) => e.op === "save"));
+  assert.ok(ctx.log.some((e) => e.op === "clip"));
+  assert.ok(ctx.log.some((e) => e.op === "restore"));
+  assert.ok(ctx.log.some((e) => e.op === "fill" && e.args[1] instanceof FakePath2D));
+  assert.equal(ctx.log.filter((e) => e.op === "save").length, ctx.log.filter((e) => e.op === "restore").length);
+
+  // Trigger image ready and repaint -> drawImage fires for the catalog asset URI.
+  images[0].onload?.({} as Event);
+  const ctx2 = new RecordingContext();
+  paintFrame(ctx2, frame, glyphs, resources, {
+    dpr: 2,
+    cssWidth: 320,
+    cssHeight: 180,
+    createPath2D: (d) => new FakePath2D(d),
+    createImage: () => {
+      throw new Error("should reuse cached image");
+    },
+  });
+  assert.equal(
+    ctx2.log.filter((e) => e.op === "drawImage" && e.args[0] === "asset://ygg.dash/logo.png").length,
+    1,
+  );
+
+  // Verify outbound 0x10 frame decodes with ThingWsClient wire codec.
+  assert.equal(outboundSpans.length, 2);
+  const wsBytes = bytes.slice(outboundSpans[0], outboundSpans[0] + outboundSpans[1]);
+  const decoded = decodeWsFrame(wsBytes);
+  assert.equal(decoded.tag, TAG_COMMAND_INVOCATION);
+  if (decoded.tag === TAG_COMMAND_INVOCATION) {
+    assert.equal(decoded.providerId, "ygg.dash");
+    assert.ok(decoded.payload.length > 0);
+  }
 });

@@ -46,6 +46,86 @@ export const KEY_PAGE_DOWN = 13;
 export const KEY_INSERT = 14;
 export const KEY_F = 15;
 
+export const STYLE_FLAG_BOLD = 1;
+export const STYLE_FLAG_ITALIC = 2;
+export const STYLE_FLAG_UNDERLINE = 4;
+
+export interface ThemeColorInput {
+  name: string;
+  rgba: number;
+}
+
+export interface ThemeTextStyleInput {
+  name: string;
+  rgba: number;
+  fontId?: number | null;
+  size: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+}
+
+export interface ThemeInput {
+  scrollbar?: number;
+  colors?: readonly ThemeColorInput[];
+  styles?: readonly ThemeTextStyleInput[];
+}
+
+export function setTheme(host: Pick<ThingWebLike, "set_theme">, theme: ThemeInput): void {
+  const scrollbar = theme.scrollbar ?? -1;
+  if (!Number.isFinite(scrollbar)) {
+    throw new RangeError("theme scrollbar must be finite");
+  }
+
+  const colors = theme.colors ?? [];
+  const colorNames: string[] = [];
+  const colorRgba = new Uint32Array(colors.length);
+  for (let i = 0; i < colors.length; i++) {
+    const c = colors[i];
+    if (c.name.includes("\0")) {
+      throw new Error(`theme color name ${JSON.stringify(c.name)} must not contain NUL`);
+    }
+    colorNames.push(c.name);
+    colorRgba[i] = c.rgba >>> 0;
+  }
+
+  const styles = theme.styles ?? [];
+  const styleNames: string[] = [];
+  const styleRgba = new Uint32Array(styles.length);
+  const styleFonts = new Int32Array(styles.length);
+  const styleSizes = new Float32Array(styles.length);
+  const styleFlags = new Uint8Array(styles.length);
+  for (let i = 0; i < styles.length; i++) {
+    const s = styles[i];
+    if (s.name.includes("\0")) {
+      throw new Error(`theme style name ${JSON.stringify(s.name)} must not contain NUL`);
+    }
+    if (!Number.isFinite(s.size) || s.size <= 0) {
+      throw new RangeError(`theme style ${JSON.stringify(s.name)} size must be finite and positive`);
+    }
+    styleNames.push(s.name);
+    styleRgba[i] = s.rgba >>> 0;
+    styleFonts[i] = s.fontId !== undefined && s.fontId !== null ? s.fontId | 0 : -1;
+    styleSizes[i] = s.size;
+    let flags = 0;
+    if (s.bold) flags |= STYLE_FLAG_BOLD;
+    if (s.italic) flags |= STYLE_FLAG_ITALIC;
+    if (s.underline) flags |= STYLE_FLAG_UNDERLINE;
+    styleFlags[i] = flags;
+  }
+
+  host.set_theme(
+    scrollbar,
+    colorNames.join("\0"),
+    colorRgba,
+    styleNames.join("\0"),
+    styleRgba,
+    styleFonts,
+    styleSizes,
+    styleFlags,
+  );
+}
+
 export interface WebConfirmingLike {
   readonly surface: string;
   readonly node: string;

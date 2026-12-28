@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  mountThingWeb,
+  setTheme,
+  STYLE_FLAG_BOLD,
+  STYLE_FLAG_ITALIC,
+  STYLE_FLAG_UNDERLINE,
+  type ThingWebLike,
+  type WebFrameLike,
+} from "../src/index.js";
+
+type Listener = (ev: unknown) => void;
+
+class FakeDomElement {
+  tabIndex = 0;
+  spellcheck = false;
+  value = "";
+  selectionStart: number | null = 0;
+  selectionEnd: number | null = 0;
+  width = 0;
+  height = 0;
+  clientWidth = 320;
+  clientHeight = 200;
+  readonly style: Record<string, string> = {};
+  readonly attrs = new Map<string, string>();
+  readonly listeners = new Map<string, Set<Listener>>();
+  readonly children: FakeDomElement[] = [];
+  parent: FakeDomElement | null = null;
+  removed = false;
+
+  constructor(
+    readonly tagName: string,
+    readonly ownerDocument: FakeDomDocument,
+  ) {}
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+
+  addEventListener(type: string, fn: Listener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  dispatch(type: string, ev: Record<string, unknown> = {}, bubble = true): void {
+    const event = { target: this, ...ev };
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    let cur: FakeDomElement | null = this;
+    while (cur) {
+      for (const fn of [...(cur.listeners.get(type) ?? [])]) {
+        fn(event);
+      }
+      if (!bubble) break;
+      cur = cur.parent;
+    }
+  }
+
+  appendChild(child: FakeDomElement): FakeDomElement {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    this.removed = true;
+    if (this.parent) {
+      const idx = this.parent.children.indexOf(this);
+      if (idx >= 0) this.parent.children.splice(idx, 1);
+      this.parent = null;
+    }
+  }
+
+  focus(_opts?: { preventScroll?: boolean }): void {
+    this.ownerDocument.activeElement = this;
+  }
+
+  setSelectionRange(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+
+  getBoundingClientRect(): { left: number; top: number } {
+    return { left: 0, top: 0 };
+  }
+
+  setPointerCapture(): void {}
+  hasPointerCapture(): boolean {
+    return false;
+  }
+  releasePointerCapture(): void {}
+
+  getContext(kind: string): unknown {
+    if (kind !== "2d") return null;
+    return {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      clearRect: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arcTo: () => {},
+      fill: () => {},
+      stroke: () => {},
+      save: () => {},
+      restore: () => {},
+      clip: () => {},
+      setTransform: () => {},
+      drawImage: () => {},
+    };
+  }
+}
+
+class FakeDomDocument {
+  activeElement: FakeDomElement | null = null;
+  defaultView!: FakeWindow;
+
+  createElement(tag: string): FakeDomElement {
+    return new FakeDomElement(tag.toUpperCase(), this);
+  }
+}
+
+class FakeWindow {
+  devicePixelRatio = 2;
+  private nextRaf = 1;
+  private nextTimer = 1;
+  readonly rafs = new Map<number, () => void>();
+  readonly cancelledRafs: number[] = [];
+  readonly timers = new Map<number, () => void>();
+  readonly clearedTimers: number[] = [];
+
+  getComputedStyle(el: FakeDomElement): { position: string } {
+    return { position: el.style.position || "static" };
+  }
+
+  requestAnimationFrame(cb: () => void): number {
+    const id = this.nextRaf++;
+    this.rafs.set(id, cb);
+    return id;
+  }
+
+  cancelAnimationFrame(id: number): void {
+    this.cancelledRafs.push(id);
+    this.rafs.delete(id);
+  }
+
+  setTimeout(cb: () => void, _ms: number): number {
+    const id = this.nextTimer++;
+    this.timers.set(id, cb);
+    return id;
+  }
+
+  clearTimeout(id: number): void {
+    this.clearedTimers.push(id);
+    this.timers.delete(id);
+  }
+
+  flushRaf(): void {
+    const entries = [...this.rafs.entries()];
+    this.rafs.clear();
+    for (const [, cb] of entries) cb();
+  }
+}
+
+class FakeWs {
+  static instances: FakeWs[] = [];
+  binaryType = "";
+  readyState = 0;
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  closed = false;
+
+  constructor(readonly url: string) {
+    FakeWs.instances.push(this);
+  }
+
+  send(): void {}
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+  triggerOpen(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  triggerClose(): void {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+function emptyFrame(hasNextWake = false, nextWakeMs = 0): WebFrameLike {
+  const emptyU32 = new Uint32Array(0);
+  const emptyF32 = new Float32Array(0);
+  return {
+    commands_len: () => 0,
+    cmd_kinds: () => emptyU32,
+    cmd_colors: () => emptyU32,
+    cmd_floats: () => emptyF32,
+    cmd_spans: () => emptyU32,
+    glyph_ids: () => emptyU32,
+    glyph_xy: () => emptyF32,
+    points_xy: () => emptyF32,
+    bytes: () => new Uint8Array(0),
+    outbound_spans: () => emptyU32,
+    effect_kinds: () => emptyU32,
+    effect_spans: () => emptyU32,
+    diag_codes: () => emptyU32,
+    diag_spans: () => emptyU32,
+    has_next_wake: () => hasNextWake,
+    next_wake_ms: () => nextWakeMs,
+    has_clipboard: () => false,
+    clipboard_text: () => "",
+    wants_pointer: () => false,
+    wants_keyboard: () => false,
+    cursor_shape: () => 0,
+    is_confirming: () => false,
+    ime_active: () => false,
+    ime_multiline: () => false,
+    ime_caret_x: () => 0,
+    ime_caret_y: () => 0,
+    ime_caret_w: () => 0,
+    ime_caret_h: () => 0,
+    ime_node: () => "",
+    ime_text: () => "",
+    ime_selection_start: () => 0,
+    ime_selection_end: () => 0,
+    ime_has_composition: () => false,
+    ime_composition_start: () => 0,
+    ime_composition_end: () => 0,
+  };
+}
+
+test("setTheme encodes NUL-separated names, font IDs, and style flags matching Rust ThingWeb::set_theme", () => {
+  const calls: unknown[][] = [];
+  const host = {
+    set_theme: (...args: unknown[]) => calls.push(args),
+  };
+
+  setTheme(host, {});
+  assert.deepEqual(calls[0], [
+    -1,
+    "",
+    new Uint32Array(0),
+    "",
+    new Uint32Array(0),
+    new Int32Array(0),
+    new Float32Array(0),
+    new Uint8Array(0),
+  ]);
+
+  calls.length = 0;
+  setTheme(host, {
+    scrollbar: 10,
+    colors: [
+      { name: "bg", rgba: 0x102030ff },
+      { name: "accent", rgba: 0xff00ff80 },
+    ],
+    styles: [
+      { name: "body", rgba: 0x112233ff, fontId: 2, size: 18, bold: true, italic: true, underline: true },
+      { name: "mono", rgba: 0xffffffff, fontId: null, size: 14, bold: false, italic: true },
+    ],
+  });
+
+  assert.equal(calls.length, 1);
+  const [sb, cNames, cRgba, sNames, sRgba, sFonts, sSizes, sFlags] = calls[0];
+  assert.equal(sb, 10);
+  assert.equal(cNames, "bg\0accent");
+  assert.deepEqual(cRgba, new Uint32Array([0x102030ff, 0xff00ff80]));
+  assert.equal(sNames, "body\0mono");
+  assert.deepEqual(sRgba, new Uint32Array([0x112233ff, 0xffffffff]));
+  assert.deepEqual(sFonts, new Int32Array([2, -1]));
+  assert.deepEqual(sSizes, new Float32Array([18, 14]));
+  assert.deepEqual(
+    sFlags,
+    new Uint8Array([STYLE_FLAG_BOLD | STYLE_FLAG_ITALIC | STYLE_FLAG_UNDERLINE, STYLE_FLAG_ITALIC]),
+  );
+
+  assert.throws(() => setTheme(host, { scrollbar: Number.NaN }), /finite/);
+  assert.throws(() => setTheme(host, { colors: [{ name: "bad\0name", rgba: 0 }] }), /NUL/);
+  assert.throws(() => setTheme(host, { styles: [{ name: "bad\0s", rgba: 0, size: 12 }] }), /NUL/);
+  assert.throws(() => setTheme(host, { styles: [{ name: "s", rgba: 0, size: 0 }] }), /positive/);
+});
+
+test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through, idles at zero wakes, and disposes cleanly", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevWS = globalThis.WebSocket;
+  let roDisconnected = false;
+
+  class FakeRO {
+    observe(): void {}
+    disconnect(): void {
+      roDisconnected = true;
+    }
+  }
+
+  FakeWs.instances = [];
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = FakeRO;
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const ops: Array<{ op: string; args: unknown[] }> = [];
+    let nextWake = false;
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => ops.push({ op: "reset_store", args: [] }),
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: (k, c, m, r) => ops.push({ op: "push_key", args: [k, c, m, r] }),
+      push_text: (t) => ops.push({ op: "push_text", args: [t] }),
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_wheel: () => {},
+      push_focus: (f) => ops.push({ op: "push_focus", args: [f] }),
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(nextWake, Date.now() + 500),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    const ta = container.children.find((c) => c.tagName === "TEXTAREA")!;
+    assert.ok(ta);
+
+    // Initial scheduled rAF paints one frame and leaves 0 rAFs and 0 timers when idle.
+    assert.equal(win.rafs.size, 1);
+    win.flushRaf();
+    assert.equal(win.rafs.size, 0, "idle surface schedules 0 rAFs");
+    assert.equal(win.timers.size, 0, "idle surface schedules 0 timers");
+
+    // Focus canvas -> hasHostFocus becomes true.
+    canvas.dispatch("focusin");
+    assert.deepEqual(ops, [{ op: "push_focus", args: [true] }]);
+
+    // Initial open + reconnect both reset_store and re-push focus(true) when DOM has focus.
+    ops.length = 0;
+    FakeWs.instances[0].triggerOpen();
+    assert.deepEqual(ops, [
+      { op: "reset_store", args: [] },
+      { op: "push_focus", args: [true] },
+    ]);
+
+    // Embed child DOM element receives keydown without being intercepted or preventDefault()'d.
+    ops.length = 0;
+    const embedChild = doc.createElement("input");
+    container.appendChild(embedChild);
+    let embedPrevented = false;
+    embedChild.dispatch("keydown", {
+      key: "a",
+      isComposing: false,
+      keyCode: 65,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        embedPrevented = true;
+      },
+    });
+    assert.equal(embedPrevented, false);
+    assert.deepEqual(ops, []);
+
+    // Keydown directly on canvas or textarea IS forwarded to Thing.
+    let canvasPrevented = false;
+    canvas.dispatch("keydown", {
+      key: "a",
+      isComposing: false,
+      keyCode: 65,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        canvasPrevented = true;
+      },
+    });
+    assert.equal(canvasPrevented, true);
+    assert.equal(ops.filter((o) => o.op === "push_key").length, 1);
+    assert.equal(ops.filter((o) => o.op === "push_text").length, 1);
+
+    // Next frame with has_next_wake() schedules a wake timer; dispose cancels rAF + timer + RO + WS.
+    nextWake = true;
+    win.flushRaf();
+    assert.equal(win.timers.size, 1);
+    mounted.markDirty();
+    assert.equal(win.rafs.size, 1);
+
+    mounted.dispose();
+    assert.equal(win.rafs.size, 0);
+    assert.equal(win.cancelledRafs.length, 1);
+    assert.equal(win.timers.size, 0);
+    assert.equal(win.clearedTimers.length, 1);
+    assert.equal(roDisconnected, true);
+    assert.equal(FakeWs.instances[0].closed, true);
+    assert.equal(canvas.removed, true);
+    assert.equal(ta.removed, true);
+
+    // markDirty after dispose is a no-op.
+    mounted.markDirty();
+    assert.equal(win.rafs.size, 0);
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});

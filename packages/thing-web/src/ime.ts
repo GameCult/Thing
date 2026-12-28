@@ -97,6 +97,7 @@ export class ImeBridge {
   private justEndedComposition = false;
   private composeBaseOffset = 0;
   private active = false;
+  private activeImeNode: string | null = null;
 
   constructor(options: ImeBridgeOptions) {
     this.host = options.host;
@@ -152,11 +153,22 @@ export class ImeBridge {
 
     const mods = encodeModifiers(ev);
     this.host.push_key(mapped.kind, mapped.code, mods, ev.repeat);
-    if (mapped.printable !== undefined && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    const isAltGr =
+      (typeof ev.getModifierState === "function" && ev.getModifierState("AltGraph")) ||
+      (ev.ctrlKey && ev.altKey && !ev.metaKey);
+    if (mapped.printable !== undefined && !ev.metaKey && ((!ev.ctrlKey && !ev.altKey) || isAltGr)) {
       this.host.push_text(mapped.printable);
     }
     ev.preventDefault();
     this.onDirty();
+  }
+
+  reset(): void {
+    this.isComposing = false;
+    this.justEndedComposition = false;
+    this.composeBaseOffset = 0;
+    this.active = false;
+    this.activeImeNode = null;
   }
 
   sync(frame: WebFrameLike, hasHostFocus: boolean): void {
@@ -168,10 +180,24 @@ export class ImeBridge {
         this.isComposing = false;
         this.host.push_compose("", false, 0, 0);
       }
+      this.activeImeNode = null;
+      this.composeBaseOffset = 0;
+      this.justEndedComposition = false;
+      if (this.textarea.value !== "") {
+        this.textarea.value = "";
+      }
       if (this.textarea.ownerDocument.activeElement === this.textarea && hasHostFocus) {
         this.focusFallback.focus({ preventScroll: true });
       }
       return;
+    }
+
+    const nextNode = frame.ime_node();
+    if (nextNode !== this.activeImeNode) {
+      this.activeImeNode = nextNode;
+      this.isComposing = false;
+      this.composeBaseOffset = 0;
+      this.justEndedComposition = false;
     }
 
     const x = Math.max(0, Math.round(frame.ime_caret_x()));
@@ -242,9 +268,10 @@ export class ImeBridge {
 
   private readonly onCompositionEnd = (ev: CompositionEvent): void => {
     this.isComposing = false;
-    this.justEndedComposition = true;
+    const committed = Boolean(ev.data && ev.data.length > 0);
+    this.justEndedComposition = committed;
     this.host.push_compose("", false, 0, 0);
-    if (ev.data && ev.data.length > 0) {
+    if (committed) {
       this.host.push_text(ev.data);
     }
     this.onDirty();
