@@ -106,7 +106,7 @@ test("decodeWsFrame rejects empty, trailing bytes, oversized, truncated, invalid
   withTrailing[valid.length] = 0x00;
   assert.throws(() => decodeWsFrame(withTrailing), /trailing bytes/);
 
-  assert.throws(() => decodeWsFrame(valid.subarray(0, valid.length - 1)), /unexpected EOF/);
+  assert.throws(() => decodeWsFrame(valid.subarray(0, valid.length - 1)), /exceeds remaining bytes/);
 
   const badUtf8 = new Uint8Array([TAG_MOUNT_SURFACE, 0, 0, 0, 1, 0xff, 0, 0, 0, 1, 0x61]);
   assert.throws(() => decodeWsFrame(badUtf8));
