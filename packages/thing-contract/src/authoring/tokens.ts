@@ -8,6 +8,7 @@ import type {
   Direction,
   Display,
   Edges,
+  GridAutoFlow,
   ItemAlign,
   Overflow,
   Paint,
@@ -185,6 +186,11 @@ export interface LayoutStyle {
   readonly basis?: Dimension;
   readonly gridColumns?: readonly Dimension[];
   readonly gridRows?: readonly Dimension[];
+  readonly gridAutoFlow?: GridAutoFlow["kind"] | GridAutoFlow;
+  readonly gridAutoRows?: Dimension;
+  readonly gridAutoFillMin?: Dimension;
+  readonly gridColumnSpan?: number;
+  readonly gridRowSpan?: number;
   readonly background?: ColorRef | null;
   readonly border?: Border | null;
   readonly radius?: number;
@@ -235,6 +241,11 @@ export function defaultBoxStyle(): BoxStyle {
     basis: auto,
     gridColumns: [],
     gridRows: [],
+    gridAutoFlow: { kind: "Row" },
+    gridAutoRows: auto,
+    gridAutoFillMin: auto,
+    gridColumnSpan: 0,
+    gridRowSpan: 0,
   };
 }
 
@@ -272,6 +283,11 @@ export function resolveBoxStyle(style?: LayoutStyle, defaults?: Partial<BoxStyle
     basis: style.basis ?? base.basis,
     gridColumns: style.gridColumns ? [...style.gridColumns] : base.gridColumns,
     gridRows: style.gridRows ? [...style.gridRows] : base.gridRows,
+    gridAutoFlow: asArm<GridAutoFlow>(style.gridAutoFlow, base.gridAutoFlow.kind),
+    gridAutoRows: style.gridAutoRows ?? base.gridAutoRows,
+    gridAutoFillMin: style.gridAutoFillMin ?? base.gridAutoFillMin,
+    gridColumnSpan: style.gridColumnSpan ?? base.gridColumnSpan,
+    gridRowSpan: style.gridRowSpan ?? base.gridRowSpan,
   };
 }
 

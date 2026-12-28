@@ -182,6 +182,46 @@ fn compute(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut
     });
 }
 
+/// Clamp auto-fill grids whose Pass-1 unrounded width is known: shrink `track_min` to `inner_w`
+/// when `0 < inner_w < min_col`, restore direct children's `Span(n)` clamped to `min(declared, cols)`,
+/// and re-run `compute` only when any grid or child style changed.
+fn clamp_auto_fill_grids(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut dyn Measure) {
+    if built.auto_fill_grids.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    for grid in &built.auto_fill_grids {
+        let laid = built.taffy.unrounded_layout(grid.node);
+        let inner_w = (laid.size.width - laid.padding.left - laid.padding.right - laid.border.left - laid.border.right).max(0.0);
+        let gap_x = taffy::ResolveOrZero::resolve_or_zero(grid.gap_x, Some(inner_w), |_, _| 0.0);
+        let cols: u16 = if grid.min_col > inner_w {
+            1
+        } else {
+            let per_rep = grid.min_col + gap_x;
+            let extra = ((inner_w - grid.min_col) / per_rep).floor();
+            (extra as u32).saturating_add(1).min(u16::MAX as u32) as u16
+        };
+        if 0.0 < inner_w && inner_w < grid.min_col {
+            let mut grid_style = built.taffy.style(grid.node).expect("taffy: node is in the tree").clone();
+            grid_style.grid_template_columns = vec![style::auto_fill_columns(inner_w)].into_iter().collect();
+            built.taffy.set_style(grid.node, grid_style).expect("taffy: style");
+            changed = true;
+        }
+        for &(child, declared) in &grid.child_spans {
+            let effective = declared.min(cols).max(1);
+            if effective > 1 {
+                let mut child_style = built.taffy.style(child).expect("taffy: node is in the tree").clone();
+                child_style.grid_column.start = taffy::GridPlacement::Span(effective);
+                built.taffy.set_style(child, child_style).expect("taffy: style");
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        compute(built, dev, size, measure);
+    }
+}
+
 /// Build and solve one Taffy tree in `size` device px, its origin at `origin`, and append its laid
 /// nodes (absolute, in entry order) and its diagnostics. Returns the Overlays the tree met in flow.
 ///
@@ -199,6 +239,7 @@ fn solve<'a>(
 ) -> Result<Vec<&'a OverlayNode>, LayoutError> {
     let mut built = tree::build(tree, dev, top, size, measure);
     compute(&mut built, dev, size, measure);
+    clamp_auto_fill_grids(&mut built, dev, size, measure);
     let tree::Built { taffy, entries, diagnostics: own, overlays, .. } = &mut built;
     let base = nodes.len();
     let mut absolute: Vec<(f32, f32)> = Vec::with_capacity(entries.len());

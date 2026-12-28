@@ -19,6 +19,7 @@ import {
   ThingWire,
   auto,
   content,
+  defaultBoxStyle,
   edges,
   edgesTRBL,
   edgesXY,
@@ -1233,4 +1234,48 @@ test("ThingWire and handleInvocationWire round-trip via contract codecs without 
       assert.ok((STD_TEXT_KEYS as readonly string[]).includes(node.styleToken) || node.styleToken.length > 0);
     }
   }
+});
+
+test("ui.bento emits dense grid BoxStyle slots and defaultBoxStyle initializes keys 21..=25", () => {
+  const defaults = defaultBoxStyle();
+  assert.deepEqual(defaults.gridAutoFlow, { kind: "Row" });
+  assert.deepEqual(defaults.gridAutoRows, auto);
+  assert.deepEqual(defaults.gridAutoFillMin, auto);
+  assert.equal(defaults.gridColumnSpan, 0);
+  assert.equal(defaults.gridRowSpan, 0);
+
+  const surface = ProviderSurface.defineStateless(
+    { providerId: "provider.bento", label: "dash", version: 1, title: "Dash" },
+    (ui) => {
+      ui.bento({ minColPx: 220, rowHeightPx: 140, grow: 1 }, (grid) => {
+        grid.box((c) => c.text("1x1"));
+        grid.box({ gridColumnSpan: 2, gridRowSpan: 1 }, (c) => c.text("2x1"));
+        grid.box({ gridColumnSpan: 1, gridRowSpan: 2 }, (c) => c.text("1x2"));
+        grid.box({ gridColumnSpan: 2, gridRowSpan: 2 }, (c) => c.text("2x2"));
+      });
+    },
+  );
+
+  const root = surface.document.root;
+  assert.equal(root.kind, "Box");
+  const bento = root.children[0];
+  assert.equal(bento.kind, "Box");
+  assert.deepEqual(bento.style.display, { kind: "Grid" });
+  assert.deepEqual(bento.style.gridAutoFlow, { kind: "RowDense" });
+  assert.deepEqual(bento.style.gridAutoFillMin, px(220));
+  assert.deepEqual(bento.style.gridAutoRows, px(140));
+  assert.deepEqual(bento.style.gap, size2(px(8)));
+  assert.equal(bento.style.grow, 1);
+
+  assert.equal(bento.children.length, 4);
+  const spans = bento.children.map((child) => {
+    assert.equal(child.kind, "Box");
+    return [child.style.gridColumnSpan, child.style.gridRowSpan];
+  });
+  assert.deepEqual(spans, [
+    [0, 0],
+    [2, 1],
+    [1, 2],
+    [2, 2],
+  ]);
 });

@@ -104,6 +104,11 @@ export function style(): BoxStyle {
     basis: { kind: "Auto" },
     gridColumns: [],
     gridRows: [],
+    gridAutoFlow: { kind: "Row" },
+    gridAutoRows: { kind: "Auto" },
+    gridAutoFillMin: { kind: "Auto" },
+    gridColumnSpan: 0,
+    gridRowSpan: 0,
   };
 }
 
@@ -172,6 +177,11 @@ export function fullSurface(): SurfaceDocument {
       display: { kind: "Grid" },
       gridColumns: [{ kind: "Fr", value: 1 }, px(120)],
       gridRows: [{ kind: "Content" }],
+      gridAutoFlow: { kind: "RowDense" },
+      gridAutoRows: px(140),
+      gridAutoFillMin: px(220),
+      gridColumnSpan: 2,
+      gridRowSpan: 3,
       position: { kind: "Absolute" },
       overflow: { kind: "Scroll" },
       direction: { kind: "RowReverse" },
@@ -338,8 +348,16 @@ export function fullSurface(): SurfaceDocument {
   (["List", "ListItem", "Heading", "Dialog", "Toolbar"] as const).forEach((role, index) => {
     const roleStyle: BoxStyle =
       index === 0
-        ? { ...style(), direction: { kind: "Row" }, alignContent: { kind: "Auto" }, justifyContent: { kind: "Stretch" } }
-        : style();
+        ? {
+            ...style(),
+            direction: { kind: "Row" },
+            alignContent: { kind: "Auto" },
+            justifyContent: { kind: "Stretch" },
+            gridAutoFlow: { kind: "Column" },
+          }
+        : index === 1
+          ? { ...style(), gridAutoFlow: { kind: "ColumnDense" } }
+          : style();
     children.push({
       kind: "Box",
       common: common(`role-${index}`),

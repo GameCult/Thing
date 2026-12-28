@@ -3,6 +3,8 @@
 
 use cultcache_rs::{CultSlots, CultUnion};
 
+use crate::Count;
+
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct Scalar {
     #[cultcache(key = 0)]
@@ -129,8 +131,22 @@ pub enum ContentAlign {
     SpaceEvenly,
 }
 
+#[derive(Clone, Debug, PartialEq, CultUnion)]
+pub enum GridAutoFlow {
+    #[cultcache(key = 0)]
+    Row,
+    #[cultcache(key = 1)]
+    Column,
+    #[cultcache(key = 2)]
+    RowDense,
+    #[cultcache(key = 3)]
+    ColumnDense,
+}
+
 /// The layout of a box. `gap` is the column gap in `width` and the row gap in `height`.
-/// `grid_columns` and `grid_rows` are the grid tracks and are read only when `display` is Grid.
+/// `grid_columns`, `grid_rows`, `grid_auto_flow`, `grid_auto_rows`, and `grid_auto_fill_min` are
+/// grid container fields; `grid_column_span` and `grid_row_span` are grid item span fields (`0`
+/// means auto/1). `grid_columns` takes precedence over `grid_auto_fill_min` when non-empty.
 #[derive(Clone, Debug, PartialEq, CultSlots)]
 pub struct BoxStyle {
     #[cultcache(key = 0)]
@@ -175,6 +191,16 @@ pub struct BoxStyle {
     pub grid_columns: Vec<Dimension>,
     #[cultcache(key = 20)]
     pub grid_rows: Vec<Dimension>,
+    #[cultcache(key = 21)]
+    pub grid_auto_flow: GridAutoFlow,
+    #[cultcache(key = 22)]
+    pub grid_auto_rows: Dimension,
+    #[cultcache(key = 23)]
+    pub grid_auto_fill_min: Dimension,
+    #[cultcache(key = 24)]
+    pub grid_column_span: Count,
+    #[cultcache(key = 25)]
+    pub grid_row_span: Count,
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]

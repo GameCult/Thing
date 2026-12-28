@@ -179,6 +179,13 @@ export const contentAlign = present(
     named("ContentAlign"),
   ),
 );
+export const gridAutoFlow = present(
+  codecs.union<T.GridAutoFlow>(
+    "GridAutoFlow",
+    { 0: ["Row", unit], 1: ["Column", unit], 2: ["RowDense", unit], 3: ["ColumnDense", unit] },
+    named("GridAutoFlow"),
+  ),
+);
 export const boxStyle = present(codecs.slots<T.BoxStyle>(
   {
     0: ["display", display],
@@ -202,6 +209,11 @@ export const boxStyle = present(codecs.slots<T.BoxStyle>(
     18: ["basis", dimension],
     19: ["gridColumns", readOnlyList(dimension)],
     20: ["gridRows", readOnlyList(dimension)],
+    21: ["gridAutoFlow", gridAutoFlow],
+    22: ["gridAutoRows", dimension],
+    23: ["gridAutoFillMin", dimension],
+    24: ["gridColumnSpan", count],
+    25: ["gridRowSpan", count],
   },
   named("BoxStyle"),
 ));

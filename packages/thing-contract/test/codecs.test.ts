@@ -13,8 +13,8 @@ const entries = Object.entries(codecs) as [string, { typeName?: string; decode(r
 const rustName = (key: string) => key[0].toUpperCase() + key.slice(1);
 const names = new Set(nonEmptyLines(join(parityDir, "type-names.txt")));
 
-test("the package exports one hundred and three codecs", () => {
-  assert.equal(entries.length, 103);
+test("the package exports one hundred and four codecs", () => {
+  assert.equal(entries.length, 104);
 });
 
 test("every codec's type name is a type of the C# package", () => {
@@ -24,7 +24,7 @@ test("every codec's type name is a type of the C# package", () => {
   assert.equal(new Set(entries.map(([, codec]) => codec.typeName)).size, entries.length, "no two codecs share a name");
 });
 
-test("every union refuses an unknown arm by its own name, and the twenty-nine unions are all of them", () => {
+test("every union refuses an unknown arm by its own name, and the thirty unions are all of them", () => {
   const unions: string[] = [];
   for (const [key, codec] of entries) {
     let message: string;
@@ -39,7 +39,7 @@ test("every union refuses an unknown arm by its own name, and the twenty-nine un
     unions.push(key);
     assert.equal(named[1], rustName(key), key);
   }
-  assert.equal(unions.length, 29);
+  assert.equal(unions.length, 30);
 });
 
 test("slot: a Slot is arm 13 holding a nested ParamName, and the composition golden places it last in the body root's children", () => {

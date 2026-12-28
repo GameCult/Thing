@@ -65,6 +65,11 @@ fn column(id: &str, children: Vec<Node>) -> Node {
         basis: Dimension::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
+        grid_auto_flow: GridAutoFlow::Row,
+        grid_auto_rows: Dimension::Auto,
+        grid_auto_fill_min: Dimension::Auto,
+        grid_column_span: Count::new(0).expect("0 >= 0"),
+        grid_row_span: Count::new(0).expect("0 >= 0"),
     };
     let paint = Paint { background: None, border: None, radius: 0.0 };
     Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })

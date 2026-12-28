@@ -638,6 +638,11 @@ public sealed class AuthoringSurfaceCoverageTests
             Basis = Dim.Px(40),
             GridColumns = new Dimension[] { Dim.Fr(1), Dim.Fr(2) },
             GridRows = new Dimension[] { Dim.Auto },
+            GridAutoFlow = new GridAutoFlowColumnDense(),
+            GridAutoRows = Dim.Px(120),
+            GridAutoFillMin = Dim.Px(200),
+            GridColumnSpan = 2,
+            GridRowSpan = 3,
             Background = ColorToken.ControlFill,
             BorderColor = ColorToken.Focus,
             BorderWidth = 2,
@@ -670,6 +675,34 @@ public sealed class AuthoringSurfaceCoverageTests
         Assert.That(box.Paint.Radius, Is.EqualTo(8));
         Assert.That(box.Paint.Border!.Width, Is.EqualTo(2));
         Assert.That(box.Role, Is.TypeOf<RoleToolbar>());
+        Assert.That(box.Style.GridAutoFlow, Is.TypeOf<GridAutoFlowColumnDense>());
+        Assert.That(((DimensionPx)box.Style.GridAutoRows).Value, Is.EqualTo(120));
+        Assert.That(((DimensionPx)box.Style.GridAutoFillMin).Value, Is.EqualTo(200));
+        Assert.That(box.Style.GridColumnSpan, Is.EqualTo(2));
+        Assert.That(box.Style.GridRowSpan, Is.EqualTo(3));
+
+        var bentoSurface = ProviderSurface.Define("game.tok", "bento", 1, "Bento", ui =>
+        {
+            ui.Bento(220, 140, 8, grid =>
+            {
+                grid.Card(c => c.Text("1x1"));
+                grid.Card(c => c.Text("2x1"), new LayoutStyle { GridColumnSpan = 2, GridRowSpan = 1 });
+                grid.Card(c => c.Text("1x2"), new LayoutStyle { GridColumnSpan = 1, GridRowSpan = 2 });
+                grid.Card(c => c.Text("2x2"), new LayoutStyle { GridColumnSpan = 2, GridRowSpan = 2 });
+            }, new LayoutStyle { Grow = 1 });
+        });
+        var bento = (BoxNode)bentoSurface.Document.Root;
+        Assert.That(bento.Style.Display, Is.TypeOf<DisplayGrid>());
+        Assert.That(bento.Style.GridAutoFlow, Is.TypeOf<GridAutoFlowRowDense>());
+        Assert.That(bento.Style.Grow, Is.EqualTo(1));
+        Assert.That(((DimensionPx)bento.Style.GridAutoFillMin).Value, Is.EqualTo(220));
+        Assert.That(((DimensionPx)bento.Style.GridAutoRows).Value, Is.EqualTo(140));
+        Assert.That(((DimensionPx)bento.Style.Gap.Width).Value, Is.EqualTo(8));
+        Assert.That(((BoxNode)bento.Children[0]).Style.GridColumnSpan, Is.EqualTo(0));
+        Assert.That(((BoxNode)bento.Children[1]).Style.GridColumnSpan, Is.EqualTo(2));
+        Assert.That(((BoxNode)bento.Children[2]).Style.GridRowSpan, Is.EqualTo(2));
+        Assert.That(((BoxNode)bento.Children[3]).Style.GridColumnSpan, Is.EqualTo(2));
+        Assert.That(((BoxNode)bento.Children[3]).Style.GridRowSpan, Is.EqualTo(2));
     }
 
     [Test]

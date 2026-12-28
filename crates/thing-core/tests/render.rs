@@ -266,6 +266,11 @@ fn plain() -> BoxStyle {
         basis: Dimension::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
+        grid_auto_flow: GridAutoFlow::Row,
+        grid_auto_rows: Dimension::Auto,
+        grid_auto_fill_min: Dimension::Auto,
+        grid_column_span: count(0),
+        grid_row_span: count(0),
     }
 }
 

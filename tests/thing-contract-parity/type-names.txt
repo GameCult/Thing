@@ -68,6 +68,11 @@ GameCult.Thing.Contract.FailedOutcome
 GameCult.Thing.Contract.Format
 GameCult.Thing.Contract.FormatDuration
 GameCult.Thing.Contract.FormatTimestamp
+GameCult.Thing.Contract.GridAutoFlow
+GameCult.Thing.Contract.GridAutoFlowColumn
+GameCult.Thing.Contract.GridAutoFlowColumnDense
+GameCult.Thing.Contract.GridAutoFlowRow
+GameCult.Thing.Contract.GridAutoFlowRowDense
 GameCult.Thing.Contract.ImageFit
 GameCult.Thing.Contract.ImageFitContain
 GameCult.Thing.Contract.ImageFitCover

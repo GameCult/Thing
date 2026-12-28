@@ -417,6 +417,39 @@ public sealed class Edges
     }
 }
 
+[Union(0, typeof(GridAutoFlowRow))]
+[Union(1, typeof(GridAutoFlowColumn))]
+[Union(2, typeof(GridAutoFlowRowDense))]
+[Union(3, typeof(GridAutoFlowColumnDense))]
+public abstract class GridAutoFlow
+{
+    internal GridAutoFlow() { }
+}
+
+[MessagePackObject]
+public sealed class GridAutoFlowRow : GridAutoFlow
+{
+    public GridAutoFlowRow() { }
+}
+
+[MessagePackObject]
+public sealed class GridAutoFlowColumn : GridAutoFlow
+{
+    public GridAutoFlowColumn() { }
+}
+
+[MessagePackObject]
+public sealed class GridAutoFlowRowDense : GridAutoFlow
+{
+    public GridAutoFlowRowDense() { }
+}
+
+[MessagePackObject]
+public sealed class GridAutoFlowColumnDense : GridAutoFlow
+{
+    public GridAutoFlowColumnDense() { }
+}
+
 [MessagePackObject]
 public sealed class BoxStyle
 {
@@ -441,8 +474,13 @@ public sealed class BoxStyle
     [Key(18)] public Dimension Basis { get; }
     [Key(19)] public ImmutableArray<Dimension> GridColumns { get; }
     [Key(20)] public ImmutableArray<Dimension> GridRows { get; }
+    [Key(21)] public GridAutoFlow GridAutoFlow { get; }
+    [Key(22)] public Dimension GridAutoRows { get; }
+    [Key(23)] public Dimension GridAutoFillMin { get; }
+    [Key(24)] public int GridColumnSpan { get; }
+    [Key(25)] public int GridRowSpan { get; }
 
-    public BoxStyle(Display display, Direction direction, Wrap wrap, Size2 gap, Edges padding, Edges margin, Size2 size, Size2 minSize, Size2 maxSize, Position position, Edges inset, Overflow overflow, ItemAlign alignItems, ItemAlign alignSelf, ContentAlign alignContent, ContentAlign justifyContent, double grow, double shrink, Dimension basis, IReadOnlyList<Dimension> gridColumns, IReadOnlyList<Dimension> gridRows)
+    public BoxStyle(Display display, Direction direction, Wrap wrap, Size2 gap, Edges padding, Edges margin, Size2 size, Size2 minSize, Size2 maxSize, Position position, Edges inset, Overflow overflow, ItemAlign alignItems, ItemAlign alignSelf, ContentAlign alignContent, ContentAlign justifyContent, double grow, double shrink, Dimension basis, IReadOnlyList<Dimension> gridColumns, IReadOnlyList<Dimension> gridRows, GridAutoFlow gridAutoFlow, Dimension gridAutoRows, Dimension gridAutoFillMin, int gridColumnSpan, int gridRowSpan)
     {
         Display = ThingDomain.Present(display, "Display");
         Direction = ThingDomain.Present(direction, "Direction");
@@ -465,6 +503,11 @@ public sealed class BoxStyle
         Basis = ThingDomain.Present(basis, "Basis");
         GridColumns = ThingDomain.Items(gridColumns, "GridColumns");
         GridRows = ThingDomain.Items(gridRows, "GridRows");
+        GridAutoFlow = ThingDomain.Present(gridAutoFlow, "GridAutoFlow");
+        GridAutoRows = ThingDomain.Present(gridAutoRows, "GridAutoRows");
+        GridAutoFillMin = ThingDomain.Present(gridAutoFillMin, "GridAutoFillMin");
+        GridColumnSpan = ThingDomain.Count(gridColumnSpan);
+        GridRowSpan = ThingDomain.Count(gridRowSpan);
     }
 }
 

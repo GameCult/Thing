@@ -1227,6 +1227,21 @@ fn layout_containers_leaves_reply_and_wire_helpers() {
     let bs = BoxStyle::default();
     assert_eq!(bs.shrink, 1.0);
     assert_eq!(bs.grow, 0.0);
+    assert_eq!(bs.grid_auto_flow, thing_contract::GridAutoFlow::Row);
+    assert_eq!(bs.grid_auto_rows, auto());
+    assert_eq!(bs.grid_auto_fill_min, auto());
+    assert_eq!(bs.grid_column_span.get(), 0);
+    assert_eq!(bs.grid_row_span.get(), 0);
+    let built_style = BoxStyle::default()
+        .grid_auto_flow(thing_contract::GridAutoFlow::RowDense)
+        .grid_auto_rows(px(140.0))
+        .grid_auto_fill_min(px(220.0))
+        .span(2, 3);
+    assert_eq!(built_style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
+    assert_eq!(built_style.grid_auto_rows, px(140.0));
+    assert_eq!(built_style.grid_auto_fill_min, px(220.0));
+    assert_eq!(built_style.grid_column_span.get(), 2);
+    assert_eq!(built_style.grid_row_span.get(), 3);
     assert_eq!(pct(50.0), thing_contract::Dimension::Percent(thing_contract::Scalar { value: 50.0 }));
     assert_eq!(fr(2.0), thing_contract::Dimension::Fr(thing_contract::Scalar { value: 2.0 }));
     assert_eq!(rgba(1, 2, 3, 4), thing_contract::ColorRef::Rgba(thing_contract::Rgba { r: 1, g: 2, b: 3, a: 4 }));
@@ -1769,5 +1784,67 @@ fn wire_helpers_and_type_invariant() {
     assert_eq!(decoded_res, res);
     assert!(wire::decode_invocation(&[]).is_err());
     assert!(wire::decode_result(&[]).is_err());
+}
+
+#[test]
+fn bento_and_card_span_authoring_emit_dense_grid_slots() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("bento"), ver(1), "Bento", |ui| {
+        ui.row(|row| {
+            row.column(|sidebar| {
+                sidebar.text("Sidebar");
+            });
+            row.bento_styled(
+                BoxStyle {
+                    grow: 1.0,
+                    grid_auto_fill_min: px(200.0),
+                    grid_auto_rows: px(140.0),
+                    gap: size2(px(8.0), px(8.0)),
+                    ..BoxStyle::default()
+                },
+                Default::default(),
+                |grid| {
+                    grid.card(|c| {
+                        c.text("1x1");
+                    });
+                    grid.card_span(2, 1, |c| {
+                        c.text("2x1");
+                    });
+                    grid.bento(220.0, 120.0, 6.0, |nested| {
+                        nested.card_span(1, 2, |c| {
+                            c.text("1x2");
+                        });
+                    });
+                },
+            );
+        });
+    });
+
+    let Node::Box(root) = &surface.document().root else { panic!("root Box") };
+    let Node::Box(row) = &root.children[0] else { panic!("row Box") };
+    let Node::Box(bento) = &row.children[1] else { panic!("bento Box") };
+    assert_eq!(bento.style.display, thing_contract::Display::Grid);
+    assert_eq!(bento.style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
+    assert_eq!(bento.style.grow, 1.0);
+    assert_eq!(bento.style.grid_auto_fill_min, px(200.0));
+    assert_eq!(bento.style.grid_auto_rows, px(140.0));
+
+    let Node::Box(c1) = &bento.children[0] else { panic!("c1") };
+    assert_eq!(c1.style.grid_column_span.get(), 0);
+    assert_eq!(c1.style.grid_row_span.get(), 0);
+
+    let Node::Box(c2) = &bento.children[1] else { panic!("c2") };
+    assert_eq!(c2.style.grid_column_span.get(), 2);
+    assert_eq!(c2.style.grid_row_span.get(), 1);
+    assert_eq!(c2.style.padding, edges(px(8.0)));
+
+    let Node::Box(nested) = &bento.children[2] else { panic!("nested bento") };
+    assert_eq!(nested.style.display, thing_contract::Display::Grid);
+    assert_eq!(nested.style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
+    assert_eq!(nested.style.grid_auto_fill_min, px(220.0));
+    assert_eq!(nested.style.grid_auto_rows, px(120.0));
+    assert_eq!(nested.style.gap, size2(px(6.0), px(6.0)));
+    let Node::Box(c3) = &nested.children[0] else { panic!("c3") };
+    assert_eq!(c3.style.grid_column_span.get(), 1);
+    assert_eq!(c3.style.grid_row_span.get(), 2);
 }
 }

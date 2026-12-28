@@ -134,6 +134,11 @@ public sealed class LayoutStyle
     public Dimension? Basis { get; set; }
     public IReadOnlyList<Dimension>? GridColumns { get; set; }
     public IReadOnlyList<Dimension>? GridRows { get; set; }
+    public GridAutoFlow? GridAutoFlow { get; set; }
+    public Dimension? GridAutoRows { get; set; }
+    public Dimension? GridAutoFillMin { get; set; }
+    public int? GridColumnSpan { get; set; }
+    public int? GridRowSpan { get; set; }
 
     public ColorToken? Background { get; set; }
     public ColorToken? BorderColor { get; set; }
@@ -149,7 +154,10 @@ public sealed class LayoutStyle
         IReadOnlyList<Dimension>? defaultGridColumns = null,
         IReadOnlyList<Dimension>? defaultGridRows = null,
         Dimension? defaultWidth = null,
-        Dimension? defaultHeight = null)
+        Dimension? defaultHeight = null,
+        GridAutoFlow? defaultGridAutoFlow = null,
+        Dimension? defaultGridAutoRows = null,
+        Dimension? defaultGridAutoFillMin = null)
     {
         var gapScalar = Gap.HasValue ? Dim.Px(Gap.Value) : null;
         var gapX = GapX ?? gapScalar ?? defaultGapX ?? Dim.Zero;
@@ -176,7 +184,12 @@ public sealed class LayoutStyle
             Shrink,
             Basis ?? Dim.Auto,
             GridColumns ?? defaultGridColumns ?? Array.Empty<Dimension>(),
-            GridRows ?? defaultGridRows ?? Array.Empty<Dimension>());
+            GridRows ?? defaultGridRows ?? Array.Empty<Dimension>(),
+            GridAutoFlow ?? defaultGridAutoFlow ?? new GridAutoFlowRow(),
+            GridAutoRows ?? defaultGridAutoRows ?? Dim.Auto,
+            GridAutoFillMin ?? defaultGridAutoFillMin ?? Dim.Auto,
+            GridColumnSpan ?? 0,
+            GridRowSpan ?? 0);
     }
 
     internal Paint ToPaint(ColorToken? defaultBackground = null, ColorToken? defaultBorderColor = null, double defaultBorderWidth = 0.0, double defaultRadius = 0.0)

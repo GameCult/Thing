@@ -4,9 +4,9 @@
 
 use thing_contract::{
     Anchor, AnchorNode, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ColorRef, CommandRef,
-    ContentAlign, Dimension, Direction, Display, Edges, ItemAlign, Node, NodeCommon, NodeId,
-    Overflow, OverlayNode, Paint, ParamName, Position, Role, Scalar, Size2, TextLiteral, TextNode,
-    TextSource, ThemeToken, Wrap,
+    ContentAlign, Count, Dimension, Direction, Display, Edges, GridAutoFlow, ItemAlign, Node,
+    NodeCommon, NodeId, Overflow, OverlayNode, Paint, ParamName, Position, Role, Scalar, Size2,
+    TextLiteral, TextNode, TextSource, ThemeToken, Wrap,
 };
 
 use crate::layout::{CELL_PX, LaidTree, Metrics};
@@ -74,6 +74,11 @@ fn column_style(size: Size2, min_size: Size2, position: Position, inset: Edges, 
         basis: Dimension::Auto,
         grid_columns: Vec::new(),
         grid_rows: Vec::new(),
+        grid_auto_flow: GridAutoFlow::Row,
+        grid_auto_rows: Dimension::Auto,
+        grid_auto_fill_min: Dimension::Auto,
+        grid_column_span: Count::new(0).expect("0 >= 0"),
+        grid_row_span: Count::new(0).expect("0 >= 0"),
     }
 }
 

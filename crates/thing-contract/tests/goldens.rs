@@ -75,6 +75,11 @@ fn full_surface() -> SurfaceDocument {
     painted.style.display = Display::Grid;
     painted.style.grid_columns = vec![Dimension::Fr(Scalar { value: 1.0 }), px(120.0)];
     painted.style.grid_rows = vec![Dimension::Content];
+    painted.style.grid_auto_flow = GridAutoFlow::RowDense;
+    painted.style.grid_auto_rows = px(140.0);
+    painted.style.grid_auto_fill_min = px(220.0);
+    painted.style.grid_column_span = count(2);
+    painted.style.grid_row_span = count(3);
     painted.style.position = Position::Absolute;
     painted.style.overflow = Overflow::Scroll;
     painted.style.direction = Direction::RowReverse;
@@ -249,6 +254,9 @@ fn full_surface() -> SurfaceDocument {
             role_style.direction = Direction::Row;
             role_style.align_content = ContentAlign::Auto;
             role_style.justify_content = ContentAlign::Stretch;
+            role_style.grid_auto_flow = GridAutoFlow::Column;
+        } else if index == 1 {
+            role_style.grid_auto_flow = GridAutoFlow::ColumnDense;
         }
         children.push(Node::Box(BoxNode {
             common: common(&format!("role-{index}")),

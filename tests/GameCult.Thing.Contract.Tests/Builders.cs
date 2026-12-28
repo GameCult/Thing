@@ -53,7 +53,12 @@ internal static class Builders
         ContentAlign? justifyContent = null,
         Dimension? basis = null,
         List<Dimension>? gridColumns = null,
-        List<Dimension>? gridRows = null) =>
+        List<Dimension>? gridRows = null,
+        GridAutoFlow? gridAutoFlow = null,
+        Dimension? gridAutoRows = null,
+        Dimension? gridAutoFillMin = null,
+        int gridColumnSpan = 0,
+        int gridRowSpan = 0) =>
         new(
             display ?? new DisplayFlex(),
             direction ?? new DirectionColumn(),
@@ -75,7 +80,12 @@ internal static class Builders
             0.0,
             basis ?? new DimensionAuto(),
             gridColumns ?? new List<Dimension>(),
-            gridRows ?? new List<Dimension>());
+            gridRows ?? new List<Dimension>(),
+            gridAutoFlow ?? new GridAutoFlowRow(),
+            gridAutoRows ?? new DimensionAuto(),
+            gridAutoFillMin ?? new DimensionAuto(),
+            gridColumnSpan,
+            gridRowSpan);
 
     public static Paint PlainPaint() => new(null, null, 0.0);
 
@@ -145,7 +155,12 @@ internal static class Builders
                 alignContent: new ContentAlignSpaceAround(),
                 justifyContent: new ContentAlignSpaceEvenly(),
                 gridColumns: new List<Dimension> { new DimensionFr(1), Px(120) },
-                gridRows: new List<Dimension> { new DimensionContent() }),
+                gridRows: new List<Dimension> { new DimensionContent() },
+                gridAutoFlow: new GridAutoFlowRowDense(),
+                gridAutoRows: Px(140),
+                gridAutoFillMin: Px(220),
+                gridColumnSpan: 2,
+                gridRowSpan: 3),
             new Paint(new ThemeToken("surface.raised"), new Border(new Rgba(1, 2, 3, 255), 1.5), 4.0),
             new RoleRegion(),
             new List<Node> { Text("deep-text", "deep") });
@@ -199,8 +214,10 @@ internal static class Builders
         for (var index = 0; index < roles.Length; index++)
         {
             var roleStyle = index == 0
-                ? Style(direction: new DirectionRow(), alignContent: new ContentAlignAuto(), justifyContent: new ContentAlignStretch())
-                : Style();
+                ? Style(direction: new DirectionRow(), alignContent: new ContentAlignAuto(), justifyContent: new ContentAlignStretch(), gridAutoFlow: new GridAutoFlowColumn())
+                : index == 1
+                    ? Style(gridAutoFlow: new GridAutoFlowColumnDense())
+                    : Style();
             children.Add(new BoxNode(Common($"role-{index}"), roleStyle, PlainPaint(), roles[index], new List<Node>()));
         }
 

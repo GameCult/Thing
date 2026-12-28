@@ -975,6 +975,30 @@ public sealed class UiBuilder<TContext>
             id));
     }
 
+    public NodeHandle Bento(
+        double minColPx,
+        double rowHeightPx,
+        double gapPx,
+        Action<UiBuilder<TContext>> build,
+        LayoutStyle? style = null,
+        string? id = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        var gap = Dim.Px(gapPx);
+        return AddNode(new BoxSpec(
+            resolved.ToBoxStyle(
+                defaultDisplay: new DisplayGrid(),
+                defaultGapX: gap,
+                defaultGapY: gap,
+                defaultGridAutoFlow: new GridAutoFlowRowDense(),
+                defaultGridAutoRows: Dim.Px(rowHeightPx),
+                defaultGridAutoFillMin: Dim.Px(minColPx)),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id));
+    }
+
     public NodeHandle Box(Action<UiBuilder<TContext>> build, LayoutStyle? style = null, string? id = null)
     {
         var resolved = style ?? new LayoutStyle();

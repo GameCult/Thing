@@ -86,7 +86,7 @@ use crate::{
     AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ButtonNode,
     CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef, CommandInvocation,
     CommandRef, CommandResult, CompositionRef, ContentAlign, Count, Dimension, Direction, Display, Edges, Effect,
-    EmbedNode, Format, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath,
+    EmbedNode, Format, GridAutoFlow, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath,
     MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect,
     Overflow, OverlayNode, Paint, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba,
     Role, Scalar, SchemaId, Segment, SelectOption, Seq, Size2, SliderNode,
@@ -181,7 +181,35 @@ impl Default for BoxStyle {
             basis: Dimension::Auto,
             grid_columns: Vec::new(),
             grid_rows: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_auto_rows: Dimension::Auto,
+            grid_auto_fill_min: Dimension::Auto,
+            grid_column_span: Count::new(0).expect("0 >= 0"),
+            grid_row_span: Count::new(0).expect("0 >= 0"),
         }
+    }
+}
+
+impl BoxStyle {
+    pub fn grid_auto_flow(mut self, flow: GridAutoFlow) -> Self {
+        self.grid_auto_flow = flow;
+        self
+    }
+
+    pub fn grid_auto_rows(mut self, rows: Dimension) -> Self {
+        self.grid_auto_rows = rows;
+        self
+    }
+
+    pub fn grid_auto_fill_min(mut self, min_col: Dimension) -> Self {
+        self.grid_auto_fill_min = min_col;
+        self
+    }
+
+    pub fn span(mut self, cols: u16, rows: u16) -> Self {
+        self.grid_column_span = Count::new(i32::from(cols)).expect("u16 fits Count");
+        self.grid_row_span = Count::new(i32::from(rows)).expect("u16 fits Count");
+        self
     }
 }
 
@@ -1491,19 +1519,45 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         self.push_box("grid", style, Paint::default(), Role::Group, build);
     }
 
+    pub fn bento(&mut self, min_col_px: f64, row_height_px: f64, gap_px: f64, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let style = BoxStyle {
+            grid_auto_fill_min: px(min_col_px),
+            grid_auto_rows: px(row_height_px),
+            gap: size2(px(gap_px), px(gap_px)),
+            ..BoxStyle::default()
+        };
+        self.bento_styled(style, Paint::default(), build);
+    }
+
+    pub fn bento_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        style.display = Display::Grid;
+        style.grid_auto_flow = GridAutoFlow::RowDense;
+        self.push_box("bento", style, paint, Role::Group, build);
+    }
+
     pub fn scroll(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         let style = BoxStyle { overflow: Overflow::Scroll, ..BoxStyle::default() };
         self.push_box("scroll", style, Paint::default(), Role::Group, build);
     }
 
-    pub fn card(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+    fn card_style_paint() -> (BoxStyle, Paint) {
         let style = BoxStyle { padding: edges(px(8.0)), gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() };
         let paint = Paint {
             background: Some(ColorToken::Surface.into_color_ref()),
             border: Some(Border { color: ColorToken::ControlBorder.into_color_ref(), width: 1.0 }),
             radius: 4.0,
         };
+        (style, paint)
+    }
+
+    pub fn card(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let (style, paint) = Self::card_style_paint();
         self.push_box("card", style, paint, Role::Region, build);
+    }
+
+    pub fn card_span(&mut self, cols: u16, rows: u16, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        let (style, paint) = Self::card_style_paint();
+        self.push_box("card", style.span(cols, rows), paint, Role::Region, build);
     }
 
     pub fn section(&mut self, heading: impl IntoTextSource, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {

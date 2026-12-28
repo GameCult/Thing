@@ -82,6 +82,7 @@ export type ContentAlign =
   | Arm<"SpaceBetween">
   | Arm<"SpaceAround">
   | Arm<"SpaceEvenly">;
+export type GridAutoFlow = Arm<"Row"> | Arm<"Column"> | Arm<"RowDense"> | Arm<"ColumnDense">;
 export interface BoxStyle {
   readonly display: Display;
   readonly direction: Direction;
@@ -104,6 +105,13 @@ export interface BoxStyle {
   readonly basis: Dimension;
   readonly gridColumns: readonly Dimension[];
   readonly gridRows: readonly Dimension[];
+  readonly gridAutoFlow: GridAutoFlow;
+  readonly gridAutoRows: Dimension;
+  readonly gridAutoFillMin: Dimension;
+  /** Count (non-negative integer; 0 means auto/1). */
+  readonly gridColumnSpan: number;
+  /** Count (non-negative integer; 0 means auto/1). */
+  readonly gridRowSpan: number;
 }
 export interface ThemeToken { readonly name: string }
 /** Each channel is a byte: 0 to 255. */

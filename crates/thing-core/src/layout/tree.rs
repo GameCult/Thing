@@ -32,6 +32,13 @@ pub(super) struct Control {
     pub(super) inset: bool,
 }
 
+pub(super) struct AutoFillGrid {
+    pub(super) node: taffy::NodeId,
+    pub(super) min_col: f32,
+    pub(super) gap_x: taffy::LengthPercentage,
+    pub(super) child_spans: Vec<(taffy::NodeId, u16)>,
+}
+
 pub(super) struct Built<'a> {
     pub(super) taffy: TaffyTree<usize>,
     pub(super) root: taffy::NodeId,
@@ -41,6 +48,7 @@ pub(super) struct Built<'a> {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// The visible Overlays met in flow, in document order, for the overlay pass.
     pub(super) overlays: Vec<&'a OverlayNode>,
+    pub(super) auto_fill_grids: Vec<AutoFillGrid>,
 }
 
 struct Builder<'a, 'm> {
@@ -53,6 +61,7 @@ struct Builder<'a, 'm> {
     leaves: Vec<Leaf<'a>>,
     diagnostics: Vec<Diagnostic>,
     overlays: Vec<&'a OverlayNode>,
+    auto_fill_grids: Vec<AutoFillGrid>,
     /// The main axis of the container whose children are being visited: the axis a child's flex
     /// basis runs along. The viewport is a block, whose children take no basis; across stands.
     main: Axis,
@@ -87,6 +96,7 @@ pub(super) fn build<'a>(
         leaves: Vec::new(),
         diagnostics: Vec::new(),
         overlays: Vec::new(),
+        auto_fill_grids: Vec::new(),
         main: Axis::X,
     };
     let mut kids = Vec::new();
@@ -125,6 +135,7 @@ pub(super) fn build<'a>(
         leaves: builder.leaves,
         diagnostics: builder.diagnostics,
         overlays: builder.overlays,
+        auto_fill_grids: builder.auto_fill_grids,
     }
 }
 
@@ -224,7 +235,7 @@ impl<'a> Builder<'a, '_> {
         &mut self,
         id: &'a NodeId,
         parent: Option<usize>,
-        style: (Style, Invalid),
+        style: (Style, Option<f32>, Invalid),
         overflow: &Overflow,
         main: Axis,
         children: &'a [Node],
@@ -240,7 +251,7 @@ impl<'a> Builder<'a, '_> {
         &mut self,
         id: &'a NodeId,
         parent: Option<usize>,
-        (style, invalid): (Style, Invalid),
+        (style, auto_fill_min, invalid): (Style, Option<f32>, Invalid),
         overflow: &Overflow,
         main: Axis,
         children: &'a [Node],
@@ -253,7 +264,25 @@ impl<'a> Builder<'a, '_> {
             self.visit(child, Some(index), &mut kids);
         }
         self.main = outer;
-        (index, self.taffy.new_with_children(style, &kids).expect("taffy: insert"))
+        let gap_x = style.gap.width;
+        let mut child_spans = Vec::new();
+        if auto_fill_min.is_some() {
+            for &kid in &kids {
+                let mut kid_style = self.taffy.style(kid).expect("taffy: node is in the tree").clone();
+                if let taffy::GridPlacement::Span(n) = kid_style.grid_column.start
+                    && n > 1
+                {
+                    child_spans.push((kid, n));
+                    kid_style.grid_column.start = taffy::GridPlacement::Span(1);
+                    self.taffy.set_style(kid, kid_style).expect("taffy: style");
+                }
+            }
+        }
+        let node = self.taffy.new_with_children(style, &kids).expect("taffy: insert");
+        if let Some(min_col) = auto_fill_min {
+            self.auto_fill_grids.push(AutoFillGrid { node, min_col, gap_x, child_spans });
+        }
+        (index, node)
     }
 
     /// Append the Taffy nodes `node` contributes to its parent's children: one, none (hidden,
@@ -278,14 +307,14 @@ impl<'a> Builder<'a, '_> {
                     // the content and no inset applies.
                     if self.dev.cells() {
                         let row = Style { align_items: taffy::AlignItems::CENTER, ..Style::default() };
-                        let (index, inner) = self.contain(&b.common.id, parent, (row, Vec::new()), &Overflow::Visible, Axis::X, &b.content);
+                        let (index, inner) = self.contain(&b.common.id, parent, (row, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content);
                         let shell = self.shell(inner);
                         self.entries[index].node = shell;
                         self.entries[index].control = Some(Control { inner: Some(inner), inset: true });
                         out.push(shell);
                     } else {
                         let index = self.entries.len();
-                        self.container(&b.common.id, parent, (Style::default(), Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
+                        self.container(&b.common.id, parent, (Style::default(), None, Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
                         self.entries[index].control = Some(Control { inner: None, inset: false });
                     }
                 }
@@ -377,10 +406,15 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Plot(n) => {
                 if !self.hidden(&n.common.id) {
-                    // A plot declares no size: layout gives it the default object size.
+                    // A plot declares no size: layout gives it the default object size, capped at
+                    // 100% of its parent so it shrinks cleanly inside narrower 1x1 bento cards.
                     let (width, height) = self.dev.plot();
                     let style = Style {
                         size: taffy::Size { width: taffy::Dimension::length(width), height: taffy::Dimension::length(height) },
+                        max_size: taffy::Size {
+                            width: taffy::LengthPercentageAuto::percent(1.0),
+                            height: taffy::LengthPercentageAuto::percent(1.0),
+                        },
                         ..Style::default()
                     };
                     let index = self.entry(&n.common.id, parent, &Overflow::Visible);

@@ -65,6 +65,7 @@ export {
   UiBuilder,
 } from "./builder.js";
 export type {
+  BentoOptions,
   BoundSelectOptions,
   ButtonOptions,
   CommandHandlerFn,

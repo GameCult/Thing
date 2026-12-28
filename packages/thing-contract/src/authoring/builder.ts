@@ -85,6 +85,11 @@ export interface NodeOptions {
 
 export interface ContainerOptions extends LayoutStyle, NodeOptions {}
 
+export interface BentoOptions extends ContainerOptions {
+  readonly minColPx: number;
+  readonly rowHeightPx: number;
+}
+
 export interface TextOptions extends NodeOptions {
   readonly style?: TextTokenType;
   readonly wrap?: boolean;
@@ -608,6 +613,24 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
     childrenFn?: (b: UiBuilder<TContext, TKeys>) => void,
   ): NodeHandle {
     return this.buildBoxNode({ display: "Grid" }, optsOrChildren, childrenFn, "grid");
+  }
+
+  bento(
+    opts: BentoOptions,
+    childrenFn?: (b: UiBuilder<TContext, TKeys>) => void,
+  ): NodeHandle {
+    return this.buildBoxNode(
+      {
+        display: "Grid",
+        gridAutoFlow: "RowDense",
+        gridAutoFillMin: px(opts.minColPx),
+        gridAutoRows: px(opts.rowHeightPx),
+        gap: opts.gap ?? size2(px(8)),
+      },
+      opts,
+      childrenFn,
+      "bento",
+    );
   }
 
   overlay(

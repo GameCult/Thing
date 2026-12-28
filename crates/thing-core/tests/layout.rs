@@ -205,6 +205,11 @@ fn plain() -> BoxStyle {
         basis: Dimension::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
+        grid_auto_flow: GridAutoFlow::Row,
+        grid_auto_rows: Dimension::Auto,
+        grid_auto_fill_min: Dimension::Auto,
+        grid_column_span: count(0),
+        grid_row_span: count(0),
     }
 }
 
@@ -395,6 +400,20 @@ fn arm_table() {
     assert_eq!(wide.nodes, initial(&|s| s.size.width = Dimension::Auto));
     one(&probe(&|s| s.basis = Dimension::Fr(Scalar { value: 1.0 })), "basis");
     one(&probe(&|s| s.grid_columns = vec![Dimension::Content, px(-1.0)]), "grid_columns");
+    one(&probe(&|s| s.grid_auto_rows = px(-1.0)), "grid_auto_rows");
+    for bad in [px(0.0), px(-1.0), px(f64::NAN), Dimension::Percent(Scalar { value: 50.0 }), Dimension::Fr(Scalar { value: 1.0 }), Dimension::Content] {
+        one(&probe(&|s| {
+            s.display = Display::Grid;
+            s.grid_auto_fill_min = bad.clone();
+        }), "grid_auto_fill_min");
+        // Validation fires even when display != Grid or grid_columns is non-empty.
+        one(&probe(&|s| {
+            s.display = Display::Flex;
+            s.grid_auto_fill_min = bad.clone();
+        }), "grid_auto_fill_min");
+    }
+    one(&probe(&|s| s.grid_column_span = count(65)), "grid_column_span");
+    one(&probe(&|s| s.grid_row_span = count(65)), "grid_row_span");
     let border = {
         let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 }), width: -1.0 }), radius: 0.0 };
         lay(bx("root", plain(), vec![bx_paint("child", sized(100.0, 50.0), paint, vec![])]), 400.0, 300.0)
@@ -1619,4 +1638,221 @@ fn f11_lays_out_its_whole_nest_in_cells_at_the_cell_metric_of_its_pixels_layout(
     let innermost = laid.nodes.last().expect("a nest").rect;
     assert_eq!((root.x, root.y, root.w), (0.0, 0.0, 100.0), "the root fills the viewport across");
     assert!(innermost.w > 0.0 && innermost.x > root.x, "the padding of every level narrows the nest to the innermost");
+}
+
+fn assert_no_overlap_and_fits_width(laid: &LaidTree, tile_ids: &[&str], max_x: f32) {
+    let rects: Vec<(&str, (f32, f32, f32, f32))> = tile_ids.iter().map(|id| (*id, rect(laid, id))).collect();
+    for &(id, (x, _, w, h)) in &rects {
+        assert!(w > 0.0 && h > 0.0, "{id} should have positive size: {w}x{h}");
+        assert!(x >= -0.01 && x + w <= max_x + 0.01, "{id} overflows horizontally: x={x}, w={w}, max_x={max_x}");
+    }
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            let (id_a, a) = rects[i];
+            let (id_b, b) = rects[j];
+            let sep_x = a.0 + a.2 <= b.0 + 0.01 || b.0 + b.2 <= a.0 + 0.01;
+            let sep_y = a.1 + a.3 <= b.1 + 0.01 || b.1 + b.3 <= a.1 + 0.01;
+            assert!(sep_x || sep_y, "{id_a} {a:?} overlaps {id_b} {b:?}");
+        }
+    }
+}
+
+fn bento_grid(children: Vec<Node>) -> Node {
+    let mut grid = plain();
+    grid.display = Display::Grid;
+    grid.grid_auto_flow = GridAutoFlow::RowDense;
+    grid.grid_auto_fill_min = px(200.0);
+    grid.grid_auto_rows = px(140.0);
+    grid.gap = size2(px(8.0), px(8.0));
+    bx("bento", grid, children)
+}
+
+fn tile(id: &str, cols: i32, rows: i32, children: Vec<Node>) -> Node {
+    let mut s = plain();
+    s.grid_column_span = count(cols);
+    s.grid_row_span = count(rows);
+    bx(id, s, children)
+}
+
+#[test]
+fn dense_tetris_responsive_viewports() {
+    let make_tree = || {
+        bento_grid(vec![
+            tile("a", 1, 1, vec![]),
+            tile("b", 2, 1, vec![]),
+            tile("c", 1, 2, vec![]),
+            tile("d", 2, 2, vec![]),
+            tile("e", 1, 1, vec![]),
+        ])
+    };
+    let tiles = ["a", "b", "c", "d", "e"];
+
+    // 1-col (260px): all spans clamp to 1, zero horizontal overflow.
+    let one_col = lay(make_tree(), 260.0, 900.0);
+    assert!(one_col.diagnostics.is_empty());
+    assert_no_overlap_and_fits_width(&one_col, &tiles, 260.0);
+    assert_eq!(rect(&one_col, "b").2, 260.0);
+    assert_eq!(rect(&one_col, "d").2, 260.0);
+
+    // Sub-min_px (150px < 200px): track_min clamps to inner_w=150, zero overflow.
+    let sub_min = lay(make_tree(), 150.0, 900.0);
+    assert!(sub_min.diagnostics.is_empty());
+    assert_no_overlap_and_fits_width(&sub_min, &tiles, 150.0);
+    assert_eq!(rect(&sub_min, "a").2, 150.0);
+    assert_eq!(rect(&sub_min, "b").2, 150.0);
+
+    // 2-col (420px): E (1x1) backfills row 0 col 1 beside A.
+    let two_col = lay(make_tree(), 420.0, 900.0);
+    assert!(two_col.diagnostics.is_empty());
+    assert_no_overlap_and_fits_width(&two_col, &tiles, 420.0);
+    assert_eq!(rect(&two_col, "a"), (0.0, 0.0, 206.0, 140.0));
+    assert_eq!(rect(&two_col, "e"), (214.0, 0.0, 206.0, 140.0));
+    assert_eq!(rect(&two_col, "b"), (0.0, 148.0, 420.0, 140.0));
+
+    // 4-col (860px): E (1x1) backfills row 1 col 2 beside D (2x2) and C (1x2).
+    let four_col = lay(make_tree(), 860.0, 900.0);
+    assert!(four_col.diagnostics.is_empty());
+    assert_no_overlap_and_fits_width(&four_col, &tiles, 860.0);
+    assert_eq!(rect(&four_col, "a"), (0.0, 0.0, 209.0, 140.0));
+    assert_eq!(rect(&four_col, "b"), (217.0, 0.0, 426.0, 140.0));
+    assert_eq!(rect(&four_col, "c"), (651.0, 0.0, 209.0, 288.0));
+    assert_eq!(rect(&four_col, "d"), (0.0, 148.0, 426.0, 288.0));
+    assert_eq!(rect(&four_col, "e"), (434.0, 148.0, 209.0, 140.0));
+
+    // 6-col (1260px): all fit cleanly with zero overlap or overflow.
+    let six_col = lay(make_tree(), 1260.0, 900.0);
+    assert!(six_col.diagnostics.is_empty());
+    assert_no_overlap_and_fits_width(&six_col, &tiles, 1260.0);
+
+    // Plot inside a 220x140 1x1 bento card with 8px padding shrinks inside card inner width/height.
+    let mut card_style = plain();
+    card_style.padding = edges(px(8.0));
+    card_style.grid_column_span = count(1);
+    card_style.grid_row_span = count(1);
+    let mut narrow_grid = plain();
+    narrow_grid.display = Display::Grid;
+    narrow_grid.grid_auto_flow = GridAutoFlow::RowDense;
+    narrow_grid.grid_auto_fill_min = px(220.0);
+    narrow_grid.grid_auto_rows = px(140.0);
+    let provider = ProviderId::new("provider.layout");
+    let mut state = MemState::new();
+    state.put_state(&provider, "p", &state::Series { values: vec![1.0, 2.0] });
+    let plot_node = Node::Plot(PlotNode {
+        common: common("plot"),
+        series: Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(provider),
+                schema: SchemaId::new("gamecult.thing.test.series.v1"),
+                key: RecordKey::new("p"),
+            }),
+            member: path(&["Values"]),
+            format: None,
+        },
+        mark: PlotMark::Line,
+        x_min: None,
+        x_max: None,
+        y_min: None,
+        y_max: None,
+    });
+    let plot_laid = lay_with(&mut state, bx("root", narrow_grid, vec![bx("card", card_style, vec![plot_node])]), &pixels(220.0, 140.0, 1.0));
+    let card_r = rect(&plot_laid, "card");
+    let plot_r = rect(&plot_laid, "plot");
+    assert_eq!(card_r, (0.0, 0.0, 220.0, 140.0));
+    assert!(plot_r.2 <= card_r.2 - 16.0 && plot_r.3 <= card_r.3 - 16.0, "plot {plot_r:?} exceeded card inner {card_r:?}");
+}
+
+#[test]
+fn dense_grid_in_flex_row_and_repeat_and_cells() {
+    let make_row_tree = || {
+        let mut row = plain();
+        row.direction = Direction::Row;
+        let sidebar = bx("sidebar", sized(240.0, 400.0), vec![]);
+        let mut grid = plain();
+        grid.display = Display::Grid;
+        grid.grow = 1.0;
+        grid.grid_auto_flow = GridAutoFlow::RowDense;
+        grid.grid_auto_fill_min = px(200.0);
+        grid.grid_auto_rows = px(100.0);
+        grid.gap = size2(px(8.0), px(8.0));
+        bx("row", row, vec![
+            sidebar,
+            bx("bento", grid, vec![tile("a", 1, 1, vec![]), tile("b", 2, 1, vec![]), tile("c", 1, 1, vec![])]),
+        ])
+    };
+
+    // 800px row -> bento inner_w = 560 -> 2 cols -> b spans 2 cols (560px).
+    let laid_800 = lay(make_row_tree(), 800.0, 600.0);
+    assert_eq!(rect(&laid_800, "bento").0, 240.0);
+    assert_eq!(rect(&laid_800, "bento").2, 560.0);
+    assert_eq!(rect(&laid_800, "b").2, 560.0);
+    assert_no_overlap_and_fits_width(&laid_800, &["a", "b", "c"], 800.0);
+
+    // 600px row -> bento inner_w = 360 -> 1 col -> b clamped to 1 col (360px).
+    let laid_600 = lay(make_row_tree(), 600.0, 600.0);
+    assert_eq!(rect(&laid_600, "bento").2, 360.0);
+    assert_eq!(rect(&laid_600, "b").2, 360.0);
+    assert_no_overlap_and_fits_width(&laid_600, &["a", "b", "c"], 600.0);
+
+    // Fractional DPI (1.25, 1.33, 1.5): zero overflow against device viewport width.
+    for scale in [1.25_f32, 1.33, 1.5] {
+        let vw = 410.0_f32;
+        let laid = lay_with(&mut MemState::new(), make_row_tree(), &pixels(vw + 240.0, 600.0, scale));
+        let max_dev_x = (vw + 240.0) * scale;
+        assert_no_overlap_and_fits_width(&laid, &["a", "b", "c"], max_dev_x + 1.0);
+        let (_, _, bw, _) = rect(&laid, "b");
+        let (_, _, bentow, _) = rect(&laid, "bento");
+        assert!(bw <= bentow + 0.01, "scale={scale}: b ({bw}) overflowed bento ({bentow})");
+    }
+
+    // Repeat-spliced spanning tiles clamp identically.
+    let rep_provider = ProviderId::new("provider.layout");
+    let mut state = MemState::new();
+    for key in ["r1", "r2"] {
+        state.put_state(&rep_provider, key, &Swarm { id: key.into(), name: key.into(), load: 0.0 });
+    }
+    let repeat_grid = bento_grid(vec![Node::Repeat(RepeatNode {
+        common: common("rep"),
+        collection: CollectionSource::Records(RecordsSource { provider: Some(rep_provider), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key_prefix: "r".into() }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(tile("item", 2, 1, vec![])),
+    })]);
+    let rep_1col = lay_with(&mut state, repeat_grid.clone(), &pixels(260.0, 600.0, 1.0));
+    let item_rects: Vec<_> = rep_1col.nodes.iter().filter(|n| n.id.as_str().ends_with("item")).map(|n| (n.rect.x, n.rect.y, n.rect.w, n.rect.h)).collect();
+    assert_eq!(item_rects.len(), 2);
+    assert_eq!(item_rects[0].2, 260.0);
+    assert_eq!(item_rects[1].2, 260.0);
+    assert!(item_rects[1].1 >= 148.0);
+    let rep_2col = lay_with(&mut state, repeat_grid, &pixels(420.0, 600.0, 1.0));
+    let item_rects_2: Vec<_> = rep_2col.nodes.iter().filter(|n| n.id.as_str().ends_with("item")).map(|n| n.rect.w).collect();
+    assert_eq!(item_rects_2, vec![420.0, 420.0]);
+
+    // Explicit grid_columns wins over grid_auto_fill_min while still validating grid_auto_fill_min.
+    let mut explicit = plain();
+    explicit.display = Display::Grid;
+    explicit.grid_columns = vec![px(100.0), px(100.0)];
+    explicit.grid_auto_fill_min = px(200.0);
+    let laid_explicit = lay(bx("g", explicit.clone(), vec![tile("t1", 1, 1, vec![]), tile("t2", 1, 1, vec![])]), 800.0, 400.0);
+    assert!(laid_explicit.diagnostics.is_empty());
+    assert_eq!(rect(&laid_explicit, "t1").2, 100.0);
+    assert_eq!(rect(&laid_explicit, "t2").0, 100.0);
+    explicit.grid_auto_fill_min = px(0.0);
+    let laid_explicit_bad = lay(bx("g", explicit, vec![tile("t1", 1, 1, vec![])]), 800.0, 400.0);
+    assert_eq!(laid_explicit_bad.diagnostics.len(), 1);
+    assert_eq!(laid_explicit_bad.diagnostics[0].detail, "grid_auto_fill_min");
+
+    // Cells mode converts at 8x16: 160px -> 20 cells, 48px -> 3 cells, 8x16 gap -> 1x1 cells.
+    let mut cell_grid = plain();
+    cell_grid.display = Display::Grid;
+    cell_grid.grid_auto_flow = GridAutoFlow::RowDense;
+    cell_grid.grid_auto_fill_min = px(160.0);
+    cell_grid.grid_auto_rows = px(48.0);
+    cell_grid.gap = size2(px(8.0), px(16.0));
+    let laid_cells = lay_with(
+        &mut MemState::new(),
+        bx("cg", cell_grid, vec![tile("c1", 1, 1, vec![]), tile("c2", 1, 1, vec![]), tile("c3", 1, 1, vec![])]),
+        &cells(41.0, 20.0),
+    );
+    assert_eq!(rect(&laid_cells, "c1"), (0.0, 0.0, 20.0, 3.0));
+    assert_eq!(rect(&laid_cells, "c2"), (21.0, 0.0, 20.0, 3.0));
+    assert_eq!(rect(&laid_cells, "c3"), (0.0, 4.0, 20.0, 3.0));
 }

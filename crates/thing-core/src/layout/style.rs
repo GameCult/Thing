@@ -5,11 +5,12 @@
 //! negative where none is allowed, a Dimension arm the slot cannot take) takes its initial value
 //! and is reported once by field name. `Percent` is authored in percent points (50 is half).
 
-use taffy::style_helpers::TaffyZero;
+use taffy::style_helpers::{TaffyZero, fr, length as taffy_length, minmax, repeat};
 use taffy::{
-    AlignContent, AlignItems, Dimension, Display as TDisplay, FlexDirection, FlexWrap, GridTemplateComponent,
-    LengthPercentage, LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Overflow as TOverflow,
-    Point, Position as TPosition, Rect, Size, Style, TrackSizingFunction,
+    AlignContent, AlignItems, Dimension, Display as TDisplay, FlexDirection, FlexWrap, GridAutoFlow as TGridAutoFlow,
+    GridPlacement, GridTemplateComponent, LengthPercentage, LengthPercentageAuto, Line, MaxTrackSizingFunction,
+    MinTrackSizingFunction, Overflow as TOverflow, Point, Position as TPosition, Rect, RepetitionCount, Size, Style,
+    TrackSizingFunction,
 };
 use thing_contract as c;
 
@@ -66,7 +67,9 @@ fn basis_dim(d: &c::Dimension, dev: Device, axis: Axis) -> Option<Dimension> {
     }
 }
 
-fn track(d: &c::Dimension, dev: Device, axis: Axis) -> Option<GridTemplateComponent<String>> {
+pub(super) const MAX_GRID_SPAN: i32 = 64;
+
+fn track_sizing(d: &c::Dimension, dev: Device, axis: Axis) -> Option<TrackSizingFunction> {
     use MaxTrackSizingFunction as Max;
     use MinTrackSizingFunction as Min;
     let (min, max) = match d {
@@ -82,7 +85,26 @@ fn track(d: &c::Dimension, dev: Device, axis: Axis) -> Option<GridTemplateCompon
         c::Dimension::Auto => (Min::auto(), Max::auto()),
         c::Dimension::Content => (Min::max_content(), Max::max_content()),
     };
-    Some(GridTemplateComponent::Single(TrackSizingFunction { min, max }))
+    Some(TrackSizingFunction { min, max })
+}
+
+fn track(d: &c::Dimension, dev: Device, axis: Axis) -> Option<GridTemplateComponent<String>> {
+    track_sizing(d, dev, axis).map(GridTemplateComponent::Single)
+}
+
+pub(super) fn auto_fill_columns(min_col_dev: f32) -> GridTemplateComponent<String> {
+    repeat(RepetitionCount::AutoFill, vec![minmax(taffy_length(min_col_dev), fr(1.0))])
+}
+
+fn span_line(span: &c::Count) -> Option<Line<GridPlacement<String>>> {
+    let n = span.get();
+    if n == 0 {
+        Some(Line { start: GridPlacement::Auto, end: GridPlacement::Auto })
+    } else if n <= MAX_GRID_SPAN {
+        Some(Line { start: GridPlacement::Span(n as u16), end: GridPlacement::Auto })
+    } else {
+        None
+    }
 }
 
 struct Slots {
@@ -178,10 +200,12 @@ fn content(align: &c::ContentAlign, auto: AlignContent) -> AlignContent {
     }
 }
 
-/// The Taffy style of a Box. `dev` converts Px lengths to the solver's device units; the slots that were not legal are named in the second value.
-/// `main` is the main axis of the flex container this box is a child of: a flex basis runs along
-/// its parent's main axis, not the box's own.
-pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Axis) -> (Style, Invalid) {
+/// The Taffy style of a Box. `dev` converts Px lengths to the solver's device units; the second
+/// value carries the validated positive `grid_auto_fill_min` device width when auto-fill is active
+/// (`display == Grid` and `grid_columns` is empty), and the slots that were not legal are named in
+/// the third value. `main` is the main axis of the flex container this box is a child of: a flex
+/// basis runs along its parent's main axis, not the box's own.
+pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Axis) -> (Style, Option<f32>, Invalid) {
     let c::BoxStyle {
         display,
         direction,
@@ -204,6 +228,11 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
         basis,
         grid_columns,
         grid_rows,
+        grid_auto_flow,
+        grid_auto_rows,
+        grid_auto_fill_min,
+        grid_column_span,
+        grid_row_span,
     } = s;
     let mut slots = Slots { dev, invalid: Vec::new() };
     // A border is one width on four sides: across (left, right) and down (top, bottom) it
@@ -227,6 +256,25 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
         let height = slots.take("gap", lp(&gap.height, dev, Axis::Y), LengthPercentage::ZERO);
         Size { width, height }
     };
+    let explicit_columns = slots.tracks("grid_columns", Axis::X, grid_columns);
+    let validated_auto_fill_min = match grid_auto_fill_min {
+        c::Dimension::Auto => None,
+        c::Dimension::Px(scalar) => {
+            slots.take("grid_auto_fill_min", length(scalar, dev, Axis::X, false).filter(|&v| v > 0.0).map(Some), None)
+        }
+        _ => slots.take("grid_auto_fill_min", None, None),
+    };
+    let auto_fill_min = (*display == c::Display::Grid && grid_columns.is_empty()).then_some(validated_auto_fill_min).flatten();
+    let grid_template_columns = if let Some(min_col_dev) = auto_fill_min {
+        vec![auto_fill_columns(min_col_dev)].into_iter().collect()
+    } else {
+        explicit_columns.into_iter().collect()
+    };
+    let grid_auto_rows = match grid_auto_rows {
+        c::Dimension::Auto => Vec::new(),
+        other => slots.take("grid_auto_rows", track_sizing(other, dev, Axis::Y).map(|ts| vec![ts]), Vec::new()),
+    };
+    let auto_span = Line { start: GridPlacement::Auto, end: GridPlacement::Auto };
     let style = Style {
         display: match display {
             c::Display::Flex => TDisplay::Flex,
@@ -268,11 +316,20 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
             let basis = basis_dim(basis, dev, main);
             slots.take("basis", basis, Dimension::auto())
         },
-        grid_template_columns: slots.tracks("grid_columns", Axis::X, grid_columns).into_iter().collect(),
+        grid_template_columns,
         grid_template_rows: slots.tracks("grid_rows", Axis::Y, grid_rows).into_iter().collect(),
+        grid_auto_flow: match grid_auto_flow {
+            c::GridAutoFlow::Row => TGridAutoFlow::Row,
+            c::GridAutoFlow::Column => TGridAutoFlow::Column,
+            c::GridAutoFlow::RowDense => TGridAutoFlow::RowDense,
+            c::GridAutoFlow::ColumnDense => TGridAutoFlow::ColumnDense,
+        },
+        grid_auto_rows: grid_auto_rows.into_iter().collect(),
+        grid_column: slots.take("grid_column_span", span_line(grid_column_span), auto_span.clone()),
+        grid_row: slots.take("grid_row_span", span_line(grid_row_span), auto_span),
         ..Style::default()
     };
-    (style, slots.invalid)
+    (style, auto_fill_min, slots.invalid)
 }
 
 /// An Embed's style: exactly its declared size, never shrunk.
