@@ -159,7 +159,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
 ): void {
   const dpr = Number.isFinite(options.dpr) && options.dpr > 0 ? options.dpr : 1;
   const makePath = options.createPath2D ?? defaultCreatePath2D;
-  const makeImage = options.createImage ?? (defaultCreateImage as () => TImage);
+  const makeImage: () => TImage =
+    options.createImage ?? (() => defaultCreateImage() as unknown as TImage);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, options.cssWidth, options.cssHeight);

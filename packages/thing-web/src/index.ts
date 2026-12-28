@@ -116,7 +116,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     throw new Error("CanvasRenderingContext2D unavailable");
   }
 
-  const resources = new PainterResources();
+  const resources = new PainterResources<HTMLImageElement>();
   let disposed = false;
   let dirty = true;
   let rafId: number | null = null;
