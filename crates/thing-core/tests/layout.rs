@@ -1724,6 +1724,18 @@ fn dense_tetris_responsive_viewports() {
     assert!(six_col.diagnostics.is_empty());
     assert_no_overlap_and_fits_width(&six_col, &tiles, 1260.0);
 
+    // Exact gap boundary: min_col=200, gap=20, viewport=410 fits only 1 col (200 + 20 + 200 = 420 > 410),
+    // clamping 2x1 tile `b` to 1 col (width 410, stacked below `a`).
+    let mut gap_grid = plain();
+    gap_grid.display = Display::Grid;
+    gap_grid.grid_auto_flow = GridAutoFlow::RowDense;
+    gap_grid.grid_auto_fill_min = px(200.0);
+    gap_grid.grid_auto_rows = px(100.0);
+    gap_grid.gap = size2(px(20.0), px(20.0));
+    let gap_laid = lay(bx("gap_root", gap_grid, vec![tile("ga", 1, 1, vec![]), tile("gb", 2, 1, vec![])]), 410.0, 400.0);
+    assert_eq!(rect(&gap_laid, "ga"), (0.0, 0.0, 410.0, 100.0));
+    assert_eq!(rect(&gap_laid, "gb"), (0.0, 120.0, 410.0, 100.0));
+
     // Plot inside a 220x140 1x1 bento card with 8px padding shrinks inside card inner width/height.
     let mut card_style = plain();
     card_style.padding = edges(px(8.0));
