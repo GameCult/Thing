@@ -120,7 +120,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let disposed = false;
   let dirty = true;
   let rafId: number | null = null;
-  let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let wakeTimer: number | null = null;
   let dppxQuery: MediaQueryList | null = null;
   let cssWidth = Math.max(1, container.clientWidth);
   let cssHeight = Math.max(1, container.clientHeight);

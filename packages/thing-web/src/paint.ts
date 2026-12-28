@@ -18,11 +18,11 @@ export interface Path2DLike {
 
 export interface ImageLike {
   src: string;
-  onload: (() => void) | null;
-  onerror: (() => void) | null;
+  onload: ((ev: Event) => unknown) | null;
+  onerror: ((ev: string | Event) => unknown) | null;
 }
 
-export interface Canvas2DContextLike {
+export interface Canvas2DContextLike<TImage = CanvasImageSource> {
   fillStyle: string | CanvasGradient | CanvasPattern;
   strokeStyle: string | CanvasGradient | CanvasPattern;
   lineWidth: number;
@@ -40,7 +40,7 @@ export interface Canvas2DContextLike {
   restore(): void;
   clip(): void;
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
-  drawImage(image: ImageLike, dx: number, dy: number, dw: number, dh: number): void;
+  drawImage(image: TImage, dx: number, dy: number, dw: number, dh: number): void;
 }
 
 export interface CanvasLike {
@@ -59,24 +59,24 @@ export interface FontGlyphCache {
   paths: Map<number, Path2DLike | null>;
 }
 
-export type ImageCacheEntry =
-  | { status: "loading"; img: ImageLike }
-  | { status: "ready"; img: ImageLike }
-  | { status: "error"; img: ImageLike };
+export type ImageCacheEntry<TImage extends ImageLike = ImageLike> =
+  | { status: "loading"; img: TImage }
+  | { status: "ready"; img: TImage }
+  | { status: "error"; img: TImage };
 
-export interface PaintOptions {
+export interface PaintOptions<TImage extends ImageLike = HTMLImageElement> {
   dpr: number;
   cssWidth: number;
   cssHeight: number;
   createPath2D?: (svgPath: string) => Path2DLike;
-  createImage?: () => ImageLike;
+  createImage?: () => TImage;
   onAssetLoad?: () => void;
   onEmbed?: (embed: EmbedCommand) => void;
 }
 
-export class PainterResources {
+export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   readonly glyphCache = new Map<number, FontGlyphCache>();
-  readonly imageCache = new Map<string, ImageCacheEntry>();
+  readonly imageCache = new Map<string, ImageCacheEntry<TImage>>();
   private readonly decoder = new TextDecoder("utf-8");
 
   decodeString(bytes: Uint8Array, off: number, len: number): string {
@@ -116,8 +116,8 @@ export function resizeCanvasForDpr(
   if (canvas.height !== pixelH) canvas.height = pixelH;
 }
 
-export function traceRoundedRect(
-  ctx: Canvas2DContextLike,
+export function traceRoundedRect<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
   x: number,
   y: number,
   w: number,
@@ -146,20 +146,20 @@ function defaultCreatePath2D(d: string): Path2DLike {
   return new Path2D(d);
 }
 
-function defaultCreateImage(): ImageLike {
+function defaultCreateImage(): HTMLImageElement {
   return new Image();
 }
 
-export function paintFrame(
-  ctx: Canvas2DContextLike,
+export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
+  ctx: Canvas2DContextLike<TImage>,
   frame: WebFrameLike,
   glyphs: GlyphSource,
-  resources: PainterResources,
-  options: PaintOptions,
+  resources: PainterResources<TImage>,
+  options: PaintOptions<TImage>,
 ): void {
   const dpr = Number.isFinite(options.dpr) && options.dpr > 0 ? options.dpr : 1;
   const makePath = options.createPath2D ?? defaultCreatePath2D;
-  const makeImage = options.createImage ?? defaultCreateImage;
+  const makeImage = options.createImage ?? (defaultCreateImage as () => TImage);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, options.cssWidth, options.cssHeight);
@@ -260,7 +260,7 @@ export function paintFrame(
         let entry = resources.imageCache.get(uri);
         if (!entry) {
           const img = makeImage();
-          const created: ImageCacheEntry = { status: "loading", img };
+          const created: ImageCacheEntry<TImage> = { status: "loading", img };
           resources.imageCache.set(uri, created);
           img.onload = () => {
             if (resources.imageCache.get(uri) === created) {

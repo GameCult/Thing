@@ -32,8 +32,8 @@ class FakePath2D implements Path2DLike {
 
 class FakeImage implements ImageLike {
   src = "";
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
+  onload: ((ev: Event) => unknown) | null = null;
+  onerror: ((ev: string | Event) => unknown) | null = null;
 }
 
 interface CommandBuilder {
@@ -123,7 +123,7 @@ function buildFrame(opts: {
   };
 }
 
-class RecordingContext implements Canvas2DContextLike {
+class RecordingContext implements Canvas2DContextLike<FakeImage> {
   fillStyle: string | CanvasGradient | CanvasPattern = "";
   strokeStyle: string | CanvasGradient | CanvasPattern = "";
   lineWidth = 1;
@@ -237,7 +237,7 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
   const createdImages: FakeImage[] = [];
   let assetLoadedCount = 0;
   const embeds: EmbedCommand[] = [];
-  const resources = new PainterResources();
+  const resources = new PainterResources<FakeImage>();
   const ctx = new RecordingContext();
   const canvas = { width: 0, height: 0 };
 
@@ -282,7 +282,7 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
   // Trigger Image onload -> second paint draws image and hits Path2D & null-space caches!
   assert.equal(createdImages.length, 1);
   assert.equal(createdImages[0].src, uri);
-  createdImages[0].onload?.();
+  createdImages[0].onload?.({} as Event);
   assert.equal(assetLoadedCount, 1);
 
   const ctx2 = new RecordingContext();
@@ -312,7 +312,7 @@ test("image error state stops retries on subsequent paints", () => {
     commands: [{ kind: CMD_IMAGE, x: 0, y: 0, w: 16, h: 16, off1: 0, len1: uri.length }],
     bytes: uri,
   });
-  const resources = new PainterResources();
+  const resources = new PainterResources<FakeImage>();
   const glyphs: GlyphSource = { font_upem: () => 1000, glyph_outline: () => undefined };
   let creates = 0;
   const images: FakeImage[] = [];
@@ -330,7 +330,7 @@ test("image error state stops retries on subsequent paints", () => {
     },
   });
   assert.equal(creates, 1);
-  images[0].onerror?.();
+  images[0].onerror?.("err");
 
   paintFrame(ctx, frame, glyphs, resources, {
     dpr: 1,
