@@ -267,7 +267,7 @@ impl<'a> Builder<'a, '_> {
                 node: taffy::NodeId::from(0u64),
                 depth: self.auto_fill_depth,
                 min_col: 0.0,
-                gap_x: taffy::LengthPercentage::ZERO,
+                gap_x: taffy::LengthPercentage::length(0.0),
                 child_spans: Vec::new(),
             });
             self.auto_fill_depth += 1;
