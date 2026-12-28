@@ -1979,6 +1979,9 @@ public sealed class UiBuilder
     public NodeHandle Grid(IReadOnlyList<Dimension> columns, Action<UiBuilder> build, IReadOnlyList<Dimension>? rows = null, LayoutStyle? style = null, string? id = null) =>
         _inner.Grid(columns, Wrap(build), rows, style, id);
 
+    public NodeHandle Bento(double minColPx, double rowHeightPx, double gapPx, Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
+        _inner.Bento(minColPx, rowHeightPx, gapPx, Wrap(build), style, id);
+
     public NodeHandle Box(Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
         _inner.Box(Wrap(build), style, id);
 
