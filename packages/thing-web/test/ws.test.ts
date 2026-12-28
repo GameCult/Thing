@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  decodeWsFrame,
+  encodeWsFrame,
+  MAX_FRAME_BYTES,
+  TAG_ADMIT_CONTRACT,
+  TAG_ADMIT_STATE,
+  TAG_COMMAND_INVOCATION,
+  TAG_MOUNT_SURFACE,
+  TAG_REMOVE_RECORD,
+  TAG_SCHEMA_CATALOG,
+  ThingWsClient,
+  type WebSocketLike,
+  type WsConnectionStatus,
+  type WsFrame,
+} from "../src/ws.js";
+
+test("encodeWsFrame / decodeWsFrame round-trips all 6 frame tags", () => {
+  const frames: WsFrame[] = [
+    {
+      tag: TAG_SCHEMA_CATALOG,
+      schemaName: "ygg.traffic.v1",
+      membersMsgpack: new Uint8Array([0x91, 0x98, 0x00]),
+    },
+    {
+      tag: TAG_ADMIT_CONTRACT,
+      providerId: "ygg.dash",
+      schemaName: "gamecult.thing.surface.v1",
+      recordKey: "thing:surface:ygg.dash.main",
+      storedAt: "2026-12-28T00:00:00Z",
+      payload: new Uint8Array([0x91, 0x01]),
+    },
+    {
+      tag: TAG_ADMIT_STATE,
+      providerId: "ygg.dash",
+      schemaName: "ygg.traffic.v1",
+      recordKey: "state:main",
+      payload: new Uint8Array([0x91, 0x2a]),
+    },
+    {
+      tag: TAG_REMOVE_RECORD,
+      providerId: "ygg.dash",
+      schemaName: "ygg.traffic.v1",
+      recordKey: "state:main",
+    },
+    {
+      tag: TAG_MOUNT_SURFACE,
+      providerId: "ygg.dash",
+      surfaceKey: "thing:surface:ygg.dash.main",
+    },
+    {
+      tag: TAG_COMMAND_INVOCATION,
+      providerId: "ygg.dash",
+      payload: new Uint8Array([0x92, 0xa2, 0x6f, 0x6b, 0x01]),
+    },
+  ];
+
+  for (const frame of frames) {
+    const encoded = encodeWsFrame(frame);
+    const decoded = decodeWsFrame(encoded);
+    assert.deepEqual(decoded, frame);
+  }
+});
+
+test("wire::ws golden byte parity for MountSurface and CommandInvocation", () => {
+  // Pinned identically to crates/thing-contract/src/wire/ws.rs::tests::golden_mount_and_remove_bytes_are_pinned.
+  const mount = encodeWsFrame({
+    tag: TAG_MOUNT_SURFACE,
+    providerId: "ygg.dash",
+    surfaceKey: "thing:surface:ygg.dash.main",
+  });
+  const enc = new TextEncoder();
+  assert.deepEqual(
+    mount,
+    new Uint8Array([
+      0x05,
+      0, 0, 0, 8, ...enc.encode("ygg.dash"),
+      0, 0, 0, 27, ...enc.encode("thing:surface:ygg.dash.main"),
+    ]),
+  );
+
+  const inv = encodeWsFrame({
+    tag: TAG_COMMAND_INVOCATION,
+    providerId: "p1",
+    payload: new Uint8Array([0x91, 0x07]),
+  });
+  assert.deepEqual(
+    inv,
+    new Uint8Array([0x10, 0, 0, 0, 2, 0x70, 0x31, 0, 0, 0, 2, 0x91, 0x07]),
+  );
+});
+
+test("decodeWsFrame rejects empty, trailing bytes, oversized, truncated, invalid UTF-8, and unknown tags", () => {
+  assert.throws(() => decodeWsFrame(new Uint8Array(0)), /empty/);
+  assert.throws(() => decodeWsFrame(new Uint8Array([0x7f])), /unknown WS frame tag/);
+
+  const valid = encodeWsFrame({
+    tag: TAG_MOUNT_SURFACE,
+    providerId: "p",
+    surfaceKey: "thing:surface:p.s",
+  });
+  const withTrailing = new Uint8Array(valid.length + 1);
+  withTrailing.set(valid, 0);
+  withTrailing[valid.length] = 0x00;
+  assert.throws(() => decodeWsFrame(withTrailing), /trailing bytes/);
+
+  assert.throws(() => decodeWsFrame(valid.subarray(0, valid.length - 1)), /unexpected EOF/);
+
+  const badUtf8 = new Uint8Array([TAG_MOUNT_SURFACE, 0, 0, 0, 1, 0xff, 0, 0, 0, 1, 0x61]);
+  assert.throws(() => decodeWsFrame(badUtf8));
+
+  const oversized = new Uint8Array(MAX_FRAME_BYTES + 1);
+  oversized[0] = TAG_MOUNT_SURFACE;
+  assert.throws(() => decodeWsFrame(oversized), /MAX_FRAME_BYTES/);
+});
+
+class FakeWebSocket implements WebSocketLike {
+  binaryType = "";
+  readyState = 0;
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  readonly sent: Uint8Array[] = [];
+  closed = false;
+
+  send(data: Uint8Array): void {
+    this.sent.push(data);
+  }
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+  triggerOpen(): void {
+    this.readyState = 1;
+    this.onopen?.({});
+  }
+  triggerMessage(bytes: Uint8Array): void {
+    this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+  }
+  triggerClose(): void {
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+}
+
+test("ThingWsClient resets before snapshot on open/reconnect and disposes cleanly", async () => {
+  const sockets: FakeWebSocket[] = [];
+  const events: string[] = [];
+  const statuses: WsConnectionStatus[] = [];
+
+  const client = new ThingWsClient({
+    url: "ws://127.0.0.1:9999/ws",
+    createWebSocket: () => {
+      const ws = new FakeWebSocket();
+      sockets.push(ws);
+      return ws;
+    },
+    onReset: () => events.push("reset"),
+    onFrame: (b) => events.push(`frame:${b.length}`),
+    onStatusChange: (s) => statuses.push(s),
+    minBackoffMs: 5,
+    maxBackoffMs: 10,
+    random: () => 0,
+  });
+
+  client.connect();
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].binaryType, "arraybuffer");
+  assert.equal(client.send(new Uint8Array([1])), false);
+
+  sockets[0].triggerOpen();
+  sockets[0].triggerMessage(new Uint8Array([0x05, 0, 0]));
+  assert.equal(client.send(new Uint8Array([0x10, 0x01])), true);
+  assert.equal(sockets[0].sent.length, 1);
+  assert.deepEqual(events, ["reset", "frame:3"]);
+
+  // Close triggers reconnect after backoff; reopen calls reset again before new snapshot frames.
+  sockets[0].triggerClose();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sockets.length, 2);
+  sockets[1].triggerOpen();
+  assert.deepEqual(events, ["reset", "frame:3", "reset"]);
+
+  client.dispose();
+  assert.equal(sockets[1].closed, true);
+  assert.equal(client.send(new Uint8Array([0x10])), false);
+  assert.equal(statuses[statuses.length - 1], "closed");
+});

@@ -1,0 +1,131 @@
+export const CMD_FILL_RECT = 0;
+export const CMD_STROKE_RECT = 1;
+export const CMD_TEXT = 2;
+export const CMD_IMAGE = 3;
+export const CMD_CLIP_PUSH = 4;
+export const CMD_CLIP_POP = 5;
+export const CMD_POLYLINE = 6;
+export const CMD_POLYGON = 7;
+export const CMD_EMBED = 8;
+
+export const EFFECT_OPEN_SURFACE = 0;
+export const EFFECT_OPEN_EXTERNAL = 1;
+
+export const CURSOR_DEFAULT = 0;
+export const CURSOR_POINTER = 1;
+export const CURSOR_TEXT = 2;
+export const CURSOR_EW_RESIZE = 3;
+export const CURSOR_NS_RESIZE = 4;
+
+export const MOD_SHIFT = 1;
+export const MOD_CTRL = 2;
+export const MOD_ALT = 4;
+export const MOD_META = 8;
+
+export const BUTTON_PRIMARY = 0;
+export const BUTTON_SECONDARY = 1;
+export const BUTTON_MIDDLE = 2;
+
+export const WHEEL_UNITS = 0;
+export const WHEEL_LINES = 1;
+
+export const KEY_CHAR = 0;
+export const KEY_ENTER = 1;
+export const KEY_TAB = 2;
+export const KEY_BACKSPACE = 3;
+export const KEY_DELETE = 4;
+export const KEY_ESCAPE = 5;
+export const KEY_LEFT = 6;
+export const KEY_RIGHT = 7;
+export const KEY_UP = 8;
+export const KEY_DOWN = 9;
+export const KEY_HOME = 10;
+export const KEY_END = 11;
+export const KEY_PAGE_UP = 12;
+export const KEY_PAGE_DOWN = 13;
+export const KEY_INSERT = 14;
+export const KEY_F = 15;
+
+export interface WebConfirmingLike {
+  readonly surface: string;
+  readonly node: string;
+  readonly command: string;
+  readonly text: string;
+  free?(): void;
+}
+
+export interface WebFrameLike {
+  commands_len(): number;
+  cmd_kinds(): Uint32Array;
+  cmd_colors(): Uint32Array;
+  cmd_floats(): Float32Array;
+  cmd_spans(): Uint32Array;
+  glyph_ids(): Uint32Array;
+  glyph_xy(): Float32Array;
+  points_xy(): Float32Array;
+  bytes(): Uint8Array;
+  outbound_spans(): Uint32Array;
+  effect_kinds(): Uint32Array;
+  effect_spans(): Uint32Array;
+  diag_codes(): Uint32Array;
+  diag_spans(): Uint32Array;
+  has_next_wake(): boolean;
+  next_wake_ms(): number;
+  has_clipboard(): boolean;
+  clipboard_text(): string;
+  wants_pointer(): boolean;
+  wants_keyboard(): boolean;
+  cursor_shape(): number;
+  is_confirming(): boolean;
+  ime_active(): boolean;
+  ime_multiline(): boolean;
+  ime_caret_x(): number;
+  ime_caret_y(): number;
+  ime_caret_w(): number;
+  ime_caret_h(): number;
+  ime_node(): string;
+  ime_text(): string;
+  ime_selection_start(): number;
+  ime_selection_end(): number;
+  ime_has_composition(): boolean;
+  ime_composition_start(): number;
+  ime_composition_end(): number;
+  free?(): void;
+}
+
+export interface GlyphSource {
+  font_upem(font_id: number): number;
+  glyph_outline(font_id: number, glyph_id: number): string | undefined;
+}
+
+export interface ThingWebLike extends GlyphSource {
+  register_font(bytes: Uint8Array, wght: number, wdth: number, slnt: number): number;
+  set_theme(
+    scrollbar: number,
+    color_names: string,
+    color_rgba: Uint32Array,
+    style_names: string,
+    style_rgba: Uint32Array,
+    style_fonts: Int32Array,
+    style_sizes: Float32Array,
+    style_flags: Uint8Array,
+  ): void;
+  apply_ws_frame(bytes: Uint8Array): boolean;
+  reset_store(): void;
+  show_surface_key(key: string): void;
+  clear_surface(): void;
+  push_key(key_kind: number, key_code: number, modifiers: number, repeat: boolean): void;
+  push_text(text: string): void;
+  push_compose(text: string, has_cursor: boolean, cursor_start_utf16: number, cursor_end_utf16: number): void;
+  push_pointer_down(x: number, y: number, button: number, modifiers: number): void;
+  push_pointer_move(x: number, y: number, modifiers: number): void;
+  push_pointer_up(x: number, y: number, button: number, modifiers: number): void;
+  push_pointer_cancel(): void;
+  push_wheel(x: number, y: number, dx: number, dy: number, wheel_unit: number, modifiers: number): void;
+  push_focus(focused: boolean): void;
+  confirm(accept: boolean, now_ms: number): void;
+  confirming(): WebConfirmingLike | undefined;
+  resume(resume_bytes: Uint8Array, now_ms: number): void;
+  frame(now_ms: number, viewport_w: number, viewport_h: number, scale: number): WebFrameLike;
+  free?(): void;
+}

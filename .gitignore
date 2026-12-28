@@ -13,6 +13,12 @@ packages/eve-contracts/*.tgz
 packages/thing-contract/node_modules/
 packages/thing-contract/dist/
 packages/thing-contract/dist-test/
+!packages/thing-web/
+!packages/thing-web/**
+packages/thing-web/node_modules/
+packages/thing-web/dist/
+packages/thing-web/dist-test/
+packages/thing-web/pkg/
 !packages/org.gamecult.eve.surface/
 !packages/org.gamecult.eve.surface/**
 packages/org.gamecult.eve.surface/bin~/
