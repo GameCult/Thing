@@ -58,9 +58,12 @@ impl GlyphCache {
         if let Some(&upem) = self.upems.get(&font_id) {
             return upem;
         }
-        let upem = lookup(font_id)
-            .and_then(|(bytes, _, _, _)| parse_upem(bytes))
-            .unwrap_or(0);
+        let Some((bytes, _, _, _)) = lookup(font_id) else {
+            return 0;
+        };
+        let Some(upem) = parse_upem(bytes) else {
+            return 0;
+        };
         self.upems.insert(font_id, upem);
         upem
     }
@@ -74,9 +77,90 @@ impl GlyphCache {
         if let Some(cached) = self.outlines.get(&(font_id, glyph_id)) {
             return cached.clone();
         }
-        let extracted = lookup(font_id)
-            .and_then(|(bytes, wght, wdth, slnt)| extract_svg_outline(bytes, wght, wdth, slnt, glyph_id));
+        let Some((bytes, wght, wdth, slnt)) = lookup(font_id) else {
+            return None;
+        };
+        let extracted = extract_svg_outline(bytes, wght, wdth, slnt, glyph_id);
         self.outlines.insert((font_id, glyph_id), extracted.clone());
         extracted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skrifa::MetadataProvider;
+
+    #[test]
+    fn glyph_cache_skips_unregistered_fonts_and_caches_registered_hits_and_empty_glyphs() {
+        let font_bytes = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
+        let font = FontRef::new(font_bytes).unwrap();
+        let gid_a = font.charmap().map('A').unwrap().to_u32();
+        let gid_space = font.charmap().map(' ').unwrap().to_u32();
+
+        let mut cache = GlyphCache::default();
+
+        // Unregistered lookups must return 0 / None without poisoning cache.
+        assert_eq!(cache.font_upem(0, |_| None), 0);
+        assert_eq!(cache.outline(0, gid_a, |_| None), None);
+        assert!(!cache.upems.contains_key(&0));
+        assert!(!cache.outlines.contains_key(&(0, gid_a)));
+
+        // Invalid font bytes with zero/missing upem also must not poison cache.
+        assert_eq!(cache.font_upem(1, |_| Some((&[][..], 400.0, 100.0, 0.0))), 0);
+        assert!(!cache.upems.contains_key(&1));
+
+        // Once registered, font_upem and outline succeed and subsequent hits use the cache.
+        let mut upem_lookups = 0usize;
+        assert_eq!(
+            cache.font_upem(0, |_| {
+                upem_lookups += 1;
+                Some((&font_bytes[..], 400.0, 100.0, 0.0))
+            }),
+            1000
+        );
+        assert_eq!(
+            cache.font_upem(0, |_| {
+                upem_lookups += 1;
+                None
+            }),
+            1000
+        );
+        assert_eq!(upem_lookups, 1);
+
+        let mut outline_lookups = 0usize;
+        let first_a = cache
+            .outline(0, gid_a, |_| {
+                outline_lookups += 1;
+                Some((&font_bytes[..], 400.0, 100.0, 0.0))
+            })
+            .expect("glyph A outline");
+        assert!(first_a.starts_with('M'));
+        assert_eq!(
+            cache.outline(0, gid_a, |_| {
+                outline_lookups += 1;
+                None
+            }),
+            Some(first_a)
+        );
+        assert_eq!(outline_lookups, 1);
+
+        // Space glyph on a registered font caches None without re-extracting.
+        let mut space_lookups = 0usize;
+        assert_eq!(
+            cache.outline(0, gid_space, |_| {
+                space_lookups += 1;
+                Some((&font_bytes[..], 400.0, 100.0, 0.0))
+            }),
+            None
+        );
+        assert_eq!(
+            cache.outline(0, gid_space, |_| {
+                space_lookups += 1;
+                Some((&font_bytes[..], 400.0, 100.0, 0.0))
+            }),
+            None
+        );
+        assert_eq!(space_lookups, 1);
     }
 }

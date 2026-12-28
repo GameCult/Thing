@@ -386,7 +386,81 @@ mod tests {
     }
 
     #[test]
-    fn golden_mount_and_remove_bytes_are_pinned() {
+    fn golden_all_six_tags_bytes_are_pinned() {
+        let schema_cat = encode(&Frame::SchemaCatalog {
+            schema_name: "s".into(),
+            members: vec![sample_member()],
+        })
+        .unwrap();
+        let expected_cat = vec![
+            0x01,
+            0, 0, 0, 1, b's',
+            0, 0, 0, 26,
+            0x91, 0x98, 0x00,
+            0xa4, b'h', b'i', b't', b's',
+            0xac, b'S', b'y', b's', b't', b'e', b'm', b'.', b'I', b'n', b't', b'6', b'4',
+            0xc2, 0xc2, 0xc0, 0xc2, 0xc0,
+        ];
+        assert_eq!(schema_cat, expected_cat);
+        assert_eq!(
+            decode(&expected_cat).unwrap(),
+            Frame::SchemaCatalog { schema_name: "s".into(), members: vec![sample_member()] }
+        );
+
+        let admit_contract = encode(&Frame::AdmitContract {
+            provider_id: "p".into(),
+            schema_name: "sc".into(),
+            record_key: "k".into(),
+            stored_at: "t".into(),
+            payload: vec![0x91, 0x01],
+        })
+        .unwrap();
+        assert_eq!(
+            admit_contract,
+            vec![
+                0x02,
+                0, 0, 0, 1, b'p',
+                0, 0, 0, 2, b's', b'c',
+                0, 0, 0, 1, b'k',
+                0, 0, 0, 1, b't',
+                0, 0, 0, 2, 0x91, 0x01,
+            ]
+        );
+
+        let admit_state = encode(&Frame::AdmitState {
+            provider_id: "p".into(),
+            schema_name: "sc".into(),
+            record_key: "k".into(),
+            payload: vec![0x91, 0x2a],
+        })
+        .unwrap();
+        assert_eq!(
+            admit_state,
+            vec![
+                0x03,
+                0, 0, 0, 1, b'p',
+                0, 0, 0, 2, b's', b'c',
+                0, 0, 0, 1, b'k',
+                0, 0, 0, 2, 0x91, 0x2a,
+            ]
+        );
+
+        let remove = encode(&Frame::RemoveRecord {
+            provider_id: "p".into(),
+            schema_name: "sc".into(),
+            record_key: "k".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            remove,
+            vec![
+                0x04,
+                0, 0, 0, 1, b'p',
+                0, 0, 0, 2, b's', b'c',
+                0, 0, 0, 1, b'k',
+            ]
+        );
+
         let mount = encode(&Frame::MountSurface {
             provider_id: "ygg.dash".into(),
             surface_key: "thing:surface:ygg.dash.main".into(),
@@ -409,6 +483,43 @@ mod tests {
         })
         .unwrap();
         assert_eq!(inv, vec![0x10, 0, 0, 0, 2, b'p', b'1', 0, 0, 0, 2, 0x91, 0x07]);
+    }
+
+    #[test]
+    fn decodes_frames_with_empty_final_field_len4() {
+        let frames = [
+            Frame::CommandInvocation {
+                provider_id: "p".into(),
+                payload: Vec::new(),
+            },
+            Frame::MountSurface {
+                provider_id: "p".into(),
+                surface_key: String::new(),
+            },
+            Frame::RemoveRecord {
+                provider_id: "p".into(),
+                schema_name: "s".into(),
+                record_key: String::new(),
+            },
+            Frame::AdmitState {
+                provider_id: "p".into(),
+                schema_name: "s".into(),
+                record_key: "k".into(),
+                payload: Vec::new(),
+            },
+            Frame::AdmitContract {
+                provider_id: "p".into(),
+                schema_name: "s".into(),
+                record_key: "k".into(),
+                stored_at: String::new(),
+                payload: Vec::new(),
+            },
+        ];
+        for frame in &frames {
+            let encoded = encode(frame).unwrap();
+            assert_eq!(&encoded[encoded.len() - 4..], &[0, 0, 0, 0]);
+            assert_eq!(decode(&encoded).unwrap(), *frame);
+        }
     }
 
     #[test]

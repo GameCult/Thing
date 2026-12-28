@@ -7,7 +7,7 @@ use thing_contract::*;
 use thing_core::port::{
     Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
 };
-use thing_state::{RecordStore, is_contract};
+use thing_state::{RecordStore, SchemaCatalogError, is_contract};
 
 const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
 const SURFACE: &str = "gamecult.thing.surface.v1";
@@ -401,7 +401,7 @@ fn registered_schema_decodes_admit_registered_state_and_missing_schema_refuses()
     let lookup = store.read(&unregistered);
     assert!(refused(&lookup).detail.starts_with("gamecult.thing.unregistered.v1"));
 
-    store.register_schema(SchemaId::new(STATE), rows());
+    assert!(!store.register_schema(SchemaId::new(STATE), rows()).unwrap());
     let registered = address("p", STATE, "row-2");
     store.admit_registered_state(registered.clone(), one(42));
     let expected = Record::State {
@@ -409,4 +409,94 @@ fn registered_schema_decodes_admit_registered_state_and_missing_schema_refuses()
         value: StateValue::Record(vec![("n".into(), StateValue::Int(42.into()))]),
     };
     assert_eq!(store.read(&registered), Lookup::Present(Entry { address: registered, record: expected }));
+}
+
+fn member(slot: u32, name: &str) -> SchemaCatalogMember {
+    SchemaCatalogMember {
+        slot,
+        member_name: name.into(),
+        type_name: "System.Object".into(),
+        is_reference: false,
+        is_many: false,
+        target_schema_name: None,
+        is_name: false,
+        index_alias: None,
+    }
+}
+
+#[test]
+fn register_schema_validates_catalog_and_evicts_stale_state_on_change() {
+    let mut store = RecordStore::new();
+    store.subscribe(Interest::Prefix(prefix("p", STATE, "")));
+
+    assert_eq!(
+        store.register_schema(SchemaId::new(""), vec![member(0, "a")]),
+        Err(SchemaCatalogError::EmptySchemaId)
+    );
+    assert_eq!(
+        store.register_schema(SchemaId::new(SURFACE), vec![member(0, "a")]),
+        Err(SchemaCatalogError::ContractSchema)
+    );
+    assert_eq!(
+        store.register_schema(SchemaId::new(STATE), vec![]),
+        Err(SchemaCatalogError::EmptyMembers)
+    );
+    assert_eq!(
+        store.register_schema(SchemaId::new(STATE), vec![member(0, "")]),
+        Err(SchemaCatalogError::EmptyMemberName { slot: 0 })
+    );
+    assert_eq!(
+        store.register_schema(SchemaId::new(STATE), vec![member(0, "a"), member(0, "b")]),
+        Err(SchemaCatalogError::DuplicateSlot { slot: 0 })
+    );
+    assert_eq!(
+        store.register_schema(SchemaId::new(STATE), vec![member(0, "dup"), member(1, "dup")]),
+        Err(SchemaCatalogError::DuplicateMemberName { name: "dup".into() })
+    );
+
+    assert!(!store.register_schema(SchemaId::new(STATE), vec![member(0, "old_name")]).unwrap());
+    let at = address("p", STATE, "row-1");
+    let other = address("p", "gamecult.thing.other.v1", "row-other");
+    store.admit_registered_state(at.clone(), one(7));
+    store.admit_value(other.clone(), StateValue::Int(1.into()));
+    store.drain();
+
+    // Identical re-registration keeps valid records untouched.
+    assert!(!store.register_schema(SchemaId::new(STATE), vec![member(0, "old_name")]).unwrap());
+    assert!(matches!(store.read(&at), Lookup::Present(_)));
+
+    // Invalid re-registration fails without clearing the existing schema or record.
+    assert_eq!(
+        store.register_schema(SchemaId::new(STATE), vec![member(0, "a"), member(0, "b")]),
+        Err(SchemaCatalogError::DuplicateSlot { slot: 0 })
+    );
+    assert!(matches!(store.read(&at), Lookup::Present(_)));
+
+    // Changed schema evicts stale records for that schema and queues Delete, leaving other schemas alone.
+    assert!(store.register_schema(SchemaId::new(STATE), vec![member(0, "new_name")]).unwrap());
+    assert_eq!(store.read(&at), Lookup::Absent);
+    assert_eq!(store.drain(), vec![Change::Delete(at.clone())]);
+    assert!(matches!(store.read(&other), Lookup::Present(_)));
+
+    // Subsequent admission uses the new member names.
+    store.admit_registered_state(at.clone(), one(99));
+    let expected = Record::State {
+        schema: SchemaId::new(STATE),
+        value: StateValue::Record(vec![("new_name".into(), StateValue::Int(99.into()))]),
+    };
+    assert_eq!(store.read(&at), Lookup::Present(Entry { address: at, record: expected }));
+
+    // Verify Error + Display impls produce non-empty descriptions.
+    let errs = [
+        SchemaCatalogError::EmptySchemaId,
+        SchemaCatalogError::ContractSchema,
+        SchemaCatalogError::EmptyMembers,
+        SchemaCatalogError::EmptyMemberName { slot: 1 },
+        SchemaCatalogError::DuplicateSlot { slot: 2 },
+        SchemaCatalogError::DuplicateMemberName { name: "x".into() },
+    ];
+    for err in errs {
+        let e: &dyn std::error::Error = &err;
+        assert!(!e.to_string().is_empty());
+    }
 }

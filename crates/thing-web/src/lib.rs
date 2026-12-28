@@ -660,10 +660,10 @@ impl WebHost {
     pub fn apply_ws_frame(&mut self, bytes: &[u8]) -> Result<bool, String> {
         let frame = ws::decode(bytes).map_err(|e| e.to_string())?;
         match frame {
-            ws::Frame::SchemaCatalog { schema_name, members } => {
-                self.store.register_schema(SchemaId::new(schema_name), members);
-                Ok(false)
-            }
+            ws::Frame::SchemaCatalog { schema_name, members } => self
+                .store
+                .register_schema(SchemaId::new(schema_name), members)
+                .map_err(|e| e.to_string()),
             ws::Frame::AdmitContract {
                 provider_id,
                 schema_name,
@@ -1761,5 +1761,336 @@ mod tests {
             "k",
             &Record::State { schema: SchemaId::new("s"), value: thing_core::port::StateValue::Nil }
         ).is_err());
+    }
+
+    #[test]
+    fn unregistered_font_lookup_does_not_poison_web_host_glyph_cache() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let bytes = ubuntu_sans();
+        let font = skrifa::FontRef::new(&bytes).unwrap();
+        let gid_a = font.charmap().map('A').unwrap().to_u32();
+
+        assert_eq!(host.font_upem(0), 0);
+        assert_eq!(host.glyph_outline(0, gid_a), None);
+
+        let fid = host.register_font(bytes, 400.0, 100.0, 0.0).unwrap();
+        assert_eq!(fid, 0);
+        assert_eq!(host.font_upem(fid), 1000);
+        assert!(
+            host.glyph_outline(fid, gid_a).is_some_and(|d| d.starts_with('M')),
+            "glyph outline must resolve after late font registration"
+        );
+    }
+
+    #[test]
+    fn apply_ws_frame_rejects_invalid_schema_catalog_and_evicts_stale_state() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let bad_empty = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "ygg.bad.v1".into(),
+            members: vec![],
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame(&bad_empty).is_err());
+
+        let bad_dup = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "ygg.bad.v1".into(),
+            members: vec![
+                SchemaCatalogMember {
+                    slot: 0,
+                    member_name: "a".into(),
+                    type_name: "System.Int64".into(),
+                    is_reference: false,
+                    is_many: false,
+                    target_schema_name: None,
+                    is_name: false,
+                    index_alias: None,
+                },
+                SchemaCatalogMember {
+                    slot: 0,
+                    member_name: "b".into(),
+                    type_name: "System.Int64".into(),
+                    is_reference: false,
+                    is_many: false,
+                    target_schema_name: None,
+                    is_name: false,
+                    index_alias: None,
+                },
+            ],
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame(&bad_dup).is_err());
+
+        let cat1 = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "ygg.metrics.v1".into(),
+            members: vec![SchemaCatalogMember {
+                slot: 0,
+                member_name: "old_count".into(),
+                type_name: "System.Int64".into(),
+                is_reference: false,
+                is_many: false,
+                target_schema_name: None,
+                is_name: false,
+                index_alias: None,
+            }],
+        })
+        .unwrap();
+        assert!(!host.apply_ws_frame(&cat1).unwrap());
+        let state = ws::encode(&ws::Frame::AdmitState {
+            provider_id: "ygg.dash".into(),
+            schema_name: "ygg.metrics.v1".into(),
+            record_key: "metrics:live".into(),
+            payload: rmp_serde::to_vec(&vec![42i64]).unwrap(),
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame(&state).unwrap());
+
+        let cat2 = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "ygg.metrics.v1".into(),
+            members: vec![SchemaCatalogMember {
+                slot: 0,
+                member_name: "new_count".into(),
+                type_name: "System.Int64".into(),
+                is_reference: false,
+                is_many: false,
+                target_schema_name: None,
+                is_name: false,
+                index_alias: None,
+            }],
+        })
+        .unwrap();
+        assert!(
+            host.apply_ws_frame(&cat2).unwrap(),
+            "re-registering a changed schema with live records must report store mutation"
+        );
+    }
+
+    fn format_real_webframe_json(host: &mut WebHost, frame: &WebFrame, font_id: u32) -> String {
+        use std::collections::BTreeMap;
+        use std::fmt::Write;
+
+        let upem = host.font_upem(font_id);
+        let mut outlines: BTreeMap<u32, String> = BTreeMap::new();
+        for &gid in &frame.glyph_ids {
+            if !outlines.contains_key(&gid)
+                && let Some(d) = host.glyph_outline(font_id, gid)
+            {
+                outlines.insert(gid, d);
+            }
+        }
+
+        fn push_u32s(out: &mut String, xs: &[u32]) {
+            out.push('[');
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{x}");
+            }
+            out.push(']');
+        }
+        fn push_f32s(out: &mut String, xs: &[f32]) {
+            out.push('[');
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{x}");
+            }
+            out.push(']');
+        }
+        fn push_u8s(out: &mut String, xs: &[u8]) {
+            out.push('[');
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                let _ = write!(out, "{x}");
+            }
+            out.push(']');
+        }
+        fn push_json_str(out: &mut String, s: &str) {
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+
+        let mut out = String::from("{\n");
+        let _ = writeln!(out, "  \"fontId\": {font_id},");
+        let _ = writeln!(out, "  \"fontUpem\": {upem},");
+        out.push_str("  \"glyphOutlines\": {\n");
+        for (i, (gid, path)) in outlines.iter().enumerate() {
+            let _ = write!(out, "    \"{gid}\": ");
+            push_json_str(&mut out, path);
+            if i + 1 < outlines.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str("  },\n");
+        out.push_str("  \"cmdKinds\": ");
+        push_u32s(&mut out, &frame.cmd_kinds);
+        out.push_str(",\n  \"cmdColors\": ");
+        push_u32s(&mut out, &frame.cmd_colors);
+        out.push_str(",\n  \"cmdFloats\": ");
+        push_f32s(&mut out, &frame.cmd_floats);
+        out.push_str(",\n  \"cmdSpans\": ");
+        push_u32s(&mut out, &frame.cmd_spans);
+        out.push_str(",\n  \"glyphIds\": ");
+        push_u32s(&mut out, &frame.glyph_ids);
+        out.push_str(",\n  \"glyphXy\": ");
+        push_f32s(&mut out, &frame.glyph_xy);
+        out.push_str(",\n  \"pointsXy\": ");
+        push_f32s(&mut out, &frame.points_xy);
+        out.push_str(",\n  \"bytes\": ");
+        push_u8s(&mut out, &frame.bytes);
+        out.push_str(",\n  \"outboundSpans\": ");
+        push_u32s(&mut out, &frame.outbound_spans);
+        out.push_str(",\n  \"imeActive\": ");
+        let _ = writeln!(out, "{},", frame.ime_active);
+        out.push_str("  \"imeNode\": ");
+        push_json_str(&mut out, &frame.ime_node);
+        out.push_str(",\n  \"imeText\": ");
+        push_json_str(&mut out, &frame.ime_text);
+        let _ = writeln!(out, ",\n  \"cursorShape\": {}", frame.cursor_shape);
+        out.push_str("}\n");
+        out
+    }
+
+    #[test]
+    fn real_rust_webframe_fixture_matches_web_host_output() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let font_id = host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let catalog = thing_contract::AssetCatalog {
+            provider_id: ProviderId::new("ygg.dash"),
+            catalog_id: Segment::new("icons").unwrap(),
+            version: Version::new(1).unwrap(),
+            assets: vec![thing_contract::AssetEntry {
+                id: "logo".into(),
+                media_type: "image/png".into(),
+                uri: "asset://ygg.dash/logo.png".into(),
+                width: thing_contract::Count::new(32).unwrap(),
+                height: thing_contract::Count::new(32).unwrap(),
+            }],
+        };
+        let (cat_key, cat_payload) = wire::encode_asset_catalog(&catalog).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: "gamecult.thing.asset_catalog.v1".into(),
+                record_key: cat_key,
+                stored_at: store::PINNED_CLOCK.into(),
+                payload: cat_payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut root_style = build::style();
+        root_style.size = thing_contract::Size2 {
+            width: thing_contract::Dimension::Px(320.0),
+            height: thing_contract::Dimension::Px(180.0),
+        };
+        root_style.overflow = thing_contract::Overflow::Clip;
+
+        let btn = Node::Button(ButtonNode {
+            common: NodeCommon {
+                id: NodeId::new("go"),
+                visible: build::lit_bool(true),
+                a11y_label: None,
+            },
+            content: vec![build::text("go-label", "Go")],
+            on_activate: build::command("run"),
+            enabled: build::lit_bool(true),
+        });
+        let img = Node::Image(thing_contract::ImageNode {
+            common: NodeCommon {
+                id: NodeId::new("logo"),
+                visible: build::lit_bool(true),
+                a11y_label: None,
+            },
+            catalog: "icons".into(),
+            asset: "logo".into(),
+            fit: thing_contract::ImageFit::Contain,
+            alt: build::lit_text("Logo"),
+        });
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("parity").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Parity".into(),
+            commands: vec![CommandDecl {
+                id: CommandId::new("run"),
+                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                captures: vec![],
+                confirm: None,
+            }],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: root_style,
+                paint: Paint {
+                    background: Some(thing_contract::ColorRef::Rgba(Rgba { r: 16, g: 24, b: 32, a: 255 })),
+                    border: Some(thing_contract::Border {
+                        color: thing_contract::ColorRef::Rgba(Rgba { r: 64, g: 128, b: 255, a: 255 }),
+                        width: 2.0,
+                    }),
+                    radius: 8.0,
+                },
+                role: Role::Region,
+                children: vec![btn, img],
+            }),
+        };
+        let (surf_key, surf_payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: "gamecult.thing.surface.v1".into(),
+                record_key: surf_key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload: surf_payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::MountSurface {
+                provider_id: "ygg.dash".into(),
+                surface_key: surf_key,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let _ = host.frame(1_767_225_600_000, 320.0, 180.0, 2.0).unwrap();
+        host.push_pointer_down(12.0, 12.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(12.0, 12.0, BUTTON_PRIMARY, 0).unwrap();
+        let frame = host.frame(1_767_225_600_050, 320.0, 180.0, 2.0).unwrap();
+
+        assert!(frame.cmd_kinds().contains(&CMD_FILL_RECT));
+        assert!(frame.cmd_kinds().contains(&CMD_STROKE_RECT));
+        assert!(frame.cmd_kinds().contains(&CMD_TEXT));
+        assert!(frame.cmd_kinds().contains(&CMD_IMAGE));
+        assert!(frame.cmd_kinds().contains(&CMD_CLIP_PUSH));
+        assert!(frame.cmd_kinds().contains(&CMD_CLIP_POP));
+        assert_eq!(frame.outbound_spans().len(), 2);
+
+        let actual = format_real_webframe_json(&mut host, &frame, font_id);
+        let expected = include_str!("../../../packages/thing-web/test/fixtures/real-webframe.json");
+        if actual != expected {
+            panic!("real-webframe.json mismatch; actual:\n{actual}");
+        }
     }
 }

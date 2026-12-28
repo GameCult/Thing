@@ -14,7 +14,7 @@
 
 mod store;
 
-pub use store::{RecordStore, is_contract};
+pub use store::{RecordStore, SchemaCatalogError, is_contract};
 
 use std::cell::RefCell;
 use std::collections::HashSet;

@@ -10,7 +10,8 @@
 //! record per key as CultCache holds them, already decoded by [`decode`] with the schema's catalog
 //! member rows; a payload `decode` refuses is held as a refusal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use cultcache_rs::{CultCache, CultCacheEnvelope, CultCacheRegistry, DatabaseEntry, SchemaCatalogMember};
 use thing_contract::{
@@ -75,6 +76,32 @@ macro_rules! by_schema {
 pub fn is_contract(schema: &SchemaId) -> bool {
     by_schema!(schema.as_str(), _T => true, else false)
 }
+
+/// Why [`RecordStore::register_schema`] refused a schema catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SchemaCatalogError {
+    EmptySchemaId,
+    ContractSchema,
+    EmptyMembers,
+    EmptyMemberName { slot: u32 },
+    DuplicateSlot { slot: u32 },
+    DuplicateMemberName { name: String },
+}
+
+impl fmt::Display for SchemaCatalogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySchemaId => f.write_str("schema id cannot be empty"),
+            Self::ContractSchema => f.write_str("contract schemas cannot be registered as provider state"),
+            Self::EmptyMembers => f.write_str("schema catalog must declare at least one member"),
+            Self::EmptyMemberName { slot } => write!(f, "member at slot {slot} has an empty name"),
+            Self::DuplicateSlot { slot } => write!(f, "duplicate schema slot {slot}"),
+            Self::DuplicateMemberName { name } => write!(f, "duplicate schema member name {name:?}"),
+        }
+    }
+}
+
+impl std::error::Error for SchemaCatalogError {}
 
 /// What a provider key holds of provider state.
 #[derive(Clone)]
@@ -149,8 +176,61 @@ impl RecordStore {
 
     /// Register the catalog member rows for a provider-state schema so subsequent
     /// [`admit_registered_state`](Self::admit_registered_state) calls decode payloads with them.
-    pub fn register_schema(&mut self, schema: SchemaId, members: Vec<SchemaCatalogMember>) {
-        self.schemas.insert(schema, members);
+    ///
+    /// Rejects empty schema ids, contract schemas, empty member lists, empty member names,
+    /// duplicate slot indices, and duplicate member names. Re-registering an existing schema
+    /// with a changed member list evicts stale state records under that schema (queueing
+    /// `Change::Delete` for matching interests) and returns `Ok(true)`.
+    pub fn register_schema(
+        &mut self,
+        schema: SchemaId,
+        members: Vec<SchemaCatalogMember>,
+    ) -> Result<bool, SchemaCatalogError> {
+        if schema.as_str().is_empty() {
+            return Err(SchemaCatalogError::EmptySchemaId);
+        }
+        if is_contract(&schema) {
+            return Err(SchemaCatalogError::ContractSchema);
+        }
+        if members.is_empty() {
+            return Err(SchemaCatalogError::EmptyMembers);
+        }
+        let mut seen_slots = HashSet::with_capacity(members.len());
+        let mut seen_names = HashSet::with_capacity(members.len());
+        for member in &members {
+            if member.member_name.is_empty() {
+                return Err(SchemaCatalogError::EmptyMemberName { slot: member.slot });
+            }
+            if !seen_slots.insert(member.slot) {
+                return Err(SchemaCatalogError::DuplicateSlot { slot: member.slot });
+            }
+            if !seen_names.insert(member.member_name.as_str()) {
+                return Err(SchemaCatalogError::DuplicateMemberName { name: member.member_name.clone() });
+            }
+        }
+        let changed = self.schemas.get(&schema).is_some_and(|old| old != &members);
+        self.schemas.insert(schema.clone(), members);
+        if !changed {
+            return Ok(false);
+        }
+        let mut removed = Vec::new();
+        self.state.retain(|(provider, key), held| {
+            if held.schema() == &schema {
+                removed.push(Address {
+                    provider: ProviderId::new(provider),
+                    schema: schema.clone(),
+                    key: RecordKey::new(key),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        let evicted = !removed.is_empty();
+        for address in removed {
+            self.queue(Change::Delete(address));
+        }
+        Ok(evicted)
     }
 
     /// Store a provider-state payload under `address` using the member rows previously registered
