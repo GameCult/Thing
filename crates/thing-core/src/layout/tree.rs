@@ -34,6 +34,7 @@ pub(super) struct Control {
 
 pub(super) struct AutoFillGrid {
     pub(super) node: taffy::NodeId,
+    pub(super) depth: usize,
     pub(super) min_col: f32,
     pub(super) gap_x: taffy::LengthPercentage,
     pub(super) child_spans: Vec<(taffy::NodeId, u16)>,
@@ -62,6 +63,7 @@ struct Builder<'a, 'm> {
     diagnostics: Vec<Diagnostic>,
     overlays: Vec<&'a OverlayNode>,
     auto_fill_grids: Vec<AutoFillGrid>,
+    auto_fill_depth: usize,
     /// The main axis of the container whose children are being visited: the axis a child's flex
     /// basis runs along. The viewport is a block, whose children take no basis; across stands.
     main: Axis,
@@ -97,6 +99,7 @@ pub(super) fn build<'a>(
         diagnostics: Vec::new(),
         overlays: Vec::new(),
         auto_fill_grids: Vec::new(),
+        auto_fill_depth: 0,
         main: Axis::X,
     };
     let mut kids = Vec::new();
@@ -258,12 +261,27 @@ impl<'a> Builder<'a, '_> {
     ) -> (usize, taffy::NodeId) {
         self.report(id, invalid);
         let index = self.entry(id, parent, overflow);
+        let grid_slot = auto_fill_min.map(|_| {
+            let slot = self.auto_fill_grids.len();
+            self.auto_fill_grids.push(AutoFillGrid {
+                node: taffy::NodeId::from(0u64),
+                depth: self.auto_fill_depth,
+                min_col: 0.0,
+                gap_x: taffy::LengthPercentage::ZERO,
+                child_spans: Vec::new(),
+            });
+            self.auto_fill_depth += 1;
+            slot
+        });
         let mut kids = Vec::new();
         let outer = std::mem::replace(&mut self.main, main);
         for child in children {
             self.visit(child, Some(index), &mut kids);
         }
         self.main = outer;
+        if grid_slot.is_some() {
+            self.auto_fill_depth -= 1;
+        }
         let gap_x = style.gap.width;
         let mut child_spans = Vec::new();
         if auto_fill_min.is_some() {
@@ -279,8 +297,14 @@ impl<'a> Builder<'a, '_> {
             }
         }
         let node = self.taffy.new_with_children(style, &kids).expect("taffy: insert");
-        if let Some(min_col) = auto_fill_min {
-            self.auto_fill_grids.push(AutoFillGrid { node, min_col, gap_x, child_spans });
+        if let (Some(slot), Some(min_col)) = (grid_slot, auto_fill_min) {
+            self.auto_fill_grids[slot] = AutoFillGrid {
+                node,
+                depth: self.auto_fill_depth,
+                min_col,
+                gap_x,
+                child_spans,
+            };
         }
         (index, node)
     }

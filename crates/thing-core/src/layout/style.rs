@@ -96,6 +96,10 @@ pub(super) fn auto_fill_columns(min_col_dev: f32) -> GridTemplateComponent<Strin
     repeat(RepetitionCount::AutoFill, vec![minmax(taffy_length(min_col_dev), fr(1.0))])
 }
 
+pub(super) fn single_zero_fr_column() -> GridTemplateComponent<String> {
+    GridTemplateComponent::Single(minmax(taffy_length(0.0), fr(1.0)))
+}
+
 fn span_line(span: &c::Count) -> Option<Line<GridPlacement<String>>> {
     let n = span.get();
     if n == 0 {
@@ -259,9 +263,14 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
     let explicit_columns = slots.tracks("grid_columns", Axis::X, grid_columns);
     let validated_auto_fill_min = match grid_auto_fill_min {
         c::Dimension::Auto => None,
-        c::Dimension::Px(scalar) => {
-            slots.take("grid_auto_fill_min", length(scalar, dev, Axis::X, false).filter(|&v| v > 0.0).map(Some), None)
-        }
+        c::Dimension::Px(scalar) => slots.take(
+            "grid_auto_fill_min",
+            (scalar.value >= 1.0)
+                .then(|| length(scalar, dev, Axis::X, false))
+                .flatten()
+                .map(Some),
+            None,
+        ),
         _ => slots.take("grid_auto_fill_min", None, None),
     };
     let auto_fill_min = (*display == c::Display::Grid && grid_columns.is_empty()).then_some(validated_auto_fill_min).flatten();
@@ -320,9 +329,12 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
         grid_template_rows: slots.tracks("grid_rows", Axis::Y, grid_rows).into_iter().collect(),
         grid_auto_flow: match grid_auto_flow {
             c::GridAutoFlow::Row => TGridAutoFlow::Row,
-            c::GridAutoFlow::Column => TGridAutoFlow::Column,
             c::GridAutoFlow::RowDense => TGridAutoFlow::RowDense,
-            c::GridAutoFlow::ColumnDense => TGridAutoFlow::ColumnDense,
+            c::GridAutoFlow::Column if auto_fill_min.is_none() => TGridAutoFlow::Column,
+            c::GridAutoFlow::ColumnDense if auto_fill_min.is_none() => TGridAutoFlow::ColumnDense,
+            c::GridAutoFlow::Column | c::GridAutoFlow::ColumnDense => {
+                slots.take("grid_auto_flow", None, TGridAutoFlow::Row)
+            }
         },
         grid_auto_rows: grid_auto_rows.into_iter().collect(),
         grid_column: slots.take("grid_column_span", span_line(grid_column_span), auto_span.clone()),

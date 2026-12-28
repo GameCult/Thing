@@ -182,43 +182,56 @@ fn compute(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut
     });
 }
 
-/// Clamp auto-fill grids whose Pass-1 unrounded width is known: shrink `track_min` to `inner_w`
-/// when `0 < inner_w < min_col`, restore direct children's `Span(n)` clamped to `min(declared, cols)`,
-/// and re-run `compute` only when any grid or child style changed.
+/// Clamp auto-fill grids top-down (depth order) so each outer grid settles and re-solves before
+/// any nested auto-fill grid reads its width. Track sizing is always computed from the immutable
+/// declared `grid.min_col`:
+/// - `inner_w <= 0`: single track `[minmax(0.0, 1fr)]` and all child spans clamped to `1`
+/// - `0 < inner_w < min_col`: `auto_fill(inner_w)` and all child spans clamped to `1`
+/// - `inner_w >= min_col`: `auto_fill(min_col)` and child spans clamped to `min(declared, cols)`
 fn clamp_auto_fill_grids(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut dyn Measure) {
     if built.auto_fill_grids.is_empty() {
         return;
     }
-    let mut changed = false;
-    for grid in &built.auto_fill_grids {
-        let laid = built.taffy.unrounded_layout(grid.node);
-        let inner_w = (laid.size.width - laid.padding.left - laid.padding.right - laid.border.left - laid.border.right).max(0.0);
-        let gap_x = taffy::ResolveOrZero::resolve_or_zero(grid.gap_x, Some(inner_w), |_, _| 0.0);
-        let cols: u16 = if grid.min_col > inner_w {
-            1
-        } else {
-            let per_rep = grid.min_col + gap_x;
-            let extra = ((inner_w - grid.min_col) / per_rep).floor();
-            (extra as u32).saturating_add(1).min(u16::MAX as u32) as u16
-        };
-        if 0.0 < inner_w && inner_w < grid.min_col {
-            let mut grid_style = built.taffy.style(grid.node).expect("taffy: node is in the tree").clone();
-            grid_style.grid_template_columns = vec![style::auto_fill_columns(inner_w)].into_iter().collect();
-            built.taffy.set_style(grid.node, grid_style).expect("taffy: style");
-            changed = true;
-        }
-        for &(child, declared) in &grid.child_spans {
-            let effective = declared.min(cols).max(1);
-            if effective > 1 {
-                let mut child_style = built.taffy.style(child).expect("taffy: node is in the tree").clone();
-                child_style.grid_column.start = taffy::GridPlacement::Span(effective);
-                built.taffy.set_style(child, child_style).expect("taffy: style");
+    let max_depth = built.auto_fill_grids.iter().map(|g| g.depth).max().unwrap_or(0);
+    for depth in 0..=max_depth {
+        let mut changed = false;
+        for grid in built.auto_fill_grids.iter().filter(|g| g.depth == depth) {
+            let laid = built.taffy.unrounded_layout(grid.node);
+            let inner_w = (laid.size.width - laid.padding.left - laid.padding.right - laid.border.left - laid.border.right).max(0.0);
+            let gap_x = taffy::ResolveOrZero::resolve_or_zero(grid.gap_x, Some(inner_w), |_, _| 0.0);
+            let cols: u16 = if grid.min_col > inner_w {
+                1
+            } else {
+                let per_rep = grid.min_col + gap_x;
+                let extra = ((inner_w - grid.min_col) / per_rep).floor();
+                (extra as u32).saturating_add(1).min(u16::MAX as u32) as u16
+            };
+            if inner_w > 0.0 {
+                if inner_w < grid.min_col {
+                    let mut grid_style = built.taffy.style(grid.node).expect("taffy: node is in the tree").clone();
+                    grid_style.grid_template_columns = vec![style::auto_fill_columns(inner_w)].into_iter().collect();
+                    built.taffy.set_style(grid.node, grid_style).expect("taffy: style");
+                    changed = true;
+                }
+            } else {
+                let mut grid_style = built.taffy.style(grid.node).expect("taffy: node is in the tree").clone();
+                grid_style.grid_template_columns = vec![style::single_zero_fr_column()].into_iter().collect();
+                built.taffy.set_style(grid.node, grid_style).expect("taffy: style");
                 changed = true;
             }
+            for &(child, declared) in &grid.child_spans {
+                let effective = declared.min(cols).max(1);
+                if effective > 1 {
+                    let mut child_style = built.taffy.style(child).expect("taffy: node is in the tree").clone();
+                    child_style.grid_column.start = taffy::GridPlacement::Span(effective);
+                    built.taffy.set_style(child, child_style).expect("taffy: style");
+                    changed = true;
+                }
+            }
         }
-    }
-    if changed {
-        compute(built, dev, size, measure);
+        if changed {
+            compute(built, dev, size, measure);
+        }
     }
 }
 

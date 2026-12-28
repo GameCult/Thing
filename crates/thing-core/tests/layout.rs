@@ -401,7 +401,7 @@ fn arm_table() {
     one(&probe(&|s| s.basis = Dimension::Fr(Scalar { value: 1.0 })), "basis");
     one(&probe(&|s| s.grid_columns = vec![Dimension::Content, px(-1.0)]), "grid_columns");
     one(&probe(&|s| s.grid_auto_rows = px(-1.0)), "grid_auto_rows");
-    for bad in [px(0.0), px(-1.0), px(f64::NAN), Dimension::Percent(Scalar { value: 50.0 }), Dimension::Fr(Scalar { value: 1.0 }), Dimension::Content] {
+    for bad in [px(0.0), px(-0.0), px(-1.0), px(0.0001), px(0.5), px(f64::NAN), Dimension::Percent(Scalar { value: 50.0 }), Dimension::Fr(Scalar { value: 1.0 }), Dimension::Content] {
         one(&probe(&|s| {
             s.display = Display::Grid;
             s.grid_auto_fill_min = bad.clone();
@@ -412,6 +412,11 @@ fn arm_table() {
             s.grid_auto_fill_min = bad.clone();
         }), "grid_auto_fill_min");
     }
+    let min_valid = probe(&|s| {
+        s.display = Display::Grid;
+        s.grid_auto_fill_min = px(1.0);
+    });
+    assert!(min_valid.diagnostics.is_empty(), "Px(1.0) should be valid, got {:?}", min_valid.diagnostics);
     one(&probe(&|s| s.grid_column_span = count(65)), "grid_column_span");
     one(&probe(&|s| s.grid_row_span = count(65)), "grid_row_span");
     let border = {
@@ -1890,4 +1895,203 @@ fn dense_grid_in_flex_row_and_repeat_and_cells() {
     );
     assert_eq!(rect(&laid_padded, "p1"), (20.0, 20.0, 401.0, 100.0));
     assert_eq!(rect(&laid_padded, "p2"), (20.0, 128.0, 401.0, 100.0));
+}
+
+#[test]
+fn nested_bento_grids_resolve_top_down_without_pass1_corruption() {
+    let make_bento = |min_col: f64, row_h: f64, gap: f64, span_c: i32, span_r: i32| {
+        let mut s = plain();
+        s.display = Display::Grid;
+        s.grid_auto_flow = GridAutoFlow::RowDense;
+        s.grid_auto_fill_min = px(min_col);
+        s.grid_auto_rows = px(row_h);
+        s.gap = size2(px(gap), px(gap));
+        s.grid_column_span = count(span_c);
+        s.grid_row_span = count(span_r);
+        s
+    };
+
+    // 1. 2-level nested bento inside a 2x1 outer tile (860px -> 4 cols of 209px; 2x1 = 426px).
+    // Nested 2x1 child `n2` must expand to 426px (2 cols), not stay stuck at Pass-1's 209px (1 col).
+    let nested_direct = bx(
+        "outer",
+        make_bento(180.0, 140.0, 8.0, 0, 0),
+        vec![
+            tile("o1", 1, 1, vec![]),
+            bx(
+                "nested",
+                make_bento(180.0, 80.0, 8.0, 2, 1),
+                vec![tile("n1", 1, 1, vec![]), tile("n2", 2, 1, vec![]), tile("n3", 1, 1, vec![])],
+            ),
+            tile("o2", 1, 1, vec![]),
+        ],
+    );
+    let laid_direct = lay(nested_direct, 860.0, 600.0);
+    assert!(laid_direct.diagnostics.is_empty());
+    assert_eq!(rect(&laid_direct, "nested").2, 426.0);
+    assert_eq!(rect(&laid_direct, "n1").2, 209.0);
+    assert_eq!(rect(&laid_direct, "n2").2, 426.0);
+    assert_eq!(rect(&laid_direct, "n3").2, 209.0);
+    assert_no_overlap_and_fits_width(&laid_direct, &["n1", "n2", "n3"], rect(&laid_direct, "nested").0 + 426.0);
+
+    // 2. 3-level nested bento (`lvl1` -> `lvl2` (2x1) -> `lvl3` (2x1) -> `x2` (2x1)) plus a sibling
+    // auto-fill grid after it to confirm depth tracking restores cleanly.
+    let nested_3lvl = bx(
+        "root_col",
+        plain(),
+        vec![
+            bx(
+                "lvl1",
+                make_bento(180.0, 140.0, 8.0, 0, 0),
+                vec![bx(
+                    "lvl2",
+                    make_bento(180.0, 120.0, 8.0, 2, 1),
+                    vec![bx(
+                        "lvl3",
+                        make_bento(180.0, 60.0, 6.0, 2, 1),
+                        vec![tile("x1", 1, 1, vec![]), tile("x2", 2, 1, vec![])],
+                    )],
+                )],
+            ),
+            bx(
+                "sibling",
+                make_bento(200.0, 80.0, 8.0, 0, 0),
+                vec![tile("s1", 1, 1, vec![]), tile("s2", 2, 1, vec![])],
+            ),
+        ],
+    );
+    let laid_3lvl = lay(nested_3lvl, 860.0, 900.0);
+    assert!(laid_3lvl.diagnostics.is_empty());
+    assert_eq!(rect(&laid_3lvl, "lvl2").2, 426.0);
+    assert_eq!(rect(&laid_3lvl, "lvl3").2, 426.0);
+    assert_eq!(rect(&laid_3lvl, "x1").2, 210.0);
+    assert_eq!(rect(&laid_3lvl, "x2").2, 426.0);
+    assert_eq!(rect(&laid_3lvl, "s2").2, 426.0);
+
+    // 3. Pass-1 width < min_col (206 < 220) while Pass-2 width >= min_col (438 >= 220, < 446):
+    // must keep 1 col (438px) matching the standalone control, never permanently shrinking track_min to 206.
+    let mut card_style = plain();
+    card_style.padding = edges(px(8.0));
+    card_style.grid_column_span = count(2);
+    card_style.grid_row_span = count(1);
+    let border_1 = Paint {
+        background: None,
+        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 1.0 }),
+        radius: 0.0,
+    };
+    let track_min_tree = bx(
+        "outer4",
+        make_bento(220.0, 140.0, 8.0, 0, 0),
+        vec![bx_paint(
+            "card2",
+            card_style,
+            border_1,
+            vec![bx(
+                "nested2",
+                make_bento(220.0, 80.0, 6.0, 0, 0),
+                vec![tile("m1", 1, 1, vec![]), tile("m2", 1, 1, vec![])],
+            )],
+        )],
+    );
+    let laid_corr = lay(track_min_tree, 920.0, 600.0);
+    let control = lay(
+        bx(
+            "nested2",
+            make_bento(220.0, 80.0, 6.0, 0, 0),
+            vec![tile("m1", 1, 1, vec![]), tile("m2", 1, 1, vec![])],
+        ),
+        438.0,
+        600.0,
+    );
+    assert_eq!(rect(&laid_corr, "card2").2, 456.0);
+    assert_eq!(rect(&laid_corr, "nested2").2, 438.0);
+    assert_eq!(rect(&laid_corr, "m1").2, rect(&control, "m1").2);
+    assert_eq!(rect(&laid_corr, "m2").2, rect(&control, "m2").2);
+    assert_eq!(rect(&laid_corr, "m1").2, 438.0);
+    assert!(rect(&laid_corr, "m2").1 > rect(&laid_corr, "m1").1);
+}
+
+#[test]
+fn column_flow_with_auto_fill_min_emits_diagnostic_and_falls_back_to_row_flow() {
+    for flow in [GridAutoFlow::Column, GridAutoFlow::ColumnDense] {
+        for vw in [420.0_f32, 860.0] {
+            let mut grid = plain();
+            grid.display = Display::Grid;
+            grid.grid_auto_flow = flow.clone();
+            grid.grid_auto_fill_min = px(200.0);
+            grid.grid_auto_rows = px(140.0);
+            grid.gap = size2(px(8.0), px(8.0));
+            let laid = lay(
+                bx(
+                    "g",
+                    grid,
+                    vec![
+                        tile("a", 1, 1, vec![]),
+                        tile("b", 2, 1, vec![]),
+                        tile("c", 1, 1, vec![]),
+                        tile("d", 2, 2, vec![]),
+                        tile("e", 1, 1, vec![]),
+                    ],
+                ),
+                vw,
+                900.0,
+            );
+            assert_eq!(laid.diagnostics.len(), 1);
+            assert_eq!(laid.diagnostics[0].code, Code::StyleValueInvalid);
+            assert_eq!(laid.diagnostics[0].detail, "grid_auto_flow");
+            assert_no_overlap_and_fits_width(&laid, &["a", "b", "c", "d", "e"], vw);
+        }
+    }
+
+    // Explicit grid_columns with Column/ColumnDense remains valid with zero diagnostics.
+    let mut explicit = plain();
+    explicit.display = Display::Grid;
+    explicit.grid_columns = vec![px(100.0), px(100.0)];
+    explicit.grid_rows = vec![px(50.0), px(50.0)];
+    explicit.grid_auto_flow = GridAutoFlow::ColumnDense;
+    explicit.grid_auto_fill_min = px(200.0);
+    let laid_exp = lay(bx("eg", explicit, vec![tile("t1", 1, 1, vec![]), tile("t2", 1, 1, vec![])]), 400.0, 200.0);
+    assert!(laid_exp.diagnostics.is_empty());
+    assert_eq!(rect(&laid_exp, "t1"), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(rect(&laid_exp, "t2"), (0.0, 50.0, 100.0, 50.0));
+}
+
+#[test]
+fn zero_inner_width_auto_fill_grid_clamps_to_zero_without_overflow_or_div_zero() {
+    for gap_x in [0.0_f64, 8.0] {
+        // padding (20 * 2 = 40) == outer width (40): inner_w == 0.0.
+        let mut eq_pad = plain();
+        eq_pad.display = Display::Grid;
+        eq_pad.grid_auto_flow = GridAutoFlow::RowDense;
+        eq_pad.grid_auto_fill_min = px(200.0);
+        eq_pad.grid_auto_rows = px(100.0);
+        eq_pad.gap = size2(px(gap_x), px(gap_x));
+        eq_pad.padding = edges(px(20.0));
+        eq_pad.size.width = px(40.0);
+        let laid = lay(bx("g", eq_pad, vec![tile("a", 1, 1, vec![]), tile("b", 2, 1, vec![])]), 40.0, 400.0);
+        assert!(laid.diagnostics.is_empty());
+        assert_eq!(rect(&laid, "g"), (0.0, 0.0, 40.0, 240.0 + gap_x as f32));
+        assert_eq!(rect(&laid, "a"), (20.0, 20.0, 0.0, 100.0));
+        assert_eq!(rect(&laid, "b"), (20.0, 120.0 + gap_x as f32, 0.0, 100.0));
+    }
+
+    // padding (25*2=50) + border (10*2=20) > authored width (40): laid outer = 70, inner_w = 0.0.
+    let mut gt_pad = plain();
+    gt_pad.display = Display::Grid;
+    gt_pad.grid_auto_flow = GridAutoFlow::RowDense;
+    gt_pad.grid_auto_fill_min = px(200.0);
+    gt_pad.grid_auto_rows = px(100.0);
+    gt_pad.gap = size2(px(8.0), px(8.0));
+    gt_pad.padding = edges(px(25.0));
+    gt_pad.size.width = px(40.0);
+    let paint = Paint {
+        background: None,
+        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 10.0 }),
+        radius: 0.0,
+    };
+    let laid_gt = lay(bx_paint("g", gt_pad, paint, vec![tile("a", 1, 1, vec![]), tile("b", 2, 1, vec![])]), 40.0, 400.0);
+    assert!(laid_gt.diagnostics.is_empty());
+    assert_eq!(rect(&laid_gt, "g"), (0.0, 0.0, 70.0, 278.0));
+    assert_eq!(rect(&laid_gt, "a"), (35.0, 35.0, 0.0, 100.0));
+    assert_eq!(rect(&laid_gt, "b"), (35.0, 143.0, 0.0, 100.0));
 }
