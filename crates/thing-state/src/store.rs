@@ -95,6 +95,7 @@ impl Held {
 #[derive(Default)]
 pub struct RecordStore {
     providers: HashMap<String, CultCache>,
+    schemas: HashMap<SchemaId, Vec<SchemaCatalogMember>>,
     state: HashMap<(String, String), Held>,
     refused: HashMap<Address, Refusal>,
     interests: Vec<(SubscriptionId, Interest)>,
@@ -144,6 +145,20 @@ impl RecordStore {
             let detail = format!("{} is not a contract kind", address.schema.as_str());
             self.refuse(address, detail)
         })
+    }
+
+    /// Register the catalog member rows for a provider-state schema so subsequent
+    /// [`admit_registered_state`](Self::admit_registered_state) calls decode payloads with them.
+    pub fn register_schema(&mut self, schema: SchemaId, members: Vec<SchemaCatalogMember>) {
+        self.schemas.insert(schema, members);
+    }
+
+    /// Store a provider-state payload under `address` using the member rows previously registered
+    /// for `address.schema` via [`register_schema`](Self::register_schema). Missing schemas pass
+    /// `&[]` to [`admit_state`](Self::admit_state), which refuses with `NoMembers`.
+    pub fn admit_registered_state(&mut self, address: Address, payload: Vec<u8>) {
+        let rows = self.schemas.get(&address.schema).cloned().unwrap_or_default();
+        self.admit_state(address, payload, &rows);
     }
 
     /// Store a provider-state payload under `address`, decoded with the schema's member `rows`.

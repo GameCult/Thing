@@ -28,6 +28,7 @@ use crate::diagnostic::{Code, Diagnostic};
 /// scroll boxes, measured in a debug build by `stack_per_level` in tests/layout.rs, doubled.
 /// Taffy recurses natively and nothing in it can be wrapped per level, so the walk's depth is
 /// known first and the one segment is sized for it.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_PER_LEVEL: usize = 96 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,13 +159,8 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
 fn compute(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut dyn Measure) {
     let tree::Built { taffy, root, entries, leaves, .. } = built;
     let space = Size { width: AvailableSpace::Definite(size.0), height: AvailableSpace::Definite(size.1) };
-    // Entries come parent first, so one pass finds the deepest; the viewport and a spare few add.
-    let mut depth = vec![1usize; entries.len()];
-    for (i, entry) in entries.iter().enumerate() {
-        depth[i] = entry.parent.map_or(1, |parent| depth[parent] + 1);
-    }
-    let levels = depth.iter().copied().max().unwrap_or(0) + 8;
-    stacker::grow(STACK_PER_LEVEL * levels, || {
+    #[allow(unused_mut)]
+    let mut run = || {
         taffy
             .compute_layout_with_measure(*root, space, |inputs, _, context, style| {
                 let leaf = context.and_then(|index| leaves.get(*index));
@@ -179,7 +175,22 @@ fn compute(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut
                 )
             })
             .expect("taffy: the root is in the tree")
-    });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Entries come parent first, so one pass finds the deepest; the viewport and a spare few add.
+        let mut depth = vec![1usize; entries.len()];
+        for (i, entry) in entries.iter().enumerate() {
+            depth[i] = entry.parent.map_or(1, |parent| depth[parent] + 1);
+        }
+        let levels = depth.iter().copied().max().unwrap_or(0) + 8;
+        stacker::grow(STACK_PER_LEVEL * levels, run);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = entries;
+        run();
+    }
 }
 
 /// Clamp auto-fill grids top-down (depth order) so each outer grid settles and re-solves before

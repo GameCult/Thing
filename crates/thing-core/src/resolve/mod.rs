@@ -18,12 +18,21 @@ use crate::port::{Address, StatePort};
 /// Stack left below which recursion moves to a fresh segment, and the segment's size: the values
 /// cultcache-rs uses for decode. Every recursion over a tree runs through `grow`, so a tree as deep
 /// as `STACK_BOUND` resolves on a default thread.
+#[cfg(not(target_arch = "wasm32"))]
 const RED_ZONE: usize = 512 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const SEGMENT: usize = 2 * 1024 * 1024;
 
 /// Runs one recursive step with room for the next, growing the stack when it is nearly spent.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn grow<R>(step: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(RED_ZONE, SEGMENT, step)
+}
+
+/// Pass-through on wasm32 where linear memory stack cannot be swapped via psm.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn grow<R>(step: impl FnOnce() -> R) -> R {
+    step()
 }
 
 /// The bounds of one expansion.

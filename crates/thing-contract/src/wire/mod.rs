@@ -1,6 +1,8 @@
 //! Wire helpers hiding CultCache registration, envelope preparation, and depth-checked decode
 //! behind typed entry functions.
 
+pub mod ws;
+
 use anyhow::{Result, bail};
 use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, decode_payload};
 

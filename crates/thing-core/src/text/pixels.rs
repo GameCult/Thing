@@ -118,6 +118,11 @@ impl PixelMeasure {
         Ok(id)
     }
 
+    /// Read-only access to the registered font bytes and `(wght, wdth, slnt)` axes for `id`.
+    pub fn font_data(&self, id: FontId) -> Option<(&[u8], f32, f32, f32)> {
+        self.fonts.get(id.0 as usize).map(|f| (f.bytes.as_slice(), f.wght, f.wdth, f.slnt))
+    }
+
     fn resolve_style(&self, token: &str) -> (FontId, f32) {
         self.styles.get(token).copied().unwrap_or((FontId(0), 16.0))
     }

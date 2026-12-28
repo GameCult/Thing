@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 thing-contract = { path = "../thing-contract" }
-cultcache-rs = { workspace = true }
+cultcache-rs = { workspace = true, features = ["store"] }
 thing-core = { path = "../thing-core" }
 thing-state = { path = "../thing-state" }
 rmp-serde = { workspace = true }

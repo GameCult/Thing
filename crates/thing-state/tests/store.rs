@@ -392,3 +392,21 @@ fn changes_queue_only_under_a_matching_interest_and_unsubscribing_recalls_nothin
     let id = store.subscribe(Interest::Prefix(prefix("p", CATALOG, "")));
     assert_eq!(id, SubscriptionId(2), "ids are never reused");
 }
+
+#[test]
+fn registered_schema_decodes_admit_registered_state_and_missing_schema_refuses() {
+    let mut store = RecordStore::new();
+    let unregistered = address("p", "gamecult.thing.unregistered.v1", "row-1");
+    store.admit_registered_state(unregistered.clone(), one(9));
+    let lookup = store.read(&unregistered);
+    assert!(refused(&lookup).detail.starts_with("gamecult.thing.unregistered.v1"));
+
+    store.register_schema(SchemaId::new(STATE), rows());
+    let registered = address("p", STATE, "row-2");
+    store.admit_registered_state(registered.clone(), one(42));
+    let expected = Record::State {
+        schema: SchemaId::new(STATE),
+        value: StateValue::Record(vec![("n".into(), StateValue::Int(42.into()))]),
+    };
+    assert_eq!(store.read(&registered), Lookup::Present(Entry { address: registered, record: expected }));
+}
