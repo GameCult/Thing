@@ -1,0 +1,188 @@
+//! Binary entrypoint for `yggdrasil-dash`.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use thing_yggdrasil_dash::collect::demo::DemoGenerator;
+use thing_yggdrasil_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
+use thing_yggdrasil_dash::net_guard::validate_bind_addr;
+use thing_yggdrasil_dash::provider::DashboardProvider;
+use thing_yggdrasil_dash::server::{ClientHub, serve};
+
+struct CliArgs {
+    bind: SocketAddr,
+    allow_non_private: bool,
+    demo: bool,
+    web_root: PathBuf,
+    nginx_log: PathBuf,
+    geoip_country: Option<PathBuf>,
+    geoip_asn: Option<PathBuf>,
+    heartbeat_cc: PathBuf,
+    incidents_cc: PathBuf,
+    stale_after_s: u64,
+}
+
+fn parse_args() -> Result<Option<CliArgs>> {
+    let mut bind: SocketAddr = "127.0.0.1:18890".parse().unwrap();
+    let mut allow_non_private = false;
+    let mut demo = false;
+    let mut web_root = PathBuf::from("packages/thing-web");
+    let mut nginx_log = PathBuf::from("/var/log/nginx/access.log");
+    let mut geoip_country: Option<PathBuf> = None;
+    let mut geoip_asn: Option<PathBuf> = None;
+    let mut heartbeat_cc = PathBuf::from("/var/lib/mind-heartbeat/heartbeat.cc");
+    let mut incidents_cc = PathBuf::from("/var/lib/gamecult/idunn-projection/incidents.cc");
+    let mut stale_after_s: u64 = 30;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                print_help();
+                return Ok(None);
+            }
+            "--allow-non-private" => allow_non_private = true,
+            "--demo" => demo = true,
+            "--bind" => {
+                let val = args.next().context("--bind requires <addr:port>")?;
+                bind = val.parse().with_context(|| format!("invalid --bind address {val:?}"))?;
+            }
+            "--web-root" => {
+                let val = args.next().context("--web-root requires <path>")?;
+                web_root = PathBuf::from(val);
+            }
+            "--nginx-log" => {
+                let val = args.next().context("--nginx-log requires <path>")?;
+                nginx_log = PathBuf::from(val);
+            }
+            "--geoip-country" => {
+                let val = args.next().context("--geoip-country requires <path>")?;
+                geoip_country = Some(PathBuf::from(val));
+            }
+            "--geoip-asn" => {
+                let val = args.next().context("--geoip-asn requires <path>")?;
+                geoip_asn = Some(PathBuf::from(val));
+            }
+            "--heartbeat-cc" => {
+                let val = args.next().context("--heartbeat-cc requires <path>")?;
+                heartbeat_cc = PathBuf::from(val);
+            }
+            "--incidents-cc" => {
+                let val = args.next().context("--incidents-cc requires <path>")?;
+                incidents_cc = PathBuf::from(val);
+            }
+            "--stale-after-s" => {
+                let val = args.next().context("--stale-after-s requires <seconds>")?;
+                stale_after_s = val
+                    .parse()
+                    .with_context(|| format!("invalid --stale-after-s {val:?}"))?;
+            }
+            other => bail!("unknown argument {other:?} (try --help)"),
+        }
+    }
+
+    Ok(Some(CliArgs {
+        bind,
+        allow_non_private,
+        demo,
+        web_root,
+        nginx_log,
+        geoip_country,
+        geoip_asn,
+        heartbeat_cc,
+        incidents_cc,
+        stale_after_s,
+    }))
+}
+
+fn print_help() {
+    println!(
+        "yggdrasil-dash — private-over-WireGuard Thing 2 Yggdrasil live dashboard\n\
+         \n\
+         USAGE:\n\
+         \tyggdrasil-dash [OPTIONS]\n\
+         \n\
+         OPTIONS:\n\
+         \t--bind <addr:port>         Bind address (default: 127.0.0.1:18890)\n\
+         \t--allow-non-private        Permit binding non-private / wildcard IP\n\
+         \t--demo                     Emit animated synthetic telemetry\n\
+         \t--web-root <path>          Static web assets root (default: packages/thing-web)\n\
+         \t--nginx-log <path>         Nginx access log (default: /var/log/nginx/access.log)\n\
+         \t--geoip-country <path>     MaxMind/DB-IP Country .mmdb (requires --features geoip)\n\
+         \t--geoip-asn <path>         MaxMind/DB-IP ASN .mmdb (requires --features geoip)\n\
+         \t--heartbeat-cc <path>      Read-only heartbeat.cc path\n\
+         \t--incidents-cc <path>      Read-only incidents.cc path\n\
+         \t--stale-after-s <secs>     Stale threshold in seconds (default: 30)"
+    );
+}
+
+fn main() -> Result<()> {
+    let Some(cli) = parse_args()? else {
+        return Ok(());
+    };
+
+    let bind_addr = validate_bind_addr(cli.bind, cli.allow_non_private)?;
+
+    #[cfg(not(feature = "geoip"))]
+    if cli.geoip_country.is_some() || cli.geoip_asn.is_some() {
+        bail!(
+            "--geoip-country / --geoip-asn passed, but yggdrasil-dash was built without \
+             `--features geoip`; rebuild with `cargo build --release -p thing-yggdrasil-dash --features geoip`"
+        );
+    }
+
+    let cfg = CollectorConfig {
+        demo: cli.demo,
+        nginx_log: cli.nginx_log,
+        geoip_country: cli.geoip_country,
+        geoip_asn: cli.geoip_asn,
+        heartbeat_cc: cli.heartbeat_cc,
+        incidents_cc: cli.incidents_cc,
+        stale_after_s: cli.stale_after_s,
+    };
+
+    let now_s = Utc::now().timestamp();
+    let initial_source = if cfg.demo {
+        DemoGenerator::new().next_source(now_s)
+    } else {
+        LiveCollector::new(cfg.clone()).poll_once(now_s)
+    };
+
+    let provider = Arc::new(Mutex::new(DashboardProvider::new(initial_source)?));
+    let hub = Arc::new(ClientHub::new());
+    let shutdown = Arc::new(AtomicBool::new(false));
+
+    let provider_for_collector = Arc::clone(&provider);
+    let hub_for_collector = Arc::clone(&hub);
+    let collector_handle =
+        spawn_collector_loop(cfg, Arc::clone(&shutdown), move |source| {
+            let frames = {
+                let mut guard = provider_for_collector
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.apply_source(source)
+            };
+            if let Ok(frames) = frames {
+                hub_for_collector.broadcast(&frames);
+            }
+        });
+
+    eprintln!(
+        "yggdrasil-dash listening on http://{bind_addr}/ (ws://{bind_addr}/ws, demo={})",
+        cli.demo
+    );
+    let serve_res = serve(
+        bind_addr,
+        cli.web_root,
+        provider,
+        hub,
+        Arc::clone(&shutdown),
+    );
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = collector_handle.join();
+    serve_res
+}

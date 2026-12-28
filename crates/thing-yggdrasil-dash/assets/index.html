@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Yggdrasil Live Dashboard — Thing 2</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #14141f;
+      color: #eeeef4;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    #shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+    #status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 10px;
+      font-size: 12px;
+      background: #1b1b29;
+      border-bottom: 1px solid #2e2e44;
+      color: #b4b4c8;
+      user-select: none;
+    }
+    #app {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+    }
+  </style>
+</head>
+<body>
+  <div id="shell">
+    <div id="status-bar">
+      <span id="status-title">Yggdrasil Live Dashboard (Thing 2 Web)</span>
+      <span id="status-conn">connecting...</span>
+    </div>
+    <div id="app"></div>
+  </div>
+  <script type="module">
+    const connEl = document.getElementById("status-conn");
+    const appEl = document.getElementById("app");
+    const setStatus = (text) => {
+      if (connEl) connEl.textContent = text;
+    };
+
+    try {
+      const [{ default: init, ThingWeb }, { mountThingWeb }] = await Promise.all([
+        import("/pkg/thing_web.js"),
+        import("/dist/index.js"),
+      ]);
+      await init();
+      const host = new ThingWeb("renderer.web", 15000);
+
+      try {
+        const fontResp = await fetch("/assets/font.ttf");
+        if (fontResp.ok) {
+          const buf = new Uint8Array(await fontResp.arrayBuffer());
+          host.register_font(buf, 400, 100, 0);
+        }
+      } catch (_) {
+        // Optional font; continue if absent.
+      }
+
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${location.host}/ws`;
+
+      mountThingWeb({
+        container: appEl,
+        host,
+        wsUrl,
+        onConnectionChange: (status) => setStatus(`ws: ${status}`),
+        onDiagnostic: (diag) => {
+          setStatus(`diag ${diag.code}: ${diag.detail}`);
+        },
+      });
+    } catch (err) {
+      setStatus(`bootstrap failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  </script>
+</body>
+</html>

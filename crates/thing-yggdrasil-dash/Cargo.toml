@@ -1,0 +1,34 @@
+[package]
+name = "thing-yggdrasil-dash"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "thing_yggdrasil_dash"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yggdrasil-dash"
+path = "src/main.rs"
+
+[features]
+default = []
+geoip = ["dep:maxminddb"]
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = "0.4"
+cultcache-rs = { workspace = true, features = ["store"] }
+maxminddb = { version = "0.24", optional = true }
+rmp-serde = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+thing-contract = { path = "../thing-contract" }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+thing-core = { path = "../thing-core" }
+thing-state = { path = "../thing-state" }
+thing-testkit = { path = "../thing-testkit" }
