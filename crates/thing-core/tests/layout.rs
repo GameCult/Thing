@@ -1973,6 +1973,7 @@ fn nested_bento_grids_resolve_top_down_without_pass1_corruption() {
     // 3. Pass-1 width < min_col (206 < 220) while Pass-2 width >= min_col (438 >= 220, < 446):
     // must keep 1 col (438px) matching the standalone control, never permanently shrinking track_min to 206.
     let mut card_style = plain();
+    card_style.direction = Direction::Column;
     card_style.padding = edges(px(8.0));
     card_style.grid_column_span = count(2);
     card_style.grid_row_span = count(1);
