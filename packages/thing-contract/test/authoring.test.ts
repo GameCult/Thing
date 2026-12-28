@@ -1256,9 +1256,7 @@ test("ui.bento emits dense grid BoxStyle slots and defaultBoxStyle initializes k
     },
   );
 
-  const root = surface.document.root;
-  assert.equal(root.kind, "Box");
-  const bento = root.children[0];
+  const bento = surface.document.root;
   assert.equal(bento.kind, "Box");
   assert.deepEqual(bento.style.display, { kind: "Grid" });
   assert.deepEqual(bento.style.gridAutoFlow, { kind: "RowDense" });
