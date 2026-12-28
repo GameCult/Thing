@@ -1936,9 +1936,11 @@ fn nested_bento_grids_resolve_top_down_without_pass1_corruption() {
 
     // 2. 3-level nested bento (`lvl1` -> `lvl2` (2x1) -> `lvl3` (2x1) -> `x2` (2x1)) plus a sibling
     // auto-fill grid after it to confirm depth tracking restores cleanly.
+    let mut root_col_style = plain();
+    root_col_style.direction = Direction::Column;
     let nested_3lvl = bx(
         "root_col",
-        plain(),
+        root_col_style,
         vec![
             bx(
                 "lvl1",
