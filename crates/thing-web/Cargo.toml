@@ -1,0 +1,24 @@
+[package]
+name = "thing-web"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Map rule 8 as this crate holds it: no DIRECT dependency on taffy, parley, web-sys, or js-sys.
+# Text shaping and layout stay inside thing-core; thing-web extracts unscaled glyph outlines via
+# skrifa and exports a thin wasm-bindgen host wrapper over pure-Rust WebHost.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+thing-contract = { path = "../thing-contract" }
+thing-state = { path = "../thing-state" }
+thing-core = { path = "../thing-core" }
+cultcache-rs = { workspace = true }
+rmp-serde = { workspace = true }
+skrifa = "=0.49.0"
+wasm-bindgen = "=0.2.130"
+
+[dev-dependencies]
+thing-testkit = { path = "../thing-testkit" }

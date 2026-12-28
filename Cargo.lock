@@ -157,7 +157,7 @@ dependencies = [
 [[package]]
 name = "cultcache-rs"
 version = "0.3.1"
-source = "git+https://github.com/GameCult/CultLib.git?rev=4c9af401ae33812d862dde4ff3131433fc73c7dc#4c9af401ae33812d862dde4ff3131433fc73c7dc"
+source = "git+https://github.com/GameCult/CultLib.git?rev=947c244ebc834077dcef50d14252423d54fa0287#947c244ebc834077dcef50d14252423d54fa0287"
 dependencies = [
  "anyhow",
  "chrono",
@@ -178,7 +178,7 @@ dependencies = [
 [[package]]
 name = "cultcache-rs-derive"
 version = "0.2.0"
-source = "git+https://github.com/GameCult/CultLib.git?rev=4c9af401ae33812d862dde4ff3131433fc73c7dc#4c9af401ae33812d862dde4ff3131433fc73c7dc"
+source = "git+https://github.com/GameCult/CultLib.git?rev=947c244ebc834077dcef50d14252423d54fa0287#947c244ebc834077dcef50d14252423d54fa0287"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1104,6 +1104,20 @@ dependencies = [
  "thing-contract",
  "thing-core",
  "thing-testkit",
+]
+
+[[package]]
+name = "thing-web"
+version = "0.1.0"
+dependencies = [
+ "cultcache-rs",
+ "rmp-serde",
+ "skrifa",
+ "thing-contract",
+ "thing-core",
+ "thing-state",
+ "thing-testkit",
+ "wasm-bindgen",
 ]
 
 [[package]]
