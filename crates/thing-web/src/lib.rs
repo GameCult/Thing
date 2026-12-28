@@ -1997,8 +1997,8 @@ mod tests {
 
         let mut root_style = build::style();
         root_style.size = thing_contract::Size2 {
-            width: thing_contract::Dimension::Px(320.0),
-            height: thing_contract::Dimension::Px(180.0),
+            width: build::px(320.0),
+            height: build::px(180.0),
         };
         root_style.overflow = thing_contract::Overflow::Clip;
 
