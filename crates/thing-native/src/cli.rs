@@ -1,0 +1,309 @@
+//! Minimal CLI argument parser for `thing-native` (std::env::args only, zero `clap`).
+
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CliOptions {
+    pub url: Option<String>,
+    pub demo: bool,
+    pub fonts: Vec<PathBuf>,
+    pub asset_dir: Option<PathBuf>,
+    pub widget: bool,
+    pub acrylic: bool,
+    pub opacity: f32,
+    pub always_on_top: bool,
+    pub always_on_bottom: bool,
+    pub skip_taskbar: bool,
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub title: String,
+    pub help: bool,
+}
+
+impl Default for CliOptions {
+    fn default() -> Self {
+        Self {
+            url: None,
+            demo: false,
+            fonts: Vec::new(),
+            asset_dir: None,
+            widget: false,
+            acrylic: false,
+            opacity: 1.0,
+            always_on_top: false,
+            always_on_bottom: false,
+            skip_taskbar: false,
+            width: 960,
+            height: 640,
+            x: None,
+            y: None,
+            title: "Thing".to_owned(),
+            help: false,
+        }
+    }
+}
+
+pub const USAGE: &str = "\
+Usage: thing-native [OPTIONS]
+
+Options:
+  --url <ws://...>     Connect to a Thing 2 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
+  --demo               Run the offline dense bento showcase (default when --url is omitted)
+  --font <path>        Register a font file (repeatable)
+  --asset-dir <dir>    Allow local file:// / path Image URIs strictly inside <dir>
+  --widget             Undecorated transparent widget with 6px edge resize and drag move
+  --acrylic            Enable Windows 11 Acrylic translucency (graceful fallback elsewhere)
+  --opacity <0..=1>    Window opacity (default: 1.0)
+  --always-on-top      Keep window above normal windows
+  --always-on-bottom   Keep window below normal windows
+  --skip-taskbar       Hide window from taskbar (Windows)
+  --width <px>         Initial logical width (default: 960)
+  --height <px>        Initial logical height (default: 640)
+  --x <px>             Initial window X position
+  --y <px>             Initial window Y position
+  --title <text>       Window title (default: Thing)
+  -h, --help           Show this help message
+";
+
+impl CliOptions {
+    pub fn parse<I, S>(args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut opts = Self::default();
+        let raw: Vec<String> = args.into_iter().map(Into::into).collect();
+        let mut i = 0usize;
+        while i < raw.len() {
+            let arg = &raw[i];
+            let (flag, inline_val) = match arg.split_once('=') {
+                Some((k, v)) if k.starts_with("--") => (k, Some(v.to_owned())),
+                _ => (arg.as_str(), None),
+            };
+
+            let take_val = |i: &mut usize, inline: Option<String>, name: &str| -> Result<String, String> {
+                if let Some(v) = inline {
+                    return Ok(v);
+                }
+                *i += 1;
+                raw.get(*i)
+                    .cloned()
+                    .ok_or_else(|| format!("missing value for {name}"))
+            };
+
+            match flag {
+                "-h" | "--help" => {
+                    if inline_val.is_some() {
+                        return Err(format!("{flag} does not take a value"));
+                    }
+                    opts.help = true;
+                }
+                "--demo" => {
+                    if inline_val.is_some() {
+                        return Err("--demo does not take a value".into());
+                    }
+                    opts.demo = true;
+                }
+                "--widget" => {
+                    if inline_val.is_some() {
+                        return Err("--widget does not take a value".into());
+                    }
+                    opts.widget = true;
+                }
+                "--acrylic" => {
+                    if inline_val.is_some() {
+                        return Err("--acrylic does not take a value".into());
+                    }
+                    opts.acrylic = true;
+                }
+                "--always-on-top" => {
+                    if inline_val.is_some() {
+                        return Err("--always-on-top does not take a value".into());
+                    }
+                    opts.always_on_top = true;
+                }
+                "--always-on-bottom" => {
+                    if inline_val.is_some() {
+                        return Err("--always-on-bottom does not take a value".into());
+                    }
+                    opts.always_on_bottom = true;
+                }
+                "--skip-taskbar" => {
+                    if inline_val.is_some() {
+                        return Err("--skip-taskbar does not take a value".into());
+                    }
+                    opts.skip_taskbar = true;
+                }
+                "--url" => {
+                    let v = take_val(&mut i, inline_val, "--url")?;
+                    if !v.starts_with("ws://") || v.len() <= "ws://".len() {
+                        return Err(format!("--url must be a ws:// endpoint (got {v:?})"));
+                    }
+                    opts.url = Some(v);
+                }
+                "--font" => {
+                    let v = take_val(&mut i, inline_val, "--font")?;
+                    if v.is_empty() {
+                        return Err("--font path cannot be empty".into());
+                    }
+                    opts.fonts.push(PathBuf::from(v));
+                }
+                "--asset-dir" => {
+                    let v = take_val(&mut i, inline_val, "--asset-dir")?;
+                    if v.is_empty() {
+                        return Err("--asset-dir path cannot be empty".into());
+                    }
+                    opts.asset_dir = Some(PathBuf::from(v));
+                }
+                "--opacity" => {
+                    let v = take_val(&mut i, inline_val, "--opacity")?;
+                    let parsed: f32 = v
+                        .parse()
+                        .map_err(|_| format!("invalid --opacity value {v:?}"))?;
+                    if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                        return Err(format!("--opacity must be within 0.0..=1.0 (got {v:?})"));
+                    }
+                    opts.opacity = parsed;
+                }
+                "--width" => {
+                    let v = take_val(&mut i, inline_val, "--width")?;
+                    let parsed: u32 = v
+                        .parse()
+                        .map_err(|_| format!("invalid --width value {v:?}"))?;
+                    if parsed == 0 {
+                        return Err("--width must be greater than 0".into());
+                    }
+                    opts.width = parsed;
+                }
+                "--height" => {
+                    let v = take_val(&mut i, inline_val, "--height")?;
+                    let parsed: u32 = v
+                        .parse()
+                        .map_err(|_| format!("invalid --height value {v:?}"))?;
+                    if parsed == 0 {
+                        return Err("--height must be greater than 0".into());
+                    }
+                    opts.height = parsed;
+                }
+                "--x" => {
+                    let v = take_val(&mut i, inline_val, "--x")?;
+                    let parsed: i32 = v.parse().map_err(|_| format!("invalid --x value {v:?}"))?;
+                    opts.x = Some(parsed);
+                }
+                "--y" => {
+                    let v = take_val(&mut i, inline_val, "--y")?;
+                    let parsed: i32 = v.parse().map_err(|_| format!("invalid --y value {v:?}"))?;
+                    opts.y = Some(parsed);
+                }
+                "--title" => {
+                    let v = take_val(&mut i, inline_val, "--title")?;
+                    opts.title = v;
+                }
+                other => {
+                    return Err(format!("unknown argument {other:?}"));
+                }
+            }
+            i += 1;
+        }
+
+        if opts.always_on_top && opts.always_on_bottom {
+            return Err("--always-on-top and --always-on-bottom cannot both be set".into());
+        }
+        if opts.url.is_some() && opts.demo {
+            return Err("--url and --demo cannot both be set".into());
+        }
+        if !opts.help && opts.url.is_none() {
+            opts.demo = true;
+        }
+
+        Ok(opts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_demo_when_no_url() {
+        let opts = CliOptions::parse(Vec::<String>::new()).unwrap();
+        assert!(opts.demo);
+        assert!(opts.url.is_none());
+        assert!(opts.fonts.is_empty());
+        assert!(opts.asset_dir.is_none());
+        assert_eq!(opts.width, 960);
+        assert_eq!(opts.height, 640);
+        assert_eq!(opts.opacity, 1.0);
+        assert_eq!(opts.title, "Thing");
+        assert!(!opts.widget);
+        assert!(!opts.acrylic);
+        assert!(!opts.help);
+    }
+
+    #[test]
+    fn parses_all_flags_and_equals_syntax() {
+        let opts = CliOptions::parse([
+            "--url=ws://10.77.0.1:18080/ws",
+            "--font",
+            "/tmp/a.ttf",
+            "--font=/tmp/b.ttf",
+            "--asset-dir=/tmp/assets",
+            "--widget",
+            "--acrylic",
+            "--opacity=0.85",
+            "--always-on-top",
+            "--skip-taskbar",
+            "--width",
+            "1280",
+            "--height=720",
+            "--x",
+            "-40",
+            "--y=120",
+            "--title",
+            "Yggdrasil",
+        ])
+        .unwrap();
+        assert_eq!(opts.url.as_deref(), Some("ws://10.77.0.1:18080/ws"));
+        assert!(!opts.demo);
+        assert_eq!(opts.fonts, vec![PathBuf::from("/tmp/a.ttf"), PathBuf::from("/tmp/b.ttf")]);
+        assert_eq!(opts.asset_dir, Some(PathBuf::from("/tmp/assets")));
+        assert!(opts.widget);
+        assert!(opts.acrylic);
+        assert!((opts.opacity - 0.85).abs() < 1e-6);
+        assert!(opts.always_on_top);
+        assert!(!opts.always_on_bottom);
+        assert!(opts.skip_taskbar);
+        assert_eq!(opts.width, 1280);
+        assert_eq!(opts.height, 720);
+        assert_eq!(opts.x, Some(-40));
+        assert_eq!(opts.y, Some(120));
+        assert_eq!(opts.title, "Yggdrasil");
+    }
+
+    #[test]
+    fn rejects_invalid_combinations_and_values() {
+        assert!(CliOptions::parse(["--help"]).unwrap().help);
+        assert!(!CliOptions::parse(["-h"]).unwrap().demo);
+        assert!(CliOptions::parse(["--url", "wss://example.com"]).is_err());
+        assert!(CliOptions::parse(["--url", "ws://"]).is_err());
+        assert!(CliOptions::parse(["--url"]).is_err());
+        assert!(CliOptions::parse(["--url", "ws://10.77.0.1:80/ws", "--demo"]).is_err());
+        assert!(CliOptions::parse(["--always-on-top", "--always-on-bottom"]).is_err());
+        assert!(CliOptions::parse(["--opacity", "1.5"]).is_err());
+        assert!(CliOptions::parse(["--opacity", "-0.1"]).is_err());
+        assert!(CliOptions::parse(["--opacity", "NaN"]).is_err());
+        assert!(CliOptions::parse(["--width", "0"]).is_err());
+        assert!(CliOptions::parse(["--height", "0"]).is_err());
+        assert!(CliOptions::parse(["--x", "abc"]).is_err());
+        assert!(CliOptions::parse(["--y", "abc"]).is_err());
+        assert!(CliOptions::parse(["--font", ""]).is_err());
+        assert!(CliOptions::parse(["--asset-dir", ""]).is_err());
+        assert!(CliOptions::parse(["--asset-dir"]).is_err());
+        assert!(CliOptions::parse(["--widget=1"]).is_err());
+        assert!(CliOptions::parse(["-h=1"]).is_err());
+        assert!(CliOptions::parse(["foo=bar"]).is_err());
+        assert!(CliOptions::parse(["--unknown"]).is_err());
+    }
+}
