@@ -25,7 +25,7 @@ use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
 use crate::collect::nginx::{GeoIpLookup, NginxTailer, WindowSummaries};
 use crate::collect::systemd::{FORGE_RUNNER_UNIT, HostAndUnitsSnapshot, collect_host_and_units};
 use crate::model::{
-    BadgeRow, CardSpan, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
+    BadgeRow, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
     HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget, StatusRow,
     TimeWindow, TrafficWidget, WidgetId,
 };
@@ -126,7 +126,7 @@ impl TelemetrySource {
             window.as_str()
         );
         let status_summary = format!(
-            "2xx {:.0}% · 3xx {:.0}% · 4xx {:.1}% · 5xx {:.1}% · {bandwidth_kpi}",
+            "2xx {:.0}% · 3xx {:.0}% · 4xx {:.1}% · 5xx {:.1}% · {bandwidth_kpi} · bot {bot_pct_kpi}",
             pct_of(sum.s2xx, sum.total_requests),
             pct_of(sum.s3xx, sum.total_requests),
             pct_of(sum.s4xx, sum.total_requests),
@@ -247,7 +247,11 @@ impl TelemetrySource {
         let incident_badges = if has_incidents {
             vec![BadgeRow {
                 key: "incidents".to_string(),
-                text: format!("{} INCIDENTS", self.incidents_count),
+                text: if self.incidents_count == 1 {
+                    "1 INCIDENT".to_string()
+                } else {
+                    format!("{} INCIDENTS", self.incidents_count)
+                },
             }]
         } else {
             Vec::new()
@@ -255,34 +259,32 @@ impl TelemetrySource {
 
         // --- 6. Host & Services ---
         let has_failed_units = !self.failed_units.is_empty();
+        let ok_collectors = self
+            .collectors
+            .iter()
+            .filter(|c| matches!(c.status.as_str(), "live" | "demo" | "active"))
+            .count();
         let failed_kpi = if has_failed_units {
-            format!("{} failed", self.failed_units.len())
-        } else {
-            "0 failed".to_string()
-        };
-        let failed_badges = if has_failed_units {
             let first = self
                 .failed_units
                 .first()
                 .map(|u| u.name.as_str())
                 .unwrap_or("unit");
+            if self.failed_units.len() == 1 {
+                first.to_string()
+            } else {
+                format!("{first} (+{})", self.failed_units.len() - 1)
+            }
+        } else {
+            format!("{ok_collectors}/{} collectors ok", self.collectors.len())
+        };
+        let failed_badges = if has_failed_units {
             vec![BadgeRow {
                 key: "failed-units".to_string(),
-                text: if self.failed_units.len() == 1 {
-                    format!("FAILED: {first}")
-                } else {
-                    format!("{} UNITS FAILED", self.failed_units.len())
-                },
+                text: format!("{} FAILED", self.failed_units.len()),
             }]
         } else {
             Vec::new()
-        };
-
-        let origins_span = layout.span(WidgetId::Origins);
-        let (countries_cap, referers_cap, asns_cap) = if origins_span == CardSpan::S1X2 {
-            (4, 3, 3)
-        } else {
-            (8, 8, 8)
         };
 
         let hidden_widgets = layout.hidden_rows();
@@ -321,8 +323,8 @@ impl TelemetrySource {
                 rpm_series: sum.rpm_series.clone(),
                 human_rpm_series: sum.human_rpm_series.clone(),
                 bot_rpm_series: sum.bot_rpm_series.clone(),
-                top_paths: sum.top_paths.clone(),
-                top_referers: sum.top_referers.clone(),
+                top_paths: sum.top_paths.iter().take(5).cloned().collect(),
+                top_referers: sum.top_referers.iter().take(5).cloned().collect(),
                 vhosts: sum.vhosts.clone(),
                 error_paths: sum.error_paths.clone(),
                 spike_badges,
@@ -335,9 +337,9 @@ impl TelemetrySource {
                 cloud_share_kpi,
                 unique_origins_kpi,
                 country_series: sum.country_series.clone(),
-                countries: sum.countries_bars.iter().take(countries_cap).cloned().collect(),
-                referers: sum.referers_bars.iter().take(referers_cap).cloned().collect(),
-                asns: sum.asns_bars.iter().take(asns_cap).cloned().collect(),
+                countries: sum.countries_bars.iter().take(4).cloned().collect(),
+                referers: sum.referers_bars.iter().take(3).cloned().collect(),
+                asns: sum.asns_bars.iter().take(3).cloned().collect(),
             },
             forge: ForgeWidget {
                 headline: forge_headline,
@@ -351,7 +353,7 @@ impl TelemetrySource {
                 top_repo_callout,
                 rpm_series: sum.forge_rpm_series.clone(),
                 bot_rpm_series: sum.forge_bot_rpm_series.clone(),
-                top_repos: sum.forge_repos.clone(),
+                top_repos: sum.forge_repos.iter().take(4).cloned().collect(),
                 routes: sum.forge_routes.clone(),
                 checks: self.forge_checks.clone(),
                 scraper_badges,
@@ -366,8 +368,8 @@ impl TelemetrySource {
                 has_incidents,
                 incidents_summary: self.incidents_summary.clone(),
                 player_series: self.player_series.clone(),
-                lobbies: self.lobbies.clone(),
-                services: self.game_services.clone(),
+                lobbies: self.lobbies.iter().take(2).cloned().collect(),
+                services: self.game_services.iter().take(4).cloned().collect(),
                 incident_badges,
             },
             mind: mind_proj,
@@ -486,7 +488,7 @@ fn build_mind_projection(
             } else {
                 "waiting".to_string()
             };
-            let time = format!("u{:.2} · w{}s · i{}s", t.urgency, t.waited_s, t.idle_s);
+            let time = format!("u{:.2} {}s", t.urgency, t.waited_s);
             (st.to_string(), act, time)
         } else {
             let unit_active = units
@@ -519,9 +521,14 @@ fn build_mind_projection(
         "healthy".to_string()
     };
     let alert_badges = if has_alert {
+        let n = failed_by_mind.len();
         vec![BadgeRow {
             key: "mind-alert".to_string(),
-            text: alert_label.clone(),
+            text: if n == 1 {
+                "1 ALERT".to_string()
+            } else {
+                format!("{n} ALERTS")
+            },
         }]
     } else {
         Vec::new()
@@ -534,7 +541,7 @@ fn build_mind_projection(
 
     let recent_launches: Vec<KVRow> = launches
         .iter()
-        .take(6)
+        .take(3)
         .enumerate()
         .map(|(idx, raw)| {
             if let Some((who, run)) = raw.split_once(':') {
@@ -553,6 +560,26 @@ fn build_mind_projection(
         })
         .collect();
 
+    // Put failed Mind units first so they are immediately visible inside the 2x2 Systemd Units list.
+    let mut projected_units: Vec<StatusRow> = Vec::with_capacity(5);
+    for u in failed_units.iter().chain(units.iter()) {
+        if u.status == "failed"
+            && extract_mind_instance(&u.name).is_some()
+            && !projected_units.iter().any(|p| p.name == u.name)
+        {
+            projected_units.push(u.clone());
+        }
+    }
+    for u in units {
+        if projected_units.len() >= 5 {
+            break;
+        }
+        if !projected_units.iter().any(|p| p.name == u.name) {
+            projected_units.push(u.clone());
+        }
+    }
+    projected_units.truncate(5);
+
     MindWidget {
         headline: headline.to_string(),
         busy_kpi,
@@ -566,7 +593,7 @@ fn build_mind_projection(
         urgency_series,
         minds,
         recent_launches,
-        units: units.to_vec(),
+        units: projected_units,
         alert_badges,
     }
 }
@@ -974,7 +1001,9 @@ mod tests {
         }];
         let widget = build_mind_projection(&[], &[], &[], &failed, "headline", "hb", "qdrant");
         assert!(widget.has_alert);
-        assert!(widget.alert_badges.iter().any(|b| b.text.contains("mind-face@sentinel")));
+        assert!(widget.alert_label.contains("mind-face@sentinel"));
+        assert!(widget.alert_badges.iter().any(|b| b.text == "1 ALERT"));
+        assert!(widget.units.iter().any(|u| u.name == "mind-face@sentinel" && u.status == "failed"));
         let sentinel = widget
             .minds
             .iter()

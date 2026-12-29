@@ -1,4 +1,4 @@
-//! Typed provider state models, arbitrary `[W x H]` bento spans, and CultCache schemas for Yggdrasil.
+//! Typed provider state models, canonical `[W x H]` widget spans, and CultCache schemas for Yggdrasil.
 //!
 //! Every `DatabaseEntry` state record enforces `TYPE == SCHEMA_NAME` (`thing_contract::wire::encode_state`),
 //! nested row structs derive `CultSlots + ThingFields` (`FieldStep::Index`), and all timestamps
@@ -66,14 +66,29 @@ pub enum WidgetId {
 }
 
 impl WidgetId {
+    /// Ordered so dense Tetris packs a hole-free `5×3` layout at `1280×760`:
+    /// - Rows 1–2 (`5×2`): `Traffic (2×2)` | `Mind (2×2)` | `Origins (1×2)`
+    /// - Row 3    (`5×1`): `Forge (2×1)`   | `Games (2×1)` | `Host (1×1)`
     pub const ALL: [Self; 6] = [
         Self::Traffic,
-        Self::Forge,
-        Self::Origins,
         Self::Mind,
+        Self::Origins,
+        Self::Forge,
         Self::Games,
         Self::Host,
     ];
+
+    /// Canonical fixed `(cols, rows)` bento span this widget's layout is designed for.
+    pub const fn canonical_span(self) -> CardSpan {
+        match self {
+            Self::Traffic => CardSpan::S2X2,
+            Self::Mind => CardSpan::S2X2,
+            Self::Origins => CardSpan::S1X2,
+            Self::Forge => CardSpan::S2X1,
+            Self::Games => CardSpan::S2X1,
+            Self::Host => CardSpan::S1X1,
+        }
+    }
 
     pub const fn key(self) -> &'static str {
         match self {
@@ -154,69 +169,21 @@ impl CardSpan {
         self.rows
     }
 
-    pub const fn grow_w(self) -> Self {
-        Self::new(self.cols.saturating_add(1), self.rows)
-    }
-
-    pub const fn shrink_w(self) -> Self {
-        Self::new(self.cols.saturating_sub(1), self.rows)
-    }
-
-    pub const fn grow_h(self) -> Self {
-        Self::new(self.cols, self.rows.saturating_add(1))
-    }
-
-    pub const fn shrink_h(self) -> Self {
-        Self::new(self.cols, self.rows.saturating_sub(1))
-    }
-
-    pub const fn can_grow_w(self) -> bool {
-        self.cols < MAX_SPAN_COLS
-    }
-
-    pub const fn can_shrink_w(self) -> bool {
-        self.cols > MIN_SPAN_COLS
-    }
-
-    pub const fn can_grow_h(self) -> bool {
-        self.rows < MAX_SPAN_ROWS
-    }
-
-    pub const fn can_shrink_h(self) -> bool {
-        self.rows > MIN_SPAN_ROWS
-    }
-
     pub fn label(&self) -> String {
         format!("{}x{}", self.cols, self.rows)
     }
 }
 
-/// Authoritative bento layout state owned by `DashboardProvider`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Authoritative widget visibility state owned by `DashboardProvider`.
+/// Each widget's span is fixed by `WidgetId::canonical_span`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LayoutState {
-    spans: [CardSpan; 6],
     hidden: [bool; 6],
-}
-
-impl Default for LayoutState {
-    fn default() -> Self {
-        Self {
-            spans: [
-                CardSpan::S2X1, // Traffic
-                CardSpan::S1X2, // Origins
-                CardSpan::S2X1, // Forge
-                CardSpan::S1X1, // Games
-                CardSpan::S2X2, // Mind
-                CardSpan::S1X1, // Host
-            ],
-            hidden: [false; 6],
-        }
-    }
 }
 
 impl LayoutState {
     pub fn span(&self, id: WidgetId) -> CardSpan {
-        self.spans[id as usize]
+        id.canonical_span()
     }
 
     pub fn is_visible(&self, id: WidgetId) -> bool {
@@ -225,23 +192,6 @@ impl LayoutState {
 
     pub fn visible_count(&self) -> usize {
         self.hidden.iter().filter(|&&h| !h).count()
-    }
-
-    /// Adjusts a widget's `(cols, rows)` by `(dw, dh)` clamped to `1..=6` × `1..=4`.
-    /// Returns `true` only if the span changed.
-    pub fn adjust_span(&mut self, id: WidgetId, dw: i16, dh: i16) -> bool {
-        let idx = id as usize;
-        let cur = self.spans[idx];
-        let next_cols = (i32::from(cur.cols()) + i32::from(dw))
-            .clamp(i32::from(MIN_SPAN_COLS), i32::from(MAX_SPAN_COLS)) as u16;
-        let next_rows = (i32::from(cur.rows()) + i32::from(dh))
-            .clamp(i32::from(MIN_SPAN_ROWS), i32::from(MAX_SPAN_ROWS)) as u16;
-        let next = CardSpan::new(next_cols, next_rows);
-        if next == cur {
-            return false;
-        }
-        self.spans[idx] = next;
-        true
     }
 
     pub fn hide(&mut self, id: WidgetId) -> bool {
@@ -603,22 +553,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_span_clamps_and_adjusts() {
+    fn canonical_spans_pack_5x3_and_layout_visibility_tracks_hidden() {
         assert_eq!(CardSpan::new(0, 0), CardSpan::S1X1);
         assert_eq!(CardSpan::new(99, 99), CardSpan::new(6, 4));
         assert_eq!(CardSpan::S3X3.label(), "3x3");
         assert_eq!(CardSpan::S2X4.label(), "2x4");
-        assert_eq!(CardSpan::S1X1.grow_w().grow_h(), CardSpan::S2X2);
-        assert_eq!(CardSpan::S1X1.shrink_w().shrink_h(), CardSpan::S1X1);
 
         let mut layout = LayoutState::default();
-        assert_eq!(layout.span(WidgetId::Traffic), CardSpan::S2X1);
+        assert_eq!(layout.span(WidgetId::Traffic), CardSpan::S2X2);
+        assert_eq!(layout.span(WidgetId::Mind), CardSpan::S2X2);
+        assert_eq!(layout.span(WidgetId::Origins), CardSpan::S1X2);
+        assert_eq!(layout.span(WidgetId::Forge), CardSpan::S2X1);
+        assert_eq!(layout.span(WidgetId::Games), CardSpan::S2X1);
         assert_eq!(layout.span(WidgetId::Host), CardSpan::S1X1);
-        assert!(!layout.adjust_span(WidgetId::Host, -1, 0));
-        assert!(layout.adjust_span(WidgetId::Host, 2, 2));
-        assert_eq!(layout.span(WidgetId::Host), CardSpan::S3X3);
-        assert!(layout.adjust_span(WidgetId::Host, -1, 1));
-        assert_eq!(layout.span(WidgetId::Host), CardSpan::S2X4);
-        assert!(!layout.adjust_span(WidgetId::Host, 0, 1));
+
+        let total_cells: u16 = WidgetId::ALL
+            .into_iter()
+            .map(|id| {
+                let s = id.canonical_span();
+                s.cols() * s.rows()
+            })
+            .sum();
+        assert_eq!(total_cells, 15, "canonical widgets must pack hole-free 5x3 (15 cells)");
+
+        assert_eq!(layout.visible_count(), 6);
+        assert!(layout.hide(WidgetId::Host));
+        assert!(!layout.hide(WidgetId::Host));
+        assert_eq!(layout.visible_count(), 5);
+        assert_eq!(layout.hidden_rows().len(), 1);
+        assert_eq!(layout.hidden_rows()[0].key, "host");
+        assert!(layout.show(WidgetId::Host));
+        assert!(!layout.show(WidgetId::Host));
+        assert_eq!(layout.visible_count(), 6);
     }
 }

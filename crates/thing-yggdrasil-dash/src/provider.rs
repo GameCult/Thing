@@ -380,57 +380,40 @@ mod tests {
         assert!(matches!(decode_result_frame(&d_stale.reply).outcome(), Outcome::Failed(_)));
         assert!(d_stale.broadcasts.is_empty());
 
-        // 3) Resize Host via W+/H+/W-/H-: 1x1 -> 2x1 -> 3x1 -> 3x2 -> 3x3 -> 2x3 -> 2x4, bumping version each step.
+        // 3) Verify canonical fixed spans & ZERO size buttons or span pills in SurfaceDocument.
+        assert_eq!(provider.layout().span(WidgetId::Traffic), CardSpan::S2X2);
+        assert_eq!(provider.layout().span(WidgetId::Mind), CardSpan::S2X2);
+        assert_eq!(provider.layout().span(WidgetId::Origins), CardSpan::S1X2);
+        assert_eq!(provider.layout().span(WidgetId::Forge), CardSpan::S2X1);
+        assert_eq!(provider.layout().span(WidgetId::Games), CardSpan::S2X1);
         assert_eq!(provider.layout().span(WidgetId::Host), CardSpan::S1X1);
 
-        // No-op at lower bound: W- on 1x1 does not bump surface version
-        let cmd_noop = find_card_button_cmd(
-            &provider.surface_document().root,
-            WidgetId::Host.title(),
-            "W-",
-        )
-        .unwrap();
-        let ws_noop = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_noop, vec![]);
-        let d_noop = provider.handle_invocation_frame(&ws_noop).unwrap();
-        assert!(matches!(decode_result_frame(&d_noop.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 1);
-        assert!(d_noop.broadcasts.is_empty());
-
-        let expected_seq = [
-            ("W+", CardSpan::S2X1, 2),
-            ("W+", CardSpan::new(3, 1), 3),
-            ("H+", CardSpan::S3X2, 4),
-            ("H+", CardSpan::S3X3, 5),
-            ("W-", CardSpan::S2X3, 6),
-            ("H+", CardSpan::S2X4, 7),
-        ];
-        for (btn_label, expected_span, expected_ver) in expected_seq {
-            let cmd = find_card_button_cmd(
-                &provider.surface_document().root,
-                WidgetId::Host.title(),
-                btn_label,
-            )
-            .unwrap();
-            let ws_cmd = make_ws_cmd(&provider.surface_key(), provider.version(), cmd, vec![]);
-            let disp = provider.handle_invocation_frame(&ws_cmd).unwrap();
-            assert!(matches!(decode_result_frame(&disp.reply).outcome(), Outcome::Completed(_)));
-            assert_eq!(provider.version().get(), expected_ver);
-            assert_eq!(provider.layout().span(WidgetId::Host), expected_span);
-            assert!(matches!(
-                ws::decode(&disp.broadcasts[0]).unwrap(),
-                Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
-            ));
+        let root = &provider.surface_document().root;
+        for forbidden in ["W-", "W+", "H-", "H+", "Size", "2x2", "1x2", "2x1", "1x1"] {
+            assert!(
+                !contains_literal(root, forbidden),
+                "SurfaceDocument must not contain forbidden size control or span pill {forbidden:?}"
+            );
         }
 
-        // 4) Hide Traffic (first "Hide" button) -> version 8 + hidden_widgets contains "traffic"
-        let cmd_hide = find_button_cmd(&provider.surface_document().root, "Hide").unwrap();
+        // 4) Hide Traffic -> version 2 + hidden_widgets contains "traffic"
+        let cmd_hide = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Traffic.title(),
+            "Hide",
+        )
+        .unwrap();
         let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide).unwrap();
         assert!(matches!(decode_result_frame(&d_hide.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 8);
+        assert_eq!(provider.version().get(), 2);
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
+        assert!(matches!(
+            ws::decode(&d_hide.broadcasts[0]).unwrap(),
+            Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
+        ));
 
-        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 9
+        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 3
         let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
         let ws_show = make_ws_cmd(
             &provider.surface_key(),
@@ -440,7 +423,7 @@ mod tests {
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 9);
+        assert_eq!(provider.version().get(), 3);
         assert!(provider.layout().is_visible(WidgetId::Traffic));
 
         // 6) Diff-only apply_source: identical source emits 0 frames, updated source emits changed AdmitState frames.

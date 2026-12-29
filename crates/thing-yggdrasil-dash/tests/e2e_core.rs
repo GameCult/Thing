@@ -1,7 +1,9 @@
 //! End-to-end integration test feeding `yggdrasil-dash`'s real `wire::ws` binary stream
-//! directly into `thing_state::RecordStore` and `thing_core::Core::frame` across 1-col,
-//! 2-col, 4-col, and 6-col viewports, plus PixelMeasure zero-text-overlap checks for both
-//! the default 4x3 layout and monster 3x3 / 2x4 layouts.
+//! directly into `thing_state::RecordStore` and `thing_core::Core::frame` across responsive
+//! viewports (`360×800`, `640×900`, `1000×900`, `1280×760`, `1800×1000`, `1920×1080`),
+//! verifying the canonical hole-free `5×3` widget geometry, zero size-adjustment buttons,
+//! zero text overlap, zero `.notdef` tofu glyphs, zero scroll at `1280×760`/`1920×1080`,
+//! all key widget sections visibly rendered inside their card clip rects, and live `Hide`/`Show`.
 
 use thing_contract::wire::ws::{self, Frame};
 use thing_contract::{
@@ -19,7 +21,7 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_yggdrasil_dash::PROVIDER_ID;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
-use thing_yggdrasil_dash::model::{CardSpan, WidgetId};
+use thing_yggdrasil_dash::model::WidgetId;
 use thing_yggdrasil_dash::provider::DashboardProvider;
 
 static UBUNTU_SANS: &[u8] = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
@@ -160,20 +162,14 @@ fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<Co
     find_card_box(node, card_title).and_then(|card| find_button_cmd(card, label))
 }
 
-fn invoke_card_button(
+fn invoke_cmd(
     provider: &mut DashboardProvider,
     store: &mut RecordStore,
     core: &mut Core,
-    widget: WidgetId,
-    btn_label: &str,
+    cmd: CommandId,
+    items: Vec<String>,
     seq: usize,
 ) {
-    let cmd = find_card_button_cmd(
-        &provider.surface_document().root,
-        widget.title(),
-        btn_label,
-    )
-    .unwrap_or_else(|| panic!("missing button {btn_label:?} on card {:?}", widget.title()));
     let inv = CommandInvocation {
         invocation_id: format!("00000000-0000-4000-8000-{seq:012}"),
         surface_key: provider.surface_key(),
@@ -188,7 +184,7 @@ fn invoke_card_button(
         issued_at: "2026-12-28T20:00:00Z".to_string(),
         delegation: None,
         source: NodeId::new("src"),
-        items: vec![],
+        items,
     };
     let (_, payload) = wire::encode_invocation(&inv).unwrap();
     let ws_inv = ws::encode(&Frame::CommandInvocation {
@@ -214,7 +210,7 @@ fn assert_clean_frame(
     ids: &mut SeqIds,
     viewport: (f32, f32),
     label: &str,
-) {
+) -> Vec<thing_core::layout::Rect> {
     let out = core.frame(
         FrameInput {
             now: Timestamp(1_735_416_000_000),
@@ -286,10 +282,12 @@ fn assert_clean_frame(
             );
         }
     }
+
+    card_rects
 }
 
 /// Checks zero text overlap across all visible clipped text runs inside the header bar and
-/// every rendered bento card, using each run's actual font size.
+/// every rendered bento card, plus zero `.notdef` tofu glyphs (`g.id != 0`).
 fn assert_zero_text_overlap(
     out: &thing_core::FrameOutput,
     viewport: (f32, f32),
@@ -301,7 +299,10 @@ fn assert_zero_text_overlap(
         "{label} diagnostics at {viewport:?}: {:?}",
         out.diagnostics
     );
-    assert!(balanced(&out.commands), "{label} unbalanced clips at {viewport:?}");
+    assert!(
+        balanced(&out.commands),
+        "{label} unbalanced clips at {viewport:?}"
+    );
 
     let mut header_rects = Vec::new();
     let mut card_rects = Vec::new();
@@ -430,9 +431,18 @@ fn assert_zero_text_overlap(
 }
 
 #[test]
-fn e2e_wire_ws_into_thing_core_bento() {
+fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     let mut demo = DemoGenerator::new();
     let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+
+    // Verify ZERO size buttons or span pills exist anywhere in the emitted SurfaceDocument.
+    let root = &provider.surface_document().root;
+    for forbidden in ["W-", "W+", "H-", "H+", "Size", "2x2", "1x2", "2x1", "1x1"] {
+        assert!(
+            !contains_literal(root, forbidden),
+            "SurfaceDocument must not contain size button or span pill {forbidden:?}"
+        );
+    }
 
     let mut store = RecordStore::new();
     let mut core = Core::new(
@@ -445,85 +455,151 @@ fn e2e_wire_ws_into_thing_core_bento() {
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
 
+    // Responsive Tetris packing across narrow, medium, 4-col, and ultrawide viewports.
     let viewports = [
         ("1-col-narrow", (360.0, 800.0)),
         ("2-col-medium", (640.0, 900.0)),
-        ("4-col-wide", (1240.0, 900.0)),
-        ("6-col-ultrawide", (1800.0, 1000.0)),
+        ("4-col-compact", (1000.0, 900.0)),
+        ("ultrawide", (1800.0, 1000.0)),
     ];
     for (name, vp) in viewports {
         assert_clean_frame(&mut core, &mut store, &mut ids, vp, name);
     }
 
-    // Resize Traffic: 2x1 -> 1x1 -> 1x2 -> 2x2 -> 1x1 via real 0x10 W-/W+/H-/H+ commands
-    assert_eq!(provider.layout().span(WidgetId::Traffic), CardSpan::S2X1);
-    for (seq, (btn, expected_span, expected_ver)) in [
-        ("W-", CardSpan::S1X1, 2),
-        ("H+", CardSpan::S1X2, 3),
-        ("W+", CardSpan::S2X2, 4),
-        ("W-", CardSpan::S1X2, 5),
-        ("H-", CardSpan::S1X1, 6),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Traffic, btn, seq + 1);
-        assert_eq!(provider.version(), Version::new(expected_ver).unwrap());
-        assert_eq!(provider.layout().span(WidgetId::Traffic), expected_span);
-    }
+    // Live Hide -> Show wire commands (0x10) on Website Traffic.
+    let hide_cmd = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Traffic.title(),
+        "Hide",
+    )
+    .expect("Hide button on Website Traffic");
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_cmd, vec![], 1);
+    assert_eq!(provider.version(), Version::new(2).unwrap());
+    assert!(!provider.layout().is_visible(WidgetId::Traffic));
 
-    // Verify Traffic at 1x1 across all viewports
-    for (name, vp) in viewports {
-        assert_clean_frame(
-            &mut core,
-            &mut store,
-            &mut ids,
-            vp,
-            &format!("after-1x1-{name}"),
-        );
-    }
+    let cards_after_hide =
+        assert_clean_frame(&mut core, &mut store, &mut ids, (1800.0, 1000.0), "after-hide");
+    assert_eq!(
+        cards_after_hide.len(),
+        5,
+        "expected 5 visible cards after hiding Traffic"
+    );
 
-    // Verify PixelMeasure with bundled UbuntuSans frames cleanly
+    let show_cmd =
+        find_button_cmd(&provider.surface_document().root, "Show").expect("Show button in header");
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        show_cmd,
+        vec!["traffic".to_string()],
+        2,
+    );
+    assert_eq!(provider.version(), Version::new(3).unwrap());
+    assert!(provider.layout().is_visible(WidgetId::Traffic));
+
+    let cards_after_show =
+        assert_clean_frame(&mut core, &mut store, &mut ids, (1800.0, 1000.0), "after-show");
+    assert_eq!(
+        cards_after_show.len(),
+        6,
+        "expected all 6 cards restored after Show"
+    );
+
+    // Narrow viewport (640x700) activates vertical scroll cleanly with non-overlapping thumb.
     let mut px_measure = PixelMeasure::new();
     px_measure
         .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
         .expect("register bundled font");
-    let mut real_core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.pixel"),
+    let mut narrow_core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.narrow"),
         Box::new(px_measure),
     );
-    let mut real_store = RecordStore::new();
+    let mut narrow_store = RecordStore::new();
     for bytes in provider.snapshot_frames().unwrap() {
-        apply_ws_frame(&mut real_store, &mut real_core, &bytes);
+        apply_ws_frame(&mut narrow_store, &mut narrow_core, &bytes);
     }
-    assert_clean_frame(
-        &mut real_core,
-        &mut real_store,
-        &mut ids,
-        (1240.0, 900.0),
-        "pixel-measure-wide",
+    let narrow_out = narrow_core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport: (640.0, 700.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut narrow_store,
+            ids: &mut ids,
+        },
     );
+    let (narrow_cards, _) =
+        assert_zero_text_overlap(&narrow_out, (640.0, 700.0), false, "narrow-scroll-640x700");
+    let thumbs: Vec<thing_core::layout::Rect> = narrow_out
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderCommand::FillRect { rect, radius, .. }
+                if *radius == 0.0 && (rect.w - 6.0).abs() < 0.5 && rect.h > 6.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        thumbs.len(),
+        1,
+        "expected 1 vertical scrollbar thumb on narrow 640x700 viewport, got {thumbs:?}"
+    );
+    let thumb = thumbs[0];
+    for card in &narrow_cards {
+        assert!(
+            card.x + card.w <= thumb.x - 0.5 || thumb.x + thumb.w <= card.x,
+            "scrollbar thumb {thumb:?} overlaps card {card:?} at 640x700"
+        );
+    }
 }
 
 #[test]
-fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
+fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
     let mut demo = DemoGenerator::new();
     let provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
 
     // Verify demo mode surfaces the Reddit traffic spike and Mind alert right out of the box.
     let snap = provider.snapshot();
     assert!(snap.traffic.is_spike, "demo should trigger spike detection");
-    assert!(snap.traffic.top_paths.iter().any(|r| r.label.contains("sleeping-colossus")));
-    assert!(snap.traffic.top_referers.iter().any(|r| r.label == "reddit.com/r/rust"));
-    assert!(snap.mind.has_alert, "demo should surface mind-self@void failure alert");
+    assert!(
+        snap.traffic
+            .top_paths
+            .iter()
+            .any(|r| r.label.contains("sleeping-colossus"))
+    );
+    assert!(
+        snap.traffic
+            .top_referers
+            .iter()
+            .any(|r| r.label == "reddit.com/r/rust")
+    );
+    assert!(
+        snap.mind.has_alert,
+        "demo should surface mind-self@void failure alert"
+    );
     assert_eq!(snap.mind.minds.len(), 8);
+
+    // Confirm ZERO size buttons or span pills in SurfaceDocument.
+    let doc_root = &provider.surface_document().root;
+    for forbidden in ["W-", "W+", "H-", "H+", "Size", "2x2", "1x2", "2x1", "1x1"] {
+        assert!(
+            !contains_literal(doc_root, forbidden),
+            "SurfaceDocument must not contain forbidden size control or span pill {forbidden:?}"
+        );
+    }
 
     let mut px_measure = PixelMeasure::new();
     px_measure
         .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
         .expect("register bundled font");
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.pixel.overlap"),
+        Config::new(Metrics::Pixels, "renderer.e2e.pixel.canonical"),
         Box::new(px_measure),
     );
     let mut store = RecordStore::new();
@@ -544,16 +620,38 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
         .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
         .expect("register bundled font");
 
-    let origins_card = find_card_box(&provider.surface_document().root, WidgetId::Origins.title())
-        .expect("Origins card in surface");
-    let origins_card_id = match origins_card {
-        Node::Box(b) => b.common.id.clone(),
-        _ => unreachable!(),
-    };
-    let origins_referers_id =
-        find_literal_id(origins_card, "Referers").expect("Referers heading in Origins");
-    let origins_asns_id =
-        find_literal_id(origins_card, "Top ASNs").expect("Top ASNs heading in Origins");
+    // Collect every card's box ID and its required visible section heading IDs.
+    let required_sections: &[(WidgetId, &[&str])] = &[
+        (WidgetId::Traffic, &["Top Pages Hit", "Top Referers"]),
+        (
+            WidgetId::Mind,
+            &["Resident Minds", "Recent Launches", "Systemd Units"],
+        ),
+        (WidgetId::Origins, &["Countries", "Referers", "Top ASNs"]),
+        (WidgetId::Forge, &["Top Repos"]),
+        (WidgetId::Games, &["Active Lobbies"]),
+        (WidgetId::Host, &["Load", "RAM", "Disk"]),
+    ];
+
+    let mut card_checks = Vec::new();
+    for &(widget_id, headings) in required_sections {
+        let card = find_card_box(doc_root, widget_id.title())
+            .unwrap_or_else(|| panic!("missing card {:?}", widget_id.title()));
+        let card_id = match card {
+            Node::Box(b) => b.common.id.clone(),
+            _ => unreachable!(),
+        };
+        let heading_ids: Vec<(&str, NodeId)> = headings
+            .iter()
+            .map(|&h| {
+                let id = find_literal_id(card, h).unwrap_or_else(|| {
+                    panic!("missing heading {h:?} inside card {:?}", widget_id.title())
+                });
+                (h, id)
+            })
+            .collect();
+        card_checks.push((widget_id, card_id, heading_ids));
+    }
 
     for vp in [(1280.0_f32, 760.0_f32), (1920.0_f32, 1080.0_f32)] {
         let laid = thing_core::layout::layout(
@@ -566,6 +664,8 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
             &mut layout_measure,
         )
         .expect("layout");
+
+        // ZERO scroll on default 1280x760 and 1920x1080.
         for node in &laid.nodes {
             assert!(
                 node.max_scroll.is_none() || node.max_scroll == Some((0.0, 0.0)),
@@ -574,32 +674,10 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
                 node.max_scroll
             );
         }
-        let root_node = &laid.nodes[0];
-        assert_eq!(root_node.max_scroll, None, "outer root must not scroll at {vp:?}");
-
-        let origins_laid = laid
-            .nodes
-            .iter()
-            .find(|n| n.id == origins_card_id)
-            .expect("Origins laid node");
-        let origins_clip = origins_laid.clip.unwrap_or(origins_laid.rect);
-        for (heading_name, heading_id) in [
-            ("Referers", &origins_referers_id),
-            ("Top ASNs", &origins_asns_id),
-        ] {
-            let h_node = laid
-                .nodes
-                .iter()
-                .find(|n| &n.id == heading_id)
-                .unwrap_or_else(|| panic!("missing laid node for {heading_name}"));
-            assert!(
-                h_node.rect.h > 0.0
-                    && h_node.rect.y >= origins_clip.y - 0.5
-                    && h_node.rect.y + h_node.rect.h <= origins_clip.y + origins_clip.h + 0.5,
-                "Origins (1x2) clipped {heading_name:?} ({:?}) against clip ({origins_clip:?}) at {vp:?}",
-                h_node.rect
-            );
-        }
+        assert_eq!(
+            laid.nodes[0].max_scroll, None,
+            "outer root must not scroll at {vp:?}"
+        );
 
         let out = core.frame(
             FrameInput {
@@ -613,143 +691,84 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
                 ids: &mut ids,
             },
         );
-        let (card_rects, visible_runs) = assert_zero_text_overlap(&out, vp, true, "default-4x3");
+        let (card_rects, visible_runs) =
+            assert_zero_text_overlap(&out, vp, true, "canonical-5x3");
         assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
 
-        // Confirm Origins (1x2) Referers heading was actually emitted as a non-clipped Text run
-        let ref_laid = laid.nodes.iter().find(|n| n.id == origins_referers_id).unwrap();
-        assert!(
-            visible_runs.iter().any(|&(x0, _, y0, _)| {
-                (x0 - ref_laid.rect.x).abs() <= 1.0 && (y0 - ref_laid.rect.y).abs() <= 1.0
-            }),
-            "Origins (1x2) Referers heading at {:?} not found in visible RenderCommand::Text runs at {vp:?}",
-            ref_laid.rect
-        );
-    }
-}
-
-#[test]
-fn e2e_pixel_measure_monster_3x3_and_2x4_zero_overlap() {
-    let mut demo = DemoGenerator::new();
-    let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
-
-    let mut px_measure = PixelMeasure::new();
-    px_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
-    let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.pixel.monster"),
-        Box::new(px_measure),
-    );
-    let mut store = RecordStore::new();
-    let mut ids = SeqIds::new();
-    for bytes in provider.snapshot_frames().unwrap() {
-        apply_ws_frame(&mut store, &mut core, &bytes);
-    }
-
-    // Dial Website Traffic from 2x1 -> 3x3 (W+, H+, H+) via real 0x10 wire frames
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Traffic, "W+", 101);
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Traffic, "H+", 102);
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Traffic, "H+", 103);
-    assert_eq!(provider.layout().span(WidgetId::Traffic), CardSpan::S3X3);
-
-    // Dial Face & Mind Activity from 2x2 -> 2x4 (H+, H+) via real 0x10 wire frames
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Mind, "H+", 104);
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Mind, "H+", 105);
-    assert_eq!(provider.layout().span(WidgetId::Mind), CardSpan::S2X4);
-
-    // Dial Host from 1x1 -> 3x2 (W+, W+, H+) to exercise 3-column command deck on Host too
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Host, "W+", 106);
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Host, "W+", 107);
-    invoke_card_button(&mut provider, &mut store, &mut core, WidgetId::Host, "H+", 108);
-    assert_eq!(provider.layout().span(WidgetId::Host), CardSpan::S3X2);
-
-    // Verify the bento grid scrolls cleanly when monster cards exceed 760px height
-    let limits = thing_core::resolve::Limits::default();
-    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
-    let resolved = resolution.tree.expect("resolve monster surface");
-    let mut binder = thing_core::bind::Binder::new(limits);
-    let mut ledger = thing_core::port::Ledger::new();
-    binder.bind(resolved, &mut store, &mut ledger);
-    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
-    let mut layout_measure = PixelMeasure::new();
-    layout_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
-    let laid = thing_core::layout::layout(
-        &bound,
-        &thing_core::layout::LayoutFrame {
-            viewport: (1280.0, 760.0),
-            scale: 1.0,
-            metrics: Metrics::Pixels,
-        },
-        &mut layout_measure,
-    )
-    .expect("layout monster");
-    let has_vertical_scroll = laid
-        .nodes
-        .iter()
-        .any(|n| n.max_scroll.is_some_and(|(_, sy)| sy > 100.0));
-    assert!(
-        has_vertical_scroll,
-        "monster 3x3 + 2x4 layout must activate vertical scroll on bento grid at 1280x760"
-    );
-
-    // Assert zero diagnostics, balanced clips, and ZERO text overlap on monster layouts!
-    // Include a tall (1920x1800) viewport so all 6 cards including 3x3 and 2x4 render unclipped.
-    for (vp, require_all_6) in [
-        ((1280.0_f32, 760.0_f32), false),
-        ((1920.0_f32, 1080.0_f32), false),
-        ((1920.0_f32, 1800.0_f32), true),
-    ] {
-        let out = core.frame(
-            FrameInput {
-                now: Timestamp(1_735_416_000_000),
-                viewport: vp,
-                scale: 1.0,
-                events: vec![],
-            },
-            Ports {
-                state: &mut store,
-                ids: &mut ids,
-            },
-        );
-        let (cards, _) = assert_zero_text_overlap(&out, vp, require_all_6, "monster-3x3-2x4");
+        // Verify exact 5x3 hole-free canonical packing geometry at 1280x760.
         if vp == (1280.0, 760.0) {
-            let thumbs: Vec<thing_core::layout::Rect> = out
-                .commands
+            let rect_of = |w: WidgetId| {
+                let (_, cid, _) = card_checks.iter().find(|(id, _, _)| *id == w).unwrap();
+                laid.nodes.iter().find(|n| &n.id == cid).unwrap().rect
+            };
+            let r_traffic = rect_of(WidgetId::Traffic);
+            let r_mind = rect_of(WidgetId::Mind);
+            let r_origins = rect_of(WidgetId::Origins);
+            let r_forge = rect_of(WidgetId::Forge);
+            let r_games = rect_of(WidgetId::Games);
+            let r_host = rect_of(WidgetId::Host);
+
+            // Rows 1-2 (5x2): Traffic (2x2), Mind (2x2), Origins (1x2) share top Y and 430px height.
+            assert!((r_traffic.y - r_mind.y).abs() < 0.5);
+            assert!((r_mind.y - r_origins.y).abs() < 0.5);
+            assert!((r_traffic.h - 430.0).abs() < 1.0, "Traffic 2x2 h={}", r_traffic.h);
+            assert!((r_mind.h - 430.0).abs() < 1.0, "Mind 2x2 h={}", r_mind.h);
+            assert!((r_origins.h - 430.0).abs() < 1.0, "Origins 1x2 h={}", r_origins.h);
+            assert!(r_traffic.x < r_mind.x && r_mind.x < r_origins.x);
+
+            // Row 3 (5x1): Forge (2x1), Games (2x1), Host (1x1) share row-3 Y and 210px height.
+            assert!((r_forge.y - r_games.y).abs() < 0.5);
+            assert!((r_games.y - r_host.y).abs() < 0.5);
+            assert!((r_forge.y - (r_traffic.y + r_traffic.h + 10.0)).abs() < 1.0);
+            assert!((r_forge.h - 210.0).abs() < 1.0, "Forge 2x1 h={}", r_forge.h);
+            assert!((r_games.h - 210.0).abs() < 1.0, "Games 2x1 h={}", r_games.h);
+            assert!((r_host.h - 210.0).abs() < 1.0, "Host 1x1 h={}", r_host.h);
+
+            // Exact column alignment (hole-free 5x3!).
+            assert!((r_forge.x - r_traffic.x).abs() < 0.5);
+            assert!((r_forge.w - r_traffic.w).abs() < 0.5);
+            assert!((r_games.x - r_mind.x).abs() < 0.5);
+            assert!((r_games.w - r_mind.w).abs() < 0.5);
+            assert!((r_host.x - r_origins.x).abs() < 0.5);
+            assert!((r_host.w - r_origins.w).abs() < 0.5);
+        }
+
+        // Verify EVERY key content section heading is unclipped inside its card AND emitted as a visible Text run.
+        for (widget_id, card_id, heading_ids) in &card_checks {
+            let card_laid = laid
+                .nodes
                 .iter()
-                .filter_map(|cmd| match cmd {
-                    RenderCommand::FillRect { rect, radius, .. }
-                        if *radius == 0.0 && (rect.w - 6.0).abs() < 0.5 && rect.h > 6.0 =>
-                    {
-                        Some(*rect)
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(thumbs.len(), 1, "expected 1 vertical scrollbar thumb at {vp:?}, got {thumbs:?}");
-            let thumb = thumbs[0];
-            for card in &cards {
+                .find(|n| &n.id == card_id)
+                .expect("card laid node");
+            let card_clip = card_laid.clip.unwrap_or(card_laid.rect);
+            for (heading_name, heading_id) in heading_ids {
+                let h_node = laid
+                    .nodes
+                    .iter()
+                    .find(|n| &n.id == heading_id)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing laid node for {heading_name:?} in {:?}",
+                            widget_id.title()
+                        )
+                    });
                 assert!(
-                    card.x + card.w <= thumb.x - 0.5 || thumb.x + thumb.w <= card.x,
-                    "scrollbar thumb {thumb:?} overlaps card {card:?} at {vp:?}"
+                    h_node.rect.h > 0.0
+                        && h_node.rect.y >= card_clip.y - 0.5
+                        && h_node.rect.y + h_node.rect.h <= card_clip.y + card_clip.h + 0.5,
+                    "{:?} clipped {heading_name:?} ({:?}) against clip ({card_clip:?}) at {vp:?}",
+                    widget_id.title(),
+                    h_node.rect
+                );
+                assert!(
+                    visible_runs.iter().any(|&(x0, _, y0, _)| {
+                        (x0 - h_node.rect.x).abs() <= 1.0 && (y0 - h_node.rect.y).abs() <= 1.0
+                    }),
+                    "{:?} heading {heading_name:?} at {:?} not found in visible RenderCommand::Text runs at {vp:?}",
+                    widget_id.title(),
+                    h_node.rect
                 );
             }
-        }
-        if require_all_6 {
-            assert_eq!(
-                cards.len(),
-                6,
-                "expected all 6 monster bento cards rendered unclipped at {vp:?}, got {}",
-                cards.len()
-            );
-        } else {
-            assert!(
-                cards.len() >= 3,
-                "expected multiple monster bento cards rendered at {vp:?}, got {}",
-                cards.len()
-            );
         }
     }
 }
