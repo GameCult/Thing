@@ -122,6 +122,10 @@ impl Input {
         self.pointer_at
     }
 
+    pub(crate) fn has_active_press(&self) -> bool {
+        self.pointer.press.is_some()
+    }
+
     pub(crate) fn track_pointer(&mut self, events: &[InputEvent]) {
         for event in events {
             self.record_pointer(event);

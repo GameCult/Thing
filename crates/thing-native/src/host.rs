@@ -14,7 +14,7 @@ use thing_contract::wire::{self, ws};
 use thing_contract::{ProviderId, RecordKey, SchemaId, provider_of_surface_key};
 use thing_core::command::{Confirming, HostEffect, Resume};
 use thing_core::diagnostic::Diagnostic;
-use thing_core::input::{HostHints, ImeRequest, InputEvent};
+use thing_core::input::{HostHints, ImeRequest, InputEvent, PointerButton};
 use thing_core::layout::{Constraint, FontId, Leaf, Measure, Metrics, TextLayout, TextRequest};
 use thing_core::port::{Address, IdSource, Lookup, Record, StatePort};
 use thing_core::render::RenderCommand;
@@ -213,6 +213,27 @@ impl NativeHost {
 
     pub fn window_focused(&self) -> bool {
         self.window_focused
+    }
+
+    /// Whether a primary pointer press is currently active in `Core` or queued in `pending`.
+    pub fn has_active_press(&self) -> bool {
+        let mut pressed = self.core.has_active_press();
+        for event in &self.pending {
+            match event {
+                InputEvent::PointerDown {
+                    button: PointerButton::Primary,
+                    ..
+                } => pressed = true,
+                InputEvent::PointerUp {
+                    button: PointerButton::Primary,
+                    ..
+                }
+                | InputEvent::PointerCancel
+                | InputEvent::Focus(false) => pressed = false,
+                _ => {}
+            }
+        }
+        pressed
     }
 
     pub fn set_outbound_sender(&mut self, tx: Option<mpsc::Sender<Vec<u8>>>) {
@@ -524,7 +545,7 @@ mod tests {
         BoxNode, ButtonNode, CommandDecl, CommandId, CommandInvocation, Node, NodeCommon, NodeId,
         Paint, Role, Segment, SurfaceDocument, Version,
     };
-    use thing_core::input::{Modifiers, PointerButton};
+    use thing_core::input::Modifiers;
     use thing_testkit::{build, store};
 
     fn ubuntu_sans() -> Vec<u8> {
@@ -1047,7 +1068,7 @@ mod tests {
 
     #[test]
     fn push_event_coalesces_consecutive_pointer_moves_only() {
-        use thing_core::input::{Modifiers, PointerButton};
+        use thing_core::input::Modifiers;
 
         let mut host = NativeHost::new("renderer.native", 15_000);
         let mods = Modifiers::default();
@@ -1088,5 +1109,67 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn has_active_press_folds_pending_events_over_core_press_state() {
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let doc = simple_surface("ygg.dash", "press", None);
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+        host.frame(100, 400.0, 200.0, 1.0).unwrap();
+        assert!(!host.has_active_press());
+
+        let mods = Modifiers::default();
+        // Secondary button does not activate press state.
+        host.push_event(InputEvent::PointerDown {
+            at: (10.0, 10.0),
+            button: PointerButton::Secondary,
+            modifiers: mods,
+        });
+        assert!(!host.has_active_press());
+
+        // Pending primary PointerDown flips true before frame drains pending.
+        host.push_event(InputEvent::PointerDown {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        assert!(host.has_active_press());
+
+        // After frame(), Core owns the active press on the hit button.
+        host.frame(110, 400.0, 200.0, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        // Pending Focus(false) / PointerCancel / primary PointerUp clears it immediately.
+        host.push_event(InputEvent::PointerCancel);
+        assert!(!host.has_active_press());
+        host.frame(120, 400.0, 200.0, 1.0).unwrap();
+        assert!(!host.has_active_press());
+
+        host.push_event(InputEvent::PointerDown {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.frame(130, 400.0, 200.0, 1.0).unwrap();
+        assert!(host.has_active_press());
+        host.push_event(InputEvent::Focus(false));
+        assert!(!host.has_active_press());
+        host.frame(140, 400.0, 200.0, 1.0).unwrap();
+        assert!(!host.has_active_press());
     }
 }

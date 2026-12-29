@@ -37,7 +37,7 @@ pub enum Leaf<'a> {
 }
 
 /// A face the text engine drew with. Opaque to core: the backend maps it to its own font.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u32);
 
 /// One placed glyph of a line: the engine's glyph id and its position in the line, logical px.

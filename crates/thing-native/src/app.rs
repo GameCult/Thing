@@ -67,7 +67,6 @@ fn apply_cursor_move(
     logical: (f32, f32),
     viewport: (f32, f32),
     widget_mode: bool,
-    primary_pressed: bool,
     modifiers: thing_core::input::Modifiers,
     cursor_logical: &mut Option<(f32, f32)>,
     widget_chrome: &mut WidgetChromeInteraction,
@@ -92,12 +91,94 @@ fn apply_cursor_move(
         *last_hints = hints;
         hints
     };
-    if primary_pressed {
+    if host.has_active_press() {
         let at = if over_chrome { (-1.0, -1.0) } else { logical };
         host.push_event(InputEvent::PointerMove { at, modifiers });
         *dirty = true;
     }
     hints
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseOutcome {
+    None,
+    DragResize(winit::window::ResizeDirection),
+    DragWindow,
+    WidgetAction(WidgetControlAction),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_mouse_input(
+    pos: (f32, f32),
+    viewport: (f32, f32),
+    state: ElementState,
+    button: MouseButton,
+    widget_mode: bool,
+    is_confirming: bool,
+    modifiers: thing_core::input::Modifiers,
+    always_on_top: &mut bool,
+    widget_chrome: &mut WidgetChromeInteraction,
+    host: &mut NativeHost,
+    dirty: &mut bool,
+) -> MouseOutcome {
+    let core_press_active = host.has_active_press();
+    let releasing_primary = state == ElementState::Released && button == MouseButton::Left;
+
+    if widget_mode {
+        if state == ElementState::Pressed
+            && button == MouseButton::Left
+            && let Some(dir) = widget_resize_direction(pos, viewport)
+        {
+            return MouseOutcome::DragResize(dir);
+        }
+        let (intercepted, action) = widget_chrome.on_mouse_input(
+            pos,
+            viewport,
+            state,
+            button,
+            always_on_top,
+            core_press_active,
+        );
+        if intercepted {
+            if let Some(action) = action {
+                if action != WidgetControlAction::Exit {
+                    *dirty = true;
+                }
+                return MouseOutcome::WidgetAction(action);
+            }
+            *dirty = true;
+            return MouseOutcome::None;
+        }
+        if state == ElementState::Pressed && button == MouseButton::Left {
+            let hints = host.host_hints(Some(pos));
+            if widget_should_drag_window(pos, modifiers, hints) {
+                return MouseOutcome::DragWindow;
+            }
+        }
+    }
+    if is_confirming
+        && confirm_bar_contains(pos, viewport)
+        && !(releasing_primary && core_press_active)
+    {
+        return MouseOutcome::None;
+    }
+    if let Some(btn) = translate_mouse_button(button) {
+        let ev = match state {
+            ElementState::Pressed => InputEvent::PointerDown {
+                at: pos,
+                button: btn,
+                modifiers,
+            },
+            ElementState::Released => InputEvent::PointerUp {
+                at: pos,
+                button: btn,
+                modifiers,
+            },
+        };
+        host.push_event(ev);
+        *dirty = true;
+    }
+    MouseOutcome::None
 }
 
 pub fn run(opts: CliOptions) -> Result<()> {
@@ -144,6 +225,7 @@ impl WidgetChromeInteraction {
         state: ElementState,
         button: MouseButton,
         always_on_top: &mut bool,
+        core_press_active: bool,
     ) -> (bool, Option<WidgetControlAction>) {
         let hit = widget_chrome_hit_test(pos, viewport);
         match (state, button) {
@@ -156,7 +238,7 @@ impl WidgetChromeInteraction {
             }
             (ElementState::Released, MouseButton::Left) => {
                 let Some(pressed) = self.pressed.take() else {
-                    return (hit.is_some(), None);
+                    return (hit.is_some() && !core_press_active, None);
                 };
                 if hit == Some(pressed) {
                     let action = match pressed {
@@ -192,7 +274,6 @@ struct NativeApp {
     decorated: bool,
     always_on_top: bool,
     widget_chrome: WidgetChromeInteraction,
-    primary_pressed: bool,
     last_cursor: Option<winit::window::CursorIcon>,
     ime_allowed: bool,
     last_hints: HostHints,
@@ -221,7 +302,6 @@ impl NativeApp {
             decorated,
             always_on_top,
             widget_chrome: WidgetChromeInteraction::default(),
-            primary_pressed: false,
             last_cursor: None,
             ime_allowed: false,
             last_hints: HostHints::default(),
@@ -235,7 +315,6 @@ impl NativeApp {
     fn reset_session_state(&mut self) {
         self.host.reset_store();
         self.is_confirming = false;
-        self.primary_pressed = false;
         self.next_wake = None;
         self.last_hints = HostHints::default();
         if self.ime_allowed {
@@ -417,6 +496,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
@@ -424,15 +506,16 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale_factor = scale_factor;
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.reconfigure();
+                let phys = window.inner_size();
+                if phys.width > 0 && phys.height > 0 {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.resize(phys.width, phys.height);
+                        gpu.reconfigure();
+                    }
+                    self.dirty = true;
                 }
-                self.dirty = true;
             }
             WindowEvent::Focused(focused) => {
-                if !focused {
-                    self.primary_pressed = false;
-                }
                 self.host.push_event(InputEvent::Focus(focused));
                 self.dirty = true;
             }
@@ -454,7 +537,6 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     logical,
                     size,
                     self.opts.widget,
-                    self.primary_pressed,
                     self.modifiers,
                     &mut self.cursor_logical,
                     &mut self.widget_chrome,
@@ -465,83 +547,49 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.update_cursor(&window, hints);
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if state == ElementState::Released && button == MouseButton::Left {
-                    self.primary_pressed = false;
-                }
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
                 let size = self.logical_size(&window);
-                if self.opts.widget {
-                    if state == ElementState::Pressed
-                        && button == MouseButton::Left
-                        && let Some(dir) = widget_resize_direction(pos, size)
-                    {
+                match apply_mouse_input(
+                    pos,
+                    size,
+                    state,
+                    button,
+                    self.opts.widget,
+                    self.is_confirming,
+                    self.modifiers,
+                    &mut self.always_on_top,
+                    &mut self.widget_chrome,
+                    &mut self.host,
+                    &mut self.dirty,
+                ) {
+                    MouseOutcome::None => {}
+                    MouseOutcome::DragResize(dir) => {
                         let _ = window.drag_resize_window(dir);
-                        return;
                     }
-                    let (intercepted, action) = self.widget_chrome.on_mouse_input(
-                        pos,
-                        size,
-                        state,
-                        button,
-                        &mut self.always_on_top,
-                    );
-                    if intercepted {
-                        if let Some(action) = action {
-                            match action {
-                                WidgetControlAction::SetAlwaysOnTop(pinned) => {
-                                    let level = if pinned {
-                                        WindowLevel::AlwaysOnTop
-                                    } else if self.opts.always_on_bottom {
-                                        WindowLevel::AlwaysOnBottom
-                                    } else {
-                                        WindowLevel::Normal
-                                    };
-                                    window.set_window_level(level);
-                                }
-                                WidgetControlAction::Minimize => {
-                                    window.set_minimized(true);
-                                }
-                                WidgetControlAction::ToggleMaximize => {
-                                    window.set_maximized(!window.is_maximized());
-                                }
-                                WidgetControlAction::Exit => {
-                                    event_loop.exit();
-                                    return;
-                                }
-                            }
+                    MouseOutcome::DragWindow => {
+                        let _ = window.drag_window();
+                    }
+                    MouseOutcome::WidgetAction(action) => match action {
+                        WidgetControlAction::SetAlwaysOnTop(pinned) => {
+                            let level = if pinned {
+                                WindowLevel::AlwaysOnTop
+                            } else if self.opts.always_on_bottom {
+                                WindowLevel::AlwaysOnBottom
+                            } else {
+                                WindowLevel::Normal
+                            };
+                            window.set_window_level(level);
                         }
-                        self.dirty = true;
-                        return;
-                    }
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        let hints = self.host.host_hints(Some(pos));
-                        if widget_should_drag_window(pos, self.modifiers, hints) {
-                            let _ = window.drag_window();
-                            return;
+                        WidgetControlAction::Minimize => {
+                            window.set_minimized(true);
                         }
-                    }
-                }
-                if self.is_confirming && confirm_bar_contains(pos, size) {
-                    return;
-                }
-                if state == ElementState::Pressed && button == MouseButton::Left {
-                    self.primary_pressed = true;
-                }
-                if let Some(btn) = translate_mouse_button(button) {
-                    let ev = match state {
-                        ElementState::Pressed => InputEvent::PointerDown {
-                            at: pos,
-                            button: btn,
-                            modifiers: self.modifiers,
-                        },
-                        ElementState::Released => InputEvent::PointerUp {
-                            at: pos,
-                            button: btn,
-                            modifiers: self.modifiers,
-                        },
-                    };
-                    self.host.push_event(ev);
-                    self.dirty = true;
+                        WidgetControlAction::ToggleMaximize => {
+                            window.set_maximized(!window.is_maximized());
+                        }
+                        WidgetControlAction::Exit => {
+                            event_loop.exit();
+                        }
+                    },
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -622,6 +670,10 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                let phys = window.inner_size();
+                if phys.width == 0 || phys.height == 0 {
+                    return;
+                }
                 let (lw, lh) = self.logical_size(&window);
                 let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
                     self.scale_factor as f32
@@ -835,6 +887,7 @@ mod tests {
             ElementState::Pressed,
             MouseButton::Left,
             &mut pinned,
+            false,
         );
         assert!(intercept_down);
         assert_eq!(act_down, None);
@@ -844,6 +897,7 @@ mod tests {
             ElementState::Released,
             MouseButton::Left,
             &mut pinned,
+            false,
         );
         assert!(intercept_up);
         assert_eq!(act_up, Some(WidgetControlAction::SetAlwaysOnTop(true)));
@@ -861,6 +915,7 @@ mod tests {
                 ElementState::Pressed,
                 MouseButton::Left,
                 &mut pinned,
+                false,
             );
             assert!(d);
             let (u, act) = chrome.on_mouse_input(
@@ -869,6 +924,7 @@ mod tests {
                 ElementState::Released,
                 MouseButton::Left,
                 &mut pinned,
+                false,
             );
             assert!(u);
             assert_eq!(act, Some(expected));
@@ -881,6 +937,7 @@ mod tests {
             ElementState::Pressed,
             MouseButton::Left,
             &mut pinned,
+            false,
         );
         assert!(d);
         let (u, act) = chrome.on_mouse_input(
@@ -889,6 +946,7 @@ mod tests {
             ElementState::Released,
             MouseButton::Left,
             &mut pinned,
+            false,
         );
         assert!(u);
         assert_eq!(act, None);
@@ -901,14 +959,105 @@ mod tests {
             ElementState::Pressed,
             MouseButton::Left,
             &mut pinned,
+            false,
         );
         assert!(!outside);
         assert_eq!(act, None);
     }
 
+    fn mount_slider_and_button_host() -> NativeHost {
+        use thing_contract::{
+            BoxNode, ButtonNode, CommandDecl, CommandId, DatabaseEntry, Node, NodeCommon, NodeId,
+            Paint, ProviderId, Role, SchemaId, Segment, SliderNode, SurfaceDocument, Version, wire,
+        };
+        use thing_testkit::{build, store};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        host.register_font(
+            include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
+            400.0,
+            100.0,
+            0.0,
+        )
+        .unwrap();
+
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("test").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Test".into(),
+            commands: vec![
+                CommandDecl {
+                    id: CommandId::new("set"),
+                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("run"),
+                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    captures: vec![],
+                    confirm: Some("Confirm?".into()),
+                },
+            ],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: build::style(),
+                paint: Paint {
+                    background: None,
+                    border: None,
+                    radius: 0.0,
+                },
+                role: Role::Region,
+                children: vec![
+                    Node::Slider(SliderNode {
+                        common: NodeCommon {
+                            id: NodeId::new("sl"),
+                            visible: build::lit_bool(true),
+                            a11y_label: None,
+                        },
+                        value: build::lit_number(0.0),
+                        min: 0.0,
+                        max: 100.0,
+                        step: 1.0,
+                        commit: build::command("set"),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: NodeCommon {
+                            id: NodeId::new("go"),
+                            visible: build::lit_bool(true),
+                            a11y_label: None,
+                        },
+                        content: vec![build::text("go-label", "Go")],
+                        on_activate: build::command("run"),
+                        enabled: build::lit_bool(true),
+                    }),
+                ],
+            }),
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let admit = thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&admit).unwrap();
+        host.show_surface_key(&key).unwrap();
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        host
+    }
+
     #[test]
     fn idle_cursor_move_skips_redraw_while_chrome_hover_and_active_drag_mark_dirty() {
         use crate::commands::widget_chrome_buttons;
+        use thing_core::input::PointerButton;
 
         let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
         let pin_center = (
@@ -920,7 +1069,7 @@ mod tests {
             buttons[0].rect.y + 1.0,
         );
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host = mount_slider_and_button_host();
         let mut cursor_logical = None;
         let mut chrome = WidgetChromeInteraction::default();
         let mut last_hints = HostHints::default();
@@ -932,7 +1081,6 @@ mod tests {
             (300.0, 300.0),
             (1280.0, 760.0),
             true,
-            false,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -949,7 +1097,6 @@ mod tests {
             pin_center,
             (1280.0, 760.0),
             true,
-            false,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -966,7 +1113,6 @@ mod tests {
             pin_edge,
             (1280.0, 760.0),
             true,
-            false,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -982,7 +1128,6 @@ mod tests {
             (400.0, 400.0),
             (1280.0, 760.0),
             true,
-            false,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -993,12 +1138,20 @@ mod tests {
         assert!(dirty);
         assert!(host.pending_events().is_empty());
 
-        // Active primary-button drag: marks dirty and pushes PointerMove (coalesced).
+        // Start a real Core press on the slider at (40, 10) and drain it into Core.
+        host.push_event(InputEvent::PointerDown {
+            at: (40.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        // Active primary-button drag: marks dirty and pushes PointerMove.
         dirty = false;
         apply_cursor_move(
             (410.0, 410.0),
             (1280.0, 760.0),
-            true,
             true,
             mods,
             &mut cursor_logical,
@@ -1019,7 +1172,6 @@ mod tests {
             pin_center,
             (1280.0, 760.0),
             true,
-            true,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -1032,5 +1184,105 @@ mod tests {
             host.pending_events(),
             &[InputEvent::PointerMove { at: (-1.0, -1.0), modifiers: mods }]
         );
+    }
+
+    #[test]
+    fn content_press_released_over_widget_chrome_or_confirm_bar_never_strands_core() {
+        use crate::commands::widget_chrome_buttons;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let pin_center = (
+            buttons[0].rect.x + buttons[0].rect.w * 0.5,
+            buttons[0].rect.y + buttons[0].rect.h * 0.5,
+        );
+
+        let mut host = mount_slider_and_button_host();
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+        let mods = thing_core::input::Modifiers::default();
+
+        // (a) Content press on slider -> frame -> drag onto widget chrome -> release.
+        // Release must NOT be swallowed by widget_chrome; PointerUp reaches Core and clears press.
+        let out_down = apply_mouse_input(
+            (40.0, 10.0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(out_down, MouseOutcome::None);
+        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(host.has_active_press(), "slider press must be active in Core");
+
+        dirty = false;
+        let out_up = apply_mouse_input(
+            pin_center,
+            (1280.0, 760.0),
+            ElementState::Released,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(out_up, MouseOutcome::None);
+        assert!(!always_on_top, "releasing content drag over Pin must not toggle Pin");
+        assert!(dirty, "release over chrome during active Core press must mark dirty");
+        assert!(!host.has_active_press());
+        let f_commit = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!host.has_active_press(), "Core must not remain stranded after release");
+        assert_eq!(f_commit.outbound_frames.len(), 1, "slider drag must commit on release");
+
+        // (b) Content press on slider -> frame -> drag onto confirm bar -> release.
+        // Confirm bar must NOT swallow release when Core has an active press.
+        let mut host = mount_slider_and_button_host();
+        let _ = apply_mouse_input(
+            (40.0, 10.0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            false,
+            true,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        host.frame(130, 1280.0, 760.0, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        let confirm_pos = (640.0, 745.0);
+        assert!(confirm_bar_contains(confirm_pos, (1280.0, 760.0)));
+        dirty = false;
+        let out_confirm_up = apply_mouse_input(
+            confirm_pos,
+            (1280.0, 760.0),
+            ElementState::Released,
+            MouseButton::Left,
+            false,
+            true,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(out_confirm_up, MouseOutcome::None);
+        assert!(dirty, "release over confirm bar during active Core press must mark dirty");
+        assert!(!host.has_active_press());
+        let f_confirm_commit = host.frame(140, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!host.has_active_press());
+        assert_eq!(f_confirm_commit.outbound_frames.len(), 1);
     }
 }

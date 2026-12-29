@@ -55,6 +55,7 @@ struct RegisteredFont {
 }
 
 const SHAPE_CACHE_CAP: usize = 2048;
+const MAX_CACHED_TEXT_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RoomKey {
@@ -79,57 +80,75 @@ impl RoomKey {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ShapeCacheKey {
-    font_id: u32,
-    font_size_bits: u32,
-    wrap: bool,
-    max_lines: Option<u32>,
-    room: RoomKey,
-    collect_lines: bool,
-    geometry: bool,
-    text: Box<str>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ShapeStyleKey(FontId, u32, bool, Option<u32>, RoomKey, bool, bool);
+
+type ShapeCacheValue = ((f32, f32), Arc<[TextLine]>);
+
+#[derive(Default)]
+struct ShapeCacheGen {
+    entries: HashMap<ShapeStyleKey, HashMap<Box<str>, ShapeCacheValue>>,
+    count: usize,
 }
 
 struct ShapeCache {
-    hot: HashMap<ShapeCacheKey, ((f32, f32), Arc<[TextLine]>)>,
-    warm: HashMap<ShapeCacheKey, ((f32, f32), Arc<[TextLine]>)>,
+    hot: ShapeCacheGen,
+    warm: ShapeCacheGen,
     empty_lines: Arc<[TextLine]>,
 }
 
 impl ShapeCache {
     fn new() -> Self {
         Self {
-            hot: HashMap::new(),
-            warm: HashMap::new(),
+            hot: ShapeCacheGen::default(),
+            warm: ShapeCacheGen::default(),
             empty_lines: Arc::from([]),
         }
     }
 
     fn clear(&mut self) {
-        self.hot.clear();
-        self.warm.clear();
+        self.hot.entries.clear();
+        self.hot.count = 0;
+        self.warm.entries.clear();
+        self.warm.count = 0;
     }
 
-    fn get(&mut self, key: &ShapeCacheKey) -> Option<&((f32, f32), Arc<[TextLine]>)> {
-        if self.hot.contains_key(key) {
-            return self.hot.get(key);
+    fn rotate_if_full(&mut self) {
+        if self.hot.count >= SHAPE_CACHE_CAP {
+            self.warm = std::mem::take(&mut self.hot);
         }
-        if let Some(val) = self.warm.remove(key) {
-            if self.hot.len() >= SHAPE_CACHE_CAP {
-                self.warm = std::mem::take(&mut self.hot);
+    }
+
+    fn get(&mut self, style: ShapeStyleKey, text: &str) -> Option<&ShapeCacheValue> {
+        if self.hot.entries.get(&style).is_some_and(|inner| inner.contains_key(text)) {
+            return self.hot.entries.get(&style).and_then(|inner| inner.get(text));
+        }
+        if let Some(warm_inner) = self.warm.entries.get_mut(&style)
+            && let Some((boxed_text, val)) = warm_inner.remove_entry(text)
+        {
+            self.warm.count -= 1;
+            if warm_inner.is_empty() {
+                self.warm.entries.remove(&style);
             }
-            self.hot.insert(key.clone(), val);
-            return self.hot.get(key);
+            self.rotate_if_full();
+            let hot_inner = self.hot.entries.entry(style).or_default();
+            if hot_inner.insert(boxed_text, val).is_none() {
+                self.hot.count += 1;
+            }
+            return self.hot.entries.get(&style).and_then(|inner| inner.get(text));
         }
         None
     }
 
-    fn insert(&mut self, key: ShapeCacheKey, val: ((f32, f32), Arc<[TextLine]>)) {
-        if self.hot.len() >= SHAPE_CACHE_CAP {
-            self.warm = std::mem::take(&mut self.hot);
+    fn insert(&mut self, style: ShapeStyleKey, text: &str, val: ShapeCacheValue) {
+        self.rotate_if_full();
+        let inner = self.hot.entries.entry(style).or_default();
+        if let Some(existing) = inner.get_mut(text) {
+            *existing = val;
+        } else {
+            inner.insert(Box::from(text), val);
+            self.hot.count += 1;
         }
-        self.hot.insert(key, val);
     }
 }
 
@@ -348,17 +367,17 @@ impl PixelMeasure {
             return (size, arc_lines);
         };
 
-        let key = ShapeCacheKey {
-            font_id: font_id.0,
-            font_size_bits: font_size.to_bits(),
+        let cacheable = text.len() <= MAX_CACHED_TEXT_BYTES;
+        let style_key = ShapeStyleKey(
+            font_id,
+            font_size.to_bits(),
             wrap,
             max_lines,
-            room: RoomKey::from_avail(room),
+            RoomKey::from_avail(room),
             collect_lines,
             geometry,
-            text: Box::from(text),
-        };
-        if let Some((size, lines)) = self.cache.get(&key) {
+        );
+        if cacheable && let Some((size, lines)) = self.cache.get(style_key, text) {
             return (*size, Arc::clone(lines));
         }
 
@@ -466,7 +485,9 @@ impl PixelMeasure {
         } else {
             Arc::clone(&self.cache.empty_lines)
         };
-        self.cache.insert(key, (size, Arc::clone(&arc_lines)));
+        if cacheable {
+            self.cache.insert(style_key, text, (size, Arc::clone(&arc_lines)));
+        }
         (size, arc_lines)
     }
 
@@ -594,7 +615,8 @@ mod tests {
             Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
         );
         assert_eq!(fallback_sz.0, 0.0);
-        assert!(cached.cache.hot.is_empty() && cached.cache.warm.is_empty());
+        assert_eq!(cached.cache.hot.count, 0);
+        assert_eq!(cached.cache.warm.count, 0);
 
         cached.register_font(font.clone(), 400.0, 100.0, 0.0).unwrap();
 
@@ -698,8 +720,93 @@ mod tests {
                 Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
             );
         }
-        assert!(cached.cache.hot.len() <= SHAPE_CACHE_CAP);
-        assert!(cached.cache.warm.len() <= SHAPE_CACHE_CAP);
-        assert!(!cached.cache.warm.is_empty(), "rotation should populate warm generation");
+        assert!(cached.cache.hot.count <= SHAPE_CACHE_CAP);
+        assert!(cached.cache.warm.count <= SHAPE_CACHE_CAP);
+        assert!(cached.cache.warm.count > 0, "rotation should populate warm generation");
+    }
+
+    #[test]
+    fn shape_cache_skips_oversized_strings_and_hits_return_identical_layouts() {
+        let font = ubuntu_sans();
+        let node = NodeId::new("n");
+
+        let mut cached = PixelMeasure::new();
+        cached.register_font(font.clone(), 400.0, 100.0, 0.0).unwrap();
+
+        let mut fresh = PixelMeasure::new();
+        fresh.register_font(font, 400.0, 100.0, 0.0).unwrap();
+
+        // Exactly at MAX_CACHED_TEXT_BYTES is cached; repeated hot & promoted warm hits match.
+        let at_limit = "a".repeat(MAX_CACHED_TEXT_BYTES);
+        let req_at = TextRequest {
+            node: &node,
+            text: &at_limit,
+            style_token: "thing.text",
+            wrap: true,
+            max_lines: None,
+            geometry: true,
+        };
+        let first = cached.text(&req_at, 180.0);
+        assert_eq!(cached.cache.hot.count, 1);
+        let second = cached.text(&req_at, 180.0);
+        assert_eq!(cached.cache.hot.count, 1);
+        assert_layout_bits_eq(&first, &second);
+
+        // Strings > MAX_CACHED_TEXT_BYTES bypass ShapeCache without increasing entry counts.
+        let over_limit = format!("{}\n{}", "word ".repeat(210), "tail".repeat(40));
+        assert!(over_limit.len() > MAX_CACHED_TEXT_BYTES);
+        let over_bound = Bound::Text(over_limit.clone());
+        let leaf_over = Leaf::Text {
+            node: &node,
+            content: &over_bound,
+            style_token: "thing.text",
+            wrap: true,
+            max_lines: None,
+        };
+        let c = Constraint {
+            known: [None, None],
+            available: [Avail::Definite(220.0), Avail::MaxContent],
+        };
+        let m1 = cached.measure(&leaf_over, c);
+        let m2 = fresh.measure(&leaf_over, c);
+        assert_eq!(m1.0.to_bits(), m2.0.to_bits());
+        assert_eq!(m1.1.to_bits(), m2.1.to_bits());
+        assert_eq!(cached.cache.hot.count, 1);
+        assert_eq!(cached.cache.warm.count, 0);
+
+        let req_over = TextRequest {
+            node: &node,
+            text: &over_limit,
+            style_token: "thing.text",
+            wrap: true,
+            max_lines: None,
+            geometry: true,
+        };
+        let t1 = cached.text(&req_over, 220.0);
+        let t2 = cached.text(&req_over, 220.0);
+        let tf = fresh.text(&req_over, 220.0);
+        assert_layout_bits_eq(&t1, &tf);
+        assert_layout_bits_eq(&t1, &t2);
+        assert_eq!(cached.cache.hot.count, 1);
+        assert_eq!(cached.cache.warm.count, 0);
+
+        // Rotate `at_limit` into `warm`, then verify warm->hot promotion hit matches identically.
+        for i in 0..SHAPE_CACHE_CAP {
+            let s = Bound::Text(format!("rotate-{i}"));
+            let l = Leaf::Text {
+                node: &node,
+                content: &s,
+                style_token: "thing.text",
+                wrap: false,
+                max_lines: None,
+            };
+            cached.measure(
+                &l,
+                Constraint { known: [None, None], available: [Avail::MaxContent, Avail::MaxContent] },
+            );
+        }
+        assert!(cached.cache.warm.count > 0);
+        let promoted = cached.text(&req_at, 180.0);
+        assert_layout_bits_eq(&first, &promoted);
     }
 }

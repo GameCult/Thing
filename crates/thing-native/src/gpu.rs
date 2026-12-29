@@ -58,7 +58,7 @@ pub fn choose_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     ]
     .into_iter()
     .find(|m| modes.contains(m))
-    .unwrap_or(modes[0])
+    .unwrap_or_else(|| modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo))
 }
 
 pub struct GpuWindowState {
@@ -169,13 +169,14 @@ impl GpuWindowState {
     }
 
     pub fn resize(&mut self, width_px: u32, height_px: u32) {
-        let w = width_px.max(1);
-        let h = height_px.max(1);
-        if self.config.width == w && self.config.height == h {
+        if width_px == 0 || height_px == 0 {
             return;
         }
-        self.config.width = w;
-        self.config.height = h;
+        if self.config.width == width_px && self.config.height == height_px {
+            return;
+        }
+        self.config.width = width_px;
+        self.config.height = height_px;
         self.needs_configure = true;
     }
 
@@ -467,5 +468,6 @@ mod tests {
             choose_present_mode(&[wgpu::PresentMode::Immediate]),
             wgpu::PresentMode::Immediate
         );
+        assert_eq!(choose_present_mode(&[]), wgpu::PresentMode::Fifo);
     }
 }

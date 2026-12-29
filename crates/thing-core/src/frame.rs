@@ -147,6 +147,11 @@ impl Core {
         self.wanted = None;
     }
 
+    /// Whether a pointer press is currently active in `Core`'s input state.
+    pub fn has_active_press(&self) -> bool {
+        self.input.has_active_press()
+    }
+
     /// Host input-routing and cursor hints derived from the last drawn frame, live input state,
     /// and live command busyness.
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
