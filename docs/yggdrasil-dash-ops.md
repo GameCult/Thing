@@ -9,12 +9,13 @@ Build `yggdrasil-dash` with GeoIP support (`--features geoip`):
 
 ```bash
 cargo build --release -p thing-yggdrasil-dash --features geoip --locked
-sudo install -m 0755 target/release/yggdrasil-dash /usr/local/bin/yggdrasil-dash
+sudo install -d -m 0755 /opt/gamecult/yggdrasil-dash/current
+sudo install -m 0755 target/release/yggdrasil-dash /opt/gamecult/yggdrasil-dash/current/yggdrasil-dash
 ```
 
-Build `thing-web` WASM + TypeScript bundle (`packages/thing-web`), and install the **required**
+Build `thing-web` WASM + TypeScript bundle (`packages/thing-web`), install the **required**
 Canvas 2D font (`PixelMeasure` runs with `system_fonts: false` and emits zero glyphs — blank text —
-if `assets/font.ttf` is missing):
+if `assets/font.ttf` is missing), and stage the web root to `/opt/gamecult/yggdrasil-dash/web`:
 
 ```bash
 wasm-pack build crates/thing-web --target web --out-dir ../../packages/thing-web/pkg
@@ -22,6 +23,8 @@ pnpm --dir packages/thing-web build
 # Required font for Canvas 2D text shaping (UbuntuSans[wdth,wght].ttf or UbuntuSansMono.ttf):
 mkdir -p packages/thing-web/assets
 cp "Resources/Fonts/UbuntuSans[wdth,wght].ttf" packages/thing-web/assets/font.ttf
+sudo install -d -m 0755 /opt/gamecult/yggdrasil-dash/web
+sudo cp -r packages/thing-web/pkg packages/thing-web/dist packages/thing-web/assets /opt/gamecult/yggdrasil-dash/web/
 ```
 
 ## 2. Nginx `$host` Log Format Snippet
@@ -54,7 +57,7 @@ curl -fsSL "https://download.db-ip.com/free/dbip-asn-lite-${MONTH}.mmdb.gz" | gz
 ```
 
 If `.mmdb` files are missing at startup with `--features geoip`, the provider degrades cleanly
-with `geoip_status="mmdb-missing"`. Passing `--geoip-*` flags without `--features geoip` fails
+with `geoip_status="no-mmdb"`. Passing `--geoip-*` flags without `--features geoip` fails
 loudly at startup.
 
 ## 4. Read-Only Access & ACLs (`.cc`, `.lock`, `access.log`)

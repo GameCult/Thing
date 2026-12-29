@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use thing_core::render::RenderCommand;
@@ -67,13 +68,44 @@ pub fn choose_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
 
 const MAX_CONSECUTIVE_RECONFIGURES: u8 = 3;
 
-fn outcome_on_surface_lost_or_outdated(consecutive_reconfigures: &mut u8) -> SurfaceFrameOutcome {
+fn record_surface_reconfigure(
+    consecutive_reconfigures: &mut u8,
+    needs_configure: &mut bool,
+    frame_presented: bool,
+) -> SurfaceFrameOutcome {
     *consecutive_reconfigures = consecutive_reconfigures.saturating_add(1);
     if *consecutive_reconfigures >= MAX_CONSECUTIVE_RECONFIGURES {
-        SurfaceFrameOutcome::RecreateDevice("repeated surface lost/outdated")
+        SurfaceFrameOutcome::RecreateDevice(
+            "repeated surface suboptimal/lost/outdated".to_string(),
+        )
     } else {
-        SurfaceFrameOutcome::Reconfigure
+        *needs_configure = true;
+        if frame_presented {
+            SurfaceFrameOutcome::Suboptimal
+        } else {
+            SurfaceFrameOutcome::Reconfigure
+        }
     }
+}
+
+fn configure_surface_checked(
+    device: &wgpu::Device,
+    surface: &wgpu::Surface<'_>,
+    config: &wgpu::SurfaceConfiguration,
+    device_lost: &AtomicBool,
+) -> std::result::Result<(), String> {
+    if device_lost.load(Ordering::Acquire) {
+        return Err("GPU device already lost before surface configure".to_string());
+    }
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    if let Some(err) = pollster::block_on(scope.pop()) {
+        return Err(format!("wgpu surface configure error: {err}"));
+    }
+    if device_lost.load(Ordering::Acquire) {
+        return Err("GPU device lost during surface configure".to_string());
+    }
+    Ok(())
 }
 
 pub struct GpuWindowState {
@@ -85,6 +117,7 @@ pub struct GpuWindowState {
     pub transparent: bool,
     pub needs_configure: bool,
     pub consecutive_reconfigures: u8,
+    pub device_lost: Arc<AtomicBool>,
 }
 
 fn create_surface_adapter_and_device(
@@ -160,6 +193,22 @@ impl GpuWindowState {
             }
         };
 
+        let device_lost = Arc::new(AtomicBool::new(false));
+        {
+            let lost = Arc::clone(&device_lost);
+            device.set_device_lost_callback(move |reason, message| {
+                log::warn!("wgpu device lost ({reason:?}): {message}");
+                lost.store(true, Ordering::Release);
+            });
+        }
+        {
+            let lost = Arc::clone(&device_lost);
+            device.on_uncaptured_error(Arc::new(move |err| {
+                log::error!("wgpu uncaptured error: {err}");
+                lost.store(true, Ordering::Release);
+            }));
+        }
+
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -216,7 +265,8 @@ impl GpuWindowState {
             desired_maximum_frame_latency: 2,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        surface.configure(&device, &config);
+        configure_surface_checked(&device, &surface, &config, &device_lost)
+            .map_err(|err| anyhow::anyhow!(err))?;
 
         let mut renderer = SlugRenderer::new(&device, &queue, format);
         renderer.set_asset_dir(asset_dir);
@@ -229,6 +279,7 @@ impl GpuWindowState {
             transparent: surface_transparent,
             needs_configure: false,
             consecutive_reconfigures: 0,
+            device_lost,
         })
     }
 
@@ -255,8 +306,18 @@ impl GpuWindowState {
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) -> SurfaceFrameOutcome {
+        if self.device_lost.load(Ordering::Acquire) {
+            return SurfaceFrameOutcome::RecreateDevice("GPU device lost".into());
+        }
         if self.needs_configure {
-            self.surface.configure(&self.device, &self.config);
+            if let Err(err) = configure_surface_checked(
+                &self.device,
+                &self.surface,
+                &self.config,
+                &self.device_lost,
+            ) {
+                return SurfaceFrameOutcome::RecreateDevice(err);
+            }
             self.needs_configure = false;
         }
         let (frame, suboptimal) = match self.surface.get_current_texture() {
@@ -266,10 +327,16 @@ impl GpuWindowState {
                 return SurfaceFrameOutcome::Skipped;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                return outcome_on_surface_lost_or_outdated(&mut self.consecutive_reconfigures);
+                return record_surface_reconfigure(
+                    &mut self.consecutive_reconfigures,
+                    &mut self.needs_configure,
+                    false,
+                );
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return SurfaceFrameOutcome::RecreateDevice("wgpu surface validation failure");
+                return SurfaceFrameOutcome::RecreateDevice(
+                    "wgpu surface validation failure".to_string(),
+                );
             }
         };
         let view = frame
@@ -299,9 +366,20 @@ impl GpuWindowState {
             });
         self.renderer.record_pass(&mut encoder, &view, clear);
         self.queue.submit([encoder.finish()]);
+        if self.device_lost.load(Ordering::Acquire) {
+            drop(frame);
+            return SurfaceFrameOutcome::RecreateDevice("GPU device lost during submit".into());
+        }
         self.queue.present(frame);
+        if self.device_lost.load(Ordering::Acquire) {
+            return SurfaceFrameOutcome::RecreateDevice("GPU device lost during present".into());
+        }
         if suboptimal {
-            SurfaceFrameOutcome::Reconfigure
+            record_surface_reconfigure(
+                &mut self.consecutive_reconfigures,
+                &mut self.needs_configure,
+                true,
+            )
         } else {
             self.consecutive_reconfigures = 0;
             SurfaceFrameOutcome::Presented
@@ -309,12 +387,13 @@ impl GpuWindowState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SurfaceFrameOutcome {
     Presented,
     Skipped,
     Reconfigure,
-    RecreateDevice(&'static str),
+    Suboptimal,
+    RecreateDevice(String),
 }
 
 /// Render `commands` to an offscreen `Rgba8UnormSrgb` texture and read back RGBA8 bytes.
@@ -560,30 +639,38 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_surface_lost_or_outdated_escalates_to_recreate_device() {
+    fn consecutive_surface_reconfigures_escalate_to_recreate_device() {
         let mut count = 0;
+        let mut needs_configure = false;
         assert_eq!(
-            outcome_on_surface_lost_or_outdated(&mut count),
+            record_surface_reconfigure(&mut count, &mut needs_configure, false),
             SurfaceFrameOutcome::Reconfigure
         );
         assert_eq!(count, 1);
+        assert!(needs_configure);
+
+        needs_configure = false;
         assert_eq!(
-            outcome_on_surface_lost_or_outdated(&mut count),
-            SurfaceFrameOutcome::Reconfigure
+            record_surface_reconfigure(&mut count, &mut needs_configure, true),
+            SurfaceFrameOutcome::Suboptimal
         );
         assert_eq!(count, 2);
-        assert_eq!(
-            outcome_on_surface_lost_or_outdated(&mut count),
-            SurfaceFrameOutcome::RecreateDevice("repeated surface lost/outdated")
-        );
+        assert!(needs_configure);
+
+        assert!(matches!(
+            record_surface_reconfigure(&mut count, &mut needs_configure, true),
+            SurfaceFrameOutcome::RecreateDevice(_)
+        ));
         assert_eq!(count, 3);
 
-        // Reset on Presented restores Reconfigure path.
+        // Reset on Presented restores Suboptimal/Reconfigure path.
         count = 0;
+        needs_configure = false;
         assert_eq!(
-            outcome_on_surface_lost_or_outdated(&mut count),
+            record_surface_reconfigure(&mut count, &mut needs_configure, false),
             SurfaceFrameOutcome::Reconfigure
         );
         assert_eq!(count, 1);
+        assert!(needs_configure);
     }
 }
