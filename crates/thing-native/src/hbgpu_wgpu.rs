@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use thing_core::layout::Rect;
@@ -178,6 +179,7 @@ pub struct HbGpuWgpuRenderer {
     last_compiled_frame_id: u64,
     pending_submit_frame_id: Option<u64>,
     completed_frame_id: Arc<AtomicU64>,
+    device_lost: Arc<AtomicBool>,
     cpu_clips: Vec<GpuClipEntry>,
     cpu_instances: Vec<GpuInstanceData>,
     cpu_stops: Vec<GpuStopData>,
@@ -395,6 +397,7 @@ impl HbGpuWgpuRenderer {
             last_compiled_frame_id: 0,
             pending_submit_frame_id: None,
             completed_frame_id: Arc::new(AtomicU64::new(0)),
+            device_lost: Arc::new(AtomicBool::new(false)),
             cpu_clips: Vec::new(),
             cpu_instances: Vec::new(),
             cpu_stops: Vec::new(),
@@ -501,6 +504,16 @@ impl HbGpuWgpuRenderer {
         self.image_cache.set_asset_dir(asset_dir);
     }
 
+    pub fn set_device_lost(&mut self, device_lost: Arc<AtomicBool>) {
+        self.device_lost = device_lost;
+    }
+
+    fn alloc_frame_id(&mut self) -> u64 {
+        let id = self.next_frame_id;
+        self.next_frame_id += 1;
+        id
+    }
+
     pub fn mark_submitted(&mut self, queue: &wgpu::Queue) {
         if let Some(frame_id) = self.pending_submit_frame_id.take() {
             let completed = Arc::clone(&self.completed_frame_id);
@@ -522,6 +535,12 @@ impl HbGpuWgpuRenderer {
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) {
+        let _ = device.poll(wgpu::PollType::Poll);
+        if self.device_lost.load(Ordering::Acquire) {
+            self.render_batches.clear();
+            return;
+        }
+
         let w_px = width_px.max(1);
         let h_px = height_px.max(1);
         let dpr_safe = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
@@ -542,7 +561,7 @@ impl HbGpuWgpuRenderer {
         );
 
         let colors = LoweringColors::from_theme(host.theme());
-        let frame_id = self.next_frame_id;
+        let frame_id = self.alloc_frame_id();
         let done = self.completed_frame_id.load(Ordering::Acquire).min(frame_id);
 
         let compile_res = self.compiler.compile(
@@ -556,7 +575,6 @@ impl HbGpuWgpuRenderer {
 
         let compiled = match compile_res {
             Ok(c) => {
-                self.next_frame_id = frame_id + 1;
                 self.last_compiled_frame_id = frame_id;
                 self.pending_submit_frame_id = Some(frame_id);
                 c
@@ -566,28 +584,44 @@ impl HbGpuWgpuRenderer {
                 | AtlasError::PersistentAtlasFull { .. }
                 | AtlasError::DynamicRingFull { .. },
             )) => {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
-                let retired = self
-                    .completed_frame_id
-                    .fetch_max(self.last_compiled_frame_id, Ordering::AcqRel)
-                    .max(self.last_compiled_frame_id)
-                    .min(frame_id);
-                match self.compiler.compile(
-                    ir,
-                    host.measure_mut(),
-                    &mut self.encoder,
-                    &mut self.atlas,
-                    frame_id,
-                    retired,
-                ) {
-                    Ok(c) => {
-                        self.next_frame_id = frame_id + 1;
-                        self.last_compiled_frame_id = frame_id;
-                        self.pending_submit_frame_id = Some(frame_id);
-                        c
+                match device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(2)),
+                }) {
+                    Ok(_) if !self.device_lost.load(Ordering::Acquire) => {
+                        let retry_frame_id = self.alloc_frame_id();
+                        let retired = self
+                            .completed_frame_id
+                            .fetch_max(self.last_compiled_frame_id, Ordering::AcqRel)
+                            .max(self.last_compiled_frame_id)
+                            .min(retry_frame_id);
+                        match self.compiler.compile(
+                            ir,
+                            host.measure_mut(),
+                            &mut self.encoder,
+                            &mut self.atlas,
+                            retry_frame_id,
+                            retired,
+                        ) {
+                            Ok(c) => {
+                                self.last_compiled_frame_id = retry_frame_id;
+                                self.pending_submit_frame_id = Some(retry_frame_id);
+                                c
+                            }
+                            Err(err) => {
+                                log::error!("GpuFrameCompiler failed after GPU poll retry: {err}");
+                                self.render_batches.clear();
+                                return;
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        log::warn!("GPU device lost while polling for atlas reset");
+                        self.render_batches.clear();
+                        return;
                     }
                     Err(err) => {
-                        log::error!("GpuFrameCompiler failed after GPU poll retry: {err}");
+                        log::warn!("GPU poll failed during atlas reset retry: {err}");
                         self.render_batches.clear();
                         return;
                     }
@@ -791,9 +825,8 @@ impl HbGpuWgpuRenderer {
                     }
                 }
                 GpuBatchKind::Embed => {
-                    let mut hook_opt = on_embed.take();
                     for &inst in slice {
-                        if let Some(hook) = hook_opt.as_deref_mut() {
+                        if let Some(hook) = on_embed.as_deref_mut() {
                             if let Some(emb) = frame.embed(&inst) {
                                 let slot_kind = frame.str(emb.slot_kind).unwrap_or("").to_string();
                                 let slot_id = frame.str(emb.slot_id).unwrap_or("").to_string();
@@ -946,5 +979,173 @@ fn pack_instance(inst: GpuInstance, clip_id: i32) -> GpuInstanceData {
         clip_id,
         _pad0: 0,
         _pad1: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+    use thing_contract::Rgba;
+    use thing_core::render::{CornerRadii, FillPaint, PathOp, RenderOp};
+
+    fn create_headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("thing-native-hbgpu-wgpu-test"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .ok()
+    }
+
+    fn path_ir(cache_key: Option<u64>) -> RenderIr {
+        let mut ir = RenderIr::default();
+        let ops = ir.push_path_ops(&[PathOp::Arc {
+            cx: 40.0,
+            cy: 40.0,
+            radius: 24.0,
+            start_rad: 0.0,
+            end_rad: PI,
+            stroke_width: 4.0,
+        }]);
+        ir.push_op(RenderOp::Path {
+            origin: (0.0, 0.0),
+            ops,
+            cache_key,
+            fill: Some(FillPaint::Solid(Rgba {
+                r: 80,
+                g: 240,
+                b: 140,
+                a: 255,
+            })),
+            stroke: None,
+            shadow: None,
+        });
+        ir
+    }
+
+    #[test]
+    fn reset_pending_recovers_without_non_monotonic_frame_id_when_adapter_present() {
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut renderer =
+            HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        renderer.atlas = HbGpuAtlas::new(AtlasConfig {
+            total_texels: 4096,
+            persistent_texels: 2048,
+            reset_watermark_texels: 1,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        })
+        .expect("create small-watermark atlas");
+
+        // Frame 1: persistent path allocation exceeds watermark=1 and arms PendingReset
+        // with last_served_frame_id=1 while completed_frame_id remains 0.
+        let ir1 = path_ir(Some(0x1111));
+        renderer.prepare_and_upload(&device, &queue, &mut host, &ir1, 200, 200, 1.0, None);
+        assert!(!renderer.render_batches.is_empty());
+        assert_eq!(renderer.last_compiled_frame_id, 1);
+        assert_eq!(renderer.next_frame_id, 2);
+        assert_eq!(renderer.completed_frame_id.load(Ordering::Acquire), 0);
+
+        // Frame 2: completed_frame_id (0) < last_served_frame_id (1) hits ResetPending on
+        // frame_id=2; retry must allocate monotonic retry_frame_id=3, retire 1, reset the
+        // atlas, and compile non-empty batches.
+        let ir2 = path_ir(None);
+        renderer.prepare_and_upload(&device, &queue, &mut host, &ir2, 200, 200, 1.0, None);
+        assert!(!renderer.render_batches.is_empty());
+        assert_eq!(renderer.last_compiled_frame_id, 3);
+        assert_eq!(renderer.next_frame_id, 4);
+        assert!(renderer.completed_frame_id.load(Ordering::Acquire) >= 1);
+
+        // Frame 3: subsequent frame compiles cleanly on the reset atlas without wedging.
+        let ir3 = path_ir(Some(0x2222));
+        renderer.prepare_and_upload(&device, &queue, &mut host, &ir3, 200, 200, 1.0, None);
+        assert!(!renderer.render_batches.is_empty());
+        assert_eq!(renderer.last_compiled_frame_id, 4);
+        assert_eq!(renderer.next_frame_id, 5);
+    }
+
+    #[test]
+    fn prepare_and_upload_preserves_on_embed_across_multiple_embed_batches() {
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut renderer =
+            HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+        let mut ir = RenderIr::default();
+        let k1 = ir.push_str("webview");
+        let id1 = ir.push_str("slot-a");
+        ir.push_op(RenderOp::Embed {
+            rect: Rect {
+                x: 10.0,
+                y: 12.0,
+                w: 40.0,
+                h: 20.0,
+            },
+            slot_kind: k1,
+            slot_id: id1,
+        });
+        // Intervening SolidRect forces a separate Embed batch in GpuFrame.
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
+            radii: CornerRadii::ZERO,
+            fill: FillPaint::Solid(Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            }),
+            shadow: None,
+        });
+        let k2 = ir.push_str("terminal");
+        let id2 = ir.push_str("slot-b");
+        ir.push_op(RenderOp::Embed {
+            rect: Rect {
+                x: 60.0,
+                y: 15.0,
+                w: 50.0,
+                h: 30.0,
+            },
+            slot_kind: k2,
+            slot_id: id2,
+        });
+
+        let mut events = Vec::new();
+        renderer.prepare_and_upload(
+            &device,
+            &queue,
+            &mut host,
+            &ir,
+            200,
+            200,
+            1.0,
+            Some(&mut |ev| events.push(ev)),
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].slot_kind, "webview");
+        assert_eq!(events[0].slot_id, "slot-a");
+        assert_eq!(events[1].slot_kind, "terminal");
+        assert_eq!(events[1].slot_id, "slot-b");
     }
 }

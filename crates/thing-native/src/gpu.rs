@@ -277,6 +277,7 @@ impl GpuWindowState {
             .map_err(|err| anyhow::anyhow!(err))?;
 
         let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
+        renderer.set_device_lost(Arc::clone(&device_lost));
         if device_lost.load(Ordering::Acquire) {
             anyhow::bail!("GPU device lost during renderer initialization");
         }
@@ -364,6 +365,12 @@ impl GpuWindowState {
             dpr,
             on_embed,
         );
+        if self.device_lost.load(Ordering::Acquire) {
+            drop(frame);
+            return SurfaceFrameOutcome::RecreateDevice(
+                "GPU device lost during frame upload".into(),
+            );
+        }
 
         let clear = clear_color_for_theme(
             host.theme(),

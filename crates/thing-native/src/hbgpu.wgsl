@@ -977,8 +977,9 @@ fn fs_hbgpu_paint(in: HbGpuOut) -> @location(0) vec4<f32> {
     }
 
     let fg = convert_color(inst.color);
+    let paint_fg = select(fg, vec4<f32>(1.0), is_shadow);
     var layer_cov: f32 = 0.0;
-    let acc = hb_gpu_paint_ppe(in.render_coord, pixels_per_em, inst.atlas_offset, fg, &layer_cov);
+    let acc = hb_gpu_paint_ppe(in.render_coord, pixels_per_em, inst.atlas_offset, paint_fg, &layer_cov);
     let p_logical = in.frag_pos.xy / globals.dpr;
     let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
 
