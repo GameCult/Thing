@@ -1,19 +1,49 @@
 import {
-  CMD_CLIP_POP,
-  CMD_CLIP_PUSH,
-  CMD_EMBED,
-  CMD_FILL_RECT,
-  CMD_IMAGE,
-  CMD_POLYGON,
-  CMD_POLYLINE,
-  CMD_STROKE_RECT,
-  CMD_TEXT,
+  CAP_ROUND,
+  CAP_SQUARE,
+  GRADIENT_LINEAR,
+  GRADIENT_RADIAL,
+  JOIN_BEVEL,
+  JOIN_ROUND,
+  NO_INDEX,
+  OP_CLIP_POP,
+  OP_CLIP_PUSH,
+  OP_EMBED,
+  OP_FILL_RECT,
+  OP_IMAGE,
+  OP_OPACITY_POP,
+  OP_OPACITY_PUSH,
+  OP_PATH,
+  OP_POLYGON,
+  OP_POLYLINE,
+  OP_STROKE_RECT,
+  OP_TEXT,
+  OP_TRANSFORM_POP,
+  OP_TRANSFORM_PUSH,
+  PAINT_GRADIENT,
+  PAINT_NONE,
+  PAINT_SOLID,
+  PATH_ARC,
+  PATH_CIRCLE,
+  PATH_CLOSE,
+  PATH_CUBIC_TO,
+  PATH_LINE,
+  PATH_LINE_TO,
+  PATH_MOVE_TO,
+  PATH_QUAD_TO,
+  PATH_RECT,
+  PATH_ROUNDED_RECT,
+  RENDER_IR_VERSION,
   type GlyphSource,
   type WebFrameLike,
 } from "./wasm.js";
 
 export interface Path2DLike {
   // Opaque handle passed to CanvasRenderingContext2D.fill(path).
+}
+
+export interface CanvasGradientLike {
+  addColorStop(offset: number, color: string): void;
 }
 
 export interface ImageLike {
@@ -23,9 +53,17 @@ export interface ImageLike {
 }
 
 export interface Canvas2DContextLike<TImage = CanvasImageSource> {
-  fillStyle: string | CanvasGradient | CanvasPattern;
-  strokeStyle: string | CanvasGradient | CanvasPattern;
+  fillStyle: string | CanvasGradientLike | CanvasPattern;
+  strokeStyle: string | CanvasGradientLike | CanvasPattern;
   lineWidth: number;
+  lineCap: CanvasLineCap;
+  lineJoin: CanvasLineJoin;
+  miterLimit: number;
+  globalAlpha: number;
+  shadowOffsetX: number;
+  shadowOffsetY: number;
+  shadowBlur: number;
+  shadowColor: string;
   clearRect(x: number, y: number, w: number, h: number): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   strokeRect(x: number, y: number, w: number, h: number): void;
@@ -33,14 +71,21 @@ export interface Canvas2DContextLike<TImage = CanvasImageSource> {
   closePath(): void;
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void;
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void;
   arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void;
+  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise?: boolean): void;
+  rect(x: number, y: number, w: number, h: number): void;
   fill(path?: Path2DLike): void;
   stroke(): void;
   save(): void;
   restore(): void;
   clip(): void;
+  transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
   drawImage(image: TImage, dx: number, dy: number, dw: number, dh: number): void;
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradientLike;
+  createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradientLike;
 }
 
 export interface CanvasLike {
@@ -54,9 +99,31 @@ export interface EmbedCommand {
   slotId: string;
 }
 
+export const MAX_CACHED_PATHS = 4096;
+
 export interface FontGlyphCache {
   upem: number;
   paths: Map<number, Path2DLike | null>;
+  variedPaths: Map<string, Path2DLike | null>;
+}
+
+function cacheGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+function cacheSet<K, V>(map: Map<K, V>, key: K, val: V, maxEntries = MAX_CACHED_PATHS): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
 }
 
 export type ImageCacheEntry<TImage extends ImageLike = HTMLImageElement> =
@@ -116,17 +183,47 @@ export function resizeCanvasForDpr(
   if (canvas.height !== pixelH) canvas.height = pixelH;
 }
 
-export function traceRoundedRect<TImage>(
+function clampCornerRadii(
+  w: number,
+  h: number,
+  tl: number,
+  tr: number,
+  br: number,
+  bl: number,
+): [number, number, number, number] {
+  const rtl = Math.max(0, tl);
+  const rtr = Math.max(0, tr);
+  const rbr = Math.max(0, br);
+  const rbl = Math.max(0, bl);
+  if (w <= 0 || h <= 0) return [0, 0, 0, 0];
+  let f = 1;
+  const pairs: Array<[number, number]> = [
+    [rtl + rtr, w],
+    [rbr + rbl, w],
+    [rtl + rbl, h],
+    [rtr + rbr, h],
+  ];
+  for (const [sum, side] of pairs) {
+    if (sum > side && sum > 0) {
+      f = Math.min(f, side / sum);
+    }
+  }
+  return [rtl * f, rtr * f, rbr * f, rbl * f];
+}
+
+function appendRoundedRectSubpath<TImage>(
   ctx: Canvas2DContextLike<TImage>,
   x: number,
   y: number,
   w: number,
   h: number,
-  radius: number,
+  tl: number,
+  tr: number,
+  br: number,
+  bl: number,
 ): void {
-  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
-  ctx.beginPath();
-  if (r <= 0) {
+  const [rTL, rTR, rBR, rBL] = clampCornerRadii(w, h, tl, tr, br, bl);
+  if (rTL <= 0 && rTR <= 0 && rBR <= 0 && rBL <= 0) {
     ctx.moveTo(x, y);
     ctx.lineTo(x + w, y);
     ctx.lineTo(x + w, y + h);
@@ -134,12 +231,369 @@ export function traceRoundedRect<TImage>(
     ctx.closePath();
     return;
   }
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  ctx.moveTo(x + rTL, y);
+  ctx.lineTo(x + w - rTR, y);
+  if (rTR > 0) {
+    ctx.arcTo(x + w, y, x + w, y + rTR, rTR);
+  }
+  ctx.lineTo(x + w, y + h - rBR);
+  if (rBR > 0) {
+    ctx.arcTo(x + w, y + h, x + w - rBR, y + h, rBR);
+  }
+  ctx.lineTo(x + rBL, y + h);
+  if (rBL > 0) {
+    ctx.arcTo(x, y + h, x, y + h - rBL, rBL);
+  }
+  ctx.lineTo(x, y + rTL);
+  if (rTL > 0) {
+    ctx.arcTo(x, y, x + rTL, y, rTL);
+  }
   ctx.closePath();
+}
+
+export function traceRoundedRect<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tl: number,
+  tr = tl,
+  br = tl,
+  bl = tl,
+): void {
+  ctx.beginPath();
+  if (tl === 0 && tr === 0 && br === 0 && bl === 0) {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    return;
+  }
+  appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl);
+}
+
+function traceRoundedRectCcwSubpath<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tl: number,
+  tr: number,
+  br: number,
+  bl: number,
+): void {
+  const [rTL, rTR, rBR, rBL] = clampCornerRadii(w, h, tl, tr, br, bl);
+  ctx.moveTo(x + rTL, y);
+  if (rTL > 0) {
+    ctx.arcTo(x, y, x, y + rTL, rTL);
+  } else {
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(x, y + h - rBL);
+  if (rBL > 0) {
+    ctx.arcTo(x, y + h, x + rBL, y + h, rBL);
+  } else {
+    ctx.lineTo(x, y + h);
+  }
+  ctx.lineTo(x + w - rBR, y + h);
+  if (rBR > 0) {
+    ctx.arcTo(x + w, y + h, x + w, y + h - rBR, rBR);
+  } else {
+    ctx.lineTo(x + w, y + h);
+  }
+  ctx.lineTo(x + w, y + rTR);
+  if (rTR > 0) {
+    ctx.arcTo(x + w, y, x + w - rTR, y, rTR);
+  } else {
+    ctx.lineTo(x + w, y);
+  }
+  ctx.closePath();
+}
+
+function canvasCap(cap: number): CanvasLineCap {
+  switch (cap) {
+    case CAP_SQUARE:
+      return "square";
+    case CAP_ROUND:
+      return "round";
+    default:
+      return "butt";
+  }
+}
+
+function canvasJoin(join: number): CanvasLineJoin {
+  switch (join) {
+    case JOIN_ROUND:
+      return "round";
+    case JOIN_BEVEL:
+      return "bevel";
+    default:
+      return "miter";
+  }
+}
+
+function resolvePaint<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
+  paintKind: number,
+  paintData: number,
+  gradientKinds: Uint32Array,
+  gradientFloats: Float32Array,
+  gradientSpans: Uint32Array,
+  stopOffsets: Float32Array,
+  stopColors: Uint32Array,
+): string | CanvasGradientLike {
+  if (paintKind === PAINT_GRADIENT) {
+    const gKind = gradientKinds[paintData];
+    const fBase = paintData * 4;
+    const sBase = paintData * 2;
+    const stopOff = gradientSpans[sBase];
+    const stopLen = gradientSpans[sBase + 1];
+    let grad: CanvasGradientLike;
+    if (gKind === GRADIENT_RADIAL) {
+      const cx = gradientFloats[fBase];
+      const cy = gradientFloats[fBase + 1];
+      const radius = gradientFloats[fBase + 2];
+      grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+    } else {
+      grad = ctx.createLinearGradient(
+        gradientFloats[fBase],
+        gradientFloats[fBase + 1],
+        gradientFloats[fBase + 2],
+        gradientFloats[fBase + 3],
+      );
+    }
+    for (let s = 0; s < stopLen; s++) {
+      grad.addColorStop(stopOffsets[stopOff + s], rgbaCss(stopColors[stopOff + s]));
+    }
+    return grad;
+  }
+  return rgbaCss(paintData);
+}
+
+function applyShadow<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
+  shadowIdx: number,
+  shadowFloats: Float32Array,
+  shadowColors: Uint32Array,
+  dpr: number,
+): boolean {
+  if (shadowIdx === NO_INDEX) return false;
+  const sBase = shadowIdx * 3;
+  ctx.shadowOffsetX = shadowFloats[sBase] * dpr;
+  ctx.shadowOffsetY = shadowFloats[sBase + 1] * dpr;
+  ctx.shadowBlur = shadowFloats[sBase + 2] * dpr;
+  ctx.shadowColor = rgbaCss(shadowColors[shadowIdx]);
+  return true;
+}
+
+function clearShadow<TImage>(ctx: Canvas2DContextLike<TImage>): void {
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = "rgba(0, 0, 0, 0)";
+}
+
+function tracePathOps<TImage>(
+  ctx: Canvas2DContextLike<TImage>,
+  pathOff: number,
+  pathLen: number,
+  pathKinds: Uint32Array,
+  pathFlags: Uint32Array,
+  pathFloats: Float32Array,
+): void {
+  ctx.beginPath();
+  for (let p = 0; p < pathLen; p++) {
+    const idx = pathOff + p;
+    const kind = pathKinds[idx];
+    const flags = pathFlags[idx];
+    const f = idx * 9;
+    switch (kind) {
+      case PATH_MOVE_TO:
+        ctx.moveTo(pathFloats[f], pathFloats[f + 1]);
+        break;
+      case PATH_LINE_TO:
+        ctx.lineTo(pathFloats[f], pathFloats[f + 1]);
+        break;
+      case PATH_QUAD_TO:
+        ctx.quadraticCurveTo(pathFloats[f], pathFloats[f + 1], pathFloats[f + 2], pathFloats[f + 3]);
+        break;
+      case PATH_CUBIC_TO:
+        ctx.bezierCurveTo(
+          pathFloats[f],
+          pathFloats[f + 1],
+          pathFloats[f + 2],
+          pathFloats[f + 3],
+          pathFloats[f + 4],
+          pathFloats[f + 5],
+        );
+        break;
+      case PATH_CLOSE:
+        ctx.closePath();
+        break;
+      case PATH_LINE: {
+        const x0 = pathFloats[f];
+        const y0 = pathFloats[f + 1];
+        const w0 = pathFloats[f + 2];
+        const x1 = pathFloats[f + 3];
+        const y1 = pathFloats[f + 4];
+        const w1 = pathFloats[f + 5];
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        if (len === 0) {
+          const w = Math.max(w0, w1);
+          if (flags === CAP_SQUARE && w > 0) {
+            ctx.rect(x0 - w * 0.5, y0 - w * 0.5, w, w);
+          }
+          break;
+        }
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const ext0 = flags === CAP_SQUARE ? w0 * 0.5 : 0;
+        const ext1 = flags === CAP_SQUARE ? w1 * 0.5 : 0;
+        const sx = x0 - ux * ext0;
+        const sy = y0 - uy * ext0;
+        const ex = x1 + ux * ext1;
+        const ey = y1 + uy * ext1;
+        const h0 = w0 * 0.5;
+        const h1 = w1 * 0.5;
+        ctx.moveTo(sx - nx * h0, sy - ny * h0);
+        ctx.lineTo(ex - nx * h1, ey - ny * h1);
+        ctx.lineTo(ex + nx * h1, ey + ny * h1);
+        ctx.lineTo(sx + nx * h0, sy + ny * h0);
+        ctx.closePath();
+        break;
+      }
+      case PATH_RECT: {
+        const x = pathFloats[f];
+        const y = pathFloats[f + 1];
+        const w = pathFloats[f + 2];
+        const h = pathFloats[f + 3];
+        if (flags === 0) {
+          ctx.rect(x, y, w, h);
+        } else {
+          const half = pathFloats[f + 4] * 0.5;
+          ctx.moveTo(x - half, y - half);
+          ctx.lineTo(x + w + half, y - half);
+          ctx.lineTo(x + w + half, y + h + half);
+          ctx.lineTo(x - half, y + h + half);
+          ctx.closePath();
+          if (w > pathFloats[f + 4] && h > pathFloats[f + 4]) {
+            ctx.moveTo(x + half, y + half);
+            ctx.lineTo(x + half, y + h - half);
+            ctx.lineTo(x + w - half, y + h - half);
+            ctx.lineTo(x + w - half, y + half);
+            ctx.closePath();
+          }
+        }
+        break;
+      }
+      case PATH_CIRCLE: {
+        const cx = pathFloats[f];
+        const cy = pathFloats[f + 1];
+        const r = pathFloats[f + 2];
+        if (flags === 0) {
+          ctx.moveTo(cx + r, cy);
+          ctx.arc(cx, cy, r, 0, Math.PI * 2, false);
+          ctx.closePath();
+        } else {
+          const half = pathFloats[f + 3] * 0.5;
+          const rOuter = r + half;
+          const rInner = r - half;
+          ctx.moveTo(cx + rOuter, cy);
+          ctx.arc(cx, cy, rOuter, 0, Math.PI * 2, false);
+          ctx.closePath();
+          if (rInner > 0) {
+            ctx.moveTo(cx + rInner, cy);
+            ctx.arc(cx, cy, rInner, Math.PI * 2, 0, true);
+            ctx.closePath();
+          }
+        }
+        break;
+      }
+      case PATH_ROUNDED_RECT: {
+        const x = pathFloats[f];
+        const y = pathFloats[f + 1];
+        const w = pathFloats[f + 2];
+        const h = pathFloats[f + 3];
+        const tl = pathFloats[f + 4];
+        const tr = pathFloats[f + 5];
+        const br = pathFloats[f + 6];
+        const bl = pathFloats[f + 7];
+        if (flags === 0) {
+          appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl);
+        } else {
+          const sw = pathFloats[f + 8];
+          const half = sw * 0.5;
+          appendRoundedRectSubpath(
+            ctx,
+            x - half,
+            y - half,
+            w + sw,
+            h + sw,
+            tl > 0 ? tl + half : 0,
+            tr > 0 ? tr + half : 0,
+            br > 0 ? br + half : 0,
+            bl > 0 ? bl + half : 0,
+          );
+          if (w > sw && h > sw) {
+            traceRoundedRectCcwSubpath(
+              ctx,
+              x + half,
+              y + half,
+              w - sw,
+              h - sw,
+              Math.max(0, tl - half),
+              Math.max(0, tr - half),
+              Math.max(0, br - half),
+              Math.max(0, bl - half),
+            );
+          }
+        }
+        break;
+      }
+      case PATH_ARC: {
+        const cx = pathFloats[f];
+        const cy = pathFloats[f + 1];
+        const radius = pathFloats[f + 2];
+        const startRad = pathFloats[f + 3];
+        const endRad = pathFloats[f + 4];
+        const sw = pathFloats[f + 5];
+        const sweep = endRad - startRad;
+        const rOuter = radius + sw * 0.5;
+        const rInner = radius - sw * 0.5;
+        if (Math.abs(sweep) >= Math.PI * 2) {
+          ctx.moveTo(cx + rOuter, cy);
+          ctx.arc(cx, cy, rOuter, 0, Math.PI * 2, false);
+          ctx.closePath();
+          if (rInner > 0) {
+            ctx.moveTo(cx + rInner, cy);
+            ctx.arc(cx, cy, rInner, Math.PI * 2, 0, true);
+            ctx.closePath();
+          }
+        } else if (sweep !== 0) {
+          const a0 = sweep >= 0 ? startRad : endRad;
+          const a1 = sweep >= 0 ? endRad : startRad;
+          if (rInner <= 0) {
+            ctx.moveTo(cx, cy);
+            ctx.arc(cx, cy, rOuter, a0, a1, false);
+            ctx.closePath();
+          } else {
+            ctx.moveTo(cx + rOuter * Math.cos(a0), cy + rOuter * Math.sin(a0));
+            ctx.arc(cx, cy, rOuter, a0, a1, false);
+            ctx.arc(cx, cy, rInner, a1, a0, true);
+            ctx.closePath();
+          }
+        }
+        break;
+      }
+    }
+  }
 }
 
 function defaultCreatePath2D(d: string): Path2DLike {
@@ -150,6 +604,24 @@ function defaultCreateImage(): HTMLImageElement {
   return new Image();
 }
 
+export function axesCacheKey(tags: Uint32Array, values: Float32Array): string {
+  const byTag = new Map<number, number>();
+  const len = Math.min(tags.length, values.length);
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    if (!Number.isFinite(val)) continue;
+    const scaled = val * 16;
+    const q = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) || 0;
+    if (q < -2147483648 || q > 2147483647) continue;
+    byTag.set(tags[i], q);
+  }
+  if (byTag.size === 0) return "";
+  return Array.from(byTag.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([tag, q]) => `${tag}=${q}`)
+    .join(",");
+}
+
 export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   ctx: Canvas2DContextLike<TImage>,
   frame: WebFrameLike,
@@ -157,6 +629,11 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   resources: PainterResources<TImage>,
   options: PaintOptions<TImage>,
 ): void {
+  const version = frame.version();
+  if (version !== RENDER_IR_VERSION) {
+    throw new Error(`unsupported RenderIr version ${version}, expected ${RENDER_IR_VERSION}`);
+  }
+
   const dpr = Number.isFinite(options.dpr) && options.dpr > 0 ? options.dpr : 1;
   const makePath = options.createPath2D ?? defaultCreatePath2D;
   const makeImage: () => TImage =
@@ -164,99 +641,277 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, options.cssWidth, options.cssHeight);
+  clearShadow(ctx);
+  ctx.globalAlpha = 1;
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "miter";
+  ctx.miterLimit = 10;
 
-  const count = frame.commands_len();
+  const count = frame.ops_len();
   if (count === 0) return;
 
-  const kinds = frame.cmd_kinds();
-  const colors = frame.cmd_colors();
-  const floats = frame.cmd_floats();
-  const spans = frame.cmd_spans();
+  const opKinds = frame.op_kinds();
+  const opData = frame.op_data();
+  const opFloats = frame.op_floats();
   const glyphIds = frame.glyph_ids();
   const glyphXy = frame.glyph_xy();
   const pointsXy = frame.points_xy();
+  const pathKinds = frame.path_kinds();
+  const pathFlags = frame.path_flags();
+  const pathFloats = frame.path_floats();
+  const gradientKinds = frame.gradient_kinds();
+  const gradientFloats = frame.gradient_floats();
+  const gradientSpans = frame.gradient_spans();
+  const stopOffsets = frame.stop_offsets();
+  const stopColors = frame.stop_colors();
+  const shadowFloats = frame.shadow_floats();
+  const shadowColors = frame.shadow_colors();
+  const axisTags = frame.axis_tags();
+  const axisValues = frame.axis_values();
   const bytes = frame.bytes();
 
   for (let i = 0; i < count; i++) {
-    const kind = kinds[i];
-    const fBase = i * 6;
-    const x = floats[fBase];
-    const y = floats[fBase + 1];
-    const w = floats[fBase + 2];
-    const h = floats[fBase + 3];
-    const radiusOrSize = floats[fBase + 4];
-    const strokeWidth = floats[fBase + 5];
+    const kind = opKinds[i];
+    const dBase = i * 8;
+    const paintKind = opData[dBase];
+    const paintData = opData[dBase + 1];
+    const shadowIdx = opData[dBase + 2];
+    const a0 = opData[dBase + 3];
+    const a1 = opData[dBase + 4];
+    const a2 = opData[dBase + 5];
+    const a3 = opData[dBase + 6];
+    const a4 = opData[dBase + 7];
 
-    const sBase = i * 4;
-    const off1 = spans[sBase];
-    const len1 = spans[sBase + 1];
-    const off2 = spans[sBase + 2];
-    const len2 = spans[sBase + 3];
+    const fBase = i * 9;
 
     switch (kind) {
-      case CMD_FILL_RECT: {
-        ctx.fillStyle = rgbaCss(colors[i]);
-        if (radiusOrSize > 0) {
-          traceRoundedRect(ctx, x, y, w, h, radiusOrSize);
+      case OP_FILL_RECT: {
+        const x = opFloats[fBase];
+        const y = opFloats[fBase + 1];
+        const w = opFloats[fBase + 2];
+        const h = opFloats[fBase + 3];
+        const tl = opFloats[fBase + 4];
+        const tr = opFloats[fBase + 5];
+        const br = opFloats[fBase + 6];
+        const bl = opFloats[fBase + 7];
+        const hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
+        ctx.fillStyle = resolvePaint(
+          ctx,
+          paintKind,
+          paintData,
+          gradientKinds,
+          gradientFloats,
+          gradientSpans,
+          stopOffsets,
+          stopColors,
+        );
+        if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
+          traceRoundedRect(ctx, x, y, w, h, tl, tr, br, bl);
           ctx.fill();
         } else {
           ctx.fillRect(x, y, w, h);
         }
+        if (hasShadow) clearShadow(ctx);
         break;
       }
-      case CMD_STROKE_RECT: {
-        ctx.strokeStyle = rgbaCss(colors[i]);
+      case OP_STROKE_RECT: {
+        const x = opFloats[fBase];
+        const y = opFloats[fBase + 1];
+        const w = opFloats[fBase + 2];
+        const h = opFloats[fBase + 3];
+        const tl = opFloats[fBase + 4];
+        const tr = opFloats[fBase + 5];
+        const br = opFloats[fBase + 6];
+        const bl = opFloats[fBase + 7];
+        const strokeWidth = opFloats[fBase + 8];
+        const hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
+        ctx.strokeStyle = resolvePaint(
+          ctx,
+          paintKind,
+          paintData,
+          gradientKinds,
+          gradientFloats,
+          gradientSpans,
+          stopOffsets,
+          stopColors,
+        );
         ctx.lineWidth = strokeWidth;
-        if (radiusOrSize > 0) {
-          traceRoundedRect(ctx, x, y, w, h, radiusOrSize);
+        ctx.lineJoin = "miter";
+        if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
+          traceRoundedRect(ctx, x, y, w, h, tl, tr, br, bl);
           ctx.stroke();
         } else {
           ctx.strokeRect(x, y, w, h);
         }
+        if (hasShadow) clearShadow(ctx);
         break;
       }
-      case CMD_TEXT: {
-        if (len1 === 0) break;
-        const fontId = off2;
+      case OP_POLYLINE: {
+        if (a1 < 2) break;
+        ctx.save();
+        ctx.strokeStyle = rgbaCss(paintData);
+        ctx.lineWidth = opFloats[fBase];
+        ctx.lineCap = canvasCap(a2);
+        ctx.lineJoin = canvasJoin(a3);
+        ctx.beginPath();
+        const p0 = a0 * 2;
+        ctx.moveTo(pointsXy[p0], pointsXy[p0 + 1]);
+        for (let p = 1; p < a1; p++) {
+          const pi = (a0 + p) * 2;
+          ctx.lineTo(pointsXy[pi], pointsXy[pi + 1]);
+        }
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+      case OP_POLYGON: {
+        if (a1 < 3) break;
+        ctx.fillStyle = resolvePaint(
+          ctx,
+          paintKind,
+          paintData,
+          gradientKinds,
+          gradientFloats,
+          gradientSpans,
+          stopOffsets,
+          stopColors,
+        );
+        ctx.beginPath();
+        const p0 = a0 * 2;
+        ctx.moveTo(pointsXy[p0], pointsXy[p0 + 1]);
+        for (let p = 1; p < a1; p++) {
+          const pi = (a0 + p) * 2;
+          ctx.lineTo(pointsXy[pi], pointsXy[pi + 1]);
+        }
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case OP_PATH: {
+        if (a1 === 0) break;
+        const originX = opFloats[fBase];
+        const originY = opFloats[fBase + 1];
+        const strokeWidth = opFloats[fBase + 2];
+        const miterLimit = opFloats[fBase + 3];
+        const hasStroke = a2 !== 0;
+
+        ctx.save();
+        if (originX !== 0 || originY !== 0) {
+          ctx.transform(1, 0, 0, 1, originX, originY);
+        }
+        tracePathOps(ctx, a0, a1, pathKinds, pathFlags, pathFloats);
+
+        const paint =
+          paintKind !== PAINT_NONE
+            ? resolvePaint(
+                ctx,
+                paintKind,
+                paintData,
+                gradientKinds,
+                gradientFloats,
+                gradientSpans,
+                stopOffsets,
+                stopColors,
+              )
+            : null;
+
+        let hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
+        if (paint !== null && !hasStroke) {
+          ctx.fillStyle = paint;
+          ctx.fill();
+        } else if (paint !== null && hasStroke) {
+          ctx.fillStyle = paint;
+          ctx.fill();
+          if (hasShadow) {
+            clearShadow(ctx);
+            hasShadow = false;
+          }
+          ctx.strokeStyle = paint;
+          ctx.lineWidth = strokeWidth;
+          ctx.lineCap = canvasCap(a3);
+          ctx.lineJoin = canvasJoin(a4);
+          ctx.miterLimit = miterLimit;
+          ctx.stroke();
+        } else if (hasStroke) {
+          ctx.strokeStyle = "rgb(255, 255, 255)";
+          ctx.lineWidth = strokeWidth;
+          ctx.lineCap = canvasCap(a3);
+          ctx.lineJoin = canvasJoin(a4);
+          ctx.miterLimit = miterLimit;
+          ctx.stroke();
+        }
+        if (hasShadow) clearShadow(ctx);
+        ctx.restore();
+        break;
+      }
+      case OP_TEXT: {
+        const gOff = a0;
+        const gLen = a1;
+        if (gLen === 0) break;
+        const fontId = a2;
+        const axOff = a3;
+        const axLen = a4;
+
         let fontEntry = resources.glyphCache.get(fontId);
         if (!fontEntry) {
           const upem = glyphs.font_upem(fontId);
           if (!(upem > 0)) break;
-          fontEntry = { upem, paths: new Map() };
+          fontEntry = { upem, paths: new Map(), variedPaths: new Map() };
           resources.glyphCache.set(fontId, fontEntry);
         }
 
-        const scale = radiusOrSize / fontEntry.upem;
-        ctx.fillStyle = rgbaCss(colors[i]);
+        const ox = opFloats[fBase];
+        const oy = opFloats[fBase + 1];
+        const fontSize = opFloats[fBase + 2];
+        const scale = fontSize / fontEntry.upem;
 
-        for (let g = 0; g < len1; g++) {
-          const idx = off1 + g;
+        const runTags = axLen > 0 ? axisTags.subarray(axOff, axOff + axLen) : null;
+        const runVals = axLen > 0 ? axisValues.subarray(axOff, axOff + axLen) : null;
+        const varKey = runTags && runVals ? axesCacheKey(runTags, runVals) : "";
+
+        const hasShadow = applyShadow(ctx, shadowIdx, shadowFloats, shadowColors, dpr);
+        ctx.fillStyle = rgbaCss(paintData);
+
+        for (let g = 0; g < gLen; g++) {
+          const idx = gOff + g;
           const glyphId = glyphIds[idx];
-          let path = fontEntry.paths.get(glyphId);
-          if (path === undefined) {
-            const d = glyphs.glyph_outline(fontId, glyphId);
-            path = d && d.length > 0 ? makePath(d) : null;
-            fontEntry.paths.set(glyphId, path);
+          let path: Path2DLike | null | undefined;
+          if (axLen === 0) {
+            path = cacheGet(fontEntry.paths, glyphId);
+            if (path === undefined) {
+              const d = glyphs.glyph_outline(fontId, glyphId);
+              path = d && d.length > 0 ? makePath(d) : null;
+              cacheSet(fontEntry.paths, glyphId, path);
+            }
+          } else {
+            const cacheKey = `${varKey}:${glyphId}`;
+            path = cacheGet(fontEntry.variedPaths, cacheKey);
+            if (path === undefined) {
+              const d = glyphs.glyph_outline_varied
+                ? glyphs.glyph_outline_varied(fontId, glyphId, runTags!, runVals!)
+                : glyphs.glyph_outline(fontId, glyphId);
+              path = d && d.length > 0 ? makePath(d) : null;
+              cacheSet(fontEntry.variedPaths, cacheKey, path);
+            }
           }
-          if (path !== null) {
+          if (path !== null && path !== undefined) {
             const gx = glyphXy[idx * 2];
             const gy = glyphXy[idx * 2 + 1];
-            ctx.setTransform(
-              dpr * scale,
-              0,
-              0,
-              -dpr * scale,
-              dpr * (x + gx),
-              dpr * (y + gy),
-            );
+            ctx.save();
+            ctx.transform(scale, 0, 0, -scale, ox + gx, oy + gy);
             ctx.fill(path);
+            ctx.restore();
           }
         }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (hasShadow) clearShadow(ctx);
         break;
       }
-      case CMD_IMAGE: {
-        const uri = resources.decodeString(bytes, off1, len1);
+      case OP_IMAGE: {
+        const x = opFloats[fBase];
+        const y = opFloats[fBase + 1];
+        const w = opFloats[fBase + 2];
+        const h = opFloats[fBase + 3];
+        const uri = resources.decodeString(bytes, a0, a1);
         if (uri.length === 0) break;
         let entry = resources.imageCache.get(uri);
         if (!entry) {
@@ -282,50 +937,59 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
         }
         break;
       }
-      case CMD_CLIP_PUSH: {
+      case OP_EMBED: {
+        if (options.onEmbed) {
+          const x = opFloats[fBase];
+          const y = opFloats[fBase + 1];
+          const w = opFloats[fBase + 2];
+          const h = opFloats[fBase + 3];
+          const slotKind = resources.decodeString(bytes, a0, a1);
+          const slotId = resources.decodeString(bytes, a2, a3);
+          options.onEmbed({ rect: { x, y, w, h }, slotKind, slotId });
+        }
+        break;
+      }
+      case OP_CLIP_PUSH: {
+        const x = opFloats[fBase];
+        const y = opFloats[fBase + 1];
+        const w = opFloats[fBase + 2];
+        const h = opFloats[fBase + 3];
+        const tl = opFloats[fBase + 4];
+        const tr = opFloats[fBase + 5];
+        const br = opFloats[fBase + 6];
+        const bl = opFloats[fBase + 7];
         ctx.save();
-        traceRoundedRect(ctx, x, y, w, h, radiusOrSize);
+        traceRoundedRect(ctx, x, y, w, h, tl, tr, br, bl);
         ctx.clip();
         break;
       }
-      case CMD_CLIP_POP: {
+      case OP_CLIP_POP: {
         ctx.restore();
         break;
       }
-      case CMD_POLYLINE: {
-        if (len1 < 2) break;
-        ctx.strokeStyle = rgbaCss(colors[i]);
-        ctx.lineWidth = strokeWidth;
-        ctx.beginPath();
-        const p0 = off1 * 2;
-        ctx.moveTo(pointsXy[p0], pointsXy[p0 + 1]);
-        for (let p = 1; p < len1; p++) {
-          const pi = (off1 + p) * 2;
-          ctx.lineTo(pointsXy[pi], pointsXy[pi + 1]);
-        }
-        ctx.stroke();
+      case OP_TRANSFORM_PUSH: {
+        ctx.save();
+        ctx.transform(
+          opFloats[fBase],
+          opFloats[fBase + 1],
+          opFloats[fBase + 2],
+          opFloats[fBase + 3],
+          opFloats[fBase + 4],
+          opFloats[fBase + 5],
+        );
         break;
       }
-      case CMD_POLYGON: {
-        if (len1 < 3) break;
-        ctx.fillStyle = rgbaCss(colors[i]);
-        ctx.beginPath();
-        const p0 = off1 * 2;
-        ctx.moveTo(pointsXy[p0], pointsXy[p0 + 1]);
-        for (let p = 1; p < len1; p++) {
-          const pi = (off1 + p) * 2;
-          ctx.lineTo(pointsXy[pi], pointsXy[pi + 1]);
-        }
-        ctx.closePath();
-        ctx.fill();
+      case OP_TRANSFORM_POP: {
+        ctx.restore();
         break;
       }
-      case CMD_EMBED: {
-        if (options.onEmbed) {
-          const slotKind = resources.decodeString(bytes, off1, len1);
-          const slotId = resources.decodeString(bytes, off2, len2);
-          options.onEmbed({ rect: { x, y, w, h }, slotKind, slotId });
-        }
+      case OP_OPACITY_PUSH: {
+        ctx.save();
+        ctx.globalAlpha *= opFloats[fBase];
+        break;
+      }
+      case OP_OPACITY_POP: {
+        ctx.restore();
         break;
       }
     }

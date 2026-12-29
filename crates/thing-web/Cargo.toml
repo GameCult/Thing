@@ -5,8 +5,8 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# Map rule 8 as this crate holds it: no DIRECT dependency on taffy, parley, web-sys, or js-sys.
-# Text shaping and layout stay inside thing-core; thing-web extracts unscaled glyph outlines via
+# Map rule 8 as this crate holds it: no DIRECT dependency on taffy, web-sys, or js-sys.
+# Pure-Rust WebMeasure shapes via harfrust; thing-web extracts unscaled glyph outlines via
 # skrifa and exports a thin wasm-bindgen host wrapper over pure-Rust WebHost.
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -16,8 +16,13 @@ thing-contract = { path = "../thing-contract" }
 thing-state = { path = "../thing-state" }
 thing-core = { path = "../thing-core" }
 cultcache-rs = { workspace = true }
+harfrust = "0.15.0"
+icu_properties = { workspace = true }
+icu_segmenter = { workspace = true }
 rmp-serde = { workspace = true }
 skrifa = "=0.49.0"
+unicode-bidi = { workspace = true }
+unicode-segmentation = { workspace = true }
 wasm-bindgen = "=0.2.130"
 
 [dev-dependencies]
