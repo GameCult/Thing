@@ -203,20 +203,12 @@ pub struct ParsedRtdDirectory {
 }
 
 pub fn format_capacity_bar(humans: u32, max_humans: u32) -> String {
-    let filled = if max_humans == 0 {
-        0
+    if max_humans == 0 {
+        format!("{humans}/0")
     } else {
-        (((humans as f64 / max_humans as f64).clamp(0.0, 1.0)) * 8.0).round() as usize
+        let pct = (humans as f64 * 100.0 / max_humans as f64).clamp(0.0, 100.0);
+        format!("{humans}/{max_humans} ({pct:.0}%)")
     }
-    .min(8);
-    let mut bar = String::with_capacity(24);
-    for _ in 0..filled {
-        bar.push('█');
-    }
-    for _ in filled..8 {
-        bar.push('░');
-    }
-    format!("{bar} {humans}/{max_humans}")
 }
 
 /// Parses `rtd-directory` JSON (`[...]` or `{"servers": [...]}`).
@@ -458,7 +450,8 @@ mod tests {
         let parsed1 = parse_rtd_directory_json(&got1.body).unwrap();
         assert_eq!(parsed1.lobbies.len(), 1);
         assert_eq!(parsed1.lobbies[0].name, "EU Dust #1");
-        assert!(parsed1.lobbies[0].capacity_bar.contains("5/16"));
+        assert_eq!(parsed1.lobbies[0].capacity_bar, "5/16 (31%)");
+        assert_eq!(format_capacity_bar(0, 0), "0/0");
         assert_eq!(parsed1.lobbies[0].ping, "22ms");
         assert_eq!(parsed1.total_players, 5);
         assert_eq!(parsed1.total_capacity, 16);

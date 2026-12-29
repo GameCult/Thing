@@ -346,6 +346,12 @@ fn assert_zero_text_overlap(
             RenderCommand::Text { origin, run, .. } => {
                 let (width, font_size) = match run {
                     thing_core::layout::Run::Glyphs { size, glyphs, .. } => {
+                        for g in glyphs {
+                            assert_ne!(
+                                g.id, 0,
+                                "{label} ({viewport:?}): missing glyph (.notdef id=0) at origin {origin:?}"
+                            );
+                        }
                         let w = glyphs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
                         (w, *size)
                     }
@@ -709,6 +715,28 @@ fn e2e_pixel_measure_monster_3x3_and_2x4_zero_overlap() {
             },
         );
         let (cards, _) = assert_zero_text_overlap(&out, vp, require_all_6, "monster-3x3-2x4");
+        if vp == (1280.0, 760.0) {
+            let thumbs: Vec<thing_core::layout::Rect> = out
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    RenderCommand::FillRect { rect, radius, .. }
+                        if *radius == 0.0 && (rect.w - 6.0).abs() < 0.5 && rect.h > 6.0 =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(thumbs.len(), 1, "expected 1 vertical scrollbar thumb at {vp:?}, got {thumbs:?}");
+            let thumb = thumbs[0];
+            for card in &cards {
+                assert!(
+                    card.x + card.w <= thumb.x - 0.5 || thumb.x + thumb.w <= card.x,
+                    "scrollbar thumb {thumb:?} overlaps card {card:?} at {vp:?}"
+                );
+            }
+        }
         if require_all_6 {
             assert_eq!(
                 cards.len(),

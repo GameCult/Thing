@@ -130,6 +130,12 @@ pub fn build_surface(version: Version, layout: &LayoutState) -> ProviderSurface<
                     BoxStyle {
                         grid_auto_fill_min: px(280.0),
                         grid_auto_rows: px(210.0),
+                        padding: Edges {
+                            top: px(0.0),
+                            right: px(10.0),
+                            bottom: px(0.0),
+                            left: px(0.0),
+                        },
                         gap: size2(px(10.0), px(10.0)),
                         grow: 1.0,
                         overflow: Overflow::Scroll,

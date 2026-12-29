@@ -625,15 +625,7 @@ pub fn format_share_bar(count: u64, total: u64) -> String {
     } else {
         (count as f64 * 100.0 / total as f64).clamp(0.0, 100.0)
     };
-    let filled = ((pct / 100.0) * 8.0).round().clamp(0.0, 8.0) as usize;
-    let mut bar = String::with_capacity(28);
-    for _ in 0..filled {
-        bar.push('█');
-    }
-    for _ in filled..8 {
-        bar.push('░');
-    }
-    format!("{bar} {:>2.0}% · {count}", pct)
+    format!("{pct:.0}% · {count}")
 }
 
 fn is_cloud_or_crawler_asn(asn: &str) -> bool {
@@ -1390,8 +1382,8 @@ mod tests {
 
         // Share bar formatting
         let bar = format_share_bar(50, 100);
-        assert!(bar.contains("████░░░░"));
-        assert!(bar.contains("50%"));
+        assert_eq!(bar, "50% · 50");
+        assert_eq!(format_share_bar(3, 0), "0% · 3");
     }
 
     #[test]

@@ -45,15 +45,7 @@ pub struct HostAndUnitsSnapshot {
 
 pub fn format_gauge_bar(pct: f64) -> String {
     let clamped = pct.clamp(0.0, 100.0);
-    let filled = ((clamped / 100.0) * 10.0).round().clamp(0.0, 10.0) as usize;
-    let mut bar = String::with_capacity(28);
-    for _ in 0..filled {
-        bar.push('█');
-    }
-    for _ in filled..10 {
-        bar.push('░');
-    }
-    format!("{bar} {:>2.0}%", clamped)
+    format!("{clamped:.0}%")
 }
 
 pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
@@ -485,7 +477,8 @@ mod tests {
         assert!(rows[0].detail.contains("Mind Self"));
 
         assert_eq!(format_uptime(14.0 * 86400.0 + 6.0 * 3600.0), "14d 06h");
-        assert!(format_gauge_bar(50.0).contains("█████░░░░░"));
+        assert_eq!(format_gauge_bar(50.0), "50%");
+        assert_eq!(format_gauge_bar(150.0), "100%");
     }
 
     #[cfg(target_os = "linux")]

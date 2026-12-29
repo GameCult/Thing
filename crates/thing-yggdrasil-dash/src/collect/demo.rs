@@ -44,11 +44,14 @@ impl DemoGenerator {
             self.append_tick_events(now_s);
         }
 
-        let p1 = 10 + ((self.tick % 3) as u32);
-        let p2 = 5 + (((self.tick + 1) % 3) as u32);
+        let phase = (28 + self.tick) as f64;
+        let total_players = (15.0 + (phase * 0.28).sin() * 2.5 + (phase * 0.09).cos() * 1.5)
+            .round()
+            .clamp(6.0, 24.0) as u32;
+        let p1 = ((total_players * 2) / 3).min(16);
+        let p2 = total_players.saturating_sub(p1).min(16);
         let ping1 = 23 + ((self.tick % 4) as u32);
         let ping2 = 41 + ((self.tick % 5) as u32);
-        let total_players = p1 + p2;
         let total_capacity = 32;
         let avg_ping_ms = Some((ping1 + ping2) / 2);
 
@@ -353,7 +356,8 @@ impl DemoGenerator {
     fn seed_history(&mut self, now_s: i64) {
         // Seed player & load history (29 points; next_source appends the 30th).
         for i in 0..29u64 {
-            self.player_series.push(11.0 + ((i * 3) % 7) as f64);
+            let wave = (i as f64 * 0.28).sin() * 2.5 + (i as f64 * 0.14);
+            self.player_series.push((11.0 + wave).round().clamp(6.0, 24.0));
             self.load_series.push(0.38 + ((i % 7) as f64) * 0.04 + if i > 21 { 0.22 } else { 0.0 });
         }
 

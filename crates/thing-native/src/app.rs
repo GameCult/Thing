@@ -462,7 +462,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
 
         #[cfg(target_os = "windows")]
         {
-            attrs = attrs.with_skip_taskbar(self.opts.skip_taskbar);
+            attrs = attrs
+                .with_skip_taskbar(self.opts.skip_taskbar)
+                .with_no_redirection_bitmap(transparent);
         }
 
         let window = match event_loop.create_window(attrs) {

@@ -145,7 +145,7 @@ impl TelemetrySource {
         let spike_badges = if sum.is_spike {
             vec![BadgeRow {
                 key: "spike".to_string(),
-                text: format!("▲ {}", sum.spike_label),
+                text: sum.spike_label.clone(),
             }]
         } else {
             Vec::new()
