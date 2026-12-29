@@ -1203,18 +1203,12 @@ pub fn widget_chrome_commands(
     let Some(buttons) = widget_chrome_buttons(viewport_w, viewport_h) else {
         return Vec::new();
     };
-    let base_fill = theme
-        .color("thing.control.fill")
-        .map(|mut c| {
-            c.a = c.a.max(220);
-            c
-        })
-        .unwrap_or(Rgba {
-            r: 40,
-            g: 44,
-            b: 64,
-            a: 225,
-        });
+    let base_fill = Rgba {
+        r: 22,
+        g: 25,
+        b: 40,
+        a: 225,
+    };
     let hover_fill = Rgba {
         r: base_fill.r.saturating_add(24),
         g: base_fill.g.saturating_add(26),
@@ -1305,7 +1299,7 @@ pub fn widget_chrome_commands(
                 if let Some(line) = layout.lines.into_iter().next() {
                     let tw = line.stops.last().map(|s| s.x).unwrap_or(18.0);
                     let tx = btn.rect.x + ((btn.rect.w - tw) * 0.5).max(4.0);
-                    let ty = btn.rect.y + ((btn.rect.h - line.height) * 0.5).max(2.0);
+                    let ty = btn.rect.y + ((btn.rect.h - line.height) * 0.5).max(0.0);
                     out.push(RenderCommand::Text {
                         origin: (tx, ty),
                         run: line.run,

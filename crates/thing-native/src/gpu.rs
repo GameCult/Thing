@@ -21,6 +21,13 @@ fn srgb_to_linear(channel: u8) -> f64 {
     }
 }
 
+pub fn is_transparent_alpha_mode(mode: wgpu::CompositeAlphaMode) -> bool {
+    matches!(
+        mode,
+        wgpu::CompositeAlphaMode::PreMultiplied | wgpu::CompositeAlphaMode::PostMultiplied
+    )
+}
+
 pub fn clear_color_for_theme(theme: &Theme, transparent: bool, format_is_srgb: bool) -> wgpu::Color {
     if transparent {
         return wgpu::Color::TRANSPARENT;
@@ -71,26 +78,71 @@ pub struct GpuWindowState {
     pub needs_configure: bool,
 }
 
+fn create_surface_and_adapter(
+    window: Arc<Window>,
+    desc: wgpu::InstanceDescriptor,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter)> {
+    let instance = wgpu::Instance::new(desc);
+    let surface = instance
+        .create_surface(window)
+        .context("create wgpu surface")?;
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|e| anyhow::anyhow!("no suitable GPU adapter found: {e}"))?;
+    Ok((surface, adapter))
+}
+
 impl GpuWindowState {
     pub fn new(window: Arc<Window>, transparent: bool, asset_dir: Option<PathBuf>) -> Result<Self> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(window.clone()),
-        ));
-        let surface = instance
-            .create_surface(window)
-            .context("create wgpu surface")?;
+        let (surface, adapter) = {
+            #[cfg(target_os = "windows")]
+            if transparent {
+                let dx12_desc = wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::DX12,
+                    backend_options: wgpu::BackendOptions {
+                        dx12: wgpu::Dx12BackendOptions {
+                            presentation_system: wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual,
+                            ..wgpu::Dx12BackendOptions::from_env_or_default()
+                        },
+                        ..wgpu::BackendOptions::from_env_or_default()
+                    },
+                    ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
+                };
+                match create_surface_and_adapter(window.clone(), dx12_desc) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        log::warn!(
+                            "DX12 DxgiFromVisual surface/adapter failed ({err}); falling back to default wgpu instance"
+                        );
+                        create_surface_and_adapter(
+                            window.clone(),
+                            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                        )?
+                    }
+                }
+            } else {
+                create_surface_and_adapter(
+                    window.clone(),
+                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                )?
+            }
 
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| anyhow::anyhow!("no suitable GPU adapter found: {e}"))?;
+            #[cfg(not(target_os = "windows"))]
+            {
+                create_surface_and_adapter(
+                    window.clone(),
+                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                )?
+            }
+        };
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("thing-native-device"),
@@ -118,6 +170,7 @@ impl GpuWindowState {
         let alpha_mode = if transparent {
             [
                 wgpu::CompositeAlphaMode::PreMultiplied,
+                wgpu::CompositeAlphaMode::PostMultiplied,
                 wgpu::CompositeAlphaMode::Inherit,
                 wgpu::CompositeAlphaMode::Opaque,
             ]
@@ -132,14 +185,17 @@ impl GpuWindowState {
                 .unwrap_or(caps.alpha_modes[0])
         };
 
+        let surface_transparent = transparent && is_transparent_alpha_mode(alpha_mode);
         let present_mode = choose_present_mode(&caps.present_modes);
         let info = adapter.get_info();
         log::info!(
-            "wgpu adapter: {:?} (backend: {:?}, type: {:?}), present_mode: {:?}",
+            "wgpu adapter: {:?} (backend: {:?}, type: {:?}), present_mode: {:?}, alpha_mode: {:?}, surface_transparent: {}",
             info.name,
             info.backend,
             info.device_type,
-            present_mode
+            present_mode,
+            alpha_mode,
+            surface_transparent
         );
 
         let config = wgpu::SurfaceConfiguration {
@@ -163,7 +219,7 @@ impl GpuWindowState {
             queue,
             config,
             renderer,
-            transparent,
+            transparent: surface_transparent,
             needs_configure: false,
         })
     }
@@ -469,5 +525,28 @@ mod tests {
             wgpu::PresentMode::Immediate
         );
         assert_eq!(choose_present_mode(&[]), wgpu::PresentMode::Fifo);
+    }
+
+    #[test]
+    fn transparent_alpha_mode_and_clear_color_guard_against_opaque_black() {
+        assert!(is_transparent_alpha_mode(wgpu::CompositeAlphaMode::PreMultiplied));
+        assert!(is_transparent_alpha_mode(wgpu::CompositeAlphaMode::PostMultiplied));
+        assert!(!is_transparent_alpha_mode(wgpu::CompositeAlphaMode::Opaque));
+        assert!(!is_transparent_alpha_mode(wgpu::CompositeAlphaMode::Inherit));
+        assert!(!is_transparent_alpha_mode(wgpu::CompositeAlphaMode::Auto));
+
+        let theme = Theme::std();
+        assert_eq!(clear_color_for_theme(&theme, true, true), wgpu::Color::TRANSPARENT);
+        assert_eq!(clear_color_for_theme(&theme, true, false), wgpu::Color::TRANSPARENT);
+
+        let surface_linear = clear_color_for_theme(&theme, false, true);
+        assert!((surface_linear.a - 1.0).abs() < 1e-6);
+        assert!(surface_linear.b > surface_linear.r && surface_linear.r > 0.0);
+
+        let surface_srgb_false = clear_color_for_theme(&theme, false, false);
+        assert!((surface_srgb_false.r - f64::from(0x1e) / 255.0).abs() < 1e-6);
+        assert!((surface_srgb_false.g - f64::from(0x1e) / 255.0).abs() < 1e-6);
+        assert!((surface_srgb_false.b - f64::from(0x2e) / 255.0).abs() < 1e-6);
+        assert!((surface_srgb_false.a - 1.0).abs() < 1e-6);
     }
 }

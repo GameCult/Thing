@@ -1069,3 +1069,60 @@ fn e2e_unedited_float_capture_and_reply_effects() {
             if url == "https://example.com/auth" && &resume.command == resume_cmd.as_ref().unwrap().id()
     )));
 }
+
+#[test]
+fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("btn-pad-pixels"), ver(1), "BtnPad", |ui| {
+        ui.column_styled(
+            BoxStyle { align_items: thing_contract::ItemAlign::Start, ..BoxStyle::default() },
+            Paint::default(),
+            |ui| {
+                ui.button("Hide", |_| Reply::ok());
+                ui.text("Hide");
+            },
+        );
+    });
+
+    let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
+    let mut mem = MemState::new();
+    mem.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+            key: RecordKey::new(surf_key),
+        },
+        surf_bytes,
+    );
+
+    let limits = Limits::default();
+    let tree = resolve(surface.document(), &mem, &limits).tree.expect("resolves");
+    let mut binder = Binder::new(limits);
+    binder.bind(tree, &mut mem, &mut Ledger::new());
+    let bound = binder.tree(&surface.document().record_key()).expect("bound");
+    let layout_frame = LayoutFrame { viewport: (400.0, 200.0), scale: 1.0, metrics: Metrics::Pixels };
+    let mut measure = FixedMeasure::pixels();
+    let laid = layout(bound, &layout_frame, &mut measure).expect("layout");
+    assert_eq!(laid.diagnostics, vec![]);
+
+    let btn = laid.nodes.iter().find(|n| n.id.as_str().contains("btn_Hide")).expect("btn laid");
+    let btn_label = laid.nodes.iter().find(|n| n.id.as_str().contains("btn_label_Hide")).expect("btn label laid");
+    let bare_text = laid.nodes.iter().find(|n| n.id.as_str().contains("/text.")).expect("bare text laid");
+
+    assert!(btn.rect.w > bare_text.rect.w, "padded button width {} must exceed bare label width {}", btn.rect.w, bare_text.rect.w);
+    assert!(btn.rect.h > bare_text.rect.h, "padded button height {} must exceed bare label height {}", btn.rect.h, bare_text.rect.h);
+    assert!(btn_label.rect.x > btn.rect.x, "left breathing room");
+    assert!(btn_label.rect.x + btn_label.rect.w < btn.rect.x + btn.rect.w, "right breathing room");
+    assert!(btn_label.rect.y > btn.rect.y, "top breathing room");
+    assert!(btn_label.rect.y + btn_label.rect.h < btn.rect.y + btn.rect.h, "bottom breathing room");
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+    let frame = core.frame(
+        FrameInput { now: Timestamp(1), viewport: (400.0, 200.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(frame.diagnostics, vec![]);
+    assert!(frame.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { rect, radius, .. } if *rect == btn.rect && (*radius - 4.0).abs() < 1e-6)));
+    assert!(frame.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { rect, radius, .. } if *rect == btn.rect && (*radius - 4.0).abs() < 1e-6)));
+}

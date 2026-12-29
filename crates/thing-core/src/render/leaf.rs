@@ -48,14 +48,22 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn stroke(&mut self, id: &NodeId, rect: Rect) {
+    fn stroke_with_radius(&mut self, id: &NodeId, rect: Rect, radius: f32) {
         let color = self.named(id, "thing.control.border");
-        self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+        self.out.commands.push(RenderCommand::StrokeRect { rect, radius, width: 1.0, color });
+    }
+
+    fn stroke(&mut self, id: &NodeId, rect: Rect) {
+        self.stroke_with_radius(id, rect, 0.0);
+    }
+
+    fn fill_with_radius(&mut self, id: &NodeId, rect: Rect, token: &str, radius: f32) {
+        let color = self.named(id, token);
+        self.out.commands.push(RenderCommand::FillRect { rect, radius, color });
     }
 
     fn fill(&mut self, id: &NodeId, rect: Rect, token: &str) {
-        let color = self.named(id, token);
-        self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color });
+        self.fill_with_radius(id, rect, token, 0.0);
     }
 
     /// The lines of `content` the engine breaks at `at.w`, those that end within `room` of the top.
@@ -91,8 +99,13 @@ impl<'a> Painter<'a> {
         let id = &n.common.id;
         let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
         let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
-        self.fill(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" });
-        self.chrome(id, rect, control.form);
+        let radius = if self.input.metrics == Metrics::Pixels { 4.0 } else { 0.0 };
+        self.fill_with_radius(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" }, radius);
+        let border_rect = match control.form {
+            ControlForm::Bordered => rect,
+            ControlForm::Compact => Rect { h: rect.h.min(1.0), ..rect },
+        };
+        self.stroke_with_radius(id, border_rect, radius);
     }
 
     pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect, control: LaidControl) {

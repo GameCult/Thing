@@ -1909,3 +1909,39 @@ fn text_input_caret_selection_and_composition_decorations() {
     assert_eq!(count_color_in(&comp_bot_culled, &comp_color), 2, "composition at/below view.1+inner.h must be culled");
     let _ = set;
 }
+
+#[test]
+fn button_renders_rounded_corners_in_pixels_and_square_in_cells() {
+    let make_btn = || {
+        Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![text("label", "Hide")],
+            on_activate: command("dismiss"),
+            enabled: lit_bool(true),
+        })
+    };
+
+    let px_out = rendered(flat("root", plain(), vec![make_btn()]));
+    assert!(matches!(
+        px_out.commands.as_slice(),
+        [
+            RenderCommand::FillRect { radius: fr, .. },
+            RenderCommand::StrokeRect { radius: sr, .. },
+            RenderCommand::Text { .. }
+        ] if (*fr - 4.0).abs() < 1e-6 && (*sr - 4.0).abs() < 1e-6
+    ), "Pixels button should render with 4.0 radius: {:?}", px_out.commands);
+
+    let (_, cells_out) = inline(
+        flat("root", plain(), vec![make_btn()]),
+        &frame(30.0, 12.0, 1.0, Metrics::Cells),
+        &ScrollOffsets::default(),
+    );
+    assert!(matches!(
+        cells_out.commands.as_slice(),
+        [
+            RenderCommand::FillRect { radius: fr, .. },
+            RenderCommand::StrokeRect { radius: sr, .. },
+            RenderCommand::Text { .. }
+        ] if *fr == 0.0 && *sr == 0.0
+    ), "Cells button should keep 0.0 radius: {:?}", cells_out.commands);
+}

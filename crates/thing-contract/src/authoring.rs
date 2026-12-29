@@ -1198,6 +1198,7 @@ pub struct ButtonOptions {
     pub visible: BoolSource,
     pub a11y_label: Option<TextSource>,
     pub style_token: TextToken,
+    pub padding: Edges,
 }
 
 impl ButtonOptions {
@@ -1209,6 +1210,7 @@ impl ButtonOptions {
             visible: bool_lit(true),
             a11y_label: None,
             style_token: TextToken::Text,
+            padding: edges_xy(px(10.0), px(4.0)),
         }
     }
     pub fn confirm(mut self, message: impl Into<String>) -> Self { self.confirm = Some(message.into()); self }
@@ -1216,6 +1218,7 @@ impl ButtonOptions {
     pub fn visible(mut self, visible: impl IntoBoolSource) -> Self { self.visible = visible.into_bool_source(); self }
     pub fn a11y_label(mut self, label: impl IntoTextSource) -> Self { self.a11y_label = Some(label.into_text_source()); self }
     pub fn style_token(mut self, token: TextToken) -> Self { self.style_token = token; self }
+    pub fn padding(mut self, padding: Edges) -> Self { self.padding = padding; self }
 }
 
 // ---------------------------------------------------------------------------
@@ -1771,16 +1774,39 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         let cmd = self.state.register_command(&opts.label, self.repeat_depth, capture_ids, opts.confirm, handler);
         let btn_id = self.next_node_id(&format!("btn_{}", opts.label));
         let txt_id = self.next_node_id(&format!("btn_label_{}", opts.label));
+        let has_padding = !matches!(
+            (&opts.padding.top, &opts.padding.right, &opts.padding.bottom, &opts.padding.left),
+            (Dimension::Px(t), Dimension::Px(r), Dimension::Px(b), Dimension::Px(l))
+                if t.value == 0.0 && r.value == 0.0 && b.value == 0.0 && l.value == 0.0
+        );
+        let label_node = Node::Text(TextNode {
+            common: default_common(txt_id),
+            content: text_lit(opts.label.clone()),
+            style_token: opts.style_token.as_str().to_string(),
+            wrap: false,
+            max_lines: Some(Count::new(1).expect("1 >= 0")),
+            selectable: false,
+        });
+        let content = if has_padding {
+            let pad_id = self.next_node_id(&format!("btn_pad_{}", opts.label));
+            vec![Node::Box(BoxNode {
+                common: default_common(pad_id),
+                style: BoxStyle {
+                    padding: opts.padding,
+                    align_items: ItemAlign::Center,
+                    justify_content: ContentAlign::Center,
+                    ..BoxStyle::default()
+                },
+                paint: Paint::default(),
+                role: Role::Group,
+                children: vec![label_node],
+            })]
+        } else {
+            vec![label_node]
+        };
         self.children.push(Node::Button(ButtonNode {
             common: NodeCommon { id: btn_id, visible: opts.visible, a11y_label: opts.a11y_label },
-            content: vec![Node::Text(TextNode {
-                common: default_common(txt_id),
-                content: text_lit(opts.label),
-                style_token: opts.style_token.as_str().to_string(),
-                wrap: false,
-                max_lines: Some(Count::new(1).expect("1 >= 0")),
-                selectable: false,
-            })],
+            content,
             on_activate: cmd.as_ref(),
             enabled: opts.enabled,
         }));
