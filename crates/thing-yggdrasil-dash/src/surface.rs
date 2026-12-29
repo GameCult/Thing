@@ -7,7 +7,7 @@
 
 use thing_contract::authoring::{
     ColorToken, FieldRef, IntoTextSource, ProviderSurface, Reply, StateHandle, TextToken,
-    TreeScope, Ui, edges, edges_xy, pct, px, rgba, size2,
+    TreeScope, Ui, edges, edges_xy, fr, pct, px, rgba, size2,
 };
 use thing_contract::{
     Border, BoxStyle, ColorRef, ContentAlign, Count, Edges, ItemAlign, Overflow, Paint, PlotMark,
@@ -58,9 +58,9 @@ fn plot_well_paint() -> Paint {
 
 fn service_chip_paint() -> Paint {
     Paint {
-        background: Some(rgba(28, 56, 52, 210)),
+        background: Some(rgba(32, 38, 58, 225)),
         border: Some(Border {
-            color: rgba(54, 138, 102, 115),
+            color: rgba(88, 102, 140, 120),
             width: 1.0,
         }),
         radius: 4.0,
@@ -276,7 +276,7 @@ fn build_header(ui: &mut Ui<'_, DashCtx>, meta: &StateHandle<DashboardMeta>) {
     ui.row_styled(
         BoxStyle {
             wrap: Wrap::Wrap,
-            gap: size2(px(8.0), px(6.0)),
+            gap: size2(px(6.0), px(4.0)),
             padding: Edges {
                 top: px(6.0),
                 right: px(164.0),
@@ -311,10 +311,11 @@ fn build_header(ui: &mut Ui<'_, DashCtx>, meta: &StateHandle<DashboardMeta>) {
                 |ui, item| {
                     ui.row_styled(
                         BoxStyle {
-                            gap: size2(px(6.0), px(0.0)),
-                            padding: edges_xy(px(6.0), px(2.0)),
+                            gap: size2(px(4.0), px(0.0)),
+                            padding: edges_xy(px(5.0), px(1.0)),
                             align_items: ItemAlign::Center,
                             shrink: 0.0,
+                            overflow: Overflow::Clip,
                             ..BoxStyle::default()
                         },
                         Paint {
@@ -760,7 +761,7 @@ fn build_mind_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<MindWidget>) {
     );
 
     split_row(ui, |ui| {
-        weighted_pane(ui, 1.4, |ui| {
+        weighted_pane(ui, 1.75, |ui| {
             ui.column_styled(
                 BoxStyle {
                     gap: size2(px(0.0), px(2.0)),
@@ -827,13 +828,11 @@ fn build_origins_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<OriginsWidge
         |ui| {
             hero_strip(ui, |ui| {
                 tight_badge(ui, state.field(OriginsWidget::GEOIP_STATUS), slate());
+                single_line(ui, state.field(OriginsWidget::UNIQUE_ORIGINS_KPI), TextToken::Text);
+            });
+            hero_strip(ui, |ui| {
                 single_line(ui, "Cloud", TextToken::Placeholder);
                 single_line(ui, state.field(OriginsWidget::CLOUD_SHARE_KPI), TextToken::Text);
-                flex_line(
-                    ui,
-                    state.field(OriginsWidget::UNIQUE_ORIGINS_KPI),
-                    TextToken::Placeholder,
-                );
             });
             plot_box(ui, state, OriginsWidget::COUNTRY_SERIES, PlotMark::Bar, 42.0);
             tight_kv_section(ui, "Countries", state, OriginsWidget::COUNTRIES);
@@ -851,15 +850,17 @@ fn build_forge_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<ForgeWidget>) 
     split_row(ui, |ui| {
         weighted_pane(ui, 1.0, |ui| {
             hero_strip(ui, |ui| {
-                tight_badge(ui, state.field(ForgeWidget::STATUS), emerald());
+                tight_badge(ui, state.field(ForgeWidget::STATUS), slate());
                 single_line(ui, state.field(ForgeWidget::RPM_KPI), TextToken::Text);
-                single_line(ui, "Scrapers", TextToken::Placeholder);
-                flex_line(ui, state.field(ForgeWidget::SCRAPER_PCT_KPI), TextToken::Text);
             });
-            plot_box(ui, state, ForgeWidget::RPM_SERIES, PlotMark::Area, 64.0);
+            plot_box(ui, state, ForgeWidget::RPM_SERIES, PlotMark::Area, 52.0);
             hero_strip(ui, |ui| {
-                single_line(ui, state.field(ForgeWidget::GIT_OPS_KPI), TextToken::Placeholder);
+                single_line(ui, "Scrapers", TextToken::Placeholder);
+                single_line(ui, state.field(ForgeWidget::SCRAPER_PCT_KPI), TextToken::Text);
                 single_line(ui, "·", TextToken::Placeholder);
+                single_line(ui, state.field(ForgeWidget::GIT_OPS_KPI), TextToken::Placeholder);
+            });
+            hero_strip(ui, |ui| {
                 flex_line(ui, state.field(ForgeWidget::WEB_API_KPI), TextToken::Placeholder);
             });
         });
@@ -867,7 +868,7 @@ fn build_forge_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<ForgeWidget>) 
             tight_kv_section(ui, "Top Repos", state, ForgeWidget::TOP_REPOS);
             hero_strip(ui, |ui| {
                 single_line(ui, "Runner", TextToken::Placeholder);
-                tight_badge(ui, state.field(ForgeWidget::RUNNER_KPI), emerald());
+                tight_badge(ui, state.field(ForgeWidget::RUNNER_KPI), slate());
             });
         });
     });
@@ -964,11 +965,10 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
                     );
                 },
             );
-            ui.row_styled(
+            ui.bento_styled(
                 BoxStyle {
-                    wrap: Wrap::Wrap,
-                    gap: size2(px(4.0), px(2.0)),
-                    align_items: ItemAlign::Center,
+                    grid_columns: vec![fr(1.0), fr(1.0)],
+                    gap: size2(px(4.0), px(3.0)),
                     shrink: 0.0,
                     overflow: Overflow::Clip,
                     ..BoxStyle::default()
@@ -982,15 +982,16 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
                             ui.row_styled(
                                 BoxStyle {
                                     gap: size2(px(4.0), px(0.0)),
-                                    padding: edges_xy(px(4.0), px(0.0)),
+                                    padding: edges_xy(px(5.0), px(1.0)),
                                     align_items: ItemAlign::Center,
+                                    justify_content: ContentAlign::SpaceBetween,
                                     shrink: 0.0,
                                     overflow: Overflow::Clip,
                                     ..BoxStyle::default()
                                 },
                                 service_chip_paint(),
                                 |ui| {
-                                    single_line(ui, item.field(StatusRow::NAME), TextToken::Text);
+                                    flex_line(ui, item.field(StatusRow::NAME), TextToken::Text);
                                     single_line(
                                         ui,
                                         item.field(StatusRow::STATUS),
@@ -1021,7 +1022,7 @@ fn build_host_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<HostWidget>) {
         Paint::default(),
         |ui| {
             hero_strip(ui, |ui| {
-                tight_badge(ui, state.field(HostWidget::STATUS), emerald());
+                tight_badge(ui, state.field(HostWidget::STATUS), slate());
                 flex_line(ui, state.field(HostWidget::HOSTNAME), TextToken::Text);
                 single_line(ui, state.field(HostWidget::UPTIME_KPI), TextToken::Placeholder);
             });

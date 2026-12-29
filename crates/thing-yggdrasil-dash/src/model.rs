@@ -15,11 +15,6 @@ pub const KEY_GAMES: &str = "games";
 pub const KEY_MIND: &str = "mind";
 pub const KEY_HOST: &str = "host";
 
-pub const MIN_SPAN_COLS: u16 = 1;
-pub const MAX_SPAN_COLS: u16 = 6;
-pub const MIN_SPAN_ROWS: u16 = 1;
-pub const MAX_SPAN_ROWS: u16 = 4;
-
 /// Closed dashboard time-window selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TimeWindow {
@@ -112,6 +107,17 @@ impl WidgetId {
         }
     }
 
+    pub const fn short_title(self) -> &'static str {
+        match self {
+            Self::Traffic => "Traffic",
+            Self::Origins => "Origins",
+            Self::Forge => "Forge",
+            Self::Games => "Games",
+            Self::Mind => "Minds",
+            Self::Host => "Host",
+        }
+    }
+
     pub fn from_key(raw: &str) -> Option<Self> {
         match raw {
             "traffic" => Some(Self::Traffic),
@@ -125,7 +131,7 @@ impl WidgetId {
     }
 }
 
-/// Arbitrary bounded bento tile span (`cols: 1..=6`, `rows: 1..=4`).
+/// Fixed canonical bento tile span (`cols × rows`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CardSpan {
     cols: u16,
@@ -133,32 +139,16 @@ pub struct CardSpan {
 }
 
 impl CardSpan {
-    pub const S1X1: Self = Self { cols: 1, rows: 1 };
-    pub const S2X1: Self = Self { cols: 2, rows: 1 };
-    pub const S1X2: Self = Self { cols: 1, rows: 2 };
-    pub const S2X2: Self = Self { cols: 2, rows: 2 };
-    pub const S3X2: Self = Self { cols: 3, rows: 2 };
-    pub const S2X3: Self = Self { cols: 2, rows: 3 };
-    pub const S3X3: Self = Self { cols: 3, rows: 3 };
-    pub const S2X4: Self = Self { cols: 2, rows: 4 };
-    pub const S4X2: Self = Self { cols: 4, rows: 2 };
+    pub const S1X1: Self = Self::new(1, 1);
+    pub const S2X1: Self = Self::new(2, 1);
+    pub const S1X2: Self = Self::new(1, 2);
+    pub const S2X2: Self = Self::new(2, 2);
 
     pub const fn new(cols: u16, rows: u16) -> Self {
-        let c = if cols < MIN_SPAN_COLS {
-            MIN_SPAN_COLS
-        } else if cols > MAX_SPAN_COLS {
-            MAX_SPAN_COLS
-        } else {
-            cols
-        };
-        let r = if rows < MIN_SPAN_ROWS {
-            MIN_SPAN_ROWS
-        } else if rows > MAX_SPAN_ROWS {
-            MAX_SPAN_ROWS
-        } else {
-            rows
-        };
-        Self { cols: c, rows: r }
+        Self {
+            cols: if cols < 1 { 1 } else { cols },
+            rows: if rows < 1 { 1 } else { rows },
+        }
     }
 
     pub const fn cols(self) -> u16 {
@@ -167,10 +157,6 @@ impl CardSpan {
 
     pub const fn rows(self) -> u16 {
         self.rows
-    }
-
-    pub fn label(&self) -> String {
-        format!("{}x{}", self.cols, self.rows)
     }
 }
 
@@ -218,7 +204,7 @@ impl LayoutState {
             .filter(|&id| !self.is_visible(id))
             .map(|id| HiddenWidgetRow {
                 key: id.key().to_string(),
-                title: id.title().to_string(),
+                title: id.short_title().to_string(),
             })
             .collect()
     }
@@ -555,9 +541,6 @@ mod tests {
     #[test]
     fn canonical_spans_pack_5x3_and_layout_visibility_tracks_hidden() {
         assert_eq!(CardSpan::new(0, 0), CardSpan::S1X1);
-        assert_eq!(CardSpan::new(99, 99), CardSpan::new(6, 4));
-        assert_eq!(CardSpan::S3X3.label(), "3x3");
-        assert_eq!(CardSpan::S2X4.label(), "2x4");
 
         let mut layout = LayoutState::default();
         assert_eq!(layout.span(WidgetId::Traffic), CardSpan::S2X2);
@@ -582,6 +565,7 @@ mod tests {
         assert_eq!(layout.visible_count(), 5);
         assert_eq!(layout.hidden_rows().len(), 1);
         assert_eq!(layout.hidden_rows()[0].key, "host");
+        assert_eq!(layout.hidden_rows()[0].title, "Host");
         assert!(layout.show(WidgetId::Host));
         assert!(!layout.show(WidgetId::Host));
         assert_eq!(layout.visible_count(), 6);

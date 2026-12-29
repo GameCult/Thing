@@ -338,7 +338,7 @@ impl DemoGenerator {
             mind_traces,
             mind_launches,
             mind_units,
-            hostname: "yggdrasil (demo)".to_string(),
+            hostname: "yggdrasil".to_string(),
             host_headline,
             host_status: "degraded".to_string(),
             load_kpi,

@@ -269,9 +269,9 @@ impl GeoIpLookup {
                 }
             });
             let status = if missing && country.is_none() && asn.is_none() {
-                "mmdb-missing".to_string()
+                "no-mmdb".to_string()
             } else if missing {
-                "mmdb-partial".to_string()
+                "partial".to_string()
             } else {
                 "active".to_string()
             };

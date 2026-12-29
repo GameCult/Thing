@@ -196,7 +196,7 @@ impl TelemetrySource {
                 if c.status == "active" {
                     c.detail.clone()
                 } else {
-                    c.status.clone()
+                    compact_status_token(&c.status)
                 }
             })
             .unwrap_or_else(|| "unknown".to_string());
@@ -331,7 +331,7 @@ impl TelemetrySource {
             },
             origins: OriginsWidget {
                 headline: origins_headline,
-                geoip_status: self.geoip_status.clone(),
+                geoip_status: compact_status_token(&self.geoip_status),
                 top_country_kpi,
                 top_referer_kpi,
                 cloud_share_kpi,
@@ -343,7 +343,7 @@ impl TelemetrySource {
             },
             forge: ForgeWidget {
                 headline: forge_headline,
-                status: self.forge_status.clone(),
+                status: compact_status_token(&self.forge_status),
                 rpm_kpi: format!("{forge_rpm:.1}/m"),
                 scraper_pct_kpi: format!("{forge_scraper_pct:.0}%"),
                 git_ops_kpi: format!("{} git", sum.forge_git),
@@ -360,7 +360,7 @@ impl TelemetrySource {
             },
             games: GamesWidget {
                 headline: games_headline,
-                status: self.games_status.clone(),
+                status: compact_status_token(&self.games_status),
                 players_kpi,
                 lobbies_kpi,
                 avg_ping_kpi,
@@ -369,14 +369,19 @@ impl TelemetrySource {
                 incidents_summary: self.incidents_summary.clone(),
                 player_series: self.player_series.clone(),
                 lobbies: self.lobbies.iter().take(2).cloned().collect(),
-                services: self.game_services.iter().take(4).cloned().collect(),
+                services: self
+                    .game_services
+                    .iter()
+                    .take(4)
+                    .map(normalize_game_service_row)
+                    .collect(),
                 incident_badges,
             },
             mind: mind_proj,
             host: HostWidget {
                 hostname: self.hostname.clone(),
                 headline: self.host_headline.clone(),
-                status: self.host_status.clone(),
+                status: compact_status_token(&self.host_status),
                 load_kpi: self.load_kpi.clone(),
                 ram_kpi: self.ram_kpi.clone(),
                 ram_bar: self.ram_bar.clone(),
@@ -391,6 +396,33 @@ impl TelemetrySource {
                 failed_badges,
             },
         }
+    }
+}
+
+fn compact_status_token(raw: &str) -> String {
+    match raw {
+        "unreachable" | "unreadable" | "failed" => "down".to_string(),
+        "unsupported-os" => "non-linux".to_string(),
+        "mmdb-missing" => "no-mmdb".to_string(),
+        "mmdb-partial" => "partial".to_string(),
+        other if other.starts_with("http-") => "down".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_game_service_row(row: &StatusRow) -> StatusRow {
+    let is_up = matches!(row.status.as_str(), "up" | "live" | "demo" | "active");
+    let status = if is_up { "up" } else { "down" }.to_string();
+    let detail = if row.detail.is_empty() && !is_up {
+        row.status.clone()
+    } else {
+        row.detail.clone()
+    };
+    StatusRow {
+        key: row.key.clone(),
+        name: row.name.clone(),
+        status,
+        detail,
     }
 }
 
@@ -463,15 +495,12 @@ fn build_mind_projection(
         }
 
         let (state, activity, timing) = if let Some(unit_name) = failed_unit {
-            let detail = trace
-                .map(|t| format!("u{:.2} · {unit_name} failed", t.urgency))
-                .unwrap_or_else(|| format!("{unit_name} failed"));
-            ("FAILED".to_string(), detail, "ALERT".to_string())
+            ("FAIL".to_string(), format!("{unit_name} failed"), "ALERT".to_string())
         } else if let Some(t) = trace {
             let st = if t.busy {
                 "BUSY"
             } else if t.released {
-                "RELEASED"
+                "WAIT"
             } else {
                 "HELD"
             };
@@ -488,7 +517,7 @@ fn build_mind_projection(
             } else {
                 "waiting".to_string()
             };
-            let time = format!("u{:.2} {}s", t.urgency, t.waited_s);
+            let time = format!("u{:.1} {}s", t.urgency, t.waited_s);
             (st.to_string(), act, time)
         } else {
             let unit_active = units
@@ -496,12 +525,12 @@ fn build_mind_projection(
                 .find(|u| u.name == format!("huginn@{name}"))
                 .map(|u| u.status.as_str())
                 .unwrap_or("unknown");
-            let st = if unit_active == "active" {
-                "IDLE"
-            } else {
-                unit_active
+            let st = match unit_active {
+                "active" => "IDLE".to_string(),
+                "failed" => "FAIL".to_string(),
+                other => compact_status_token(other),
             };
-            (st.to_string(), "no heartbeat trace".to_string(), "-".to_string())
+            (st, "no heartbeat trace".to_string(), "-".to_string())
         };
 
         minds.push(MindActivityRow {
@@ -575,7 +604,9 @@ fn build_mind_projection(
             break;
         }
         if !projected_units.iter().any(|p| p.name == u.name) {
-            projected_units.push(u.clone());
+            let mut row = u.clone();
+            row.status = compact_status_token(&row.status);
+            projected_units.push(row);
         }
     }
     projected_units.truncate(5);
@@ -985,7 +1016,7 @@ mod tests {
         assert!(widget.has_alert);
         assert!(widget.alert_label.contains("mind-self@void"));
         let void_row = widget.minds.iter().find(|m| m.name == "void").unwrap();
-        assert_eq!(void_row.state, "FAILED");
+        assert_eq!(void_row.state, "FAIL");
         let eureka_row = widget.minds.iter().find(|m| m.name == "eureka").unwrap();
         assert_eq!(eureka_row.state, "BUSY");
         assert_eq!(eureka_row.activity, "triaging PR");
@@ -1009,7 +1040,7 @@ mod tests {
             .iter()
             .find(|m| m.name == "sentinel")
             .expect("non-canonical failed unit must appear in minds rows");
-        assert_eq!(sentinel.state, "FAILED");
+        assert_eq!(sentinel.state, "FAIL");
         assert_eq!(sentinel.timing, "ALERT");
         assert!(sentinel.activity.contains("mind-face@sentinel"));
     }

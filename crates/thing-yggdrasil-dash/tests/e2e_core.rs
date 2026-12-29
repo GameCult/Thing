@@ -430,6 +430,171 @@ fn assert_zero_text_overlap(
     (card_rects, text_runs)
 }
 
+fn is_descendant_of(laid: &thing_core::layout::LaidTree, idx: usize, ancestor_id: &NodeId) -> bool {
+    let mut cur = Some(idx);
+    while let Some(i) = cur {
+        let node = &laid.nodes[i];
+        if &node.id == ancestor_id {
+            return true;
+        }
+        cur = node.parent.map(|p| p as usize);
+    }
+    false
+}
+
+fn assert_card_text_visible(
+    doc_root: &Node,
+    bound: &thing_core::bind::BoundTree,
+    laid: &thing_core::layout::LaidTree,
+    visible_runs: &[(f32, f32, f32, f32)],
+    widget_id: WidgetId,
+    text: &str,
+    min_rendered_w: f32,
+    label: &str,
+) {
+    let card = find_card_box(doc_root, widget_id.title())
+        .unwrap_or_else(|| panic!("{label}: missing card {:?}", widget_id.title()));
+    let card_id = match card {
+        Node::Box(b) => &b.common.id,
+        _ => unreachable!(),
+    };
+    let card_laid = laid
+        .nodes
+        .iter()
+        .find(|n| &n.id == card_id)
+        .expect("card laid node");
+    let card_clip = card_laid.clip.unwrap_or(card_laid.rect);
+
+    let mut candidate_ids: Vec<NodeId> = Vec::new();
+    if let Some(id) = find_literal_id(card, text) {
+        candidate_ids.push(id);
+    }
+    for (nid, field, val) in bound.sites() {
+        if field == thing_core::bind::Field::Content
+            && matches!(val, thing_core::bind::Bound::Text(s) if s == text)
+        {
+            candidate_ids.push(nid.clone());
+        }
+    }
+
+    let matching_nodes: Vec<&thing_core::layout::LaidNode> = laid
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(idx, n)| candidate_ids.contains(&n.id) && is_descendant_of(laid, *idx, card_id))
+        .map(|(_, n)| n)
+        .collect();
+
+    assert!(
+        !matching_nodes.is_empty(),
+        "{label}: {text:?} not found inside card {:?}",
+        widget_id.title()
+    );
+
+    let any_visible = matching_nodes.iter().any(|node| {
+        let in_y = node.rect.h > 0.0
+            && node.rect.y >= card_clip.y - 0.5
+            && node.rect.y + node.rect.h <= card_clip.y + card_clip.h + 0.5;
+        let in_x = node.rect.w >= min_rendered_w
+            && node.rect.x >= card_clip.x - 0.5
+            && node.rect.x <= card_clip.x + card_clip.w - min_rendered_w + 0.5;
+        let has_run = visible_runs.iter().any(|&(x0, x1, y0, _)| {
+            (x0 - node.rect.x).abs() <= 1.5
+                && (y0 - node.rect.y).abs() <= 1.5
+                && (x1 - x0) >= min_rendered_w
+        });
+        in_y && in_x && has_run
+    });
+
+    assert!(
+        any_visible,
+        "{label}: {text:?} inside {:?} clipped or crushed (min_w={min_rendered_w}); card_clip={card_clip:?}, candidates={:?}",
+        widget_id.title(),
+        matching_nodes.iter().map(|n| n.rect).collect::<Vec<_>>()
+    );
+}
+
+fn run_pixel_frame(
+    provider: &DashboardProvider,
+    viewport: (f32, f32),
+    require_within_viewport_y: bool,
+    label: &str,
+) -> (
+    thing_core::bind::BoundTree,
+    thing_core::layout::LaidTree,
+    thing_core::FrameOutput,
+    Vec<thing_core::layout::Rect>,
+    Vec<(f32, f32, f32, f32)>,
+) {
+    let mut px_measure = PixelMeasure::new();
+    px_measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled font");
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.pixel"),
+        Box::new(px_measure),
+    );
+    let mut store = RecordStore::new();
+    let mut ids = SeqIds::new();
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let limits = thing_core::resolve::Limits::default();
+    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
+    let resolved = resolution.tree.expect("resolve surface");
+    let mut binder = thing_core::bind::Binder::new(limits);
+    let mut ledger = thing_core::port::Ledger::new();
+    binder.bind(resolved, &mut store, &mut ledger);
+    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
+    let mut layout_measure = PixelMeasure::new();
+    layout_measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled font");
+
+    let laid = thing_core::layout::layout(
+        &bound,
+        &thing_core::layout::LayoutFrame {
+            viewport,
+            scale: 1.0,
+            metrics: Metrics::Pixels,
+        },
+        &mut layout_measure,
+    )
+    .expect("layout");
+
+    if require_within_viewport_y {
+        for node in &laid.nodes {
+            assert!(
+                node.max_scroll.is_none() || node.max_scroll == Some((0.0, 0.0)),
+                "{label}: unexpected scroll on {:?} at {viewport:?}: {:?}",
+                node.id,
+                node.max_scroll
+            );
+        }
+        assert_eq!(
+            laid.nodes[0].max_scroll, None,
+            "{label}: outer root must not scroll at {viewport:?}"
+        );
+    }
+
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport,
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    let (card_rects, visible_runs) =
+        assert_zero_text_overlap(&out, viewport, require_within_viewport_y, label);
+    (bound, laid, out, card_rects, visible_runs)
+}
+
 #[test]
 fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     let mut demo = DemoGenerator::new();
@@ -770,5 +935,334 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
                 );
             }
         }
+
+        // Verify actual repeated/bottom rows & footers are unclipped inside their cards with w >= 8.0.
+        assert_eq!(snap.mind.minds[7].name, "heimdall");
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Mind,
+            "heimdall",
+            8.0,
+            "canonical-8th-mind",
+        );
+        let third_asn = &snap.origins.asns[2].label;
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Origins,
+            third_asn,
+            8.0,
+            "canonical-3rd-asn",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Origins,
+            &snap.origins.unique_origins_kpi,
+            24.0,
+            "canonical-unique-origins-kpi",
+        );
+        let fifth_page = &snap.traffic.top_paths[4].label;
+        let fifth_ref = &snap.traffic.top_referers[4].label;
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Traffic,
+            fifth_page,
+            8.0,
+            "canonical-5th-top-page",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Traffic,
+            fifth_ref,
+            8.0,
+            "canonical-5th-top-ref",
+        );
+        assert_eq!(snap.games.services[3].name, "Heimdall");
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Games,
+            "Heimdall",
+            8.0,
+            "canonical-4th-games-service",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Host,
+            "1 FAILED",
+            8.0,
+            "canonical-host-failed-badge",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Host,
+            "mind-self@void",
+            8.0,
+            "canonical-host-failed-unit",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Forge,
+            "Runner",
+            8.0,
+            "canonical-forge-runner-label",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Forge,
+            &snap.forge.runner_kpi,
+            8.0,
+            "canonical-forge-runner-kpi",
+        );
+    }
+}
+
+#[test]
+fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
+    let mut demo = DemoGenerator::new();
+    let mut src = demo.next_source(1_735_416_000);
+    src.mode_label = "LIVE".to_string();
+    src.forge_status = "unreachable".to_string();
+    src.geoip_status = "mmdb-missing".to_string();
+    for svc in &mut src.game_services {
+        svc.status = "unreachable".to_string();
+        svc.detail = "connect 127.0.0.1: connection refused".to_string();
+    }
+    src.host_status = "unsupported-os".to_string();
+    for chk in &mut src.forge_checks {
+        if chk.key == "forgejo-eureka-runner" {
+            chk.status = "unsupported-os".to_string();
+        }
+    }
+
+    let provider = DashboardProvider::new(src).unwrap();
+    let snap = provider.snapshot();
+    assert_eq!(snap.forge.status, "down");
+    assert_eq!(snap.origins.geoip_status, "no-mmdb");
+    assert_eq!(snap.host.status, "non-linux");
+    assert_eq!(snap.games.services.len(), 4);
+    assert!(snap.games.services.iter().all(|s| s.status == "down"));
+
+    let (bound, laid, _out, card_rects, visible_runs) =
+        run_pixel_frame(&provider, (1280.0, 760.0), true, "degraded-live");
+    assert_eq!(card_rects.len(), 6);
+    let doc_root = &provider.surface_document().root;
+
+    // All 4 Games services and "down" tokens must render without vertical clipping or crush.
+    for svc_name in ["Ghostlight", "StreamPixels", "Bifrost", "Heimdall"] {
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Games,
+            svc_name,
+            8.0,
+            "degraded-games-svc",
+        );
+    }
+    assert_card_text_visible(
+        doc_root,
+        &bound,
+        &laid,
+        &visible_runs,
+        WidgetId::Games,
+        "down",
+        8.0,
+        "degraded-games-status",
+    );
+
+    // Forge KPIs must never crush behind degraded status.
+    for kpi in [
+        snap.forge.status.as_str(),
+        snap.forge.rpm_kpi.as_str(),
+        snap.forge.scraper_pct_kpi.as_str(),
+        snap.forge.git_ops_kpi.as_str(),
+        "Runner",
+    ] {
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Forge,
+            kpi,
+            8.0,
+            "degraded-forge",
+        );
+    }
+
+    // Origins KPIs must never crush behind "no-mmdb".
+    for kpi in [
+        snap.origins.geoip_status.as_str(),
+        snap.origins.unique_origins_kpi.as_str(),
+        snap.origins.cloud_share_kpi.as_str(),
+    ] {
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Origins,
+            kpi,
+            8.0,
+            "degraded-origins",
+        );
+    }
+
+    // Host status normalized to "non-linux" and visible.
+    assert_card_text_visible(
+        doc_root,
+        &bound,
+        &laid,
+        &visible_runs,
+        WidgetId::Host,
+        "non-linux",
+        8.0,
+        "degraded-host",
+    );
+}
+
+#[test]
+fn e2e_pixel_measure_hide_two_widgets_header_single_line_1280x760() {
+    let mut demo = DemoGenerator::new();
+    let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.hide2"),
+        Box::new(FixedMeasure::pixels()),
+    );
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let (_, _, base_out, _, _) =
+        run_pixel_frame(&provider, (1280.0, 760.0), true, "hide-two-baseline");
+    let baseline_header_rect = base_out
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            RenderCommand::StrokeRect { rect, .. }
+                if rect.y <= 20.0 && rect.w >= 640.0 && rect.h >= 24.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("baseline header bar rect");
+
+    let hide_host = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Host.title(),
+        "Hide",
+    )
+    .expect("Hide Host");
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_host, vec![], 1);
+
+    let hide_origins = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Origins.title(),
+        "Hide",
+    )
+    .expect("Hide Origins");
+    invoke_cmd(&mut provider, &mut store, &mut core, hide_origins, vec![], 2);
+
+    let snap = provider.snapshot();
+    let hidden_titles: Vec<&str> = snap
+        .meta
+        .hidden_widgets
+        .iter()
+        .map(|w| w.title.as_str())
+        .collect();
+    assert_eq!(hidden_titles, vec!["Origins", "Host"]);
+
+    let (bound, laid, out, card_rects, visible_runs) =
+        run_pixel_frame(&provider, (1280.0, 760.0), true, "hide-two-widgets");
+    assert_eq!(card_rects.len(), 4);
+
+    let header_rect = out
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            RenderCommand::StrokeRect { rect, .. }
+                if rect.y <= 20.0 && rect.w >= 640.0 && rect.h >= 24.0 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("header bar rect");
+    assert!(
+        header_rect.h <= baseline_header_rect.h + 4.0 && header_rect.h <= 48.0,
+        "header wrapped onto multiple lines when hiding 2 widgets: {header_rect:?} vs baseline {baseline_header_rect:?}"
+    );
+
+    let header_runs: Vec<(f32, f32, f32, f32)> = visible_runs
+        .iter()
+        .copied()
+        .filter(|&(x0, _, y0, _)| {
+            x0 >= header_rect.x - 0.5
+                && x0 <= header_rect.x + header_rect.w + 0.5
+                && y0 >= header_rect.y - 0.5
+                && y0 <= header_rect.y + header_rect.h + 0.5
+        })
+        .collect();
+    let min_y = header_runs.iter().map(|r| r.2).fold(f32::INFINITY, f32::min);
+    let max_y = header_runs.iter().map(|r| r.2).fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_y - min_y <= 8.0,
+        "expected single-line header runs when 2 widgets hidden, got y spread {min_y:.1}..{max_y:.1}"
+    );
+
+    for pill_title in ["Origins", "Host"] {
+        let mut found = false;
+        for (nid, field, val) in bound.sites() {
+            if field == thing_core::bind::Field::Content
+                && matches!(val, thing_core::bind::Bound::Text(s) if s == pill_title)
+            {
+                if let Some(ln) = laid.nodes.iter().find(|n| &n.id == nid) {
+                    if ln.rect.y >= header_rect.y - 0.5
+                        && ln.rect.y + ln.rect.h <= header_rect.y + header_rect.h + 0.5
+                        && ln.rect.x >= header_rect.x - 0.5
+                        && ln.rect.x + ln.rect.w <= header_rect.x + header_rect.w + 0.5
+                        && ln.rect.w >= 8.0
+                    {
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            found,
+            "hidden-widget pill {pill_title:?} not cleanly rendered inside single-line header {header_rect:?}"
+        );
     }
 }
