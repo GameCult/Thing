@@ -3,9 +3,9 @@ root	0	0	1200	30
 page-text	3	3	1194	24
 overlay confirm-overlay anchor viewport
 confirm-overlay	0	0	1200	900
-dialog	0	399	1200	102
-dialog-title	3	402	1194	24
-confirm	3	438	1194	24
-confirm-label	3	438	72	24
-cancel	3	474	1194	24
-cancel-label	3	474	72	24
+dialog	0	387	1200	126
+dialog-title	3	390	1194	24
+confirm	3	426	1194	36
+confirm-label	564	432	72	24
+cancel	3	474	1194	36
+cancel-label	564	480	72	24

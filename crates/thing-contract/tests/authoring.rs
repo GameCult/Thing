@@ -1863,40 +1863,4 @@ fn bento_and_card_span_authoring_emit_dense_grid_slots() {
     assert_eq!(enforced_box.style.display, thing_contract::Display::Grid);
     assert_eq!(enforced_box.style.grid_auto_flow, thing_contract::GridAutoFlow::RowDense);
 }
-
-#[test]
-fn button_default_and_custom_padding_wraps_label_in_centered_box() {
-    use thing_contract::{ContentAlign, ItemAlign, TextSource};
-
-    let surface = ProviderSurface::<()>::build(provider(), seg("btn-pad"), ver(1), "Buttons", |ui| {
-        ui.button("Hide", |_| Reply::ok());
-        ui.button_with(ButtonOptions::new("Zero").padding(edges(px(0.0))), (), |_, ()| Reply::ok());
-        ui.button_with(ButtonOptions::new("Wide").padding(edges_xy(px(16.0), px(6.0))), (), |_, ()| Reply::ok());
-    });
-
-    let Node::Box(root) = &surface.document().root else { panic!("root Box") };
-    assert_eq!(root.children.len(), 3);
-
-    let Node::Button(hide_btn) = &root.children[0] else { panic!("hide button") };
-    assert_eq!(hide_btn.content.len(), 1);
-    let Node::Box(pad_box) = &hide_btn.content[0] else { panic!("expected padded wrapper Box") };
-    assert!(pad_box.common.id.as_str().contains("btn_pad_Hide"));
-    assert_eq!(pad_box.style.padding, edges_xy(px(10.0), px(4.0)));
-    assert_eq!(pad_box.style.align_items, ItemAlign::Center);
-    assert_eq!(pad_box.style.justify_content, ContentAlign::Center);
-    assert!(matches!(
-        pad_box.children.as_slice(),
-        [Node::Text(t)] if matches!(&t.content, TextSource::Literal(l) if l.value == "Hide")
-    ));
-
-    let Node::Button(zero_btn) = &root.children[1] else { panic!("zero button") };
-    assert!(matches!(
-        zero_btn.content.as_slice(),
-        [Node::Text(t)] if matches!(&t.content, TextSource::Literal(l) if l.value == "Zero")
-    ));
-
-    let Node::Button(wide_btn) = &root.children[2] else { panic!("wide button") };
-    let Node::Box(wide_box) = &wide_btn.content[0] else { panic!("expected wide padded Box") };
-    assert_eq!(wide_box.style.padding, edges_xy(px(16.0), px(6.0)));
-}
 }

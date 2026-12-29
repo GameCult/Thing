@@ -328,7 +328,7 @@ impl<'a> Builder<'a, '_> {
                     // In Cells the Button is a shell (`Builder::shell`) around a row of its content, the
                     // items centred in it, so a content-sized Button's box includes its border rows and
                     // a short one squeezes to one compact row. Pixels: render draws the chrome behind
-                    // the content and no inset applies.
+                    // the content and no inset applies; layout owns the default padding and centering.
                     if self.dev.cells() {
                         let row = Style { align_items: taffy::AlignItems::CENTER, ..Style::default() };
                         let (index, inner) = self.contain(&b.common.id, parent, (row, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content);
@@ -337,8 +337,16 @@ impl<'a> Builder<'a, '_> {
                         self.entries[index].control = Some(Control { inner: Some(inner), inset: true });
                         out.push(shell);
                     } else {
+                        let pad_x = taffy::LengthPercentage::length(self.dev.px(8.0));
+                        let pad_y = taffy::LengthPercentage::length(self.dev.px(4.0));
+                        let style = Style {
+                            align_items: taffy::AlignItems::CENTER,
+                            justify_content: taffy::JustifyContent::CENTER,
+                            padding: taffy::Rect { left: pad_x, right: pad_x, top: pad_y, bottom: pad_y },
+                            ..Style::default()
+                        };
                         let index = self.entries.len();
-                        self.container(&b.common.id, parent, (Style::default(), None, Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
+                        self.container(&b.common.id, parent, (style, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
                         self.entries[index].control = Some(Control { inner: None, inset: false });
                     }
                 }

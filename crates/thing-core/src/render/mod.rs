@@ -198,7 +198,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The border a Box draws: its colour and width, when it has a legal width.
+/// The border a Box draws: its colour and width, when it has a legal width.
     fn border(&self, b: &'a BoxNode) -> Option<(&'a ColorRef, f32)> {
         border_stroke(b.paint.border.as_ref()?, self.k)
     }
@@ -241,7 +241,8 @@ impl<'a> Painter<'a> {
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
-            self.out.commands.push(RenderCommand::StrokeRect { rect, radius: 0.0, width: 1.0, color });
+            let radius = control_ring_radius(node, self.input.metrics);
+            self.out.commands.push(RenderCommand::StrokeRect { rect, radius, width: 1.0, color });
         }
         // Focus ring: after its own paint (and mark ring), before its children and own clip.
         if self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && focus.node == &laid.id) {
@@ -250,7 +251,8 @@ impl<'a> Painter<'a> {
                 _ => rect,
             };
             let color = self.named(&laid.id, "thing.focus");
-            self.out.commands.push(RenderCommand::StrokeRect { rect: ring, radius: 0.0, width: 1.0, color });
+            let radius = control_ring_radius(node, self.input.metrics);
+            self.out.commands.push(RenderCommand::StrokeRect { rect: ring, radius, width: 1.0, color });
         }
         if let (Some(padding), Node::Box(b)) = (laid.clip, node) {
             let clip = self.logical(padding, shift);
@@ -356,6 +358,14 @@ impl<'a> Painter<'a> {
             let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
             self.out.commands.push(RenderCommand::FillRect { rect, radius: 0.0, color: thumb });
         }
+    }
+}
+
+fn control_ring_radius(node: &Node, metrics: Metrics) -> f32 {
+    if metrics == Metrics::Pixels && matches!(node, Node::Button(_)) {
+        4.0
+    } else {
+        0.0
     }
 }
 

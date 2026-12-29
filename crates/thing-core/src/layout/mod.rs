@@ -90,8 +90,9 @@ pub enum ControlForm {
 }
 
 /// A laid control: the form layout chose and the box its content is laid or drawn in, in device px
-/// (Pixels) or cells: the border box less the form's inset. A Pixels Button's content is laid
-/// without an inset, so its content box is its border box. `Compact` is the form of a control whose
+/// (Pixels) or cells: the border box less the form's inset. A Pixels Button has no `LaidControl`
+/// inset (so its `content` box is its border box), while layout gives its container DPI-scaled
+/// default padding (8x4 logical px) and centers its children. `Compact` is the form of a control whose
 /// content row does not fit between the border rows: its content stands from the first row and runs
 /// past the last, so a painter clips a `Compact` control to its rect.
 #[derive(Clone, Copy, Debug, PartialEq)]

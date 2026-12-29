@@ -1540,10 +1540,10 @@ fn a_denied_mark_draws_one_error_stroke_over_the_marked_node() {
     assert_eq!((strokes(&plain), strokes(&marked)), (0, 1));
     let button = xywh(placed(&marked, "sign-in-button"));
     let stroke = marked.commands.iter().find_map(|c| match c {
-        RenderCommand::StrokeRect { rect, color, .. } if *color == error => Some((rect.x, rect.y, rect.w, rect.h)),
+        RenderCommand::StrokeRect { rect, radius, color, .. } if *color == error => Some(((rect.x, rect.y, rect.w, rect.h), *radius)),
         _ => None,
     });
-    assert_eq!(stroke, Some(button));
+    assert_eq!(stroke, Some((button, 4.0)));
 }
 
 #[test]
@@ -1559,6 +1559,8 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     assert_eq!(hidden_f04.commands, plain_f04.commands);
     assert_eq!(unfocused_win_f04.commands, plain_f04.commands);
     assert_ne!(drawn_f04.commands, plain_f04.commands);
+    let focus_color = Theme::std().colors["thing.focus"].clone();
+    assert!(drawn_f04.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { radius, color, .. } if *color == focus_color && *radius == 0.0)), "non-Button focus ring keeps 0.0 radius");
 
     let confirm = nid("confirm");
     let (text_f05, drawn_f05) = session_text_with_focus(Fixture::F05ModalOverlay, &drafts, &states, Some(FocusView { node: &confirm, visible: true, window: true }));
@@ -1567,6 +1569,7 @@ fn focus_ring_draws_one_stroke_on_f04_and_f05_and_hides_when_not_visible() {
     let (_, plain_f05) = session_text(Fixture::F05ModalOverlay, &drafts, &states);
     assert_eq!(hidden_f05.commands, plain_f05.commands);
     assert_ne!(drawn_f05.commands, plain_f05.commands);
+    assert!(drawn_f05.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { radius, color, .. } if *color == focus_color && (*radius - 4.0).abs() < 1e-6)), "Pixels Button focus ring uses 4.0 radius");
 }
 
 #[test]

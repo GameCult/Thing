@@ -1203,12 +1203,13 @@ pub fn widget_chrome_commands(
     let Some(buttons) = widget_chrome_buttons(viewport_w, viewport_h) else {
         return Vec::new();
     };
-    let base_fill = Rgba {
+    let mut base_fill = theme.color("thing.control.fill").unwrap_or(Rgba {
         r: 22,
         g: 25,
         b: 40,
         a: 225,
-    };
+    });
+    base_fill.a = base_fill.a.min(225);
     let hover_fill = Rgba {
         r: base_fill.r.saturating_add(24),
         g: base_fill.g.saturating_add(26),
@@ -1811,5 +1812,24 @@ mod tests {
         );
         assert!(!cmds.is_empty());
         assert!(thing_core::render::balanced(&cmds));
+
+        // Base fill follows theme.color("thing.control.fill") with alpha clamped <= 225.
+        let mut light_theme = Theme::std();
+        light_theme.colors.insert(
+            "thing.control.fill".to_string(),
+            Rgba { r: 240, g: 242, b: 248, a: 255 },
+        );
+        let light_cmds = widget_chrome_commands(
+            1280.0,
+            760.0,
+            WidgetChromeState::default(),
+            &light_theme,
+            |req, w| pixels.text(req, w),
+        );
+        assert!(light_cmds.iter().any(|c| matches!(
+            c,
+            RenderCommand::FillRect { color, .. }
+                if *color == Rgba { r: 240, g: 242, b: 248, a: 225 }
+        )));
     }
 }

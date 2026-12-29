@@ -1081,6 +1081,16 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
                 ui.text("Hide");
             },
         );
+        ui.column_styled(
+            BoxStyle {
+                size: size2(thing_contract::Dimension::Px(thing_contract::Scalar { value: 240.0 }), thing_contract::Dimension::Auto),
+                ..BoxStyle::default()
+            },
+            Paint::default(),
+            |ui| {
+                ui.button_with(thing_contract::authoring::ButtonOptions::new("Stretched"), (), |_, ()| Reply::ok());
+            },
+        );
     });
 
     let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
@@ -1108,12 +1118,35 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
     let btn_label = laid.nodes.iter().find(|n| n.id.as_str().contains("btn_label_Hide")).expect("btn label laid");
     let bare_text = laid.nodes.iter().find(|n| n.id.as_str().contains("/text.")).expect("bare text laid");
 
-    assert!(btn.rect.w > bare_text.rect.w, "padded button width {} must exceed bare label width {}", btn.rect.w, bare_text.rect.w);
-    assert!(btn.rect.h > bare_text.rect.h, "padded button height {} must exceed bare label height {}", btn.rect.h, bare_text.rect.h);
+    assert!((btn.rect.w - (bare_text.rect.w + 16.0)).abs() < 1e-6, "button width {} = label {} + 16px pad", btn.rect.w, bare_text.rect.w);
+    assert!((btn.rect.h - (bare_text.rect.h + 8.0)).abs() < 1e-6, "button height {} = label {} + 8px pad", btn.rect.h, bare_text.rect.h);
     assert!(btn_label.rect.x > btn.rect.x, "left breathing room");
     assert!(btn_label.rect.x + btn_label.rect.w < btn.rect.x + btn.rect.w, "right breathing room");
     assert!(btn_label.rect.y > btn.rect.y, "top breathing room");
     assert!(btn_label.rect.y + btn_label.rect.h < btn.rect.y + btn.rect.h, "bottom breathing room");
+
+    // Stretched button in default ItemAlign::Stretch column centers its label horizontally & vertically.
+    let stretched = laid.nodes.iter().find(|n| n.id.as_str().contains("btn_Stretched")).expect("stretched btn laid");
+    let stretched_label = laid.nodes.iter().find(|n| n.id.as_str().contains("btn_label_Stretched")).expect("stretched label laid");
+    assert!((stretched.rect.w - 240.0).abs() < 1e-6, "stretched button fills column width");
+    let left_gap = stretched_label.rect.x - stretched.rect.x;
+    let right_gap = (stretched.rect.x + stretched.rect.w) - (stretched_label.rect.x + stretched_label.rect.w);
+    let top_gap = stretched_label.rect.y - stretched.rect.y;
+    let bottom_gap = (stretched.rect.y + stretched.rect.h) - (stretched_label.rect.y + stretched_label.rect.h);
+    assert!((left_gap - right_gap).abs() <= 1.0, "horizontal centering: left={left_gap}, right={right_gap}");
+    assert!((top_gap - bottom_gap).abs() <= 1.0, "vertical centering: top={top_gap}, bottom={bottom_gap}");
+
+    // Metrics::Cells button has zero extra pixel-padding bloat (1-cell border shell: 2 cells across, 2 rows down).
+    let cells_frame = LayoutFrame { viewport: (80.0, 25.0), scale: 1.0, metrics: Metrics::Cells };
+    let mut cells_measure = FixedMeasure::cells();
+    let laid_cells = layout(bound, &cells_frame, &mut cells_measure).expect("cells layout");
+    let cells_btn = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("btn_Hide")).expect("cells btn");
+    let cells_btn_label = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("btn_label_Hide")).expect("cells btn label");
+    let cells_bare_text = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("/text.")).expect("cells bare text");
+    assert_eq!(cells_btn.rect.w, cells_bare_text.rect.w + 2.0, "Cells button width has only 1-cell border each side");
+    assert_eq!(cells_btn.rect.h, cells_bare_text.rect.h + 2.0, "Cells button height has only 1-row border top/bottom");
+    assert_eq!(cells_btn_label.rect.x, cells_btn.rect.x + 1.0);
+    assert_eq!(cells_btn_label.rect.y, cells_btn.rect.y + 1.0);
 
     let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
