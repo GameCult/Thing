@@ -30,6 +30,38 @@ use crate::input::{
 };
 use crate::ws_client::{NativeEvent, WsHandle};
 
+const ANSUZ_ICON_PNG: &[u8] = include_bytes!("../../../Resources/Icons/ansuz-256.png");
+const GPU_RECOVERY_WINDOW_MS: i64 = 60_000;
+const GPU_RECOVERY_MAX_ATTEMPTS: usize = 5;
+const GPU_RECOVERY_BACKOFF_MS: i64 = 1_000;
+
+fn decode_rgba_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let img = crate::commands::decode_png_rgba(bytes)?;
+    Some((img.rgba, img.width, img.height))
+}
+
+fn load_ansuz_icon() -> Option<winit::window::Icon> {
+    let (rgba, width, height) = decode_rgba_png(ANSUZ_ICON_PNG)?;
+    winit::window::Icon::from_rgba(rgba, width, height).ok()
+}
+
+#[derive(Debug, Default)]
+struct GpuRecoveryTracker {
+    attempts_ms: Vec<i64>,
+}
+
+impl GpuRecoveryTracker {
+    fn record_attempt(&mut self, now_ms: i64) -> bool {
+        self.attempts_ms
+            .retain(|&ts| now_ms.saturating_sub(ts) <= GPU_RECOVERY_WINDOW_MS);
+        if self.attempts_ms.len() >= GPU_RECOVERY_MAX_ATTEMPTS {
+            return false;
+        }
+        self.attempts_ms.push(now_ms);
+        true
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -40,6 +72,7 @@ fn now_ms() -> i64 {
 fn plan_control_flow(
     now: i64,
     next_wake: &mut Option<Timestamp>,
+    gpu_retry_at: &mut Option<Timestamp>,
     dirty: &mut bool,
 ) -> (bool, Option<Duration>) {
     if let Some(wake) = *next_wake {
@@ -48,8 +81,19 @@ fn plan_control_flow(
             *next_wake = None;
         }
     }
+    if let Some(retry) = *gpu_retry_at {
+        if now >= retry.0 {
+            *dirty = true;
+            *gpu_retry_at = None;
+        }
+    }
     let request_redraw = std::mem::take(dirty);
-    let wait_until = next_wake.map(|wake| Duration::from_millis((wake.0 - now).max(1) as u64));
+    let earliest_wake = match (*next_wake, *gpu_retry_at) {
+        (Some(a), Some(b)) => Some(Timestamp(a.0.min(b.0))),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    let wait_until = earliest_wake.map(|wake| Duration::from_millis((wake.0 - now).max(1) as u64));
     (request_redraw, wait_until)
 }
 
@@ -320,6 +364,8 @@ struct NativeApp {
     last_hints: HostHints,
     is_confirming: bool,
     next_wake: Option<Timestamp>,
+    gpu_recovery: GpuRecoveryTracker,
+    gpu_retry_at: Option<Timestamp>,
     dirty: bool,
     fatal_error: Option<anyhow::Error>,
 }
@@ -348,9 +394,15 @@ impl NativeApp {
             last_hints: HostHints::default(),
             is_confirming: false,
             next_wake: None,
+            gpu_recovery: GpuRecoveryTracker::default(),
+            gpu_retry_at: None,
             dirty: true,
             fatal_error: None,
         }
+    }
+
+    fn transparent(&self) -> bool {
+        self.opts.widget || self.opts.acrylic || self.opts.opacity < 1.0
     }
 
     fn reset_session_state(&mut self) {
@@ -440,7 +492,8 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         if self.window.is_some() {
             return;
         }
-        let transparent = self.opts.widget || self.opts.acrylic || self.opts.opacity < 1.0;
+        let transparent = self.transparent();
+        let icon = load_ansuz_icon();
         let level = if self.opts.always_on_top {
             WindowLevel::AlwaysOnTop
         } else if self.opts.always_on_bottom {
@@ -454,7 +507,8 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             .with_inner_size(LogicalSize::new(self.opts.width, self.opts.height))
             .with_decorations(self.decorated)
             .with_transparent(transparent)
-            .with_window_level(level);
+            .with_window_level(level)
+            .with_window_icon(icon.clone());
 
         if let (Some(x), Some(y)) = (self.opts.x, self.opts.y) {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
@@ -463,6 +517,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         #[cfg(target_os = "windows")]
         {
             attrs = attrs
+                .with_taskbar_icon(icon)
                 .with_skip_taskbar(self.opts.skip_taskbar)
                 .with_no_redirection_bitmap(transparent);
         }
@@ -718,6 +773,38 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 if phys.width == 0 || phys.height == 0 {
                     return;
                 }
+                if self.gpu.is_none() {
+                    let now = now_ms();
+                    if let Some(retry_at) = self.gpu_retry_at {
+                        if now < retry_at.0 {
+                            return;
+                        }
+                        self.gpu_retry_at = None;
+                    }
+                    match GpuWindowState::new(
+                        window.clone(),
+                        self.transparent(),
+                        self.opts.asset_dir.clone(),
+                    ) {
+                        Ok(gpu) => {
+                            self.gpu = Some(gpu);
+                            self.gpu_retry_at = None;
+                            log::warn!("recovered GPU device");
+                        }
+                        Err(err) => {
+                            if self.gpu_recovery.record_attempt(now) {
+                                log::warn!("GPU device recovery failed ({err}); retrying in 1s");
+                                self.gpu_retry_at =
+                                    Some(Timestamp(now + GPU_RECOVERY_BACKOFF_MS));
+                            } else {
+                                log::error!("GPU device recovery exhausted: {err}");
+                                self.fatal_error = Some(err.context("recover GPU device"));
+                                event_loop.exit();
+                            }
+                            return;
+                        }
+                    }
+                }
                 let (lw, lh) = self.logical_size(&window);
                 let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
                     self.scale_factor as f32
@@ -798,17 +885,48 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     commands.extend(bar);
                 }
 
-                if let Some(gpu) = &mut self.gpu {
-                    match gpu.render_frame(&self.host, &commands, scale, None) {
-                        SurfaceFrameOutcome::Presented | SurfaceFrameOutcome::Skipped => {}
-                        SurfaceFrameOutcome::Reconfigure => {
+                let outcome = self
+                    .gpu
+                    .as_mut()
+                    .map(|gpu| gpu.render_frame(&self.host, &commands, scale, None));
+                match outcome {
+                    Some(SurfaceFrameOutcome::Presented | SurfaceFrameOutcome::Skipped) | None => {}
+                    Some(SurfaceFrameOutcome::Reconfigure) => {
+                        if let Some(gpu) = &mut self.gpu {
                             gpu.reconfigure();
-                            window.request_redraw();
                         }
-                        SurfaceFrameOutcome::Fatal(msg) => {
-                            log::error!("fatal GPU surface error: {msg}");
-                            self.fatal_error = Some(anyhow::anyhow!("fatal GPU surface error: {msg}"));
+                        window.request_redraw();
+                    }
+                    Some(SurfaceFrameOutcome::RecreateDevice(reason)) => {
+                        let now = now_ms();
+                        if !self.gpu_recovery.record_attempt(now) {
+                            log::error!("GPU device recovery exhausted after {reason}");
+                            self.gpu = None;
+                            self.fatal_error = Some(anyhow::anyhow!(
+                                "GPU device recovery exhausted after {reason}"
+                            ));
                             event_loop.exit();
+                            return;
+                        }
+                        // Drop the dead DX12 visual/swapchain/device cleanly before recreating.
+                        self.gpu = None;
+                        match GpuWindowState::new(
+                            window.clone(),
+                            self.transparent(),
+                            self.opts.asset_dir.clone(),
+                        ) {
+                            Ok(new_gpu) => {
+                                self.gpu = Some(new_gpu);
+                                self.gpu_retry_at = None;
+                                log::warn!("recreated GPU device after {reason}");
+                                self.dirty = true;
+                                window.request_redraw();
+                            }
+                            Err(err) => {
+                                log::warn!("GPU device recreate failed ({err}); retrying in 1s");
+                                self.gpu_retry_at =
+                                    Some(Timestamp(now + GPU_RECOVERY_BACKOFF_MS));
+                            }
                         }
                     }
                 }
@@ -818,8 +936,12 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let (request_redraw, wait_until) =
-            plan_control_flow(now_ms(), &mut self.next_wake, &mut self.dirty);
+        let (request_redraw, wait_until) = plan_control_flow(
+            now_ms(),
+            &mut self.next_wake,
+            &mut self.gpu_retry_at,
+            &mut self.dirty,
+        );
         if request_redraw {
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -851,25 +973,85 @@ mod tests {
     #[test]
     fn control_flow_clears_past_next_wake_without_zero_ms_spin() {
         let mut wake = Some(Timestamp(1000));
+        let mut gpu_retry = None;
         let mut dirty = false;
         // Expired wake triggers one redraw, clears next_wake, and returns Wait (None).
-        let (redraw, wait) = plan_control_flow(1050, &mut wake, &mut dirty);
+        let (redraw, wait) = plan_control_flow(1050, &mut wake, &mut gpu_retry, &mut dirty);
         assert!(redraw);
         assert!(wait.is_none());
         assert!(wake.is_none());
         assert!(!dirty);
 
         // Next idle iteration with no redraw stays in Wait.
-        let (redraw2, wait2) = plan_control_flow(1050, &mut wake, &mut dirty);
+        let (redraw2, wait2) = plan_control_flow(1050, &mut wake, &mut gpu_retry, &mut dirty);
         assert!(!redraw2);
         assert!(wait2.is_none());
 
         // Future wake preserves WaitUntil >= 1ms.
         let mut future_wake = Some(Timestamp(2000));
-        let (redraw3, wait3) = plan_control_flow(1500, &mut future_wake, &mut dirty);
+        let (redraw3, wait3) =
+            plan_control_flow(1500, &mut future_wake, &mut gpu_retry, &mut dirty);
         assert!(!redraw3);
         assert_eq!(wait3, Some(Duration::from_millis(500)));
         assert_eq!(future_wake, Some(Timestamp(2000)));
+    }
+
+    #[test]
+    fn control_flow_wakes_on_gpu_retry_at() {
+        let mut next_wake = Some(Timestamp(5000));
+        let mut gpu_retry = Some(Timestamp(2000));
+        let mut dirty = false;
+
+        let (redraw, wait) = plan_control_flow(1200, &mut next_wake, &mut gpu_retry, &mut dirty);
+        assert!(!redraw);
+        assert_eq!(wait, Some(Duration::from_millis(800)));
+        assert_eq!(gpu_retry, Some(Timestamp(2000)));
+
+        let (redraw2, wait2) =
+            plan_control_flow(2000, &mut next_wake, &mut gpu_retry, &mut dirty);
+        assert!(redraw2);
+        assert!(gpu_retry.is_none());
+        assert_eq!(wait2, Some(Duration::from_millis(3000)));
+        assert!(!dirty);
+    }
+
+    #[test]
+    fn gpu_recovery_tracker_allows_windowed_retries_and_fails_closed_within_60s() {
+        let mut tracker = GpuRecoveryTracker::default();
+        for i in 0..5 {
+            assert!(
+                tracker.record_attempt(10_000 + i * 1_000),
+                "attempt {i} within budget must succeed"
+            );
+        }
+        assert!(
+            !tracker.record_attempt(15_000),
+            "6th attempt within 60s must fail closed"
+        );
+        // Once old attempts expire (> 60_000ms), recovery is allowed again.
+        assert!(tracker.record_attempt(70_001));
+    }
+
+    #[test]
+    fn ansuz_icon_png_decodes_256x256_rgba_with_transparent_corner_and_opaque_center() {
+        let (rgba, width, height) =
+            decode_rgba_png(ANSUZ_ICON_PNG).expect("decode embedded Ansuz 256x256 PNG");
+        assert_eq!(width, 256);
+        assert_eq!(height, 256);
+        assert_eq!(rgba.len(), 256 * 256 * 4);
+        assert_eq!(rgba[3], 0, "corner (0,0) must remain transparent");
+
+        let center = (128 * 256 + 128) * 4;
+        let r = rgba[center];
+        let g = rgba[center + 1];
+        let b = rgba[center + 2];
+        let a = rgba[center + 3];
+        assert_eq!(a, 255, "center (128,128) must be opaque");
+        assert!(
+            r.max(g).max(b) > 80,
+            "center pixel ({r},{g},{b},{a}) must not be dark/blank"
+        );
+        assert!(load_ansuz_icon().is_some());
     }
 
     #[test]

@@ -65,6 +65,17 @@ pub fn choose_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     .unwrap_or_else(|| modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo))
 }
 
+const MAX_CONSECUTIVE_RECONFIGURES: u8 = 3;
+
+fn outcome_on_surface_lost_or_outdated(consecutive_reconfigures: &mut u8) -> SurfaceFrameOutcome {
+    *consecutive_reconfigures = consecutive_reconfigures.saturating_add(1);
+    if *consecutive_reconfigures >= MAX_CONSECUTIVE_RECONFIGURES {
+        SurfaceFrameOutcome::RecreateDevice("repeated surface lost/outdated")
+    } else {
+        SurfaceFrameOutcome::Reconfigure
+    }
+}
+
 pub struct GpuWindowState {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -73,6 +84,7 @@ pub struct GpuWindowState {
     pub renderer: SlugRenderer,
     pub transparent: bool,
     pub needs_configure: bool,
+    pub consecutive_reconfigures: u8,
 }
 
 fn create_surface_adapter_and_device(
@@ -216,6 +228,7 @@ impl GpuWindowState {
             renderer,
             transparent: surface_transparent,
             needs_configure: false,
+            consecutive_reconfigures: 0,
         })
     }
 
@@ -253,10 +266,10 @@ impl GpuWindowState {
                 return SurfaceFrameOutcome::Skipped;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                return SurfaceFrameOutcome::Reconfigure;
+                return outcome_on_surface_lost_or_outdated(&mut self.consecutive_reconfigures);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return SurfaceFrameOutcome::Fatal("wgpu surface validation failure");
+                return SurfaceFrameOutcome::RecreateDevice("wgpu surface validation failure");
             }
         };
         let view = frame
@@ -290,6 +303,7 @@ impl GpuWindowState {
         if suboptimal {
             SurfaceFrameOutcome::Reconfigure
         } else {
+            self.consecutive_reconfigures = 0;
             SurfaceFrameOutcome::Presented
         }
     }
@@ -300,7 +314,7 @@ pub enum SurfaceFrameOutcome {
     Presented,
     Skipped,
     Reconfigure,
-    Fatal(&'static str),
+    RecreateDevice(&'static str),
 }
 
 /// Render `commands` to an offscreen `Rgba8UnormSrgb` texture and read back RGBA8 bytes.
@@ -543,5 +557,33 @@ mod tests {
         assert!((surface_srgb_false.g - f64::from(0x1e) / 255.0).abs() < 1e-6);
         assert!((surface_srgb_false.b - f64::from(0x2e) / 255.0).abs() < 1e-6);
         assert!((surface_srgb_false.a - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn consecutive_surface_lost_or_outdated_escalates_to_recreate_device() {
+        let mut count = 0;
+        assert_eq!(
+            outcome_on_surface_lost_or_outdated(&mut count),
+            SurfaceFrameOutcome::Reconfigure
+        );
+        assert_eq!(count, 1);
+        assert_eq!(
+            outcome_on_surface_lost_or_outdated(&mut count),
+            SurfaceFrameOutcome::Reconfigure
+        );
+        assert_eq!(count, 2);
+        assert_eq!(
+            outcome_on_surface_lost_or_outdated(&mut count),
+            SurfaceFrameOutcome::RecreateDevice("repeated surface lost/outdated")
+        );
+        assert_eq!(count, 3);
+
+        // Reset on Presented restores Reconfigure path.
+        count = 0;
+        assert_eq!(
+            outcome_on_surface_lost_or_outdated(&mut count),
+            SurfaceFrameOutcome::Reconfigure
+        );
+        assert_eq!(count, 1);
     }
 }

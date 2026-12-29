@@ -26,13 +26,13 @@ cp "Resources/Fonts/UbuntuSans[wdth,wght].ttf" packages/thing-web/assets/font.tt
 
 ## 2. Nginx `$host` Log Format Snippet
 
-`yggdrasil-dash` auto-detects both standard `combined` and leading-`$host` combined lines.
-However, under standard `combined` (no leading `$host`), vhost falls back to `"(default)"` and
-**`ForgeWidget` reports `0 reqs`** even for live `/forge/...` traffic until nginx switches its
-`access_log` from `combined` to `vhost_combined`.
-To attribute traffic per vhost (`erycina.org`, `rtd.gamecult.org`, `eureka.gamecult.org`, etc.),
-add this 3-line `log_format` to `/etc/nginx/nginx.conf` and reference `vhost_combined` in your
-`access_log` directive, then `sudo nginx -t && sudo systemctl reload nginx`:
+`yggdrasil-dash` auto-detects both standard `combined` and leading-`$host` `vhost_combined` lines.
+Under standard `combined` (no leading `$host`), vhost falls back to `"(default)"` and `forge_subpath`
+still matches `/forge/...` requests cleanly so `ForgeWidget` stays accurate out of the box.
+Switching nginx's `access_log` from `combined` to `vhost_combined` is optional when you want
+per-vhost attribution (`erycina.org`, `rtd.gamecult.org`, `eureka.gamecult.org`, etc.); add this
+3-line `log_format` to `/etc/nginx/nginx.conf`, reference `vhost_combined` in your `access_log`
+directive, then `sudo nginx -t && sudo systemctl reload nginx`:
 
 ```nginx
 log_format vhost_combined '$host $remote_addr - $remote_user [$time_local] '
@@ -102,9 +102,9 @@ Type=simple
 User=ygg-dash
 Group=ygg-dash
 SupplementaryGroups=adm
-ExecStart=/usr/local/bin/yggdrasil-dash \
+ExecStart=/opt/gamecult/yggdrasil-dash/current/yggdrasil-dash \
   --bind 10.77.0.1:18890 \
-  --web-root /opt/thing/packages/thing-web \
+  --web-root /opt/gamecult/yggdrasil-dash/web \
   --nginx-log /var/log/nginx/access.log \
   --geoip-country /var/lib/yggdrasil-dash/geoip/dbip-country-lite.mmdb \
   --geoip-asn /var/lib/yggdrasil-dash/geoip/dbip-asn-lite.mmdb \
@@ -117,7 +117,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadOnlyPaths=/opt/thing/packages/thing-web /var/log/nginx /var/lib/yggdrasil-dash/geoip /var/lib/mind-heartbeat /var/lib/gamecult/idunn-projection
+ReadOnlyPaths=/opt/gamecult/yggdrasil-dash/web /var/log/nginx /var/lib/yggdrasil-dash/geoip /var/lib/mind-heartbeat /var/lib/gamecult/idunn-projection
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 LockPersonality=yes
@@ -136,6 +136,6 @@ ss -tlnp | grep 18890
 # Health check over WireGuard:
 curl -fsS http://10.77.0.1:18890/healthz
 
-# Connect native desktop host alongside browser http://10.77.0.1:18890/:
-thing-native --url ws://10.77.0.1:18890/ws
+# Connect native desktop host (Ansuz widget) alongside browser http://10.77.0.1:18890/:
+thing-native --url ws://10.77.0.1:18890/ws --widget --acrylic --width 1280 --height 760 --title Ansuz
 ```

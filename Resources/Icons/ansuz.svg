@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Deep obsidian-indigo glass squircle -->
+    <linearGradient id="bg" x1="20" y1="14" x2="236" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e2747"/>
+      <stop offset="50%" stop-color="#101425"/>
+      <stop offset="100%" stop-color="#080b15"/>
+    </linearGradient>
+
+    <!-- Luminous atmospheric aura behind the rune -->
+    <radialGradient id="aura" cx="128" cy="118" r="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5cc2ff" stop-opacity="0.38"/>
+      <stop offset="46%" stop-color="#5d74ff" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#080b15" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Outer metallic glass rim -->
+    <linearGradient id="rim" x1="26" y1="18" x2="230" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b4d4ff" stop-opacity="0.62"/>
+      <stop offset="45%" stop-color="#5e76b8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#89adff" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <!-- Unified Ansuz silhouette base gradient (starlight-ice to astral indigo) -->
+    <linearGradient id="rune-base" x1="86" y1="34" x2="184" y2="222" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2f9ff"/>
+      <stop offset="32%" stop-color="#9ad9ff"/>
+      <stop offset="72%" stop-color="#6194ff"/>
+      <stop offset="100%" stop-color="#7c6cff"/>
+    </linearGradient>
+
+    <!-- Lit top/left bevel facet -->
+    <linearGradient id="facet-lit" x1="86" y1="34" x2="160" y2="218" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.62"/>
+      <stop offset="55%" stop-color="#c4ecff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#9ac2ff" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Shaded right/bottom bevel facet -->
+    <linearGradient id="facet-shade" x1="110" y1="70" x2="186" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c53b8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#1f286e" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="10" y="10" width="236" height="236" rx="54" ry="54" fill="url(#bg)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" ry="54" fill="url(#aura)"/>
+
+  <!-- Crisp outer glass border + delicate inner runic hairline -->
+  <rect x="11.5" y="11.5" width="233" height="233" rx="52.5" ry="52.5"
+        fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <rect x="22" y="22" width="212" height="212" rx="43" ry="43"
+        fill="none" stroke="#8aa8f0" stroke-opacity="0.13" stroke-width="1.5"/>
+
+  <!-- Single unified Elder Futhark Ansuz (ᚨ) silhouette path:
+       - Top chisel spearhead flows seamlessly into the upper descending branch
+       - Parallel lower descending branch with matching angled spear-cut tip
+       - Clean geometric proportions readable from 16px to 256px -->
+  <g filter="url(#glow)" opacity="0.58">
+    <path d="M 88 48
+             L 103 32
+             L 188 86
+             L 175 109
+             L 116 72
+             L 116 104
+             L 184 147
+             L 171 170
+             L 116 135
+             L 116 208
+             L 102 224
+             L 88 208 Z"
+          fill="#58b8ff"/>
+  </g>
+
+  <!-- Main unified Ansuz rune body -->
+  <path d="M 88 48
+           L 103 32
+           L 188 86
+           L 175 109
+           L 116 72
+           L 116 104
+           L 184 147
+           L 171 170
+           L 116 135
+           L 116 208
+           L 102 224
+           L 88 208 Z"
+        fill="url(#rune-base)"/>
+
+  <!-- Sculpted crystal facets (follow exact unified ridge lines, zero overlapping seams) -->
+  <!-- Left lit stave facet -->
+  <polygon points="88,48 103,32 102,224 88,208" fill="url(#facet-lit)"/>
+  <!-- Upper branch top lit facet -->
+  <polygon points="103,32 188,86 181.5,97.5 102,48" fill="url(#facet-lit)"/>
+  <!-- Lower branch top lit facet -->
+  <polygon points="102,95 116,104 184,147 177.5,158.5 102,111" fill="url(#facet-lit)"/>
+  <!-- Right/lower shaded bevels -->
+  <polygon points="102,48 181.5,97.5 175,109 116,72 116,104 102,95" fill="url(#facet-shade)"/>
+  <polygon points="102,111 177.5,158.5 171,170 116,135 116,208 102,224" fill="url(#facet-shade)"/>
+
+  <!-- Razor-thin bright ridge highlight along the main chisel crest -->
+  <polyline points="103,33 102,223" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="1.25"/>
+  <polyline points="103,33 187,86.5" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.25"/>
+</svg>

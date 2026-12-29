@@ -671,7 +671,7 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
         "expected all 6 cards restored after Show"
     );
 
-    // Narrow viewport (640x700) activates vertical scroll cleanly with non-overlapping thumb.
+    // Narrow viewport (640x700) activates vertical scroll cleanly with flush right-edge overlay thumb.
     let mut px_measure = PixelMeasure::new();
     px_measure
         .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
@@ -684,6 +684,42 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     for bytes in provider.snapshot_frames().unwrap() {
         apply_ws_frame(&mut narrow_store, &mut narrow_core, &bytes);
     }
+
+    let limits = thing_core::resolve::Limits::default();
+    let narrow_resolved = thing_core::resolve::resolve(provider.surface_document(), &narrow_store, &limits)
+        .tree
+        .expect("resolve narrow surface");
+    let mut narrow_binder = thing_core::bind::Binder::new(limits);
+    let mut narrow_ledger = thing_core::port::Ledger::new();
+    narrow_binder.bind(narrow_resolved, &mut narrow_store, &mut narrow_ledger);
+    let narrow_bound = narrow_binder
+        .tree(&provider.surface_key())
+        .expect("bound narrow")
+        .clone();
+    let mut narrow_layout_measure = PixelMeasure::new();
+    narrow_layout_measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled font");
+    let narrow_laid = thing_core::layout::layout(
+        &narrow_bound,
+        &thing_core::layout::LayoutFrame {
+            viewport: (640.0, 700.0),
+            scale: 1.0,
+            metrics: Metrics::Pixels,
+        },
+        &mut narrow_layout_measure,
+    )
+    .expect("narrow layout");
+    let narrow_max_scroll = narrow_laid
+        .nodes
+        .iter()
+        .filter_map(|n| n.max_scroll.map(|m| m.1))
+        .fold(0.0_f32, f32::max);
+    assert!(
+        narrow_max_scroll > 0.0,
+        "expected vertical max_scroll > 0 on narrow 640x700 viewport"
+    );
+
     let narrow_out = narrow_core.frame(
         FrameInput {
             now: Timestamp(1_735_416_000_000),
@@ -716,12 +752,21 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
         "expected 1 vertical scrollbar thumb on narrow 640x700 viewport, got {thumbs:?}"
     );
     let thumb = thumbs[0];
-    for card in &narrow_cards {
-        assert!(
-            card.x + card.w <= thumb.x - 0.5 || thumb.x + thumb.w <= card.x,
-            "scrollbar thumb {thumb:?} overlaps card {card:?} at 640x700"
-        );
-    }
+    let narrow_max_card_x1 = narrow_cards
+        .iter()
+        .map(|c| c.x + c.w)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        thumb.x >= 0.0
+            && thumb.x + thumb.w <= 640.0 + 0.5
+            && thumb.y >= 0.0
+            && thumb.y + thumb.h <= 700.0 + 0.5,
+        "scrollbar thumb {thumb:?} outside 640x700 viewport"
+    );
+    assert!(
+        (thumb.x + thumb.w - narrow_max_card_x1).abs() <= 1.0,
+        "expected overlay scrollbar thumb {thumb:?} flush at bento right edge ({narrow_max_card_x1})"
+    );
 }
 
 #[test]
@@ -859,6 +904,38 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
         let (card_rects, visible_runs) =
             assert_zero_text_overlap(&out, vp, true, "canonical-5x3");
         assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
+
+        // Flush alignment between top header bar and bento card outer edges (zero right-edge gap).
+        let header_rect = out
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                RenderCommand::StrokeRect { rect, .. }
+                    if rect.y <= 20.0 && rect.w >= vp.0 * 0.5 && rect.h >= 24.0 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("top header bar rect");
+        let min_card_x0 = card_rects
+            .iter()
+            .map(|c| c.x)
+            .fold(f32::INFINITY, f32::min);
+        let max_card_x1 = card_rects
+            .iter()
+            .map(|c| c.x + c.w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let header_x0 = header_rect.x;
+        let header_x1 = header_rect.x + header_rect.w;
+        assert!(
+            (header_x0 - min_card_x0).abs() <= 1.0,
+            "left edge mismatch at {vp:?}: header_x0={header_x0} vs min_card_x0={min_card_x0}"
+        );
+        assert!(
+            (header_x1 - max_card_x1).abs() <= 1.0,
+            "right edge mismatch at {vp:?}: header_x1={header_x1} vs max_card_x1={max_card_x1}"
+        );
 
         // Verify exact 5x3 hole-free canonical packing geometry at 1280x760.
         if vp == (1280.0, 760.0) {
