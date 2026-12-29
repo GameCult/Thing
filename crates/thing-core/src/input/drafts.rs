@@ -150,6 +150,11 @@ impl Drafts {
         self.rows.retain(|(held, node), _| held != surface || live.contains(node));
     }
 
+    /// Drop all drafts and edit buffers across every surface.
+    pub fn clear(&mut self) {
+        self.rows.clear();
+    }
+
     /// Drop `Edit` (and its history) on any row of `surface` where `keep(node)` is false (e.g. a
     /// node whose kind changed away from `TextInput`), removing the row if no draft value remains.
     pub(crate) fn retain_edits(&mut self, surface: &str, mut keep: impl FnMut(&NodeId) -> bool) {

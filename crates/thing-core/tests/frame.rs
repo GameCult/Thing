@@ -5,9 +5,9 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Metrics, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger, StateValue};
-use thing_core::render::{RenderCommand, RenderInput, ScrollOffsets, Session, render};
+use thing_core::render::{FillPaint, RenderInput, RenderIr, RenderOp, ScrollOffsets, Session, TextRunRef, render};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -50,8 +50,8 @@ fn world(fixture: Fixture) -> MemState {
     state
 }
 
-/// The commands of the stages composed by hand, as tests/render.rs composes them.
-fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), scale: f32, metrics: Metrics) -> Vec<RenderCommand> {
+/// The IR of the stages composed by hand, as tests/render.rs composes them.
+fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), scale: f32, metrics: Metrics) -> RenderIr {
     let limits = Limits::default();
     let tree = resolve(document, state, &limits).tree.expect("resolves");
     let mut binder = Binder::new(limits);
@@ -62,7 +62,7 @@ fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32)
     let scroll = ScrollOffsets::default();
     let theme = Theme::std();
     let input = RenderInput { scale, metrics, viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
-    render(bound, &laid, &input, &mut measure(metrics)).commands
+    render(bound, &laid, &input, &mut measure(metrics)).ir
 }
 
 fn inline(version: i64, root: Node) -> SurfaceDocument {
@@ -104,8 +104,8 @@ fn pipeline_equals_the_stages() {
     show(&mut one, &cells);
     let output = run(&mut one, &mut state, input((100.0, 37.0), 1.0));
     let expected = staged(&cells, &mut world(Fixture::F01SwarmDashboard), (100.0, 37.0), 1.0, Metrics::Cells);
-    assert!(!expected.is_empty());
-    assert_eq!(output.commands, expected);
+    assert!(!expected.ops.is_empty());
+    assert_eq!(output.ir, expected);
     assert_eq!(output.next_wake, None);
 
     let list = Fixture::F06ScrollList.load().surfaces.remove(0);
@@ -114,8 +114,8 @@ fn pipeline_equals_the_stages() {
     show(&mut two, &list);
     let output = run(&mut two, &mut state, input((800.0, 600.0), 1.5));
     let expected = staged(&list, &mut world(Fixture::F06ScrollList), (800.0, 600.0), 1.5, Metrics::Pixels);
-    assert!(!expected.is_empty());
-    assert_eq!(output.commands, expected);
+    assert!(!expected.ops.is_empty());
+    assert_eq!(output.ir, expected);
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn an_idle_frame_draws_the_same_and_drains_once() {
     assert_eq!(count(&state, |call| *call == Call::Drain), 1);
     let before = state.calls().len();
     let second = run(&mut core, &mut state, input((100.0, 37.0), 1.0));
-    assert_eq!(second.commands, first.commands);
+    assert_eq!(second.ir, first.ir);
     assert_eq!(state.calls()[before..], [Call::Drain]);
 }
 
@@ -139,7 +139,7 @@ fn show_holds_the_interest_before_it_reads_and_draws_when_published() {
     let mut core = fresh(Metrics::Cells);
     show(&mut core, &document);
     let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
-    assert_eq!(output.commands, vec![]);
+    assert_eq!(output.ir, RenderIr::default());
     assert_eq!(output.diagnostics, vec![]);
     let address = surface_address(&document);
     let calls = state.calls();
@@ -149,8 +149,8 @@ fn show_holds_the_interest_before_it_reads_and_draws_when_published() {
 
     state.put(&document.provider_id, &document);
     let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
-    assert_eq!(output.commands, staged(&document, &mut MemState::new(), (40.0, 5.0), 1.0, Metrics::Cells));
-    assert!(!output.commands.is_empty());
+    assert_eq!(output.ir, staged(&document, &mut MemState::new(), (40.0, 5.0), 1.0, Metrics::Cells));
+    assert!(!output.ir.ops.is_empty());
 }
 
 #[test]
@@ -163,30 +163,30 @@ fn a_republish_replaces_the_picture_and_a_delete_empties_it() {
     show(&mut core, &v1);
     let at = (40.0, 5.0);
     let first = run(&mut core, &mut state, input(at, 1.0));
-    assert_eq!(first.commands, staged(&v1, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_eq!(first.ir, staged(&v1, &mut MemState::new(), at, 1.0, Metrics::Cells));
 
     state.put(&v2.provider_id, &v2);
     let second = run(&mut core, &mut state, input(at, 1.0));
-    assert_eq!(second.commands, staged(&v2, &mut MemState::new(), at, 1.0, Metrics::Cells));
-    assert_ne!(second.commands, first.commands);
+    assert_eq!(second.ir, staged(&v2, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_ne!(second.ir, first.ir);
     assert_eq!(codes(&second), vec![]);
 
     // The same record delivered again is not news.
     state.put(&v2.provider_id, &v2);
     let again = run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(codes(&again), vec![]);
-    assert_eq!(again.commands, second.commands);
+    assert_eq!(again.ir, second.ir);
 
     // A different document at the held version is refused and the held one stays.
     let other = say(2, "impostor");
     state.put(&other.provider_id, &other);
     let stale = run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(codes(&stale), vec![Code::StaleVersionIgnored]);
-    assert_eq!(stale.commands, second.commands);
+    assert_eq!(stale.ir, second.ir);
 
     state.delete(&surface_address(&v2));
     let gone = run(&mut core, &mut state, input(at, 1.0));
-    assert_eq!(gone.commands, vec![]);
+    assert_eq!(gone.ir, RenderIr::default());
 }
 
 #[test]
@@ -203,8 +203,8 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     let after = run(&mut core, &mut state, input(at, 1.0));
     let mut moved = world(Fixture::F01SwarmDashboard);
     moved.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
-    assert_eq!(after.commands, staged(&document, &mut moved, at, 1.0, Metrics::Cells));
-    assert_ne!(after.commands, before.commands);
+    assert_eq!(after.ir, staged(&document, &mut moved, at, 1.0, Metrics::Cells));
+    assert_ne!(after.ir, before.ir);
 
     // f09: the surface is published first and its composition after.
     let stack = Fixture::F09CompositionStack.load();
@@ -226,8 +226,8 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     for (key, record) in state::swarm_records() {
         full.put_state(&ProviderId::new("provider.stack"), key, &record);
     }
-    assert_eq!(resolved.commands, staged(&surface, &mut full, at, 1.0, Metrics::Cells));
-    assert_ne!(resolved.commands, placeholder.commands);
+    assert_eq!(resolved.ir, staged(&surface, &mut full, at, 1.0, Metrics::Cells));
+    assert_ne!(resolved.ir, placeholder.ir);
 }
 
 #[test]
@@ -238,12 +238,12 @@ fn no_room_draws_nothing_without_a_diagnostic_and_the_next_frame_draws_again() {
     let mut core = fresh(Metrics::Cells);
     show(&mut core, &document);
     let first = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
-    assert!(!first.commands.is_empty());
+    assert!(!first.ir.ops.is_empty());
     let cramped = run(&mut core, &mut state, input((0.0, 37.0), 1.0));
-    assert_eq!(cramped.commands, vec![]);
+    assert_eq!(cramped.ir, RenderIr::default());
     assert_eq!(cramped.diagnostics, vec![]);
     let again = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
-    assert_eq!(again.commands, first.commands);
+    assert_eq!(again.ir, first.ir);
 }
 
 #[test]
@@ -266,10 +266,10 @@ fn a_layout_past_the_precision_bound_keeps_the_last_good_frame() {
     let mut core = fresh(Metrics::Pixels);
     show(&mut core, &good);
     let first = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
-    assert!(!first.commands.is_empty());
+    assert!(!first.ir.ops.is_empty());
     state.put(&wide.provider_id, &wide);
     let refused = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
-    assert_eq!(refused.commands, first.commands);
+    assert_eq!(refused.ir, first.ir);
     assert_eq!(codes(&refused), vec![Code::LayoutOutOfRange]);
 }
 
@@ -325,8 +325,8 @@ fn showing_another_surface_releases_the_first() {
     show(&mut core, &b);
     let second = run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(count(&state, |call| matches!(call, Call::Unsubscribe(_))), 1);
-    assert_eq!(second.commands, staged(&b, &mut MemState::new(), at, 1.0, Metrics::Cells));
-    assert_ne!(second.commands, first.commands);
+    assert_eq!(second.ir, staged(&b, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_ne!(second.ir, first.ir);
 }
 
 /// A random box tree: sizes from a hostile list (zero, negative, NaN, past the bound), scroll and
@@ -427,7 +427,7 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     run(&mut one, &mut state, input((f32::NAN, 600.0), 1.0));
     state.put(&good.provider_id, &wide(2));
     let held = run(&mut one, &mut state, input(at, 1.0));
-    assert_eq!(held.commands, first.commands);
+    assert_eq!(held.ir, first.ir);
     assert_eq!(codes(&held), vec![Code::LayoutOutOfRange]);
 
     // Cleared by a delete: what comes after has no frame to fall back on.
@@ -437,17 +437,17 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     show(&mut two, &good);
     run(&mut two, &mut state, input(at, 1.0));
     state.delete(&surface_address(&good));
-    assert_eq!(run(&mut two, &mut state, input(at, 1.0)).commands, vec![]);
+    assert_eq!(run(&mut two, &mut state, input(at, 1.0)).ir, RenderIr::default());
     // The tombstone keeps the version: the same document again, and a different one at it, change nothing shown.
     state.put(&good.provider_id, &good);
     let replay = run(&mut two, &mut state, input(at, 1.0));
-    assert_eq!((codes(&replay), replay.commands), (vec![], vec![]));
+    assert_eq!((codes(&replay), replay.ir), (vec![], RenderIr::default()));
     state.put(&good.provider_id, &say(1, "other"));
     let refused = run(&mut two, &mut state, input(at, 1.0));
-    assert_eq!((codes(&refused), refused.commands), (vec![Code::StaleVersionIgnored], vec![]));
+    assert_eq!((codes(&refused), refused.ir), (vec![Code::StaleVersionIgnored], RenderIr::default()));
     state.put(&good.provider_id, &wide(2));
     let out = run(&mut two, &mut state, input(at, 1.0));
-    assert_eq!((codes(&out), out.commands), (vec![Code::LayoutOutOfRange], vec![]));
+    assert_eq!((codes(&out), out.ir), (vec![Code::LayoutOutOfRange], RenderIr::default()));
 
     // Cleared by a switch.
     let other = {
@@ -463,7 +463,7 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     run(&mut three, &mut state, input(at, 1.0));
     show(&mut three, &other);
     let switched = run(&mut three, &mut state, input(at, 1.0));
-    assert_eq!((codes(&switched), switched.commands), (vec![Code::LayoutOutOfRange], vec![]));
+    assert_eq!((codes(&switched), switched.ir), (vec![Code::LayoutOutOfRange], RenderIr::default()));
 }
 
 #[test]
@@ -522,18 +522,18 @@ fn clear_surface_drops_shown_interest_and_last_frame() {
 
     show(&mut core, &doc);
     let first = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
-    assert!(!first.commands.is_empty());
+    assert!(!first.ir.ops.is_empty());
 
     core.clear_surface();
     let cleared = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
-    assert!(cleared.commands.is_empty());
+    assert!(cleared.ir.ops.is_empty());
     assert_eq!(core.host_hints(Some((10.0, 10.0))), HostHints::default());
 
     // Subsequent updates to the cleared surface no longer trigger reads.
     state.put(&doc.provider_id, &say(2, "updated"));
     let before = state.calls().len();
     let idle = run(&mut core, &mut state, input((200.0, 120.0), 1.0));
-    assert!(idle.commands.is_empty());
+    assert!(idle.ir.ops.is_empty());
     assert_eq!(state.calls()[before..], [Call::Drain]);
 }
 
@@ -549,9 +549,10 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         format: None,
     });
     let painted = Paint {
-        background: Some(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 })),
+        background: Some(solid(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 }))),
         border: None,
-        radius: 0.0,
+        radii: radii(0.0),
+        shadow: None,
     };
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(400.0) };
@@ -626,6 +627,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 wrap: false,
                 max_lines: None,
                 selectable: true,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             }),
             Node::Text(TextNode {
                 common: common("plain-text"),
@@ -634,6 +638,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 wrap: false,
                 max_lines: None,
                 selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
             }),
             sized_box(
                 "scroller-fit",
@@ -710,28 +717,31 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     };
     let first = run(&mut core, &mut state, pre);
 
-    // Extract laid rects directly from rendered FillRect/StrokeRect/Text commands.
+    // Extract laid rects directly from rendered FillRect/StrokeRect/Text ops.
     let fills: Vec<_> = first
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            RenderOp::FillRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .collect();
     let strokes: Vec<_> = first
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .collect();
     let texts: Vec<_> = first
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { origin, .. } => Some(*origin),
+            RenderOp::Text { origin, .. } => Some(*origin),
             _ => None,
         })
         .collect();
@@ -746,10 +756,11 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     let sel_text_origin = texts[texts.len() - 2];
     let plain_text_origin = texts[texts.len() - 1];
     let emb_rect = first
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::Embed { rect, .. } => Some(*rect),
+            RenderOp::Embed { rect, .. } => Some(*rect),
             _ => None,
         })
         .expect("embed command");
@@ -948,10 +959,11 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     );
     let sel_color = Theme::std().color("thing.selection").unwrap();
     let row0 = session_out
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == sel_color => Some(*rect),
             _ => None,
         })
         .expect("highlighted session row");
@@ -977,11 +989,12 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         FrameInput { now: Timestamp(10), viewport: (400.0, 400.0), scale: 1.0, events: vec![InputEvent::PointerCancel] },
     );
     let modal_btn = modal_out
-        .commands
+        .ir
+        .ops
         .iter()
         .rev()
         .find_map(|c| match c {
-            RenderCommand::FillRect { rect, .. } => Some(*rect),
+            RenderOp::FillRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .expect("modal button fill");
@@ -1018,8 +1031,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
 fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     let border_paint = |width: f64| Paint {
         background: None,
-        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 }), width }),
-        radius: 0.0,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 })), width }),
+        radii: radii(0.0),
+        shadow: None,
     };
     let series_addr = Address {
         provider: ProviderId::new(PROVIDER),
@@ -1140,28 +1154,32 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     let out = run(&mut core, &mut state, input((400.0, 500.0), 1.0));
 
     let img_rect = out
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::Image { rect, .. } => Some(*rect),
+            RenderOp::Image { rect, .. } => Some(*rect),
             _ => None,
         })
         .expect("image command");
     let poly_pt = out
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::Polyline { points, .. } => {
+            RenderOp::Polyline { points, .. } => {
+                let points = out.ir.points(*points).unwrap();
                 Some(((points[0].0 + points[1].0) * 0.5, (points[0].1 + points[1].1) * 0.5))
             }
             _ => None,
         })
         .expect("plot polyline");
     let strokes: Vec<_> = out
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .collect();
@@ -1265,10 +1283,11 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     );
     let sel_color = Theme::std().color("thing.selection").unwrap();
     let row0 = sel_open
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::FillRect { rect, color, .. } if *color == sel_color => Some(*rect),
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == sel_color => Some(*rect),
             _ => None,
         })
         .expect("session row");
@@ -1328,12 +1347,13 @@ fn host_hints_reset_on_frame_error_and_recover() {
     show(&mut core, &doc);
 
     let first = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
-    assert!(!first.commands.is_empty());
+    assert!(!first.ir.ops.is_empty());
     let btn_rect = first
-        .commands
+        .ir
+        .ops
         .iter()
         .find_map(|c| match c {
-            RenderCommand::StrokeRect { rect, .. } => Some(*rect),
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .expect("modal button stroke");
@@ -1346,14 +1366,14 @@ fn host_hints_reset_on_frame_error_and_recover() {
     // Every LayoutError::Frame case draws 0 commands and resets host_hints to default.
     for (viewport, scale) in [((0.0, 300.0), 1.0), ((400.0, 0.0), 1.0), ((400.0, 300.0), 0.0), ((400.0, 300.0), 2048.0)] {
         let out = run(&mut core, &mut state, input(viewport, scale));
-        assert!(out.commands.is_empty());
+        assert!(out.ir.ops.is_empty());
         assert_eq!(core.host_hints(None), HostHints::default());
         assert_eq!(core.host_hints(Some(btn_pt)), HostHints::default());
     }
 
     // Valid viewport restores commands and hints cleanly.
     let recovered = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
-    assert_eq!(recovered.commands, first.commands);
+    assert_eq!(recovered.ir, first.ir);
     assert_eq!(
         core.host_hints(Some(btn_pt)),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
@@ -1361,7 +1381,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
 
     // Frame error followed by LayoutOutOfRange falls back to drawing the last good frame and keeps matching hints.
     let err_out = run(&mut core, &mut state, input((0.0, 300.0), 1.0));
-    assert!(err_out.commands.is_empty());
+    assert!(err_out.ir.ops.is_empty());
     assert_eq!(core.host_hints(Some(btn_pt)), HostHints::default());
 
     let mut huge_doc = wide(2);
@@ -1372,10 +1392,795 @@ fn host_hints_reset_on_frame_error_and_recover() {
     }
     state.put(&doc.provider_id, &huge_doc);
     let fallback = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
-    assert_eq!(fallback.commands, first.commands);
+    assert_eq!(fallback.ir, first.ir);
     assert_eq!(codes(&fallback), vec![Code::LayoutOutOfRange]);
     assert_eq!(
         core.host_hints(Some(btn_pt)),
         HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
     );
+}
+
+#[test]
+fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghost_session_hits() {
+    let modal_flag = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+            key: RecordKey::new("modal"),
+        }),
+        member: path(&["Open"]),
+        format: None,
+    });
+    let flag_addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
+        key: RecordKey::new("modal"),
+    };
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(400.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
+
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("blur"),
+        version: ver(1),
+        title: "blur".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![
+                Node::Select(SelectNode {
+                    common: common("sel"),
+                    options: OptionList::Literal(LiteralOptions {
+                        options: vec![
+                            SelectOption { value: "a".into(), label: "Alpha".into() },
+                            SelectOption { value: "b".into(), label: "Beta".into() },
+                            SelectOption { value: "c".into(), label: "Gamma".into() },
+                        ],
+                    }),
+                    value: record_bind(path(&["Choice"]), None),
+                    on_change: command("pick"),
+                }),
+                sized_box(
+                    "under-scroll",
+                    160.0,
+                    32.0,
+                    plain_paint(),
+                    Overflow::Scroll,
+                    vec![
+                        Node::Button(ButtonNode {
+                            common: common("under-btn"),
+                            content: vec![text("under-btn-txt", "Under")],
+                            on_activate: command("under"),
+                            enabled: lit_bool(true),
+                        }),
+                        sized_box("under-spacer", 160.0, 120.0, plain_paint(), Overflow::Visible, vec![]),
+                    ],
+                ),
+                Node::Slider(SliderNode {
+                    common: common("sld"),
+                    min: 0.0,
+                    max: 10.0,
+                    step: 1.0,
+                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    commit: command("slide"),
+                }),
+                Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("abc"),
+                    multiline: false,
+                    submit: command("submit"),
+                }),
+                Node::Button(ButtonNode {
+                    common: common("opener"),
+                    content: vec![text("opener-txt", "Open")],
+                    on_activate: command("open"),
+                    enabled: lit_bool(true),
+                }),
+                Node::Overlay(OverlayNode {
+                    common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
+                    anchor: Anchor::Viewport,
+                    modal: true,
+                    dismiss: command("dismiss"),
+                    children: vec![Node::Button(ButtonNode {
+                        common: common("modal-btn"),
+                        content: vec![text("modal-btn-txt", "ModalBtn")],
+                        on_activate: command("modal_cmd"),
+                        enabled: lit_bool(true),
+                    })],
+                }),
+            ],
+        }),
+        commands: vec!["pick", "under", "slide", "submit", "open", "dismiss", "modal_cmd"]
+            .into_iter()
+            .map(|id| CommandDecl {
+                id: CommandId::new(id),
+                payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                captures: vec![nid("ti"), nid("sld")],
+                confirm: None,
+            })
+            .collect(),
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+
+    let first = run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    let strokes: Vec<_> = first
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| match c {
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let fills: Vec<_> = first
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| match c {
+            RenderOp::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    // strokes: [0]=sel, [1]=under-btn, [2]=ti, [3]=opener
+    let sel_rect = strokes[0];
+    let under_btn_rect = strokes[1];
+    let ti_rect = strokes[2];
+    let opener_rect = strokes[3];
+    // sld track is fills[0] (root/scroll/spacer are plain_paint), knob is fills[1]
+    let sld_rect = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    // 1. Open Select overlay over under-scroll / under-btn, then clear_focus() -> zero ghost overlay hits.
+    let opened = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sel_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(sel_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let sel_color = Theme::std().color("thing.selection").unwrap();
+    let row0 = opened
+        .ir
+        .ops
+        .iter()
+        .find_map(|c| match c {
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(color), .. } if *color == sel_color => Some(*rect),
+            _ => None,
+        })
+        .expect("session row0");
+    let row_pt = mid(under_btn_rect);
+    assert!(row_pt.0 >= row0.x && row_pt.0 < row0.x + row0.w);
+    assert_eq!(
+        core.host_hints(Some(row_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: true, cursor_shape: CursorShape::Pointer }
+    );
+
+    core.clear_focus();
+    // Immediately before next frame(): ghost overlay is ignored, wants_keyboard is false, and host_hints sees under-btn.
+    assert_eq!(
+        core.host_hints(Some(row_pt)),
+        HostHints { wants_pointer: true, wants_keyboard: false, cursor_shape: CursorShape::Pointer }
+    );
+    // Clicking row_pt on the next frame activates "under" (not "pick"), and wheel scrolls "under-scroll" (not ghost overlay).
+    let after_blur = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Wheel { at: row_pt, delta: (0.0, 20.0), unit: WheelUnit::Units, modifiers: Modifiers::default() },
+                InputEvent::PointerDown { at: row_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: row_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(after_blur.outbound.len(), 1);
+    assert_eq!(after_blur.outbound[0].command, CommandId::new("under"));
+    let scrolled_under_btn = after_blur
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| match c {
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    assert!(scrolled_under_btn.y < under_btn_rect.y, "wheel must scroll underlying scroller");
+
+    // 2. Slider drag + clear_focus() restores prior value and cancels commit.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    core.clear_focus();
+    let sld_up = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(sld_up.outbound.is_empty());
+    let restored_knob = sld_up
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| match c {
+            RenderOp::FillRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    assert!((restored_knob.x - fills[1].x).abs() < 1e-3);
+
+    // 3. IME compose + clear_focus() ends compose without committing preedit.
+    let focused_ti = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Compose { text: "pre".into(), cursor: Some((0, 3)) },
+            ],
+        },
+    );
+    assert!(focused_ti.ime.is_some());
+    assert!(core.host_hints(None).wants_keyboard);
+    core.clear_focus();
+    assert!(!core.host_hints(None).wants_keyboard);
+    let after_compose_blur = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::Text("X".into())],
+        },
+    );
+    assert!(after_compose_blur.ime.is_none());
+    let texts: Vec<_> = after_compose_blur
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| match c {
+            RenderOp::Text { run: TextRunRef::Glyphs { glyphs, .. }, .. } => Some(after_compose_blur.ir.glyphs(*glyphs).unwrap().len()),
+            _ => None,
+        })
+        .collect();
+    // "abc" has 3 glyphs (not "abcpre" or "abcX").
+    assert!(texts.contains(&3));
+
+    // 4. Modal trap preserved across clear_focus() + wants_keyboard true with modal + opener restored on close.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(opener_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerCancel,
+            ],
+        },
+    );
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
+    run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    assert!(core.host_hints(None).wants_keyboard);
+
+    core.clear_focus();
+    // Modal floor > 0 keeps wants_keyboard true even while focus is cleared.
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Closing modal restores saved opener focus.
+    state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    run(&mut core, &mut state, input((400.0, 400.0), 1.0));
+    let activate_opener = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (400.0, 400.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false }],
+        },
+    );
+    assert_eq!(activate_opener.outbound.len(), 1);
+    assert_eq!(activate_opener.outbound[0].command, CommandId::new("open"));
+}
+
+#[test]
+fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection() {
+    let make_doc = |label: &str| {
+        let mut root_style = style();
+        root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+        root_style.margin = edges(px(0.0));
+        root_style.padding = edges(px(0.0));
+        root_style.gap = size2(px(0.0), px(0.0));
+        root_style.align_items = ItemAlign::Start;
+        root_style.justify_content = ContentAlign::Start;
+        SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg(label),
+            version: ver(1),
+            title: label.into(),
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: root_style,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![
+                    Node::TextInput(TextInputNode {
+                        common: common("ti"),
+                        input_kind: InputKind::Text,
+                        placeholder: lit_text(""),
+                        initial: lit_text("init"),
+                        multiline: false,
+                        submit: command("submit"),
+                    }),
+                    Node::Slider(SliderNode {
+                        common: common("sld"),
+                        min: 0.0,
+                        max: 10.0,
+                        step: 1.0,
+                        value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                        commit: command("slide"),
+                    }),
+                    Node::Select(SelectNode {
+                        common: common("sel"),
+                        options: OptionList::Literal(LiteralOptions {
+                            options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }],
+                        }),
+                        value: record_bind(path(&["Choice"]), None),
+                        on_change: command("pick"),
+                    }),
+                    Node::Button(ButtonNode {
+                        common: common("check"),
+                        content: vec![text("check-txt", "Check")],
+                        on_activate: command("check"),
+                        enabled: lit_bool(true),
+                    }),
+                ],
+            }),
+            commands: vec!["submit", "slide", "pick", "check"]
+                .into_iter()
+                .map(|id| CommandDecl {
+                    id: CommandId::new(id),
+                    payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                    captures: vec![nid("ti")],
+                    confirm: None,
+                })
+                .collect(),
+        }
+    };
+    let doc_a = make_doc("reset-a");
+    let doc_b = make_doc("reset-b");
+    let mut state = MemState::new();
+    state.put(&doc_a.provider_id, &doc_a);
+    state.put(&doc_b.provider_id, &doc_b);
+    let mut core = fresh(Metrics::Pixels);
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    // Put draft on doc_b ("initB").
+    show(&mut core, &doc_b);
+    let fb = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let ti_b = fb.ir.ops.iter().find_map(|c| match c { RenderOp::StrokeRect { rect, .. } => Some(*rect), _ => None }).unwrap();
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("B".into()),
+            ],
+        },
+    );
+
+    // Switch to doc_a, edit ti-a ("initA") and open sel chooser.
+    show(&mut core, &doc_a);
+    let fa = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let strokes: Vec<_> = fa.ir.ops.iter().filter_map(|c| match c { RenderOp::StrokeRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let fills: Vec<_> = fa.ir.ops.iter().filter_map(|c| match c { RenderOp::FillRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let (ti_a, sel_a, check_a) = (strokes[0], strokes[1], strokes[2]);
+    let sld_a = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("A".into()),
+                InputEvent::PointerDown { at: mid(sel_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(sel_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Purging doc_b leaves doc_a's open chooser and draft untouched.
+    core.reset_drafts(Some(&doc_b.record_key()));
+    assert!(core.host_hints(None).wants_keyboard);
+
+    // Purging doc_a closes doc_a's chooser immediately and discards ti-a's draft.
+    core.reset_drafts(Some(&doc_a.record_key()));
+    assert!(!core.host_hints(None).wants_keyboard);
+    let sub_a = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub_a.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+
+    // Mid-drag reset_drafts must NOT resurrect Slider prior on PointerCancel or PointerUp.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(sld_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_a.x + sld_a.w * 0.9, mid(sld_a).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    core.reset_drafts(Some(&doc_a.record_key()));
+    let after_cancel = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerCancel],
+        },
+    );
+    assert!(after_cancel.outbound.is_empty());
+    let knob_after = after_cancel.ir.ops.iter().filter_map(|c| match c { RenderOp::FillRect { rect, .. } => Some(*rect), _ => None }).nth(1).unwrap();
+    assert!((knob_after.x - fills[1].x).abs() < 1e-3);
+
+    // Edit doc_a again, then reset_drafts(None) purges all surfaces.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("Z".into()),
+            ],
+        },
+    );
+    core.reset_drafts(None);
+    let sub_a2 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(check_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(check_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sub_a2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+
+    show(&mut core, &doc_b);
+    run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sub_b = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_b), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub_b.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "init".into() }));
+}
+
+#[test]
+fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag_switch() {
+    let mut root_style = style();
+    root_style.size = Size2 { width: px(400.0), height: px(300.0) };
+    root_style.margin = edges(px(0.0));
+    root_style.padding = edges(px(0.0));
+    root_style.gap = size2(px(0.0), px(0.0));
+    root_style.align_items = ItemAlign::Start;
+    root_style.justify_content = ContentAlign::Start;
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new(PROVIDER),
+        label: seg("clear-drafts"),
+        version: ver(1),
+        title: "clear-drafts".into(),
+        root: Node::Box(BoxNode {
+            common: common("root"),
+            style: root_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![
+                Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text("base"),
+                    multiline: false,
+                    submit: command("submit"),
+                }),
+                Node::Slider(SliderNode {
+                    common: common("sld"),
+                    min: 0.0,
+                    max: 10.0,
+                    step: 1.0,
+                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    commit: command("slide"),
+                }),
+                Node::Button(ButtonNode {
+                    common: common("check"),
+                    content: vec![text("check-txt", "Check")],
+                    on_activate: command("check"),
+                    enabled: lit_bool(true),
+                }),
+            ],
+        }),
+        commands: vec![
+            CommandDecl {
+                id: CommandId::new("submit"),
+                payload_schema: SchemaId::new("gamecult.thing.test.submit.v1"),
+                captures: vec![nid("ti")],
+                confirm: None,
+            },
+            CommandDecl {
+                id: CommandId::new("slide"),
+                payload_schema: SchemaId::new("gamecult.thing.test.slide.v1"),
+                captures: vec![nid("sld")],
+                confirm: None,
+            },
+            CommandDecl {
+                id: CommandId::new("check"),
+                payload_schema: SchemaId::new("gamecult.thing.test.check.v1"),
+                captures: vec![nid("ti")],
+                confirm: None,
+            },
+        ],
+    };
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh(Metrics::Pixels);
+    let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+
+    show(&mut core, &doc);
+    let f1 = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let strokes: Vec<_> = f1.ir.ops.iter().filter_map(|c| match c { RenderOp::StrokeRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let (ti_rect, check_rect) = (strokes[0], strokes[1]);
+    let fills: Vec<_> = f1.ir.ops.iter().filter_map(|c| match c { RenderOp::FillRect { rect, .. } => Some(*rect), _ => None }).collect();
+    let sld_rect = Rect { x: fills[0].x, y: fills[1].y, w: fills[0].w, h: fills[1].h };
+
+    // Edit ti and start a Slider drag.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Text("!".into()),
+                InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+            ],
+        },
+    );
+
+    // clear_surface_with_drafts(true) purges immediately even if show(same) cancels the switch before frame().
+    core.clear_surface_with_drafts(true);
+    show(&mut core, &doc);
+    let f_cancelled = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), button: PointerButton::Primary, modifiers: Modifiers::default() }],
+        },
+    );
+    assert!(f_cancelled.outbound.is_empty(), "mid-drag clear_surface_with_drafts must not commit slider");
+    let sub1 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Enter, modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+    );
+    assert_eq!(sub1.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "base".into() }));
+
+    // clear_surface_with_drafts(false) preserves drafts when shown is cleared, and a subsequent
+    // clear_surface_with_drafts(true) while shown is None must NOT purge a pending wanted surface.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![InputEvent::Text("KEEP".into())],
+        },
+    );
+    core.clear_surface_with_drafts(false);
+    let cleared = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    assert!(cleared.ir.ops.is_empty());
+
+    // Set wanted = Some(doc) while shown is None, then call clear_surface_with_drafts(true).
+    show(&mut core, &doc);
+    core.clear_surface_with_drafts(true);
+    show(&mut core, &doc);
+    run(&mut core, &mut state, input((400.0, 300.0), 1.0));
+    let sub2 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: mid(check_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: mid(check_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert_eq!(sub2.outbound[0].captured[0].value, InputValue::Text(TextValue { value: "baseKEEP".into() }));
+}
+
+#[test]
+fn has_active_press_tracks_pointer_press_and_release() {
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new("provider.a"),
+        label: seg("press"),
+        version: ver(1),
+        title: "Press".into(),
+        root: boxed(
+            "root",
+            vec![Node::Button(ButtonNode {
+                common: common("btn"),
+                content: vec![text("btn-txt", "Press")],
+                on_activate: command("go"),
+                enabled: lit_bool(true),
+            })],
+        ),
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![],
+            confirm: None,
+        }],
+    };
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = fresh(Metrics::Pixels);
+    show(&mut core, &doc);
+    let first = run(&mut core, &mut state, input((300.0, 200.0), 1.0));
+    assert!(!core.has_active_press());
+    let btn = first
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::StrokeRect { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("btn stroke");
+    let center = (btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (300.0, 200.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown {
+                at: center,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::default(),
+            }],
+        },
+    );
+    assert!(core.has_active_press());
+
+    let released = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (300.0, 200.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp {
+                at: center,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::default(),
+            }],
+        },
+    );
+    assert!(!core.has_active_press());
+    assert_eq!(released.outbound.len(), 1);
+    assert_eq!(released.outbound[0].command, CommandId::new("go"));
 }

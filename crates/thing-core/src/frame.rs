@@ -14,7 +14,7 @@ use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, Seen, edit};
 pub use crate::input::{CursorShape, HostHints};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
-use crate::render::{RenderCommand, RenderInput, Rendered, ScrollOffsets, Session, device_scale, render};
+use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
@@ -61,7 +61,7 @@ pub struct FrameInput {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FrameOutput {
-    pub commands: Vec<RenderCommand>,
+    pub ir: RenderIr,
     pub diagnostics: Vec<Diagnostic>,
     /// When the host should call `frame` again with nothing else to say; `None` while nothing in
     /// core depends on time.
@@ -152,6 +152,52 @@ impl Core {
         self.input.has_active_press()
     }
 
+    /// Release keyboard focus (cancelling any open press/compose/chooser) without wiping
+    /// `Focus.traps`, `order`, or `prev_scope`.
+    pub fn clear_focus(&mut self) {
+        let surface = self.shown.as_ref().map(|address| address.key.as_str());
+        self.input.blur(surface, &mut self.drafts);
+    }
+
+    /// Purge unsent drafts immediately for `surface` (`SurfaceDocument::record_key()`), or across
+    /// all surfaces when `None`, dropping active drag/select/session state on the shown surface
+    /// without restoring prior values while preserving keyboard focus.
+    pub fn reset_drafts(&mut self, surface: Option<&str>) {
+        match surface {
+            Some(key) => self.drafts.retain(key, &HashSet::new()),
+            None => self.drafts.clear(),
+        }
+        let affects_shown = match (surface, &self.shown) {
+            (None, _) => true,
+            (Some(key), Some(shown)) => shown.key.as_str() == key,
+            (Some(_), None) => false,
+        };
+        if affects_shown {
+            self.input.drop_draft_state(true);
+        }
+    }
+
+    /// Clear the displayed surface (taking effect at the next frame) and, when `purge_drafts` is
+    /// true, immediately purge drafts for the currently shown surface (`self.shown` only, never a
+    /// pending `show()` target when `self.shown` is `None`).
+    pub fn clear_surface_with_drafts(&mut self, purge_drafts: bool) {
+        if purge_drafts && let Some(shown) = &self.shown {
+            let key = shown.key.as_str().to_string();
+            self.reset_drafts(Some(&key));
+        }
+        self.clear_surface();
+    }
+
+    /// Mutable access to the active `Measure` implementation.
+    pub fn measure_mut(&mut self) -> &mut dyn Measure {
+        self.measure.as_mut()
+    }
+
+    /// Downcast the active `Measure` implementation to concrete type `M`.
+    pub fn measure_as_mut<M: Measure + 'static>(&mut self) -> Option<&mut M> {
+        (self.measure.as_mut() as &mut dyn std::any::Any).downcast_mut::<M>()
+    }
+
     /// Host input-routing and cursor hints derived from the last drawn frame, live input state,
     /// and live command busyness.
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
@@ -229,9 +275,9 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let (commands, ime) = self.draw(viewport, scale, &mut diagnostics);
+        let (ir, ime) = self.draw(viewport, scale, &mut diagnostics);
         FrameOutput {
-            commands,
+            ir,
             diagnostics,
             next_wake: self.commands.next_deadline(),
             outbound: self.commands.take_outbound(),
@@ -351,16 +397,16 @@ impl Core {
         self.shown = self.wanted.clone();
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (Vec<RenderCommand>, Option<ImeRequest>) {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>) {
         let Some(address) = &self.shown else {
             self.last = None;
             self.last_drawn = false;
-            return (Vec::new(), None);
+            return (RenderIr::default(), None);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             self.last_drawn = false;
-            return (Vec::new(), None);
+            return (RenderIr::default(), None);
         };
         let mut spliced = None;
         if let Some(session) = self.input.session() {
@@ -406,12 +452,12 @@ impl Core {
                 Err(LayoutError::OutOfRange(diagnostic)) => {
                     diagnostics.push(diagnostic);
                     self.last_drawn = self.last.is_some();
-                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.commands.clone()).unwrap_or_default(), None);
+                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None);
                 }
                 // The host's room, not a document fault: nothing is drawn and the last good frame stays.
                 Err(LayoutError::Frame(_)) => {
                     self.last_drawn = false;
-                    return (Vec::new(), None);
+                    return (RenderIr::default(), None);
                 }
             }
         };
@@ -435,11 +481,11 @@ impl Core {
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
         diagnostics.extend(rendered.diagnostics.iter().cloned());
-        let commands = rendered.commands.clone();
+        let ir = rendered.ir.clone();
         self.last = Some((drawn_tree, laid, rendered));
         self.last_scale = scale;
         self.last_drawn = true;
-        (commands, ime)
+        (ir, ime)
     }
 }
 
@@ -764,5 +810,91 @@ mod tests {
         assert!(out_leave.diagnostics.is_empty(), "{:?}", out_leave.diagnostics);
         assert!(core.input.session().is_none());
         assert!(core.last.as_ref().unwrap().0.is_none());
+    }
+
+    #[test]
+    fn clear_focus_preserves_traps_and_reset_drafts_purges_before_frame() {
+        let modal = Node::Overlay(OverlayNode {
+            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None },
+            anchor: Anchor::Viewport,
+            modal: true,
+            dismiss: command("dismiss"),
+            children: vec![button("in-modal", "other")],
+        });
+        let ti = Node::TextInput(TextInputNode {
+            common: common("ti"),
+            multiline: false,
+            input_kind: InputKind::Text,
+            placeholder: lit_text(""),
+            initial: lit_text("hello"),
+            submit: command("other"),
+        });
+        let doc_a = doc(
+            "unit-a",
+            1,
+            boxed("root", vec![ti, button("opener", "other"), modal]),
+            vec![decl("other"), decl("dismiss")],
+        );
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        port.put_flag("modal", "Open", false);
+
+        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        // Focus opener, then open modal -> Focus.traps records (modal, Some(opener)).
+        core.frame(
+            frame_in(vec![InputEvent::Key { key: crate::input::Key::Tab, modifiers: Default::default(), repeat: false }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        core.frame(
+            frame_in(vec![InputEvent::Key { key: crate::input::Key::Tab, modifiers: Default::default(), repeat: false }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(core.input.focus_view().map(|f| f.node.clone()), Some(nid("opener")));
+
+        port.put_flag("modal", "Open", true);
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(core.input.focus().traps(), &[(nid("modal"), Some(nid("opener")))]);
+        assert_eq!(core.input.focus_view().map(|f| f.node.clone()), Some(nid("in-modal")));
+
+        // clear_focus drops live focus without wiping Focus.traps or order.
+        core.clear_focus();
+        assert!(core.input.focus_view().is_none());
+        assert_eq!(core.input.focus().traps(), &[(nid("modal"), Some(nid("opener")))]);
+
+        // Closing the modal restores saved_opener.
+        port.put_flag("modal", "Open", false);
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(core.input.focus_view().map(|f| f.node.clone()), Some(nid("opener")));
+
+        // Type draft on "ti", then verify reset_drafts purges core.drafts immediately before frame().
+        core.frame(
+            frame_in(vec![InputEvent::Key { key: crate::input::Key::Tab, modifiers: Default::default(), repeat: false }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        core.frame(
+            frame_in(vec![InputEvent::Text("!".into())]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert!(!core.drafts.is_empty());
+        core.reset_drafts(Some(&doc_a.record_key()));
+        assert!(core.drafts.is_empty(), "reset_drafts must purge drafts immediately before frame()");
+        assert_eq!(core.input.focus_view().map(|f| f.node.clone()), Some(nid("ti")));
+
+        // Put a draft on shown surface + a draft on another surface, then clear_surface_with_drafts(true).
+        core.frame(
+            frame_in(vec![InputEvent::Text("?".into())]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        core.drafts.set("other-surface", &nid("x"), InputValue::Text(TextValue { value: "keep".into() }));
+        core.clear_surface_with_drafts(true);
+        assert_eq!(core.drafts.get(&doc_a.record_key(), &nid("ti")), None);
+        assert_eq!(
+            core.drafts.get("other-surface", &nid("x")),
+            Some(&InputValue::Text(TextValue { value: "keep".into() }))
+        );
     }
 }

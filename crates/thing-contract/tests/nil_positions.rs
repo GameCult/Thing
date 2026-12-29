@@ -106,8 +106,8 @@ fn rows<T: DeserializeOwned + Serialize + Debug>(file: &str, out: &mut String) -
 fn nil_positions_match() {
     let mut table = String::new();
     let mut totals = Vec::new();
-    totals.push(("surface-all-arms", rows::<SurfaceDocument>("surface-all-arms", &mut table)));
-    totals.push(("composition-all-params", rows::<CompositionDocument>("composition-all-params", &mut table)));
+    totals.push(("surface-v2-all-arms", rows::<SurfaceDocument>("surface-v2-all-arms", &mut table)));
+    totals.push(("composition-v2-all-params", rows::<CompositionDocument>("composition-v2-all-params", &mut table)));
     totals.push(("invocation-all-inputs", rows::<CommandInvocation>("invocation-all-inputs", &mut table)));
     for file in [
         "result-pending",
@@ -124,7 +124,7 @@ fn nil_positions_match() {
     for (file, (accepted, refused)) in &totals {
         println!("NILTOTAL {file} accept={accepted} refuse={refused}");
     }
-    golden::check(&goldens_dir(), "nil-positions.tsv", table.as_bytes());
+    golden::check(&goldens_dir(), "nil-positions-v2.tsv", table.as_bytes());
 }
 
 fn goldens_dir() -> PathBuf {

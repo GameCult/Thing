@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use thing_contract::{ColorRef, Rgba};
 
-use crate::layout::{CellStyle, FontId};
+use crate::layout::{CellStyle, FontAxis, FontFeature, FontId};
+use crate::render::DropShadow;
 
 /// What a text style token draws as: the colour render emits, and the font, size and cell
 /// attributes the text engine reads when it shapes the line.
@@ -16,6 +17,10 @@ pub struct TextStyle {
     pub font: Option<FontId>,
     pub size: f32,
     pub cells: CellStyle,
+    pub axes: Vec<FontAxis>,
+    pub features: Vec<FontFeature>,
+    pub palette: Option<u32>,
+    pub shadow: Option<DropShadow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +68,10 @@ impl Theme {
             font: None,
             size,
             cells: CellStyle { bold, ..CellStyle::default() },
+            axes: Vec::new(),
+            features: Vec::new(),
+            palette: None,
+            shadow: None,
         };
         let text = [
             ("title", style(0xffffffff, 24.0, true)),

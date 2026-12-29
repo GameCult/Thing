@@ -410,6 +410,10 @@ impl<'a> Expander<'a> {
                 let common = self.common(&e.common, scope, root)?;
                 Node::Embed(EmbedNode { common, ..e.clone() })
             }
+            Node::Path(p) => {
+                let common = self.common(&p.common, scope, root)?;
+                Node::Path(PathNode { common, ..p.clone() })
+            }
         })
     }
 
@@ -592,6 +596,7 @@ fn body_id(node: &Node) -> NodeId {
         Node::Plot(n) => n.common.id.clone(),
         Node::Embed(n) => n.common.id.clone(),
         Node::Use(n) => n.common.id.clone(),
+        Node::Path(n) => n.common.id.clone(),
         Node::Slot(_) => NodeId::new(""),
     }
 }

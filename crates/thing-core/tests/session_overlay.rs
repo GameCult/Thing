@@ -57,6 +57,9 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     });
     let row_box = Node::Box(BoxNode {
         common: common(row_id),
@@ -77,9 +80,10 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
             ..style()
         },
         paint: Paint {
-            background: Some(ColorRef::Token(ThemeToken { name: "thing.surface".into() })),
+            background: Some(solid(ColorRef::Token(ThemeToken { name: "thing.surface".into() }))),
             border: None,
-            radius: 0.0,
+            radii: radii(0.0),
+            shadow: None,
         },
         role: Role::List,
         children: vec![row_box],
@@ -128,7 +132,7 @@ fn with_overlay_splices_for_layout_and_render_without_mutating_binder_or_resolve
     let input = RenderInput { scale: 1.0, metrics: Metrics::Pixels, viewport: (400.0, 300.0), scroll: &scroll, theme: &theme, session: Session::EMPTY };
     let rendered = render(&spliced, &laid, &input, &mut measure);
     assert!(rendered.diagnostics.is_empty(), "{:?}", rendered.diagnostics);
-    assert!(balanced(&rendered.commands));
+    assert!(balanced(&rendered.ir));
 
     for id in ["pick/session/0", "pick/session/1", "pick/session/2", "pick/session/3"] {
         let laid_node = laid.nodes.iter().find(|n| n.id.as_str() == id).unwrap_or_else(|| panic!("missing laid {id}"));

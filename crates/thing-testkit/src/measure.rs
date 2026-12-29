@@ -3,7 +3,7 @@
 
 use thing_core::bind::Bound;
 use thing_core::text::CellText;
-use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest};
+use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan};
 
 /// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
 /// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing).
@@ -171,6 +171,16 @@ impl Measure for FixedMeasure {
                     } else {
                         Vec::new()
                     };
+                    let spans = if request.geometry && !line.text.is_empty() {
+                        vec![TextRunSpan {
+                            dir: TextDir::Ltr,
+                            byte_range: line.source,
+                            x_min: 0.0,
+                            x_max: cw * line.text.chars().count() as f32,
+                        }]
+                    } else {
+                        Vec::new()
+                    };
                     TextLine {
                         y: row as f32 * height,
                         height,
@@ -187,6 +197,7 @@ impl Measure for FixedMeasure {
                         },
                         source: line.source,
                         stops,
+                        spans,
                     }
                 })
                 .collect(),

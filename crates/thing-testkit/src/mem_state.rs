@@ -14,7 +14,7 @@ use std::path::Path;
 use cultcache_rs::{CacheBackingStore, CultCache, DatabaseEntry, SchemaCatalogMember, SingleFileMessagePackBackingStore, resolve_schema_entry};
 use thing_contract::*;
 use thing_core::port::{Address, Change, Interest, Lookup, Prefix, StatePort, StateValue, SubscriptionId};
-use thing_state::{RecordStore, is_contract};
+use thing_state::{RecordStore, is_contract, verify_contract_catalog_entry};
 
 use crate::store;
 
@@ -157,11 +157,21 @@ impl MemState {
             // its schema id, and any other type is the schema id of provider state.
             let key = RecordKey::new(envelope.key);
             if let Some(schema) = contract_schema(&envelope.r#type) {
-                self.put_raw(Address { provider: provider.clone(), schema: SchemaId::new(schema), key }, envelope.payload);
-            } else {
-                let schema = envelope.schema_id.unwrap_or(envelope.r#type);
-                let rows = resolve_schema_entry(&catalog, &schema).map(|entry| entry.members.clone());
                 let address = Address { provider: provider.clone(), schema: SchemaId::new(schema), key };
+                match verify_contract_catalog_entry(&catalog, &envelope.r#type, envelope.schema_id.as_deref()) {
+                    Ok(()) => self.put_raw(address, envelope.payload),
+                    Err(detail) => self.store.refuse(address, detail),
+                }
+            } else {
+                let schema = envelope.schema_id.clone().unwrap_or_else(|| envelope.r#type.clone());
+                let address = Address { provider: provider.clone(), schema: SchemaId::new(&schema), key };
+                if let Err(detail) =
+                    verify_contract_catalog_entry(&catalog, &envelope.r#type, envelope.schema_id.as_deref())
+                {
+                    self.store.refuse(address, detail);
+                    continue;
+                }
+                let rows = resolve_schema_entry(&catalog, &schema).map(|entry| entry.members.clone());
                 self.put_state_raw(address, envelope.payload, &rows.unwrap_or_default());
             }
         }

@@ -55,7 +55,7 @@ internal static class Doors
         if (depth > 40) throw new InvalidOperationException($"no finite valid value of {type.Name}");
         var underlying = Nullable.GetUnderlyingType(type);
         if (underlying != null) return Make(underlying, depth);
-        if (type == typeof(string)) return "x";
+        if (type == typeof(string)) return "xxxx";
         if (type == typeof(int)) return 1;
         if (type == typeof(long)) return 1L;
         if (type == typeof(double)) return 1.0;

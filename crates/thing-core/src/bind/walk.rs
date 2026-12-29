@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use thing_contract::*;
 
 use super::format;
-use super::{BindError, Bound, Field, Instance};
+use super::{BindError, Bound, Field, Instance, TextOverrides};
 use crate::diagnostic::Code;
+use crate::layout::{FontAxis as LayoutFontAxis, FontFeature as LayoutFontFeature, FontTag as LayoutFontTag};
 use crate::port::{Address, Entry, Interest, Lookup, Record, StatePort, StateValue};
 use crate::resolve::{Limits, grow};
 
@@ -21,6 +22,7 @@ pub(super) struct Part {
     pub values: Vec<((NodeId, Field), Bound)>,
     pub instances: Vec<(NodeId, Vec<Instance>)>,
     pub errors: Vec<(NodeId, BindError)>,
+    pub text_overrides: Vec<(NodeId, TextOverrides)>,
     pub ids: Vec<NodeId>,
     pub nodes: usize,
     pub interests: HashSet<Interest>,
@@ -197,6 +199,7 @@ pub(super) fn common(node: &Node) -> Option<&NodeCommon> {
         Node::Plot(n) => &n.common,
         Node::Embed(n) => &n.common,
         Node::Use(n) => &n.common,
+        Node::Path(n) => &n.common,
         Node::Slot(_) => return None,
     })
 }
@@ -259,6 +262,11 @@ impl<'a> Walker<'a> {
                 if self.selects(&unit) {
                     let value = self.eval(site, None);
                     self.part.values.push(((id.clone(), field), value));
+                    if field == Field::Content
+                        && let Node::Text(text_node) = node
+                    {
+                        self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));
+                    }
                     self.end(unit);
                 }
             }
@@ -281,6 +289,9 @@ impl<'a> Walker<'a> {
             for (field, site) in sites(node) {
                 let value = self.eval(site, Some(item));
                 self.part.values.push(((id.clone(), field), value));
+            }
+            if let Node::Text(text_node) = node {
+                self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));
             }
             if let Node::Repeat(repeat) = node {
                 self.repeat(repeat, Some(item));
@@ -399,4 +410,36 @@ impl<'a> Walker<'a> {
         }
         Bound::Options(options)
     }
+}
+
+fn convert_text_overrides(node: &TextNode) -> TextOverrides {
+    let mut axes = Vec::with_capacity(node.axes.len());
+    let mut features = Vec::with_capacity(node.features.len());
+    let mut had_invalid = false;
+    for axis in &node.axes {
+        let v = axis.value as f32;
+        let v = if v == 0.0 { 0.0 } else { v };
+        let scaled = (v as f64 * 16.0).round();
+        if !axis.value.is_finite() || !v.is_finite() || scaled < (i32::MIN as f64) || scaled > (i32::MAX as f64) {
+            had_invalid = true;
+        } else {
+            axes.push(LayoutFontAxis { tag: LayoutFontTag(axis.tag.to_bytes()), value: v });
+        }
+    }
+    for feat in &node.features {
+        let start = feat.start.get() as u32;
+        let end = feat.end.map_or(u32::MAX, |e| e.get() as u32);
+        if start > end {
+            had_invalid = true;
+        } else {
+            features.push(LayoutFontFeature {
+                tag: LayoutFontTag(feat.tag.to_bytes()),
+                value: feat.value.get() as u32,
+                start,
+                end,
+            });
+        }
+    }
+    let palette = node.palette.map(|c| c.get() as u32);
+    TextOverrides { axes, features, palette, had_invalid }
 }

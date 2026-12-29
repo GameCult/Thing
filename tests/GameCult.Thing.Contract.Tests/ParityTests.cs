@@ -29,8 +29,8 @@ public sealed class ParityTests
     private static (object Value, string Golden, string Key)[] Records(CultCache cache) =>
         new (object, string, string)[]
         {
-            (cache.GetAll<SurfaceDocument>().Single(), "surface-all-arms", "thing:surface:provider.a.main"),
-            (cache.GetAll<CompositionDocument>().Single(), "composition-all-params", "thing:composition:provider.a.panel.v3"),
+            (cache.GetAll<SurfaceDocument>().Single(), "surface-v2-all-arms", "thing:surface:provider.a.main"),
+            (cache.GetAll<CompositionDocument>().Single(), "composition-v2-all-params", "thing:composition:provider.a.panel.v3"),
             (cache.GetAll<CommandInvocation>().Single(), "invocation-all-inputs", "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
             (cache.GetAll<CommandResult>().Single(), "result-pending", "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
             (cache.GetAll<AssetCatalog>().Single(), "asset-catalog", "thing:asset_catalog:provider.a.icons"),
@@ -63,7 +63,22 @@ public sealed class ParityTests
     [Test]
     public void TheStoreTypeScriptWroteOpensToFiveRecordsThatReEncodeToTheGoldens()
     {
-        using var cache = OpenCopy(ParityPath("written-by-ts.cc"), out var scratch);
+        using var cache = OpenCopy(ParityPath("written-by-ts-v2.cc"), out var scratch);
+        try
+        {
+            AssertFiveRecords(cache);
+        }
+        finally
+        {
+            cache.Dispose();
+            File.Delete(scratch);
+        }
+    }
+
+    [Test]
+    public void TheStoreRustWroteOpensToFiveRecordsThatReEncodeToTheGoldens()
+    {
+        using var cache = OpenCopy(ParityPath("written-by-rs-v2.cc"), out var scratch);
         try
         {
             AssertFiveRecords(cache);
@@ -131,11 +146,95 @@ public sealed class ParityTests
                 AssertFiveRecords(reopened);
             }
 
-            if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1") File.Copy(scratch, SourceParityPath("written-by-cs.cc"), overwrite: true);
+            if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1") File.Copy(scratch, SourceParityPath("written-by-cs-v2.cc"), overwrite: true);
         }
         finally
         {
             File.Delete(scratch);
         }
+    }
+
+    private static CultSchemaCatalogEntry Entry(
+        string schemaId,
+        string schemaName,
+        string schemaVersion,
+        params string[] compatibleSchemaIds) =>
+        new()
+        {
+            SchemaId = schemaId,
+            SchemaName = schemaName,
+            SchemaVersion = schemaVersion,
+            CompatibleSchemaIds = compatibleSchemaIds,
+        };
+
+    [Test]
+    public void ThingVersionGateAcceptsV2StoresAndRejectsMismatchedOrUnreadableInputs()
+    {
+        var rsV2Bytes = File.ReadAllBytes(ParityPath("written-by-rs-v2.cc"));
+        var tsV2Bytes = File.ReadAllBytes(ParityPath("written-by-ts-v2.cc"));
+        var rsCatalog = ThingVersionGate.VerifyStoreCatalog(rsV2Bytes);
+        ThingVersionGate.VerifyStoreCatalog(tsV2Bytes);
+
+        ThingVersionGate.VerifyContractVersion<SurfaceDocument>(rsCatalog);
+        ThingVersionGate.VerifyContractVersion<CompositionDocument>(rsCatalog);
+        ThingVersionGate.VerifyContractVersion<CommandInvocation>(rsCatalog);
+        ThingVersionGate.VerifyContractVersion<CommandResult>(rsCatalog);
+        ThingVersionGate.VerifyContractVersion<AssetCatalog>(rsCatalog);
+
+        // Historical v1 stores fail on surface.v1 != surface.v2 and composition.v1 != composition.v2.
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-rs.cc"))));
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-ts.cc"))));
+
+        // Corrupt, truncated, or legacy envelope-array bytes propagate CultStoreUnreadableException untouched.
+        Assert.Throws<CultStoreUnreadableException>(() => ThingVersionGate.VerifyStoreCatalog(Array.Empty<byte>()));
+        Assert.Throws<CultStoreUnreadableException>(() => ThingVersionGate.VerifyStoreCatalog(new byte[] { 0x91, 0x91, 0xa1, 0x78 }));
+
+        // Spoofed v99, v1, and literal empty "" are refused across all 5 contract kinds (including sha256:... and compatibleSchemaIds).
+        var kinds = new (Type Type, string Kind, string Expected)[]
+        {
+            (typeof(SurfaceDocument), "gamecult.thing.surface", "gamecult.thing.surface.v2"),
+            (typeof(CompositionDocument), "gamecult.thing.composition", "gamecult.thing.composition.v2"),
+            (typeof(CommandInvocation), "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"),
+            (typeof(CommandResult), "gamecult.thing.command_result", "gamecult.thing.command_result.v1"),
+            (typeof(AssetCatalog), "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"),
+        };
+
+        foreach (var (_, kind, expected) in kinds)
+        {
+            var shaId = $"sha256:abc-{kind}";
+            var validSha = new[] { Entry(shaId, kind, expected) };
+            ThingVersionGate.VerifyContractCatalog(validSha, kind);
+            ThingVersionGate.VerifyContractCatalogEntry(validSha, kind, shaId);
+            ThingVersionGate.VerifyStoreCatalog(validSha);
+
+            // Step 2: compatibleSchemaIds contains entryId; Step 4: compatibleSchemaIds contains TYPE.
+            var compatHit = new[] { Entry("sha256:primary", "other.name", expected, shaId, kind) };
+            ThingVersionGate.VerifyContractCatalogEntry(compatHit, kind, shaId);
+            ThingVersionGate.VerifyContractCatalog(compatHit, kind);
+            ThingVersionGate.VerifyStoreCatalog(compatHit);
+
+            // Step 1/3/4/5 failures: spoofed v99, empty "", missing entry, and foreign-entry compatibleSchemaIds bypass.
+            Assert.Throws<InvalidOperationException>(() =>
+                ThingVersionGate.VerifyContractCatalog(new[] { Entry(shaId, kind, $"{kind}.v99") }, kind));
+            Assert.Throws<InvalidOperationException>(() =>
+                ThingVersionGate.VerifyContractCatalog(new[] { Entry(shaId, kind, "") }, kind));
+            Assert.Throws<InvalidOperationException>(() =>
+                ThingVersionGate.VerifyContractCatalog(Array.Empty<CultSchemaCatalogEntry>(), kind));
+            Assert.Throws<InvalidOperationException>(() =>
+                ThingVersionGate.VerifyStoreCatalog(new[] { Entry("foreign.id", "foreign.name", $"{kind}.v99", kind) }));
+            Assert.Throws<InvalidOperationException>(() =>
+                ThingVersionGate.VerifyStoreCatalog(new[] { Entry(shaId, kind, "") }));
+        }
+
+        // Non-contract kinds pass through VerifyContractCatalog cleanly.
+        ThingVersionGate.VerifyContractCatalog(Array.Empty<CultSchemaCatalogEntry>(), "gamecult.custom.state");
+
+        // Generic VerifyContractVersion<T> checks v1/v99/"" and sha256:... resolution too.
+        Assert.Throws<InvalidOperationException>(() =>
+            ThingVersionGate.VerifyContractVersion<SurfaceDocument>(new[] { Entry("sha256:s", "gamecult.thing.surface", "gamecult.thing.surface.v1") }, "sha256:s"));
+        Assert.Throws<InvalidOperationException>(() =>
+            ThingVersionGate.VerifyContractVersion<CommandResult>(new[] { Entry("sha256:r", "gamecult.thing.command_result", "") }, "sha256:r"));
+        Assert.Throws<InvalidOperationException>(() =>
+            ThingVersionGate.VerifyContractVersion<AssetCatalog>(new[] { Entry("sha256:a", "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v99") }));
     }
 }

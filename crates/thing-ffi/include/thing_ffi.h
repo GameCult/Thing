@@ -7,7 +7,22 @@
 extern "C" {
 #endif
 
-#define THING_FFI_ABI_VERSION 1u
+/*
+ * thing-ffi C99/C11 ABI v2.
+ * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
+ *
+ * View Lifetime (single-threaded per ThingHost):
+ *   Pointers returned in ThingFrameView, ThingGpuFrameView, ThingAtlasDelta
+ *   (chunks_ptr, staging_bytes_ptr), thing_host_last_error, and thing_host_confirming
+ *   borrow per-host internal arenas and remain valid ONLY until the next
+ *   thing_host_* call on that same host (or thing_host_destroy).
+ *   thing_host_compile_gpu invalidates any previous ThingGpuFrameView on entry,
+ *   even if compilation fails.
+ *   thing_ffi_shader_source and thing_ffi_harfbuzz_version return 'static UTF-8
+ *   slices valid for the entire process lifetime (out_ptr is NULL when out_len == 0).
+ */
+
+#define THING_FFI_ABI_VERSION 2u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -18,17 +33,59 @@ extern "C" {
 #define THING_ERR_CODEC (-5)
 #define THING_ERR_PANIC (-6)
 #define THING_ERR_INTERNAL (-7)
+#define THING_ERR_COMPILE (-8)
+#define THING_ERR_NO_FRAME (-9)
 
-/* RenderCommand kinds packed into ThingCmd.kind. */
-#define THING_CMD_FILL_RECT 0u
-#define THING_CMD_STROKE_RECT 1u
-#define THING_CMD_TEXT 2u
-#define THING_CMD_IMAGE 3u
-#define THING_CMD_CLIP_PUSH 4u
-#define THING_CMD_CLIP_POP 5u
-#define THING_CMD_POLYLINE 6u
-#define THING_CMD_POLYGON 7u
-#define THING_CMD_EMBED 8u
+/* HarfBuzz GPU shader discovery constants (GLSL, HLSL, MSL only). */
+#define THING_SHADER_STAGE_VERTEX 0u
+#define THING_SHADER_STAGE_FRAGMENT 1u
+
+#define THING_SHADER_KIND_SHARED 0u
+#define THING_SHADER_KIND_DRAW 1u
+#define THING_SHADER_KIND_PAINT 2u
+
+#define THING_SHADER_LANG_GLSL 0u
+#define THING_SHADER_LANG_HLSL 1u
+#define THING_SHADER_LANG_MSL 2u
+
+/* GPU atlas layout & texel format constants. */
+#define THING_ATLAS_LAYOUT_LINEAR 0u
+#define THING_ATLAS_LAYOUT_TEX2D 1u
+
+#define THING_ATLAS_FORMAT_RGBA16I 0u
+#define THING_ATLAS_FORMAT_RGBA32I 1u
+
+/* GpuBatch draw kinds packed into ThingGpuBatch.kind. */
+#define THING_BATCH_SOLID_RECT 0u
+#define THING_BATCH_GRADIENT_RECT 1u
+#define THING_BATCH_HBGPU_DRAW 2u
+#define THING_BATCH_HBGPU_PAINT 3u
+#define THING_BATCH_IMAGE 4u
+#define THING_BATCH_EMBED 5u
+
+/* Bitflags packed into ThingGpuInstance.flags. */
+#define THING_GPU_INSTANCE_FLAG_SHADOW (1u << 0)
+#define THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT (1u << 1)
+
+/* Compile / atlas error kinds packed into ThingCompileError.kind. */
+#define THING_COMPILE_ERR_NONE 0u
+#define THING_COMPILE_ERR_INVALID_IR 1u
+#define THING_COMPILE_ERR_UNSUPPORTED_STROKED 2u
+#define THING_COMPILE_ERR_UNSUPPORTED_CELLS 3u
+#define THING_COMPILE_ERR_UNKNOWN_FONT 4u
+#define THING_COMPILE_ERR_INVALID_GEOMETRY 5u
+#define THING_COMPILE_ERR_FONT 6u
+#define THING_COMPILE_ERR_ATLAS_CONFIG 7u
+#define THING_COMPILE_ERR_FRAME_NOT_STARTED 8u
+#define THING_COMPILE_ERR_COMPLETED_AHEAD 9u
+#define THING_COMPILE_ERR_NON_MONOTONIC_FRAME 10u
+#define THING_COMPILE_ERR_NON_MONOTONIC_DONE 11u
+#define THING_COMPILE_ERR_RESET_PENDING 12u
+#define THING_COMPILE_ERR_PERSISTENT_FULL 13u
+#define THING_COMPILE_ERR_DYNAMIC_RING_FULL 14u
+#define THING_COMPILE_ERR_BLOB_TOO_LARGE 15u
+#define THING_COMPILE_ERR_OUT_OF_BOUNDS 16u
+#define THING_COMPILE_ERR_ENCODE 17u
 
 /* HostEffect kinds packed into ThingEffect.kind. */
 #define THING_EFFECT_OPEN_SURFACE 0u
@@ -128,32 +185,6 @@ typedef struct ThingSpan {
     uint32_t len;
 } ThingSpan;
 
-typedef struct ThingGlyph {
-    uint32_t id;
-    float x;
-    float y;
-} ThingGlyph;
-
-typedef struct ThingPoint {
-    float x;
-    float y;
-} ThingPoint;
-
-typedef struct ThingCmd {
-    uint32_t kind;
-    ThingRgba color;
-    float x;
-    float y;
-    float w;
-    float h;
-    float radius_or_size;
-    float stroke_width;
-    uint32_t off1;
-    uint32_t len1;
-    uint32_t off2;
-    uint32_t len2;
-} ThingCmd;
-
 typedef struct ThingIme {
     uint32_t active;
     uint32_t multiline;
@@ -224,8 +255,37 @@ typedef struct ThingThemeColor {
     ThingRgba color;
 } ThingThemeColor;
 
+typedef struct ThingFontAxis {
+    uint32_t tag; /* 4-byte OpenType tag packed big-endian */
+    float value;
+} ThingFontAxis;
+
+typedef struct ThingFontFeature {
+    uint32_t tag; /* 4-byte OpenType tag packed big-endian */
+    uint32_t value;
+    uint32_t start;
+    uint32_t end;
+} ThingFontFeature;
+
+typedef struct ThingFallbackFont {
+    const ThingFontAxis* axes_ptr;
+    uint32_t face_id;
+    uint32_t inherit_axes;
+    uint32_t axes_len;
+    uint32_t _pad;
+} ThingFallbackFont;
+
+typedef struct ThingDropShadow {
+    float offset_x;
+    float offset_y;
+    float blur_px;
+    ThingRgba color;
+} ThingDropShadow;
+
 typedef struct ThingThemeStyle {
     const uint8_t* name_ptr;
+    const ThingFontAxis* axes_ptr;
+    const ThingFontFeature* features_ptr;
     uint32_t name_len;
     ThingRgba color;
     uint32_t has_font;
@@ -234,6 +294,13 @@ typedef struct ThingThemeStyle {
     uint32_t bold;
     uint32_t italic;
     uint32_t underline;
+    uint32_t axes_len;
+    uint32_t features_len;
+    uint32_t has_palette;
+    uint32_t palette;
+    uint32_t has_shadow;
+    ThingDropShadow shadow;
+    uint32_t _pad;
 } ThingThemeStyle;
 
 typedef struct ThingStateMember {
@@ -242,18 +309,166 @@ typedef struct ThingStateMember {
     uint32_t slot;
 } ThingStateMember;
 
+typedef struct ThingAtlasConfig {
+    uint32_t total_texels;
+    uint32_t persistent_texels;
+    uint32_t reset_watermark_texels;
+    uint32_t layout;
+    uint32_t tex2d_width;
+    uint32_t texel_format;
+} ThingAtlasConfig;
+
+typedef struct ThingHostConfig {
+    const uint8_t* client_ptr;
+    uint32_t client_len;
+    uint32_t timeout_ms;
+    ThingAtlasConfig atlas;
+} ThingHostConfig;
+
+typedef struct ThingRect {
+    float x;
+    float y;
+    float w;
+    float h;
+} ThingRect;
+
+typedef struct ThingRadii {
+    float tl;
+    float tr;
+    float br;
+    float bl;
+} ThingRadii;
+
+typedef struct ThingAffine2D {
+    float a;
+    float b;
+    float c;
+    float d;
+    float tx;
+    float ty;
+} ThingAffine2D;
+
+typedef struct ThingGradientStop {
+    float offset;
+    ThingRgba color;
+} ThingGradientStop;
+
+typedef struct ThingGpuImage {
+    ThingSpan uri;
+    ThingSpan alt;
+} ThingGpuImage;
+
+typedef struct ThingGpuEmbed {
+    ThingSpan slot_kind;
+    ThingSpan slot_id;
+} ThingGpuEmbed;
+
+typedef struct ThingGpuClipRect {
+    ThingRect rect;
+    ThingRadii radii;
+    ThingAffine2D inv_transform;
+    uint32_t has_parent;
+    uint32_t parent;
+} ThingGpuClipRect;
+
+typedef struct ThingGpuBatch {
+    uint64_t atlas_epoch;
+    ThingRect scissor;
+    uint32_t kind;
+    uint32_t start;
+    uint32_t count;
+    uint32_t has_scissor;
+    uint32_t has_clip;
+    uint32_t clip_id;
+} ThingGpuBatch;
+
+/*
+ * 116 bytes, align 4. Valid for C/C# Sequential layout and HLSL
+ * StructuredBuffer<ThingGpuInstance>; NOT raw HLSL cbuffer 16-byte packed.
+ */
+typedef struct ThingGpuInstance {
+    float bounds[4];
+    float radii[4];
+    ThingAffine2D transform;
+    float color[4];
+    float gradient[4];
+    float opacity;
+    float stroke_width;
+    float shadow_blur_px;
+    uint32_t atlas_offset;
+    uint32_t flags;
+    uint32_t data_offset;
+    uint32_t data_len;
+} ThingGpuInstance;
+
+typedef struct ThingAtlasChunk {
+    uint32_t dst_texel_offset;
+    uint32_t texel_len;
+    uint32_t byte_offset;
+    uint32_t byte_len;
+} ThingAtlasChunk;
+
+/*
+ * staging_bytes_ptr is byte-aligned (copy via memcpy / Buffer.MemoryCopy).
+ * Initial atlas epoch is 1 (full_reset == 0 on Frame 1).
+ * Handle full_reset != 0 even when chunks_len == 0.
+ */
+typedef struct ThingAtlasDelta {
+    const ThingAtlasChunk* chunks_ptr;
+    const uint8_t* staging_bytes_ptr;
+    uint64_t epoch;
+    uint64_t frame_id;
+    uint32_t chunks_len;
+    uint32_t staging_bytes_len;
+    uint32_t full_reset;
+    uint32_t texel_format;
+} ThingAtlasDelta;
+
+typedef struct ThingGpuFrameView {
+    const ThingGpuBatch* batches_ptr;
+    const ThingGpuInstance* instances_ptr;
+    const ThingGpuClipRect* clips_ptr;
+    const ThingGradientStop* stops_ptr;
+    const uint8_t* strings_ptr;
+    const ThingGpuImage* images_ptr;
+    const ThingGpuEmbed* embeds_ptr;
+    uint64_t atlas_epoch;
+    uint32_t atlas_layout;
+    uint32_t atlas_tex2d_width;
+    uint32_t batches_len;
+    uint32_t instances_len;
+    uint32_t clips_len;
+    uint32_t stops_len;
+    uint32_t strings_len;
+    uint32_t images_len;
+    uint32_t embeds_len;
+    uint32_t _pad;
+    ThingAtlasDelta atlas_delta;
+} ThingGpuFrameView;
+
+typedef struct ThingCompileError {
+    uint64_t retiring_epoch;
+    uint64_t wait_for_frame_id;
+    uint64_t frame_id;
+    uint64_t completed_frame_id;
+    uint64_t prev_id;
+    uint64_t got_id;
+    uint32_t kind;
+    uint32_t font_id;
+    uint32_t needed;
+    uint32_t free_texels;
+    uint32_t texels;
+    uint32_t cap;
+    uint32_t offset;
+    uint32_t total_texels;
+} ThingCompileError;
+
 typedef struct ThingFrameView {
-    const ThingCmd* commands_ptr;
-    const ThingGlyph* glyphs_ptr;
-    const ThingPoint* points_ptr;
     const uint8_t* bytes_ptr;
     const ThingSpan* outbound_ptr;
     const ThingEffect* effects_ptr;
     const ThingDiagnostic* diagnostics_ptr;
     int64_t next_wake_ms;
-    uint32_t commands_len;
-    uint32_t glyphs_len;
-    uint32_t points_len;
     uint32_t bytes_len;
     uint32_t outbound_len;
     uint32_t effects_len;
@@ -265,16 +480,31 @@ typedef struct ThingFrameView {
     uint32_t wants_keyboard;
     uint32_t cursor_shape;
     uint32_t is_confirming;
-    uint32_t _pad;
     ThingIme ime;
 } ThingFrameView;
 
 uint32_t thing_ffi_abi_version(void);
 
+int32_t thing_ffi_harfbuzz_version(
+    const uint8_t** out_ptr,
+    uint32_t* out_len);
+
+/*
+ * Returns verbatim HarfBuzz 15.2.0 shader source for GLSL/HLSL/MSL (12 non-empty:
+ * Vertex x Shared, Fragment x {Shared, Draw, Paint} x 3 langs; plus 6 empty
+ * strings with out_ptr=NULL, out_len=0 for Vertex x {Draw, Paint} x 3 langs).
+ * Caller prepends "#define HB_GPU_NO_MSAA\n" on fragment shared.
+ * Any lang >= 3 is unsupported and returns THING_ERR_INVALID_ARG.
+ */
+int32_t thing_ffi_shader_source(
+    uint32_t stage,
+    uint32_t kind,
+    uint32_t lang,
+    const uint8_t** out_ptr,
+    uint32_t* out_len);
+
 int32_t thing_host_create(
-    const uint8_t* client_ptr,
-    uint32_t client_len,
-    uint32_t timeout_ms,
+    const ThingHostConfig* config,
     ThingHost** out_host);
 
 void thing_host_destroy(ThingHost* host);
@@ -284,14 +514,23 @@ int32_t thing_host_last_error(
     const uint8_t** out_ptr,
     uint32_t* out_len);
 
-int32_t thing_host_register_font(
+int32_t thing_host_register_face(
     ThingHost* host,
     const uint8_t* bytes_ptr,
     uint32_t bytes_len,
-    float wght,
-    float wdth,
-    float slnt,
+    uint32_t face_index,
+    uint32_t* out_face_id,
     uint32_t* out_font_id);
+
+/*
+ * Configures fallback font faces for layout/measurement (multi-face fallback GPU
+ * glyph encoding is deferred; entries_len == 0 clears the chain).
+ * Entries with inherit_axes != 0 MUST set axes_len == 0.
+ */
+int32_t thing_host_set_font_fallback(
+    ThingHost* host,
+    const ThingFallbackFont* entries_ptr,
+    uint32_t entries_len);
 
 int32_t thing_host_set_theme(
     ThingHost* host,
@@ -366,7 +605,15 @@ int32_t thing_host_show_surface(
     const uint8_t* key_ptr,
     uint32_t key_len);
 
-int32_t thing_host_clear_surface(ThingHost* host);
+int32_t thing_host_clear_surface(ThingHost* host, uint32_t purge_drafts);
+
+int32_t thing_host_clear_focus(ThingHost* host);
+
+int32_t thing_host_reset_drafts(
+    ThingHost* host,
+    const uint8_t* surface_ptr,
+    uint32_t surface_len,
+    uint32_t all_surfaces);
 
 int32_t thing_host_push_input(ThingHost* host, const ThingInput* input);
 
@@ -380,13 +627,33 @@ int32_t thing_host_resume(
     uint32_t resume_len,
     int64_t now_ms);
 
-int32_t thing_host_frame(
+/*
+ * Steps Core::frame (decoupled from GPU atlas backpressure) and returns
+ * ThingFrameView valid until the next thing_host_* call on host.
+ */
+int32_t thing_host_step(
     ThingHost* host,
     int64_t now_ms,
     float viewport_w,
     float viewport_h,
     float scale,
     const ThingFrameView** out_frame);
+
+/*
+ * Compiles the last stepped frame's RenderIr via GpuFrameCompiler.
+ * frame_id MUST be >= 1 (0 is reserved as the none-completed sentinel);
+ * completed_frame_id == 0 means no GPU frame has completed yet.
+ * Initial atlas epoch is 1.
+ * Even after THING_ERR_COMPILE (e.g. ResetPending / PersistentAtlasFull), callers
+ * must advance frame_id on subsequent attempts.
+ * out_err may be NULL; prior gpu_frame_view pointers are invalidated on entry.
+ */
+int32_t thing_host_compile_gpu(
+    ThingHost* host,
+    uint64_t frame_id,
+    uint64_t completed_frame_id,
+    const ThingGpuFrameView** out_gpu,
+    ThingCompileError* out_err);
 
 #ifdef __cplusplus
 }

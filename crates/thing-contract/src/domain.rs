@@ -204,6 +204,53 @@ impl Segment {
     }
 }
 
+/// A four-byte OpenType axis or feature tag: 4 printable ASCII bytes (`0x20..=0x7E`). `new` is the
+/// only door:
+///
+/// ```
+/// use thing_contract::FontTag;
+/// assert!(FontTag::new("wght").is_ok());
+/// assert!(FontTag::new("wgt").is_err());
+/// ```
+///
+/// ```compile_fail,E0423
+/// use thing_contract::FontTag;
+/// let _ = FontTag(String::from("wght"));
+/// ```
+///
+/// ```compile_fail,E0277
+/// use thing_contract::FontTag;
+/// let _: FontTag = "wght".into();
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontTag(String);
+
+impl CultTypeName for FontTag {
+    fn cult_type_name() -> String {
+        "System.String".to_string()
+    }
+}
+
+impl FontTag {
+    pub fn new(value: impl Into<String>) -> Result<Self, DomainError> {
+        let value = value.into();
+        let bytes = value.as_bytes();
+        if bytes.len() == 4 && bytes.iter().all(|b| (0x20..=0x7E).contains(b)) {
+            Ok(Self(value))
+        } else {
+            Err(DomainError::new("FontTag", "4 printable ASCII bytes"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn to_bytes(&self) -> [u8; 4] {
+        self.0.as_bytes().try_into().expect("FontTag is 4 ASCII bytes")
+    }
+}
+
 macro_rules! leaf_serde {
     ($name:ident, $inner:ty, $serialize:ident) => {
         impl Serialize for $name {
@@ -231,6 +278,18 @@ impl Serialize for Segment {
 }
 
 impl<'de> Deserialize<'de> for Segment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+impl Serialize for FontTag {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FontTag {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
     }

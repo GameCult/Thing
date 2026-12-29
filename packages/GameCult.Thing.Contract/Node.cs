@@ -19,6 +19,7 @@ namespace GameCult.Thing.Contract;
 [Union(11, typeof(EmbedNode))]
 [Union(12, typeof(UseNode))]
 [Union(13, typeof(SlotNode))]
+[Union(14, typeof(PathNode))]
 public abstract class Node
 {
     internal Node() { }
@@ -52,8 +53,11 @@ public sealed class TextNode : Node
     [Key(3)] public bool Wrap { get; }
     [Key(4)] public int? MaxLines { get; }
     [Key(5)] public bool Selectable { get; }
+    [Key(6)] public ImmutableArray<FontAxis> Axes { get; }
+    [Key(7)] public ImmutableArray<FontFeature> Features { get; }
+    [Key(8)] public int? Palette { get; }
 
-    public TextNode(NodeCommon common, TextSource content, string styleToken, bool wrap, int? maxLines, bool selectable)
+    public TextNode(NodeCommon common, TextSource content, string styleToken, bool wrap, int? maxLines, bool selectable, IReadOnlyList<FontAxis> axes, IReadOnlyList<FontFeature> features, int? palette)
     {
         Common = ThingDomain.Present(common, "Common");
         Content = ThingDomain.Present(content, "Content");
@@ -61,6 +65,220 @@ public sealed class TextNode : Node
         Wrap = wrap;
         MaxLines = ThingDomain.Count(maxLines);
         Selectable = selectable;
+        Axes = ThingDomain.Items(axes, "Axes");
+        Features = ThingDomain.Items(features, "Features");
+        Palette = ThingDomain.Count(palette);
+    }
+}
+
+[Union(0, typeof(PathMoveTo))]
+[Union(1, typeof(PathLineTo))]
+[Union(2, typeof(PathQuadTo))]
+[Union(3, typeof(PathCubicTo))]
+[Union(4, typeof(PathOpClose))]
+[Union(5, typeof(PathLine))]
+[Union(6, typeof(PathRect))]
+[Union(7, typeof(PathCircle))]
+[Union(8, typeof(PathRoundedRect))]
+[Union(9, typeof(PathArc))]
+public abstract class PathOp
+{
+    internal PathOp() { }
+}
+
+[MessagePackObject]
+public sealed class PathMoveTo : PathOp
+{
+    [Key(0)] public double X { get; }
+    [Key(1)] public double Y { get; }
+
+    public PathMoveTo(double x, double y)
+    {
+        X = x;
+        Y = y;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathLineTo : PathOp
+{
+    [Key(0)] public double X { get; }
+    [Key(1)] public double Y { get; }
+
+    public PathLineTo(double x, double y)
+    {
+        X = x;
+        Y = y;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathQuadTo : PathOp
+{
+    [Key(0)] public double Cx { get; }
+    [Key(1)] public double Cy { get; }
+    [Key(2)] public double X { get; }
+    [Key(3)] public double Y { get; }
+
+    public PathQuadTo(double cx, double cy, double x, double y)
+    {
+        Cx = cx;
+        Cy = cy;
+        X = x;
+        Y = y;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathCubicTo : PathOp
+{
+    [Key(0)] public double C1x { get; }
+    [Key(1)] public double C1y { get; }
+    [Key(2)] public double C2x { get; }
+    [Key(3)] public double C2y { get; }
+    [Key(4)] public double X { get; }
+    [Key(5)] public double Y { get; }
+
+    public PathCubicTo(double c1x, double c1y, double c2x, double c2y, double x, double y)
+    {
+        C1x = c1x;
+        C1y = c1y;
+        C2x = c2x;
+        C2y = c2y;
+        X = x;
+        Y = y;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathOpClose : PathOp
+{
+    public PathOpClose() { }
+}
+
+[MessagePackObject]
+public sealed class PathLine : PathOp
+{
+    [Key(0)] public double X0 { get; }
+    [Key(1)] public double Y0 { get; }
+    [Key(2)] public double W0 { get; }
+    [Key(3)] public double X1 { get; }
+    [Key(4)] public double Y1 { get; }
+    [Key(5)] public double W1 { get; }
+    [Key(6)] public StrokeCap Cap { get; }
+
+    public PathLine(double x0, double y0, double w0, double x1, double y1, double w1, StrokeCap cap)
+    {
+        X0 = x0;
+        Y0 = y0;
+        W0 = w0;
+        X1 = x1;
+        Y1 = y1;
+        W1 = w1;
+        Cap = ThingDomain.Present(cap, "Cap");
+    }
+}
+
+[MessagePackObject]
+public sealed class PathRect : PathOp
+{
+    [Key(0)] public double X { get; }
+    [Key(1)] public double Y { get; }
+    [Key(2)] public double W { get; }
+    [Key(3)] public double H { get; }
+    [Key(4)] public double? StrokeWidth { get; }
+
+    public PathRect(double x, double y, double w, double h, double? strokeWidth)
+    {
+        X = x;
+        Y = y;
+        W = w;
+        H = h;
+        StrokeWidth = strokeWidth;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathCircle : PathOp
+{
+    [Key(0)] public double Cx { get; }
+    [Key(1)] public double Cy { get; }
+    [Key(2)] public double R { get; }
+    [Key(3)] public double? StrokeWidth { get; }
+
+    public PathCircle(double cx, double cy, double r, double? strokeWidth)
+    {
+        Cx = cx;
+        Cy = cy;
+        R = r;
+        StrokeWidth = strokeWidth;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathRoundedRect : PathOp
+{
+    [Key(0)] public double X { get; }
+    [Key(1)] public double Y { get; }
+    [Key(2)] public double W { get; }
+    [Key(3)] public double H { get; }
+    [Key(4)] public CornerRadii Radii { get; }
+    [Key(5)] public double? StrokeWidth { get; }
+
+    public PathRoundedRect(double x, double y, double w, double h, CornerRadii radii, double? strokeWidth)
+    {
+        X = x;
+        Y = y;
+        W = w;
+        H = h;
+        Radii = ThingDomain.Present(radii, "Radii");
+        StrokeWidth = strokeWidth;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathArc : PathOp
+{
+    [Key(0)] public double Cx { get; }
+    [Key(1)] public double Cy { get; }
+    [Key(2)] public double Radius { get; }
+    [Key(3)] public double StartRad { get; }
+    [Key(4)] public double EndRad { get; }
+    [Key(5)] public double StrokeWidth { get; }
+
+    public PathArc(double cx, double cy, double radius, double startRad, double endRad, double strokeWidth)
+    {
+        Cx = cx;
+        Cy = cy;
+        Radius = radius;
+        StartRad = startRad;
+        EndRad = endRad;
+        StrokeWidth = strokeWidth;
+    }
+}
+
+[MessagePackObject]
+public sealed class PathNode : Node
+{
+    [Key(0)] public NodeCommon Common { get; }
+    [Key(1)] public double Width { get; }
+    [Key(2)] public double Height { get; }
+    [Key(3)] public ImmutableArray<PathOp> Ops { get; }
+    [Key(4)] public long? CacheKey { get; }
+    [Key(5)] public FillPaint? Fill { get; }
+    [Key(6)] public StrokeStyle? Stroke { get; }
+    [Key(7)] public DropShadow? Shadow { get; }
+
+    public PathNode(NodeCommon common, double width, double height, IReadOnlyList<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, DropShadow? shadow)
+    {
+        Common = ThingDomain.Present(common, "Common");
+        Width = width;
+        Height = height;
+        Ops = ThingDomain.Items(ops, "Ops");
+        CacheKey = cacheKey;
+        Fill = fill;
+        Stroke = stroke;
+        Shadow = shadow;
     }
 }
 
@@ -634,7 +852,7 @@ public sealed class ParamDecl
     }
 }
 
-[CultDocument("gamecult.thing.surface", "gamecult.thing.surface.v1")]
+[CultDocument("gamecult.thing.surface", "gamecult.thing.surface.v2")]
 [MessagePackObject]
 public sealed class SurfaceDocument
 {
@@ -658,7 +876,7 @@ public sealed class SurfaceDocument
     [IgnoreMember] public string RecordKey => ThingKeys.SurfaceKey(ProviderId, Label);
 }
 
-[CultDocument("gamecult.thing.composition", "gamecult.thing.composition.v1")]
+[CultDocument("gamecult.thing.composition", "gamecult.thing.composition.v2")]
 [MessagePackObject]
 public sealed class CompositionDocument
 {

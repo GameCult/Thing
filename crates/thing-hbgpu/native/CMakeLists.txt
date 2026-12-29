@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(thing_hbgpu VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/lib")
+
+set(THING_HARFBUZZ_DIR "" CACHE PATH "Path to HarfBuzz 15.2.0 source directory")
+if(NOT THING_HARFBUZZ_DIR AND DEFINED ENV{THING_HARFBUZZ_DIR} AND NOT "$ENV{THING_HARFBUZZ_DIR}" STREQUAL "")
+    set(THING_HARFBUZZ_DIR "$ENV{THING_HARFBUZZ_DIR}")
+endif()
+
+# Minimal HarfBuzz 15.2.0 static configuration: hb + hb-gpu only
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_CAIRO OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_FREETYPE OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_GRAPHITE2 OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_GLIB OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_ICU OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_GOBJECT OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_INTROSPECTION OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_CORETEXT OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_UNISCRIBE OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_GDI OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_DIRECTWRITE OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_UTILS OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_SUBSET OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_RASTER OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_VECTOR OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_GPU ON CACHE BOOL "" FORCE)
+set(HB_BUILD_GPU_DEMO OFF CACHE STRING "" FORCE)
+
+if(THING_HARFBUZZ_DIR)
+    if(NOT EXISTS "${THING_HARFBUZZ_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "THING_HARFBUZZ_DIR='${THING_HARFBUZZ_DIR}' does not contain CMakeLists.txt")
+    endif()
+    add_subdirectory("${THING_HARFBUZZ_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/harfbuzz" EXCLUDE_FROM_ALL)
+    set(THING_HB_INCLUDE_DIR "${THING_HARFBUZZ_DIR}/src")
+else()
+    include(FetchContent)
+    FetchContent_Declare(
+        harfbuzz
+        URL "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz"
+        URL_HASH SHA256=e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
+    )
+    FetchContent_MakeAvailable(harfbuzz)
+    set(THING_HB_INCLUDE_DIR "${harfbuzz_SOURCE_DIR}/src")
+endif()
+
+add_library(thing_hbgpu STATIC thing_hbgpu.c)
+target_link_libraries(thing_hbgpu PRIVATE harfbuzz-gpu harfbuzz)
+target_include_directories(thing_hbgpu
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+    PRIVATE "${THING_HB_INCLUDE_DIR}"
+)
+target_compile_features(thing_hbgpu PRIVATE c_std_17)
+
+set_target_properties(thing_hbgpu PROPERTIES
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/lib"
+)

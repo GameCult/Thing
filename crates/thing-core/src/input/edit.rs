@@ -476,6 +476,8 @@ pub(crate) fn request<'a>(node: &'a NodeId, multiline: bool, disp: &'a Display) 
         wrap: multiline,
         max_lines: if multiline { None } else { Some(1) },
         geometry: true,
+        axes: &[],
+        features: &[],
     }
 }
 
@@ -915,7 +917,12 @@ mod tests {
             root: Node::Box(BoxNode {
                 common: common_of(NodeId::new("root")),
                 style: style(),
-                paint: Paint { background: None, border: None, radius: 0.0 },
+                paint: Paint {
+                    background: None,
+                    border: None,
+                    radii: thing_contract::CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+                    shadow: None,
+                },
                 role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
                     common: common_of(nid.clone()),
@@ -1145,7 +1152,12 @@ mod tests {
             root: Node::Box(BoxNode {
                 common: common_of(NodeId::new("root")),
                 style: style(),
-                paint: Paint { background: None, border: None, radius: 0.0 },
+                paint: Paint {
+                    background: None,
+                    border: None,
+                    radii: thing_contract::CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+                    shadow: None,
+                },
                 role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
                     common: common_of(nid.clone()),

@@ -27,11 +27,11 @@ const rustName: Record<string, string> = {
 };
 
 const definitions = [
-  [surfaceDocument, "gamecult.thing.surface"],
-  [compositionDocument, "gamecult.thing.composition"],
-  [commandInvocationDocument, "gamecult.thing.command_invocation"],
-  [commandResultDocument, "gamecult.thing.command_result"],
-  [assetCatalogDocument, "gamecult.thing.asset_catalog"],
+  [surfaceDocument, "gamecult.thing.surface", "gamecult.thing.surface.v2"],
+  [compositionDocument, "gamecult.thing.composition", "gamecult.thing.composition.v2"],
+  [commandInvocationDocument, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"],
+  [commandResultDocument, "gamecult.thing.command_result", "gamecult.thing.command_result.v1"],
+  [assetCatalogDocument, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"],
 ] as const;
 
 /** The catalog's rows grouped by C# schema id, each group as `slot:Member:TypeName` strings. */
@@ -47,11 +47,11 @@ function catalogGroups(): string[][] {
 /** The slot and member names of a group, which tell the five documents apart: the schema id is the C# hash. */
 const shape = (members: readonly string[]): string => members.map((member) => member.split(":").slice(0, 2).join(":")).join(",");
 
-for (const [definition, type] of definitions) {
+for (const [definition, type, expectedVersion] of definitions) {
   test(`${type}: type, schema and catalog members`, () => {
     assert.equal(definition.type, type);
     assert.equal(definition.schemaName, type);
-    assert.equal(definition.schemaVersion, `${type}.v1`);
+    assert.equal(definition.schemaVersion, expectedVersion);
     assert.equal(definition.codec?.typeName, `${NS}${rustName[type]}`);
     const actual = definition.members?.map((member) => `${member.slot}:${member.memberName}:${member.typeName}`) ?? [];
     const rows = catalogGroups().filter((group) => shape(group) === shape(actual));

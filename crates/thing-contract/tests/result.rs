@@ -181,6 +181,25 @@ fn domain_newtypes_refuse_out_of_domain() {
     let error = Segment::new(format!("{CANARY}.x")).unwrap_err();
     assert_eq!((error.domain(), error.bound()), ("Segment", "free of '.'"));
     assert!(!format!("{error:?}").contains(CANARY));
+
+    // FontTag: exact 4 printable ASCII bytes (0x20..=0x7E).
+    assert_eq!(FontTag::new("    ").unwrap().to_bytes(), [0x20; 4]);
+    assert_eq!(FontTag::new("~~~~").unwrap().to_bytes(), [0x7E; 4]);
+    assert_eq!(FontTag::new("wght").unwrap().as_str(), "wght");
+    for bad in [
+        "",
+        "wgt",
+        "wght5",
+        "abc\x1f",
+        "abc\x7f",
+        "a\u{00e9}b",
+        "🎉",
+        CANARY,
+    ] {
+        let error = FontTag::new(bad).unwrap_err();
+        assert_eq!((error.domain(), error.bound()), ("FontTag", "4 printable ASCII bytes"));
+        assert!(!format!("{error:?}").contains(CANARY));
+    }
 }
 
 /// The result payload `[id, seq, [0, [message]]]` with the seq slot spelled by the caller.

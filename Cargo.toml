@@ -5,7 +5,9 @@ resolver = "2"
 [workspace.dependencies]
 anyhow = "1"
 cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "947c244ebc834077dcef50d14252423d54fa0287", package = "cultcache-rs", default-features = false }
-parley = { version = "0.13.0", default-features = false, features = ["std"] }
+icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+icu_segmenter = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+unicode-bidi = { version = "=0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }

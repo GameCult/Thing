@@ -14,7 +14,12 @@
 
 mod store;
 
-pub use store::{RecordStore, SchemaCatalogError, is_contract};
+pub use store::{
+    RecordStore, SchemaCatalogError, is_contract, verify_contract_catalog, verify_contract_catalog_entry,
+    verify_contract_version,
+};
+#[cfg(feature = "store")]
+pub use store::verify_store_catalog;
 
 use std::cell::RefCell;
 use std::collections::HashSet;

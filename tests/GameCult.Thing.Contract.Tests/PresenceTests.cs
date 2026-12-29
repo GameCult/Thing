@@ -38,7 +38,7 @@ public sealed class PresenceTests
                 catch (ThingDomainException error)
                 {
                     if (state != NullabilityState.NotNull) failures.Add($"{door.Name}({parameter.Name}) refused null though nullable: {error.Message}");
-                    else if (!string.Equals(error.Domain, Slot(parameter.Name!), StringComparison.OrdinalIgnoreCase) && error.Domain != "Segment")
+                    else if (!string.Equals(error.Domain, Slot(parameter.Name!), StringComparison.OrdinalIgnoreCase) && error.Domain != "Segment" && error.Domain != "FontTag")
                         failures.Add($"{door.Name}({parameter.Name}) named {error.Domain}");
                     else required++;
                 }

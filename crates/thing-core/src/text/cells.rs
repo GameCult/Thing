@@ -18,7 +18,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::bind::Bound;
-use crate::layout::{Avail, CELL_PX, CellStyle, Constraint, Leaf, Measure, Run, Stop, TextLayout, TextLine, TextRequest};
+use crate::layout::{Avail, CELL_PX, CellStyle, Constraint, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan};
 
 /// The tab stop, in columns (CSS `tab-size: 8`).
 const TAB: u32 = 8;
@@ -422,12 +422,21 @@ impl Measure for CellMeasure {
             lines: lines
                 .into_iter()
                 .enumerate()
-                .map(|(row, line)| TextLine {
-                    y: row as f32,
-                    height: 1.0,
-                    run: Run::Cells { text: line.text, style: CellStyle::default() },
-                    source: line.source,
-                    stops: line.stops,
+                .map(|(row, line)| {
+                    let width = line.text.width();
+                    let spans = if request.geometry && width > 0 {
+                        vec![TextRunSpan { dir: TextDir::Ltr, byte_range: line.source, x_min: 0.0, x_max: width as f32 }]
+                    } else {
+                        Vec::new()
+                    };
+                    TextLine {
+                        y: row as f32,
+                        height: 1.0,
+                        run: Run::Cells { text: line.text, style: CellStyle::default() },
+                        source: line.source,
+                        stops: line.stops,
+                        spans,
+                    }
                 })
                 .collect(),
         }

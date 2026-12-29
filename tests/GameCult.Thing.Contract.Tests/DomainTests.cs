@@ -35,7 +35,16 @@ public sealed class DomainTests
         yield return Case("AssetEntry.Width", "Count must be at least 0", () => new AssetEntry("i", "m", "u", -1, 0));
         yield return Case("AssetEntry.Height", "Count must be at least 0", () => new AssetEntry("i", "m", "u", 0, int.MinValue));
         yield return Case("TextNode.MaxLines", "Count must be at least 0",
-            () => new TextNode(Common("t"), LitText("x"), "body", true, -1, false));
+            () => new TextNode(Common("t"), LitText("x"), "body", true, -1, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null));
+        yield return Case("TextNode.Palette", "Count must be at least 0",
+            () => new TextNode(Common("t"), LitText("x"), "body", true, null, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), -1));
+        yield return Case("FontAxis.Tag short", "FontTag must be 4 printable ASCII bytes", () => new FontAxis("wgt", 400));
+        yield return Case("FontAxis.Tag non-ascii", "FontTag must be 4 printable ASCII bytes", () => new FontAxis("wgh\u00e9", 400));
+        yield return Case("FontAxis.Tag control", "FontTag must be 4 printable ASCII bytes", () => new FontAxis("wgh\x1f", 400));
+        yield return Case("FontFeature.Tag", "FontTag must be 4 printable ASCII bytes", () => new FontFeature("ligature", 1, 0, null));
+        yield return Case("FontFeature.Value", "Count must be at least 0", () => new FontFeature("liga", -1, 0, null));
+        yield return Case("FontFeature.Start", "Count must be at least 0", () => new FontFeature("liga", 1, -1, null));
+        yield return Case("FontFeature.End", "Count must be at least 0", () => new FontFeature("liga", 1, 0, -1));
         yield return Case("MemberIndex.Index", "Count must be at least 0", () => new MemberIndex(-1));
         yield return Case("NumberFormat.Precision", "Count must be at least 0", () => new NumberFormat(-1, false, null));
     }
@@ -55,8 +64,10 @@ public sealed class DomainTests
         Assert.DoesNotThrow(() => new CompletedOutcome(0, false, null));
         Assert.DoesNotThrow(() => new CompletedOutcome(null, false, null));
         Assert.DoesNotThrow(() => new AssetEntry("i", "m", "u", 0, 0));
-        Assert.DoesNotThrow(() => new TextNode(Common("t"), LitText("x"), "body", true, 0, false));
-        Assert.DoesNotThrow(() => new TextNode(Common("t"), LitText("x"), "body", true, null, false));
+        Assert.DoesNotThrow(() => new TextNode(Common("t"), LitText("x"), "body", true, 0, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), 0));
+        Assert.DoesNotThrow(() => new TextNode(Common("t"), LitText("x"), "body", true, null, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null));
+        Assert.DoesNotThrow(() => new FontAxis("   ~", 100));
+        Assert.DoesNotThrow(() => new FontFeature("kern", 0, 0, 0));
         Assert.DoesNotThrow(() => new MemberIndex(0));
         Assert.DoesNotThrow(() => new CompositionRef("p", "n", 0));
         Assert.DoesNotThrow(() => SurfaceOf("p", "a-b_c"));
@@ -76,6 +87,10 @@ public sealed class DomainTests
         Assert.That(version.Message, Does.Not.Contain("77"));
         var count = Assert.Throws<ThingDomainException>(() => new MemberIndex(-77))!;
         Assert.That(count.Message, Does.Not.Contain("77"));
+        var fontTag = Assert.Throws<ThingDomainException>(() => new FontAxis(Wire.Canary, 400))!;
+        Assert.That(fontTag.Message, Is.EqualTo("FontTag must be 4 printable ASCII bytes"));
+        Assert.That(fontTag.ToString(), Does.Not.Contain(Wire.Canary));
+        Assert.That((fontTag.Domain, fontTag.Bound), Is.EqualTo(("FontTag", "4 printable ASCII bytes")));
     }
 
     // ---- the doors: every deserializer reaches the one constructor ----

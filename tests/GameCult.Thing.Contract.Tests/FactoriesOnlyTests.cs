@@ -86,8 +86,8 @@ public sealed class FactoriesOnlyTests
     {
         var expected = new Dictionary<Type, (string, string)>
         {
-            [typeof(SurfaceDocument)] = ("gamecult.thing.surface", "gamecult.thing.surface.v1"),
-            [typeof(CompositionDocument)] = ("gamecult.thing.composition", "gamecult.thing.composition.v1"),
+            [typeof(SurfaceDocument)] = ("gamecult.thing.surface", "gamecult.thing.surface.v2"),
+            [typeof(CompositionDocument)] = ("gamecult.thing.composition", "gamecult.thing.composition.v2"),
             [typeof(CommandInvocation)] = ("gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"),
             [typeof(CommandResult)] = ("gamecult.thing.command_result", "gamecult.thing.command_result.v1"),
             [typeof(AssetCatalog)] = ("gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"),

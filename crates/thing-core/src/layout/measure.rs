@@ -28,7 +28,15 @@ pub struct Constraint {
 /// A leaf node with the values it shows, borrowed from the bound tree.
 #[derive(Clone, Copy, Debug)]
 pub enum Leaf<'a> {
-    Text { node: &'a NodeId, content: &'a Bound, style_token: &'a str, wrap: bool, max_lines: Option<u32> },
+    Text {
+        node: &'a NodeId,
+        content: &'a Bound,
+        style_token: &'a str,
+        wrap: bool,
+        max_lines: Option<u32>,
+        axes: &'a [FontAxis],
+        features: &'a [FontFeature],
+    },
     TextInput { node: &'a NodeId, multiline: bool, placeholder: &'a Bound, value: &'a Bound },
     Toggle { node: &'a NodeId },
     Slider { node: &'a NodeId },
@@ -39,6 +47,37 @@ pub enum Leaf<'a> {
 /// A face the text engine drew with. Opaque to core: the backend maps it to its own font.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontTag(pub [u8; 4]);
+
+impl FontTag {
+    pub const WGHT: Self = Self(*b"wght");
+    pub const WDTH: Self = Self(*b"wdth");
+    pub const SLNT: Self = Self(*b"slnt");
+    pub const CALT: Self = Self(*b"calt");
+    pub const LIGA: Self = Self(*b"liga");
+    pub const SMCP: Self = Self(*b"smcp");
+    pub const KERN: Self = Self(*b"kern");
+
+    pub const fn to_be_u32(self) -> u32 {
+        u32::from_be_bytes(self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontAxis {
+    pub tag: FontTag,
+    pub value: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontFeature {
+    pub tag: FontTag,
+    pub value: u32,
+    pub start: u32,
+    pub end: u32,
+}
 
 /// One placed glyph of a line: the engine's glyph id and its position in the line, logical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +101,19 @@ pub enum Run {
     Cells { text: CellText, style: CellStyle },
 }
 
+/// Last-writer-wins per-tag merge of `overrides` over `base`.
+pub fn merge_axes_slice(base: &[FontAxis], overrides: &[FontAxis]) -> Vec<FontAxis> {
+    let mut merged = Vec::with_capacity(base.len() + overrides.len());
+    for axis in base.iter().chain(overrides.iter()) {
+        if let Some(existing) = merged.iter_mut().find(|a: &&mut FontAxis| a.tag == axis.tag) {
+            existing.value = axis.value;
+        } else {
+            merged.push(*axis);
+        }
+    }
+    merged
+}
+
 /// The Text leaf a line breaker is asked to lay out.
 #[derive(Clone, Copy, Debug)]
 pub struct TextRequest<'a> {
@@ -71,10 +123,31 @@ pub struct TextRequest<'a> {
     pub wrap: bool,
     pub max_lines: Option<u32>,
     pub geometry: bool,
+    pub axes: &'a [FontAxis],
+    pub features: &'a [FontFeature],
+}
+
+/// Visual reading direction of a shaped text run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextDir {
+    Ltr,
+    Rtl,
+}
+
+/// One shaped visual run span inside a laid `TextLine`, in text-local 0-based coordinates
+/// (already shifted by `line.x_origin`; `x_min` may be negative for RTL hanging whitespace).
+/// Populated when `TextRequest::geometry` is true; empty when false.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextRunSpan {
+    pub dir: TextDir,
+    pub byte_range: (u32, u32),
+    pub x_min: f32,
+    pub x_max: f32,
 }
 
 /// One cluster boundary inside a laid `TextLine`: `byte` is its UTF-8 offset in `request.text`,
 /// and `x` is its distance from the line's origin in logical px (Pixels) or cells (Cells).
+/// Populated when `TextRequest::geometry` is true; empty when false.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stop {
     pub byte: u32,
@@ -82,6 +155,8 @@ pub struct Stop {
 }
 
 /// One line: `y` and `height` are measured from the top of the node, in logical px or cells.
+/// `stops` and `spans` share one text-local 0-based coordinate frame when `TextRequest::geometry`
+/// is true (both empty when false); `spans` may carry negative `x_min` for RTL hanging whitespace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
     pub y: f32,
@@ -89,6 +164,7 @@ pub struct TextLine {
     pub run: Run,
     pub source: (u32, u32),
     pub stops: Vec<Stop>,
+    pub spans: Vec<TextRunSpan>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,7 +176,7 @@ pub struct TextLayout {
 /// answer is taken as zero. `text` is the same engine's answer for a Text leaf at its final
 /// width: the lines `measure` sized the leaf for, broken and shaped. Wrap and `max_lines` are the
 /// engine's; render never breaks a line.
-pub trait Measure: Send {
+pub trait Measure: Send + std::any::Any {
     fn set_theme(&mut self, _theme: &crate::theme::Theme) {}
     fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32);
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout;

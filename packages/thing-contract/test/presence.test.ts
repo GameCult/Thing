@@ -53,7 +53,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 function acceptedSplices(name: string): Set<string> {
   const bytes = golden(`${name}.bin`);
   const accepted = new Set<string>();
-  for (const line of nonEmptyLines(join(goldensDir, "nil-positions.tsv"))) {
+  for (const line of nonEmptyLines(join(goldensDir, "nil-positions-v2.tsv"))) {
     const [file, , start, end, answer] = line.split("\t");
     if (file === name && answer === "ACCEPT") {
       accepted.add(hex(new Uint8Array([...bytes.subarray(0, Number(start)), 0xc0, ...bytes.subarray(Number(end))])));
@@ -63,8 +63,8 @@ function acceptedSplices(name: string): Set<string> {
 }
 
 const cases: [string, Definition, unknown][] = [
-  ["surface-all-arms", surfaceDocument, fullSurface()],
-  ["composition-all-params", compositionDocument, fullComposition()],
+  ["surface-v2-all-arms", surfaceDocument, fullSurface()],
+  ["composition-v2-all-params", compositionDocument, fullComposition()],
   ["invocation-all-inputs", commandInvocationDocument, answered],
   ["asset-catalog", assetCatalogDocument, assetCatalogValue()],
 ];

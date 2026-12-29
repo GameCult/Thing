@@ -75,6 +75,7 @@ fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<NodeId>) {
             Node::Plot(n) => derive(&mut n.common.id),
             Node::Embed(n) => derive(&mut n.common.id),
             Node::Use(n) => derive(&mut n.common.id),
+            Node::Path(n) => derive(&mut n.common.id),
             Node::Slot(_) => {}
         }
     })

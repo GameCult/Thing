@@ -23,8 +23,8 @@ type Case = [file: string, definition: Parameters<typeof encodeDocumentPayload>[
 
 const answered = invocation();
 const cases: Case[] = [
-  ["surface-all-arms.bin", surfaceDocument, fullSurface()],
-  ["composition-all-params.bin", compositionDocument, fullComposition()],
+  ["surface-v2-all-arms.bin", surfaceDocument, fullSurface()],
+  ["composition-v2-all-params.bin", compositionDocument, fullComposition()],
   ["invocation-all-inputs.bin", commandInvocationDocument, answered],
   ...results(answered).map(([name, value]): Case => [`${name}.bin`, commandResultDocument, value]),
   ["asset-catalog.bin", assetCatalogDocument, assetCatalogValue()],

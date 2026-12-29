@@ -3,7 +3,7 @@
 use thing_contract::*;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::Metrics;
-use thing_core::render::RenderCommand;
+use thing_core::render::{FillPaint, RenderOp};
 use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -55,9 +55,9 @@ fn text_input_surface() -> SurfaceDocument {
 }
 
 fn painted_caret_cell(output: &FrameOutput) -> Option<(usize, usize)> {
-    let color = Theme::std().colors["thing.caret"].clone();
-    output.commands.iter().find_map(|cmd| match cmd {
-        RenderCommand::FillRect { rect, color: c, .. } if *c == color => Some((rect.x as usize, rect.y as usize)),
+    let color = Theme::std().colors["thing.caret"];
+    output.ir.ops.iter().find_map(|cmd| match cmd {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == color => Some((rect.x as usize, rect.y as usize)),
         _ => None,
     })
 }
@@ -77,7 +77,7 @@ fn core_frame_plus_paint_ime_caret_cell_matches_painted_caret_and_clears_on_blur
             Ports { state: &mut state, ids: &mut ids },
         );
         let mut screen = Screen::new(80, 24);
-        paint(&out.commands, &mut screen);
+        paint(&out.ir, &mut screen);
         (out, screen)
     };
 
@@ -209,7 +209,7 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
             Ports { state: &mut state, ids: &mut ids },
         );
         let mut screen = Screen::new(80, 24);
-        paint(&out.commands, &mut screen);
+        paint(&out.ir, &mut screen);
         (out, screen)
     };
 

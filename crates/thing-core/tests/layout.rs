@@ -277,7 +277,12 @@ fn raw_taffy_rederivation() {
     let mut c = sized(30.0, 30.0);
     c.position = Position::Absolute;
     c.inset = Edges { top: px(20.0), right: Dimension::Auto, bottom: Dimension::Auto, left: px(10.0) };
-    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 2.0 }), radius: 0.0 };
+    let paint = Paint {
+        background: None,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 2.0 }),
+        radii: radii(0.0),
+        shadow: None,
+    };
     let laid = lay(
         bx_paint("root", root, paint, vec![
             bx("a", sized(100.0, 50.0), vec![]),
@@ -420,7 +425,12 @@ fn arm_table() {
     one(&probe(&|s| s.grid_column_span = count(65)), "grid_column_span");
     one(&probe(&|s| s.grid_row_span = count(65)), "grid_row_span");
     let border = {
-        let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 }), width: -1.0 }), radius: 0.0 };
+        let paint = Paint {
+            background: None,
+            border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), width: -1.0 }),
+            radii: radii(0.0),
+            shadow: None,
+        };
         lay(bx("root", plain(), vec![bx_paint("child", sized(100.0, 50.0), paint, vec![])]), 400.0, 300.0)
     };
     one(&border, "border");
@@ -1194,14 +1204,24 @@ fn scroll() {
 fn scroll_extent_is_measured_from_the_padding_box() {
     // A 4 px border on a 100x100 box: the padding box is 92x92, so the same content
     // scrolls further than it would in the border box.
-    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }), radius: 0.0 };
+    let paint = Paint {
+        background: None,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        radii: radii(0.0),
+        shadow: None,
+    };
     let rows: Vec<Node> = (0..10).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: 0.0, ..sized(if i == 0 { 160.0 } else { 10.0 }, 25.0) }, vec![])).collect();
     let style = BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 100.0) };
     let laid = lay(bx("root", plain(), vec![bx_paint("list", style, paint, rows)]), 400.0, 300.0);
     let list = laid.nodes.iter().find(|n| n.id.as_str() == "list").unwrap();
     assert_eq!(list.max_scroll, Some((68.0, 158.0)));
     // Content that fits the padding box scrolls nowhere, though `content` is held at the border box.
-    let paint = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }), radius: 0.0 };
+    let paint = Paint {
+        background: None,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        radii: radii(0.0),
+        shadow: None,
+    };
     let small = BoxStyle { overflow: Overflow::Scroll, ..sized(100.0, 100.0) };
     let laid = lay(bx("root", plain(), vec![bx_paint("fit", small, paint, vec![bx("kid", sized(10.0, 10.0), vec![])])]), 400.0, 300.0);
     let fit = laid.nodes.iter().find(|n| n.id.as_str() == "fit").unwrap();
@@ -1264,7 +1284,12 @@ fn a_px_length_in_cells_is_cells_at_the_cell_metric_per_axis() {
     assert_eq!(rect(&laid, "root"), (0.0, 0.0, 10.0, 2.0));
     assert_eq!(rect(&laid, "child"), (1.0, 1.0, 3.0, 1.0));
 
-    let border = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 16.0 }), radius: 0.0 };
+    let border = Paint {
+        background: None,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 16.0 }),
+        radii: radii(0.0),
+        shadow: None,
+    };
     let framed = bx_paint("framed", sized(80.0, 48.0), border, vec![bx("inner", BoxStyle { grow: 1.0, ..plain() }, vec![])]);
     let laid = lay_with(&mut MemState::new(), framed, &cells(100.0, 37.0));
     assert_eq!(rect(&laid, "inner"), (2.0, 1.0, 6.0, 1.0), "a 16 px border is 2 cells across and 1 down");
@@ -1579,7 +1604,12 @@ fn a_nonzero_border_side_is_at_least_one_cell_in_cells_so_content_never_sits_und
     // A 20x4-cell Box holding four text lines: whatever the hairline's width, the stroke is one cell
     // wide on the perimeter and the first line starts inside it. Zero stays zero.
     let framed = |width: f64| {
-        let border = Paint { background: None, border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width }), radius: 0.0 };
+        let border = Paint {
+            background: None,
+            border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width }),
+            radii: radii(0.0),
+            shadow: None,
+        };
         let lines = ["one", "two", "three", "four"].map(|id| text(id, id)).to_vec();
         let root = bx_paint("framed", BoxStyle { direction: Direction::Column, ..sized(160.0, 64.0) }, border, lines);
         lay_with(&mut MemState::new(), root, &cells(40.0, 10.0))
@@ -1885,8 +1915,9 @@ fn dense_grid_in_flex_row_and_repeat_and_cells() {
     padded_grid.padding = edges(px(16.0));
     let bordered_paint = Paint {
         background: None,
-        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 4.0 }),
-        radius: 0.0,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        radii: radii(0.0),
+        shadow: None,
     };
     let laid_padded = lay(
         bx_paint("pb", padded_grid, bordered_paint, vec![tile("p1", 1, 1, vec![]), tile("p2", 2, 1, vec![])]),
@@ -1979,8 +2010,9 @@ fn nested_bento_grids_resolve_top_down_without_pass1_corruption() {
     card_style.grid_row_span = count(1);
     let border_1 = Paint {
         background: None,
-        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 1.0 }),
-        radius: 0.0,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 1.0 }),
+        radii: radii(0.0),
+        shadow: None,
     };
     let track_min_tree = bx(
         "outer4",
@@ -2094,8 +2126,9 @@ fn zero_inner_width_auto_fill_grid_clamps_to_zero_without_overflow_or_div_zero()
     gt_pad.size.width = px(40.0);
     let paint = Paint {
         background: None,
-        border: Some(Border { color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 }), width: 10.0 }),
-        radius: 0.0,
+        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 10.0 }),
+        radii: radii(0.0),
+        shadow: None,
     };
     let laid_gt = lay(bx_paint("g", gt_pad, paint, vec![tile("a", 1, 1, vec![]), tile("b", 2, 1, vec![])]), 40.0, 400.0);
     assert!(laid_gt.diagnostics.is_empty());

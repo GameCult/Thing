@@ -146,6 +146,9 @@ fn bound_text(id: &str, bind: Bind) -> Node {
         wrap: false,
         max_lines: None,
         selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
     })
 }
 
@@ -467,6 +470,9 @@ fn nested_repeats_derive_ids_from_ids() {
             wrap: false,
             max_lines: None,
             selectable: false,
+            axes: vec![],
+            features: vec![],
+            palette: None,
         })),
     });
     let outer = Node::Repeat(RepeatNode {
@@ -1086,4 +1092,97 @@ fn an_image_naming_what_the_catalog_lacks_or_a_bad_catalog_id_is_asset_missing()
     let bad = page("bad", vec![picture("a.b", "logo")]);
     rig.bind(&bad);
     assert_eq!(code(value(rig.tree(&bad), "pic", Field::Asset)), Code::AssetMissing);
+}
+
+#[test]
+fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
+    let mut rig = Rig::new(mixed_state(&[("m1", mixed("m1", 1, None)), ("m2", mixed("m2", 2, None))]));
+
+    let rich_text = |id: &str| {
+        Node::Text(TextNode {
+            common: common(id),
+            content: lit_text("hi"),
+            style_token: "body".into(),
+            wrap: false,
+            max_lines: None,
+            selectable: false,
+            axes: vec![
+                FontAxis { tag: FontTag::new("wght").unwrap(), value: 700.0 },
+                // Overflows signed 28.4 fixed-point (i32::MAX / 16 ~= 134_217_727.9375)
+                FontAxis { tag: FontTag::new("wdth").unwrap(), value: 200_000_000.0 },
+                FontAxis { tag: FontTag::new("slnt").unwrap(), value: f64::NAN },
+            ],
+            features: vec![
+                FontFeature { tag: FontTag::new("liga").unwrap(), value: count(1), start: count(0), end: None },
+                FontFeature { tag: FontTag::new("kern").unwrap(), value: count(1), start: count(5), end: Some(count(2)) },
+            ],
+            palette: Some(count(3)),
+        })
+    };
+
+    let repeat_tpl = Node::Text(TextNode {
+        common: common("row-txt"),
+        content: TextSource::Bound(item_bind(path(&["Id"]))),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: false,
+        axes: vec![FontAxis { tag: FontTag::new("wght").unwrap(), value: 600.0 }],
+        features: vec![FontFeature { tag: FontTag::new("smcp").unwrap(), value: count(1), start: count(0), end: Some(count(1)) }],
+        palette: Some(count(1)),
+    });
+
+    let doc1 = page(
+        "overrides",
+        vec![
+            rich_text("top-a"),
+            repeat_over("rows", mixed_records("m"), &["Id"], repeat_tpl),
+        ],
+    );
+    rig.bind(&doc1);
+
+    let bound = rig.tree(&doc1);
+    let top_ov = bound.text_overrides(&nid("top-a")).expect("top-a overrides");
+    assert!(top_ov.had_invalid);
+    assert_eq!(top_ov.axes.len(), 1);
+    assert_eq!(top_ov.axes[0].tag.0, *b"wght");
+    assert_eq!(top_ov.axes[0].value, 700.0);
+    assert_eq!(top_ov.features.len(), 1);
+    assert_eq!(top_ov.features[0].tag.0, *b"liga");
+    assert_eq!(top_ov.features[0].end, u32::MAX);
+    assert_eq!(top_ov.palette, Some(3));
+
+    let inst_ids: Vec<NodeId> = bound
+        .instances(&nid("rows"))
+        .iter()
+        .map(|inst| match &inst.root {
+            Node::Text(t) => t.common.id.clone(),
+            other => panic!("expected Text instance, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(inst_ids.len(), 2);
+    for id in &inst_ids {
+        let ov = bound.text_overrides(id).expect("repeat instance overrides");
+        assert!(!ov.had_invalid);
+        assert_eq!(ov.palette, Some(1));
+    }
+
+    // Deleting m2 retires its Repeat instance text_overrides key via Owned in Surface::run.
+    rig.state.delete(&Address {
+        provider: ProviderId::new(SWARM),
+        schema: SchemaId::new(MIXED),
+        key: RecordKey::new("m2"),
+    });
+    rig.settle();
+    let bound_after_delete = rig.tree(&doc1);
+    assert!(bound_after_delete.text_overrides(&inst_ids[0]).is_some());
+    assert!(bound_after_delete.text_overrides(&inst_ids[1]).is_none());
+
+    // Re-binding the same surface key with a new tree without top-a clears top-a's text_overrides.
+    let doc2 = page("overrides", vec![text("top-b", "plain")]);
+    rig.bind(&doc2);
+    let bound_after_rebind = rig.tree(&doc2);
+    assert!(bound_after_rebind.text_overrides(&nid("top-a")).is_none());
+    assert!(bound_after_rebind.text_overrides(&inst_ids[0]).is_none());
+    assert!(bound_after_rebind.text_overrides(&nid("top-b")).is_some());
 }

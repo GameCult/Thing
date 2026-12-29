@@ -142,7 +142,7 @@ fn core_frame_routes_a_click_to_the_one_activation_primitive() {
         let next = host.frame(vec![]);
         assert!(next.outbound.is_empty());
         let disabled = Theme::std().colors["thing.control.disabled"].clone();
-        assert!(next.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::FillRect { color, .. } if *color == disabled)), "{mode:?}");
+        assert!(next.ir.ops.iter().any(|c| matches!(c, thing_core::render::RenderOp::FillRect { fill: thing_core::render::FillPaint::Solid(color), .. } if *color == disabled)), "{mode:?}");
     }
 }
 
@@ -162,7 +162,7 @@ fn events_in_one_frame_act_on_the_frame_the_user_saw_and_the_next_frame_draws_th
         let second = host.frame(vec![down(inside(r0)), up(inside(r0))]);
         assert_eq!(second.outbound[0].items, vec!["item-0001".to_string()], "{mode:?}");
         // And the scrolled frame was drawn differently from the unscrolled one.
-        assert_ne!(first.commands, second.commands, "{mode:?}");
+        assert_ne!(first.ir, second.ir, "{mode:?}");
     }
 }
 

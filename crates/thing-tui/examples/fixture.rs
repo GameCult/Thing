@@ -101,7 +101,7 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
         let mut next = Screen::new(usize::from(cols), usize::from(rows));
-        paint(&output.commands, &mut next);
+        paint(&output.ir, &mut next);
         terminal.draw(&diff(&prev, &next))?;
         let cursor = output.ime.and_then(|ime| {
             let (x, y) = (ime.caret.x, ime.caret.y);

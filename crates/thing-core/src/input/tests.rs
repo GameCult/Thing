@@ -170,7 +170,7 @@ impl Rig {
         let tree = binder.tree(&document.record_key()).expect("bound").clone();
         let mut rig = Self {
             laid: LaidTree { nodes: vec![], diagnostics: vec![] },
-            rendered: Rendered { commands: vec![], placed: vec![], diagnostics: vec![] },
+            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![] },
             tree,
             metrics,
             scale,
@@ -297,13 +297,13 @@ fn device_k(rig: &Rig) -> f32 {
 
 /// The node, or the modal whose scrim it is, that a point reaches.
 fn hit_node(rig: &Rig, at: (f32, f32)) -> Option<String> {
-    match reach(&rig.rendered, &rig.laid, &index_of(rig), at, device_k(rig))? {
+    match reach(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))? {
         Reach::Node(i) | Reach::Scrim(i) => Some(rig.laid.nodes[i].id.as_str().to_string()),
     }
 }
 
 fn rig_target(rig: &Rig, at: (f32, f32)) -> Option<Target> {
-    target(&rig.rendered, &rig.laid, &index_of(rig), at, device_k(rig))
+    target(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))
 }
 
 // ----- hit-testing agrees with the laid geometry -----
@@ -657,7 +657,7 @@ fn a_busy_button_mints_once_however_often_it_is_pressed() {
         // The user sees it: the busy button is drawn disabled.
         rig.draw();
         let disabled = Theme::std().colors["thing.control.disabled"].clone();
-        assert!(rig.rendered.commands.iter().any(|c| matches!(c, crate::render::RenderCommand::FillRect { color, .. } if *color == disabled)), "{mode:?}");
+        assert!(rig.rendered.ir.ops.iter().any(|c| matches!(c, crate::render::RenderOp::FillRect { fill: crate::render::FillPaint::Solid(color), .. } if *color == disabled)), "{mode:?}");
     }
 }
 
@@ -693,8 +693,8 @@ fn a_slider_drag_writes_snapped_drafts_and_commits_once_wherever_it_is_released(
         assert_eq!(rig.draft("level"), value(80.0), "{mode:?}");
         // The drag is shown while it is made.
         rig.draw();
-        let thumb = |rig: &Rig| rig.rendered.commands.iter().filter_map(|c| match c {
-            crate::render::RenderCommand::FillRect { rect, .. } if rect.w <= track.h.max(1.0) + 0.01 && rect.h > 0.0 => Some(rect.x),
+        let thumb = |rig: &Rig| rig.rendered.ir.ops.iter().filter_map(|c| match c {
+            crate::render::RenderOp::FillRect { rect, .. } if rect.w <= track.h.max(1.0) + 0.01 && rect.h > 0.0 => Some(rect.x),
             _ => None,
         }).last();
         assert!(thumb(&rig).is_some());

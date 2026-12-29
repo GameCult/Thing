@@ -18,9 +18,9 @@ use thing_contract::{
 use thing_core::bind::Binder;
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, Run, layout};
+use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
 use thing_core::port::{Address, Ledger};
-use thing_core::render::RenderCommand;
+use thing_core::render::{CornerRadii, FillPaint, RenderOp, TextRunRef};
 use thing_core::resolve::{Limits, resolve};
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
@@ -248,9 +248,17 @@ fn theme_tokens_resolve_in_theme_std() {
         ui.column(|ui| {
             for &color in ColorToken::ALL {
                 let paint = Paint {
-                    background: Some(color.into_color_ref()),
-                    border: Some(thing_contract::Border { color: color.into_color_ref(), width: 1.0 }),
-                    radius: 2.0,
+                    background: Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                        color: color.into_color_ref(),
+                    })),
+                    border: Some(thing_contract::Border {
+                        fill: thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                            color: color.into_color_ref(),
+                        }),
+                        width: 1.0,
+                    }),
+                    radii: thing_contract::CornerRadii::uniform(2.0),
+                    shadow: None,
                 };
                 ui.row_styled(
                     BoxStyle { size: size2(px(32.0), px(16.0)), ..BoxStyle::default() },
@@ -283,7 +291,7 @@ fn theme_tokens_resolve_in_theme_std() {
         Ports { state: &mut state, ids: &mut ids },
     );
     assert_eq!(out.diagnostics, vec![]);
-    assert!(!out.commands.is_empty());
+    assert!(!out.ir.ops.is_empty());
 }
 
 #[test]
@@ -377,7 +385,7 @@ fn e2e_core_frame_wire_roundtrip() {
         Ports { state: &mut mem, ids: &mut ids },
     );
     assert_eq!(frame_initial.diagnostics, vec![]);
-    assert!(!frame_initial.commands.is_empty());
+    assert!(!frame_initial.ir.ops.is_empty());
 
     // Look up declared node IDs from surface command decls
     let save_id = save_cmd.unwrap().id().clone();
@@ -509,9 +517,10 @@ fn e2e_core_frame_wire_roundtrip() {
     );
     assert_eq!(f5.diagnostics, vec![]);
     // Verify title rendered updated state ("Enterprise"), confirming drafts cleared and new state bound
-    assert!(f5.commands.iter().any(|cmd| matches!(
+    assert!(f5.ir.ops.iter().any(|cmd| matches!(
         cmd,
-        RenderCommand::Text { run: Run::Cells { text, .. }, .. } if text.as_str() == "Enterprise"
+        RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. }
+            if f5.ir.cell_text(*text).is_some_and(|t| t.as_str() == "Enterprise")
     )));
 
     // Now test Mark::Denied: type "-5" into limit_node and press Save!
@@ -559,7 +568,7 @@ fn e2e_core_frame_wire_roundtrip() {
     assert_eq!(f7.diagnostics, vec![]);
     let err_color = Theme::std().color("thing.error").unwrap();
     assert!(
-        f7.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { color, .. } if *color == err_color)),
+        f7.ir.ops.iter().any(|c| matches!(c, RenderOp::StrokeRect { fill: FillPaint::Solid(color), .. } if *color == err_color)),
         "Mark::Denied must draw an error stroke rect on the denied input node"
     );
 
@@ -868,10 +877,11 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
     let rendered_texts: Vec<&str> = f0
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
             _ => None,
         })
         .collect();
@@ -986,10 +996,11 @@ fn e2e_unedited_float_capture_and_reply_effects() {
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
     let rendered_texts: Vec<&str> = f0
-        .commands
+        .ir
+        .ops
         .iter()
         .filter_map(|c| match c {
-            RenderCommand::Text { run: Run::Cells { text, .. }, .. } => Some(text.as_str()),
+            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
             _ => None,
         })
         .collect();
@@ -1156,6 +1167,6 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
         Ports { state: &mut mem, ids: &mut ids },
     );
     assert_eq!(frame.diagnostics, vec![]);
-    assert!(frame.commands.iter().any(|c| matches!(c, RenderCommand::FillRect { rect, radius, .. } if *rect == btn.rect && (*radius - 4.0).abs() < 1e-6)));
-    assert!(frame.commands.iter().any(|c| matches!(c, RenderCommand::StrokeRect { rect, radius, .. } if *rect == btn.rect && (*radius - 4.0).abs() < 1e-6)));
+    assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { rect, radii, .. } if *rect == btn.rect && *radii == CornerRadii::uniform(4.0))));
+    assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::StrokeRect { rect, radii, .. } if *rect == btn.rect && *radii == CornerRadii::uniform(4.0))));
 }

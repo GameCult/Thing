@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use thing_contract::Rgba;
-use thing_core::layout::{CellStyle, Rect, Run};
-use thing_core::render::RenderCommand;
+use thing_core::layout::{CellStyle, Rect};
+use thing_core::render::{CornerRadii, FillPaint, RenderIr, RenderOp, TextRunRef};
 use thing_core::text::CellText;
 use thing_tui::Screen;
 
@@ -19,20 +19,21 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x, y, w, h }
 }
 
-pub fn fill(r: Rect, color: Rgba) -> RenderCommand {
-    RenderCommand::FillRect { rect: r, radius: 0.0, color }
+pub fn push_fill(ir: &mut RenderIr, r: Rect, color: Rgba) {
+    ir.push_op(RenderOp::FillRect { rect: r, radii: CornerRadii::ZERO, fill: FillPaint::Solid(color), shadow: None });
 }
 
-pub fn stroke(r: Rect, color: Rgba) -> RenderCommand {
-    RenderCommand::StrokeRect { rect: r, radius: 0.0, width: 1.0, color }
+pub fn push_stroke(ir: &mut RenderIr, r: Rect, color: Rgba) {
+    ir.push_op(RenderOp::StrokeRect { rect: r, radii: CornerRadii::ZERO, width: 1.0, fill: FillPaint::Solid(color), shadow: None });
 }
 
-pub fn text(x: f32, y: f32, s: &str, color: Rgba) -> RenderCommand {
-    RenderCommand::Text { origin: (x, y), run: Run::Cells { text: CellText::new(s), style: CellStyle::default() }, color }
+pub fn push_text(ir: &mut RenderIr, x: f32, y: f32, s: &str, color: Rgba) {
+    let text = ir.push_cell_text(CellText::new(s));
+    ir.push_op(RenderOp::Text { origin: (x, y), run: TextRunRef::Cells { text, style: CellStyle::default() }, color, shadow: None });
 }
 
-pub fn clip(r: Rect) -> RenderCommand {
-    RenderCommand::ClipPush { rect: r, radius: 0.0 }
+pub fn push_clip(ir: &mut RenderIr, r: Rect) {
+    ir.push_op(RenderOp::ClipPush { rect: r, radii: CornerRadii::ZERO });
 }
 
 /// The glyph at `(col, row)`.

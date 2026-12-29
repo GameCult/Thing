@@ -122,13 +122,13 @@ fn every_scalar_is_clean() {
 fn leaf_measure(text: &str, wrap: bool, max_lines: Option<u32>, room: Avail) -> (f32, f32) {
     let node = NodeId::new("n");
     let content = Bound::Text(text.to_string());
-    let leaf = Leaf::Text { node: &node, content: &content, style_token: "body", wrap, max_lines };
+    let leaf = Leaf::Text { node: &node, content: &content, style_token: "body", wrap, max_lines, axes: &[], features: &[] };
     CellMeasure.measure(&leaf, Constraint { known: [None, None], available: [room, Avail::MaxContent] })
 }
 
 fn layout_lines(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<String> {
     let node = NodeId::new("n");
-    let request = TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false };
+    let request = TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false, axes: &[], features: &[] };
     CellMeasure
         .text(&request, width)
         .lines
@@ -251,7 +251,7 @@ fn fuzz_never_emits_a_control() {
         }
         // What is emitted is clean and each emitted cluster re-segments to itself with the same width.
         let node = NodeId::new("n");
-        let request = TextRequest { node: &node, text: &text, style_token: "body", wrap, max_lines: None, geometry: false };
+        let request = TextRequest { node: &node, text: &text, style_token: "body", wrap, max_lines: None, geometry: false, axes: &[], features: &[] };
         for line in CellMeasure.text(&request, width).lines {
             assert!(line.stops.is_empty());
             let Run::Cells { text: emitted, .. } = line.run else { panic!() };
@@ -280,8 +280,8 @@ fn assert_clean_cell_text(ct: &CellText, raw: &str, width: f32) {
 
 fn check_geometry(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
     let node = NodeId::new("n");
-    let off = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false }, width);
-    let on = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: true }, width);
+    let off = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false, axes: &[], features: &[] }, width);
+    let on = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: true, axes: &[], features: &[] }, width);
     assert_eq!(off.lines.len(), on.lines.len(), "{text:?} at {width}");
 
     let boundaries: BTreeSet<u32> = text.grapheme_indices(true).map(|(i, _)| i as u32).chain(std::iter::once(text.len() as u32)).collect();
@@ -390,7 +390,7 @@ fn stop_x_equals_width() {
         "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}",
     ];
     for text in cases {
-        let req = TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true };
+        let req = TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] };
         let layout = CellMeasure.text(&req, 100.0);
         assert_eq!(layout.lines.len(), 1, "{text:?}");
         let line = &layout.lines[0];
@@ -407,14 +407,14 @@ fn stop_x_equals_width() {
 #[test]
 fn affinity() {
     let node = NodeId::new("n");
-    let layout = CellMeasure.text(&TextRequest { node: &node, text: "hello world", style_token: "body", wrap: true, max_lines: None, geometry: true }, 5.0);
+    let layout = CellMeasure.text(&TextRequest { node: &node, text: "hello world", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 5.0);
     assert_eq!(layout.lines.len(), 2);
     assert_eq!(layout.lines[0].source, (0, 6));
     assert_eq!(layout.lines[0].stops, [0, 1, 2, 3, 4, 5].map(|b| Stop { byte: b, x: b as f32 }));
     assert_eq!(layout.lines[1].source, (6, 11));
     assert_eq!(layout.lines[1].stops, [6, 7, 8, 9, 10, 11].map(|b| Stop { byte: b, x: (b - 6) as f32 }));
 
-    let hanging = CellMeasure.text(&TextRequest { node: &node, text: "hello   world", style_token: "body", wrap: true, max_lines: None, geometry: true }, 5.0);
+    let hanging = CellMeasure.text(&TextRequest { node: &node, text: "hello   world", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 5.0);
     assert_eq!(hanging.lines[0].source, (0, 8));
     assert_eq!(
         hanging.lines[0].stops,
@@ -423,19 +423,19 @@ fn affinity() {
     assert_eq!(hanging.lines[1].source, (8, 13));
     assert_eq!(hanging.lines[1].stops[0], Stop { byte: 8, x: 0.0 });
 
-    let para = CellMeasure.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    let para = CellMeasure.text(&TextRequest { node: &node, text: "a\nb", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(para.lines[0].source, (0, 2));
     assert_eq!(para.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 1.0 }]);
     assert_eq!(para.lines[1].source, (2, 3));
     assert_eq!(para.lines[1].stops, [Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 1.0 }]);
 
-    let crlf = CellMeasure.text(&TextRequest { node: &node, text: "a\r\nb", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    let crlf = CellMeasure.text(&TextRequest { node: &node, text: "a\r\nb", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(crlf.lines[0].source, (0, 3));
     assert_eq!(crlf.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 3, x: 1.0 }]);
     assert_eq!(crlf.lines[1].source, (3, 4));
     assert_eq!(crlf.lines[1].stops[0], Stop { byte: 3, x: 0.0 });
 
-    let trailing = CellMeasure.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, geometry: true }, 80.0);
+    let trailing = CellMeasure.text(&TextRequest { node: &node, text: "a\n", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(trailing.lines.len(), 1);
     assert_eq!(trailing.lines[0].source, (0, 2));
     assert_eq!(trailing.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 1.0 }]);
@@ -444,33 +444,33 @@ fn affinity() {
 #[test]
 fn sanitized_source() {
     let node = NodeId::new("n");
-    let ctrl = CellMeasure.text(&TextRequest { node: &node, text: "a\u{1b}b", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let ctrl = CellMeasure.text(&TextRequest { node: &node, text: "a\u{1b}b", style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(ctrl.lines[0].source, (0, 3));
     assert_eq!(ctrl.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 2.0 }, Stop { byte: 3, x: 3.0 }]);
 
-    let c1 = CellMeasure.text(&TextRequest { node: &node, text: "\u{9b}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let c1 = CellMeasure.text(&TextRequest { node: &node, text: "\u{9b}x", style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(c1.lines[0].source, (0, 3));
     assert_eq!(c1.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 2, x: 1.0 }, Stop { byte: 3, x: 2.0 }]);
 
-    let nel = CellMeasure.text(&TextRequest { node: &node, text: "\u{85}x", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let nel = CellMeasure.text(&TextRequest { node: &node, text: "\u{85}x", style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(nel.lines.len(), 2);
     assert_eq!(nel.lines[0].source, (0, 2));
     assert_eq!(nel.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 2, x: 0.0 }]);
     assert_eq!(nel.lines[1].source, (2, 3));
     assert_eq!(nel.lines[1].stops, [Stop { byte: 2, x: 0.0 }, Stop { byte: 3, x: 1.0 }]);
 
-    let zwsp = CellMeasure.text(&TextRequest { node: &node, text: "a\u{200b}b", style_token: "body", wrap: true, max_lines: None, geometry: true }, 1.0);
+    let zwsp = CellMeasure.text(&TextRequest { node: &node, text: "a\u{200b}b", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 1.0);
     assert_eq!(zwsp.lines.len(), 2);
     assert_eq!(zwsp.lines[0].source, (0, 4));
     assert_eq!(zwsp.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }]);
     assert_eq!(zwsp.lines[1].source, (4, 5));
     assert_eq!(zwsp.lines[1].stops, [Stop { byte: 4, x: 0.0 }, Stop { byte: 5, x: 1.0 }]);
 
-    let merged = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f469}\u{202c}\u{1f3fd}", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let merged = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f469}\u{202c}\u{1f3fd}", style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(merged.lines[0].source, (0, 11));
     assert_eq!(merged.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 2.0 }, Stop { byte: 7, x: 2.0 }, Stop { byte: 11, x: 2.0 }]);
 
-    let orphan = CellMeasure.text(&TextRequest { node: &node, text: "\u{1b}\u{301}", style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let orphan = CellMeasure.text(&TextRequest { node: &node, text: "\u{1b}\u{301}", style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(orphan.lines[0].source, (0, 3));
     assert_eq!(orphan.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 3, x: 1.0 }]);
 }
@@ -480,7 +480,7 @@ fn ri_does_not_re_pair_across_dropped_cluster() {
     let node = NodeId::new("n");
     let text = "\u{1f1ef}\u{200b}\u{1f1f5}\u{1f1f5}";
 
-    let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+    let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 2.0);
     assert_eq!(wrapped.lines.len(), 2);
     assert_eq!(wrapped.lines[0].source, (0, 7));
     assert_eq!(wrapped.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
@@ -491,7 +491,7 @@ fn ri_does_not_re_pair_across_dropped_cluster() {
     let Run::Cells { text: line1, .. } = &wrapped.lines[1].run else { panic!() };
     assert_eq!(line1.as_str(), "\u{1f1f5}\u{1f1f5}");
 
-    let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(unwrapped.lines.len(), 1);
     assert_eq!(unwrapped.lines[0].source, (0, 15));
     assert_eq!(
@@ -511,7 +511,7 @@ fn ri_does_not_re_pair_across_dropped_cluster() {
     assert_eq!(full.clusters().collect::<Vec<_>>(), [("\u{1f1ef}", 1), ("\u{1f1f5}\u{1f1f5}", 2)]);
     assert_eq!(CellText::new(text).width(), 3);
 
-    let no_break = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}", style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+    let no_break = CellMeasure.text(&TextRequest { node: &node, text: "\u{1f1ef}\u{202c}\u{1f1f5}\u{1f1f5}", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 2.0);
     assert_eq!(no_break.lines.len(), 2);
     assert_eq!(no_break.lines[0].source, (0, 7));
     assert_eq!(no_break.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
@@ -519,14 +519,14 @@ fn ri_does_not_re_pair_across_dropped_cluster() {
     assert_eq!(no_break.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 15, x: 2.0 }]);
 
     let pair = "\u{1f1ef}\u{200b}\u{1f1f5}";
-    let pair_wrapped = CellMeasure.text(&TextRequest { node: &node, text: pair, style_token: "body", wrap: true, max_lines: None, geometry: true }, 1.0);
+    let pair_wrapped = CellMeasure.text(&TextRequest { node: &node, text: pair, style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 1.0);
     assert_eq!(pair_wrapped.lines.len(), 2);
     assert_eq!(pair_wrapped.lines[0].source, (0, 7));
     assert_eq!(pair_wrapped.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 4, x: 1.0 }]);
     assert_eq!(pair_wrapped.lines[1].source, (7, 11));
     assert_eq!(pair_wrapped.lines[1].stops, [Stop { byte: 7, x: 0.0 }, Stop { byte: 11, x: 1.0 }]);
 
-    let pair_unwrapped = CellMeasure.text(&TextRequest { node: &node, text: pair, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let pair_unwrapped = CellMeasure.text(&TextRequest { node: &node, text: pair, style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(pair_unwrapped.lines.len(), 1);
     let Run::Cells { text: pair_full, .. } = &pair_unwrapped.lines[0].run else { panic!() };
     assert_eq!(pair_full.clusters().collect::<Vec<_>>(), [("\u{1f1ef}", 1), ("\u{1f1f5}", 1)]);
@@ -550,7 +550,7 @@ fn prepend_ri_does_not_re_pair_across_dropped_cluster() {
     check_geometry(text, false, None, 80.0);
     check_geometry(text, true, None, 2.0);
 
-    let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+    let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
     assert_eq!(unwrapped.lines.len(), 1);
     let Run::Cells { text: full, .. } = &unwrapped.lines[0].run else { panic!() };
     assert_eq!(full.clusters().collect::<Vec<_>>(), [("\u{0600}\u{1f1ef}", 2), ("\u{1f1f5}", 1)]);
@@ -571,7 +571,7 @@ fn zwj_coalesces_across_dropped_cluster() {
         check_geometry(text, false, None, 80.0);
         check_geometry(text, true, None, 2.0);
 
-        let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true }, 80.0);
+        let unwrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: false, max_lines: None, geometry: true, axes: &[], features: &[] }, 80.0);
         assert_eq!(unwrapped.lines.len(), 1, "{text:?}");
         let Run::Cells { text: emitted, .. } = &unwrapped.lines[0].run else { panic!() };
         assert_eq!(emitted.as_str(), expected, "{text:?}");
@@ -581,7 +581,7 @@ fn zwj_coalesces_across_dropped_cluster() {
             assert_eq!(stop.x, CellText::new(&text[..stop.byte as usize]).width() as f32, "{text:?} at {}", stop.byte);
         }
 
-        let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true }, 2.0);
+        let wrapped = CellMeasure.text(&TextRequest { node: &node, text, style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 2.0);
         assert_eq!(wrapped.lines.len(), 1, "{text:?}");
         let Run::Cells { text: w_emitted, .. } = &wrapped.lines[0].run else { panic!() };
         assert_eq!(w_emitted, emitted, "{text:?}");
@@ -597,24 +597,24 @@ fn zwj_coalesces_across_dropped_cluster() {
 #[test]
 fn fixed_measure_geometry() {
     let node = NodeId::new("n");
-    let px = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 24.0);
+    let px = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 24.0);
     assert_eq!(px.lines.len(), 2);
     assert_eq!(px.lines[0].source, (0, 3));
     assert_eq!(px.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 8.0 }, Stop { byte: 2, x: 16.0 }]);
     assert_eq!(px.lines[1].source, (3, 6));
     assert_eq!(px.lines[1].stops, [Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 8.0 }, Stop { byte: 5, x: 16.0 }, Stop { byte: 6, x: 24.0 }]);
 
-    let cells = FixedMeasure::cells().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 3.0);
+    let cells = FixedMeasure::cells().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 3.0);
     assert_eq!(cells.lines[0].source, (0, 3));
     assert_eq!(cells.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 1.0 }, Stop { byte: 2, x: 2.0 }]);
     assert_eq!(cells.lines[1].source, (3, 6));
     assert_eq!(cells.lines[1].stops, [Stop { byte: 3, x: 0.0 }, Stop { byte: 4, x: 1.0 }, Stop { byte: 5, x: 2.0 }, Stop { byte: 6, x: 3.0 }]);
 
-    let off = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: false }, 24.0);
+    let off = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "abcdef", style_token: "body", wrap: true, max_lines: None, geometry: false, axes: &[], features: &[] }, 24.0);
     assert!(off.lines.iter().all(|l| l.stops.is_empty()));
 
     // Mandatory \n paragraph breaks match CellMeasure source & stops
-    let para = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "a\n\nbcdef", style_token: "body", wrap: true, max_lines: None, geometry: true }, 24.0);
+    let para = FixedMeasure::pixels().text(&TextRequest { node: &node, text: "a\n\nbcdef", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 24.0);
     assert_eq!(para.lines.len(), 4);
     assert_eq!(para.lines[0].source, (0, 2));
     assert_eq!(para.lines[0].stops, [Stop { byte: 0, x: 0.0 }, Stop { byte: 1, x: 8.0 }, Stop { byte: 2, x: 8.0 }]);

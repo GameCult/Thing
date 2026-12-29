@@ -9,7 +9,7 @@ publish = false
 thing-contract = { path = "../thing-contract" }
 cultcache-rs = { workspace = true, features = ["store"] }
 thing-core = { path = "../thing-core" }
-thing-state = { path = "../thing-state" }
+thing-state = { path = "../thing-state", features = ["store"] }
 rmp-serde = { workspace = true }
 serde = { workspace = true }
 
