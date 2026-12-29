@@ -1,12 +1,47 @@
-export const CMD_FILL_RECT = 0;
-export const CMD_STROKE_RECT = 1;
-export const CMD_TEXT = 2;
-export const CMD_IMAGE = 3;
-export const CMD_CLIP_PUSH = 4;
-export const CMD_CLIP_POP = 5;
-export const CMD_POLYLINE = 6;
-export const CMD_POLYGON = 7;
-export const CMD_EMBED = 8;
+export const RENDER_IR_VERSION = 2;
+
+export const OP_FILL_RECT = 0;
+export const OP_STROKE_RECT = 1;
+export const OP_POLYLINE = 2;
+export const OP_POLYGON = 3;
+export const OP_PATH = 4;
+export const OP_TEXT = 5;
+export const OP_IMAGE = 6;
+export const OP_EMBED = 7;
+export const OP_CLIP_PUSH = 8;
+export const OP_CLIP_POP = 9;
+export const OP_TRANSFORM_PUSH = 10;
+export const OP_TRANSFORM_POP = 11;
+export const OP_OPACITY_PUSH = 12;
+export const OP_OPACITY_POP = 13;
+
+export const PAINT_NONE = 0;
+export const PAINT_SOLID = 1;
+export const PAINT_GRADIENT = 2;
+
+export const GRADIENT_LINEAR = 0;
+export const GRADIENT_RADIAL = 1;
+
+export const CAP_BUTT = 0;
+export const CAP_SQUARE = 1;
+export const CAP_ROUND = 2;
+
+export const JOIN_MITER = 0;
+export const JOIN_ROUND = 1;
+export const JOIN_BEVEL = 2;
+
+export const PATH_MOVE_TO = 0;
+export const PATH_LINE_TO = 1;
+export const PATH_QUAD_TO = 2;
+export const PATH_CUBIC_TO = 3;
+export const PATH_CLOSE = 4;
+export const PATH_LINE = 5;
+export const PATH_RECT = 6;
+export const PATH_CIRCLE = 7;
+export const PATH_ROUNDED_RECT = 8;
+export const PATH_ARC = 9;
+
+export const NO_INDEX = 0xffffffff;
 
 export const EFFECT_OPEN_SURFACE = 0;
 export const EFFECT_OPEN_EXTERNAL = 1;
@@ -135,14 +170,26 @@ export interface WebConfirmingLike {
 }
 
 export interface WebFrameLike {
-  commands_len(): number;
-  cmd_kinds(): Uint32Array;
-  cmd_colors(): Uint32Array;
-  cmd_floats(): Float32Array;
-  cmd_spans(): Uint32Array;
+  version(): number;
+  ops_len(): number;
+  op_kinds(): Uint32Array;
+  op_data(): Uint32Array;
+  op_floats(): Float32Array;
   glyph_ids(): Uint32Array;
   glyph_xy(): Float32Array;
   points_xy(): Float32Array;
+  path_kinds(): Uint32Array;
+  path_flags(): Uint32Array;
+  path_floats(): Float32Array;
+  gradient_kinds(): Uint32Array;
+  gradient_floats(): Float32Array;
+  gradient_spans(): Uint32Array;
+  stop_offsets(): Float32Array;
+  stop_colors(): Uint32Array;
+  shadow_floats(): Float32Array;
+  shadow_colors(): Uint32Array;
+  axis_tags(): Uint32Array;
+  axis_values(): Float32Array;
   bytes(): Uint8Array;
   outbound_spans(): Uint32Array;
   effect_kinds(): Uint32Array;
@@ -176,6 +223,12 @@ export interface WebFrameLike {
 export interface GlyphSource {
   font_upem(font_id: number): number;
   glyph_outline(font_id: number, glyph_id: number): string | undefined;
+  glyph_outline_varied?(
+    font_id: number,
+    glyph_id: number,
+    axis_tags: Uint32Array,
+    axis_values: Float32Array,
+  ): string | undefined;
 }
 
 export interface ThingWebLike extends GlyphSource {

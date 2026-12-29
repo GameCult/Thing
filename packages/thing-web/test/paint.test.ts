@@ -3,18 +3,46 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
-  CMD_CLIP_POP,
-  CMD_CLIP_PUSH,
-  CMD_EMBED,
-  CMD_FILL_RECT,
-  CMD_IMAGE,
-  CMD_POLYGON,
-  CMD_POLYLINE,
-  CMD_STROKE_RECT,
-  CMD_TEXT,
+  CAP_BUTT,
+  CAP_ROUND,
+  CAP_SQUARE,
   decodeWsFrame,
+  GRADIENT_LINEAR,
+  GRADIENT_RADIAL,
+  JOIN_BEVEL,
+  JOIN_MITER,
+  NO_INDEX,
+  OP_CLIP_POP,
+  OP_CLIP_PUSH,
+  OP_EMBED,
+  OP_FILL_RECT,
+  OP_IMAGE,
+  OP_OPACITY_POP,
+  OP_OPACITY_PUSH,
+  OP_PATH,
+  OP_POLYGON,
+  OP_POLYLINE,
+  OP_STROKE_RECT,
+  OP_TEXT,
+  OP_TRANSFORM_POP,
+  OP_TRANSFORM_PUSH,
+  PAINT_GRADIENT,
+  PAINT_NONE,
+  PAINT_SOLID,
+  PATH_ARC,
+  PATH_CIRCLE,
+  PATH_CLOSE,
+  PATH_CUBIC_TO,
+  PATH_LINE,
+  PATH_LINE_TO,
+  PATH_MOVE_TO,
+  PATH_QUAD_TO,
+  PATH_RECT,
+  PATH_ROUNDED_RECT,
+  RENDER_IR_VERSION,
   TAG_COMMAND_INVOCATION,
   type Canvas2DContextLike,
+  type CanvasGradientLike,
   type EmbedCommand,
   type GlyphSource,
   type ImageLike,
@@ -33,69 +61,158 @@ class FakePath2D implements Path2DLike {
   constructor(readonly d: string) {}
 }
 
+class FakeGradient implements CanvasGradientLike {
+  readonly stops: Array<[number, string]> = [];
+  constructor(
+    readonly kind: "linear" | "radial",
+    readonly args: number[],
+  ) {}
+  addColorStop(offset: number, color: string): void {
+    this.stops.push([offset, color]);
+  }
+}
+
 class FakeImage implements ImageLike {
   src = "";
   onload: ((ev: Event) => unknown) | null = null;
   onerror: ((ev: string | Event) => unknown) | null = null;
 }
 
-interface CommandBuilder {
+interface OpBuilder {
   kind: number;
-  color?: number;
-  x?: number;
-  y?: number;
-  w?: number;
-  h?: number;
-  radiusOrSize?: number;
-  strokeWidth?: number;
-  off1?: number;
-  len1?: number;
-  off2?: number;
-  len2?: number;
+  paintKind?: number;
+  paintData?: number;
+  shadowIdx?: number;
+  a0?: number;
+  a1?: number;
+  a2?: number;
+  a3?: number;
+  a4?: number;
+  floats?: number[];
+}
+
+interface PathBuilder {
+  kind: number;
+  flags?: number;
+  floats?: number[];
+}
+
+interface GradientBuilder {
+  kind: number;
+  floats: [number, number, number, number];
+  stopOff: number;
+  stopLen: number;
+}
+
+interface ShadowBuilder {
+  ox: number;
+  oy: number;
+  blur: number;
+  color: number;
 }
 
 function buildFrame(opts: {
-  commands: CommandBuilder[];
+  ops: OpBuilder[];
   glyphIds?: number[];
   glyphXy?: number[];
   pointsXy?: number[];
+  paths?: PathBuilder[];
+  gradients?: GradientBuilder[];
+  stopOffsets?: number[];
+  stopColors?: number[];
+  shadows?: ShadowBuilder[];
+  axisTags?: number[];
+  axisValues?: number[];
   bytes?: Uint8Array;
+  version?: number;
 }): WebFrameLike {
-  const n = opts.commands.length;
-  const kinds = new Uint32Array(n);
-  const colors = new Uint32Array(n);
-  const floats = new Float32Array(n * 6);
-  const spans = new Uint32Array(n * 4);
+  const n = opts.ops.length;
+  const opKinds = new Uint32Array(n);
+  const opData = new Uint32Array(n * 8);
+  const opFloats = new Float32Array(n * 9);
   for (let i = 0; i < n; i++) {
-    const c = opts.commands[i];
-    kinds[i] = c.kind;
-    colors[i] = c.color ?? 0;
-    floats[i * 6] = c.x ?? 0;
-    floats[i * 6 + 1] = c.y ?? 0;
-    floats[i * 6 + 2] = c.w ?? 0;
-    floats[i * 6 + 3] = c.h ?? 0;
-    floats[i * 6 + 4] = c.radiusOrSize ?? 0;
-    floats[i * 6 + 5] = c.strokeWidth ?? 0;
-    spans[i * 4] = c.off1 ?? 0;
-    spans[i * 4 + 1] = c.len1 ?? 0;
-    spans[i * 4 + 2] = c.off2 ?? 0;
-    spans[i * 4 + 3] = c.len2 ?? 0;
+    const o = opts.ops[i];
+    opKinds[i] = o.kind;
+    opData[i * 8] = o.paintKind ?? PAINT_NONE;
+    opData[i * 8 + 1] = o.paintData ?? 0;
+    opData[i * 8 + 2] = o.shadowIdx ?? NO_INDEX;
+    opData[i * 8 + 3] = o.a0 ?? 0;
+    opData[i * 8 + 4] = o.a1 ?? 0;
+    opData[i * 8 + 5] = o.a2 ?? 0;
+    opData[i * 8 + 6] = o.a3 ?? 0;
+    opData[i * 8 + 7] = o.a4 ?? 0;
+    if (o.floats) {
+      for (let f = 0; f < o.floats.length && f < 9; f++) {
+        opFloats[i * 9 + f] = o.floats[f];
+      }
+    }
   }
+
+  const paths = opts.paths ?? [];
+  const pathKinds = new Uint32Array(paths.length);
+  const pathFlags = new Uint32Array(paths.length);
+  const pathFloats = new Float32Array(paths.length * 9);
+  for (let i = 0; i < paths.length; i++) {
+    pathKinds[i] = paths[i].kind;
+    pathFlags[i] = paths[i].flags ?? 0;
+    const fs = paths[i].floats ?? [];
+    for (let j = 0; j < fs.length && j < 9; j++) {
+      pathFloats[i * 9 + j] = fs[j];
+    }
+  }
+
+  const grads = opts.gradients ?? [];
+  const gradientKinds = new Uint32Array(grads.length);
+  const gradientFloats = new Float32Array(grads.length * 4);
+  const gradientSpans = new Uint32Array(grads.length * 2);
+  for (let i = 0; i < grads.length; i++) {
+    gradientKinds[i] = grads[i].kind;
+    gradientFloats.set(grads[i].floats, i * 4);
+    gradientSpans[i * 2] = grads[i].stopOff;
+    gradientSpans[i * 2 + 1] = grads[i].stopLen;
+  }
+
+  const shadows = opts.shadows ?? [];
+  const shadowFloats = new Float32Array(shadows.length * 3);
+  const shadowColors = new Uint32Array(shadows.length);
+  for (let i = 0; i < shadows.length; i++) {
+    shadowFloats[i * 3] = shadows[i].ox;
+    shadowFloats[i * 3 + 1] = shadows[i].oy;
+    shadowFloats[i * 3 + 2] = shadows[i].blur;
+    shadowColors[i] = shadows[i].color;
+  }
+
   const gIds = new Uint32Array(opts.glyphIds ?? []);
   const gXy = new Float32Array(opts.glyphXy ?? []);
   const pXy = new Float32Array(opts.pointsXy ?? []);
+  const stopOffsets = new Float32Array(opts.stopOffsets ?? []);
+  const stopColors = new Uint32Array(opts.stopColors ?? []);
+  const axisTags = new Uint32Array(opts.axisTags ?? []);
+  const axisValues = new Float32Array(opts.axisValues ?? []);
   const bytes = opts.bytes ?? new Uint8Array(0);
   const emptyU32 = new Uint32Array(0);
 
   return {
-    commands_len: () => n,
-    cmd_kinds: () => kinds,
-    cmd_colors: () => colors,
-    cmd_floats: () => floats,
-    cmd_spans: () => spans,
+    version: () => opts.version ?? RENDER_IR_VERSION,
+    ops_len: () => n,
+    op_kinds: () => opKinds,
+    op_data: () => opData,
+    op_floats: () => opFloats,
     glyph_ids: () => gIds,
     glyph_xy: () => gXy,
     points_xy: () => pXy,
+    path_kinds: () => pathKinds,
+    path_flags: () => pathFlags,
+    path_floats: () => pathFloats,
+    gradient_kinds: () => gradientKinds,
+    gradient_floats: () => gradientFloats,
+    gradient_spans: () => gradientSpans,
+    stop_offsets: () => stopOffsets,
+    stop_colors: () => stopColors,
+    shadow_floats: () => shadowFloats,
+    shadow_colors: () => shadowColors,
+    axis_tags: () => axisTags,
+    axis_values: () => axisValues,
     bytes: () => bytes,
     outbound_spans: () => emptyU32,
     effect_kinds: () => emptyU32,
@@ -127,19 +244,34 @@ function buildFrame(opts: {
 }
 
 class RecordingContext implements Canvas2DContextLike<FakeImage> {
-  fillStyle: string | CanvasGradient | CanvasPattern = "";
-  strokeStyle: string | CanvasGradient | CanvasPattern = "";
+  fillStyle: string | CanvasGradientLike | CanvasPattern = "";
+  strokeStyle: string | CanvasGradientLike | CanvasPattern = "";
   lineWidth = 1;
+  lineCap: CanvasLineCap = "butt";
+  lineJoin: CanvasLineJoin = "miter";
+  miterLimit = 10;
+  globalAlpha = 1;
+  shadowOffsetX = 0;
+  shadowOffsetY = 0;
+  shadowBlur = 0;
+  shadowColor = "rgba(0, 0, 0, 0)";
   readonly log: Array<{ op: string; args: unknown[] }> = [];
+  private readonly stack: Array<{ globalAlpha: number }> = [];
 
   clearRect(x: number, y: number, w: number, h: number): void {
     this.log.push({ op: "clearRect", args: [x, y, w, h] });
   }
   fillRect(x: number, y: number, w: number, h: number): void {
-    this.log.push({ op: "fillRect", args: [this.fillStyle, x, y, w, h] });
+    this.log.push({
+      op: "fillRect",
+      args: [this.fillStyle, x, y, w, h, this.shadowOffsetX, this.shadowOffsetY, this.shadowBlur, this.shadowColor, this.globalAlpha],
+    });
   }
   strokeRect(x: number, y: number, w: number, h: number): void {
-    this.log.push({ op: "strokeRect", args: [this.strokeStyle, this.lineWidth, x, y, w, h] });
+    this.log.push({
+      op: "strokeRect",
+      args: [this.strokeStyle, this.lineWidth, x, y, w, h, this.shadowBlur],
+    });
   }
   beginPath(): void {
     this.log.push({ op: "beginPath", args: [] });
@@ -153,29 +285,63 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
   lineTo(x: number, y: number): void {
     this.log.push({ op: "lineTo", args: [x, y] });
   }
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+    this.log.push({ op: "quadraticCurveTo", args: [cpx, cpy, x, y] });
+  }
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
+    this.log.push({ op: "bezierCurveTo", args: [cp1x, cp1y, cp2x, cp2y, x, y] });
+  }
   arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
     this.log.push({ op: "arcTo", args: [x1, y1, x2, y2, radius] });
   }
+  arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, counterclockwise = false): void {
+    this.log.push({ op: "arc", args: [x, y, radius, startAngle, endAngle, counterclockwise] });
+  }
+  rect(x: number, y: number, w: number, h: number): void {
+    this.log.push({ op: "rect", args: [x, y, w, h] });
+  }
   fill(path?: Path2DLike): void {
-    this.log.push({ op: "fill", args: [this.fillStyle, path ?? null] });
+    this.log.push({
+      op: "fill",
+      args: [this.fillStyle, path ?? null, this.shadowOffsetX, this.shadowOffsetY, this.shadowBlur, this.shadowColor, this.globalAlpha],
+    });
   }
   stroke(): void {
-    this.log.push({ op: "stroke", args: [this.strokeStyle, this.lineWidth] });
+    this.log.push({
+      op: "stroke",
+      args: [this.strokeStyle, this.lineWidth, this.lineCap, this.lineJoin, this.miterLimit, this.shadowBlur],
+    });
   }
   save(): void {
+    this.stack.push({ globalAlpha: this.globalAlpha });
     this.log.push({ op: "save", args: [] });
   }
   restore(): void {
+    const saved = this.stack.pop();
+    if (saved) this.globalAlpha = saved.globalAlpha;
     this.log.push({ op: "restore", args: [] });
   }
   clip(): void {
     this.log.push({ op: "clip", args: [] });
+  }
+  transform(a: number, b: number, c: number, d: number, e: number, f: number): void {
+    this.log.push({ op: "transform", args: [a, b, c, d, e, f] });
   }
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void {
     this.log.push({ op: "setTransform", args: [a, b, c, d, e, f] });
   }
   drawImage(image: ImageLike, dx: number, dy: number, dw: number, dh: number): void {
     this.log.push({ op: "drawImage", args: [image.src, dx, dy, dw, dh] });
+  }
+  createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradientLike {
+    const g = new FakeGradient("linear", [x0, y0, x1, y1]);
+    this.log.push({ op: "createLinearGradient", args: [x0, y0, x1, y1] });
+    return g;
+  }
+  createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradientLike {
+    const g = new FakeGradient("radial", [x0, y0, r0, x1, y1, r1]);
+    this.log.push({ op: "createRadialGradient", args: [x0, y0, r0, x1, y1, r1] });
+    return g;
   }
   fillText(): void {
     throw new Error("forbidden: fillText must never be called");
@@ -188,15 +354,13 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
   }
 }
 
-test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph transforms and balanced clips", () => {
+test("paintFrame draws all RenderIr v2 ops with gradients, per-corner radii, shadows, paths, transforms, opacity, and varied glyphs", () => {
   const enc = new TextEncoder();
   const uri = "asset://logo.png";
   const alt = "Logo";
   const slotKind = "webview";
   const slotId = "panel-1";
-  const bytes = new Uint8Array(
-    uri.length + alt.length + slotKind.length + slotId.length,
-  );
+  const bytes = new Uint8Array(uri.length + alt.length + slotKind.length + slotId.length);
   let cursor = 0;
   const push = (s: string): [number, number] => {
     const b = enc.encode(s);
@@ -210,30 +374,123 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
   const [skOff, skLen] = push(slotKind);
   const [siOff, siLen] = push(slotId);
 
+  const wghtTag = 0x77676874; // "wght"
   const frame = buildFrame({
-    commands: [
-      { kind: CMD_FILL_RECT, color: packRgba(10, 20, 30, 255), x: 1, y: 2, w: 100, h: 40, radiusOrSize: 6 },
-      { kind: CMD_CLIP_PUSH, x: 10, y: 10, w: 80, h: 20, radiusOrSize: 4 },
-      { kind: CMD_STROKE_RECT, color: packRgba(255, 0, 0, 255), x: 10, y: 10, w: 80, h: 20, strokeWidth: 2 },
-      { kind: CMD_TEXT, color: packRgba(255, 255, 255, 255), x: 20, y: 15, radiusOrSize: 20, off1: 0, len1: 2, off2: 7 },
-      { kind: CMD_IMAGE, x: 5, y: 5, w: 32, h: 32, off1: uriOff, len1: uriLen, off2: altOff, len2: altLen },
-      { kind: CMD_POLYLINE, color: packRgba(0, 255, 0, 255), strokeWidth: 1.5, off1: 0, len1: 2 },
-      { kind: CMD_POLYGON, color: packRgba(0, 0, 255, 255), off1: 2, len1: 3 },
-      { kind: CMD_EMBED, x: 50, y: 60, w: 200, h: 100, off1: skOff, len1: skLen, off2: siOff, len2: siLen },
-      { kind: CMD_CLIP_POP },
+    ops: [
+      // 0: LinearGradient FillRect with per-corner radii [2, 4, 6, 8] and DropShadow 0
+      {
+        kind: OP_FILL_RECT,
+        paintKind: PAINT_GRADIENT,
+        paintData: 0,
+        shadowIdx: 0,
+        floats: [1, 2, 100, 40, 2, 4, 6, 8],
+      },
+      // 1: Subsequent unshadowed FillRect must see zero shadow leakage!
+      {
+        kind: OP_FILL_RECT,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(20, 30, 40, 255),
+        floats: [10, 10, 20, 20],
+      },
+      // 2: TransformPush + OpacityPush + ClipPush
+      { kind: OP_TRANSFORM_PUSH, floats: [1, 0, 0, 1, 12, 24] },
+      { kind: OP_OPACITY_PUSH, floats: [0.5] },
+      { kind: OP_CLIP_PUSH, floats: [10, 10, 80, 20, 1, 2, 3, 4] },
+      // 5: RadialGradient StrokeRect
+      {
+        kind: OP_STROKE_RECT,
+        paintKind: PAINT_GRADIENT,
+        paintData: 1,
+        floats: [10, 10, 80, 20, 0, 0, 0, 0, 2],
+      },
+      // 6: Path covering all 10 PathOps (first 5 in path 0, next 5 in path 1)
+      {
+        kind: OP_PATH,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(200, 100, 50, 255),
+        a0: 0,
+        a1: 5,
+        a2: 1,
+        a3: CAP_ROUND,
+        a4: JOIN_BEVEL,
+        floats: [5, 6, 2, 4],
+      },
+      {
+        kind: OP_PATH,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(80, 200, 120, 255),
+        a0: 5,
+        a1: 5,
+        floats: [0, 0],
+      },
+      // 8: Varied Text inside TransformPush + OpacityPush (must use ctx.save + ctx.transform, NOT reset setTransform!)
+      {
+        kind: OP_TEXT,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(255, 255, 255, 255),
+        a0: 0,
+        a1: 2,
+        a2: 7,
+        a3: 0,
+        a4: 1,
+        floats: [20, 15, 20],
+      },
+      // 9: Image + Polyline + Polygon + Embed
+      { kind: OP_IMAGE, a0: uriOff, a1: uriLen, a2: altOff, a3: altLen, floats: [5, 5, 32, 32] },
+      {
+        kind: OP_POLYLINE,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(0, 255, 0, 255),
+        a0: 0,
+        a1: 2,
+        a2: CAP_SQUARE,
+        a3: JOIN_MITER,
+        floats: [1.5],
+      },
+      { kind: OP_POLYGON, paintKind: PAINT_SOLID, paintData: packRgba(0, 0, 255, 255), a0: 2, a1: 3 },
+      { kind: OP_EMBED, a0: skOff, a1: skLen, a2: siOff, a3: siLen, floats: [50, 60, 200, 100] },
+      // 13..15: Pop stack in strict LIFO order
+      { kind: OP_CLIP_POP },
+      { kind: OP_OPACITY_POP },
+      { kind: OP_TRANSFORM_POP },
     ],
+    paths: [
+      { kind: PATH_MOVE_TO, floats: [0, 0] },
+      { kind: PATH_LINE_TO, floats: [10, 0] },
+      { kind: PATH_QUAD_TO, floats: [15, 5, 20, 0] },
+      { kind: PATH_CUBIC_TO, floats: [22, 2, 26, 8, 30, 0] },
+      { kind: PATH_CLOSE },
+      { kind: PATH_LINE, flags: CAP_BUTT, floats: [0, 0, 2, 10, 0, 4] },
+      { kind: PATH_RECT, flags: 1, floats: [2, 2, 10, 10, 2] },
+      { kind: PATH_CIRCLE, flags: 1, floats: [20, 20, 8, 2] },
+      { kind: PATH_ROUNDED_RECT, flags: 0, floats: [2, 14, 16, 10, 1, 2, 3, 4] },
+      { kind: PATH_ARC, floats: [30, 30, 8, 0, Math.PI, 2] },
+    ],
+    gradients: [
+      { kind: GRADIENT_LINEAR, floats: [1, 2, 101, 42], stopOff: 0, stopLen: 2 },
+      { kind: GRADIENT_RADIAL, floats: [50, 20, 40, 0], stopOff: 0, stopLen: 2 },
+    ],
+    stopOffsets: [0, 1],
+    stopColors: [packRgba(10, 20, 30, 255), packRgba(40, 60, 80, 255)],
+    shadows: [{ ox: 2, oy: 4, blur: 6, color: packRgba(0, 0, 0, 160) }],
+    axisTags: [wghtTag],
+    axisValues: [700],
     glyphIds: [65, 32],
     glyphXy: [3, 16, 12, 16],
     pointsXy: [0, 0, 10, 10, 1, 1, 5, 1, 3, 6],
     bytes,
   });
 
-  const outlineCalls: Array<[number, number]> = [];
+  const outlineCalls: Array<[number, number, number[]]> = [];
   const glyphs: GlyphSource = {
     font_upem: (fid) => (fid === 7 ? 1000 : 0),
     glyph_outline: (fid, gid) => {
-      outlineCalls.push([fid, gid]);
+      outlineCalls.push([fid, gid, []]);
       return gid === 65 ? "M0,0 L100,700 Z" : undefined;
+    },
+    glyph_outline_varied: (fid, gid, tags, vals) => {
+      outlineCalls.push([fid, gid, [...tags, ...vals]]);
+      return gid === 65 ? "M0,0 L140,700 Z" : undefined;
     },
   };
 
@@ -263,31 +520,46 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
     onEmbed: (e) => embeds.push(e),
   });
 
-  // Verify zero fillText calls, balanced save/restore, rounded rect arcTo, and Y-flip matrix.
-  assert.equal(ctx.log.filter((e) => e.op === "save").length, 1);
+  // Balanced save/restore across TransformPush, OpacityPush, ClipPush, Path, and Text glyphs.
+  assert.equal(ctx.log.filter((e) => e.op === "save").length, ctx.log.filter((e) => e.op === "restore").length);
   assert.equal(ctx.log.filter((e) => e.op === "clip").length, 1);
-  assert.equal(ctx.log.filter((e) => e.op === "restore").length, 1);
-  assert.equal(ctx.log.filter((e) => e.op === "arcTo").length, 8); // 4 for FillRect radius>0, 4 for ClipPush radius>0
+
+  // DropShadow applied to op 0 (scaled by dpr=2 -> 4, 8, 12) and cleared before op 1 (0, 0, 0)!
+  const fills = ctx.log.filter((e) => e.op === "fill");
+  assert.ok(fills[0].args[0] instanceof FakeGradient);
+  assert.equal(fills[0].args[2], 4);
+  assert.equal(fills[0].args[3], 8);
+  assert.equal(fills[0].args[4], 12);
+
+  const fillRects = ctx.log.filter((e) => e.op === "fillRect");
+  assert.equal(fillRects.length, 1);
+  assert.equal(fillRects[0].args[5], 0);
+  assert.equal(fillRects[0].args[6], 0);
+  assert.equal(fillRects[0].args[7], 0);
+
+  // OpacityPush(0.5) was active during op 1? No, OpacityPush is op 2; it was active during Path & Text!
+  const textFill = fills.find((f) => f.args[1] instanceof FakePath2D)!;
+  assert.equal(textFill.args[6], 0.5);
+
+  // setTransform was only called once at frame start; TransformPush & Text used ctx.transform!
+  const setTransforms = ctx.log.filter((e) => e.op === "setTransform");
+  assert.equal(setTransforms.length, 1);
+  const transforms = ctx.log.filter((e) => e.op === "transform").map((e) => e.args);
+  assert.deepEqual(transforms[0], [1, 0, 0, 1, 12, 24]); // TransformPush
+  assert.deepEqual(transforms[1], [1, 0, 0, 1, 5, 6]); // Path 0 origin
+  assert.deepEqual(transforms[2], [0.02, 0, 0, -0.02, 23, 31]); // Glyph 65 relative to CTM
+
+  // All path curve verbs & arc/rect emitted cleanly.
+  assert.ok(ctx.log.some((e) => e.op === "quadraticCurveTo"));
+  assert.ok(ctx.log.some((e) => e.op === "bezierCurveTo"));
+  assert.ok(ctx.log.some((e) => e.op === "arc"));
+  assert.ok(ctx.log.some((e) => e.op === "createLinearGradient"));
+  assert.ok(ctx.log.some((e) => e.op === "createRadialGradient"));
   assert.deepEqual(embeds, [{ rect: { x: 50, y: 60, w: 200, h: 100 }, slotKind: "webview", slotId: "panel-1" }]);
 
-  // Glyph 65 matrix: dpr=2, s = 20/1000 = 0.02 -> (0.04, 0, 0, -0.04, 2*(20+3)=46, 2*(15+16)=62)
-  const transforms = ctx.log.filter((e) => e.op === "setTransform").map((e) => e.args);
-  assert.deepEqual(transforms[0], [2, 0, 0, 2, 0, 0]);
-  assert.equal(transforms[1][0], 2 * 0.02);
-  assert.equal(transforms[1][3], -2 * 0.02);
-  assert.equal(transforms[1][4], 46);
-  assert.equal(transforms[1][5], 62);
-  // Base transform restored after Text command.
-  assert.deepEqual(transforms[2], [2, 0, 0, 2, 0, 0]);
-  assert.equal(ctx.log.filter((e) => e.op === "fill").length, 3); // 1 rounded fillRect + 1 non-empty glyph (space skipped) + 1 polygon
-  assert.equal(ctx.log.filter((e) => e.op === "drawImage").length, 0);
-
-  // Trigger Image onload -> second paint draws image and hits Path2D & null-space caches!
-  assert.equal(createdImages.length, 1);
-  assert.equal(createdImages[0].src, uri);
+  // Trigger image onload and repaint -> caches hit for image and varied glyph outlines!
   createdImages[0].onload?.({} as Event);
   assert.equal(assetLoadedCount, 1);
-
   const ctx2 = new RecordingContext();
   paintFrame(ctx2, frame, glyphs, resources, {
     dpr: 2,
@@ -299,8 +571,8 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
     },
   });
   assert.deepEqual(outlineCalls, [
-    [7, 65],
-    [7, 32],
+    [7, 65, [wghtTag, 700]],
+    [7, 32, [wghtTag, 700]],
   ]);
   assert.deepEqual(
     ctx2.log.filter((e) => e.op === "drawImage").map((e) => e.args),
@@ -308,11 +580,22 @@ test("paintFrame draws all 9 RenderCommands in order with HiDPI Y-flipped glyph 
   );
 });
 
+test("paintFrame rejects unsupported RenderIr version", () => {
+  const frame = buildFrame({ ops: [], version: 1 });
+  const ctx = new RecordingContext();
+  const resources = new PainterResources<FakeImage>();
+  const glyphs: GlyphSource = { font_upem: () => 1000, glyph_outline: () => undefined };
+  assert.throws(
+    () => paintFrame(ctx, frame, glyphs, resources, { dpr: 1, cssWidth: 100, cssHeight: 100 }),
+    /unsupported RenderIr version/,
+  );
+});
+
 test("image error state stops retries on subsequent paints", () => {
   const enc = new TextEncoder();
   const uri = enc.encode("asset://broken.png");
   const frame = buildFrame({
-    commands: [{ kind: CMD_IMAGE, x: 0, y: 0, w: 16, h: 16, off1: 0, len1: uri.length }],
+    ops: [{ kind: OP_IMAGE, a0: 0, a1: uri.length, floats: [0, 0, 16, 16] }],
     bytes: uri,
   });
   const resources = new PainterResources<FakeImage>();
@@ -350,7 +633,17 @@ test("image error state stops retries on subsequent paints", () => {
 
 test("PainterResources.glyphCache does not poison font_id when font_upem is 0 before registration", () => {
   const frame = buildFrame({
-    commands: [{ kind: CMD_TEXT, color: packRgba(255, 255, 255, 255), x: 10, y: 20, radiusOrSize: 16, off1: 0, len1: 1, off2: 0 }],
+    ops: [
+      {
+        kind: OP_TEXT,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(255, 255, 255, 255),
+        a0: 0,
+        a1: 1,
+        a2: 0,
+        floats: [10, 20, 16],
+      },
+    ],
     glyphIds: [65],
     glyphXy: [0, 12],
   });
@@ -384,16 +677,28 @@ test("PainterResources.glyphCache does not poison font_id when font_upem is 0 be
 });
 
 interface RealWebFrameFixture {
+  version: number;
   fontId: number;
   fontUpem: number;
   glyphOutlines: Record<string, string>;
-  cmdKinds: number[];
-  cmdColors: number[];
-  cmdFloats: number[];
-  cmdSpans: number[];
+  opKinds: number[];
+  opData: number[];
+  opFloats: number[];
   glyphIds: number[];
   glyphXy: number[];
   pointsXy: number[];
+  pathKinds: number[];
+  pathFlags: number[];
+  pathFloats: number[];
+  gradientKinds: number[];
+  gradientFloats: number[];
+  gradientSpans: number[];
+  stopOffsets: number[];
+  stopColors: number[];
+  shadowFloats: number[];
+  shadowColors: number[];
+  axisTags: number[];
+  axisValues: number[];
   bytes: number[];
   outboundSpans: number[];
   imeActive: boolean;
@@ -402,30 +707,53 @@ interface RealWebFrameFixture {
   cursorShape: number;
 }
 
-test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 0x10 outbound invocation", () => {
+test("real Rust-emitted RenderIr v2 WebFrame paints gradients/radii/shadows/paths/clip/text/image and decodes 0x10 outbound invocation", () => {
   const fixturePath = new URL("../../test/fixtures/real-webframe.json", import.meta.url);
   const raw = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as RealWebFrameFixture;
 
-  const cmdKinds = new Uint32Array(raw.cmdKinds);
-  const cmdColors = new Uint32Array(raw.cmdColors);
-  const cmdFloats = new Float32Array(raw.cmdFloats);
-  const cmdSpans = new Uint32Array(raw.cmdSpans);
+  const opKinds = new Uint32Array(raw.opKinds);
+  const opData = new Uint32Array(raw.opData);
+  const opFloats = new Float32Array(raw.opFloats);
   const glyphIds = new Uint32Array(raw.glyphIds);
   const glyphXy = new Float32Array(raw.glyphXy);
   const pointsXy = new Float32Array(raw.pointsXy);
+  const pathKinds = new Uint32Array(raw.pathKinds);
+  const pathFlags = new Uint32Array(raw.pathFlags);
+  const pathFloats = new Float32Array(raw.pathFloats);
+  const gradientKinds = new Uint32Array(raw.gradientKinds);
+  const gradientFloats = new Float32Array(raw.gradientFloats);
+  const gradientSpans = new Uint32Array(raw.gradientSpans);
+  const stopOffsets = new Float32Array(raw.stopOffsets);
+  const stopColors = new Uint32Array(raw.stopColors);
+  const shadowFloats = new Float32Array(raw.shadowFloats);
+  const shadowColors = new Uint32Array(raw.shadowColors);
+  const axisTags = new Uint32Array(raw.axisTags);
+  const axisValues = new Float32Array(raw.axisValues);
   const bytes = new Uint8Array(raw.bytes);
   const outboundSpans = new Uint32Array(raw.outboundSpans);
   const emptyU32 = new Uint32Array(0);
 
   const frame: WebFrameLike = {
-    commands_len: () => cmdKinds.length,
-    cmd_kinds: () => cmdKinds,
-    cmd_colors: () => cmdColors,
-    cmd_floats: () => cmdFloats,
-    cmd_spans: () => cmdSpans,
+    version: () => raw.version,
+    ops_len: () => opKinds.length,
+    op_kinds: () => opKinds,
+    op_data: () => opData,
+    op_floats: () => opFloats,
     glyph_ids: () => glyphIds,
     glyph_xy: () => glyphXy,
     points_xy: () => pointsXy,
+    path_kinds: () => pathKinds,
+    path_flags: () => pathFlags,
+    path_floats: () => pathFloats,
+    gradient_kinds: () => gradientKinds,
+    gradient_floats: () => gradientFloats,
+    gradient_spans: () => gradientSpans,
+    stop_offsets: () => stopOffsets,
+    stop_colors: () => stopColors,
+    shadow_floats: () => shadowFloats,
+    shadow_colors: () => shadowColors,
+    axis_tags: () => axisTags,
+    axis_values: () => axisValues,
     bytes: () => bytes,
     outbound_spans: () => outboundSpans,
     effect_kinds: () => emptyU32,
@@ -455,9 +783,29 @@ test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 
     ime_composition_end: () => 0,
   };
 
+  const lookupOutline = (fid: number, gid: number, tags?: Uint32Array, vals?: Float32Array): string | undefined => {
+    if (fid !== raw.fontId) return undefined;
+    if (tags && vals && tags.length > 0) {
+      const parts: string[] = [];
+      for (let i = 0; i < tags.length; i++) {
+        const b = [
+          (tags[i] >>> 24) & 0xff,
+          (tags[i] >>> 16) & 0xff,
+          (tags[i] >>> 8) & 0xff,
+          tags[i] & 0xff,
+        ];
+        parts.push(`${String.fromCharCode(...b)}=${Math.round(vals[i] * 16)}`);
+      }
+      const key = `${gid}@${parts.join(",")}`;
+      if (raw.glyphOutlines[key] !== undefined) return raw.glyphOutlines[key];
+    }
+    return raw.glyphOutlines[String(gid)];
+  };
+
   const glyphs: GlyphSource = {
     font_upem: (fid) => (fid === raw.fontId ? raw.fontUpem : 0),
-    glyph_outline: (fid, gid) => (fid === raw.fontId ? raw.glyphOutlines[String(gid)] : undefined),
+    glyph_outline: (fid, gid) => lookupOutline(fid, gid),
+    glyph_outline_varied: (fid, gid, tags, vals) => lookupOutline(fid, gid, tags, vals),
   };
 
   const images: FakeImage[] = [];
@@ -466,7 +814,7 @@ test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 
   paintFrame(ctx, frame, glyphs, resources, {
     dpr: 2,
     cssWidth: 320,
-    cssHeight: 180,
+    cssHeight: 240,
     createPath2D: (d) => new FakePath2D(d),
     createImage: () => {
       const img = new FakeImage();
@@ -477,19 +825,23 @@ test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 
 
   assert.equal(images.length, 1);
   assert.equal(images[0].src, "asset://ygg.dash/logo.png");
+  assert.ok(ctx.log.some((e) => e.op === "createLinearGradient"));
+  assert.ok(ctx.log.some((e) => e.op === "arcTo"));
+  assert.ok(ctx.log.some((e) => e.op === "bezierCurveTo"));
+  assert.ok(ctx.log.some((e) => e.op === "arc"));
   assert.ok(ctx.log.some((e) => e.op === "save"));
   assert.ok(ctx.log.some((e) => e.op === "clip"));
   assert.ok(ctx.log.some((e) => e.op === "restore"));
   assert.ok(ctx.log.some((e) => e.op === "fill" && e.args[1] instanceof FakePath2D));
+  assert.ok(ctx.log.some((e) => e.op === "stroke"));
   assert.equal(ctx.log.filter((e) => e.op === "save").length, ctx.log.filter((e) => e.op === "restore").length);
 
-  // Trigger image ready and repaint -> drawImage fires for the catalog asset URI.
   images[0].onload?.({} as Event);
   const ctx2 = new RecordingContext();
   paintFrame(ctx2, frame, glyphs, resources, {
     dpr: 2,
     cssWidth: 320,
-    cssHeight: 180,
+    cssHeight: 240,
     createPath2D: (d) => new FakePath2D(d),
     createImage: () => {
       throw new Error("should reuse cached image");
@@ -500,7 +852,6 @@ test("real Rust-emitted WebFrame paints fill/stroke/clip/text/image and decodes 
     1,
   );
 
-  // Verify outbound 0x10 frame decodes with ThingWsClient wire codec.
   assert.equal(outboundSpans.length, 2);
   const wsBytes = bytes.slice(outboundSpans[0], outboundSpans[0] + outboundSpans[1]);
   const decoded = decodeWsFrame(wsBytes);
