@@ -68,6 +68,7 @@ fn extract_ico_png_frame(ico: &[u8], target_w: u8, target_h: u8) -> Option<&[u8]
     None
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn load_ansuz_taskbar_icon() -> Option<winit::window::Icon> {
     let (rgba, width, height) = decode_rgba_png(ANSUZ_ICON_PNG)?;
     winit::window::Icon::from_rgba(rgba, width, height).ok()
