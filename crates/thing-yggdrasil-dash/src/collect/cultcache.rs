@@ -1,10 +1,11 @@
 //! Strictly read-only CultCache snapshot readers for `heartbeat.cc` and `incidents.cc`.
 //!
 //! Uses `SingleFileMessagePackBackingStore::with_read_only_shared_snapshot` only — never
-//! creates, writes, or exclusively locks `.cc` or sibling `.lock` files. Positional reads on
-//! `heartbeat.cc` explicitly skip all dollar-denominated slots (`[1, 2]` on `InstanceTrace`,
-//! `[0, 8, 9]` on `initiative.v1`), and `incidents.cc` exposes envelope counts only without
-//! projecting free text.
+//! creates, writes, or exclusively locks `.cc` or sibling `.lock` files. Supports the live
+//! 4-slot `poll_trace.v1` + 9-slot `InstanceTrace` schema (dollar-free) and falls back to
+//! the legacy 5-slot/10+-slot shape while explicitly skipping all legacy dollar-denominated
+//! slots (`[1, 2]` on `InstanceTrace`, `[0, 8, 9]` on `initiative.v1`). `incidents.cc`
+//! exposes envelope counts only without projecting free text.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -264,111 +265,22 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> HeartbeatRead {
                 "schema-mismatch",
             );
         };
-        // poll_trace.v1 positional slots:
+        // Live 4-slot poll_trace.v1:
+        // 0: at (RFC3339), 1: tempo_s (u32), 2: instances ([9-slot InstanceTrace]), 3: launches ([String])
+        if slots.len() == 4 {
+            return decode_live_poll_trace(slots);
+        }
+
+        // Legacy 5-slot poll_trace.v1:
         // 0: at, 1: instances [InstanceTrace], 2: launches [run label], 3: burns, 4: classifier
-        if slots.len() < 5 {
-            return HeartbeatRead::err(
-                "heartbeat.cc: schema-mismatch (short poll_trace)".to_string(),
-                "schema-mismatch",
-            );
-        }
-        let Some(instances) = slots[1].as_array() else {
-            return HeartbeatRead::err(
-                "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
-                "schema-mismatch",
-            );
-        };
-        let launches: Vec<String> = slots[2]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let classifier = slots[4].as_str().unwrap_or("unknown");
-
-        let mut busy_count = 0usize;
-        let mut released_count = 0usize;
-        let mut max_waited_s = 0i64;
-        let mut max_idle_s = 0i64;
-        let mut traces = Vec::with_capacity(instances.len());
-
-        for inst in instances {
-            let Some(i_slots) = inst.as_array() else {
-                return HeartbeatRead::err(
-                    "heartbeat.cc: schema-mismatch (instance trace not array)".to_string(),
-                    "schema-mismatch",
-                );
-            };
-            // InstanceTrace positional slots:
-            // 0: instance, [1: skipped dollar slot], [2: skipped dollar rate slot],
-            // 3: urgency, 4: urgency_age_s, 5: busy, 6: released,
-            // 7: crossing_at, 8: waited_s, 9: idle_s, 10: filled_by, 11: fill_reason, 12: note
-            if i_slots.len() < 10 {
-                return HeartbeatRead::err(
-                    "heartbeat.cc: schema-mismatch (short instance trace)".to_string(),
-                    "schema-mismatch",
-                );
-            }
-            let instance = i_slots[0].as_str().unwrap_or("unknown").to_string();
-            // Explicitly NEVER read slots 1 or 2 (dollar-denominated fields).
-            let urgency = i_slots[3].as_f64().unwrap_or(0.0).max(0.0);
-            let busy = i_slots[5].as_bool().unwrap_or(false);
-            let released = i_slots[6].as_bool().unwrap_or(false);
-            let waited_s = i_slots[8].as_i64().unwrap_or(0);
-            let idle_s = i_slots[9].as_i64().unwrap_or(0);
-            let filled_by = i_slots
-                .get(10)
-                .and_then(MsgVal::as_str)
-                .unwrap_or("")
-                .to_string();
-            let fill_reason = i_slots
-                .get(11)
-                .and_then(MsgVal::as_str)
-                .unwrap_or("")
-                .to_string();
-            let note = i_slots
-                .get(12)
-                .and_then(MsgVal::as_str)
-                .unwrap_or("")
-                .to_string();
-
-            if busy {
-                busy_count += 1;
-            }
-            if released {
-                released_count += 1;
-            }
-            max_waited_s = max_waited_s.max(waited_s);
-            max_idle_s = max_idle_s.max(idle_s);
-
-            traces.push(MindTraceEntry {
-                instance,
-                urgency,
-                busy,
-                released,
-                waited_s,
-                idle_s,
-                filled_by,
-                fill_reason,
-                note,
-            });
+        if slots.len() >= 5 && slots[1].as_array().is_some() {
+            return decode_legacy_poll_trace(slots);
         }
 
-        let total = instances.len();
-        return HeartbeatRead {
-            summary: format!(
-                "heartbeat: busy {busy_count}/{total} · released {released_count} · max wait {max_waited_s}s · max idle {max_idle_s}s · launches {} · classifier {classifier}",
-                launches.len()
-            ),
-            status: "live".to_string(),
-            traces,
-            launches,
-            busy_count,
-            released_count,
-            total_instances: total,
-        };
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (unrecognized poll_trace shape)".to_string(),
+            "schema-mismatch",
+        );
     }
 
     // Fallback to initiative.v1 count if no poll_trace envelopes exist yet.
@@ -406,6 +318,258 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> HeartbeatRead {
         format!("heartbeat: {valid} initiatives tracked (no poll_trace yet)"),
         "live",
     )
+}
+
+fn parse_positive_score(raw: &str) -> Option<f64> {
+    raw.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn decode_live_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
+    let Some(tempo_s) = slots[1].as_i64().filter(|&t| t >= 0) else {
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (tempo_s not int)".to_string(),
+            "schema-mismatch",
+        );
+    };
+    let Some(instances) = slots[2].as_array() else {
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
+            "schema-mismatch",
+        );
+    };
+    let launches: Vec<String> = slots[3]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    struct RawLiveTrace {
+        instance: String,
+        urgency_permille: i64,
+        addressed: bool,
+        busy: bool,
+        released: bool,
+        idle_s: i64,
+        score: String,
+        score_val: Option<f64>,
+        note: String,
+    }
+
+    let mut raw_traces = Vec::with_capacity(instances.len());
+    for inst in instances {
+        let Some(i_slots) = inst.as_array() else {
+            return HeartbeatRead::err(
+                "heartbeat.cc: schema-mismatch (instance trace not array)".to_string(),
+                "schema-mismatch",
+            );
+        };
+        if i_slots.len() < 9 {
+            return HeartbeatRead::err(
+                "heartbeat.cc: schema-mismatch (short 9-slot instance trace)".to_string(),
+                "schema-mismatch",
+            );
+        }
+        let instance = i_slots[0].as_str().unwrap_or("unknown").to_string();
+        // i_slots[1] is retired vote_beat_s: Option<u32>
+        let urgency_permille = i_slots[2].as_i64().unwrap_or(0).max(0);
+        let addressed = i_slots[3].as_bool().unwrap_or(false);
+        let busy = i_slots[4].as_bool().unwrap_or(false);
+        let released = i_slots[5].as_bool().unwrap_or(false);
+        let idle_s = i_slots[6].as_i64().unwrap_or(-1).max(0);
+        let score = i_slots[7].as_str().unwrap_or("").trim().to_string();
+        let score_val = parse_positive_score(&score);
+        let note = i_slots[8].as_str().unwrap_or("").trim().to_string();
+
+        raw_traces.push(RawLiveTrace {
+            instance,
+            urgency_permille,
+            addressed,
+            busy,
+            released,
+            idle_s,
+            score,
+            score_val,
+            note,
+        });
+    }
+
+    let max_score = raw_traces
+        .iter()
+        .filter_map(|r| r.score_val)
+        .fold(0.0_f64, f64::max);
+
+    let mut busy_count = 0usize;
+    let mut released_count = 0usize;
+    let mut traces = Vec::with_capacity(raw_traces.len());
+
+    for r in raw_traces {
+        if r.busy {
+            busy_count += 1;
+        }
+        if r.released {
+            released_count += 1;
+        }
+
+        let urgency = if r.urgency_permille > 0 {
+            (r.urgency_permille as f64 / 1000.0).clamp(0.0, 1.0)
+        } else if let Some(s) = r.score_val {
+            if max_score > 0.0 {
+                (s / max_score).clamp(0.05, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        let fill_reason = if !r.note.is_empty() {
+            r.note.clone()
+        } else if r.addressed && r.busy {
+            "addressed · running".to_string()
+        } else if r.addressed {
+            "addressed · queued".to_string()
+        } else if r.busy {
+            "running turn".to_string()
+        } else if !r.score.is_empty() {
+            format!("score {}", r.score)
+        } else if r.released {
+            "released · eligible".to_string()
+        } else {
+            "brake held".to_string()
+        };
+
+        traces.push(MindTraceEntry {
+            instance: r.instance,
+            urgency,
+            busy: r.busy,
+            released: r.released,
+            waited_s: 0,
+            idle_s: r.idle_s,
+            filled_by: String::new(),
+            fill_reason,
+            note: r.note,
+        });
+    }
+
+    let total = traces.len();
+    HeartbeatRead {
+        summary: format!(
+            "tempo {tempo_s}s · {busy_count}/{total} busy · {released_count} rel · {} run",
+            launches.len()
+        ),
+        status: "live".to_string(),
+        traces,
+        launches,
+        busy_count,
+        released_count,
+        total_instances: total,
+    }
+}
+
+fn decode_legacy_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
+    let Some(instances) = slots[1].as_array() else {
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
+            "schema-mismatch",
+        );
+    };
+    let launches: Vec<String> = slots[2]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let classifier = slots[4].as_str().unwrap_or("unknown");
+
+    let mut busy_count = 0usize;
+    let mut released_count = 0usize;
+    let mut max_waited_s = 0i64;
+    let mut max_idle_s = 0i64;
+    let mut traces = Vec::with_capacity(instances.len());
+
+    for inst in instances {
+        let Some(i_slots) = inst.as_array() else {
+            return HeartbeatRead::err(
+                "heartbeat.cc: schema-mismatch (instance trace not array)".to_string(),
+                "schema-mismatch",
+            );
+        };
+        // Legacy InstanceTrace positional slots:
+        // 0: instance, [1: skipped dollar slot], [2: skipped dollar rate slot],
+        // 3: urgency, 4: urgency_age_s, 5: busy, 6: released,
+        // 7: crossing_at, 8: waited_s, 9: idle_s, 10: filled_by, 11: fill_reason, 12: note
+        if i_slots.len() < 10 {
+            return HeartbeatRead::err(
+                "heartbeat.cc: schema-mismatch (short instance trace)".to_string(),
+                "schema-mismatch",
+            );
+        }
+        let instance = i_slots[0].as_str().unwrap_or("unknown").to_string();
+        // Explicitly NEVER read slots 1 or 2 (dollar-denominated fields).
+        let urgency = i_slots[3].as_f64().unwrap_or(0.0).max(0.0);
+        let busy = i_slots[5].as_bool().unwrap_or(false);
+        let released = i_slots[6].as_bool().unwrap_or(false);
+        let waited_s = i_slots[8].as_i64().unwrap_or(0);
+        let idle_s = i_slots[9].as_i64().unwrap_or(0);
+        let filled_by = i_slots
+            .get(10)
+            .and_then(MsgVal::as_str)
+            .unwrap_or("")
+            .to_string();
+        let fill_reason = i_slots
+            .get(11)
+            .and_then(MsgVal::as_str)
+            .unwrap_or("")
+            .to_string();
+        let note = i_slots
+            .get(12)
+            .and_then(MsgVal::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        if busy {
+            busy_count += 1;
+        }
+        if released {
+            released_count += 1;
+        }
+        max_waited_s = max_waited_s.max(waited_s);
+        max_idle_s = max_idle_s.max(idle_s);
+
+        traces.push(MindTraceEntry {
+            instance,
+            urgency,
+            busy,
+            released,
+            waited_s,
+            idle_s,
+            filled_by,
+            fill_reason,
+            note,
+        });
+    }
+
+    let total = instances.len();
+    HeartbeatRead {
+        summary: format!(
+            "heartbeat: busy {busy_count}/{total} · released {released_count} · max wait {max_waited_s}s · max idle {max_idle_s}s · launches {} · classifier {classifier}",
+            launches.len()
+        ),
+        status: "live".to_string(),
+        traces,
+        launches,
+        busy_count,
+        released_count,
+        total_instances: total,
+    }
 }
 
 fn read_incidents_cc(path: &Path) -> (String, String, usize) {
@@ -577,6 +741,160 @@ mod tests {
         assert_eq!(missing_ro.heartbeat_status, "unreadable");
         assert_eq!(missing_ro.incidents_status, "unreadable");
         assert!(missing_ro.traces.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_4slot_poll_trace_and_9slot_instances_decode_cleanly() {
+        let dir = temp_dir("live4");
+        let hb_path = dir.join("heartbeat.cc");
+        let inc_path = dir.join("incidents.cc");
+
+        let instances = vec![
+            (
+                "eureka",
+                Option::<u32>::None,
+                1000_u16,
+                true,
+                true,
+                true,
+                0_i64,
+                "80.600",
+                "",
+            ),
+            (
+                "libby",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                240_i64,
+                "5.027",
+                "",
+            ),
+            (
+                "heimdall",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                7200_i64,
+                "3.100",
+                "",
+            ),
+            (
+                "kiko",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                259200_i64,
+                "2.000",
+                "",
+            ),
+            (
+                "aqua",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                -1_i64,
+                "",
+                "",
+            ),
+            (
+                "weksa",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                600_i64,
+                "1.500",
+                "",
+            ),
+            (
+                "nibu",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                900_i64,
+                "1.250",
+                "",
+            ),
+            (
+                "void",
+                Option::<u32>::None,
+                0_u16,
+                false,
+                false,
+                true,
+                1800_i64,
+                "0.800",
+                "custom status note",
+            ),
+        ];
+
+        let poll_payload = rmp_serde::to_vec(&(
+            "2026-12-02T13:44:56.051138079Z",
+            120_u32,
+            instances,
+            vec!["eureka"],
+        ))
+        .unwrap();
+
+        let env = CultCacheEnvelope {
+            key: "0001764683096".to_string(),
+            r#type: "eureka.heartbeat.poll_trace.v1".to_string(),
+            payload: poll_payload,
+            stored_at: "2026-12-02T13:44:56Z".to_string(),
+            schema_id: Some("eureka.heartbeat.poll_trace.v1".to_string()),
+        };
+
+        let mut hb_store = SingleFileMessagePackBackingStore::new(&hb_path);
+        hb_store.push(&env).unwrap();
+
+        let readout = read_cultcache_snapshots(&hb_path, &inc_path);
+        assert_eq!(readout.heartbeat_status, "live");
+        assert_eq!(readout.busy_count, 1);
+        assert_eq!(readout.released_count, 8);
+        assert_eq!(readout.total_instances, 8);
+        assert_eq!(readout.traces.len(), 8);
+        assert_eq!(readout.launches, vec!["eureka".to_string()]);
+        assert_eq!(readout.heartbeat_summary, "tempo 120s · 1/8 busy · 8 rel · 1 run");
+
+        let eureka = &readout.traces[0];
+        assert_eq!(eureka.instance, "eureka");
+        assert!(eureka.busy);
+        assert!(eureka.released);
+        assert!((eureka.urgency - 1.0).abs() < 1e-6);
+        assert_eq!(eureka.fill_reason, "addressed · running");
+
+        let libby = &readout.traces[1];
+        assert_eq!(libby.instance, "libby");
+        assert!(!libby.busy);
+        assert!(libby.released);
+        assert_eq!(libby.idle_s, 240);
+        assert_eq!(libby.waited_s, 0);
+        assert!(libby.urgency > 0.0 && libby.urgency < 0.1);
+        assert_eq!(libby.fill_reason, "score 5.027");
+
+        let aqua = &readout.traces[4];
+        assert_eq!(aqua.instance, "aqua");
+        assert_eq!(aqua.idle_s, 0);
+        assert_eq!(aqua.urgency, 0.0);
+        assert_eq!(aqua.fill_reason, "released · eligible");
+
+        let void = &readout.traces[7];
+        assert_eq!(void.fill_reason, "custom status note");
+        assert_eq!(void.note, "custom status note");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

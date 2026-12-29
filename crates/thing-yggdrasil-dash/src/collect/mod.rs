@@ -517,7 +517,17 @@ fn build_mind_projection(
             } else {
                 "waiting".to_string()
             };
-            let time = format!("u{:.1} {}s", t.urgency, t.waited_s);
+            let time = if !t.busy && t.waited_s == 0 && t.idle_s > 0 {
+                format_compact_duration(t.idle_s)
+            } else if t.waited_s == 0 {
+                if t.busy {
+                    format!("u{:.1}", t.urgency)
+                } else {
+                    "no turns".to_string()
+                }
+            } else {
+                format!("u{:.1} {}s", t.urgency, t.waited_s)
+            };
             (st.to_string(), act, time)
         } else {
             let unit_active = units
@@ -592,19 +602,23 @@ fn build_mind_projection(
     // Put failed Mind units first so they are immediately visible inside the 2x2 Systemd Units list.
     let mut projected_units: Vec<StatusRow> = Vec::with_capacity(5);
     for u in failed_units.iter().chain(units.iter()) {
-        if u.status == "failed"
-            && extract_mind_instance(&u.name).is_some()
-            && !projected_units.iter().any(|p| p.name == u.name)
-        {
-            projected_units.push(u.clone());
+        if u.status == "failed" && extract_mind_instance(&u.name).is_some() {
+            let compact_name = compact_mind_unit_name(&u.name);
+            if !projected_units.iter().any(|p| p.name == compact_name) {
+                let mut row = u.clone();
+                row.name = compact_name;
+                projected_units.push(row);
+            }
         }
     }
     for u in units {
         if projected_units.len() >= 5 {
             break;
         }
-        if !projected_units.iter().any(|p| p.name == u.name) {
+        let compact_name = compact_mind_unit_name(&u.name);
+        if !projected_units.iter().any(|p| p.name == compact_name) {
             let mut row = u.clone();
+            row.name = compact_name;
             row.status = compact_status_token(&row.status);
             projected_units.push(row);
         }
@@ -626,6 +640,25 @@ fn build_mind_projection(
         recent_launches,
         units: projected_units,
         alert_badges,
+    }
+}
+
+fn compact_mind_unit_name(unit: &str) -> String {
+    unit.strip_prefix("mind-")
+        .or_else(|| unit.strip_prefix("persona-"))
+        .unwrap_or(unit)
+        .to_string()
+}
+
+fn format_compact_duration(secs: i64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{}d", secs / 86_400)
     }
 }
 
@@ -1034,7 +1067,7 @@ mod tests {
         assert!(widget.has_alert);
         assert!(widget.alert_label.contains("mind-face@sentinel"));
         assert!(widget.alert_badges.iter().any(|b| b.text == "1 ALERT"));
-        assert!(widget.units.iter().any(|u| u.name == "mind-face@sentinel" && u.status == "failed"));
+        assert!(widget.units.iter().any(|u| u.name == "face@sentinel" && u.status == "failed"));
         let sentinel = widget
             .minds
             .iter()
@@ -1043,5 +1076,121 @@ mod tests {
         assert_eq!(sentinel.state, "FAIL");
         assert_eq!(sentinel.timing, "ALERT");
         assert!(sentinel.activity.contains("mind-face@sentinel"));
+    }
+
+    #[test]
+    fn live_mind_projection_strips_unit_prefixes_and_formats_compact_idle() {
+        let traces = vec![
+            MindTraceEntry {
+                instance: "eureka".to_string(),
+                urgency: 1.0,
+                busy: true,
+                released: true,
+                waited_s: 0,
+                idle_s: 0,
+                filled_by: String::new(),
+                fill_reason: "addressed · running".to_string(),
+                note: String::new(),
+            },
+            MindTraceEntry {
+                instance: "libby".to_string(),
+                urgency: 0.062,
+                busy: false,
+                released: true,
+                waited_s: 0,
+                idle_s: 240,
+                filled_by: String::new(),
+                fill_reason: "score 5.027".to_string(),
+                note: String::new(),
+            },
+            MindTraceEntry {
+                instance: "nibu".to_string(),
+                urgency: 0.05,
+                busy: false,
+                released: true,
+                waited_s: 0,
+                idle_s: 7200,
+                filled_by: String::new(),
+                fill_reason: "score 2.100".to_string(),
+                note: String::new(),
+            },
+            MindTraceEntry {
+                instance: "weksa".to_string(),
+                urgency: 0.05,
+                busy: false,
+                released: true,
+                waited_s: 0,
+                idle_s: 259200,
+                filled_by: String::new(),
+                fill_reason: "score 1.500".to_string(),
+                note: String::new(),
+            },
+            MindTraceEntry {
+                instance: "aqua".to_string(),
+                urgency: 0.0,
+                busy: false,
+                released: true,
+                waited_s: 0,
+                idle_s: 0,
+                filled_by: String::new(),
+                fill_reason: "released · eligible".to_string(),
+                note: String::new(),
+            },
+        ];
+        let units = vec![
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@weksa".to_string(),
+                name: "mind-face@weksa".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-heartbeat".to_string(),
+                name: "mind-heartbeat".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "persona-matrix-mouth".to_string(),
+                name: "persona-matrix-mouth".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+        ];
+        let widget = build_mind_projection(
+            &traces,
+            &["eureka".to_string()],
+            &units,
+            &[],
+            "headline",
+            "tempo 120s · 1/8 busy · 8 rel · 1 run",
+            "Qdrant: 9 collections (green)",
+        );
+
+        let unit_names: Vec<&str> = widget.units.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(
+            unit_names,
+            vec!["face@nibu", "face@weksa", "mod@void", "heartbeat", "matrix-mouth"]
+        );
+
+        let row = |name: &str| widget.minds.iter().find(|m| m.name == name).unwrap();
+        assert_eq!(row("eureka").timing, "u1.0");
+        assert_eq!(row("libby").timing, "4m");
+        assert_eq!(row("nibu").timing, "2h");
+        assert_eq!(row("weksa").timing, "3d");
+        assert_eq!(row("aqua").timing, "no turns");
+        assert!(widget.urgency_series.iter().filter(|&&v| v > 0.0).count() == 4);
     }
 }
