@@ -66,6 +66,29 @@ pub fn choose_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     .unwrap_or_else(|| modes.first().copied().unwrap_or(wgpu::PresentMode::Fifo))
 }
 
+pub fn choose_alpha_mode(
+    modes: &[wgpu::CompositeAlphaMode],
+    transparent: bool,
+) -> Result<wgpu::CompositeAlphaMode> {
+    let preferred = if transparent {
+        [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::Inherit,
+            wgpu::CompositeAlphaMode::Opaque,
+        ]
+        .into_iter()
+        .find(|m| modes.contains(m))
+    } else {
+        modes
+            .iter()
+            .copied()
+            .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
+    };
+    preferred
+        .or_else(|| modes.first().copied())
+        .context("surface reported no supported alpha modes")
+}
+
 const MAX_CONSECUTIVE_RECONFIGURES: u8 = 3;
 
 fn record_surface_reconfigure(
@@ -224,22 +247,7 @@ impl GpuWindowState {
             .or_else(|| caps.formats.first().copied())
             .context("surface reported no supported texture formats")?;
 
-        let alpha_mode = if transparent {
-            [
-                wgpu::CompositeAlphaMode::PreMultiplied,
-                wgpu::CompositeAlphaMode::Inherit,
-                wgpu::CompositeAlphaMode::Opaque,
-            ]
-            .into_iter()
-            .find(|m| caps.alpha_modes.contains(m))
-            .unwrap_or(caps.alpha_modes[0])
-        } else {
-            caps.alpha_modes
-                .iter()
-                .copied()
-                .find(|m| *m == wgpu::CompositeAlphaMode::Opaque)
-                .unwrap_or(caps.alpha_modes[0])
-        };
+        let alpha_mode = choose_alpha_mode(&caps.alpha_modes, transparent)?;
 
         let surface_transparent = transparent && is_transparent_alpha_mode(alpha_mode);
         let present_mode = choose_present_mode(&caps.present_modes);
@@ -269,6 +277,9 @@ impl GpuWindowState {
             .map_err(|err| anyhow::anyhow!(err))?;
 
         let mut renderer = SlugRenderer::new(&device, &queue, format);
+        if device_lost.load(Ordering::Acquire) {
+            anyhow::bail!("GPU device lost during renderer initialization");
+        }
         renderer.set_asset_dir(asset_dir);
         Ok(Self {
             surface,
@@ -613,6 +624,38 @@ mod tests {
             wgpu::PresentMode::Immediate
         );
         assert_eq!(choose_present_mode(&[]), wgpu::PresentMode::Fifo);
+    }
+
+    #[test]
+    fn choose_alpha_mode_rejects_empty_and_preserves_preference() {
+        assert!(choose_alpha_mode(&[], true).is_err());
+        assert!(choose_alpha_mode(&[], false).is_err());
+        assert_eq!(
+            choose_alpha_mode(
+                &[
+                    wgpu::CompositeAlphaMode::Opaque,
+                    wgpu::CompositeAlphaMode::PreMultiplied,
+                ],
+                true,
+            )
+            .unwrap(),
+            wgpu::CompositeAlphaMode::PreMultiplied
+        );
+        assert_eq!(
+            choose_alpha_mode(
+                &[
+                    wgpu::CompositeAlphaMode::PostMultiplied,
+                    wgpu::CompositeAlphaMode::Opaque,
+                ],
+                false,
+            )
+            .unwrap(),
+            wgpu::CompositeAlphaMode::Opaque
+        );
+        assert_eq!(
+            choose_alpha_mode(&[wgpu::CompositeAlphaMode::PostMultiplied], false).unwrap(),
+            wgpu::CompositeAlphaMode::PostMultiplied
+        );
     }
 
     #[test]

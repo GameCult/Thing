@@ -482,15 +482,21 @@ impl SlugRenderer {
             source: wgpu::ShaderSource::Wgsl(include_str!("slug.wgsl").into()),
         });
 
-        let globals_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("slug_globals"),
-            contents: bytemuck::bytes_of(&Globals {
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &globals_buf,
+            0,
+            bytemuck::bytes_of(&Globals {
                 viewport: [1.0, 1.0],
                 is_srgb: u32::from(target_format.is_srgb()),
                 _pad: 0,
             }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        );
 
         let ro_storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let clips_buf = StorageBuf::new(
