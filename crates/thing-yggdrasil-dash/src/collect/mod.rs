@@ -10,23 +10,29 @@ pub mod http;
 pub mod nginx;
 pub mod systemd;
 
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
-use crate::collect::cultcache::{CultCacheReadout, read_cultcache_snapshots};
+use crate::collect::cultcache::{CultCacheReadout, MindTraceEntry, read_cultcache_snapshots};
 use crate::collect::demo::DemoGenerator;
 use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
 use crate::collect::nginx::{GeoIpLookup, NginxTailer, TrafficRings};
-use crate::collect::systemd::{HostAndUnitsSnapshot, collect_host_and_units};
+use crate::collect::systemd::{FORGE_RUNNER_UNIT, HostAndUnitsSnapshot, collect_host_and_units};
 use crate::model::{
-    DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget, HostWidget,
-    LayoutState, MindWidget, OriginsWidget, StatusRow, TimeWindow, TrafficWidget, WidgetId,
+    BadgeRow, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
+    HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget, StatusRow,
+    TimeWindow, TrafficWidget, WidgetId,
 };
+
+const CANONICAL_MINDS: [&str; 8] = [
+    "eureka", "libby", "nibu", "weksa", "void", "aqua", "kiko", "heimdall",
+];
 
 #[derive(Clone, Debug)]
 pub struct CollectorConfig {
@@ -50,16 +56,31 @@ pub struct TelemetrySource {
     pub forgejo_version: Option<String>,
     pub forge_checks: Vec<StatusRow>,
     pub games_status: String,
+    pub total_players: u32,
+    pub total_capacity: u32,
+    pub avg_ping_ms: Option<u32>,
+    pub player_series: Vec<f64>,
     pub lobbies: Vec<GameServerRow>,
     pub game_services: Vec<StatusRow>,
     pub incidents_summary: String,
+    pub incidents_count: usize,
     pub mind_headline: String,
     pub heartbeat_summary: String,
     pub qdrant_summary: String,
+    pub mind_traces: Vec<MindTraceEntry>,
+    pub mind_launches: Vec<String>,
     pub mind_units: Vec<StatusRow>,
     pub hostname: String,
     pub host_headline: String,
     pub host_status: String,
+    pub load_kpi: String,
+    pub ram_kpi: String,
+    pub ram_bar: String,
+    pub disk_kpi: String,
+    pub disk_bar: String,
+    pub uptime_kpi: String,
+    pub load_series: Vec<f64>,
+    pub failed_units: Vec<StatusRow>,
     pub collectors: Vec<StatusRow>,
 }
 
@@ -67,41 +88,118 @@ impl TelemetrySource {
     pub fn project(&self, window: TimeWindow, layout: &LayoutState) -> DashboardSnapshot {
         let sum = self.rings.summarize(window, self.observed_at_s);
 
+        // --- 1. Website Traffic ---
+        let pct_of = |n: u64, denom: u64| -> f64 {
+            if denom == 0 {
+                0.0
+            } else {
+                (n as f64) * 100.0 / (denom as f64)
+            }
+        };
+        let human_pct = pct_of(sum.human_requests, sum.total_requests);
+        let bot_pct = pct_of(sum.bot_requests, sum.total_requests);
+        let err_count = sum.s4xx.saturating_add(sum.s5xx);
+        let err_pct = pct_of(err_count, sum.total_requests);
+        let mb = (sum.bytes as f64) / (1024.0 * 1024.0);
+
+        let current_rpm_kpi = format!("{:.0}/m", sum.current_rpm);
+        let peak_rpm_kpi = format!("{:.0}/m", sum.peak_rpm);
+        let baseline_kpi = format!("{:.0}/m", sum.baseline_rpm);
+        let human_pct_kpi = format!("{:.0}%", human_pct);
+        let bot_pct_kpi = format!("{:.0}%", bot_pct);
+        let unique_ips_kpi = if sum.unique_ips_overflow {
+            format!("{}+", sum.unique_ips)
+        } else {
+            sum.unique_ips.to_string()
+        };
+        let bandwidth_kpi = if mb >= 1024.0 {
+            format!("{:.2} GiB", mb / 1024.0)
+        } else {
+            format!("{:.1} MiB", mb)
+        };
+        let error_rate_kpi = format!("{:.1}%", err_pct);
+
         let traffic_headline = format!(
-            "{:.1} req/s · {} reqs ({})",
-            sum.req_per_sec,
+            "{:.0} req/m · {} reqs ({})",
+            sum.current_rpm,
             sum.total_requests,
             window.as_str()
         );
-        let pct = |n: u64| -> f64 {
-            if sum.total_requests == 0 {
-                0.0
-            } else {
-                (n as f64) * 100.0 / (sum.total_requests as f64)
-            }
+        let status_summary = format!(
+            "2xx {:.0}% · 3xx {:.0}% · 4xx {:.1}% · 5xx {:.1}% · {bandwidth_kpi}",
+            pct_of(sum.s2xx, sum.total_requests),
+            pct_of(sum.s3xx, sum.total_requests),
+            pct_of(sum.s4xx, sum.total_requests),
+            pct_of(sum.s5xx, sum.total_requests),
+        );
+        let top_hit_callout = sum
+            .top_paths
+            .first()
+            .map(|r| format!("Hit: {} ({})", r.label, r.value))
+            .unwrap_or_else(|| "Hit: none".to_string());
+        let top_ref_callout = sum
+            .top_referers
+            .first()
+            .map(|r| format!("Ref: {} ({})", r.label, r.value))
+            .unwrap_or_else(|| "Ref: (direct)".to_string());
+        let spike_badges = if sum.is_spike {
+            vec![BadgeRow {
+                key: "spike".to_string(),
+                text: format!("▲ {}", sum.spike_label),
+            }]
+        } else {
+            Vec::new()
         };
-        let mb = (sum.bytes as f64) / (1024.0 * 1024.0);
-        let traffic_detail = format!(
-            "2xx {:.1}% · 3xx {:.1}% · 4xx {:.1}% · 5xx {:.1}% · {:.2} MiB",
-            pct(sum.s2xx),
-            pct(sum.s3xx),
-            pct(sum.s4xx),
-            pct(sum.s5xx),
-            mb
-        );
 
+        // --- 2. Traffic Origins ---
+        let top_country_kpi = sum
+            .countries
+            .first()
+            .map(|r| {
+                let c: u64 = r.value.parse().unwrap_or(0);
+                format!("{} {:.0}%", r.label, pct_of(c, sum.total_requests))
+            })
+            .unwrap_or_else(|| "-".to_string());
+        let top_referer_kpi = sum
+            .referers
+            .first()
+            .map(|r| r.label.clone())
+            .unwrap_or_else(|| "(direct)".to_string());
+        let cloud_share_kpi = format!("{:.0}%", sum.cloud_share_pct);
+        let unique_origins_kpi = format!("{}c / {} asn", sum.unique_country_count, sum.unique_asn_count);
         let origins_headline = format!(
-            "GeoIP: {} · {} countries · {} ASNs",
-            self.geoip_status,
-            sum.countries.len(),
-            sum.asns.len()
+            "{} countries · {} ASNs · cloud {}",
+            sum.unique_country_count, sum.unique_asn_count, cloud_share_kpi
         );
 
+        // --- 3. Forge Traffic ---
         let forge_rpm = if window.seconds() > 0 {
             (sum.forge_total as f64) * 60.0 / (window.seconds() as f64)
         } else {
             0.0
         };
+        let forge_scraper_pct = pct_of(sum.forge_bot, sum.forge_total);
+        let is_scraper_heavy = sum.forge_total >= 10 && forge_scraper_pct >= 50.0;
+        let scraper_badges = if is_scraper_heavy {
+            vec![BadgeRow {
+                key: "scraper".to_string(),
+                text: format!("SCRAPERS {:.0}%", forge_scraper_pct),
+            }]
+        } else {
+            Vec::new()
+        };
+        let runner_kpi = self
+            .forge_checks
+            .iter()
+            .find(|c| c.key == FORGE_RUNNER_UNIT)
+            .map(|c| {
+                if c.status == "active" {
+                    c.detail.clone()
+                } else {
+                    c.status.clone()
+                }
+            })
+            .unwrap_or_else(|| "unknown".to_string());
         let ver_str = self
             .forgejo_version
             .as_deref()
@@ -112,22 +210,77 @@ impl TelemetrySource {
             sum.forge_total,
             window.as_str()
         );
+        let top_repo_callout = sum
+            .forge_repos
+            .first()
+            .map(|r| format!("Repo: {} ({})", r.label, r.value))
+            .unwrap_or_else(|| "Repo: none".to_string());
 
+        // --- 4. Face & Mind Activity ---
+        let mind_proj = build_mind_projection(
+            &self.mind_traces,
+            &self.mind_launches,
+            &self.mind_units,
+            &self.failed_units,
+            &self.mind_headline,
+            &self.heartbeat_summary,
+            &self.qdrant_summary,
+        );
+
+        // --- 5. Game Lobbies ---
         let up_services = self
             .game_services
             .iter()
             .filter(|s| s.status == "up")
             .count();
+        let players_kpi = format!("{} / {}", self.total_players, self.total_capacity);
+        let lobbies_kpi = format!("{} active", self.lobbies.len());
+        let avg_ping_kpi = self
+            .avg_ping_ms
+            .map(|p| format!("{p}ms"))
+            .unwrap_or_else(|| "-".to_string());
+        let services_kpi = format!("{}/{} up", up_services, self.game_services.len());
         let games_headline = format!(
-            "{} lobbies · {}/{} services up",
-            self.lobbies.len(),
-            up_services,
-            self.game_services.len()
+            "{players_kpi} players · {lobbies_kpi} · {services_kpi}"
         );
+        let has_incidents = self.incidents_count > 0;
+        let incident_badges = if has_incidents {
+            vec![BadgeRow {
+                key: "incidents".to_string(),
+                text: format!("{} INCIDENTS", self.incidents_count),
+            }]
+        } else {
+            Vec::new()
+        };
+
+        // --- 6. Host & Services ---
+        let has_failed_units = !self.failed_units.is_empty();
+        let failed_kpi = if has_failed_units {
+            format!("{} failed", self.failed_units.len())
+        } else {
+            "0 failed".to_string()
+        };
+        let failed_badges = if has_failed_units {
+            let first = self
+                .failed_units
+                .first()
+                .map(|u| u.name.as_str())
+                .unwrap_or("unit");
+            vec![BadgeRow {
+                key: "failed-units".to_string(),
+                text: if self.failed_units.len() == 1 {
+                    format!("FAILED: {first}")
+                } else {
+                    format!("{} UNITS FAILED", self.failed_units.len())
+                },
+            }]
+        } else {
+            Vec::new()
+        };
 
         let hidden_widgets = layout.hidden_rows();
         let meta_summary = format!(
-            "{}/{} widgets · {} collectors",
+            "{}/{} cards · {} collectors",
             layout.visible_count(),
             WidgetId::ALL.len(),
             self.collectors.len()
@@ -145,45 +298,277 @@ impl TelemetrySource {
             traffic: TrafficWidget {
                 headline: traffic_headline,
                 status: self.traffic_status.clone(),
-                detail: traffic_detail,
+                spike_label: sum.spike_label,
+                is_spike: sum.is_spike,
+                current_rpm_kpi,
+                peak_rpm_kpi,
+                baseline_kpi,
+                human_pct_kpi,
+                bot_pct_kpi,
+                unique_ips_kpi,
+                bandwidth_kpi,
+                error_rate_kpi,
+                status_summary,
+                top_hit_callout,
+                top_ref_callout,
                 rpm_series: sum.rpm_series,
+                human_rpm_series: sum.human_rpm_series,
+                bot_rpm_series: sum.bot_rpm_series,
+                top_paths: sum.top_paths,
+                top_referers: sum.top_referers,
                 vhosts: sum.vhosts,
+                error_paths: sum.error_paths,
+                spike_badges,
             },
             origins: OriginsWidget {
                 headline: origins_headline,
                 geoip_status: self.geoip_status.clone(),
-                countries: sum.countries,
-                asns: sum.asns,
-                referers: sum.referers,
+                top_country_kpi,
+                top_referer_kpi,
+                cloud_share_kpi,
+                unique_origins_kpi,
+                country_series: sum.country_series,
+                countries: sum.countries_bars,
+                referers: sum.referers_bars,
+                asns: sum.asns_bars,
             },
             forge: ForgeWidget {
                 headline: forge_headline,
                 status: self.forge_status.clone(),
+                rpm_kpi: format!("{forge_rpm:.1}/m"),
+                scraper_pct_kpi: format!("{forge_scraper_pct:.0}%"),
+                git_ops_kpi: format!("{} git", sum.forge_git),
+                web_api_kpi: format!("{} web/api", sum.forge_web_api),
+                runner_kpi,
+                is_scraper_heavy,
+                top_repo_callout,
                 rpm_series: sum.forge_rpm_series,
+                bot_rpm_series: sum.forge_bot_rpm_series,
+                top_repos: sum.forge_repos,
                 routes: sum.forge_routes,
                 checks: self.forge_checks.clone(),
+                scraper_badges,
             },
             games: GamesWidget {
                 headline: games_headline,
                 status: self.games_status.clone(),
+                players_kpi,
+                lobbies_kpi,
+                avg_ping_kpi,
+                services_kpi,
+                has_incidents,
+                incidents_summary: self.incidents_summary.clone(),
+                player_series: self.player_series.clone(),
                 lobbies: self.lobbies.clone(),
                 services: self.game_services.clone(),
-                incidents_summary: self.incidents_summary.clone(),
+                incident_badges,
             },
-            mind: MindWidget {
-                headline: self.mind_headline.clone(),
-                heartbeat_summary: self.heartbeat_summary.clone(),
-                units: self.mind_units.clone(),
-                qdrant_summary: self.qdrant_summary.clone(),
-            },
+            mind: mind_proj,
             host: HostWidget {
                 hostname: self.hostname.clone(),
                 headline: self.host_headline.clone(),
                 status: self.host_status.clone(),
+                load_kpi: self.load_kpi.clone(),
+                ram_kpi: self.ram_kpi.clone(),
+                ram_bar: self.ram_bar.clone(),
+                disk_kpi: self.disk_kpi.clone(),
+                disk_bar: self.disk_bar.clone(),
+                uptime_kpi: self.uptime_kpi.clone(),
+                failed_kpi,
+                has_failed_units,
+                load_series: self.load_series.clone(),
+                failed_units: self.failed_units.clone(),
                 collectors: self.collectors.clone(),
+                failed_badges,
             },
         }
     }
+}
+
+fn build_mind_projection(
+    traces: &[MindTraceEntry],
+    launches: &[String],
+    units: &[StatusRow],
+    failed_units: &[StatusRow],
+    headline: &str,
+    heartbeat_summary: &str,
+    qdrant_summary: &str,
+) -> MindWidget {
+    let mut trace_map: HashMap<&str, &MindTraceEntry> = HashMap::new();
+    for t in traces {
+        trace_map.insert(t.instance.as_str(), t);
+    }
+
+    // Collect failed units mapped by Mind instance name (mind-face@X, mind-mod@X, mind-self@X, huginn@X).
+    let mut failed_by_mind: BTreeMap<String, String> = BTreeMap::new();
+    for u in units.iter().chain(failed_units.iter()) {
+        if u.status == "failed" {
+            if let Some(inst) = extract_mind_instance(&u.name) {
+                failed_by_mind
+                    .entry(inst.to_string())
+                    .or_insert_with(|| u.name.clone());
+            }
+        }
+    }
+
+    // Huginn up count
+    let huginn_units: Vec<&StatusRow> = units
+        .iter()
+        .filter(|u| u.name.starts_with("huginn@"))
+        .collect();
+    let huginn_up = huginn_units.iter().filter(|u| u.status == "active").count();
+    let huginn_kpi = format!("{}/{} up", huginn_up, huginn_units.len());
+
+    // Build ordered list of Mind names (canonical 8 + any extras seen in heartbeat traces).
+    let mut ordered_names: Vec<String> = CANONICAL_MINDS.iter().map(|s| (*s).to_string()).collect();
+    for t in traces {
+        if !ordered_names.iter().any(|n| n == &t.instance) {
+            ordered_names.push(t.instance.clone());
+        }
+    }
+
+    let mut busy_count = 0usize;
+    let mut released_count = 0usize;
+    let mut urgency_series = Vec::with_capacity(ordered_names.len());
+    let mut minds = Vec::with_capacity(ordered_names.len());
+
+    for name in &ordered_names {
+        let failed_unit = failed_by_mind.get(name.as_str());
+        let trace = trace_map.get(name.as_str()).copied();
+
+        let urgency = trace.map_or(0.0, |t| t.urgency);
+        urgency_series.push(urgency);
+
+        if let Some(t) = trace {
+            if t.busy {
+                busy_count += 1;
+            }
+            if t.released {
+                released_count += 1;
+            }
+        }
+
+        let (state, activity, timing) = if let Some(unit_name) = failed_unit {
+            let detail = trace
+                .map(|t| format!("u{:.2} · {unit_name} failed", t.urgency))
+                .unwrap_or_else(|| format!("{unit_name} failed"));
+            ("FAILED".to_string(), detail, "ALERT".to_string())
+        } else if let Some(t) = trace {
+            let st = if t.busy {
+                "BUSY"
+            } else if t.released {
+                "RELEASED"
+            } else {
+                "HELD"
+            };
+            let act = if !t.note.trim().is_empty() {
+                t.note.trim().to_string()
+            } else if !t.fill_reason.trim().is_empty() && t.fill_reason != "ok" {
+                t.fill_reason.trim().to_string()
+            } else if !t.filled_by.trim().is_empty() && t.filled_by != "none" {
+                format!("via {}", t.filled_by.trim())
+            } else if t.busy {
+                "active turn".to_string()
+            } else if t.released {
+                "ready to run".to_string()
+            } else {
+                "waiting".to_string()
+            };
+            let time = format!("u{:.2} · w{}s · i{}s", t.urgency, t.waited_s, t.idle_s);
+            (st.to_string(), act, time)
+        } else {
+            let unit_active = units
+                .iter()
+                .find(|u| u.name == format!("huginn@{name}"))
+                .map(|u| u.status.as_str())
+                .unwrap_or("unknown");
+            let st = if unit_active == "active" {
+                "IDLE"
+            } else {
+                unit_active
+            };
+            (st.to_string(), "no heartbeat trace".to_string(), "-".to_string())
+        };
+
+        minds.push(MindActivityRow {
+            key: format!("mind-{name}"),
+            name: name.clone(),
+            state,
+            activity,
+            timing,
+        });
+    }
+
+    let has_alert = !failed_by_mind.is_empty();
+    let alert_label = if has_alert {
+        let names: Vec<&str> = failed_by_mind.values().map(String::as_str).collect();
+        format!("FAILED: {}", names.join(", "))
+    } else {
+        "healthy".to_string()
+    };
+    let alert_badges = if has_alert {
+        vec![BadgeRow {
+            key: "mind-alert".to_string(),
+            text: alert_label.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let total_minds = ordered_names.len();
+    let busy_kpi = format!("{busy_count}/{total_minds} busy");
+    let released_kpi = format!("{released_count} rel");
+    let launches_kpi = format!("{} runs", launches.len());
+
+    let recent_launches: Vec<KVRow> = launches
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(idx, raw)| {
+            if let Some((who, run)) = raw.split_once(':') {
+                KVRow {
+                    key: format!("launch-{idx}-{raw}"),
+                    label: who.to_string(),
+                    value: run.to_string(),
+                }
+            } else {
+                KVRow {
+                    key: format!("launch-{idx}-{raw}"),
+                    label: raw.clone(),
+                    value: "launched".to_string(),
+                }
+            }
+        })
+        .collect();
+
+    MindWidget {
+        headline: headline.to_string(),
+        busy_kpi,
+        released_kpi,
+        launches_kpi,
+        huginn_kpi,
+        alert_label,
+        has_alert,
+        qdrant_summary: qdrant_summary.to_string(),
+        heartbeat_summary: heartbeat_summary.to_string(),
+        urgency_series,
+        minds,
+        recent_launches,
+        units: units.to_vec(),
+        alert_badges,
+    }
+}
+
+fn extract_mind_instance(unit: &str) -> Option<&str> {
+    for prefix in ["mind-self@", "mind-face@", "mind-mod@", "huginn@"] {
+        if let Some(rest) = unit.strip_prefix(prefix) {
+            let clean = rest.strip_suffix(".service").unwrap_or(rest);
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -237,6 +622,8 @@ pub struct LiveCollector {
     cc_snap: CultCacheReadout,
     hb_health: CollectorHealth,
     inc_health: CollectorHealth,
+    player_history: VecDeque<f64>,
+    load_history: VecDeque<f64>,
     last_slow_poll: Option<Instant>,
 }
 
@@ -253,14 +640,11 @@ impl LiveCollector {
             http_health: CollectorHealth::default(),
             sys_snap,
             sys_health: CollectorHealth::default(),
-            cc_snap: CultCacheReadout {
-                heartbeat_summary: "pending".to_string(),
-                heartbeat_status: "init".to_string(),
-                incidents_summary: "pending".to_string(),
-                incidents_status: "init".to_string(),
-            },
+            cc_snap: CultCacheReadout::default(),
             hb_health: CollectorHealth::default(),
             inc_health: CollectorHealth::default(),
+            player_history: VecDeque::with_capacity(32),
+            load_history: VecDeque::with_capacity(32),
             last_slow_poll: None,
         }
     }
@@ -283,6 +667,7 @@ impl LiveCollector {
             } else {
                 self.http_health.mark_err("all local HTTP probes unreachable");
             }
+            push_bounded(&mut self.player_history, f64::from(self.http_snap.total_players), 30);
 
             self.sys_snap = collect_host_and_units();
             if self.sys_snap.systemctl_ok {
@@ -290,6 +675,7 @@ impl LiveCollector {
             } else if let Some(err) = &self.sys_snap.detail_err {
                 self.sys_health.mark_err(err.clone());
             }
+            push_bounded(&mut self.load_history, self.sys_snap.load1, 30);
 
             self.cc_snap = read_cultcache_snapshots(&self.cfg.heartbeat_cc, &self.cfg.incidents_cc);
             update_cultcache_health(
@@ -351,6 +737,16 @@ impl LiveCollector {
             inc_row,
         ];
 
+        let mut player_series: Vec<f64> = self.player_history.iter().copied().collect();
+        if player_series.len() < 2 {
+            let v = f64::from(self.http_snap.total_players);
+            player_series = vec![v, v];
+        }
+        let mut load_series: Vec<f64> = self.load_history.iter().copied().collect();
+        if load_series.len() < 2 {
+            load_series = vec![self.sys_snap.load1, self.sys_snap.load1];
+        }
+
         TelemetrySource {
             mode_label: "LIVE".to_string(),
             observed_at_s: now_s,
@@ -365,19 +761,41 @@ impl LiveCollector {
             } else {
                 http_st
             },
+            total_players: self.http_snap.total_players,
+            total_capacity: self.http_snap.total_capacity,
+            avg_ping_ms: self.http_snap.avg_ping_ms,
+            player_series,
             lobbies: self.http_snap.lobbies.clone(),
             game_services: self.http_snap.game_services.clone(),
             incidents_summary: self.cc_snap.incidents_summary.clone(),
+            incidents_count: self.cc_snap.incidents_count,
             mind_headline,
             heartbeat_summary: self.cc_snap.heartbeat_summary.clone(),
             qdrant_summary: self.http_snap.qdrant_summary.clone(),
+            mind_traces: self.cc_snap.traces.clone(),
+            mind_launches: self.cc_snap.launches.clone(),
             mind_units: self.sys_snap.mind_units.clone(),
             hostname: self.sys_snap.hostname.clone(),
             host_headline: self.sys_snap.headline.clone(),
             host_status: self.sys_snap.status.clone(),
+            load_kpi: self.sys_snap.load_kpi.clone(),
+            ram_kpi: self.sys_snap.ram_kpi.clone(),
+            ram_bar: self.sys_snap.ram_bar.clone(),
+            disk_kpi: self.sys_snap.disk_kpi.clone(),
+            disk_bar: self.sys_snap.disk_bar.clone(),
+            uptime_kpi: self.sys_snap.uptime_kpi.clone(),
+            load_series,
+            failed_units: self.sys_snap.failed_units.clone(),
             collectors,
         }
     }
+}
+
+fn push_bounded(buf: &mut VecDeque<f64>, val: f64, cap: usize) {
+    if buf.len() >= cap {
+        buf.pop_front();
+    }
+    buf.push_back(val);
 }
 
 /// Spawns the background collector loop (2s cadence) invoking `on_source` with each new
@@ -471,6 +889,7 @@ mod tests {
             heartbeat_status: "live".to_string(),
             incidents_summary: "unreadable".to_string(),
             incidents_status: "unreadable".to_string(),
+            ..CultCacheReadout::default()
         };
 
         update_cultcache_health(&mut hb_health, &mut inc_health, &snap, 1000);
@@ -481,5 +900,55 @@ mod tests {
         assert_eq!(inc_row.status, "unreadable");
         assert_eq!(inc_row.detail, "inc=unreadable");
         assert_ne!(hb_row.detail, inc_row.detail);
+    }
+
+    #[test]
+    fn failed_systemd_unit_upgrades_mind_to_failed_alert() {
+        let traces = vec![
+            MindTraceEntry {
+                instance: "eureka".to_string(),
+                urgency: 0.85,
+                busy: true,
+                released: false,
+                waited_s: 14,
+                idle_s: 0,
+                filled_by: "quota".to_string(),
+                fill_reason: "ok".to_string(),
+                note: "triaging PR".to_string(),
+            },
+            MindTraceEntry {
+                instance: "void".to_string(),
+                urgency: 0.40,
+                busy: false,
+                released: false,
+                waited_s: 90,
+                idle_s: 300,
+                filled_by: "none".to_string(),
+                fill_reason: "held".to_string(),
+                note: "".to_string(),
+            },
+        ];
+        let failed = vec![StatusRow {
+            key: "failed-mind-self@void".to_string(),
+            name: "mind-self@void".to_string(),
+            status: "failed".to_string(),
+            detail: "failed · exit-code".to_string(),
+        }];
+        let widget = build_mind_projection(
+            &traces,
+            &["eureka:run:42".to_string()],
+            &[],
+            &failed,
+            "headline",
+            "hb",
+            "qdrant",
+        );
+        assert!(widget.has_alert);
+        assert!(widget.alert_label.contains("mind-self@void"));
+        let void_row = widget.minds.iter().find(|m| m.name == "void").unwrap();
+        assert_eq!(void_row.state, "FAILED");
+        let eureka_row = widget.minds.iter().find(|m| m.name == "eureka").unwrap();
+        assert_eq!(eureka_row.state, "BUSY");
+        assert_eq!(eureka_row.activity, "triaging PR");
     }
 }

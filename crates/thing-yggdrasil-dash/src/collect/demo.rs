@@ -1,15 +1,25 @@
 //! Deterministic animated synthetic telemetry generator (`--demo`), zero network/filesystem IO.
+//!
+//! Simulates a realistic Reddit traffic spike (`reddit.com/r/rust` + `reddit.com/r/gamedev`
+//! hitting `gamecult.org/blog/sleeping-colossus` and `erycina.org/aetheria`) alongside scraper
+//! bots crawling Forgejo commits, active per-Mind heartbeat traces, game lobbies, and host gauges.
 
 use std::net::IpAddr;
 
-use crate::collect::nginx::{ParsedAccess, TrafficRings};
-use crate::collect::systemd::{FORGE_RUNNER_UNIT, MIND_AND_FACE_UNITS};
 use crate::collect::TelemetrySource;
+use crate::collect::cultcache::MindTraceEntry;
+use crate::collect::http::format_capacity_bar;
+use crate::collect::nginx::{
+    ForgeKind, ParsedAccess, TrafficRings, classify_forge_repo, is_bot_ua, normalize_hit_path,
+};
+use crate::collect::systemd::{FORGE_RUNNER_UNIT, MIND_AND_FACE_UNITS, format_gauge_bar};
 use crate::model::{GameServerRow, StatusRow};
 
 pub struct DemoGenerator {
     tick: u64,
     rings: TrafficRings,
+    player_series: Vec<f64>,
+    load_series: Vec<f64>,
     seeded: bool,
 }
 
@@ -18,6 +28,8 @@ impl DemoGenerator {
         Self {
             tick: 0,
             rings: TrafficRings::default(),
+            player_series: Vec::new(),
+            load_series: Vec::new(),
             seeded: false,
         }
     }
@@ -31,26 +43,33 @@ impl DemoGenerator {
             self.append_tick_events(now_s);
         }
 
+        let p1 = 10 + ((self.tick % 3) as u32);
+        let p2 = 5 + (((self.tick + 1) % 3) as u32);
+        let ping1 = 23 + ((self.tick % 4) as u32);
+        let ping2 = 41 + ((self.tick % 5) as u32);
+        let total_players = p1 + p2;
+        let total_capacity = 32;
+        let avg_ping_ms = Some((ping1 + ping2) / 2);
+
+        if self.player_series.len() >= 30 {
+            self.player_series.remove(0);
+        }
+        self.player_series.push(f64::from(total_players));
+
         let lobbies = vec![
             GameServerRow {
                 key: "lobby-eu-dustbowl".to_string(),
                 name: "EU-West Dustbowl #1".to_string(),
-                summary: format!(
-                    "{}/16 humans · {}ms · salvage",
-                    6 + (self.tick % 5),
-                    21 + (self.tick % 6)
-                ),
-                detail: "eu-west · online".to_string(),
+                capacity_bar: format_capacity_bar(p1, 16),
+                detail: "salvage · eu-west · online".to_string(),
+                ping: format!("{ping1}ms"),
             },
             GameServerRow {
                 key: "lobby-na-rustyard".to_string(),
                 name: "NA-East Rustyard #2".to_string(),
-                summary: format!(
-                    "{}/16 humans · {}ms · convoy",
-                    3 + ((self.tick + 2) % 4),
-                    42 + (self.tick % 8)
-                ),
-                detail: "na-east · online".to_string(),
+                capacity_bar: format_capacity_bar(p2, 16),
+                detail: "convoy · na-east · online".to_string(),
+                ping: format!("{ping2}ms"),
             },
         ];
 
@@ -99,14 +118,14 @@ impl DemoGenerator {
                 name: FORGE_RUNNER_UNIT.to_string(),
                 status: "active".to_string(),
                 detail: if self.tick % 3 == 0 {
-                    "running".to_string()
+                    "running job".to_string()
                 } else {
                     "idle".to_string()
                 },
             },
         ];
 
-        let mind_units = MIND_AND_FACE_UNITS
+        let mind_units: Vec<StatusRow> = MIND_AND_FACE_UNITS
             .iter()
             .enumerate()
             .map(|(i, &unit)| {
@@ -124,22 +143,133 @@ impl DemoGenerator {
             })
             .collect();
 
-        let busy_minds = 1 + (self.tick % 2);
-        let waited_s = 12 + (self.tick % 25);
-        let idle_s = 38 + ((self.tick * 2) % 40);
+        let failed_units = vec![StatusRow {
+            key: "failed-mind-self@void".to_string(),
+            name: "mind-self@void".to_string(),
+            status: "failed".to_string(),
+            detail: "failed · exit-code (OOM guard)".to_string(),
+        }];
+
+        let w = (self.tick % 25) as i64;
+        let mind_traces = vec![
+            MindTraceEntry {
+                instance: "eureka".to_string(),
+                urgency: 0.92,
+                busy: true,
+                released: false,
+                waited_s: 8 + w,
+                idle_s: 0,
+                filled_by: "quota".to_string(),
+                fill_reason: "ok".to_string(),
+                note: "triaging Thing dash-v2 cut".to_string(),
+            },
+            MindTraceEntry {
+                instance: "libby".to_string(),
+                urgency: 0.78,
+                busy: true,
+                released: false,
+                waited_s: 14 + w,
+                idle_s: 0,
+                filled_by: "quota".to_string(),
+                fill_reason: "ok".to_string(),
+                note: "CultLib PR review".to_string(),
+            },
+            MindTraceEntry {
+                instance: "nibu".to_string(),
+                urgency: 0.64,
+                busy: false,
+                released: true,
+                waited_s: 32 + w,
+                idle_s: 18,
+                filled_by: "face".to_string(),
+                fill_reason: "queued".to_string(),
+                note: "Matrix #dev mention".to_string(),
+            },
+            MindTraceEntry {
+                instance: "weksa".to_string(),
+                urgency: 0.51,
+                busy: false,
+                released: true,
+                waited_s: 45 + w,
+                idle_s: 27,
+                filled_by: "face".to_string(),
+                fill_reason: "queued".to_string(),
+                note: "Discord thread reply".to_string(),
+            },
+            MindTraceEntry {
+                instance: "void".to_string(),
+                urgency: 0.88,
+                busy: false,
+                released: false,
+                waited_s: 210 + w,
+                idle_s: 420,
+                filled_by: "none".to_string(),
+                fill_reason: "unit-failed".to_string(),
+                note: "mind-self@void failed".to_string(),
+            },
+            MindTraceEntry {
+                instance: "aqua".to_string(),
+                urgency: 0.31,
+                busy: false,
+                released: false,
+                waited_s: 60,
+                idle_s: 185,
+                filled_by: "none".to_string(),
+                fill_reason: "cooldown".to_string(),
+                note: "synth monitor idle".to_string(),
+            },
+            MindTraceEntry {
+                instance: "kiko".to_string(),
+                urgency: 0.24,
+                busy: false,
+                released: false,
+                waited_s: 74,
+                idle_s: 240,
+                filled_by: "none".to_string(),
+                fill_reason: "held".to_string(),
+                note: "indexing lore notes".to_string(),
+            },
+            MindTraceEntry {
+                instance: "heimdall".to_string(),
+                urgency: 0.19,
+                busy: false,
+                released: false,
+                waited_s: 90,
+                idle_s: 310,
+                filled_by: "none".to_string(),
+                fill_reason: "held".to_string(),
+                note: "mesh watch steady".to_string(),
+            },
+        ];
+
+        let mind_launches = vec![
+            "eureka:dash-v2-cut".to_string(),
+            "libby:cultlib-pr-84".to_string(),
+            "nibu:matrix-reply".to_string(),
+        ];
+
         let heartbeat_summary = format!(
-            "heartbeat: busy {busy_minds}/8 · released 2 · max wait {waited_s}s · max idle {idle_s}s · launches 3 · classifier ready"
+            "heartbeat: busy 2/8 · released 2 · max wait {}s · max idle 420s · launches 3 · classifier ready",
+            210 + w
         );
 
-        let load1 = 0.34 + ((self.tick % 9) as f64) * 0.03;
-        let load5 = 0.39 + ((self.tick % 5) as f64) * 0.01;
-        let load15 = 0.36;
+        let load1 = 0.68 + ((self.tick % 9) as f64) * 0.04;
+        let load5 = 0.54 + ((self.tick % 5) as f64) * 0.02;
+        let load15 = 0.42;
+        if self.load_series.len() >= 30 {
+            self.load_series.remove(0);
+        }
+        self.load_series.push(load1);
+
         let uptime_h = 342 + (self.tick / 1800);
-        let host_headline = format!(
-            "load {load1:.2} {load5:.2} {load15:.2} · mem 18.4 / 62.8 GiB · up {}d {:02}h",
-            uptime_h / 24,
-            uptime_h % 24
-        );
+        let uptime_kpi = format!("{}d {:02}h", uptime_h / 24, uptime_h % 24);
+        let load_kpi = format!("{load1:.2} / {load5:.2} / {load15:.2}");
+        let ram_kpi = "18.4/63G".to_string();
+        let ram_bar = format_gauge_bar(29.3);
+        let disk_kpi = "148/460G".to_string();
+        let disk_bar = format_gauge_bar(32.2);
+        let host_headline =
+            format!("load {load_kpi} · ram {ram_kpi} · disk {disk_kpi} · up {uptime_kpi}");
 
         let collectors = vec![
             StatusRow {
@@ -164,13 +294,13 @@ impl DemoGenerator {
                 key: "systemd".to_string(),
                 name: "systemd-units".to_string(),
                 status: "demo".to_string(),
-                detail: "15/15 active".to_string(),
+                detail: "14/15 active · 1 failed".to_string(),
             },
             StatusRow {
                 key: "heartbeat-cc".to_string(),
                 name: "heartbeat.cc".to_string(),
                 status: "demo".to_string(),
-                detail: "non-dollar summary".to_string(),
+                detail: "8 traces · non-dollar".to_string(),
             },
             StatusRow {
                 key: "incidents-cc".to_string(),
@@ -190,43 +320,80 @@ impl DemoGenerator {
             forgejo_version: Some("10.0.1".to_string()),
             forge_checks,
             games_status: "demo".to_string(),
+            total_players,
+            total_capacity,
+            avg_ping_ms,
+            player_series: self.player_series.clone(),
             lobbies,
             game_services,
-            incidents_summary: "incidents.cc: 3 envelopes (idunn.incident.v1=3)".to_string(),
-            mind_headline: "8/8 Huginn · 3/3 Face · heartbeat demo".to_string(),
+            incidents_summary: "incidents.cc: 2 envelopes (idunn.incident.v1=2)".to_string(),
+            incidents_count: 2,
+            mind_headline: "2/8 busy · 8/8 Huginn · 1 unit alert".to_string(),
             heartbeat_summary,
             qdrant_summary: "Qdrant: 5 collections (green)".to_string(),
+            mind_traces,
+            mind_launches,
             mind_units,
             hostname: "yggdrasil (demo)".to_string(),
             host_headline,
-            host_status: "demo".to_string(),
+            host_status: "degraded".to_string(),
+            load_kpi,
+            ram_kpi,
+            ram_bar,
+            disk_kpi,
+            disk_bar,
+            uptime_kpi,
+            load_series: self.load_series.clone(),
+            failed_units,
             collectors,
         }
     }
 
     fn seed_history(&mut self, now_s: i64) {
-        // Populate 24h x 1m buckets and 5m x 10s buckets deterministically.
-        for mins_ago in (0..240).step_by(2) {
+        // Seed player & load history (29 points; next_source appends the 30th).
+        for i in 0..29u64 {
+            self.player_series.push(11.0 + ((i * 3) % 7) as f64);
+            self.load_series.push(0.38 + ((i % 7) as f64) * 0.04 + if i > 21 { 0.22 } else { 0.0 });
+        }
+
+        // Seed 24h x 1m baseline buckets (steady background before the Reddit post)
+        for mins_ago in (6..240).step_by(2) {
             let ts = now_s - (mins_ago as i64) * 60;
-            let wave = ((mins_ago % 17) as usize) + 4;
-            for j in 0..wave {
-                self.rings.record(&demo_event(ts, (mins_ago + j) as u64));
+            let base_cnt = 7 + (mins_ago % 4) as usize;
+            for j in 0..base_cnt {
+                self.rings
+                    .record(&demo_baseline_event(ts, (mins_ago * 17 + j) as u64));
             }
         }
-        for secs_ago in (0..300).step_by(10) {
-            let ts = now_s - secs_ago as i64;
-            let burst = 3 + ((secs_ago / 10 + (self.tick as i64)) % 6) as usize;
-            for j in 0..burst {
-                self.rings
-                    .record(&demo_event(ts, (secs_ago as u64) + (j as u64) * 7));
+
+        // Seed 5m x 10s buckets:
+        // - First 22 buckets (baseline): ~7-8 reqs / 10s (~45 req/m)
+        // - Last 8 buckets (Reddit spike!): ~30-38 reqs / 10s (~200 req/m => SPIKE +320%!)
+        for slot in 0..30i64 {
+            let secs_ago = (29 - slot) * 10;
+            let ts = now_s - secs_ago;
+            if slot < 22 {
+                let count = 7 + ((slot as usize) % 3);
+                for j in 0..count {
+                    self.rings
+                        .record(&demo_baseline_event(ts, (slot as u64) * 31 + (j as u64)));
+                }
+            } else {
+                let ramp = (slot - 21) as usize; // 1..=8
+                let count = 24 + ramp * 2;
+                for j in 0..count {
+                    self.rings
+                        .record(&demo_spike_event(ts, (slot as u64) * 53 + (j as u64)));
+                }
             }
         }
     }
 
     fn append_tick_events(&mut self, now_s: i64) {
-        let burst = 2 + (self.tick % 5);
+        let burst = 8 + (self.tick % 5);
         for j in 0..burst {
-            self.rings.record(&demo_event(now_s, self.tick * 13 + j));
+            self.rings
+                .record(&demo_spike_event(now_s, self.tick * 41 + j));
         }
     }
 }
@@ -237,60 +404,235 @@ impl Default for DemoGenerator {
     }
 }
 
-fn demo_event(ts_s: i64, seed: u64) -> ParsedAccess {
-    const VHOSTS: [&str; 5] = [
-        "erycina.org",
-        "rtd.gamecult.org",
-        "eureka.gamecult.org",
-        "streampixels.gamecult.org",
-        "chat.gamecult.org",
-    ];
-    const COUNTRIES: [&str; 6] = ["US", "DE", "JP", "GB", "CA", "FR"];
-    const ASNS: [&str; 4] = [
-        "AS13335 Cloudflare",
-        "AS15169 Google",
-        "AS24940 Hetzner",
-        "AS7922 Comcast",
-    ];
-    const REFERERS: [&str; 4] = [
-        "(direct)",
-        "github.com",
-        "google.com",
-        "news.ycombinator.com",
-    ];
-    const FORGE_ROUTES: [&str; 4] = [
-        "/forge/GameCult/Eve",
-        "/forge/GameCult/CultLib",
-        "/forge/GameCult/Huginn",
-        "/forge/api/v1/repos",
-    ];
+fn demo_baseline_event(ts_s: i64, seed: u64) -> ParsedAccess {
+    let is_bot_turn = seed % 3 == 0;
+    if is_bot_turn {
+        demo_forge_bot_event(ts_s, seed)
+    } else {
+        const VHOSTS: [&str; 4] = [
+            "erycina.org",
+            "gamecult.org",
+            "rtd.gamecult.org",
+            "eureka.gamecult.org",
+        ];
+        const PATHS: [&str; 4] = [
+            "/aetheria",
+            "/blog/sleeping-colossus",
+            "/lobbies",
+            "/forge/GameCult/Thing",
+        ];
+        const COUNTRIES: [&str; 6] = ["US", "DE", "GB", "CA", "JP", "FR"];
+        const ASNS: [&str; 4] = [
+            "AS7922 Comcast",
+            "AS3320 Deutsche Telekom",
+            "AS13335 Cloudflare",
+            "AS15169 Google",
+        ];
+        const REFERERS: [&str; 4] = [
+            "(direct)",
+            "github.com",
+            "news.ycombinator.com",
+            "google.com",
+        ];
 
-    let vhost = VHOSTS[(seed as usize) % VHOSTS.len()];
-    let is_forge = vhost == "eureka.gamecult.org" && (seed % 2 == 0);
-    let forge_route = is_forge.then(|| FORGE_ROUTES[(seed as usize / 2) % FORGE_ROUTES.len()].to_string());
-    let path = forge_route.clone().unwrap_or_else(|| "/".to_string());
-    let status = if seed % 41 == 0 {
+        let idx = (seed as usize) % 4;
+        let vhost = VHOSTS[idx];
+        let path = PATHS[idx];
+        let is_forge = vhost == "eureka.gamecult.org";
+        let ua = if is_forge && seed % 4 == 1 {
+            "git/2.43.0"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/132.0"
+        };
+        let status = if seed % 29 == 0 {
+            404
+        } else if seed % 11 == 0 {
+            304
+        } else {
+            200
+        };
+        let ip: IpAddr = [198, 51, 100, ((seed % 200) + 1) as u8].into();
+        let forge_route = is_forge.then(|| "/forge/GameCult/Thing".to_string());
+        let forge_repo = classify_forge_repo(vhost, path);
+        let forge_kind = if is_forge {
+            Some(if ua.starts_with("git/") {
+                ForgeKind::Git
+            } else {
+                ForgeKind::Web
+            })
+        } else {
+            None
+        };
+
+        ParsedAccess {
+            vhost: vhost.to_string(),
+            ip,
+            ts_s,
+            method: "GET".to_string(),
+            path: path.to_string(),
+            hit_path: normalize_hit_path(vhost, path),
+            status,
+            bytes: 2_400 + (seed % 14) * 512,
+            referer: REFERERS[(seed as usize) % REFERERS.len()].to_string(),
+            user_agent: ua.to_string(),
+            is_bot: is_bot_ua(ua),
+            country: COUNTRIES[(seed as usize) % COUNTRIES.len()].to_string(),
+            asn: ASNS[(seed as usize) % ASNS.len()].to_string(),
+            forge_route,
+            forge_repo,
+            forge_kind,
+        }
+    }
+}
+
+fn demo_spike_event(ts_s: i64, seed: u64) -> ParsedAccess {
+    // ~68% human Reddit/HN surge, ~32% bots scraping Forgejo & sites.
+    if seed % 100 < 32 {
+        return demo_forge_bot_event(ts_s, seed);
+    }
+
+    let (vhost, path) = match seed % 10 {
+        0..=4 => ("gamecult.org", "/blog/sleeping-colossus"),
+        5..=7 => ("erycina.org", "/aetheria"),
+        8 => ("eureka.gamecult.org", "/forge/GameCult/Thing"),
+        _ => ("rtd.gamecult.org", "/servers"),
+    };
+    let referer = match seed % 10 {
+        0..=4 => "reddit.com/r/rust",
+        5..=7 => "reddit.com/r/gamedev",
+        8 => "news.ycombinator.com",
+        _ => "github.com",
+    };
+    let country = match seed % 12 {
+        0..=4 => "US",
+        5..=6 => "DE",
+        7..=8 => "GB",
+        9 => "CA",
+        10 => "JP",
+        _ => "FR",
+    };
+    let asn = match seed % 8 {
+        0..=2 => "AS7922 Comcast",
+        3..=4 => "AS3320 Deutsche Telekom",
+        5 => "AS7018 AT&T",
+        6 => "AS13335 Cloudflare",
+        _ => "AS24940 Hetzner",
+    };
+    let status = if seed % 47 == 0 {
         502
-    } else if seed % 13 == 0 {
+    } else if seed % 31 == 0 {
         404
-    } else if seed % 9 == 0 {
-        304
     } else {
         200
     };
-    let ip: IpAddr = [203, 0, 113, ((seed % 200) + 1) as u8].into();
+    let effective_path = if status == 404 {
+        "/blog/old-draft"
+    } else {
+        path
+    };
+    let ua = if vhost == "eureka.gamecult.org" && seed % 3 == 0 {
+        "git/2.43.0"
+    } else {
+        "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/133.0"
+    };
+    let ip: IpAddr = [
+        203,
+        0,
+        ((seed / 200) % 250) as u8,
+        ((seed % 250) + 1) as u8,
+    ]
+    .into();
+    let is_forge = vhost == "eureka.gamecult.org";
+    let forge_route = is_forge.then(|| "/forge/GameCult/Thing".to_string());
+    let forge_repo = classify_forge_repo(vhost, effective_path);
+    let forge_kind = is_forge.then(|| {
+        if ua.starts_with("git/") {
+            ForgeKind::Git
+        } else {
+            ForgeKind::Web
+        }
+    });
 
     ParsedAccess {
         vhost: vhost.to_string(),
         ip,
         ts_s,
         method: "GET".to_string(),
-        path,
+        path: effective_path.to_string(),
+        hit_path: normalize_hit_path(vhost, effective_path),
         status,
-        bytes: 1_200 + (seed % 16) * 512,
-        referer: REFERERS[(seed as usize) % REFERERS.len()].to_string(),
-        country: COUNTRIES[(seed as usize) % COUNTRIES.len()].to_string(),
-        asn: ASNS[(seed as usize) % ASNS.len()].to_string(),
+        bytes: 8_200 + (seed % 24) * 1024,
+        referer: referer.to_string(),
+        user_agent: ua.to_string(),
+        is_bot: is_bot_ua(ua),
+        country: country.to_string(),
+        asn: asn.to_string(),
         forge_route,
+        forge_repo,
+        forge_kind,
+    }
+}
+
+fn demo_forge_bot_event(ts_s: i64, seed: u64) -> ParsedAccess {
+    const BOT_UAS: [&str; 4] = [
+        "ClaudeBot/1.0 (+https://anthropic.com)",
+        "Mozilla/5.0 (compatible; GPTBot/1.2)",
+        "Bytespider",
+        "AhrefsBot/7.0",
+    ];
+    const BOT_ASNS: [&str; 4] = [
+        "AS45102 Alibaba",
+        "AS16509 Amazon AWS",
+        "AS24940 Hetzner",
+        "AS13335 Cloudflare",
+    ];
+    const BOT_COUNTRIES: [&str; 4] = ["SG", "US", "DE", "NL"];
+
+    let (vhost, path, status) = match seed % 6 {
+        0 | 1 => (
+            "eureka.gamecult.org",
+            "/forge/GameCult/Aetheria/src/commit/0123456789abcdef0123456789abcdef01234567",
+            200,
+        ),
+        2 => ("eureka.gamecult.org", "/forge/GameCult/CultLib/pulls", 200),
+        3 => ("eureka.gamecult.org", "/forge/GameCult/RustToDust/issues", 200),
+        4 => ("eureka.gamecult.org", "/forge/api/v1/repos/search", 200),
+        _ => ("gamecult.org", "/wp-login.php", 404),
+    };
+    let ua = BOT_UAS[(seed as usize) % BOT_UAS.len()];
+    let ip: IpAddr = [47, 88, ((seed / 100) % 250) as u8, ((seed % 200) + 1) as u8].into();
+    let is_forge = vhost == "eureka.gamecult.org";
+    let forge_repo = classify_forge_repo(vhost, path);
+    let forge_route = is_forge.then(|| {
+        forge_repo
+            .as_ref()
+            .map(|r| format!("/forge/{r}"))
+            .unwrap_or_else(|| "/forge/api/v1".to_string())
+    });
+    let forge_kind = is_forge.then(|| {
+        if path.starts_with("/forge/api/") {
+            ForgeKind::Api
+        } else {
+            ForgeKind::Web
+        }
+    });
+
+    ParsedAccess {
+        vhost: vhost.to_string(),
+        ip,
+        ts_s,
+        method: "GET".to_string(),
+        path: path.to_string(),
+        hit_path: normalize_hit_path(vhost, path),
+        status,
+        bytes: 4_096 + (seed % 10) * 512,
+        referer: "(direct)".to_string(),
+        user_agent: ua.to_string(),
+        is_bot: is_bot_ua(ua),
+        country: BOT_COUNTRIES[(seed as usize) % BOT_COUNTRIES.len()].to_string(),
+        asn: BOT_ASNS[(seed as usize) % BOT_ASNS.len()].to_string(),
+        forge_route,
+        forge_repo,
+        forge_kind,
     }
 }

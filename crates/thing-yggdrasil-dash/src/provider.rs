@@ -280,7 +280,10 @@ mod tests {
     fn find_card_button_cmd(node: &Node, card_title: &str, wanted_label: &str) -> Option<CommandId> {
         match node {
             Node::Box(b) => {
-                if b.common.id.as_str().contains("card.") && contains_literal(node, card_title) {
+                if b.style.grid_column_span.get() > 0
+                    && b.style.grid_row_span.get() > 0
+                    && contains_literal(node, card_title)
+                {
                     return find_button_cmd(node, wanted_label);
                 }
                 b.children
@@ -377,13 +380,29 @@ mod tests {
         assert!(matches!(decode_result_frame(&d_stale.reply).outcome(), Outcome::Failed(_)));
         assert!(d_stale.broadcasts.is_empty());
 
-        // 3) Cycle Host span: 1x1 -> 2x1 -> 1x2 -> 2x2 -> 1x1, bumping version each step.
-        assert_eq!(provider.layout().span(WidgetId::Host), CardSpan::S1x1);
+        // 3) Resize Host via W+/H+/W-/H-: 1x1 -> 2x1 -> 3x1 -> 3x2 -> 3x3 -> 2x3 -> 2x4, bumping version each step.
+        assert_eq!(provider.layout().span(WidgetId::Host), CardSpan::S1X1);
+
+        // No-op at lower bound: W- on 1x1 does not bump surface version
+        let cmd_noop = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Host.title(),
+            "W-",
+        )
+        .unwrap();
+        let ws_noop = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_noop, vec![]);
+        let d_noop = provider.handle_invocation_frame(&ws_noop).unwrap();
+        assert!(matches!(decode_result_frame(&d_noop.reply).outcome(), Outcome::Completed(_)));
+        assert_eq!(provider.version().get(), 1);
+        assert!(d_noop.broadcasts.is_empty());
+
         let expected_seq = [
-            ("Size 1x1", CardSpan::S2x1, 2),
-            ("Size 2x1", CardSpan::S1x2, 3),
-            ("Size 1x2", CardSpan::S2x2, 4),
-            ("Size 2x2", CardSpan::S1x1, 5),
+            ("W+", CardSpan::S2X1, 2),
+            ("W+", CardSpan::new(3, 1), 3),
+            ("H+", CardSpan::S3X2, 4),
+            ("H+", CardSpan::S3X3, 5),
+            ("W-", CardSpan::S2X3, 6),
+            ("H+", CardSpan::S2X4, 7),
         ];
         for (btn_label, expected_span, expected_ver) in expected_seq {
             let cmd = find_card_button_cmd(
@@ -403,15 +422,15 @@ mod tests {
             ));
         }
 
-        // 4) Hide Traffic (first "Hide" button) -> version 6 + hidden_widgets contains "traffic"
+        // 4) Hide Traffic (first "Hide" button) -> version 8 + hidden_widgets contains "traffic"
         let cmd_hide = find_button_cmd(&provider.surface_document().root, "Hide").unwrap();
         let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide).unwrap();
         assert!(matches!(decode_result_frame(&d_hide.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 6);
+        assert_eq!(provider.version().get(), 8);
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
 
-        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 7
+        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 9
         let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
         let ws_show = make_ws_cmd(
             &provider.surface_key(),
@@ -421,7 +440,7 @@ mod tests {
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 7);
+        assert_eq!(provider.version().get(), 9);
         assert!(provider.layout().is_visible(WidgetId::Traffic));
 
         // 6) Diff-only apply_source: identical source emits 0 frames, updated source emits changed AdmitState frames.

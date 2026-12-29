@@ -23,8 +23,8 @@ pub struct HttpResponse {
 /// Issues a bounded HTTP/1.1 GET against `addr` for `path`, supporting `Content-Length`,
 /// `Transfer-Encoding: chunked`, and connection-close EOF. Never panics.
 pub fn probe_http(addr: SocketAddr, host_header: &str, path: &str) -> Result<HttpResponse, String> {
-    let mut stream =
-        TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| format!("connect {addr}: {e}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .map_err(|e| format!("connect {addr}: {e}"))?;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
@@ -55,7 +55,9 @@ pub fn probe_http(addr: SocketAddr, host_header: &str, path: &str) -> Result<Htt
         if header_end.is_none() {
             header_end = find_header_end(&raw);
             if header_end.is_none() && raw.len() > MAX_HEADER_BYTES {
-                return Err(format!("response headers from {addr} exceeded {MAX_HEADER_BYTES} bytes"));
+                return Err(format!(
+                    "response headers from {addr} exceeded {MAX_HEADER_BYTES} bytes"
+                ));
             }
         }
         if let Some(end) = header_end {
@@ -71,7 +73,9 @@ pub fn probe_http(addr: SocketAddr, host_header: &str, path: &str) -> Result<Htt
     let header_str = std::str::from_utf8(&raw[..hdr_end])
         .map_err(|_| format!("non-UTF8 HTTP headers from {addr}"))?;
     let mut lines = header_str.split("\r\n");
-    let status_line = lines.next().ok_or_else(|| format!("missing status line from {addr}"))?;
+    let status_line = lines
+        .next()
+        .ok_or_else(|| format!("missing status line from {addr}"))?;
     let status = parse_status_code(status_line)
         .ok_or_else(|| format!("invalid HTTP status line from {addr}: {status_line:?}"))?;
 
@@ -190,8 +194,33 @@ struct RtdServerEntry {
     status: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedRtdDirectory {
+    pub lobbies: Vec<GameServerRow>,
+    pub total_players: u32,
+    pub total_capacity: u32,
+    pub avg_ping_ms: Option<u32>,
+}
+
+pub fn format_capacity_bar(humans: u32, max_humans: u32) -> String {
+    let filled = if max_humans == 0 {
+        0
+    } else {
+        (((humans as f64 / max_humans as f64).clamp(0.0, 1.0)) * 8.0).round() as usize
+    }
+    .min(8);
+    let mut bar = String::with_capacity(24);
+    for _ in 0..filled {
+        bar.push('█');
+    }
+    for _ in filled..8 {
+        bar.push('░');
+    }
+    format!("{bar} {humans}/{max_humans}")
+}
+
 /// Parses `rtd-directory` JSON (`[...]` or `{"servers": [...]}`).
-pub fn parse_rtd_directory_json(bytes: &[u8]) -> Result<Vec<GameServerRow>, String> {
+pub fn parse_rtd_directory_json(bytes: &[u8]) -> Result<ParsedRtdDirectory, String> {
     let entries: Vec<RtdServerEntry> = if let Ok(list) = serde_json::from_slice(bytes) {
         list
     } else if let Ok(env) = serde_json::from_slice::<RtdDirectoryEnvelope>(bytes) {
@@ -200,7 +229,12 @@ pub fn parse_rtd_directory_json(bytes: &[u8]) -> Result<Vec<GameServerRow>, Stri
         return Err("parse-error: invalid rtd-directory JSON".to_string());
     };
 
-    Ok(entries
+    let mut total_players = 0u32;
+    let mut total_capacity = 0u32;
+    let mut ping_sum = 0u64;
+    let mut ping_cnt = 0u64;
+
+    let lobbies = entries
         .into_iter()
         .enumerate()
         .map(|(idx, s)| {
@@ -213,21 +247,36 @@ pub fn parse_rtd_directory_json(bytes: &[u8]) -> Result<Vec<GameServerRow>, Stri
                 .unwrap_or_else(|| "unknown".to_string());
             let humans = s.humans.unwrap_or(0);
             let max_h = s.max_humans.unwrap_or(0);
-            let ping = s
-                .ping_ms
-                .map(|p| format!("{p}ms"))
-                .unwrap_or_else(|| "-".to_string());
+            total_players = total_players.saturating_add(humans);
+            total_capacity = total_capacity.saturating_add(max_h);
+            let ping = match s.ping_ms {
+                Some(p) => {
+                    ping_sum += u64::from(p);
+                    ping_cnt += 1;
+                    format!("{p}ms")
+                }
+                None => "-".to_string(),
+            };
             let mode = s.mode.unwrap_or_else(|| "standard".to_string());
             let region = s.region.unwrap_or_else(|| "local".to_string());
             let state = s.status.unwrap_or_else(|| "online".to_string());
             GameServerRow {
                 key: format!("lobby-{idx}-{name}"),
                 name,
-                summary: format!("{humans}/{max_h} humans · {ping} · {mode}"),
-                detail: format!("{region} · {state}"),
+                capacity_bar: format_capacity_bar(humans, max_h),
+                detail: format!("{mode} · {region} · {state}"),
+                ping,
             }
         })
-        .collect())
+        .collect();
+
+    let avg_ping_ms = (ping_cnt > 0).then(|| (ping_sum / ping_cnt) as u32);
+    Ok(ParsedRtdDirectory {
+        lobbies,
+        total_players,
+        total_capacity,
+        avg_ping_ms,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +298,9 @@ struct QdrantCollectionsResult {
 pub struct HttpProbesSnapshot {
     pub lobbies: Vec<GameServerRow>,
     pub lobbies_status: String,
+    pub total_players: u32,
+    pub total_capacity: u32,
+    pub avg_ping_ms: Option<u32>,
     pub game_services: Vec<StatusRow>,
     pub forgejo_version: Option<String>,
     pub forge_checks: Vec<StatusRow>,
@@ -266,8 +318,11 @@ pub fn probe_all_local() -> HttpProbesSnapshot {
     let rtd_addr: SocketAddr = "127.0.0.1:8836".parse().unwrap();
     match probe_http(rtd_addr, "127.0.0.1:8836", "/api/v1/servers") {
         Ok(resp) if (200..300).contains(&resp.status) => match parse_rtd_directory_json(&resp.body) {
-            Ok(lobbies) => {
-                snap.lobbies = lobbies;
+            Ok(parsed) => {
+                snap.lobbies = parsed.lobbies;
+                snap.total_players = parsed.total_players;
+                snap.total_capacity = parsed.total_capacity;
+                snap.avg_ping_ms = parsed.avg_ping_ms;
                 snap.lobbies_status = "live".to_string();
                 snap.probes_ok += 1;
             }
@@ -329,7 +384,10 @@ pub fn probe_all_local() -> HttpProbesSnapshot {
                 }
                 ("up".to_string(), format!("v{ver}"))
             }
-            Ok(resp) => (format!("http-{}", resp.status), format!("{addr_str} -> {}", resp.status)),
+            Ok(resp) => (
+                format!("http-{}", resp.status),
+                format!("{addr_str} -> {}", resp.status),
+            ),
             Err(err) => ("unreachable".to_string(), err),
         };
         snap.forge_checks.push(StatusRow {
@@ -388,7 +446,6 @@ mod tests {
 
     #[test]
     fn rtd_directory_json_and_http_probe() {
-        // 1. Content-Length + top-level array with maxHumans
         let body_arr = r#"[{"name":"EU Dust #1","humans":5,"maxHumans":16,"pingMs":22,"region":"eu-central"}]"#;
         let resp_arr = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -398,12 +455,15 @@ mod tests {
         let addr1 = spawn_once(Box::leak(resp_arr.into_boxed_str()).as_bytes());
         let got1 = probe_http(addr1, "127.0.0.1", "/api/v1/servers").unwrap();
         assert_eq!(got1.status, 200);
-        let rows1 = parse_rtd_directory_json(&got1.body).unwrap();
-        assert_eq!(rows1.len(), 1);
-        assert_eq!(rows1[0].name, "EU Dust #1");
-        assert!(rows1[0].summary.contains("5/16 humans"));
+        let parsed1 = parse_rtd_directory_json(&got1.body).unwrap();
+        assert_eq!(parsed1.lobbies.len(), 1);
+        assert_eq!(parsed1.lobbies[0].name, "EU Dust #1");
+        assert!(parsed1.lobbies[0].capacity_bar.contains("5/16"));
+        assert_eq!(parsed1.lobbies[0].ping, "22ms");
+        assert_eq!(parsed1.total_players, 5);
+        assert_eq!(parsed1.total_capacity, 16);
+        assert_eq!(parsed1.avg_ping_ms, Some(22));
 
-        // 2. Transfer-Encoding: chunked + {"servers": [...]} with max_humans
         let body_obj = r#"{"servers":[{"id":"na-1","current_humans":3,"max_humans":12,"ping_ms":41}]}"#;
         let chunked = format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
@@ -413,32 +473,31 @@ mod tests {
         let addr2 = spawn_once(Box::leak(chunked.into_boxed_str()).as_bytes());
         let got2 = probe_http(addr2, "127.0.0.1", "/api/v1/servers").unwrap();
         assert_eq!(got2.status, 200);
-        let rows2 = parse_rtd_directory_json(&got2.body).unwrap();
-        assert_eq!(rows2.len(), 1);
-        assert_eq!(rows2[0].name, "na-1");
-        assert!(rows2[0].summary.contains("3/12 humans"));
+        let parsed2 = parse_rtd_directory_json(&got2.body).unwrap();
+        assert_eq!(parsed2.lobbies.len(), 1);
+        assert_eq!(parsed2.lobbies[0].name, "na-1");
+        assert!(parsed2.lobbies[0].capacity_bar.contains("3/12"));
+        assert_eq!(parsed2.lobbies[0].ping, "41ms");
 
-        // 3. Live Yggdrasil payload with BOTH serverId and name in the same object,
-        //    plus serverId-only fallback and missing-identity "unknown" fallback.
         let live_json = br#"[
             {"serverId":"55e37149-1111-2222-3333-444455556666","name":"Yggdrasil Sion Lobby","map":"sion","humans":0,"maxHumans":12,"phase":"Lobby"},
             {"serverId":"srv-only-1","humans":2,"maxHumans":8},
             {"humans":1,"maxHumans":4}
         ]"#;
-        let live_rows = parse_rtd_directory_json(live_json).unwrap();
-        assert_eq!(live_rows.len(), 3);
-        assert_eq!(live_rows[0].name, "Yggdrasil Sion Lobby");
-        assert!(live_rows[0].summary.contains("0/12 humans"));
-        assert!(live_rows[0].summary.contains("sion"));
-        assert_eq!(live_rows[1].name, "srv-only-1");
-        assert_eq!(live_rows[2].name, "unknown");
+        let live_parsed = parse_rtd_directory_json(live_json).unwrap();
+        assert_eq!(live_parsed.lobbies.len(), 3);
+        assert_eq!(live_parsed.lobbies[0].name, "Yggdrasil Sion Lobby");
+        assert!(live_parsed.lobbies[0].capacity_bar.contains("0/12"));
+        assert!(live_parsed.lobbies[0].detail.contains("sion"));
+        assert_eq!(live_parsed.lobbies[1].name, "srv-only-1");
+        assert_eq!(live_parsed.lobbies[2].name, "unknown");
+        assert_eq!(live_parsed.total_players, 3);
+        assert_eq!(live_parsed.total_capacity, 24);
 
-        // 4. Malformed JSON -> explicit parse-error
         let bad = parse_rtd_directory_json(b"{not-valid-json");
         assert!(bad.is_err());
         assert!(bad.unwrap_err().contains("parse-error"));
 
-        // 5. Unreachable port fails cleanly without panic
         let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let dead_addr = dead_listener.local_addr().unwrap();
         drop(dead_listener);

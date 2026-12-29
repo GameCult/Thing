@@ -2,8 +2,9 @@
 //!
 //! Uses `SingleFileMessagePackBackingStore::with_read_only_shared_snapshot` only — never
 //! creates, writes, or exclusively locks `.cc` or sibling `.lock` files. Positional reads on
-//! `heartbeat.cc` explicitly skip all dollar-denominated slots, and `incidents.cc` exposes
-//! envelope counts only without projecting free text.
+//! `heartbeat.cc` explicitly skip all dollar-denominated slots (`[1, 2]` on `InstanceTrace`,
+//! `[0, 8, 9]` on `initiative.v1`), and `incidents.cc` exposes envelope counts only without
+//! projecting free text.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,22 +14,90 @@ use std::path::Path;
 use cultcache_rs::{CultCacheEnvelope, SingleFileMessagePackBackingStore, check_payload_depth};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
+/// Per-Mind decoded telemetry from `heartbeat.cc` (`poll_trace.v1` slot 1).
+/// Strictly excludes dollar-denominated slots `[1, 2]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MindTraceEntry {
+    pub instance: String,
+    pub urgency: f64,
+    pub busy: bool,
+    pub released: bool,
+    pub waited_s: i64,
+    pub idle_s: i64,
+    pub filled_by: String,
+    pub fill_reason: String,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CultCacheReadout {
     pub heartbeat_summary: String,
     pub heartbeat_status: String,
+    pub traces: Vec<MindTraceEntry>,
+    pub launches: Vec<String>,
+    pub busy_count: usize,
+    pub released_count: usize,
+    pub total_instances: usize,
     pub incidents_summary: String,
     pub incidents_status: String,
+    pub incidents_count: usize,
+}
+
+impl Default for CultCacheReadout {
+    fn default() -> Self {
+        Self {
+            heartbeat_summary: "pending".to_string(),
+            heartbeat_status: "init".to_string(),
+            traces: Vec::new(),
+            launches: Vec::new(),
+            busy_count: 0,
+            released_count: 0,
+            total_instances: 0,
+            incidents_summary: "pending".to_string(),
+            incidents_status: "init".to_string(),
+            incidents_count: 0,
+        }
+    }
 }
 
 pub fn read_cultcache_snapshots(heartbeat_cc: &Path, incidents_cc: &Path) -> CultCacheReadout {
-    let (heartbeat_summary, heartbeat_status) = read_heartbeat_cc(heartbeat_cc);
-    let (incidents_summary, incidents_status) = read_incidents_cc(incidents_cc);
+    let hb = read_heartbeat_cc(heartbeat_cc);
+    let (incidents_summary, incidents_status, incidents_count) = read_incidents_cc(incidents_cc);
     CultCacheReadout {
-        heartbeat_summary,
-        heartbeat_status,
+        heartbeat_summary: hb.summary,
+        heartbeat_status: hb.status,
+        traces: hb.traces,
+        launches: hb.launches,
+        busy_count: hb.busy_count,
+        released_count: hb.released_count,
+        total_instances: hb.total_instances,
         incidents_summary,
         incidents_status,
+        incidents_count,
+    }
+}
+
+struct HeartbeatRead {
+    summary: String,
+    status: String,
+    traces: Vec<MindTraceEntry>,
+    launches: Vec<String>,
+    busy_count: usize,
+    released_count: usize,
+    total_instances: usize,
+}
+
+impl HeartbeatRead {
+    fn err(summary: String, status: &str) -> Self {
+        Self {
+            summary,
+            status: status.to_string(),
+            traces: Vec::new(),
+            launches: Vec::new(),
+            busy_count: 0,
+            released_count: 0,
+            total_instances: 0,
+        }
     }
 }
 
@@ -65,6 +134,14 @@ impl MsgVal {
         match self {
             Self::Int(n) => Some(*n),
             Self::Float(f) if f.is_finite() => Some(*f as i64),
+            _ => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(f) if f.is_finite() => Some(*f),
+            Self::Int(n) => Some(*n as f64),
             _ => None,
         }
     }
@@ -156,18 +233,15 @@ fn decode_msgval(payload: &[u8]) -> Result<MsgVal, String> {
         .map_err(|e| format!("malformed msgpack: {e}"))
 }
 
-fn read_heartbeat_cc(path: &Path) -> (String, String) {
+fn read_heartbeat_cc(path: &Path) -> HeartbeatRead {
     let store = SingleFileMessagePackBackingStore::new(path);
     match store.with_read_only_shared_snapshot(|envelopes| Ok(summarize_heartbeat(&envelopes))) {
-        Ok((summary, status)) => (summary, status),
-        Err(err) => (
-            format!("heartbeat.cc unreadable ({err})"),
-            "unreadable".to_string(),
-        ),
+        Ok(read) => read,
+        Err(err) => HeartbeatRead::err(format!("heartbeat.cc unreadable ({err})"), "unreadable"),
     }
 }
 
-fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> (String, String) {
+fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> HeartbeatRead {
     let mut poll_traces: Vec<&CultCacheEnvelope> = envelopes
         .iter()
         .filter(|e| {
@@ -179,44 +253,52 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> (String, String) {
 
     if let Some(latest) = poll_traces.last() {
         let Ok(root) = decode_msgval(&latest.payload) else {
-            return (
+            return HeartbeatRead::err(
                 "heartbeat.cc: schema-mismatch (poll_trace decode failed)".to_string(),
-                "schema-mismatch".to_string(),
+                "schema-mismatch",
             );
         };
         let Some(slots) = root.as_array() else {
-            return (
+            return HeartbeatRead::err(
                 "heartbeat.cc: schema-mismatch (expected array)".to_string(),
-                "schema-mismatch".to_string(),
+                "schema-mismatch",
             );
         };
         // poll_trace.v1 positional slots:
         // 0: at, 1: instances [InstanceTrace], 2: launches [run label], 3: burns, 4: classifier
         if slots.len() < 5 {
-            return (
+            return HeartbeatRead::err(
                 "heartbeat.cc: schema-mismatch (short poll_trace)".to_string(),
-                "schema-mismatch".to_string(),
+                "schema-mismatch",
             );
         }
         let Some(instances) = slots[1].as_array() else {
-            return (
+            return HeartbeatRead::err(
                 "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
-                "schema-mismatch".to_string(),
+                "schema-mismatch",
             );
         };
-        let launches = slots[2].as_array().map_or(0, |a| a.len());
+        let launches: Vec<String> = slots[2]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
         let classifier = slots[4].as_str().unwrap_or("unknown");
 
         let mut busy_count = 0usize;
         let mut released_count = 0usize;
         let mut max_waited_s = 0i64;
         let mut max_idle_s = 0i64;
+        let mut traces = Vec::with_capacity(instances.len());
 
         for inst in instances {
             let Some(i_slots) = inst.as_array() else {
-                return (
+                return HeartbeatRead::err(
                     "heartbeat.cc: schema-mismatch (instance trace not array)".to_string(),
-                    "schema-mismatch".to_string(),
+                    "schema-mismatch",
                 );
             };
             // InstanceTrace positional slots:
@@ -224,32 +306,69 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> (String, String) {
             // 3: urgency, 4: urgency_age_s, 5: busy, 6: released,
             // 7: crossing_at, 8: waited_s, 9: idle_s, 10: filled_by, 11: fill_reason, 12: note
             if i_slots.len() < 10 {
-                return (
+                return HeartbeatRead::err(
                     "heartbeat.cc: schema-mismatch (short instance trace)".to_string(),
-                    "schema-mismatch".to_string(),
+                    "schema-mismatch",
                 );
             }
-            if i_slots[5].as_bool().unwrap_or(false) {
+            let instance = i_slots[0].as_str().unwrap_or("unknown").to_string();
+            // Explicitly NEVER read slots 1 or 2 (dollar-denominated fields).
+            let urgency = i_slots[3].as_f64().unwrap_or(0.0).max(0.0);
+            let busy = i_slots[5].as_bool().unwrap_or(false);
+            let released = i_slots[6].as_bool().unwrap_or(false);
+            let waited_s = i_slots[8].as_i64().unwrap_or(0);
+            let idle_s = i_slots[9].as_i64().unwrap_or(0);
+            let filled_by = i_slots
+                .get(10)
+                .and_then(MsgVal::as_str)
+                .unwrap_or("")
+                .to_string();
+            let fill_reason = i_slots
+                .get(11)
+                .and_then(MsgVal::as_str)
+                .unwrap_or("")
+                .to_string();
+            let note = i_slots
+                .get(12)
+                .and_then(MsgVal::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if busy {
                 busy_count += 1;
             }
-            if i_slots[6].as_bool().unwrap_or(false) {
+            if released {
                 released_count += 1;
             }
-            if let Some(w) = i_slots[8].as_i64() {
-                max_waited_s = max_waited_s.max(w);
-            }
-            if let Some(idle) = i_slots[9].as_i64() {
-                max_idle_s = max_idle_s.max(idle);
-            }
+            max_waited_s = max_waited_s.max(waited_s);
+            max_idle_s = max_idle_s.max(idle_s);
+
+            traces.push(MindTraceEntry {
+                instance,
+                urgency,
+                busy,
+                released,
+                waited_s,
+                idle_s,
+                filled_by,
+                fill_reason,
+                note,
+            });
         }
 
         let total = instances.len();
-        return (
-            format!(
-                "heartbeat: busy {busy_count}/{total} · released {released_count} · max wait {max_waited_s}s · max idle {max_idle_s}s · launches {launches} · classifier {classifier}"
+        return HeartbeatRead {
+            summary: format!(
+                "heartbeat: busy {busy_count}/{total} · released {released_count} · max wait {max_waited_s}s · max idle {max_idle_s}s · launches {} · classifier {classifier}",
+                launches.len()
             ),
-            "live".to_string(),
-        );
+            status: "live".to_string(),
+            traces,
+            launches,
+            busy_count,
+            released_count,
+            total_instances: total,
+        };
     }
 
     // Fallback to initiative.v1 count if no poll_trace envelopes exist yet.
@@ -261,9 +380,9 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> (String, String) {
         })
         .collect();
     if initiatives.is_empty() {
-        return (
+        return HeartbeatRead::err(
             format!("heartbeat.cc: 0 poll traces ({} envelopes)", envelopes.len()),
-            "live".to_string(),
+            "live",
         );
     }
     // initiative.v1 positional slots: skip dollar slots 0, 8, 9; verify minimum shape
@@ -278,24 +397,27 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> (String, String) {
         }
     }
     if valid == 0 {
-        return (
+        return HeartbeatRead::err(
             "heartbeat.cc: schema-mismatch (initiative shape)".to_string(),
-            "schema-mismatch".to_string(),
+            "schema-mismatch",
         );
     }
-    (
+    HeartbeatRead::err(
         format!("heartbeat: {valid} initiatives tracked (no poll_trace yet)"),
-        "live".to_string(),
+        "live",
     )
 }
 
-fn read_incidents_cc(path: &Path) -> (String, String) {
+fn read_incidents_cc(path: &Path) -> (String, String, usize) {
     let store = SingleFileMessagePackBackingStore::new(path);
-    match store.with_read_only_shared_snapshot(|envelopes| Ok(summarize_incidents(&envelopes))) {
-        Ok(summary) => (summary, "live".to_string()),
+    match store.with_read_only_shared_snapshot(|envelopes| {
+        Ok((summarize_incidents(&envelopes), envelopes.len()))
+    }) {
+        Ok((summary, count)) => (summary, "live".to_string(), count),
         Err(err) => (
             format!("incidents.cc unreadable ({err})"),
             "unreadable".to_string(),
+            0,
         ),
     }
 }
@@ -303,10 +425,7 @@ fn read_incidents_cc(path: &Path) -> (String, String) {
 fn summarize_incidents(envelopes: &[CultCacheEnvelope]) -> String {
     let mut by_schema: BTreeMap<&str, usize> = BTreeMap::new();
     for env in envelopes {
-        let key = env
-            .schema_id
-            .as_deref()
-            .unwrap_or(env.r#type.as_str());
+        let key = env.schema_id.as_deref().unwrap_or(env.r#type.as_str());
         *by_schema.entry(key).or_insert(0) += 1;
     }
     if by_schema.is_empty() {
@@ -350,7 +469,6 @@ mod tests {
         let hb_path = dir.join("heartbeat.cc");
         let inc_path = dir.join("incidents.cc");
 
-        // Build synthetic heartbeat.cc holding sentinel dollar numbers in skipped slots 1 & 2.
         let sentinel_a = 98765.43_f64;
         let sentinel_b = 123.45_f64;
         let inst_a = (
@@ -366,7 +484,7 @@ mod tests {
             18_i64,
             "quota",
             "ok",
-            "note",
+            "reviewing PR",
         );
         let inst_b = (
             "eureka",
@@ -381,7 +499,7 @@ mod tests {
             90_i64,
             "none",
             "held",
-            "note",
+            "idle wait",
         );
         let poll_payload = rmp_serde::to_vec(&(
             1735416000_i64,
@@ -425,26 +543,40 @@ mod tests {
         let readout = read_cultcache_snapshots(&hb_path, &inc_path);
         assert_eq!(readout.heartbeat_status, "live");
         assert_eq!(readout.incidents_status, "live");
+        assert_eq!(readout.incidents_count, 1);
+        assert_eq!(readout.busy_count, 1);
+        assert_eq!(readout.released_count, 1);
+        assert_eq!(readout.total_instances, 2);
+        assert_eq!(readout.launches, vec!["libby:run:01".to_string()]);
+        assert_eq!(readout.traces.len(), 2);
+        assert_eq!(readout.traces[0].instance, "libby");
+        assert!(readout.traces[0].busy);
+        assert_eq!(readout.traces[0].note, "reviewing PR");
+        assert!((readout.traces[0].urgency - 0.8).abs() < 1e-6);
+        assert_eq!(readout.traces[1].instance, "eureka");
+        assert!(readout.traces[1].released);
+        assert_eq!(readout.traces[1].fill_reason, "held");
+
         assert!(readout.heartbeat_summary.contains("busy 1/2"));
         assert!(readout.heartbeat_summary.contains("released 1"));
         assert!(readout.heartbeat_summary.contains("max wait 120s"));
         assert!(readout.heartbeat_summary.contains("max idle 90s"));
         assert!(readout.heartbeat_summary.contains("launches 1"));
         assert!(readout.heartbeat_summary.contains("classifier ready"));
-        assert!(!readout.heartbeat_summary.contains("98765"));
-        assert!(!readout.heartbeat_summary.contains("123.45"));
-        assert!(!readout.heartbeat_summary.contains("usd"));
 
+        let debug_dump = format!("{readout:?}");
+        assert!(!debug_dump.contains("98765"));
+        assert!(!debug_dump.contains("123.45"));
+        assert!(!debug_dump.contains("usd"));
+        assert!(!debug_dump.contains("private-incident-text-must-not-leak"));
         assert!(readout.incidents_summary.contains("1 envelopes"));
-        assert!(!readout.incidents_summary.contains("private-incident-text-must-not-leak"));
 
-        // Read-only guarantee: file bytes unchanged
         assert_eq!(std::fs::read(&hb_path).unwrap(), before_cc);
 
-        // Missing file -> explicit unreadable without panic
         let missing_ro = read_cultcache_snapshots(&dir.join("missing.cc"), &dir.join("missing2.cc"));
         assert_eq!(missing_ro.heartbeat_status, "unreadable");
         assert_eq!(missing_ro.incidents_status, "unreadable");
+        assert!(missing_ro.traces.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

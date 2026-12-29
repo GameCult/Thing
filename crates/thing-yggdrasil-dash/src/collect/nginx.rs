@@ -1,8 +1,10 @@
 //! Incremental read-only nginx access log tailer with logrotate tracking, dual combined/$host
-//! parsing, Forge path splitting, bounded 64-key ring buffers, and optional GeoIP enrichment.
+//! parsing, bot/human classification, spike detection, path/referer normalization, Forge repo
+//! splitting, bounded 64-key ring buffers, and optional GeoIP enrichment.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ const STARTUP_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LINES_PER_TICK: usize = 50_000;
 const MAX_READ_BYTES_PER_TICK: u64 = 16 * 1024 * 1024;
 pub const MAX_BUCKET_KEYS: usize = 64;
+const MAX_BUCKET_UNIQUE_IPS: usize = 512;
 
 /// Map whose distinct keys never exceed `MAX_BUCKET_KEYS` (overflow folds into `"(other)"`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,25 +58,46 @@ impl BoundedMap {
         self.counts.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
     pub fn get(&self, key: &str) -> u64 {
         self.counts.get(key).copied().unwrap_or(0)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeKind {
+    Git,
+    Api,
+    Web,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TrafficBucket {
     pub start_s: i64,
     pub total: u64,
+    pub human: u64,
+    pub bot: u64,
     pub s2xx: u64,
     pub s3xx: u64,
     pub s4xx: u64,
     pub s5xx: u64,
     pub bytes: u64,
+    pub ip_hashes: BTreeSet<u64>,
+    pub ip_overflow: bool,
     pub vhosts: BoundedMap,
+    pub top_paths: BoundedMap,
+    pub error_paths: BoundedMap,
     pub countries: BoundedMap,
     pub asns: BoundedMap,
     pub referers: BoundedMap,
     pub forge_total: u64,
+    pub forge_bot: u64,
+    pub forge_git: u64,
+    pub forge_web_api: u64,
+    pub forge_repos: BoundedMap,
     pub forge_routes: BoundedMap,
 }
 
@@ -87,6 +111,11 @@ impl TrafficBucket {
 
     pub fn record(&mut self, ev: &ParsedAccess) {
         self.total = self.total.saturating_add(1);
+        if ev.is_bot {
+            self.bot = self.bot.saturating_add(1);
+        } else {
+            self.human = self.human.saturating_add(1);
+        }
         match ev.status {
             200..=299 => self.s2xx = self.s2xx.saturating_add(1),
             300..=399 => self.s3xx = self.s3xx.saturating_add(1),
@@ -95,13 +124,39 @@ impl TrafficBucket {
             _ => {}
         }
         self.bytes = self.bytes.saturating_add(ev.bytes);
+
+        let h = hash_ip(ev.ip);
+        if self.ip_hashes.len() < MAX_BUCKET_UNIQUE_IPS {
+            self.ip_hashes.insert(h);
+        } else if !self.ip_hashes.contains(&h) {
+            self.ip_overflow = true;
+        }
+
         self.vhosts.add(&ev.vhost, 1);
+        self.top_paths.add(&ev.hit_path, 1);
+        if ev.status >= 400 {
+            let err_label = format!("{} {}", ev.status, ev.hit_path);
+            self.error_paths.add(&truncate_str(&err_label, 64), 1);
+        }
         self.countries.add(&ev.country, 1);
         self.asns.add(&ev.asn, 1);
         self.referers.add(&ev.referer, 1);
+
         if let Some(route) = &ev.forge_route {
             self.forge_total = self.forge_total.saturating_add(1);
+            if ev.is_bot {
+                self.forge_bot = self.forge_bot.saturating_add(1);
+            }
+            match ev.forge_kind {
+                Some(ForgeKind::Git) => self.forge_git = self.forge_git.saturating_add(1),
+                Some(ForgeKind::Api | ForgeKind::Web) | None => {
+                    self.forge_web_api = self.forge_web_api.saturating_add(1);
+                }
+            }
             self.forge_routes.add(route, 1);
+            if let Some(repo) = &ev.forge_repo {
+                self.forge_repos.add(repo, 1);
+            }
         }
     }
 }
@@ -113,30 +168,61 @@ pub struct ParsedAccess {
     pub ts_s: i64,
     pub method: String,
     pub path: String,
+    pub hit_path: String,
     pub status: u16,
     pub bytes: u64,
     pub referer: String,
+    pub user_agent: String,
+    pub is_bot: bool,
     pub country: String,
     pub asn: String,
     pub forge_route: Option<String>,
+    pub forge_repo: Option<String>,
+    pub forge_kind: Option<ForgeKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowTrafficSummary {
     pub total_requests: u64,
+    pub human_requests: u64,
+    pub bot_requests: u64,
+    pub unique_ips: usize,
+    pub unique_ips_overflow: bool,
     pub req_per_sec: f64,
+    pub current_rpm: f64,
+    pub peak_rpm: f64,
+    pub baseline_rpm: f64,
+    pub is_spike: bool,
+    pub spike_label: String,
     pub s2xx: u64,
     pub s3xx: u64,
     pub s4xx: u64,
     pub s5xx: u64,
     pub bytes: u64,
     pub rpm_series: Vec<f64>,
+    pub human_rpm_series: Vec<f64>,
+    pub bot_rpm_series: Vec<f64>,
+    pub top_paths: Vec<KVRow>,
+    pub top_referers: Vec<KVRow>,
+    pub error_paths: Vec<KVRow>,
     pub vhosts: Vec<KVRow>,
     pub countries: Vec<KVRow>,
+    pub countries_bars: Vec<KVRow>,
+    pub country_series: Vec<f64>,
     pub asns: Vec<KVRow>,
+    pub asns_bars: Vec<KVRow>,
     pub referers: Vec<KVRow>,
+    pub referers_bars: Vec<KVRow>,
+    pub cloud_share_pct: f64,
+    pub unique_country_count: usize,
+    pub unique_asn_count: usize,
     pub forge_total: u64,
+    pub forge_bot: u64,
+    pub forge_git: u64,
+    pub forge_web_api: u64,
     pub forge_rpm_series: Vec<f64>,
+    pub forge_bot_rpm_series: Vec<f64>,
+    pub forge_repos: Vec<KVRow>,
     pub forge_routes: Vec<KVRow>,
 }
 
@@ -219,10 +305,7 @@ impl GeoIpLookup {
                     reader
                         .lookup::<maxminddb::geoip2::Country>(canonical)
                         .ok()
-                        .and_then(|c| {
-                            c.country
-                                .and_then(|ct| ct.iso_code.map(str::to_string))
-                        })
+                        .and_then(|c| c.country.and_then(|ct| ct.iso_code.map(str::to_string)))
                 })
                 .unwrap_or_else(|| "unknown".to_string());
             let asn = self
@@ -232,10 +315,15 @@ impl GeoIpLookup {
                     reader
                         .lookup::<maxminddb::geoip2::Asn>(canonical)
                         .ok()
-                        .and_then(|a| match (a.autonomous_system_number, a.autonomous_system_organization) {
-                            (Some(num), Some(org)) => Some(format!("AS{num} {org}")),
-                            (Some(num), None) => Some(format!("AS{num}")),
-                            _ => None,
+                        .and_then(|a| {
+                            match (
+                                a.autonomous_system_number,
+                                a.autonomous_system_organization,
+                            ) {
+                                (Some(num), Some(org)) => Some(format!("AS{num} {org}")),
+                                (Some(num), None) => Some(format!("AS{num}")),
+                                _ => None,
+                            }
                         })
                 })
                 .unwrap_or_else(|| "unknown".to_string());
@@ -247,8 +335,16 @@ impl GeoIpLookup {
 fn is_local_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
     }
+}
+
+fn hash_ip(ip: IpAddr) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ip.to_canonical().hash(&mut h);
+    h.finish()
 }
 
 /// Rolling bucket store shared between live nginx tailing and demo generation.
@@ -295,40 +391,33 @@ impl TrafficRings {
         let end_bucket = now_s.div_euclid(10) * 10;
         let start_bucket = end_bucket - 29 * 10;
         let mut out = WindowTrafficSummary::default();
-        let mut vhosts = HashMap::new();
-        let mut countries = HashMap::new();
-        let mut asns = HashMap::new();
-        let mut referers = HashMap::new();
-        let mut forge_routes = HashMap::new();
+        let mut acc = MapAccumulator::default();
         out.rpm_series = Vec::with_capacity(30);
+        out.human_rpm_series = Vec::with_capacity(30);
+        out.bot_rpm_series = Vec::with_capacity(30);
         out.forge_rpm_series = Vec::with_capacity(30);
+        out.forge_bot_rpm_series = Vec::with_capacity(30);
 
         for i in 0..30 {
             let b_ts = start_bucket + i * 10;
             if let Some(b) = self.buckets_10s.get(&b_ts) {
-                accumulate_bucket(
-                    b,
-                    &mut out,
-                    &mut vhosts,
-                    &mut countries,
-                    &mut asns,
-                    &mut referers,
-                    &mut forge_routes,
-                );
+                accumulate_bucket(b, &mut out, &mut acc);
                 out.rpm_series.push((b.total as f64) * 6.0);
+                out.human_rpm_series.push((b.human as f64) * 6.0);
+                out.bot_rpm_series.push((b.bot as f64) * 6.0);
                 out.forge_rpm_series.push((b.forge_total as f64) * 6.0);
+                out.forge_bot_rpm_series.push((b.forge_bot as f64) * 6.0);
             } else {
                 out.rpm_series.push(0.0);
+                out.human_rpm_series.push(0.0);
+                out.bot_rpm_series.push(0.0);
                 out.forge_rpm_series.push(0.0);
+                out.forge_bot_rpm_series.push(0.0);
             }
         }
 
         out.req_per_sec = out.total_requests as f64 / 300.0;
-        out.vhosts = top_kv(&vhosts, 8);
-        out.countries = top_kv(&countries, 8);
-        out.asns = top_kv(&asns, 8);
-        out.referers = top_kv(&referers, 8);
-        out.forge_routes = top_kv(&forge_routes, 8);
+        finalize_summary(&mut out, acc);
         out
     }
 
@@ -336,64 +425,227 @@ impl TrafficRings {
         let end_bucket = now_s.div_euclid(60) * 60;
         let start_bucket = end_bucket - (mins - 1) * 60;
         let mut out = WindowTrafficSummary::default();
-        let mut vhosts = HashMap::new();
-        let mut countries = HashMap::new();
-        let mut asns = HashMap::new();
-        let mut referers = HashMap::new();
-        let mut forge_routes = HashMap::new();
+        let mut acc = MapAccumulator::default();
 
         let mut raw_total = vec![0u64; mins as usize];
+        let mut raw_human = vec![0u64; mins as usize];
+        let mut raw_bot = vec![0u64; mins as usize];
         let mut raw_forge = vec![0u64; mins as usize];
+        let mut raw_forge_bot = vec![0u64; mins as usize];
 
         for (idx, b_ts) in (0..mins).map(|i| (i as usize, start_bucket + i * 60)) {
             if let Some(b) = self.buckets_1m.get(&b_ts) {
-                accumulate_bucket(
-                    b,
-                    &mut out,
-                    &mut vhosts,
-                    &mut countries,
-                    &mut asns,
-                    &mut referers,
-                    &mut forge_routes,
-                );
+                accumulate_bucket(b, &mut out, &mut acc);
                 raw_total[idx] = b.total;
+                raw_human[idx] = b.human;
+                raw_bot[idx] = b.bot;
                 raw_forge[idx] = b.forge_total;
+                raw_forge_bot[idx] = b.forge_bot;
             }
         }
 
         out.rpm_series = downsample_rpm(&raw_total, points);
+        out.human_rpm_series = downsample_rpm(&raw_human, points);
+        out.bot_rpm_series = downsample_rpm(&raw_bot, points);
         out.forge_rpm_series = downsample_rpm(&raw_forge, points);
+        out.forge_bot_rpm_series = downsample_rpm(&raw_forge_bot, points);
         out.req_per_sec = out.total_requests as f64 / ((mins * 60) as f64);
-        out.vhosts = top_kv(&vhosts, 8);
-        out.countries = top_kv(&countries, 8);
-        out.asns = top_kv(&asns, 8);
-        out.referers = top_kv(&referers, 8);
-        out.forge_routes = top_kv(&forge_routes, 8);
+        finalize_summary(&mut out, acc);
         out
     }
 }
 
-fn accumulate_bucket(
-    b: &TrafficBucket,
-    out: &mut WindowTrafficSummary,
-    vhosts: &mut HashMap<String, u64>,
-    countries: &mut HashMap<String, u64>,
-    asns: &mut HashMap<String, u64>,
-    referers: &mut HashMap<String, u64>,
-    forge_routes: &mut HashMap<String, u64>,
-) {
+#[derive(Default)]
+struct MapAccumulator {
+    ips: HashSet<u64>,
+    ip_overflow: bool,
+    vhosts: HashMap<String, u64>,
+    top_paths: HashMap<String, u64>,
+    error_paths: HashMap<String, u64>,
+    countries: HashMap<String, u64>,
+    asns: HashMap<String, u64>,
+    referers: HashMap<String, u64>,
+    forge_repos: HashMap<String, u64>,
+    forge_routes: HashMap<String, u64>,
+}
+
+fn accumulate_bucket(b: &TrafficBucket, out: &mut WindowTrafficSummary, acc: &mut MapAccumulator) {
     out.total_requests = out.total_requests.saturating_add(b.total);
+    out.human_requests = out.human_requests.saturating_add(b.human);
+    out.bot_requests = out.bot_requests.saturating_add(b.bot);
     out.s2xx = out.s2xx.saturating_add(b.s2xx);
     out.s3xx = out.s3xx.saturating_add(b.s3xx);
     out.s4xx = out.s4xx.saturating_add(b.s4xx);
     out.s5xx = out.s5xx.saturating_add(b.s5xx);
     out.bytes = out.bytes.saturating_add(b.bytes);
     out.forge_total = out.forge_total.saturating_add(b.forge_total);
-    b.vhosts.merge_into(vhosts);
-    b.countries.merge_into(countries);
-    b.asns.merge_into(asns);
-    b.referers.merge_into(referers);
-    b.forge_routes.merge_into(forge_routes);
+    out.forge_bot = out.forge_bot.saturating_add(b.forge_bot);
+    out.forge_git = out.forge_git.saturating_add(b.forge_git);
+    out.forge_web_api = out.forge_web_api.saturating_add(b.forge_web_api);
+
+    if b.ip_overflow {
+        acc.ip_overflow = true;
+    }
+    for &h in &b.ip_hashes {
+        if acc.ips.len() < 4096 {
+            acc.ips.insert(h);
+        } else {
+            acc.ip_overflow = true;
+            break;
+        }
+    }
+
+    b.vhosts.merge_into(&mut acc.vhosts);
+    b.top_paths.merge_into(&mut acc.top_paths);
+    b.error_paths.merge_into(&mut acc.error_paths);
+    b.countries.merge_into(&mut acc.countries);
+    b.asns.merge_into(&mut acc.asns);
+    b.referers.merge_into(&mut acc.referers);
+    b.forge_repos.merge_into(&mut acc.forge_repos);
+    b.forge_routes.merge_into(&mut acc.forge_routes);
+}
+
+fn finalize_summary(out: &mut WindowTrafficSummary, acc: MapAccumulator) {
+    out.unique_ips = acc.ips.len();
+    out.unique_ips_overflow = acc.ip_overflow;
+
+    let (current_rpm, peak_rpm, baseline_rpm, is_spike, spike_label) =
+        detect_spike(&out.rpm_series);
+    out.current_rpm = current_rpm;
+    out.peak_rpm = peak_rpm;
+    out.baseline_rpm = baseline_rpm;
+    out.is_spike = is_spike;
+    out.spike_label = spike_label;
+
+    let total = out.total_requests;
+    out.top_paths = top_kv_share(&acc.top_paths, total, 8);
+    out.top_referers = top_kv_share(&acc.referers, total, 8);
+    out.error_paths = top_kv(&acc.error_paths, 8);
+    out.vhosts = top_kv_share(&acc.vhosts, total, 8);
+
+    out.countries = top_kv(&acc.countries, 8);
+    out.countries_bars = top_kv_bars(&acc.countries, total, 8);
+    out.country_series = top_counts(&acc.countries, 8);
+    out.asns = top_kv(&acc.asns, 8);
+    out.asns_bars = top_kv_bars(&acc.asns, total, 8);
+    out.referers = top_kv(&acc.referers, 8);
+    out.referers_bars = top_kv_bars(&acc.referers, total, 8);
+
+    out.unique_country_count = acc.countries.len();
+    out.unique_asn_count = acc.asns.len();
+    let cloud_reqs: u64 = acc
+        .asns
+        .iter()
+        .filter(|(k, _)| is_cloud_or_crawler_asn(k))
+        .map(|(_, v)| *v)
+        .sum();
+    out.cloud_share_pct = if total == 0 {
+        0.0
+    } else {
+        (cloud_reqs as f64) * 100.0 / (total as f64)
+    };
+
+    out.forge_repos = top_kv_share(&acc.forge_repos, out.forge_total, 8);
+    out.forge_routes = top_kv(&acc.forge_routes, 8);
+}
+
+/// Compares recent tail buckets against earlier baseline buckets to detect traffic spikes.
+pub fn detect_spike(series: &[f64]) -> (f64, f64, f64, bool, String) {
+    if series.is_empty() {
+        return (0.0, 0.0, 0.0, false, "steady".to_string());
+    }
+    let peak = series.iter().copied().fold(0.0_f64, f64::max);
+    let n = series.len();
+    let tail_len = (n / 4).clamp(3, 8).min(n);
+    let split = n.saturating_sub(tail_len);
+
+    // Recent RPM: average of the last 3 buckets (or fewer if series is tiny)
+    let recent_n = 3.min(n);
+    let recent_avg =
+        series[n - recent_n..].iter().sum::<f64>() / (recent_n as f64);
+    let tail_peak = series[split..].iter().copied().fold(0.0_f64, f64::max);
+    let current = recent_avg.max(tail_peak * 0.75);
+
+    let baseline = if split > 0 {
+        let base_slice = &series[..split];
+        let nonzero: Vec<f64> = base_slice.iter().copied().filter(|&v| v > 0.0).collect();
+        if nonzero.len() >= 3 {
+            base_slice.iter().sum::<f64>() / (base_slice.len() as f64)
+        } else if !nonzero.is_empty() {
+            nonzero.iter().sum::<f64>() / (nonzero.len() as f64)
+        } else {
+            0.0
+        }
+    } else {
+        current
+    };
+
+    let is_spike = (current >= 18.0 || tail_peak >= 24.0)
+        && ((baseline >= 1.0 && current >= baseline * 1.75)
+            || (baseline < 1.0 && current >= 30.0));
+
+    let pct_delta = if baseline >= 1.0 {
+        (((current - baseline) / baseline) * 100.0).round() as i64
+    } else if current > 0.0 {
+        100
+    } else {
+        0
+    };
+
+    let label = if is_spike {
+        format!("SPIKE +{}%", pct_delta.max(75))
+    } else if baseline >= 1.0 && current >= baseline * 1.25 && current >= 6.0 {
+        format!("rising +{}%", pct_delta.max(25))
+    } else {
+        "steady".to_string()
+    };
+
+    (recent_avg, peak, baseline, is_spike, label)
+}
+
+pub fn format_share_bar(count: u64, total: u64) -> String {
+    let pct = if total == 0 {
+        0.0
+    } else {
+        (count as f64 * 100.0 / total as f64).clamp(0.0, 100.0)
+    };
+    let filled = ((pct / 100.0) * 8.0).round().clamp(0.0, 8.0) as usize;
+    let mut bar = String::with_capacity(28);
+    for _ in 0..filled {
+        bar.push('█');
+    }
+    for _ in filled..8 {
+        bar.push('░');
+    }
+    format!("{bar} {:>2.0}% · {count}", pct)
+}
+
+fn is_cloud_or_crawler_asn(asn: &str) -> bool {
+    let lower = asn.to_ascii_lowercase();
+    [
+        "amazon",
+        "aws",
+        "alibaba",
+        "aliyun",
+        "digitalocean",
+        "hetzner",
+        "ovh",
+        "google cloud",
+        "google",
+        "microsoft",
+        "azure",
+        "cloudflare",
+        "oracle",
+        "vultr",
+        "linode",
+        "tencent",
+        "huawei",
+        "bytedance",
+        "akamai",
+        "fastly",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }
 
 fn downsample_rpm(raw_per_min: &[u64], points: usize) -> Vec<f64> {
@@ -412,16 +664,59 @@ fn downsample_rpm(raw_per_min: &[u64], points: usize) -> Vec<f64> {
     series
 }
 
-fn top_kv(map: &HashMap<String, u64>, limit: usize) -> Vec<KVRow> {
+fn sorted_items(map: &HashMap<String, u64>, limit: usize) -> Vec<(String, u64)> {
     let mut items: Vec<(&String, &u64)> = map.iter().collect();
     items.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     items
         .into_iter()
         .take(limit)
+        .map(|(k, v)| (k.clone(), *v))
+        .collect()
+}
+
+fn top_counts(map: &HashMap<String, u64>, limit: usize) -> Vec<f64> {
+    sorted_items(map, limit)
+        .into_iter()
+        .map(|(_, v)| v as f64)
+        .collect()
+}
+
+fn top_kv(map: &HashMap<String, u64>, limit: usize) -> Vec<KVRow> {
+    sorted_items(map, limit)
+        .into_iter()
         .map(|(k, v)| KVRow {
             key: k.clone(),
-            label: k.clone(),
+            label: k,
             value: v.to_string(),
+        })
+        .collect()
+}
+
+fn top_kv_share(map: &HashMap<String, u64>, total: u64, limit: usize) -> Vec<KVRow> {
+    sorted_items(map, limit)
+        .into_iter()
+        .map(|(k, v)| {
+            let pct = if total == 0 {
+                0.0
+            } else {
+                (v as f64) * 100.0 / (total as f64)
+            };
+            KVRow {
+                key: k.clone(),
+                label: k,
+                value: format!("{v} ({pct:.0}%)"),
+            }
+        })
+        .collect()
+}
+
+fn top_kv_bars(map: &HashMap<String, u64>, total: u64, limit: usize) -> Vec<KVRow> {
+    sorted_items(map, limit)
+        .into_iter()
+        .map(|(k, v)| KVRow {
+            key: k.clone(),
+            label: k,
+            value: format_share_bar(v, total),
         })
         .collect()
 }
@@ -458,8 +753,11 @@ impl NginxTailer {
     /// Reads newly appended complete lines from the nginx log, handling inode rotation and
     /// truncation without wiping existing rolling ring buffers.
     pub fn poll(&mut self) -> Result<usize, String> {
-        let mut file = File::open(&self.path).map_err(|e| format!("open {}: {e}", self.path.display()))?;
-        let meta = file.metadata().map_err(|e| format!("stat {}: {e}", self.path.display()))?;
+        let mut file =
+            File::open(&self.path).map_err(|e| format!("open {}: {e}", self.path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {e}", self.path.display()))?;
         let id = file_identity(&meta);
         let len = meta.len();
 
@@ -492,8 +790,6 @@ impl NginxTailer {
             .map_err(|e| format!("read {}: {e}", self.path.display()))?;
 
         let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
-            // If we saturated the 16 MiB per-tick cap without seeing a newline, discard this
-            // oversized line chunk instead of stalling at self.offset forever.
             if (buf.len() as u64) >= MAX_READ_BYTES_PER_TICK {
                 self.offset = self.offset.saturating_add(buf.len() as u64);
                 if !self.discarding_oversized_line {
@@ -513,7 +809,6 @@ impl NginxTailer {
             }
             consumed_bytes += slice.len();
             if self.discarding_oversized_line {
-                // Skip remaining tail of the oversized line already counted in lines_skipped.
                 self.discarding_oversized_line = false;
                 continue;
             }
@@ -582,18 +877,31 @@ pub fn parse_nginx_line(line: &str, geoip: &GeoIpLookup) -> Option<ParsedAccess>
         bytes_tok.parse().unwrap_or(0)
     };
 
-    let referer = if let Some((raw_ref, _)) = parse_quoted(after_bytes.trim_start()) {
-        normalize_referer(raw_ref)
+    let (referer, after_ref) = if let Some((raw_ref, rest)) = parse_quoted(after_bytes.trim_start())
+    {
+        (normalize_referer(raw_ref), rest)
     } else {
-        "(direct)".to_string()
+        ("(direct)".to_string(), after_bytes)
     };
+
+    let user_agent = if let Some((raw_ua, _)) = parse_quoted(after_ref.trim_start()) {
+        raw_ua.to_string()
+    } else {
+        String::new()
+    };
+    let is_bot = is_bot_ua(&user_agent);
 
     let mut req_parts = request.split_whitespace();
     let method = req_parts.next().unwrap_or("-").to_string();
     let raw_target = req_parts.next().unwrap_or("/");
     let path = raw_target.split('?').next().unwrap_or(raw_target).to_string();
+    let hit_path = normalize_hit_path(&vhost, &path);
 
     let forge_route = classify_forge_route(&vhost, &path);
+    let forge_repo = classify_forge_repo(&vhost, &path);
+    let forge_kind = forge_route
+        .as_ref()
+        .map(|_| classify_forge_kind(&path, &user_agent));
     let (country, asn) = geoip.lookup(ip);
 
     Some(ParsedAccess {
@@ -602,13 +910,95 @@ pub fn parse_nginx_line(line: &str, geoip: &GeoIpLookup) -> Option<ParsedAccess>
         ts_s,
         method,
         path,
+        hit_path,
         status,
         bytes,
         referer,
+        user_agent,
+        is_bot,
         country,
         asn,
         forge_route,
+        forge_repo,
+        forge_kind,
     })
+}
+
+/// Classifies known crawlers, scrapers, and automated HTTP clients from User-Agent.
+pub fn is_bot_ua(ua: &str) -> bool {
+    let trimmed = ua.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Genuine git CLI traffic is counted under git ops, not scraper bots.
+    if lower.starts_with("git/") {
+        return false;
+    }
+    if lower == "curl" || lower.starts_with("curl/") {
+        return true;
+    }
+    const BOT_TOKENS: [&str; 17] = [
+        "claudebot",
+        "gptbot",
+        "bytespider",
+        "ahrefsbot",
+        "semrushbot",
+        "googlebot",
+        "bingbot",
+        "applebot",
+        "python-",
+        "go-http-client",
+        "headlesschrome",
+        "scrapy",
+        "bot",
+        "crawler",
+        "spider",
+        "wget/",
+        "anthropic-ai",
+    ];
+    BOT_TOKENS.iter().any(|tok| lower.contains(tok))
+}
+
+/// Normalizes `vhost/path` by stripping query strings and collapsing 40-hex commit hashes to `:sha`.
+pub fn normalize_hit_path(vhost: &str, path: &str) -> String {
+    let no_query = path.split('?').next().unwrap_or(path);
+    let mut normalized = String::with_capacity(no_query.len() + vhost.len() + 2);
+    if !vhost.is_empty() && vhost != "(default)" {
+        normalized.push_str(vhost);
+    }
+    if no_query.is_empty() || no_query == "/" {
+        normalized.push('/');
+    } else {
+        for seg in no_query.split('/') {
+            if seg.is_empty() {
+                continue;
+            }
+            normalized.push('/');
+            if is_commit_sha(seg) {
+                normalized.push_str(":sha");
+            } else {
+                normalized.push_str(seg);
+            }
+        }
+        if normalized.is_empty() || normalized == vhost {
+            normalized.push('/');
+        }
+    }
+    truncate_str(&normalized, 64)
+}
+
+fn is_commit_sha(seg: &str) -> bool {
+    seg.len() == 40 && seg.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn split_ws_token(s: &str) -> Option<(&str, &str)> {
@@ -656,7 +1046,8 @@ fn normalize_vhost(raw: &str) -> String {
     lower
 }
 
-fn normalize_referer(raw: &str) -> String {
+/// Normalizes HTTP referer while preserving subreddit sections (`reddit.com/r/rust`).
+pub fn normalize_referer(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "-" {
         return "(direct)".to_string();
@@ -665,20 +1056,35 @@ fn normalize_referer(raw: &str) -> String {
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
         .unwrap_or(trimmed);
-    let host_port = without_scheme
-        .split(['/', '?', '#'])
+    let before_qf = without_scheme
+        .split(['?', '#'])
         .next()
         .unwrap_or(without_scheme);
-    let host = normalize_vhost(host_port);
+    let (host_port, rest_path) = match before_qf.find('/') {
+        Some(idx) => (&before_qf[..idx], &before_qf[idx..]),
+        None => (before_qf, ""),
+    };
+    let mut host = normalize_vhost(host_port);
     if host.is_empty() {
-        "(direct)".to_string()
-    } else {
-        host
+        return "(direct)".to_string();
     }
+    if let Some(stripped) = host.strip_prefix("www.") {
+        host = stripped.to_string();
+    }
+    if host == "old.reddit.com" || host == "new.reddit.com" || host == "m.reddit.com" {
+        host = "reddit.com".to_string();
+    }
+    if host == "reddit.com" {
+        let mut segs = rest_path.split('/').filter(|s| !s.is_empty());
+        if let (Some("r"), Some(sub)) = (segs.next(), segs.next()) {
+            return format!("reddit.com/r/{}", sub.to_ascii_lowercase());
+        }
+    }
+    host
 }
 
-fn classify_forge_route(vhost: &str, path: &str) -> Option<String> {
-    let sub = if vhost == "eureka.gamecult.org" {
+fn forge_subpath<'a>(vhost: &str, path: &'a str) -> Option<&'a str> {
+    if vhost == "eureka.gamecult.org" {
         if path == "/forge" {
             Some("/")
         } else {
@@ -688,7 +1094,11 @@ fn classify_forge_route(vhost: &str, path: &str) -> Option<String> {
         Some(path)
     } else {
         None
-    }?;
+    }
+}
+
+fn classify_forge_route(vhost: &str, path: &str) -> Option<String> {
+    let sub = forge_subpath(vhost, path)?;
     let mut segs = sub.split('/').filter(|s| !s.is_empty());
     let first = segs.next().unwrap_or("");
     let second = segs.next();
@@ -698,6 +1108,42 @@ fn classify_forge_route(vhost: &str, path: &str) -> Option<String> {
         (a, None) => format!("/forge/{a}"),
     };
     Some(route.chars().take(48).collect())
+}
+
+pub fn classify_forge_repo(vhost: &str, path: &str) -> Option<String> {
+    let sub = forge_subpath(vhost, path)?;
+    let mut segs = sub.split('/').filter(|s| !s.is_empty());
+    let org = segs.next()?;
+    let repo = segs.next()?;
+    const RESERVED: [&str; 12] = [
+        "api", "assets", "avatars", "user", "login", "explore", "org", "admin", "repo", "-",
+        "metrics", "swagger",
+    ];
+    if RESERVED.contains(&org.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    let clean_repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if clean_repo.is_empty() {
+        return None;
+    }
+    Some(format!("{org}/{clean_repo}"))
+}
+
+fn classify_forge_kind(path: &str, ua: &str) -> ForgeKind {
+    let lower_path = path.to_ascii_lowercase();
+    let lower_ua = ua.to_ascii_lowercase();
+    if lower_ua.starts_with("git/")
+        || lower_path.contains("/info/refs")
+        || lower_path.contains("/git-upload-pack")
+        || lower_path.contains("/git-receive-pack")
+        || lower_path.ends_with(".git")
+    {
+        ForgeKind::Git
+    } else if lower_path.starts_with("/forge/api/") || lower_path.starts_with("/api/") {
+        ForgeKind::Api
+    } else {
+        ForgeKind::Web
+    }
 }
 
 #[cfg(test)]
@@ -725,11 +1171,10 @@ mod tests {
         let log_path = dir.join("access.log");
         let geoip = GeoIpLookup::open(None, None);
 
-        // 1) Standard combined + leading-$host combined + IPv6 + /forge/ split + 3xx/4xx/5xx + "-" bytes + partial trailing line
         let line1 = "203.0.113.9 - - [28/Dec/2026:20:00:00 +0000] \"GET /index.html HTTP/1.1\" 200 512 \"https://example.org/foo\" \"Mozilla/5.0\"\n";
         let line2 = "eureka.gamecult.org 2001:db8::42 - - [28/Dec/2026:20:00:10 +0000] \"GET /forge/GameCult/Eve/pulls?state=open HTTP/2.0\" 301 - \"-\" \"git/2.43\"\n";
-        let line3 = "erycina.org 10.77.0.5 - - [28/Dec/2026:20:00:12 +0000] \"GET /missing HTTP/1.1\" 404 64 \"-\" \"curl\"\n";
-        let line4 = "erycina.org 192.168.1.9 - - [28/Dec/2026:20:00:14 +0000] \"POST /err HTTP/1.1\" 502 32 \"http://news.ycombinator.com/item\" \"curl\"\n";
+        let line3 = "erycina.org 10.77.0.5 - - [28/Dec/2026:20:00:12 +0000] \"GET /missing HTTP/1.1\" 404 64 \"-\" \"curl/8.5\"\n";
+        let line4 = "erycina.org 192.168.1.9 - - [28/Dec/2026:20:00:14 +0000] \"POST /err HTTP/1.1\" 502 32 \"http://news.ycombinator.com/item\" \"ClaudeBot/1.0\"\n";
         let partial = "erycina.org 10.77.0.5 - - [28/Dec/2026:20:00:20 +0000] \"GET /live";
 
         {
@@ -756,6 +1201,9 @@ mod tests {
             .timestamp();
         let sum = tailer.rings.summarize(TimeWindow::M5, now_s);
         assert_eq!(sum.total_requests, 4);
+        assert_eq!(sum.human_requests, 2);
+        assert_eq!(sum.bot_requests, 2);
+        assert_eq!(sum.unique_ips, 4);
         assert_eq!(sum.s2xx, 1);
         assert_eq!(sum.s3xx, 1);
         assert_eq!(sum.s4xx, 1);
@@ -763,11 +1211,15 @@ mod tests {
         assert_eq!(sum.bytes, 512 + 64 + 32);
         assert!((sum.req_per_sec - (4.0 / 300.0)).abs() < 1e-6);
         assert_eq!(sum.rpm_series.len(), 30);
+        assert_eq!(sum.human_rpm_series.len(), 30);
+        assert_eq!(sum.bot_rpm_series.len(), 30);
         assert_eq!(sum.forge_rpm_series.len(), 30);
         assert!(sum.rpm_series.iter().any(|&v| v == 18.0));
         assert!(sum.rpm_series.iter().any(|&v| v == 6.0));
         assert!(sum.forge_rpm_series.iter().any(|&v| v == 6.0));
         assert_eq!(sum.forge_total, 1);
+        assert_eq!(sum.forge_git, 1);
+        assert_eq!(sum.forge_repos[0].label, "GameCult/Eve");
         assert_eq!(sum.forge_routes[0].label, "/forge/GameCult/Eve");
         assert!(sum.vhosts.iter().any(|r| r.label == "(default)"));
         assert!(sum.vhosts.iter().any(|r| r.label == "eureka.gamecult.org"));
@@ -775,6 +1227,7 @@ mod tests {
         assert!(sum.referers.iter().any(|r| r.label == "(direct)" && r.value == "2"));
         assert!(sum.countries.iter().any(|r| r.label == "local" && r.value == "2"));
         assert!(sum.countries.iter().any(|r| r.label == "unknown" && r.value == "2"));
+        assert_eq!(sum.error_paths.len(), 2);
 
         // Finish partial line
         {
@@ -785,7 +1238,7 @@ mod tests {
         assert_eq!(read2, 1);
         assert_eq!(tailer.lines_parsed, 5);
 
-        // Simulate logrotate (rename old file + write new file at same path)
+        // Simulate logrotate
         let rotated_path = dir.join("access.log.1");
         std::fs::rename(&log_path, &rotated_path).unwrap();
         std::fs::write(
@@ -800,13 +1253,16 @@ mod tests {
         let sum2 = tailer.rings.summarize(TimeWindow::M5, now_s);
         assert_eq!(sum2.total_requests, 6, "rolling buckets must survive rotation");
 
-        // Simulate copytruncate (file becomes shorter than prior offset)
-        std::fs::write(&log_path, "a 1.2.3.4 - - [28/Dec/2026:20:00:29 +0000] \"GET /\" 200 1 \"-\" \"x\"\n").unwrap();
+        // Simulate copytruncate
+        std::fs::write(
+            &log_path,
+            "a 1.2.3.4 - - [28/Dec/2026:20:00:29 +0000] \"GET /\" 200 1 \"-\" \"x\"\n",
+        )
+        .unwrap();
         let read4 = tailer.poll().unwrap();
         assert_eq!(read4, 1);
         assert_eq!(tailer.lines_parsed, 7);
 
-        // Verify 1h & 24h summarization + downsample_rpm + 30-bucket 10s pruning
         let sum_1h = tailer.rings.summarize(TimeWindow::H1, now_s);
         assert_eq!(sum_1h.total_requests, 7);
         assert_eq!(sum_1h.rpm_series.len(), 48);
@@ -816,7 +1272,6 @@ mod tests {
         assert_eq!(sum_24h.rpm_series.len(), 48);
         assert!((sum_24h.req_per_sec - (7.0 / 86400.0)).abs() < 1e-6);
 
-        // Verify 64-key per-bucket map cap + get() on missing key + merge_into across 2 buckets
         let mut bucket = TrafficBucket::new(now_s);
         let mut bucket2 = TrafficBucket::new(now_s + 10);
         let base_ev = ParsedAccess {
@@ -825,12 +1280,17 @@ mod tests {
             ts_s: now_s,
             method: "GET".into(),
             path: "/".into(),
+            hit_path: "/".into(),
             status: 200,
             bytes: 10,
             referer: "(direct)".into(),
+            user_agent: "Mozilla/5.0".into(),
+            is_bot: false,
             country: "US".into(),
             asn: "AS1".into(),
             forge_route: None,
+            forge_repo: None,
+            forge_kind: None,
         };
         for i in 0..200 {
             let mut ev = base_ev.clone();
@@ -849,7 +1309,6 @@ mod tests {
         bucket2.vhosts.merge_into(&mut merged);
         assert_eq!(merged.get("host-0.example.org").copied(), Some(2));
 
-        // Verify 10s ring cap at 30 buckets
         let mut ring = TrafficRings::default();
         for i in 0..35 {
             let mut ev = base_ev.clone();
@@ -859,7 +1318,6 @@ mod tests {
         }
         assert_eq!(ring.buckets_10s.len(), 30);
 
-        // Verify is_local_ip & GeoIpLookup::lookup
         assert!(is_local_ip("127.0.0.1".parse().unwrap()));
         assert!(is_local_ip("10.77.0.1".parse().unwrap()));
         assert!(is_local_ip("::1".parse().unwrap()));
@@ -871,10 +1329,52 @@ mod tests {
     }
 
     #[test]
+    fn nginx_spike_bots_sha_and_subreddit_referer() {
+        let geoip = GeoIpLookup::open(None, None);
+        let sha_line = "eureka.gamecult.org 203.0.113.55 - - [28/Dec/2026:20:00:05 +0000] \"GET /forge/GameCult/Aetheria/src/commit/0123456789abcdef0123456789abcdef01234567?raw=1 HTTP/2.0\" 200 4096 \"https://www.reddit.com/r/rust/comments/abc123/foo\" \"ClaudeBot/1.0\"\n";
+        let ev = parse_nginx_line(sha_line, &geoip).expect("parse sha line");
+        assert!(ev.is_bot);
+        assert_eq!(ev.referer, "reddit.com/r/rust");
+        assert_eq!(ev.forge_repo.as_deref(), Some("GameCult/Aetheria"));
+        assert!(ev.hit_path.contains(":sha"));
+        assert!(!ev.hit_path.contains("0123456789abcdef"));
+
+        assert_eq!(
+            normalize_referer("https://old.reddit.com/r/GameDev/comments/xyz"),
+            "reddit.com/r/gamedev"
+        );
+        assert!(is_bot_ua("Mozilla/5.0 (compatible; GPTBot/1.2)"));
+        assert!(is_bot_ua("Bytespider"));
+        assert!(is_bot_ua("python-requests/2.31"));
+        assert!(is_bot_ua("Go-http-client/1.1"));
+        assert!(!is_bot_ua("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/132.0"));
+        assert!(!is_bot_ua("git/2.43.0"));
+
+        // Spike detection: flat baseline 30 rpm -> recent jump to 150 rpm => SPIKE
+        let mut series = vec![30.0; 22];
+        series.extend([120.0, 140.0, 150.0, 160.0, 155.0, 150.0, 150.0, 150.0]);
+        let (cur, peak, base, is_spike, label) = detect_spike(&series);
+        assert!(is_spike, "expected spike, got {label}");
+        assert!(label.starts_with("SPIKE +"));
+        assert!(cur > base * 3.0);
+        assert_eq!(peak, 160.0);
+
+        // Steady series -> not a spike
+        let steady = vec![42.0; 30];
+        let (_, _, _, s_flag, s_label) = detect_spike(&steady);
+        assert!(!s_flag);
+        assert_eq!(s_label, "steady");
+
+        // Share bar formatting
+        let bar = format_share_bar(50, 100);
+        assert!(bar.contains("████░░░░"));
+        assert!(bar.contains("50%"));
+    }
+
+    #[test]
     fn nginx_ipv6_vhost_slashless_referer_and_oversized_line() {
         let geoip = GeoIpLookup::open(None, None);
 
-        // 1) Bracketed IPv6 $host with and without port
         let ipv6_port = "[2001:db8::1]:443 203.0.113.10 - - [28/Dec/2026:20:00:00 +0000] \"GET / HTTP/1.1\" 200 128 \"https://example.com?a=1&secret=xyz\" \"curl\"";
         let ev1 = parse_nginx_line(ipv6_port, &geoip).expect("ipv6 with port");
         assert_eq!(ev1.vhost, "2001:db8::1");
@@ -890,9 +1390,6 @@ mod tests {
         assert_eq!(ev3.vhost, "erycina.org");
         assert_eq!(ev3.referer, "2001:db8::3");
 
-        // 2) >16 MiB single line without '\n' must advance offset instead of stalling forever
-        //    Wait: write a 17 MiB file, skip past STARTUP_TAIL_BYTES? Let's test incremental append
-        //    so poll() starts at offset 0 and hits the >16 MiB single-line branch!
         let dir = temp_dir("oversized");
         let log_path = dir.join("access.log");
         std::fs::write(&log_path, "").unwrap();
@@ -910,12 +1407,10 @@ mod tests {
             f.write_all(b"erycina.org 203.0.113.5 - - [28/Dec/2026:20:00:10 +0000] \"GET /ok HTTP/1.1\" 200 42 \"-\" \"curl\"\n").unwrap();
         }
 
-        // First poll reads 16 MiB with no '\n' -> skips ahead instead of stalling
         assert_eq!(tailer.poll().unwrap(), 0);
         assert_eq!(tailer.offset, MAX_READ_BYTES_PER_TICK);
         assert_eq!(tailer.lines_skipped, 1);
 
-        // Second poll discards the remaining 1 MiB oversized-line tail and parses the valid line
         assert_eq!(tailer.poll().unwrap(), 1);
         assert_eq!(tailer.lines_skipped, 1);
         assert_eq!(tailer.lines_parsed, 1);
