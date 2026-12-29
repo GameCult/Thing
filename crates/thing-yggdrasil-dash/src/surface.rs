@@ -524,7 +524,7 @@ fn titled_plot<Doc: thing_contract::DatabaseEntry>(
     });
 }
 
-fn kv_section<Doc: thing_contract::DatabaseEntry>(
+fn kv_section_inner<Doc: thing_contract::DatabaseEntry>(
     ui: &mut Ui<'_, DashCtx>,
     heading: &'static str,
     state: &StateHandle<Doc>,
@@ -547,6 +547,35 @@ fn kv_section<Doc: thing_contract::DatabaseEntry>(
             },
         );
     });
+}
+
+fn kv_section<Doc: thing_contract::DatabaseEntry>(
+    ui: &mut Ui<'_, DashCtx>,
+    heading: &'static str,
+    state: &StateHandle<Doc>,
+    field: FieldRef<Doc, Vec<KVRow>>,
+) {
+    kv_section_inner(ui, heading, state, field);
+}
+
+fn tight_kv_section<Doc: thing_contract::DatabaseEntry>(
+    ui: &mut Ui<'_, DashCtx>,
+    heading: &'static str,
+    state: &StateHandle<Doc>,
+    field: FieldRef<Doc, Vec<KVRow>>,
+) {
+    ui.column_styled(
+        BoxStyle {
+            gap: size2(px(0.0), px(1.5)),
+            shrink: 0.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        Paint::default(),
+        |ui| {
+            kv_section_inner(ui, heading, state, field);
+        },
+    );
 }
 
 fn status_section<Doc: thing_contract::DatabaseEntry>(
@@ -773,7 +802,8 @@ fn build_traffic_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<TrafficWidge
                 flex_line(ui, state.field(TrafficWidget::STATUS_SUMMARY), TextToken::Placeholder);
             });
             kpi_strip(ui, |ui| {
-                kpi_tile(ui, "Now / Peak", state.field(TrafficWidget::CURRENT_RPM_KPI));
+                kpi_tile(ui, "Rate", state.field(TrafficWidget::CURRENT_RPM_KPI));
+                kpi_tile(ui, "Peak", state.field(TrafficWidget::PEAK_RPM_KPI));
                 kpi_tile(ui, "Baseline", state.field(TrafficWidget::BASELINE_KPI));
                 kpi_tile(ui, "Human", state.field(TrafficWidget::HUMAN_PCT_KPI));
                 kpi_tile(ui, "Bot", state.field(TrafficWidget::BOT_PCT_KPI));
@@ -1011,21 +1041,30 @@ fn build_origins_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<OriginsWidge
 
         // Default 1x2 lives here!
         (1, rows) => {
-            hero_strip(ui, |ui| {
-                badge(ui, state.field(OriginsWidget::GEOIP_STATUS), slate());
-                flex_line(ui, state.field(OriginsWidget::UNIQUE_ORIGINS_KPI), TextToken::Text);
-            });
-            kpi_strip(ui, |ui| {
-                kpi_tile(ui, "Top Geo", state.field(OriginsWidget::TOP_COUNTRY_KPI));
-                kpi_tile(ui, "Cloud", state.field(OriginsWidget::CLOUD_SHARE_KPI));
-            });
-            let plot_h = if rows >= 3 { 64.0 } else { 42.0 };
-            plot_box(ui, state, OriginsWidget::COUNTRY_SERIES, PlotMark::Bar, plot_h);
-            kv_section(ui, "Countries", state, OriginsWidget::COUNTRIES);
-            kv_section(ui, "Referers", state, OriginsWidget::REFERERS);
-            if rows >= 3 {
-                kv_section(ui, "Top ASNs", state, OriginsWidget::ASNS);
-            }
+            ui.column_styled(
+                BoxStyle {
+                    gap: size2(px(0.0), px(3.0)),
+                    grow: 1.0,
+                    overflow: Overflow::Clip,
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    hero_strip(ui, |ui| {
+                        badge(ui, state.field(OriginsWidget::GEOIP_STATUS), slate());
+                        flex_line(ui, state.field(OriginsWidget::UNIQUE_ORIGINS_KPI), TextToken::Text);
+                    });
+                    kpi_strip(ui, |ui| {
+                        kpi_tile(ui, "Top Geo", state.field(OriginsWidget::TOP_COUNTRY_KPI));
+                        kpi_tile(ui, "Cloud", state.field(OriginsWidget::CLOUD_SHARE_KPI));
+                    });
+                    let plot_h = if rows >= 3 { 64.0 } else { 32.0 };
+                    plot_box(ui, state, OriginsWidget::COUNTRY_SERIES, PlotMark::Bar, plot_h);
+                    tight_kv_section(ui, "Countries", state, OriginsWidget::COUNTRIES);
+                    tight_kv_section(ui, "Referers", state, OriginsWidget::REFERERS);
+                    tight_kv_section(ui, "Top ASNs", state, OriginsWidget::ASNS);
+                },
+            );
         }
 
         (cols, rows) => {

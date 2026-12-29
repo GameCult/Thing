@@ -103,30 +103,55 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
 }
 
 #[cfg(target_os = "linux")]
+const MAX_SUBPROCESS_STDOUT_BYTES: u64 = 256 * 1024;
+
+#[cfg(target_os = "linux")]
 fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{program} spawn failed: {e}"))?;
+
+    let stdout_pipe = child.stdout.take();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let reader_handle = std::thread::Builder::new()
+        .name("ygg-run-bounded".to_string())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let _ = out.take(MAX_SUBPROCESS_STDOUT_BYTES).read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        })
+        .map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("{program} reader spawn failed: {e}")
+        })?;
+
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut stdout = String::new();
-                if let Some(mut out) = child.stdout.take() {
-                    let _ = out.read_to_string(&mut stdout);
-                }
+                let bytes = match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(b) => {
+                        let _ = reader_handle.join();
+                        b
+                    }
+                    Err(_) => Vec::new(),
+                };
                 if status.success() {
-                    return Ok(stdout);
+                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
                 }
                 return Err(format!("{program} exited {status}"));
             }
@@ -134,11 +159,21 @@ fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                        let _ = reader_handle.join();
+                    }
                     return Err(format!("{program} timed out"));
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(format!("{program} wait error: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    let _ = reader_handle.join();
+                }
+                return Err(format!("{program} wait error: {e}"));
+            }
         }
     }
 }
@@ -451,5 +486,42 @@ mod tests {
 
         assert_eq!(format_uptime(14.0 * 86400.0 + 6.0 * 3600.0), "14d 06h");
         assert!(format_gauge_bar(50.0).contains("█████░░░░░"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_bounded_drains_large_stdout_and_enforces_timeout() {
+        // 128 KiB stdout + noisy stderr must complete without pipe-buffer deadlock
+        let big = run_bounded(
+            "sh",
+            &[
+                "-c",
+                "head -c 131072 /dev/zero | tr '\\0' 'x'; head -c 131072 /dev/zero | tr '\\0' 'e' >&2",
+            ],
+            2000,
+        )
+        .expect("128 KiB stdout should not deadlock");
+        assert_eq!(big.len(), 131_072);
+
+        // Exceeding MAX_SUBPROCESS_STDOUT_BYTES (256 KiB) stays bounded
+        let capped = run_bounded(
+            "sh",
+            &["-c", "head -c 300000 /dev/zero | tr '\\0' 'a'"],
+            2000,
+        );
+        if let Ok(s) = capped {
+            assert!(s.len() <= MAX_SUBPROCESS_STDOUT_BYTES as usize);
+        }
+
+        // Timeout returns cleanly even if a sleeping grandchild inherits stdout
+        let started = std::time::Instant::now();
+        let err = run_bounded("sh", &["-c", "sleep 2 & sleep 2"], 100)
+            .expect_err("expected timeout");
+        assert!(err.contains("timed out"), "unexpected err: {err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "timeout wait hung for {:?}",
+            started.elapsed()
+        );
     }
 }

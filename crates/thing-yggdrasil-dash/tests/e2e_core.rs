@@ -123,25 +123,41 @@ fn find_button_cmd(node: &Node, label: &str) -> Option<CommandId> {
     }
 }
 
-fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<CommandId> {
+fn find_card_box<'a>(node: &'a Node, card_title: &str) -> Option<&'a Node> {
     match node {
         Node::Box(b) => {
             if b.style.grid_column_span.get() > 0
                 && b.style.grid_row_span.get() > 0
                 && contains_literal(node, card_title)
             {
-                return find_button_cmd(node, label);
+                return Some(node);
             }
             b.children
                 .iter()
-                .find_map(|c| find_card_button_cmd(c, card_title, label))
+                .find_map(|c| find_card_box(c, card_title))
         }
         Node::Overlay(o) => o
             .children
             .iter()
-            .find_map(|c| find_card_button_cmd(c, card_title, label)),
+            .find_map(|c| find_card_box(c, card_title)),
         _ => None,
     }
+}
+
+fn find_literal_id(node: &Node, text: &str) -> Option<NodeId> {
+    match node {
+        Node::Text(t) => matches!(&t.content, TextSource::Literal(l) if l.value == text)
+            .then(|| t.common.id.clone()),
+        Node::Box(b) => b.children.iter().find_map(|c| find_literal_id(c, text)),
+        Node::Button(b) => b.content.iter().find_map(|c| find_literal_id(c, text)),
+        Node::Repeat(r) => find_literal_id(&r.template, text),
+        Node::Overlay(o) => o.children.iter().find_map(|c| find_literal_id(c, text)),
+        _ => None,
+    }
+}
+
+fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<CommandId> {
+    find_card_box(node, card_title).and_then(|card| find_button_cmd(card, label))
 }
 
 fn invoke_card_button(
@@ -272,13 +288,14 @@ fn assert_clean_frame(
     }
 }
 
-/// Checks zero text overlap across all visible clipped text runs inside every rendered bento card.
+/// Checks zero text overlap across all visible clipped text runs inside the header bar and
+/// every rendered bento card, using each run's actual font size.
 fn assert_zero_text_overlap(
     out: &thing_core::FrameOutput,
     viewport: (f32, f32),
     require_within_viewport_y: bool,
     label: &str,
-) -> Vec<thing_core::layout::Rect> {
+) -> (Vec<thing_core::layout::Rect>, Vec<(f32, f32, f32, f32)>) {
     assert!(
         out.diagnostics.is_empty(),
         "{label} diagnostics at {viewport:?}: {:?}",
@@ -286,9 +303,10 @@ fn assert_zero_text_overlap(
     );
     assert!(balanced(&out.commands), "{label} unbalanced clips at {viewport:?}");
 
+    let mut header_rects = Vec::new();
     let mut card_rects = Vec::new();
     let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
-    let mut text_runs: Vec<(f32, f32, f32)> = Vec::new();
+    let mut text_runs: Vec<(f32, f32, f32, f32)> = Vec::new();
     for cmd in &out.commands {
         match cmd {
             RenderCommand::ClipPush { rect, .. } => {
@@ -321,21 +339,24 @@ fn assert_zero_text_overlap(
                         );
                     }
                     card_rects.push(*rect);
+                } else if rect.y <= 20.0 && rect.w >= viewport.0 * 0.5 && rect.h >= 24.0 {
+                    header_rects.push(*rect);
                 }
             }
             RenderCommand::Text { origin, run, .. } => {
-                let width = match run {
+                let (width, font_size) = match run {
                     thing_core::layout::Run::Glyphs { size, glyphs, .. } => {
-                        glyphs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5
+                        let w = glyphs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
+                        (w, *size)
                     }
                     thing_core::layout::Run::Cells { text, .. } => {
-                        text.as_str().chars().count() as f32 * 8.0
+                        (text.as_str().chars().count() as f32 * 8.0, 12.0)
                     }
                 };
                 let mut x0 = origin.0;
                 let mut x1 = origin.0 + width.max(4.0);
                 let y0 = origin.1;
-                let y1 = origin.1 + 12.0;
+                let y1 = origin.1 + font_size;
                 if let Some(active_clip) = clip_stack.last() {
                     if active_clip.w <= 0.0
                         || active_clip.h <= 0.0
@@ -352,41 +373,54 @@ fn assert_zero_text_overlap(
                         continue;
                     }
                 }
-                text_runs.push((x0, x1, y0));
+                text_runs.push((x0, x1, y0, font_size));
             }
             _ => {}
         }
     }
 
-    for (card_idx, card) in card_rects.iter().enumerate() {
-        let mut inside: Vec<(f32, f32, f32)> = text_runs
+    assert!(
+        !header_rects.is_empty(),
+        "{label}: expected top header bar StrokeRect at {viewport:?}"
+    );
+
+    let panels: Vec<(&str, usize, thing_core::layout::Rect)> = header_rects
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ("header", i, *r))
+        .chain(card_rects.iter().enumerate().map(|(i, r)| ("card", i, *r)))
+        .collect();
+
+    for (kind, idx, panel) in panels {
+        let mut inside: Vec<(f32, f32, f32, f32)> = text_runs
             .iter()
             .copied()
-            .filter(|&(x0, _, y)| {
-                x0 >= card.x - 0.5
-                    && x0 <= card.x + card.w + 0.5
-                    && y >= card.y - 0.5
-                    && y <= card.y + card.h + 0.5
+            .filter(|&(x0, _, y, _)| {
+                x0 >= panel.x - 0.5
+                    && x0 <= panel.x + panel.w + 0.5
+                    && y >= panel.y - 0.5
+                    && y <= panel.y + panel.h + 0.5
             })
             .collect();
         inside.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.total_cmp(&b.0)));
 
         for i in 0..inside.len() {
             for j in (i + 1)..inside.len() {
-                let (ax0, ax1, ay) = inside[i];
-                let (bx0, bx1, by) = inside[j];
+                let (ax0, ax1, ay, asize) = inside[i];
+                let (bx0, bx1, by, bsize) = inside[j];
                 let overlap_x = ax0 < bx1 - 0.5 && bx0 < ax1 - 0.5;
+                let min_sep = asize.min(bsize) * 0.85;
                 if overlap_x {
                     assert!(
-                        by >= ay + 12.0,
-                        "{label}: vertical text overlap in card #{card_idx} ({card:?}) at {viewport:?}: runA=({ax0:.1}..{ax1:.1}, y={ay:.1}) vs runB=({bx0:.1}..{bx1:.1}, y={by:.1})"
+                        by >= ay + min_sep,
+                        "{label}: vertical text overlap in {kind} #{idx} ({panel:?}) at {viewport:?}: runA=({ax0:.1}..{ax1:.1}, y={ay:.1}, size={asize:.1}) vs runB=({bx0:.1}..{bx1:.1}, y={by:.1}, size={bsize:.1}, min_sep={min_sep:.1})"
                     );
                 }
             }
         }
     }
 
-    card_rects
+    (card_rects, text_runs)
 }
 
 #[test]
@@ -504,6 +538,17 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
         .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
         .expect("register bundled font");
 
+    let origins_card = find_card_box(&provider.surface_document().root, WidgetId::Origins.title())
+        .expect("Origins card in surface");
+    let origins_card_id = match origins_card {
+        Node::Box(b) => b.common.id.clone(),
+        _ => unreachable!(),
+    };
+    let origins_referers_id =
+        find_literal_id(origins_card, "Referers").expect("Referers heading in Origins");
+    let origins_asns_id =
+        find_literal_id(origins_card, "Top ASNs").expect("Top ASNs heading in Origins");
+
     for vp in [(1280.0_f32, 760.0_f32), (1920.0_f32, 1080.0_f32)] {
         let laid = thing_core::layout::layout(
             &bound,
@@ -526,6 +571,30 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
         let root_node = &laid.nodes[0];
         assert_eq!(root_node.max_scroll, None, "outer root must not scroll at {vp:?}");
 
+        let origins_laid = laid
+            .nodes
+            .iter()
+            .find(|n| n.id == origins_card_id)
+            .expect("Origins laid node");
+        let origins_clip = origins_laid.clip.unwrap_or(origins_laid.rect);
+        for (heading_name, heading_id) in [
+            ("Referers", &origins_referers_id),
+            ("Top ASNs", &origins_asns_id),
+        ] {
+            let h_node = laid
+                .nodes
+                .iter()
+                .find(|n| &n.id == heading_id)
+                .unwrap_or_else(|| panic!("missing laid node for {heading_name}"));
+            assert!(
+                h_node.rect.h > 0.0
+                    && h_node.rect.y >= origins_clip.y - 0.5
+                    && h_node.rect.y + h_node.rect.h <= origins_clip.y + origins_clip.h + 0.5,
+                "Origins (1x2) clipped {heading_name:?} ({:?}) against clip ({origins_clip:?}) at {vp:?}",
+                h_node.rect
+            );
+        }
+
         let out = core.frame(
             FrameInput {
                 now: Timestamp(1_735_416_000_000),
@@ -538,8 +607,18 @@ fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
                 ids: &mut ids,
             },
         );
-        let card_rects = assert_zero_text_overlap(&out, vp, true, "default-4x3");
+        let (card_rects, visible_runs) = assert_zero_text_overlap(&out, vp, true, "default-4x3");
         assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
+
+        // Confirm Origins (1x2) Referers heading was actually emitted as a non-clipped Text run
+        let ref_laid = laid.nodes.iter().find(|n| n.id == origins_referers_id).unwrap();
+        assert!(
+            visible_runs.iter().any(|&(x0, _, y0, _)| {
+                (x0 - ref_laid.rect.x).abs() <= 1.0 && (y0 - ref_laid.rect.y).abs() <= 1.0
+            }),
+            "Origins (1x2) Referers heading at {:?} not found in visible RenderCommand::Text runs at {vp:?}",
+            ref_laid.rect
+        );
     }
 }
 
@@ -611,7 +690,12 @@ fn e2e_pixel_measure_monster_3x3_and_2x4_zero_overlap() {
     );
 
     // Assert zero diagnostics, balanced clips, and ZERO text overlap on monster layouts!
-    for vp in [(1280.0_f32, 760.0_f32), (1920.0_f32, 1080.0_f32)] {
+    // Include a tall (1920x1800) viewport so all 6 cards including 3x3 and 2x4 render unclipped.
+    for (vp, require_all_6) in [
+        ((1280.0_f32, 760.0_f32), false),
+        ((1920.0_f32, 1080.0_f32), false),
+        ((1920.0_f32, 1800.0_f32), true),
+    ] {
         let out = core.frame(
             FrameInput {
                 now: Timestamp(1_735_416_000_000),
@@ -624,11 +708,20 @@ fn e2e_pixel_measure_monster_3x3_and_2x4_zero_overlap() {
                 ids: &mut ids,
             },
         );
-        let cards = assert_zero_text_overlap(&out, vp, false, "monster-3x3-2x4");
-        assert!(
-            cards.len() >= 3,
-            "expected multiple monster bento cards rendered at {vp:?}, got {}",
-            cards.len()
-        );
+        let (cards, _) = assert_zero_text_overlap(&out, vp, require_all_6, "monster-3x3-2x4");
+        if require_all_6 {
+            assert_eq!(
+                cards.len(),
+                6,
+                "expected all 6 monster bento cards rendered unclipped at {vp:?}, got {}",
+                cards.len()
+            );
+        } else {
+            assert!(
+                cards.len() >= 3,
+                "expected multiple monster bento cards rendered at {vp:?}, got {}",
+                cards.len()
+            );
+        }
     }
 }

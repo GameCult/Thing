@@ -455,6 +455,32 @@ impl TrafficRings {
     }
 }
 
+/// Pre-computed per-window traffic summaries so `TelemetrySource` never clones `TrafficRings`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowSummaries {
+    pub m5: WindowTrafficSummary,
+    pub h1: WindowTrafficSummary,
+    pub h24: WindowTrafficSummary,
+}
+
+impl WindowSummaries {
+    pub fn from_rings(rings: &TrafficRings, now_s: i64) -> Self {
+        Self {
+            m5: rings.summarize(TimeWindow::M5, now_s),
+            h1: rings.summarize(TimeWindow::H1, now_s),
+            h24: rings.summarize(TimeWindow::H24, now_s),
+        }
+    }
+
+    pub fn get(&self, window: TimeWindow) -> &WindowTrafficSummary {
+        match window {
+            TimeWindow::M5 => &self.m5,
+            TimeWindow::H1 => &self.h1,
+            TimeWindow::H24 => &self.h24,
+        }
+    }
+}
+
 #[derive(Default)]
 struct MapAccumulator {
     ips: HashSet<u64>,
@@ -563,38 +589,28 @@ pub fn detect_spike(series: &[f64]) -> (f64, f64, f64, bool, String) {
     let recent_n = 3.min(n);
     let recent_avg =
         series[n - recent_n..].iter().sum::<f64>() / (recent_n as f64);
-    let tail_peak = series[split..].iter().copied().fold(0.0_f64, f64::max);
-    let current = recent_avg.max(tail_peak * 0.75);
 
     let baseline = if split > 0 {
         let base_slice = &series[..split];
-        let nonzero: Vec<f64> = base_slice.iter().copied().filter(|&v| v > 0.0).collect();
-        if nonzero.len() >= 3 {
-            base_slice.iter().sum::<f64>() / (base_slice.len() as f64)
-        } else if !nonzero.is_empty() {
-            nonzero.iter().sum::<f64>() / (nonzero.len() as f64)
-        } else {
-            0.0
-        }
+        base_slice.iter().sum::<f64>() / (base_slice.len() as f64)
     } else {
-        current
+        recent_avg
     };
 
-    let is_spike = (current >= 18.0 || tail_peak >= 24.0)
-        && ((baseline >= 1.0 && current >= baseline * 1.75)
-            || (baseline < 1.0 && current >= 30.0));
+    // Smooth noise floor so sparse baseline buckets never suffer a cliff drop and
+    // spike status is evaluated directly against the displayed `recent_avg`.
+    let effective_baseline = baseline.max(0.5);
+    let is_spike = recent_avg >= 24.0 && recent_avg >= effective_baseline * 1.75;
 
-    let pct_delta = if baseline >= 1.0 {
-        (((current - baseline) / baseline) * 100.0).round() as i64
-    } else if current > 0.0 {
-        100
+    let pct_delta = if recent_avg > 0.0 {
+        (((recent_avg - effective_baseline) / effective_baseline) * 100.0).round() as i64
     } else {
         0
     };
 
     let label = if is_spike {
         format!("SPIKE +{}%", pct_delta.max(75))
-    } else if baseline >= 1.0 && current >= baseline * 1.25 && current >= 6.0 {
+    } else if recent_avg >= 12.0 && recent_avg >= effective_baseline * 1.25 {
         format!("rising +{}%", pct_delta.max(25))
     } else {
         "steady".to_string()
@@ -1033,17 +1049,22 @@ fn parse_quoted(s: &str) -> Option<(&str, &str)> {
 
 fn normalize_vhost(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
-    if let Some(after_open) = lower.strip_prefix('[') {
+    let normalized = if let Some(after_open) = lower.strip_prefix('[') {
         if let Some(close) = after_open.find(']') {
-            return after_open[..close].to_string();
+            &after_open[..close]
+        } else {
+            lower.as_str()
         }
-    }
-    if let Some((host, port)) = lower.rsplit_once(':') {
+    } else if let Some((host, port)) = lower.rsplit_once(':') {
         if !host.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            return host.to_string();
+            host
+        } else {
+            lower.as_str()
         }
-    }
-    lower
+    } else {
+        lower.as_str()
+    };
+    truncate_str(normalized, 64)
 }
 
 /// Normalizes HTTP referer while preserving subreddit sections (`reddit.com/r/rust`).
@@ -1077,21 +1098,23 @@ pub fn normalize_referer(raw: &str) -> String {
     if host == "reddit.com" {
         let mut segs = rest_path.split('/').filter(|s| !s.is_empty());
         if let (Some("r"), Some(sub)) = (segs.next(), segs.next()) {
-            return format!("reddit.com/r/{}", sub.to_ascii_lowercase());
+            return truncate_str(&format!("reddit.com/r/{}", sub.to_ascii_lowercase()), 64);
         }
     }
-    host
+    truncate_str(&host, 64)
 }
 
 fn forge_subpath<'a>(vhost: &str, path: &'a str) -> Option<&'a str> {
-    if vhost == "eureka.gamecult.org" {
+    if vhost == "eureka.gamecult.org" || vhost == "forge.gamecult.org" || vhost == "(default)" {
         if path == "/forge" {
             Some("/")
+        } else if let Some(sub) = path.strip_prefix("/forge/") {
+            Some(sub)
+        } else if vhost == "forge.gamecult.org" {
+            Some(path)
         } else {
-            path.strip_prefix("/forge")
+            None
         }
-    } else if vhost == "forge.gamecult.org" {
-        Some(path)
     } else {
         None
     }
@@ -1126,7 +1149,7 @@ pub fn classify_forge_repo(vhost: &str, path: &str) -> Option<String> {
     if clean_repo.is_empty() {
         return None;
     }
-    Some(format!("{org}/{clean_repo}"))
+    Some(truncate_str(&format!("{org}/{clean_repo}"), 64))
 }
 
 fn classify_forge_kind(path: &str, ua: &str) -> ForgeKind {
@@ -1416,5 +1439,72 @@ mod tests {
         assert_eq!(tailer.lines_parsed, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_combined_forge_traffic_and_segment_boundaries() {
+        let geoip = GeoIpLookup::open(None, None);
+        let live_combined = r#"47.82.14.96 - - [29/Dec/2026:02:21:10 +0000] "GET /forge/GameCult/Aetheria/src/commit/78c6c78e60e896ce46bce1a2f8e2f2ebddef4edc/tests/Aetheria.Shared.Tests/ShipFixture.cs HTTP/1.1" 200 15907 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36""#;
+        let ev = parse_nginx_line(live_combined, &geoip).expect("parse live combined line");
+        assert_eq!(ev.vhost, "(default)");
+        assert_eq!(ev.forge_route.as_deref(), Some("/forge/GameCult/Aetheria"));
+        assert_eq!(ev.forge_repo.as_deref(), Some("GameCult/Aetheria"));
+        assert_eq!(ev.forge_kind, Some(ForgeKind::Web));
+        assert!(ev.hit_path.contains(":sha"));
+
+        let root_forge = r#"47.82.14.96 - - [29/Dec/2026:02:21:10 +0000] "GET /forge HTTP/1.1" 200 1024 "-" "Mozilla/5.0""#;
+        let ev_root = parse_nginx_line(root_forge, &geoip).expect("parse /forge");
+        assert_eq!(ev_root.forge_route.as_deref(), Some("/forge/"));
+        assert_eq!(ev_root.forge_repo, None);
+
+        // Negative boundary checks: /forged and /forge-docs must NOT match as Forge traffic
+        for vhost in ["(default)", "eureka.gamecult.org"] {
+            for bad_path in ["/forged", "/forged/repo", "/forge-docs", "/forge-docs/intro"] {
+                assert_eq!(forge_subpath(vhost, bad_path), None, "{vhost} {bad_path}");
+                assert_eq!(classify_forge_route(vhost, bad_path), None);
+                assert_eq!(classify_forge_repo(vhost, bad_path), None);
+            }
+        }
+        assert_eq!(forge_subpath("forge.gamecult.org", "/GameCult/Thing"), Some("/GameCult/Thing"));
+    }
+
+    #[test]
+    fn unbounded_key_inputs_truncated_to_64_chars() {
+        let big_seg = "x".repeat(10 * 1024);
+        let vhost = normalize_vhost(&format!("{big_seg}.example.org:443"));
+        assert!(vhost.chars().count() <= 64, "vhost len={}", vhost.chars().count());
+
+        let ref_host = normalize_referer(&format!("https://{big_seg}.example.org/path?q=1"));
+        assert!(ref_host.chars().count() <= 64, "ref_host len={}", ref_host.chars().count());
+
+        let ref_sub = normalize_referer(&format!("https://www.reddit.com/r/{big_seg}/comments/1"));
+        assert!(ref_sub.chars().count() <= 64, "ref_sub len={}", ref_sub.chars().count());
+
+        let repo = classify_forge_repo("eureka.gamecult.org", &format!("/forge/{big_seg}/{big_seg}"))
+            .expect("repo classified");
+        assert!(repo.chars().count() <= 64, "repo len={}", repo.chars().count());
+    }
+
+    #[test]
+    fn detect_spike_smooth_baseline_and_consistent_current_rpm() {
+        // Adding a 3rd nonzero bucket to baseline must never drop baseline by 7x.
+        let mut s2 = vec![0.0; 22];
+        s2[0] = 6.0;
+        s2[5] = 6.0;
+        s2.extend([12.0; 8]);
+        let (_, _, base2, _, _) = detect_spike(&s2);
+
+        let mut s3 = s2.clone();
+        s3[10] = 6.0;
+        let (_, _, base3, _, _) = detect_spike(&s3);
+        assert!(base3 >= base2, "adding 3rd nonzero bucket dropped baseline {base2} -> {base3}");
+
+        // Earlier tail burst followed by 3 zero buckets: current_rpm is 0/m so is_spike must be false.
+        let mut stale_burst = vec![6.0; 22];
+        stale_burst.extend([60.0, 60.0, 60.0, 60.0, 60.0, 0.0, 0.0, 0.0]);
+        let (cur, _, _, is_spike, label) = detect_spike(&stale_burst);
+        assert_eq!(cur, 0.0);
+        assert!(!is_spike, "0/m must never sit next to SPIKE badge (got {label})");
+        assert_eq!(label, "steady");
     }
 }

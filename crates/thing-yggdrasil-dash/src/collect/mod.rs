@@ -22,10 +22,10 @@ use chrono::Utc;
 use crate::collect::cultcache::{CultCacheReadout, MindTraceEntry, read_cultcache_snapshots};
 use crate::collect::demo::DemoGenerator;
 use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
-use crate::collect::nginx::{GeoIpLookup, NginxTailer, TrafficRings};
+use crate::collect::nginx::{GeoIpLookup, NginxTailer, WindowSummaries};
 use crate::collect::systemd::{FORGE_RUNNER_UNIT, HostAndUnitsSnapshot, collect_host_and_units};
 use crate::model::{
-    BadgeRow, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
+    BadgeRow, CardSpan, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
     HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget, StatusRow,
     TimeWindow, TrafficWidget, WidgetId,
 };
@@ -49,7 +49,7 @@ pub struct CollectorConfig {
 pub struct TelemetrySource {
     pub mode_label: String,
     pub observed_at_s: i64,
-    pub rings: TrafficRings,
+    pub traffic: WindowSummaries,
     pub traffic_status: String,
     pub geoip_status: String,
     pub forge_status: String,
@@ -86,7 +86,7 @@ pub struct TelemetrySource {
 
 impl TelemetrySource {
     pub fn project(&self, window: TimeWindow, layout: &LayoutState) -> DashboardSnapshot {
-        let sum = self.rings.summarize(window, self.observed_at_s);
+        let sum = self.traffic.get(window);
 
         // --- 1. Website Traffic ---
         let pct_of = |n: u64, denom: u64| -> f64 {
@@ -278,6 +278,13 @@ impl TelemetrySource {
             Vec::new()
         };
 
+        let origins_span = layout.span(WidgetId::Origins);
+        let (countries_cap, referers_cap, asns_cap) = if origins_span == CardSpan::S1X2 {
+            (4, 3, 3)
+        } else {
+            (8, 8, 8)
+        };
+
         let hidden_widgets = layout.hidden_rows();
         let meta_summary = format!(
             "{}/{} cards · {} collectors",
@@ -298,7 +305,7 @@ impl TelemetrySource {
             traffic: TrafficWidget {
                 headline: traffic_headline,
                 status: self.traffic_status.clone(),
-                spike_label: sum.spike_label,
+                spike_label: sum.spike_label.clone(),
                 is_spike: sum.is_spike,
                 current_rpm_kpi,
                 peak_rpm_kpi,
@@ -311,13 +318,13 @@ impl TelemetrySource {
                 status_summary,
                 top_hit_callout,
                 top_ref_callout,
-                rpm_series: sum.rpm_series,
-                human_rpm_series: sum.human_rpm_series,
-                bot_rpm_series: sum.bot_rpm_series,
-                top_paths: sum.top_paths,
-                top_referers: sum.top_referers,
-                vhosts: sum.vhosts,
-                error_paths: sum.error_paths,
+                rpm_series: sum.rpm_series.clone(),
+                human_rpm_series: sum.human_rpm_series.clone(),
+                bot_rpm_series: sum.bot_rpm_series.clone(),
+                top_paths: sum.top_paths.clone(),
+                top_referers: sum.top_referers.clone(),
+                vhosts: sum.vhosts.clone(),
+                error_paths: sum.error_paths.clone(),
                 spike_badges,
             },
             origins: OriginsWidget {
@@ -327,10 +334,10 @@ impl TelemetrySource {
                 top_referer_kpi,
                 cloud_share_kpi,
                 unique_origins_kpi,
-                country_series: sum.country_series,
-                countries: sum.countries_bars,
-                referers: sum.referers_bars,
-                asns: sum.asns_bars,
+                country_series: sum.country_series.clone(),
+                countries: sum.countries_bars.iter().take(countries_cap).cloned().collect(),
+                referers: sum.referers_bars.iter().take(referers_cap).cloned().collect(),
+                asns: sum.asns_bars.iter().take(asns_cap).cloned().collect(),
             },
             forge: ForgeWidget {
                 headline: forge_headline,
@@ -342,10 +349,10 @@ impl TelemetrySource {
                 runner_kpi,
                 is_scraper_heavy,
                 top_repo_callout,
-                rpm_series: sum.forge_rpm_series,
-                bot_rpm_series: sum.forge_bot_rpm_series,
-                top_repos: sum.forge_repos,
-                routes: sum.forge_routes,
+                rpm_series: sum.forge_rpm_series.clone(),
+                bot_rpm_series: sum.forge_bot_rpm_series.clone(),
+                top_repos: sum.forge_repos.clone(),
+                routes: sum.forge_routes.clone(),
                 checks: self.forge_checks.clone(),
                 scraper_badges,
             },
@@ -419,11 +426,16 @@ fn build_mind_projection(
     let huginn_up = huginn_units.iter().filter(|u| u.status == "active").count();
     let huginn_kpi = format!("{}/{} up", huginn_up, huginn_units.len());
 
-    // Build ordered list of Mind names (canonical 8 + any extras seen in heartbeat traces).
+    // Build ordered list of Mind names (canonical 8 + any extras seen in heartbeat traces or failed units).
     let mut ordered_names: Vec<String> = CANONICAL_MINDS.iter().map(|s| (*s).to_string()).collect();
     for t in traces {
         if !ordered_names.iter().any(|n| n == &t.instance) {
             ordered_names.push(t.instance.clone());
+        }
+    }
+    for inst in failed_by_mind.keys() {
+        if !ordered_names.iter().any(|n| n == inst) {
+            ordered_names.push(inst.clone());
         }
     }
 
@@ -750,7 +762,7 @@ impl LiveCollector {
         TelemetrySource {
             mode_label: "LIVE".to_string(),
             observed_at_s: now_s,
-            rings: self.nginx.rings.clone(),
+            traffic: WindowSummaries::from_rings(&self.nginx.rings, now_s),
             traffic_status: nginx_st,
             geoip_status: self.nginx.geoip_status().to_string(),
             forge_status: http_st.clone(),
@@ -950,5 +962,26 @@ mod tests {
         let eureka_row = widget.minds.iter().find(|m| m.name == "eureka").unwrap();
         assert_eq!(eureka_row.state, "BUSY");
         assert_eq!(eureka_row.activity, "triaging PR");
+    }
+
+    #[test]
+    fn non_canonical_failed_mind_unit_appears_in_minds_rows() {
+        let failed = vec![StatusRow {
+            key: "failed-mind-face@sentinel".to_string(),
+            name: "mind-face@sentinel".to_string(),
+            status: "failed".to_string(),
+            detail: "failed · exit-code".to_string(),
+        }];
+        let widget = build_mind_projection(&[], &[], &[], &failed, "headline", "hb", "qdrant");
+        assert!(widget.has_alert);
+        assert!(widget.alert_badges.iter().any(|b| b.text.contains("mind-face@sentinel")));
+        let sentinel = widget
+            .minds
+            .iter()
+            .find(|m| m.name == "sentinel")
+            .expect("non-canonical failed unit must appear in minds rows");
+        assert_eq!(sentinel.state, "FAILED");
+        assert_eq!(sentinel.timing, "ALERT");
+        assert!(sentinel.activity.contains("mind-face@sentinel"));
     }
 }

@@ -10,7 +10,8 @@ use crate::collect::TelemetrySource;
 use crate::collect::cultcache::MindTraceEntry;
 use crate::collect::http::format_capacity_bar;
 use crate::collect::nginx::{
-    ForgeKind, ParsedAccess, TrafficRings, classify_forge_repo, is_bot_ua, normalize_hit_path,
+    ForgeKind, ParsedAccess, TrafficRings, WindowSummaries, classify_forge_repo, is_bot_ua,
+    normalize_hit_path,
 };
 use crate::collect::systemd::{FORGE_RUNNER_UNIT, MIND_AND_FACE_UNITS, format_gauge_bar};
 use crate::model::{GameServerRow, StatusRow};
@@ -313,7 +314,7 @@ impl DemoGenerator {
         TelemetrySource {
             mode_label: "DEMO".to_string(),
             observed_at_s: now_s,
-            rings: self.rings.clone(),
+            traffic: WindowSummaries::from_rings(&self.rings, now_s),
             traffic_status: "demo".to_string(),
             geoip_status: "demo".to_string(),
             forge_status: "demo".to_string(),
