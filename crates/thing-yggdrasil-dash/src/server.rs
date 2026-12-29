@@ -24,7 +24,7 @@ use crate::provider::DashboardProvider;
 const MAX_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
-const WS_POLL_TIMEOUT: Duration = Duration::from_millis(75);
+const WS_POLL_TIMEOUT: Duration = Duration::from_millis(15);
 const CLIENT_QUEUE_CAP: usize = 64;
 
 static EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");

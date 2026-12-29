@@ -62,6 +62,44 @@ fn merge_demo_followup(first: NativeFrame, updated: NativeFrame) -> NativeFrame 
     merged
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_cursor_move(
+    logical: (f32, f32),
+    viewport: (f32, f32),
+    widget_mode: bool,
+    primary_pressed: bool,
+    modifiers: thing_core::input::Modifiers,
+    cursor_logical: &mut Option<(f32, f32)>,
+    widget_chrome: &mut WidgetChromeInteraction,
+    last_hints: &mut HostHints,
+    host: &mut NativeHost,
+    dirty: &mut bool,
+) -> HostHints {
+    *cursor_logical = Some(logical);
+    let over_chrome = if widget_mode {
+        let (changed, hovered) = widget_chrome.on_pointer_move(logical, viewport);
+        if changed {
+            *dirty = true;
+        }
+        hovered.is_some()
+    } else {
+        false
+    };
+    let hints = if over_chrome {
+        *last_hints
+    } else {
+        let hints = host.host_hints(Some(logical));
+        *last_hints = hints;
+        hints
+    };
+    if primary_pressed {
+        let at = if over_chrome { (-1.0, -1.0) } else { logical };
+        host.push_event(InputEvent::PointerMove { at, modifiers });
+        *dirty = true;
+    }
+    hints
+}
+
 pub fn run(opts: CliOptions) -> Result<()> {
     let event_loop = EventLoop::<NativeEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
@@ -154,6 +192,8 @@ struct NativeApp {
     decorated: bool,
     always_on_top: bool,
     widget_chrome: WidgetChromeInteraction,
+    primary_pressed: bool,
+    last_cursor: Option<winit::window::CursorIcon>,
     ime_allowed: bool,
     last_hints: HostHints,
     is_confirming: bool,
@@ -181,6 +221,8 @@ impl NativeApp {
             decorated,
             always_on_top,
             widget_chrome: WidgetChromeInteraction::default(),
+            primary_pressed: false,
+            last_cursor: None,
             ime_allowed: false,
             last_hints: HostHints::default(),
             is_confirming: false,
@@ -193,6 +235,7 @@ impl NativeApp {
     fn reset_session_state(&mut self) {
         self.host.reset_store();
         self.is_confirming = false;
+        self.primary_pressed = false;
         self.next_wake = None;
         self.last_hints = HostHints::default();
         if self.ime_allowed {
@@ -217,29 +260,34 @@ impl NativeApp {
         )
     }
 
-    fn update_cursor(&self, window: &Window, hints: HostHints) {
-        let size = self.logical_size(window);
+    fn desired_cursor(&self, size: (f32, f32), hints: HostHints) -> winit::window::CursorIcon {
         if self.opts.widget {
             if let Some(pos) = self.cursor_logical {
                 if let Some(dir) = widget_resize_direction(pos, size) {
-                    window.set_cursor(resize_direction_to_cursor(dir));
-                    return;
+                    return resize_direction_to_cursor(dir);
                 }
                 if widget_chrome_hit_test(pos, size).is_some() {
-                    window.set_cursor(winit::window::CursorIcon::Pointer);
-                    return;
+                    return winit::window::CursorIcon::Pointer;
                 }
             }
         }
         if self.is_confirming {
             if let Some(pos) = self.cursor_logical {
                 if confirm_bar_contains(pos, size) {
-                    window.set_cursor(winit::window::CursorIcon::Default);
-                    return;
+                    return winit::window::CursorIcon::Default;
                 }
             }
         }
-        window.set_cursor(cursor_shape_to_winit(hints.cursor_shape));
+        cursor_shape_to_winit(hints.cursor_shape)
+    }
+
+    fn update_cursor(&mut self, window: &Window, hints: HostHints) {
+        let size = self.logical_size(window);
+        let icon = self.desired_cursor(size, hints);
+        if self.last_cursor != Some(icon) {
+            self.last_cursor = Some(icon);
+            window.set_cursor(icon);
+        }
     }
 
     fn init_session(&mut self) -> Result<()> {
@@ -382,6 +430,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.dirty = true;
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.primary_pressed = false;
+                }
                 self.host.push_event(InputEvent::Focus(focused));
                 self.dirty = true;
             }
@@ -398,35 +449,25 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
-                self.cursor_logical = Some(logical);
                 let size = self.logical_size(&window);
-                let over_chrome = if self.opts.widget {
-                    let (changed, hovered) = self.widget_chrome.on_pointer_move(logical, size);
-                    if changed {
-                        self.dirty = true;
-                    }
-                    hovered.is_some()
-                } else {
-                    false
-                };
-                if over_chrome {
-                    self.update_cursor(&window, self.last_hints);
-                    self.host.push_event(InputEvent::PointerMove {
-                        at: (-1.0, -1.0),
-                        modifiers: self.modifiers,
-                    });
-                } else {
-                    let hints = self.host.host_hints(Some(logical));
-                    self.last_hints = hints;
-                    self.update_cursor(&window, hints);
-                    self.host.push_event(InputEvent::PointerMove {
-                        at: logical,
-                        modifiers: self.modifiers,
-                    });
-                }
-                self.dirty = true;
+                let hints = apply_cursor_move(
+                    logical,
+                    size,
+                    self.opts.widget,
+                    self.primary_pressed,
+                    self.modifiers,
+                    &mut self.cursor_logical,
+                    &mut self.widget_chrome,
+                    &mut self.last_hints,
+                    &mut self.host,
+                    &mut self.dirty,
+                );
+                self.update_cursor(&window, hints);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Released && button == MouseButton::Left {
+                    self.primary_pressed = false;
+                }
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
                 let size = self.logical_size(&window);
                 if self.opts.widget {
@@ -482,6 +523,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
                 if self.is_confirming && confirm_bar_contains(pos, size) {
                     return;
+                }
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    self.primary_pressed = true;
                 }
                 if let Some(btn) = translate_mouse_button(button) {
                     let ev = match state {
@@ -860,5 +904,133 @@ mod tests {
         );
         assert!(!outside);
         assert_eq!(act, None);
+    }
+
+    #[test]
+    fn idle_cursor_move_skips_redraw_while_chrome_hover_and_active_drag_mark_dirty() {
+        use crate::commands::widget_chrome_buttons;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let pin_center = (
+            buttons[0].rect.x + buttons[0].rect.w * 0.5,
+            buttons[0].rect.y + buttons[0].rect.h * 0.5,
+        );
+        let pin_edge = (
+            buttons[0].rect.x + 1.0,
+            buttons[0].rect.y + 1.0,
+        );
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut cursor_logical = None;
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut last_hints = HostHints::default();
+        let mut dirty = false;
+        let mods = thing_core::input::Modifiers::default();
+
+        // Idle move outside chrome: updates cursor_logical, does NOT mark dirty or queue PointerMove.
+        apply_cursor_move(
+            (300.0, 300.0),
+            (1280.0, 760.0),
+            true,
+            false,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(cursor_logical, Some((300.0, 300.0)));
+        assert!(!dirty);
+        assert!(host.pending_events().is_empty());
+
+        // Idle move into widget chrome button: hover transition marks dirty, no PointerMove queued.
+        apply_cursor_move(
+            pin_center,
+            (1280.0, 760.0),
+            true,
+            false,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert!(host.pending_events().is_empty());
+
+        // Idle move within the SAME chrome button: hover unchanged, does NOT mark dirty.
+        dirty = false;
+        apply_cursor_move(
+            pin_edge,
+            (1280.0, 760.0),
+            true,
+            false,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(!dirty);
+        assert!(host.pending_events().is_empty());
+
+        // Leaving chrome button: hover transition marks dirty.
+        apply_cursor_move(
+            (400.0, 400.0),
+            (1280.0, 760.0),
+            true,
+            false,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert!(host.pending_events().is_empty());
+
+        // Active primary-button drag: marks dirty and pushes PointerMove (coalesced).
+        dirty = false;
+        apply_cursor_move(
+            (410.0, 410.0),
+            (1280.0, 760.0),
+            true,
+            true,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerMove { at: (410.0, 410.0), modifiers: mods }]
+        );
+
+        // Active primary-button drag crossing over chrome delivers off-surface move (-1, -1).
+        dirty = false;
+        apply_cursor_move(
+            pin_center,
+            (1280.0, 760.0),
+            true,
+            true,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerMove { at: (-1.0, -1.0), modifiers: mods }]
+        );
     }
 }

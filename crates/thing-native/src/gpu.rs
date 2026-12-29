@@ -50,6 +50,17 @@ pub fn clear_color_for_theme(theme: &Theme, transparent: bool, format_is_srgb: b
     }
 }
 
+pub fn choose_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    [
+        wgpu::PresentMode::Mailbox,
+        wgpu::PresentMode::FifoRelaxed,
+        wgpu::PresentMode::Fifo,
+    ]
+    .into_iter()
+    .find(|m| modes.contains(m))
+    .unwrap_or(modes[0])
+}
+
 pub struct GpuWindowState {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -57,6 +68,7 @@ pub struct GpuWindowState {
     pub config: wgpu::SurfaceConfiguration,
     pub renderer: SlugRenderer,
     pub transparent: bool,
+    pub needs_configure: bool,
 }
 
 impl GpuWindowState {
@@ -120,12 +132,22 @@ impl GpuWindowState {
                 .unwrap_or(caps.alpha_modes[0])
         };
 
+        let present_mode = choose_present_mode(&caps.present_modes);
+        let info = adapter.get_info();
+        log::info!(
+            "wgpu adapter: {:?} (backend: {:?}, type: {:?}), present_mode: {:?}",
+            info.name,
+            info.backend,
+            info.device_type,
+            present_mode
+        );
+
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width,
             height,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode,
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -142,6 +164,7 @@ impl GpuWindowState {
             config,
             renderer,
             transparent,
+            needs_configure: false,
         })
     }
 
@@ -153,11 +176,11 @@ impl GpuWindowState {
         }
         self.config.width = w;
         self.config.height = h;
-        self.surface.configure(&self.device, &self.config);
+        self.needs_configure = true;
     }
 
-    pub fn reconfigure(&self) {
-        self.surface.configure(&self.device, &self.config);
+    pub fn reconfigure(&mut self) {
+        self.needs_configure = true;
     }
 
     pub fn render_frame(
@@ -167,6 +190,10 @@ impl GpuWindowState {
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) -> SurfaceFrameOutcome {
+        if self.needs_configure {
+            self.surface.configure(&self.device, &self.config);
+            self.needs_configure = false;
+        }
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
@@ -415,5 +442,30 @@ mod tests {
             assert_eq!(px(150, 90), [0x1e, 0x1e, 0x2e, 0xff]);
             assert_eq!(px(150, 12), [0x1e, 0x1e, 0x2e, 0xff]);
         }
+    }
+
+    #[test]
+    fn choose_present_mode_prefers_mailbox_then_fifo_relaxed_then_fifo_then_first() {
+        assert_eq!(
+            choose_present_mode(&[
+                wgpu::PresentMode::Fifo,
+                wgpu::PresentMode::FifoRelaxed,
+                wgpu::PresentMode::Mailbox,
+                wgpu::PresentMode::Immediate,
+            ]),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            choose_present_mode(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::FifoRelaxed]),
+            wgpu::PresentMode::FifoRelaxed
+        );
+        assert_eq!(
+            choose_present_mode(&[wgpu::PresentMode::Immediate, wgpu::PresentMode::Fifo]),
+            wgpu::PresentMode::Fifo
+        );
+        assert_eq!(
+            choose_present_mode(&[wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::Immediate
+        );
     }
 }

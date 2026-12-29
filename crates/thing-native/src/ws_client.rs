@@ -20,7 +20,7 @@ pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_millis(150);
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
-pub const READ_TIMEOUT: Duration = Duration::from_millis(200);
+pub const READ_TIMEOUT: Duration = Duration::from_millis(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 

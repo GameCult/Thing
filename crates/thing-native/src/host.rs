@@ -385,7 +385,18 @@ impl NativeHost {
             self.window_focused = focused;
             self.needs_focus_sync = !self.drawn_once;
         }
+        if matches!(event, InputEvent::PointerMove { .. }) {
+            if let Some(last @ InputEvent::PointerMove { .. }) = self.pending.last_mut() {
+                *last = event;
+                return;
+            }
+        }
         self.pending.push(event);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_events(&self) -> &[InputEvent] {
+        &self.pending
     }
 
     pub fn push_events(&mut self, events: impl IntoIterator<Item = InputEvent>) {
@@ -1032,5 +1043,50 @@ mod tests {
         })
         .unwrap();
         assert!(host.apply_ws_frame(&valid_reply).unwrap());
+    }
+
+    #[test]
+    fn push_event_coalesces_consecutive_pointer_moves_only() {
+        use thing_core::input::{Modifiers, PointerButton};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mods = Modifiers::default();
+        host.push_event(InputEvent::PointerMove { at: (10.0, 20.0), modifiers: mods });
+        host.push_event(InputEvent::PointerMove { at: (30.0, 40.0), modifiers: mods });
+        host.push_event(InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods });
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods }]
+        );
+
+        host.push_event(InputEvent::PointerDown {
+            at: (50.0, 60.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.push_event(InputEvent::PointerMove { at: (55.0, 65.0), modifiers: mods });
+        host.push_event(InputEvent::PointerMove { at: (70.0, 80.0), modifiers: mods });
+        host.push_event(InputEvent::PointerUp {
+            at: (70.0, 80.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        assert_eq!(
+            host.pending_events(),
+            &[
+                InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods },
+                InputEvent::PointerDown {
+                    at: (50.0, 60.0),
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                },
+                InputEvent::PointerMove { at: (70.0, 80.0), modifiers: mods },
+                InputEvent::PointerUp {
+                    at: (70.0, 80.0),
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                },
+            ]
+        );
     }
 }
