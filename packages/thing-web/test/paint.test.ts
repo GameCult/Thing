@@ -1087,3 +1087,26 @@ test("axesCacheKey canonicalizes reordered/duplicate tags and glyph caches stay 
   assert.equal(fontEntry.paths.size, MAX_CACHED_PATHS);
   assert.equal(fontEntry.variedPaths.size, MAX_CACHED_PATHS);
 });
+
+test("axesCacheKey rounds half away from zero and skips out-of-i32-range values before last-writer-wins", () => {
+  const wght = 0x77676874;
+  const wdth = 0x77647468;
+
+  const negHalf = axesCacheKey(new Uint32Array([wght]), new Float32Array([-0.03125]));
+  const zero = axesCacheKey(new Uint32Array([wght]), new Float32Array([0.0]));
+  assert.equal(negHalf, `${wght}=-1`);
+  assert.equal(zero, `${wght}=0`);
+  assert.notEqual(negHalf, zero, "-0.03125 must round half away from zero to -1, not collide with 0.0");
+
+  const negTenHalf = axesCacheKey(new Uint32Array([wght]), new Float32Array([-10.03125]));
+  const negTen = axesCacheKey(new Uint32Array([wght]), new Float32Array([-10.0]));
+  assert.equal(negTenHalf, `${wght}=-161`);
+  assert.equal(negTen, `${wght}=-160`);
+  assert.notEqual(negTenHalf, negTen, "-10.03125 must round half away from zero to -161, not collide with -10.0");
+
+  const preserved = axesCacheKey(
+    new Uint32Array([wght, wght, wdth]),
+    new Float32Array([400, 1e20, -1e20]),
+  );
+  assert.equal(preserved, `${wght}=6400`, "out-of-i32-range axis values must be skipped before last-writer-wins deduplication");
+});

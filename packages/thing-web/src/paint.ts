@@ -610,7 +610,10 @@ export function axesCacheKey(tags: Uint32Array, values: Float32Array): string {
   for (let i = 0; i < len; i++) {
     const val = values[i];
     if (!Number.isFinite(val)) continue;
-    byTag.set(tags[i], Math.round(val * 16) || 0);
+    const scaled = val * 16;
+    const q = (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) || 0;
+    if (q < -2147483648 || q > 2147483647) continue;
+    byTag.set(tags[i], q);
   }
   if (byTag.size === 0) return "";
   return Array.from(byTag.entries())
