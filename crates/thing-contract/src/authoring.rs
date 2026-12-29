@@ -1536,7 +1536,11 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     }
 
     pub fn scroll(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
-        let style = BoxStyle { overflow: Overflow::Scroll, ..BoxStyle::default() };
+        let style = BoxStyle {
+            display: Display::Block,
+            overflow: Overflow::Scroll,
+            ..BoxStyle::default()
+        };
         self.push_box("scroll", style, Paint::default(), Role::Group, build);
     }
 

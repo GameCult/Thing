@@ -16,7 +16,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::cli::CliOptions;
-use crate::commands::{confirm_bar_commands, confirm_bar_contains};
+use crate::commands::{
+    WidgetChromeState, WidgetControl, confirm_bar_commands, confirm_bar_contains,
+    widget_chrome_commands, widget_chrome_hit_test,
+};
 use crate::demo::{self, DemoState};
 use crate::gpu::{GpuWindowState, SurfaceFrameOutcome};
 use crate::host::{NativeFrame, NativeHost};
@@ -70,6 +73,72 @@ pub fn run(opts: CliOptions) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WidgetControlAction {
+    SetAlwaysOnTop(bool),
+    Minimize,
+    ToggleMaximize,
+    Exit,
+}
+
+#[derive(Default)]
+struct WidgetChromeInteraction {
+    hovered: Option<WidgetControl>,
+    pressed: Option<WidgetControl>,
+}
+
+impl WidgetChromeInteraction {
+    fn on_pointer_move(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+    ) -> (bool, Option<WidgetControl>) {
+        let next = widget_chrome_hit_test(pos, viewport);
+        let changed = next != self.hovered;
+        self.hovered = next;
+        (changed, next)
+    }
+
+    fn on_mouse_input(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+        state: ElementState,
+        button: MouseButton,
+        always_on_top: &mut bool,
+    ) -> (bool, Option<WidgetControlAction>) {
+        let hit = widget_chrome_hit_test(pos, viewport);
+        match (state, button) {
+            (ElementState::Pressed, MouseButton::Left) => {
+                if let Some(ctrl) = hit {
+                    self.pressed = Some(ctrl);
+                    return (true, None);
+                }
+                (false, None)
+            }
+            (ElementState::Released, MouseButton::Left) => {
+                let Some(pressed) = self.pressed.take() else {
+                    return (hit.is_some(), None);
+                };
+                if hit == Some(pressed) {
+                    let action = match pressed {
+                        WidgetControl::Pin => {
+                            *always_on_top = !*always_on_top;
+                            WidgetControlAction::SetAlwaysOnTop(*always_on_top)
+                        }
+                        WidgetControl::Minimize => WidgetControlAction::Minimize,
+                        WidgetControl::Maximize => WidgetControlAction::ToggleMaximize,
+                        WidgetControl::Close => WidgetControlAction::Exit,
+                    };
+                    return (true, Some(action));
+                }
+                (true, None)
+            }
+            _ => (hit.is_some(), None),
+        }
+    }
+}
+
 struct NativeApp {
     opts: CliOptions,
     proxy: EventLoopProxy<NativeEvent>,
@@ -84,6 +153,7 @@ struct NativeApp {
     scale_factor: f64,
     decorated: bool,
     always_on_top: bool,
+    widget_chrome: WidgetChromeInteraction,
     ime_allowed: bool,
     last_hints: HostHints,
     is_confirming: bool,
@@ -110,6 +180,7 @@ impl NativeApp {
             scale_factor: 1.0,
             decorated,
             always_on_top,
+            widget_chrome: WidgetChromeInteraction::default(),
             ime_allowed: false,
             last_hints: HostHints::default(),
             is_confirming: false,
@@ -152,6 +223,10 @@ impl NativeApp {
             if let Some(pos) = self.cursor_logical {
                 if let Some(dir) = widget_resize_direction(pos, size) {
                     window.set_cursor(resize_direction_to_cursor(dir));
+                    return;
+                }
+                if widget_chrome_hit_test(pos, size).is_some() {
+                    window.set_cursor(winit::window::CursorIcon::Pointer);
                     return;
                 }
             }
@@ -313,33 +388,96 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = translate_modifiers(mods.state());
             }
+            WindowEvent::CursorLeft { .. } => {
+                if self.opts.widget
+                    && (self.widget_chrome.hovered.take().is_some()
+                        || self.widget_chrome.pressed.take().is_some())
+                {
+                    self.dirty = true;
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
                 self.cursor_logical = Some(logical);
-                let hints = self.host.host_hints(Some(logical));
-                self.last_hints = hints;
-                self.update_cursor(&window, hints);
-                self.host.push_event(InputEvent::PointerMove {
-                    at: logical,
-                    modifiers: self.modifiers,
-                });
+                let size = self.logical_size(&window);
+                let over_chrome = if self.opts.widget {
+                    let (changed, hovered) = self.widget_chrome.on_pointer_move(logical, size);
+                    if changed {
+                        self.dirty = true;
+                    }
+                    hovered.is_some()
+                } else {
+                    false
+                };
+                if over_chrome {
+                    self.update_cursor(&window, self.last_hints);
+                    self.host.push_event(InputEvent::PointerMove {
+                        at: (-1.0, -1.0),
+                        modifiers: self.modifiers,
+                    });
+                } else {
+                    let hints = self.host.host_hints(Some(logical));
+                    self.last_hints = hints;
+                    self.update_cursor(&window, hints);
+                    self.host.push_event(InputEvent::PointerMove {
+                        at: logical,
+                        modifiers: self.modifiers,
+                    });
+                }
                 self.dirty = true;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
                 let size = self.logical_size(&window);
-                if self.opts.widget
-                    && state == ElementState::Pressed
-                    && button == MouseButton::Left
-                {
-                    if let Some(dir) = widget_resize_direction(pos, size) {
+                if self.opts.widget {
+                    if state == ElementState::Pressed
+                        && button == MouseButton::Left
+                        && let Some(dir) = widget_resize_direction(pos, size)
+                    {
                         let _ = window.drag_resize_window(dir);
                         return;
                     }
-                    let hints = self.host.host_hints(Some(pos));
-                    if widget_should_drag_window(pos, self.modifiers, hints) {
-                        let _ = window.drag_window();
+                    let (intercepted, action) = self.widget_chrome.on_mouse_input(
+                        pos,
+                        size,
+                        state,
+                        button,
+                        &mut self.always_on_top,
+                    );
+                    if intercepted {
+                        if let Some(action) = action {
+                            match action {
+                                WidgetControlAction::SetAlwaysOnTop(pinned) => {
+                                    let level = if pinned {
+                                        WindowLevel::AlwaysOnTop
+                                    } else if self.opts.always_on_bottom {
+                                        WindowLevel::AlwaysOnBottom
+                                    } else {
+                                        WindowLevel::Normal
+                                    };
+                                    window.set_window_level(level);
+                                }
+                                WidgetControlAction::Minimize => {
+                                    window.set_minimized(true);
+                                }
+                                WidgetControlAction::ToggleMaximize => {
+                                    window.set_maximized(!window.is_maximized());
+                                }
+                                WidgetControlAction::Exit => {
+                                    event_loop.exit();
+                                    return;
+                                }
+                            }
+                        }
+                        self.dirty = true;
                         return;
+                    }
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        let hints = self.host.host_hints(Some(pos));
+                        if widget_should_drag_window(pos, self.modifiers, hints) {
+                            let _ = window.drag_window();
+                            return;
+                        }
                     }
                 }
                 if self.is_confirming && confirm_bar_contains(pos, size) {
@@ -393,6 +531,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                             WindowLevel::Normal
                         };
                         window.set_window_level(level);
+                        self.dirty = true;
                     }
                     Some(HostAction::ReconnectOrReset) => {
                         if let Some(ws) = &self.ws {
@@ -494,6 +633,20 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
 
                 let mut commands = frame.commands;
+                if self.opts.widget {
+                    let chrome = widget_chrome_commands(
+                        lw,
+                        lh,
+                        WidgetChromeState {
+                            pinned: self.always_on_top,
+                            maximized: window.is_maximized(),
+                            hovered: self.widget_chrome.hovered,
+                        },
+                        self.host.theme(),
+                        |req, w| self.host.measure_text(req, w),
+                    );
+                    commands.extend(chrome);
+                }
                 if let Some(confirm) = &frame.confirming {
                     let bar = confirm_bar_commands(
                         lw,
@@ -611,5 +764,101 @@ mod tests {
         assert_eq!(merged.clipboard.as_deref(), Some("copied-token"));
         assert_eq!(merged.effects.len(), 2);
         assert_eq!(merged.next_wake, Some(Timestamp(5000)));
+    }
+
+    #[test]
+    fn widget_chrome_click_intercepts_and_dispatches_all_four_controls() {
+        use crate::commands::widget_chrome_buttons;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let center = |idx: usize| {
+            let r = buttons[idx].rect;
+            (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        };
+
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut pinned = false;
+
+        // Hover over Pin
+        let (changed, hovered) = chrome.on_pointer_move(center(0), (1280.0, 760.0));
+        assert!(changed);
+        assert_eq!(hovered, Some(WidgetControl::Pin));
+
+        // Press & release Pin toggles always_on_top and swallows both events.
+        let (intercept_down, act_down) = chrome.on_mouse_input(
+            center(0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            &mut pinned,
+        );
+        assert!(intercept_down);
+        assert_eq!(act_down, None);
+        let (intercept_up, act_up) = chrome.on_mouse_input(
+            center(0),
+            (1280.0, 760.0),
+            ElementState::Released,
+            MouseButton::Left,
+            &mut pinned,
+        );
+        assert!(intercept_up);
+        assert_eq!(act_up, Some(WidgetControlAction::SetAlwaysOnTop(true)));
+        assert!(pinned);
+
+        // Minimize, Maximize, Close dispatch expected actions.
+        for (idx, expected) in [
+            (1, WidgetControlAction::Minimize),
+            (2, WidgetControlAction::ToggleMaximize),
+            (3, WidgetControlAction::Exit),
+        ] {
+            let (d, _) = chrome.on_mouse_input(
+                center(idx),
+                (1280.0, 760.0),
+                ElementState::Pressed,
+                MouseButton::Left,
+                &mut pinned,
+            );
+            assert!(d);
+            let (u, act) = chrome.on_mouse_input(
+                center(idx),
+                (1280.0, 760.0),
+                ElementState::Released,
+                MouseButton::Left,
+                &mut pinned,
+            );
+            assert!(u);
+            assert_eq!(act, Some(expected));
+        }
+
+        // Pressing Pin then releasing outside swallows Release without firing action.
+        let (d, _) = chrome.on_mouse_input(
+            center(0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            &mut pinned,
+        );
+        assert!(d);
+        let (u, act) = chrome.on_mouse_input(
+            (400.0, 400.0),
+            (1280.0, 760.0),
+            ElementState::Released,
+            MouseButton::Left,
+            &mut pinned,
+        );
+        assert!(u);
+        assert_eq!(act, None);
+        assert!(pinned);
+
+        // Clicking outside chrome does not intercept.
+        let (outside, act) = chrome.on_mouse_input(
+            (400.0, 400.0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            &mut pinned,
+        );
+        assert!(!outside);
+        assert_eq!(act, None);
     }
 }

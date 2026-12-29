@@ -2103,3 +2103,37 @@ fn zero_inner_width_auto_fill_grid_clamps_to_zero_without_overflow_or_div_zero()
     assert_eq!(rect(&laid_gt, "a"), (35.0, 35.0, 0.0, 100.0));
     assert_eq!(rect(&laid_gt, "b"), (35.0, 143.0, 0.0, 100.0));
 }
+
+#[test]
+fn scroll_display_block_preserves_child_heights_without_flex_shrink() {
+    // Children with default shrink: 1.0 inside Display::Block + Overflow::Scroll must keep
+    // their full natural heights and produce exact max_scroll instead of flex-shrinking.
+    let rows: Vec<Node> = (0..10)
+        .map(|i| {
+            bx(
+                &format!("row{i}"),
+                BoxStyle {
+                    direction: Direction::Row,
+                    ..plain()
+                },
+                vec![text(&format!("t{i}"), &format!("Line {i}"))],
+            )
+        })
+        .collect();
+    let scroll_style = BoxStyle {
+        display: Display::Block,
+        overflow: Overflow::Scroll,
+        ..sized(200.0, 80.0)
+    };
+    let laid = lay(bx("root", plain(), vec![bx("list", scroll_style, rows)]), 400.0, 300.0);
+    assert!(laid.diagnostics.is_empty());
+    let list = laid.nodes.iter().find(|n| n.id.as_str() == "list").unwrap();
+    let row0 = laid.nodes.iter().find(|n| n.id.as_str() == "row0").unwrap();
+    let row9 = laid.nodes.iter().find(|n| n.id.as_str() == "row9").unwrap();
+    assert!(row0.rect.h >= 12.0, "row0 should keep natural height, got {:?}", row0.rect);
+    assert!(row9.rect.h >= 12.0, "row9 should keep natural height, got {:?}", row9.rect);
+    assert_eq!(row0.rect.h, row9.rect.h);
+    let expected_total_h = row0.rect.h * 10.0;
+    assert_eq!(list.content, Some((200.0, expected_total_h)));
+    assert_eq!(list.max_scroll, Some((0.0, (expected_total_h - 80.0).max(0.0))));
+}

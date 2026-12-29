@@ -63,10 +63,10 @@ pub enum WidgetId {
 impl WidgetId {
     pub const ALL: [Self; 6] = [
         Self::Traffic,
-        Self::Origins,
         Self::Forge,
-        Self::Games,
+        Self::Origins,
         Self::Mind,
+        Self::Games,
         Self::Host,
     ];
 
@@ -162,7 +162,7 @@ impl Default for LayoutState {
                 CardSpan::S2x1, // Traffic
                 CardSpan::S1x2, // Origins
                 CardSpan::S2x1, // Forge
-                CardSpan::S2x1, // Games
+                CardSpan::S1x1, // Games
                 CardSpan::S2x2, // Mind
                 CardSpan::S1x1, // Host
             ],

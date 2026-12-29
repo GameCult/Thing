@@ -8,8 +8,8 @@ use thing_contract::authoring::{
     pct, px, rgba, size2,
 };
 use thing_contract::{
-    Border, BoxStyle, ContentAlign, ItemAlign, Overflow, Paint, PlotMark, ProviderId, Segment,
-    Version, Wrap,
+    Border, BoxStyle, ContentAlign, Count, ItemAlign, Overflow, Paint, PlotMark, ProviderId,
+    Segment, Version, Wrap,
 };
 
 use crate::model::{
@@ -60,7 +60,7 @@ pub fn build_surface(version: Version, layout: &LayoutState) -> ProviderSurface<
         ui.column_styled(
             BoxStyle {
                 size: size2(pct(100.0), pct(100.0)),
-                overflow: Overflow::Scroll,
+                overflow: Overflow::Clip,
                 padding: edges(px(12.0)),
                 gap: size2(px(0.0), px(10.0)),
                 ..BoxStyle::default()
@@ -69,25 +69,44 @@ pub fn build_surface(version: Version, layout: &LayoutState) -> ProviderSurface<
             |ui| {
                 build_header(ui, &meta);
 
-                ui.bento(280.0, 220.0, 10.0, |ui| {
-                    for widget_id in WidgetId::ALL {
-                        if !layout.is_visible(widget_id) {
-                            continue;
-                        }
-                        let span = layout.span(widget_id);
-                        ui.card_span(span.cols(), span.rows(), |ui| {
-                            build_card_header(ui, widget_id, span.label());
-                            ui.scroll(|ui| match widget_id {
-                                WidgetId::Traffic => build_traffic_body(ui, &traffic),
-                                WidgetId::Origins => build_origins_body(ui, &origins),
-                                WidgetId::Forge => build_forge_body(ui, &forge),
-                                WidgetId::Games => build_games_body(ui, &games),
-                                WidgetId::Mind => build_mind_body(ui, &mind),
-                                WidgetId::Host => build_host_body(ui, &host),
+                ui.bento_styled(
+                    BoxStyle {
+                        grid_auto_fill_min: px(280.0),
+                        grid_auto_rows: px(212.0),
+                        gap: size2(px(10.0), px(10.0)),
+                        grow: 1.0,
+                        ..BoxStyle::default()
+                    },
+                    Paint::default(),
+                    |ui| {
+                        for widget_id in WidgetId::ALL {
+                            if !layout.is_visible(widget_id) {
+                                continue;
+                            }
+                            let span = layout.span(widget_id);
+                            ui.card_span(span.cols(), span.rows(), |ui| {
+                                build_card_header(ui, widget_id, span.label());
+                                ui.column_styled(
+                                    BoxStyle {
+                                        overflow: Overflow::Clip,
+                                        grow: 1.0,
+                                        gap: size2(px(0.0), px(3.0)),
+                                        ..BoxStyle::default()
+                                    },
+                                    Paint::default(),
+                                    |ui| match widget_id {
+                                        WidgetId::Traffic => build_traffic_body(ui, &traffic),
+                                        WidgetId::Origins => build_origins_body(ui, &origins),
+                                        WidgetId::Forge => build_forge_body(ui, &forge),
+                                        WidgetId::Games => build_games_body(ui, &games),
+                                        WidgetId::Mind => build_mind_body(ui, &mind),
+                                        WidgetId::Host => build_host_body(ui, &host),
+                                    },
+                                );
                             });
-                        });
-                    }
-                });
+                        }
+                    },
+                );
             },
         );
     })
@@ -247,18 +266,58 @@ fn badge<S: thing_contract::authoring::TreeScope>(
     );
 }
 
+fn no_shrink_text(
+    ui: &mut Ui<'_, DashCtx>,
+    content: impl thing_contract::authoring::IntoTextSource,
+    style: TextToken,
+    wrap: bool,
+    max_lines: Option<Count>,
+) {
+    ui.column_styled(
+        BoxStyle {
+            shrink: 0.0,
+            ..BoxStyle::default()
+        },
+        Paint::default(),
+        |ui| {
+            ui.text_styled(content, style, wrap, max_lines, false);
+        },
+    );
+}
+
+fn plot_box<Doc: thing_contract::DatabaseEntry>(
+    ui: &mut Ui<'_, DashCtx>,
+    state: &StateHandle<Doc>,
+    field: FieldRef<Doc, Vec<f64>>,
+    mark: PlotMark,
+) {
+    ui.column_styled(
+        BoxStyle {
+            size: size2(pct(100.0), px(46.0)),
+            overflow: Overflow::Clip,
+            shrink: 0.0,
+            ..BoxStyle::default()
+        },
+        Paint::default(),
+        |ui| {
+            ui.plot(state.field(field), mark);
+        },
+    );
+}
+
 fn kv_section<Doc: thing_contract::DatabaseEntry>(
     ui: &mut Ui<'_, DashCtx>,
     heading: &'static str,
     state: &StateHandle<Doc>,
     field: FieldRef<Doc, Vec<KVRow>>,
 ) {
-    ui.text_styled(heading, TextToken::Placeholder, false, None, false);
+    no_shrink_text(ui, heading, TextToken::Placeholder, false, None);
     ui.repeat(state.collection(field), KVRow::KEY, |ui, item| {
         ui.row_styled(
             BoxStyle {
                 gap: size2(px(8.0), px(0.0)),
                 justify_content: ContentAlign::SpaceBetween,
+                shrink: 0.0,
                 ..BoxStyle::default()
             },
             Paint::default(),
@@ -276,13 +335,14 @@ fn status_section<Doc: thing_contract::DatabaseEntry>(
     state: &StateHandle<Doc>,
     field: FieldRef<Doc, Vec<StatusRow>>,
 ) {
-    ui.text_styled(heading, TextToken::Placeholder, false, None, false);
+    no_shrink_text(ui, heading, TextToken::Placeholder, false, None);
     ui.repeat(state.collection(field), StatusRow::KEY, |ui, item| {
         ui.row_styled(
             BoxStyle {
                 wrap: Wrap::Wrap,
                 gap: size2(px(8.0), px(2.0)),
                 align_items: ItemAlign::Center,
+                shrink: 0.0,
                 ..BoxStyle::default()
             },
             Paint::default(),
@@ -301,12 +361,38 @@ fn status_section<Doc: thing_contract::DatabaseEntry>(
     });
 }
 
+fn status_section_compact<Doc: thing_contract::DatabaseEntry>(
+    ui: &mut Ui<'_, DashCtx>,
+    heading: &'static str,
+    state: &StateHandle<Doc>,
+    field: FieldRef<Doc, Vec<StatusRow>>,
+) {
+    no_shrink_text(ui, heading, TextToken::Placeholder, false, None);
+    ui.repeat(state.collection(field), StatusRow::KEY, |ui, item| {
+        ui.row_styled(
+            BoxStyle {
+                gap: size2(px(8.0), px(0.0)),
+                align_items: ItemAlign::Center,
+                justify_content: ContentAlign::SpaceBetween,
+                shrink: 0.0,
+                ..BoxStyle::default()
+            },
+            Paint::default(),
+            |ui| {
+                ui.text(item.field(StatusRow::NAME));
+                badge(ui, item.field(StatusRow::STATUS), rgba(62, 74, 108, 255));
+            },
+        );
+    });
+}
+
 fn build_traffic_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<TrafficWidget>) {
     ui.row_styled(
         BoxStyle {
             wrap: Wrap::Wrap,
             gap: size2(px(6.0), px(4.0)),
             align_items: ItemAlign::Center,
+            shrink: 0.0,
             ..BoxStyle::default()
         },
         Paint::default(),
@@ -315,14 +401,14 @@ fn build_traffic_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<TrafficWidge
             ui.text(state.field(TrafficWidget::HEADLINE));
         },
     );
-    ui.text_styled(
+    no_shrink_text(
+        ui,
         state.field(TrafficWidget::DETAIL),
         TextToken::Placeholder,
         true,
         None,
-        false,
     );
-    ui.plot(state.field(TrafficWidget::RPM_SERIES), PlotMark::Area);
+    plot_box(ui, state, TrafficWidget::RPM_SERIES, PlotMark::Area);
     kv_section(ui, "Top Vhosts", state, TrafficWidget::VHOSTS);
 }
 
@@ -332,6 +418,7 @@ fn build_origins_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<OriginsWidge
             wrap: Wrap::Wrap,
             gap: size2(px(6.0), px(4.0)),
             align_items: ItemAlign::Center,
+            shrink: 0.0,
             ..BoxStyle::default()
         },
         Paint::default(),
@@ -351,6 +438,7 @@ fn build_forge_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<ForgeWidget>) 
             wrap: Wrap::Wrap,
             gap: size2(px(6.0), px(4.0)),
             align_items: ItemAlign::Center,
+            shrink: 0.0,
             ..BoxStyle::default()
         },
         Paint::default(),
@@ -359,7 +447,7 @@ fn build_forge_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<ForgeWidget>) 
             ui.text(state.field(ForgeWidget::HEADLINE));
         },
     );
-    ui.plot(state.field(ForgeWidget::RPM_SERIES), PlotMark::Area);
+    plot_box(ui, state, ForgeWidget::RPM_SERIES, PlotMark::Area);
     kv_section(ui, "Top Forge Routes", state, ForgeWidget::ROUTES);
     status_section(ui, "Forgejo & Runner", state, ForgeWidget::CHECKS);
 }
@@ -370,6 +458,7 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
             wrap: Wrap::Wrap,
             gap: size2(px(6.0), px(4.0)),
             align_items: ItemAlign::Center,
+            shrink: 0.0,
             ..BoxStyle::default()
         },
         Paint::default(),
@@ -378,59 +467,57 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
             ui.text(state.field(GamesWidget::HEADLINE));
         },
     );
-    ui.text_styled(
+    no_shrink_text(
+        ui,
         state.field(GamesWidget::INCIDENTS_SUMMARY),
         TextToken::Placeholder,
         true,
-        None,
-        false,
+        Count::new(2).ok(),
     );
-    ui.text_styled("Rust to Dust Lobbies", TextToken::Placeholder, false, None, false);
     ui.repeat(state.collection(GamesWidget::LOBBIES), GameServerRow::KEY, |ui, item| {
         ui.column_styled(
             BoxStyle {
-                gap: size2(px(0.0), px(2.0)),
-                padding: edges_xy(px(4.0), px(2.0)),
+                gap: size2(px(0.0), px(1.0)),
+                shrink: 0.0,
                 ..BoxStyle::default()
             },
             Paint::default(),
             |ui| {
-                ui.text(item.field(GameServerRow::NAME));
                 ui.text_styled(
-                    item.field(GameServerRow::SUMMARY),
-                    TextToken::Text,
-                    true,
-                    None,
+                    item.field(GameServerRow::NAME),
+                    TextToken::Body,
+                    false,
+                    Count::new(1).ok(),
                     false,
                 );
                 ui.text_styled(
-                    item.field(GameServerRow::DETAIL),
-                    TextToken::Placeholder,
-                    true,
-                    None,
+                    item.field(GameServerRow::SUMMARY),
+                    TextToken::Text,
+                    false,
+                    Count::new(1).ok(),
                     false,
                 );
             },
         );
     });
-    status_section(ui, "Game Services", state, GamesWidget::SERVICES);
+    status_section_compact(ui, "Game Services", state, GamesWidget::SERVICES);
 }
 
 fn build_mind_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<MindWidget>) {
-    ui.text(state.field(MindWidget::HEADLINE));
-    ui.text_styled(
+    no_shrink_text(ui, state.field(MindWidget::HEADLINE), TextToken::Body, true, None);
+    no_shrink_text(
+        ui,
         state.field(MindWidget::HEARTBEAT_SUMMARY),
         TextToken::Text,
         true,
         None,
-        false,
     );
-    ui.text_styled(
+    no_shrink_text(
+        ui,
         state.field(MindWidget::QDRANT_SUMMARY),
         TextToken::Placeholder,
         true,
         None,
-        false,
     );
     status_section(ui, "Minds, Face & Huginn", state, MindWidget::UNITS);
 }
@@ -441,6 +528,7 @@ fn build_host_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<HostWidget>) {
             wrap: Wrap::Wrap,
             gap: size2(px(6.0), px(4.0)),
             align_items: ItemAlign::Center,
+            shrink: 0.0,
             ..BoxStyle::default()
         },
         Paint::default(),
@@ -449,6 +537,6 @@ fn build_host_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<HostWidget>) {
             ui.text(state.field(HostWidget::HOSTNAME));
         },
     );
-    ui.text(state.field(HostWidget::HEADLINE));
-    status_section(ui, "Collectors", state, HostWidget::COLLECTORS);
+    no_shrink_text(ui, state.field(HostWidget::HEADLINE), TextToken::Body, true, None);
+    status_section_compact(ui, "Collectors", state, HostWidget::COLLECTORS);
 }

@@ -170,7 +170,7 @@ fn assert_clean_frame(
         "{label} ({viewport:?}) produced unbalanced ClipPush/ClipPop"
     );
 
-    // Collect card borders (cards have height >= 219px for 1x1 or >= 449px for 2-row).
+    // Collect card borders (cards have height >= 211px for 1x1 or >= 433px for 2-row).
     let mut card_rects = Vec::new();
     for cmd in &out.commands {
         match cmd {
@@ -179,7 +179,7 @@ fn assert_clean_frame(
                     rect.x >= -0.5 && rect.x + rect.w <= viewport.0 + 0.5,
                     "{label} ({viewport:?}) StrokeRect horizontal overflow: {rect:?}"
                 );
-                if rect.h >= 219.0 && rect.w >= 200.0 {
+                if rect.h >= 211.0 && rect.w >= 200.0 {
                     card_rects.push(*rect);
                 }
             }
@@ -335,4 +335,176 @@ fn e2e_wire_ws_into_thing_core_bento() {
         (1240.0, 900.0),
         "pixel-measure-wide",
     );
+}
+
+#[test]
+fn e2e_pixel_measure_zero_text_overlap_and_hole_free_4x3() {
+    let mut demo = DemoGenerator::new();
+    let provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+
+    let mut px_measure = PixelMeasure::new();
+    px_measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled font");
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.pixel.overlap"),
+        Box::new(px_measure),
+    );
+    let mut store = RecordStore::new();
+    let mut ids = SeqIds::new();
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    // Verify outer root has zero scroll (max_scroll == None / 0) via thing_core::layout directly.
+    let limits = thing_core::resolve::Limits::default();
+    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
+    let resolved = resolution.tree.expect("resolve surface");
+    let mut binder = thing_core::bind::Binder::new(limits);
+    let mut ledger = thing_core::port::Ledger::new();
+    binder.bind(resolved, &mut store, &mut ledger);
+    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
+    let mut layout_measure = PixelMeasure::new();
+    layout_measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled font");
+    for vp in [(1280.0_f32, 760.0_f32), (1920.0_f32, 1080.0_f32)] {
+        let laid = thing_core::layout::layout(
+            &bound,
+            &thing_core::layout::LayoutFrame {
+                viewport: vp,
+                scale: 1.0,
+                metrics: Metrics::Pixels,
+            },
+            &mut layout_measure,
+        )
+        .expect("layout");
+        for node in &laid.nodes {
+            assert!(
+                node.max_scroll.is_none() || node.max_scroll == Some((0.0, 0.0)),
+                "unexpected scroll on {:?} at {vp:?}: {:?}",
+                node.id,
+                node.max_scroll
+            );
+        }
+        let root_node = &laid.nodes[0];
+        assert_eq!(root_node.max_scroll, None, "outer root must not scroll at {vp:?}");
+
+        let out = core.frame(
+            FrameInput {
+                now: Timestamp(1_735_416_000_000),
+                viewport: vp,
+                scale: 1.0,
+                events: vec![],
+            },
+            Ports {
+                state: &mut store,
+                ids: &mut ids,
+            },
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "diagnostics at {vp:?}: {:?}",
+            out.diagnostics
+        );
+        assert!(balanced(&out.commands), "unbalanced clips at {vp:?}");
+
+        let mut card_rects = Vec::new();
+        let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
+        let mut text_runs: Vec<(f32, f32, f32)> = Vec::new(); // (x0, x1, y)
+        for cmd in &out.commands {
+            match cmd {
+                RenderCommand::ClipPush { rect, .. } => {
+                    let clipped = if let Some(prev) = clip_stack.last() {
+                        let x0 = prev.x.max(rect.x);
+                        let y0 = prev.y.max(rect.y);
+                        let x1 = (prev.x + prev.w).min(rect.x + rect.w);
+                        let y1 = (prev.y + prev.h).min(rect.y + rect.h);
+                        thing_core::layout::Rect {
+                            x: x0,
+                            y: y0,
+                            w: (x1 - x0).max(0.0),
+                            h: (y1 - y0).max(0.0),
+                        }
+                    } else {
+                        *rect
+                    };
+                    clip_stack.push(clipped);
+                }
+                RenderCommand::ClipPop => {
+                    clip_stack.pop();
+                }
+                RenderCommand::StrokeRect { rect, .. } => {
+                    if rect.h >= 211.0 && rect.w >= 200.0 {
+                        assert!(
+                            rect.y + rect.h <= vp.1 + 0.5,
+                            "card {rect:?} overflows viewport height {} at {vp:?}",
+                            vp.1
+                        );
+                        card_rects.push(*rect);
+                    }
+                }
+                RenderCommand::Text { origin, run, .. } => {
+                    let width = match run {
+                        thing_core::layout::Run::Glyphs { size, glyphs, .. } => glyphs
+                            .iter()
+                            .map(|g| g.x)
+                            .fold(0.0_f32, f32::max)
+                            + size * 0.5,
+                        thing_core::layout::Run::Cells { text, .. } => {
+                            text.as_str().chars().count() as f32 * 8.0
+                        }
+                    };
+                    let x0 = origin.0;
+                    let x1 = origin.0 + width.max(4.0);
+                    let y0 = origin.1;
+                    let y1 = origin.1 + 12.0;
+                    if let Some(active_clip) = clip_stack.last() {
+                        if active_clip.w <= 0.0
+                            || active_clip.h <= 0.0
+                            || x1 <= active_clip.x
+                            || x0 >= active_clip.x + active_clip.w
+                            || y1 <= active_clip.y
+                            || y0 >= active_clip.y + active_clip.h
+                        {
+                            continue;
+                        }
+                    }
+                    text_runs.push((x0, x1, y0));
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
+
+        // Check zero vertical overlap inside every card whenever two text runs share horizontal X overlap.
+        for (card_idx, card) in card_rects.iter().enumerate() {
+            let mut inside: Vec<(f32, f32, f32)> = text_runs
+                .iter()
+                .copied()
+                .filter(|&(x0, _, y)| {
+                    x0 >= card.x - 0.5
+                        && x0 <= card.x + card.w + 0.5
+                        && y >= card.y - 0.5
+                        && y <= card.y + card.h + 0.5
+                })
+                .collect();
+            inside.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.total_cmp(&b.0)));
+
+            for i in 0..inside.len() {
+                for j in (i + 1)..inside.len() {
+                    let (ax0, ax1, ay) = inside[i];
+                    let (bx0, bx1, by) = inside[j];
+                    let overlap_x = ax0 < bx1 - 0.5 && bx0 < ax1 - 0.5;
+                    if overlap_x {
+                        assert!(
+                            by >= ay + 12.0,
+                            "vertical text overlap in card #{card_idx} ({card:?}) at {vp:?}: runA=({ax0:.1}..{ax1:.1}, y={ay:.1}) vs runB=({bx0:.1}..{bx1:.1}, y={by:.1})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

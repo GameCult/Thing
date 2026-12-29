@@ -1085,6 +1085,302 @@ pub fn confirm_bar_commands(
     out
 }
 
+pub const WIDGET_CHROME_TOP: f32 = 18.0;
+pub const WIDGET_CHROME_RIGHT: f32 = 18.0;
+pub const WIDGET_CHROME_HEIGHT: f32 = 22.0;
+pub const WIDGET_CHROME_PIN_W: f32 = 34.0;
+pub const WIDGET_CHROME_ICON_W: f32 = 24.0;
+pub const WIDGET_CHROME_GAP: f32 = 4.0;
+pub const WIDGET_CHROME_RADIUS: f32 = 5.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetControl {
+    Pin,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WidgetChromeState {
+    pub pinned: bool,
+    pub maximized: bool,
+    pub hovered: Option<WidgetControl>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WidgetControlButton {
+    pub control: WidgetControl,
+    pub rect: Rect,
+}
+
+pub fn widget_chrome_buttons(
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Option<[WidgetControlButton; 4]> {
+    let total_w = WIDGET_CHROME_PIN_W
+        + WIDGET_CHROME_ICON_W * 3.0
+        + WIDGET_CHROME_GAP * 3.0;
+    if !viewport_w.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_w < total_w + WIDGET_CHROME_RIGHT + 12.0
+        || viewport_h < WIDGET_CHROME_TOP + WIDGET_CHROME_HEIGHT + 12.0
+    {
+        return None;
+    }
+    let x0 = viewport_w - WIDGET_CHROME_RIGHT - total_w;
+    let y = WIDGET_CHROME_TOP;
+    let h = WIDGET_CHROME_HEIGHT;
+    let x1 = x0 + WIDGET_CHROME_PIN_W + WIDGET_CHROME_GAP;
+    let x2 = x1 + WIDGET_CHROME_ICON_W + WIDGET_CHROME_GAP;
+    let x3 = x2 + WIDGET_CHROME_ICON_W + WIDGET_CHROME_GAP;
+    Some([
+        WidgetControlButton {
+            control: WidgetControl::Pin,
+            rect: Rect {
+                x: x0,
+                y,
+                w: WIDGET_CHROME_PIN_W,
+                h,
+            },
+        },
+        WidgetControlButton {
+            control: WidgetControl::Minimize,
+            rect: Rect {
+                x: x1,
+                y,
+                w: WIDGET_CHROME_ICON_W,
+                h,
+            },
+        },
+        WidgetControlButton {
+            control: WidgetControl::Maximize,
+            rect: Rect {
+                x: x2,
+                y,
+                w: WIDGET_CHROME_ICON_W,
+                h,
+            },
+        },
+        WidgetControlButton {
+            control: WidgetControl::Close,
+            rect: Rect {
+                x: x3,
+                y,
+                w: WIDGET_CHROME_ICON_W,
+                h,
+            },
+        },
+    ])
+}
+
+pub fn widget_chrome_hit_test(
+    pos_logical: (f32, f32),
+    viewport_logical: (f32, f32),
+) -> Option<WidgetControl> {
+    let buttons = widget_chrome_buttons(viewport_logical.0, viewport_logical.1)?;
+    for btn in buttons {
+        let r = btn.rect;
+        if pos_logical.0 >= r.x
+            && pos_logical.0 < r.x + r.w
+            && pos_logical.1 >= r.y
+            && pos_logical.1 < r.y + r.h
+        {
+            return Some(btn.control);
+        }
+    }
+    None
+}
+
+/// Build sleek top-right rounded pill window controls (`[Pin] [−] [□] [×]`) for `--widget` mode.
+pub fn widget_chrome_commands(
+    viewport_w: f32,
+    viewport_h: f32,
+    state: WidgetChromeState,
+    theme: &Theme,
+    mut measure_text: impl FnMut(&TextRequest, f32) -> TextLayout,
+) -> Vec<RenderCommand> {
+    let Some(buttons) = widget_chrome_buttons(viewport_w, viewport_h) else {
+        return Vec::new();
+    };
+    let base_fill = theme
+        .color("thing.control.fill")
+        .map(|mut c| {
+            c.a = c.a.max(220);
+            c
+        })
+        .unwrap_or(Rgba {
+            r: 40,
+            g: 44,
+            b: 64,
+            a: 225,
+        });
+    let hover_fill = Rgba {
+        r: base_fill.r.saturating_add(24),
+        g: base_fill.g.saturating_add(26),
+        b: base_fill.b.saturating_add(34),
+        a: 245,
+    };
+    let close_hover_fill = Rgba {
+        r: 196,
+        g: 58,
+        b: 68,
+        a: 245,
+    };
+    let accent_fill = theme
+        .color("thing.control.accent")
+        .unwrap_or(Rgba {
+            r: 86,
+            g: 132,
+            b: 224,
+            a: 245,
+        });
+    let base_border = theme
+        .color("thing.control.border")
+        .unwrap_or_else(fallback_color);
+    let focus_border = theme.color("thing.focus").unwrap_or_else(fallback_color);
+    let base_fg = theme
+        .text
+        .get("thing.text")
+        .map(|s| s.color.clone())
+        .unwrap_or_else(fallback_color);
+    let bright_fg = Rgba {
+        r: 245,
+        g: 247,
+        b: 255,
+        a: 255,
+    };
+
+    let mut out = Vec::new();
+    for btn in buttons {
+        let hovered = state.hovered == Some(btn.control);
+        let pinned_btn = btn.control == WidgetControl::Pin && state.pinned;
+        let fill = match btn.control {
+            WidgetControl::Close if hovered => close_hover_fill.clone(),
+            WidgetControl::Pin if pinned_btn => accent_fill.clone(),
+            _ if hovered => hover_fill.clone(),
+            _ => base_fill.clone(),
+        };
+        let border = if hovered || pinned_btn {
+            focus_border.clone()
+        } else {
+            base_border.clone()
+        };
+        let fg = if pinned_btn || (btn.control == WidgetControl::Close && hovered) {
+            bright_fg.clone()
+        } else {
+            base_fg.clone()
+        };
+
+        out.push(RenderCommand::ClipPush {
+            rect: btn.rect,
+            radius: WIDGET_CHROME_RADIUS,
+        });
+        out.push(RenderCommand::FillRect {
+            rect: btn.rect,
+            radius: WIDGET_CHROME_RADIUS,
+            color: fill,
+        });
+        out.push(RenderCommand::StrokeRect {
+            rect: btn.rect,
+            radius: WIDGET_CHROME_RADIUS,
+            width: 1.0,
+            color: border,
+        });
+
+        let cx = btn.rect.x + btn.rect.w * 0.5;
+        let cy = btn.rect.y + btn.rect.h * 0.5;
+        match btn.control {
+            WidgetControl::Pin => {
+                let node = NodeId::new("__thing_native_widget_pin");
+                let req = TextRequest {
+                    node: &node,
+                    text: "Pin",
+                    style_token: "thing.text",
+                    wrap: false,
+                    max_lines: Some(1),
+                    geometry: true,
+                };
+                let layout = measure_text(&req, btn.rect.w);
+                if let Some(line) = layout.lines.into_iter().next() {
+                    let tw = line.stops.last().map(|s| s.x).unwrap_or(18.0);
+                    let tx = btn.rect.x + ((btn.rect.w - tw) * 0.5).max(4.0);
+                    let ty = btn.rect.y + ((btn.rect.h - line.height) * 0.5).max(2.0);
+                    out.push(RenderCommand::Text {
+                        origin: (tx, ty),
+                        run: line.run,
+                        color: fg,
+                    });
+                }
+            }
+            WidgetControl::Minimize => {
+                out.push(RenderCommand::FillRect {
+                    rect: Rect {
+                        x: cx - 4.5,
+                        y: cy - 0.75,
+                        w: 9.0,
+                        h: 1.5,
+                    },
+                    radius: 0.75,
+                    color: fg,
+                });
+            }
+            WidgetControl::Maximize => {
+                if state.maximized {
+                    out.push(RenderCommand::StrokeRect {
+                        rect: Rect {
+                            x: cx - 3.0,
+                            y: cy - 4.5,
+                            w: 7.0,
+                            h: 7.0,
+                        },
+                        radius: 1.0,
+                        width: 1.25,
+                        color: fg.clone(),
+                    });
+                    out.push(RenderCommand::StrokeRect {
+                        rect: Rect {
+                            x: cx - 4.5,
+                            y: cy - 2.5,
+                            w: 7.0,
+                            h: 7.0,
+                        },
+                        radius: 1.0,
+                        width: 1.25,
+                        color: fg,
+                    });
+                } else {
+                    out.push(RenderCommand::StrokeRect {
+                        rect: Rect {
+                            x: cx - 4.5,
+                            y: cy - 4.5,
+                            w: 9.0,
+                            h: 9.0,
+                        },
+                        radius: 1.0,
+                        width: 1.5,
+                        color: fg,
+                    });
+                }
+            }
+            WidgetControl::Close => {
+                out.push(RenderCommand::Polyline {
+                    points: vec![(cx - 4.0, cy - 4.0), (cx + 4.0, cy + 4.0)],
+                    width: 1.5,
+                    color: fg.clone(),
+                });
+                out.push(RenderCommand::Polyline {
+                    points: vec![(cx + 4.0, cy - 4.0), (cx - 4.0, cy + 4.0)],
+                    width: 1.5,
+                    color: fg,
+                });
+            }
+        }
+        out.push(RenderCommand::ClipPop);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,5 +1776,46 @@ mod tests {
 
         // Non-finite polygon rejected.
         assert!(ear_clip_triangulate(&[(0.0, 0.0), (f32::NAN, 0.0), (10.0, 10.0)], 1.0).is_empty());
+    }
+
+    #[test]
+    fn widget_chrome_hit_testing_and_balanced_commands() {
+        let buttons = widget_chrome_buttons(1280.0, 760.0).expect("chrome buttons fit 1280x760");
+        assert_eq!(buttons[0].control, WidgetControl::Pin);
+        assert_eq!(buttons[1].control, WidgetControl::Minimize);
+        assert_eq!(buttons[2].control, WidgetControl::Maximize);
+        assert_eq!(buttons[3].control, WidgetControl::Close);
+
+        // Inside each button hits the exact control and stays strictly inside the 6px resize border.
+        for btn in buttons {
+            assert!(btn.rect.x >= 6.0 && btn.rect.x + btn.rect.w <= 1280.0 - 6.0);
+            assert!(btn.rect.y >= 6.0 && btn.rect.y + btn.rect.h <= 760.0 - 6.0);
+            let center = (
+                btn.rect.x + btn.rect.w * 0.5,
+                btn.rect.y + btn.rect.h * 0.5,
+            );
+            assert_eq!(widget_chrome_hit_test(center, (1280.0, 760.0)), Some(btn.control));
+        }
+
+        // Outer resize edge and adjacent header area do not hit chrome controls.
+        assert_eq!(widget_chrome_hit_test((1278.0, 15.0), (1280.0, 760.0)), None);
+        assert_eq!(widget_chrome_hit_test((200.0, 15.0), (1280.0, 760.0)), None);
+        assert_eq!(widget_chrome_buttons(100.0, 100.0), None);
+
+        let theme = Theme::std();
+        let mut pixels = thing_core::text::PixelMeasure::new();
+        let cmds = widget_chrome_commands(
+            1280.0,
+            760.0,
+            WidgetChromeState {
+                pinned: true,
+                maximized: false,
+                hovered: Some(WidgetControl::Close),
+            },
+            &theme,
+            |req, w| pixels.text(req, w),
+        );
+        assert!(!cmds.is_empty());
+        assert!(thing_core::render::balanced(&cmds));
     }
 }
