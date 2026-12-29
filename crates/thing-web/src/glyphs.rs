@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, pen::SvgPen};
@@ -75,13 +76,87 @@ pub fn extract_svg_outline(
     (!svg.is_empty()).then(|| svg.to_owned())
 }
 
+pub const MAX_OUTLINE_ENTRIES: usize = 4096;
+
+/// Two-generation bounded cache (`current` + `prev`, each capped at `CAP / 2`,
+/// guaranteeing total cached entries stay `<= CAP`).
+pub(crate) struct BoundedCache<K, V, const CAP: usize> {
+    current: HashMap<K, V>,
+    prev: HashMap<K, V>,
+}
+
+impl<K, V, const CAP: usize> Default for BoundedCache<K, V, CAP> {
+    fn default() -> Self {
+        Self { current: HashMap::new(), prev: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash + Clone, V, const CAP: usize> BoundedCache<K, V, CAP> {
+    const GEN_CAP: usize = if CAP / 2 > 0 { CAP / 2 } else { 1 };
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.current.len() + self.prev.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.current.is_empty() && self.prev.is_empty()
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+        if self.current.contains_key(key) {
+            return self.current.get(key);
+        }
+        if let Some(val) = self.prev.remove(key) {
+            if self.current.len() >= Self::GEN_CAP {
+                self.prev = std::mem::take(&mut self.current);
+            }
+            self.current.insert(key.clone(), val);
+            return self.current.get(key);
+        }
+        None
+    }
+
+    pub(crate) fn get_or_try_insert_with<E>(
+        &mut self,
+        key: K,
+        build: impl FnOnce() -> Result<V, E>,
+    ) -> Result<&V, E> {
+        if self.current.contains_key(&key) {
+            return Ok(self.current.get(&key).expect("checked current key"));
+        }
+        if let Some(val) = self.prev.remove(&key) {
+            if self.current.len() >= Self::GEN_CAP {
+                self.prev = std::mem::take(&mut self.current);
+            }
+            self.current.insert(key.clone(), val);
+            return Ok(self.current.get(&key).expect("promoted cache entry"));
+        }
+        let val = build()?;
+        if self.current.len() >= Self::GEN_CAP {
+            self.prev = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key.clone(), val);
+        Ok(self.current.get(&key).expect("inserted cache entry"))
+    }
+
+    pub(crate) fn insert(&mut self, key: K, val: V) {
+        self.prev.remove(&key);
+        if !self.current.contains_key(&key) && self.current.len() >= Self::GEN_CAP {
+            self.prev = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key, val);
+    }
+}
+
 /// Per-host cache of font `upem`, base axes, and extracted SVG glyph path strings keyed by
 /// `(font_id, quantized_axes, glyph_id)`.
 #[derive(Default)]
 pub struct GlyphCache {
     upems: HashMap<u32, u16>,
     base_axes: HashMap<u32, Vec<FontAxis>>,
-    outlines: HashMap<(u32, QuantizedAxesKey, u32), Option<String>>,
+    outlines: BoundedCache<(u32, QuantizedAxesKey, u32), Option<String>, MAX_OUTLINE_ENTRIES>,
 }
 
 impl GlyphCache {
@@ -237,5 +312,31 @@ mod tests {
             None
         );
         assert_eq!(space_lookups, 1);
+    }
+
+    #[test]
+    fn glyph_cache_bounds_outlines_at_max_entries() {
+        let font_bytes = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
+        let font = FontRef::new(font_bytes).unwrap();
+        let gid_a = font.charmap().map('A').unwrap().to_u32();
+        let base = [
+            FontAxis { tag: FontTag::WGHT, value: 400.0 },
+            FontAxis { tag: FontTag::WDTH, value: 100.0 },
+        ];
+
+        let mut cache = GlyphCache::default();
+        let total = MAX_OUTLINE_ENTRIES + 512;
+        for i in 0..total {
+            let axes = [FontAxis { tag: FontTag::WGHT, value: 100.0 + (i as f32) * 0.125 }];
+            let _ = cache.outline(0, gid_a, &axes, |_| Some((&font_bytes[..], &base[..])));
+            assert!(
+                cache.outlines.len() <= MAX_OUTLINE_ENTRIES,
+                "outlines cache exceeded bound: {} > {}",
+                cache.outlines.len(),
+                MAX_OUTLINE_ENTRIES
+            );
+        }
+        assert!(cache.outlines.len() > 0);
+        assert!(cache.outlines.len() <= MAX_OUTLINE_ENTRIES);
     }
 }

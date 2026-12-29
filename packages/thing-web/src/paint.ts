@@ -99,10 +99,31 @@ export interface EmbedCommand {
   slotId: string;
 }
 
+export const MAX_CACHED_PATHS = 4096;
+
 export interface FontGlyphCache {
   upem: number;
   paths: Map<number, Path2DLike | null>;
   variedPaths: Map<string, Path2DLike | null>;
+}
+
+function cacheGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+function cacheSet<K, V>(map: Map<K, V>, key: K, val: V, maxEntries = MAX_CACHED_PATHS): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
 }
 
 export type ImageCacheEntry<TImage extends ImageLike = HTMLImageElement> =
@@ -200,53 +221,13 @@ function appendRoundedRectSubpath<TImage>(
   tr: number,
   br: number,
   bl: number,
-  ccw = false,
 ): void {
   const [rTL, rTR, rBR, rBL] = clampCornerRadii(w, h, tl, tr, br, bl);
   if (rTL <= 0 && rTR <= 0 && rBR <= 0 && rBL <= 0) {
-    if (ccw) {
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, y + h);
-      ctx.lineTo(x + w, y + h);
-      ctx.lineTo(x + w, y);
-    } else {
-      ctx.moveTo(x, y);
-      ctx.lineTo(x + w, y);
-      ctx.lineTo(x + w, y + h);
-      ctx.lineTo(x, y + h);
-    }
-    ctx.closePath();
-    return;
-  }
-  if (ccw) {
-    ctx.moveTo(x + rTL, y);
-    ctx.lineTo(x, y);
-    ctx.arcTo(x, y, x, y + rTL, rTL); // Fallback handled below for CCW
-    // Explicit CCW tracing around corners:
-    ctx.moveTo(x + rTL, y);
-    if (rTL > 0) {
-      ctx.arcTo(x, y, x, y + rTL, rTL);
-    } else {
-      ctx.lineTo(x, y);
-    }
-    ctx.lineTo(x, y + h - rBL);
-    if (rBL > 0) {
-      ctx.arcTo(x, y + h, x + rBL, y + h, rBL);
-    } else {
-      ctx.lineTo(x, y + h);
-    }
-    ctx.lineTo(x + w - rBR, y + h);
-    if (rBR > 0) {
-      ctx.arcTo(x + w, y + h, x + w, y + h - rBR, rBR);
-    } else {
-      ctx.lineTo(x + w, y + h);
-    }
-    ctx.lineTo(x + w, y + rTR);
-    if (rTR > 0) {
-      ctx.arcTo(x + w, y, x + w - rTR, y, rTR);
-    } else {
-      ctx.lineTo(x + w, y);
-    }
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
     ctx.closePath();
     return;
   }
@@ -290,7 +271,7 @@ export function traceRoundedRect<TImage>(
     ctx.closePath();
     return;
   }
-  appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl, false);
+  appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl);
 }
 
 function traceRoundedRectCcwSubpath<TImage>(
@@ -481,10 +462,10 @@ function tracePathOps<TImage>(
         const ey = y1 + uy * ext1;
         const h0 = w0 * 0.5;
         const h1 = w1 * 0.5;
-        ctx.moveTo(sx + nx * h0, sy + ny * h0);
-        ctx.lineTo(ex + nx * h1, ey + ny * h1);
+        ctx.moveTo(sx - nx * h0, sy - ny * h0);
         ctx.lineTo(ex - nx * h1, ey - ny * h1);
-        ctx.lineTo(sx - nx * h0, sy - ny * h0);
+        ctx.lineTo(ex + nx * h1, ey + ny * h1);
+        ctx.lineTo(sx + nx * h0, sy + ny * h0);
         ctx.closePath();
         break;
       }
@@ -529,7 +510,7 @@ function tracePathOps<TImage>(
           ctx.closePath();
           if (rInner > 0) {
             ctx.moveTo(cx + rInner, cy);
-            ctx.arc(cx, cy, rInner, 0, Math.PI * 2, true);
+            ctx.arc(cx, cy, rInner, Math.PI * 2, 0, true);
             ctx.closePath();
           }
         }
@@ -545,7 +526,7 @@ function tracePathOps<TImage>(
         const br = pathFloats[f + 6];
         const bl = pathFloats[f + 7];
         if (flags === 0) {
-          appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl, false);
+          appendRoundedRectSubpath(ctx, x, y, w, h, tl, tr, br, bl);
         } else {
           const sw = pathFloats[f + 8];
           const half = sw * 0.5;
@@ -559,7 +540,6 @@ function tracePathOps<TImage>(
             tr > 0 ? tr + half : 0,
             br > 0 ? br + half : 0,
             bl > 0 ? bl + half : 0,
-            false,
           );
           if (w > sw && h > sw) {
             traceRoundedRectCcwSubpath(
@@ -593,7 +573,7 @@ function tracePathOps<TImage>(
           ctx.closePath();
           if (rInner > 0) {
             ctx.moveTo(cx + rInner, cy);
-            ctx.arc(cx, cy, rInner, 0, Math.PI * 2, true);
+            ctx.arc(cx, cy, rInner, Math.PI * 2, 0, true);
             ctx.closePath();
           }
         } else if (sweep !== 0) {
@@ -624,12 +604,19 @@ function defaultCreateImage(): HTMLImageElement {
   return new Image();
 }
 
-function axesCacheKey(tags: Uint32Array, values: Float32Array): string {
-  const parts: string[] = [];
-  for (let i = 0; i < tags.length; i++) {
-    parts.push(`${tags[i]}=${Math.round(values[i] * 16)}`);
+export function axesCacheKey(tags: Uint32Array, values: Float32Array): string {
+  const byTag = new Map<number, number>();
+  const len = Math.min(tags.length, values.length);
+  for (let i = 0; i < len; i++) {
+    const val = values[i];
+    if (!Number.isFinite(val)) continue;
+    byTag.set(tags[i], Math.round(val * 16) || 0);
   }
-  return parts.join(",");
+  if (byTag.size === 0) return "";
+  return Array.from(byTag.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([tag, q]) => `${tag}=${q}`)
+    .join(",");
 }
 
 export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
@@ -652,6 +639,10 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, options.cssWidth, options.cssHeight);
   clearShadow(ctx);
+  ctx.globalAlpha = 1;
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "miter";
+  ctx.miterLimit = 10;
 
   const count = frame.ops_len();
   if (count === 0) return;
@@ -742,6 +733,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           stopColors,
         );
         ctx.lineWidth = strokeWidth;
+        ctx.lineJoin = "miter";
         if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
           traceRoundedRect(ctx, x, y, w, h, tl, tr, br, bl);
           ctx.stroke();
@@ -753,6 +745,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
       }
       case OP_POLYLINE: {
         if (a1 < 2) break;
+        ctx.save();
         ctx.strokeStyle = rgbaCss(paintData);
         ctx.lineWidth = opFloats[fBase];
         ctx.lineCap = canvasCap(a2);
@@ -765,6 +758,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           ctx.lineTo(pointsXy[pi], pointsXy[pi + 1]);
         }
         ctx.stroke();
+        ctx.restore();
         break;
       }
       case OP_POLYGON: {
@@ -880,21 +874,21 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           const glyphId = glyphIds[idx];
           let path: Path2DLike | null | undefined;
           if (axLen === 0) {
-            path = fontEntry.paths.get(glyphId);
+            path = cacheGet(fontEntry.paths, glyphId);
             if (path === undefined) {
               const d = glyphs.glyph_outline(fontId, glyphId);
               path = d && d.length > 0 ? makePath(d) : null;
-              fontEntry.paths.set(glyphId, path);
+              cacheSet(fontEntry.paths, glyphId, path);
             }
           } else {
             const cacheKey = `${varKey}:${glyphId}`;
-            path = fontEntry.variedPaths.get(cacheKey);
+            path = cacheGet(fontEntry.variedPaths, cacheKey);
             if (path === undefined) {
               const d = glyphs.glyph_outline_varied
                 ? glyphs.glyph_outline_varied(fontId, glyphId, runTags!, runVals!)
                 : glyphs.glyph_outline(fontId, glyphId);
               path = d && d.length > 0 ? makePath(d) : null;
-              fontEntry.variedPaths.set(cacheKey, path);
+              cacheSet(fontEntry.variedPaths, cacheKey, path);
             }
           }
           if (path !== null && path !== undefined) {

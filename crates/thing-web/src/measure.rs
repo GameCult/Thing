@@ -2,7 +2,7 @@
 //! `icu_segmenter`, `icu_properties`, `unicode-bidi`, and `unicode-segmentation`.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -22,6 +22,10 @@ use thing_core::layout::{
 use thing_core::theme::Theme;
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::glyphs::BoundedCache;
+
+pub const MAX_VARIED_ENTRIES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaceId(pub u32);
@@ -159,7 +163,7 @@ struct VariedEntry {
 #[derive(Default)]
 struct FontStore {
     faces: Vec<FaceEntry>,
-    varied: HashMap<(FaceId, QuantizedAxes), VariedEntry>,
+    varied: BoundedCache<(FaceId, QuantizedAxes), VariedEntry, MAX_VARIED_ENTRIES>,
 }
 
 impl FontStore {
@@ -202,9 +206,9 @@ impl FontStore {
     fn get_or_build(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<&VariedEntry, FontError> {
         let q_axes = QuantizedAxes::from_axes(axes)?;
         let key = (face, q_axes.clone());
-        if !self.varied.contains_key(&key) {
-            let base = &self
-                .faces
+        let faces = &self.faces;
+        self.varied.get_or_try_insert_with(key, || {
+            let base = &faces
                 .get(face.0 as usize)
                 .ok_or(FontError::UnknownFace(face))?
                 .base_font;
@@ -218,9 +222,8 @@ impl FontStore {
                     .build()
             };
             let metrics = FontMetrics::from_font(&font);
-            self.varied.insert(key.clone(), VariedEntry { font, metrics });
-        }
-        Ok(self.varied.get(&key).expect("inserted varied font"))
+            Ok(VariedEntry { font, metrics })
+        })
     }
 
     fn font_metrics(&mut self, face: FaceId, axes: &[FontAxis]) -> Result<FontMetrics, FontError> {
@@ -2223,5 +2226,41 @@ mod tests {
         let c2 = m.caret_rect(&layout, 2, 1.0).unwrap();
         assert!(c2.0 > c0.0);
         assert_eq!(m.hit_test(&layout, c2.0, c2.1 + c2.3 * 0.5), 2);
+    }
+
+    #[test]
+    fn font_store_bounds_varied_cache_at_max_entries() {
+        let mut m = WebMeasure::new();
+        let fid = m.register_font(ubuntu_sans()).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        m.set_theme(&theme);
+
+        let node = NodeId::new("var-cap");
+        let total = MAX_VARIED_ENTRIES + 64;
+        for i in 0..total {
+            let axes = [FontAxis { tag: FontTag::WGHT, value: 100.0 + (i as f32) }];
+            let _ = m.text(
+                &TextRequest {
+                    node: &node,
+                    text: "A",
+                    style_token: "body",
+                    wrap: false,
+                    max_lines: None,
+                    geometry: false,
+                    axes: &axes,
+                    features: &[],
+                },
+                500.0,
+            );
+            assert!(
+                m.store.varied.len() <= MAX_VARIED_ENTRIES,
+                "varied cache exceeded bound: {} > {}",
+                m.store.varied.len(),
+                MAX_VARIED_ENTRIES
+            );
+        }
+        assert!(m.store.varied.len() > 0);
+        assert!(m.store.varied.len() <= MAX_VARIED_ENTRIES);
     }
 }

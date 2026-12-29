@@ -3,6 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 
 import {
+  axesCacheKey,
   CAP_BUTT,
   CAP_ROUND,
   CAP_SQUARE,
@@ -11,6 +12,8 @@ import {
   GRADIENT_RADIAL,
   JOIN_BEVEL,
   JOIN_MITER,
+  JOIN_ROUND,
+  MAX_CACHED_PATHS,
   NO_INDEX,
   OP_CLIP_POP,
   OP_CLIP_PUSH,
@@ -256,7 +259,15 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
   shadowBlur = 0;
   shadowColor = "rgba(0, 0, 0, 0)";
   readonly log: Array<{ op: string; args: unknown[] }> = [];
-  private readonly stack: Array<{ globalAlpha: number }> = [];
+  private readonly stack: Array<{
+    globalAlpha: number;
+    lineCap: CanvasLineCap;
+    lineJoin: CanvasLineJoin;
+    miterLimit: number;
+    lineWidth: number;
+    strokeStyle: string | CanvasGradientLike | CanvasPattern;
+    fillStyle: string | CanvasGradientLike | CanvasPattern;
+  }> = [];
 
   clearRect(x: number, y: number, w: number, h: number): void {
     this.log.push({ op: "clearRect", args: [x, y, w, h] });
@@ -270,7 +281,7 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
   strokeRect(x: number, y: number, w: number, h: number): void {
     this.log.push({
       op: "strokeRect",
-      args: [this.strokeStyle, this.lineWidth, x, y, w, h, this.shadowBlur],
+      args: [this.strokeStyle, this.lineWidth, x, y, w, h, this.shadowBlur, this.lineJoin, this.lineCap, this.miterLimit],
     });
   }
   beginPath(): void {
@@ -313,12 +324,28 @@ class RecordingContext implements Canvas2DContextLike<FakeImage> {
     });
   }
   save(): void {
-    this.stack.push({ globalAlpha: this.globalAlpha });
+    this.stack.push({
+      globalAlpha: this.globalAlpha,
+      lineCap: this.lineCap,
+      lineJoin: this.lineJoin,
+      miterLimit: this.miterLimit,
+      lineWidth: this.lineWidth,
+      strokeStyle: this.strokeStyle,
+      fillStyle: this.fillStyle,
+    });
     this.log.push({ op: "save", args: [] });
   }
   restore(): void {
     const saved = this.stack.pop();
-    if (saved) this.globalAlpha = saved.globalAlpha;
+    if (saved) {
+      this.globalAlpha = saved.globalAlpha;
+      this.lineCap = saved.lineCap;
+      this.lineJoin = saved.lineJoin;
+      this.miterLimit = saved.miterLimit;
+      this.lineWidth = saved.lineWidth;
+      this.strokeStyle = saved.strokeStyle;
+      this.fillStyle = saved.fillStyle;
+    }
     this.log.push({ op: "restore", args: [] });
   }
   clip(): void {
@@ -860,4 +887,203 @@ test("real Rust-emitted RenderIr v2 WebFrame paints gradients/radii/shadows/path
     assert.equal(decoded.providerId, "ygg.dash");
     assert.ok(decoded.payload.length > 0);
   }
+});
+
+test("stroked PATH_CIRCLE and full-sweep PATH_ARC emit non-degenerate CCW inner arc (startAngle - endAngle >= 2pi)", () => {
+  const frame = buildFrame({
+    ops: [
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(255, 0, 0, 255), a0: 0, a1: 2 },
+    ],
+    paths: [
+      { kind: PATH_CIRCLE, flags: 1, floats: [50, 50, 20, 4] },
+      { kind: PATH_ARC, floats: [120, 50, 20, 0, Math.PI * 2, 4] },
+    ],
+  });
+  const ctx = new RecordingContext();
+  paintFrame(ctx, frame, { font_upem: () => 0, glyph_outline: () => undefined }, new PainterResources<FakeImage>(), {
+    dpr: 1,
+    cssWidth: 200,
+    cssHeight: 100,
+  });
+
+  const ccwArcs = ctx.log.filter((e) => e.op === "arc" && e.args[5] === true);
+  assert.equal(ccwArcs.length, 2, "expected 2 inner CCW arcs (PATH_CIRCLE and full-sweep PATH_ARC)");
+  for (const arcCall of ccwArcs) {
+    const startAngle = arcCall.args[3] as number;
+    const endAngle = arcCall.args[4] as number;
+    assert.ok(
+      startAngle - endAngle >= Math.PI * 2,
+      `CCW full-circle arc must satisfy startAngle - endAngle >= 2pi, got ${startAngle} - ${endAngle}`,
+    );
+  }
+});
+
+function shoelaceSignedAreaYDown(points: Array<[number, number]>): number {
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[(i + 1) % points.length];
+    sum += x0 * y1 - x1 * y0;
+  }
+  return sum * 0.5;
+}
+
+test("PATH_LINE quad winds CW (positive Y-down signed area) consistently with filled PathOp primitives", () => {
+  const frame = buildFrame({
+    ops: [
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1 },
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 1, a1: 1 },
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 2, a1: 1 },
+    ],
+    paths: [
+      { kind: PATH_LINE, flags: CAP_BUTT, floats: [0, 10, 4, 20, 10, 6] },
+      { kind: PATH_RECT, flags: 0, floats: [0, 0, 20, 10] },
+      { kind: PATH_ROUNDED_RECT, flags: 0, floats: [0, 0, 20, 10, 2, 2, 2, 2] },
+    ],
+  });
+  const ctx = new RecordingContext();
+  paintFrame(ctx, frame, { font_upem: () => 0, glyph_outline: () => undefined }, new PainterResources<FakeImage>(), {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+  });
+
+  // Extract vertices emitted between the first beginPath() and closePath() (the PATH_LINE op).
+  const firstBegin = ctx.log.findIndex((e) => e.op === "beginPath");
+  const firstClose = ctx.log.findIndex((e, idx) => idx > firstBegin && e.op === "closePath");
+  const lineVertices: Array<[number, number]> = [];
+  for (let i = firstBegin + 1; i < firstClose; i++) {
+    const e = ctx.log[i];
+    if (e.op === "moveTo" || e.op === "lineTo") {
+      lineVertices.push([e.args[0] as number, e.args[1] as number]);
+    }
+  }
+  assert.equal(lineVertices.length, 4);
+  const lineArea = shoelaceSignedAreaYDown(lineVertices);
+  assert.ok(lineArea > 0, `PATH_LINE Y-down signed area must be > 0 (CW), got ${lineArea}`);
+
+  // Filled PATH_ROUNDED_RECT outer trace also winds CW (positive Y-down signed area).
+  const thirdBegin = ctx.log.map((e, i) => (e.op === "beginPath" ? i : -1)).filter((i) => i >= 0)[2];
+  const thirdClose = ctx.log.findIndex((e, idx) => idx > thirdBegin && e.op === "closePath");
+  const rrectVerts: Array<[number, number]> = [];
+  for (let i = thirdBegin + 1; i < thirdClose; i++) {
+    const e = ctx.log[i];
+    if (e.op === "moveTo" || e.op === "lineTo") {
+      rrectVerts.push([e.args[0] as number, e.args[1] as number]);
+    } else if (e.op === "arcTo") {
+      rrectVerts.push([e.args[2] as number, e.args[3] as number]);
+    }
+  }
+  assert.ok(shoelaceSignedAreaYDown(rrectVerts) > 0, "filled PATH_ROUNDED_RECT must also wind CW in Y-down");
+});
+
+test("paintFrame resets Canvas 2D state at frame start and OP_POLYLINE does not leak lineJoin/lineCap into OP_STROKE_RECT", () => {
+  const frame = buildFrame({
+    ops: [
+      { kind: OP_FILL_RECT, paintKind: PAINT_SOLID, paintData: packRgba(10, 20, 30, 255), floats: [0, 0, 10, 10] },
+      {
+        kind: OP_POLYLINE,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(255, 0, 0, 255),
+        a0: 0,
+        a1: 2,
+        a2: CAP_ROUND,
+        a3: JOIN_ROUND,
+        floats: [3],
+      },
+      {
+        kind: OP_STROKE_RECT,
+        paintKind: PAINT_SOLID,
+        paintData: packRgba(0, 255, 0, 255),
+        floats: [5, 5, 20, 20, 0, 0, 0, 0, 2],
+      },
+    ],
+    pointsXy: [0, 0, 10, 10],
+  });
+
+  const ctx = new RecordingContext();
+  ctx.globalAlpha = 0.25;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "bevel";
+  ctx.miterLimit = 2;
+
+  paintFrame(ctx, frame, { font_upem: () => 0, glyph_outline: () => undefined }, new PainterResources<FakeImage>(), {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+  });
+
+  const fillRect = ctx.log.find((e) => e.op === "fillRect");
+  assert.ok(fillRect);
+  assert.equal(fillRect.args[9], 1, "globalAlpha must be reset to 1 at frame start");
+
+  const strokeRect = ctx.log.find((e) => e.op === "strokeRect");
+  assert.ok(strokeRect);
+  assert.equal(strokeRect.args[7], "miter", "OP_STROKE_RECT after OP_POLYLINE must preserve miter join");
+  assert.equal(ctx.lineCap, "butt", "OP_POLYLINE must not leak lineCap after frame");
+  assert.equal(ctx.lineJoin, "miter", "OP_POLYLINE must not leak lineJoin after frame");
+  assert.equal(ctx.miterLimit, 10);
+});
+
+test("axesCacheKey canonicalizes reordered/duplicate tags and glyph caches stay bounded at MAX_CACHED_PATHS", () => {
+  const wght = 0x77676874;
+  const wdth = 0x77647468;
+  const k1 = axesCacheKey(new Uint32Array([wght, wdth]), new Float32Array([700, 100]));
+  const k2 = axesCacheKey(new Uint32Array([wdth, wght, wdth]), new Float32Array([75, 700, 100]));
+  assert.equal(k1, k2, "reordered/duplicate axis tags with last-writer-wins must share canonical key");
+
+  // Verify through paintFrame OP_TEXT that reordered/duplicate tags hit the same cache entry.
+  const resources = new PainterResources<FakeImage>();
+  let variedCalls = 0;
+  const glyphs: GlyphSource = {
+    font_upem: () => 1000,
+    glyph_outline: (_fid, gid) => `M0,0 L${gid},10 Z`,
+    glyph_outline_varied: (_fid, gid) => {
+      variedCalls += 1;
+      return `M0,0 L${gid},10 Z`;
+    },
+  };
+  const ctx = new RecordingContext();
+  paintFrame(
+    ctx,
+    buildFrame({
+      ops: [
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 1, a3: 0, a4: 2, floats: [0, 0, 16] },
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 1, a3: 2, a4: 3, floats: [0, 20, 16] },
+      ],
+      glyphIds: [65],
+      glyphXy: [0, 0],
+      axisTags: [wght, wdth, wdth, wght, wdth],
+      axisValues: [700, 100, 75, 700, 100],
+    }),
+    glyphs,
+    resources,
+    { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+  );
+  assert.equal(variedCalls, 1, "canonicalized variedPaths must hit on reordered/duplicate axis tags");
+
+  // Drive > MAX_CACHED_PATHS distinct glyphs through both paths and variedPaths.
+  const total = MAX_CACHED_PATHS + 200;
+  const manyGlyphIds = Array.from({ length: total }, (_, i) => i + 1);
+  const manyGlyphXy = new Array<number>(total * 2).fill(0);
+  paintFrame(
+    new RecordingContext(),
+    buildFrame({
+      ops: [
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: total, a2: 1, a3: 0, a4: 0, floats: [0, 0, 16] },
+        { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: total, a2: 1, a3: 0, a4: 1, floats: [0, 0, 16] },
+      ],
+      glyphIds: manyGlyphIds,
+      glyphXy: manyGlyphXy,
+      axisTags: [wght],
+      axisValues: [600],
+    }),
+    glyphs,
+    resources,
+    { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+  );
+
+  const fontEntry = resources.glyphCache.get(1)!;
+  assert.equal(fontEntry.paths.size, MAX_CACHED_PATHS);
+  assert.equal(fontEntry.variedPaths.size, MAX_CACHED_PATHS);
 });
