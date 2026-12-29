@@ -6,40 +6,20 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 
-use skrifa::FontRef;
-use skrifa::raw::TableProvider;
 use thing_contract::wire::{self, ws};
 use thing_contract::{ProviderId, RecordKey, SchemaId, provider_of_surface_key};
 use thing_core::command::{Confirming, HostEffect, Resume};
 use thing_core::diagnostic::Diagnostic;
 use thing_core::input::{HostHints, ImeRequest, InputEvent, PointerButton};
-use thing_core::layout::{Constraint, FontId, Leaf, Measure, Metrics, TextLayout, TextRequest};
+use thing_core::layout::{FontId, Metrics, TextLayout, TextRequest};
 use thing_core::port::{Address, IdSource, Lookup, Record, StatePort};
-use thing_core::render::RenderCommand;
-use thing_core::text::PixelMeasure;
+use thing_core::render::RenderIr;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
+use thing_hbgpu::HbGpuMeasure;
 use thing_state::RecordStore;
-
-#[derive(Clone)]
-struct SharedPixels(Arc<Mutex<PixelMeasure>>);
-
-impl Measure for SharedPixels {
-    fn set_theme(&mut self, theme: &Theme) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).set_theme(theme);
-    }
-
-    fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).measure(leaf, constraint)
-    }
-
-    fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).text(request, width)
-    }
-}
 
 #[derive(Default)]
 struct SeqIds(u128);
@@ -72,7 +52,7 @@ impl From<&Confirming> for NativeConfirming {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeFrame {
-    pub commands: Vec<RenderCommand>,
+    pub ir: RenderIr,
     pub diagnostics: Vec<Diagnostic>,
     pub next_wake: Option<Timestamp>,
     pub outbound_frames: Vec<Vec<u8>>,
@@ -155,24 +135,11 @@ fn verify_contract_record(provider_id: &str, record_key: &str, record: &Record) 
     }
 }
 
-fn validate_font_bytes(bytes: &[u8]) -> Result<(), String> {
-    let font = FontRef::from_index(bytes, 0)
-        .map_err(|e| format!("invalid font bytes: {e}"))?;
-    let upem = font
-        .head()
-        .map_err(|e| format!("font missing head table: {e}"))?
-        .units_per_em();
-    if upem == 0 {
-        return Err("font has zero units_per_em".into());
-    }
-    Ok(())
-}
-
 pub struct NativeHost {
     client: String,
     timeout_ms: u32,
     core: Core,
-    pixels: SharedPixels,
+    registered_fonts: Vec<(Vec<u8>, f32, f32, f32)>,
     theme: Theme,
     store: RecordStore,
     ids: SeqIds,
@@ -187,18 +154,17 @@ pub struct NativeHost {
 impl NativeHost {
     pub fn new(client: impl Into<String>, timeout_ms: u32) -> Self {
         let client = client.into();
-        let pixels = SharedPixels(Arc::new(Mutex::new(PixelMeasure::new())));
         let theme = Theme::std();
         let mut config = Config::new(Metrics::Pixels, client.clone());
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
-        let core = Core::new(config, Box::new(pixels.clone()));
+        let core = Core::new(config, Box::new(HbGpuMeasure::new()));
         Self {
             client,
             timeout_ms,
             core,
-            pixels,
+            registered_fonts: Vec::new(),
             theme,
             store: RecordStore::new(),
             ids: SeqIds::default(),
@@ -209,6 +175,12 @@ impl NativeHost {
             issued_invocations: HashMap::new(),
             outbound_tx: None,
         }
+    }
+
+    pub fn measure_mut(&mut self) -> &mut HbGpuMeasure {
+        self.core
+            .measure_as_mut::<HbGpuMeasure>()
+            .expect("NativeHost always owns HbGpuMeasure")
     }
 
     pub fn window_focused(&self) -> bool {
@@ -247,23 +219,14 @@ impl NativeHost {
         wdth: f32,
         slnt: f32,
     ) -> Result<FontId, String> {
-        validate_font_bytes(&bytes)?;
-        let mut guard = self.pixels.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .register_font(bytes, wght, wdth, slnt)
-            .map_err(|e| e.to_string())
-    }
-
-    /// Borrow registered font bytes and `(wght, wdth, slnt)` axes on cache miss without storing
-    /// a duplicate `Vec<u8>` outside `PixelMeasure`.
-    pub fn with_font_data<R>(
-        &self,
-        id: FontId,
-        f: impl FnOnce(&[u8], f32, f32, f32) -> R,
-    ) -> Option<R> {
-        let guard = self.pixels.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (bytes, wght, wdth, slnt) = guard.font_data(id)?;
-        Some(f(bytes, wght, wdth, slnt))
+        let id = self
+            .measure_mut()
+            .register_font(bytes.clone(), wght, wdth, slnt)
+            .map_err(|e| e.to_string())?;
+        if id.0 as usize >= self.registered_fonts.len() {
+            self.registered_fonts.push((bytes, wght, wdth, slnt));
+        }
+        Ok(id)
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -275,9 +238,8 @@ impl NativeHost {
         &self.theme
     }
 
-    pub fn measure_text(&self, request: &TextRequest, width: f32) -> TextLayout {
-        let mut guard = self.pixels.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.text(request, width)
+    pub fn measure_text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
+        self.core.measure_mut().text(request, width)
     }
 
     /// Decode and admit one binary WebSocket frame (`0x01..=0x05`) via `thing_contract::wire::ws`.
@@ -371,13 +333,17 @@ impl NativeHost {
     }
 
     /// Rebuild `Core` and `RecordStore` from scratch on WS reconnect while preserving registered
-    /// fonts (`SharedPixels`) and `Theme` so `Ledger` and `RecordStore` never desync.
+    /// fonts (`HbGpuMeasure`) and `Theme` so `Ledger` and `RecordStore` never desync.
     pub fn reset_store(&mut self) {
         let mut config = Config::new(Metrics::Pixels, self.client.clone());
         if self.timeout_ms > 0 {
             config.invocation_timeout_ms = self.timeout_ms;
         }
-        let mut core = Core::new(config, Box::new(self.pixels.clone()));
+        let mut measure = HbGpuMeasure::new();
+        for (bytes, wght, wdth, slnt) in &self.registered_fonts {
+            let _ = measure.register_font(bytes.clone(), *wght, *wdth, *slnt);
+        }
+        let mut core = Core::new(config, Box::new(measure));
         core.set_theme(self.theme.clone());
         self.core = core;
         self.store = RecordStore::new();
@@ -492,7 +458,7 @@ impl NativeHost {
         if had_drawn {
             self.needs_focus_sync = false;
         }
-        if !output.commands.is_empty() {
+        if !output.ir.ops.is_empty() {
             self.drawn_once = true;
         }
         let hints = self.core.host_hints(None);
@@ -524,7 +490,7 @@ impl NativeHost {
         }
 
         Ok(NativeFrame {
-            commands: output.commands,
+            ir: output.ir,
             diagnostics: output.diagnostics,
             next_wake: output.next_wake,
             outbound_frames,
@@ -582,11 +548,7 @@ mod tests {
                     a11y_label: None,
                 },
                 style,
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radius: 0.0,
-                },
+                paint: Paint::default(),
                 role: Role::Region,
                 children: vec![btn],
             }),
@@ -601,7 +563,7 @@ mod tests {
         let fid = host
             .register_font(ubuntu_sans(), 400.0, 100.0, 0.0)
             .unwrap();
-        assert_eq!(host.with_font_data(fid, |b, w, wd, s| (b.len() > 0, w, wd, s)), Some((true, 400.0, 100.0, 0.0)));
+        assert!(host.measure_mut().font_face(fid).is_some());
         assert!(host.register_font(vec![1, 2, 3], 400.0, 100.0, 0.0).is_err());
 
         let doc = simple_surface("ygg.dash", "home", None);
@@ -610,7 +572,7 @@ mod tests {
         // Spoofed provider_id claiming ygg.dash's surface under evil.provider must be refused.
         let spoofed_provider = ws::encode(&ws::Frame::AdmitContract {
             provider_id: "evil.provider".into(),
-            schema_name: "gamecult.thing.surface.v1".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
             record_key: key.clone(),
             stored_at: store::PINNED_CLOCK.into(),
             payload: payload.clone(),
@@ -626,12 +588,12 @@ mod tests {
         )
         .unwrap();
         let f_spoof = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_spoof.commands.is_empty());
+        assert!(f_spoof.ir.ops.is_empty());
 
         // Spoofed record_key under real provider must also be refused.
         let spoofed_key = ws::encode(&ws::Frame::AdmitContract {
             provider_id: "ygg.dash".into(),
-            schema_name: "gamecult.thing.surface.v1".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
             record_key: "thing:surface:ygg.dash.other".into(),
             stored_at: store::PINNED_CLOCK.into(),
             payload: payload.clone(),
@@ -640,12 +602,12 @@ mod tests {
         assert!(!host.apply_ws_frame(&spoofed_key).unwrap());
         host.show_surface_key("thing:surface:ygg.dash.other").unwrap();
         let f_bad_key = host.frame(1_767_225_600_005, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_bad_key.commands.is_empty());
+        assert!(f_bad_key.ir.ops.is_empty());
 
         // Valid admit + mount + click -> outbound 0x10 CommandInvocation frame.
         let valid_admit = ws::encode(&ws::Frame::AdmitContract {
             provider_id: "ygg.dash".into(),
-            schema_name: "gamecult.thing.surface.v1".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
             record_key: key.clone(),
             stored_at: store::PINNED_CLOCK.into(),
             payload,
@@ -664,7 +626,7 @@ mod tests {
         );
 
         let f1 = host.frame(1_767_225_600_010, 400.0, 200.0, 2.0).unwrap();
-        assert!(!f1.commands.is_empty());
+        assert!(!f1.ir.ops.is_empty());
         assert!(f1.outbound_frames.is_empty());
 
         host.push_event(InputEvent::PointerDown {
@@ -703,9 +665,9 @@ mod tests {
         host.set_theme(custom);
         host.reset_store();
         assert_eq!(host.theme().scrollbar, 11.0);
-        assert!(host.with_font_data(fid, |b, _, _, _| b.len()).is_some());
+        assert!(host.measure_mut().font_face(fid).is_some());
         let f3 = host.frame(1_767_225_600_030, 400.0, 200.0, 2.0).unwrap();
-        assert!(f3.commands.is_empty());
+        assert!(f3.ir.ops.is_empty());
     }
 
     #[test]
@@ -742,7 +704,7 @@ mod tests {
         host.apply_ws_frame(
             &ws::encode(&ws::Frame::AdmitContract {
                 provider_id: "ygg.dash".into(),
-                schema_name: "gamecult.thing.surface.v1".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
                 record_key: key.clone(),
                 stored_at: store::PINNED_CLOCK.into(),
                 payload,
@@ -806,6 +768,8 @@ mod tests {
                 wrap: false,
                 max_lines: Some(1),
                 geometry: false,
+                axes: &[],
+                features: &[],
             },
             200.0,
         );
@@ -827,11 +791,7 @@ mod tests {
                     a11y_label: None,
                 },
                 style: build::style(),
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radius: 0.0,
-                },
+                paint: Paint::default(),
                 role: Role::Group,
                 children: vec![],
             }),
@@ -868,7 +828,7 @@ mod tests {
         host.apply_ws_frame(
             &ws::encode(&ws::Frame::AdmitContract {
                 provider_id: "ygg.dash".into(),
-                schema_name: "gamecult.thing.surface.v1".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
                 record_key: key.clone(),
                 stored_at: store::PINNED_CLOCK.into(),
                 payload,
@@ -899,7 +859,7 @@ mod tests {
 
         host.clear_surface();
         let f_cleared = host.frame(150, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_cleared.commands.is_empty());
+        assert!(f_cleared.ir.ops.is_empty());
         host.reset_store();
     }
 
@@ -931,11 +891,7 @@ mod tests {
                     a11y_label: None,
                 },
                 style: build::style(),
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radius: 0.0,
-                },
+                paint: Paint::default(),
                 role: Role::Region,
                 children: vec![
                     Node::TextInput(TextInputNode {

@@ -17,8 +17,8 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::cli::CliOptions;
 use crate::commands::{
-    WidgetChromeState, WidgetControl, confirm_bar_commands, confirm_bar_contains,
-    widget_chrome_commands, widget_chrome_hit_test,
+    WidgetChromeState, WidgetControl, confirm_bar_contains, confirm_bar_ops,
+    widget_chrome_hit_test, widget_chrome_ops,
 };
 use crate::demo::{self, DemoState};
 use crate::gpu::{GpuWindowState, SurfaceFrameOutcome};
@@ -31,6 +31,7 @@ use crate::input::{
 use crate::ws_client::{NativeEvent, WsHandle};
 
 const ANSUZ_ICON_PNG: &[u8] = include_bytes!("../../../Resources/Icons/ansuz-256.png");
+const ANSUZ_ICON_ICO: &[u8] = include_bytes!("../../../Resources/Icons/ansuz.ico");
 const GPU_RECOVERY_WINDOW: Duration = Duration::from_secs(60);
 const GPU_RECOVERY_MAX_ATTEMPTS: usize = 5;
 const GPU_RECOVERY_BACKOFF: Duration = Duration::from_secs(1);
@@ -40,8 +41,42 @@ fn decode_rgba_png(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((img.rgba, img.width, img.height))
 }
 
-fn load_ansuz_icon() -> Option<winit::window::Icon> {
+fn extract_ico_png_frame(ico: &[u8], target_w: u8, target_h: u8) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let reserved = u16::from_le_bytes([ico[0], ico[1]]);
+    let ico_type = u16::from_le_bytes([ico[2], ico[3]]);
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if reserved != 0 || ico_type != 1 || ico.len() < 6 + count * 16 {
+        return None;
+    }
+    for i in 0..count {
+        let base = 6 + i * 16;
+        let w = ico[base];
+        let h = ico[base + 1];
+        let size = u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]]) as usize;
+        let offset = u32::from_le_bytes([ico[base + 12], ico[base + 13], ico[base + 14], ico[base + 15]]) as usize;
+        if w == target_w && h == target_h {
+            let end = offset.checked_add(size)?;
+            let slice = ico.get(offset..end)?;
+            if slice.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+                return Some(slice);
+            }
+        }
+    }
+    None
+}
+
+fn load_ansuz_taskbar_icon() -> Option<winit::window::Icon> {
     let (rgba, width, height) = decode_rgba_png(ANSUZ_ICON_PNG)?;
+    winit::window::Icon::from_rgba(rgba, width, height).ok()
+}
+
+fn load_ansuz_window_icon() -> Option<winit::window::Icon> {
+    let (rgba, width, height) = extract_ico_png_frame(ANSUZ_ICON_ICO, 32, 32)
+        .and_then(decode_rgba_png)
+        .or_else(|| decode_rgba_png(ANSUZ_ICON_PNG))?;
     winit::window::Icon::from_rgba(rgba, width, height).ok()
 }
 
@@ -568,7 +603,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             return;
         }
         let transparent = self.transparent();
-        let icon = load_ansuz_icon();
+        let window_icon = load_ansuz_window_icon();
+        #[cfg(target_os = "windows")]
+        let taskbar_icon = load_ansuz_taskbar_icon();
         let level = if self.opts.always_on_top {
             WindowLevel::AlwaysOnTop
         } else if self.opts.always_on_bottom {
@@ -583,7 +620,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             .with_decorations(self.decorated)
             .with_transparent(transparent)
             .with_window_level(level)
-            .with_window_icon(icon.clone());
+            .with_window_icon(window_icon);
 
         if let (Some(x), Some(y)) = (self.opts.x, self.opts.y) {
             attrs = attrs.with_position(LogicalPosition::new(x, y));
@@ -592,7 +629,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         #[cfg(target_os = "windows")]
         {
             attrs = attrs
-                .with_taskbar_icon(icon)
+                .with_taskbar_icon(taskbar_icon)
                 .with_skip_taskbar(self.opts.skip_taskbar)
                 .with_no_redirection_bitmap(transparent);
         }
@@ -914,9 +951,11 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     }
                 }
 
-                let mut commands = frame.commands;
+                let mut ir = frame.ir;
+                let theme = self.host.theme().clone();
                 if self.opts.widget {
-                    let chrome = widget_chrome_commands(
+                    widget_chrome_ops(
+                        &mut ir,
                         lw,
                         lh,
                         WidgetChromeState {
@@ -924,26 +963,25 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                             maximized: window.is_maximized(),
                             hovered: self.widget_chrome.hovered,
                         },
-                        self.host.theme(),
+                        &theme,
                         |req, w| self.host.measure_text(req, w),
                     );
-                    commands.extend(chrome);
                 }
                 if let Some(confirm) = &frame.confirming {
-                    let bar = confirm_bar_commands(
+                    confirm_bar_ops(
+                        &mut ir,
                         lw,
                         lh,
                         &confirm.text,
-                        self.host.theme(),
+                        &theme,
                         |req, w| self.host.measure_text(req, w),
                     );
-                    commands.extend(bar);
                 }
 
                 let outcome = self
                     .gpu
                     .as_mut()
-                    .map(|gpu| gpu.render_frame(&self.host, &commands, scale, None));
+                    .map(|gpu| gpu.render_frame(&mut self.host, &ir, scale, None));
                 match outcome {
                     Some(
                         SurfaceFrameOutcome::Presented
@@ -1109,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn ansuz_icon_png_decodes_256x256_rgba_with_transparent_corner_and_opaque_center() {
+    fn ansuz_icon_png_and_ico_window_icon_decode_cleanly() {
         let (rgba, width, height) =
             decode_rgba_png(ANSUZ_ICON_PNG).expect("decode embedded Ansuz 256x256 PNG");
         assert_eq!(width, 256);
@@ -1127,13 +1165,25 @@ mod tests {
             r.max(g).max(b) > 80,
             "center pixel ({r},{g},{b},{a}) must not be dark/blank"
         );
-        assert!(load_ansuz_icon().is_some());
+        assert!(load_ansuz_taskbar_icon().is_some());
+
+        let ico_32 = extract_ico_png_frame(ANSUZ_ICON_ICO, 32, 32)
+            .expect("32x32 PNG frame inside ansuz.ico");
+        let (rgba32, w32, h32) = decode_rgba_png(ico_32).expect("decode 32x32 icon PNG");
+        assert_eq!((w32, h32), (32, 32));
+        assert_eq!(rgba32.len(), 32 * 32 * 4);
+        assert_eq!(rgba32[3], 0, "32x32 corner (0,0) must remain transparent");
+        let c32 = (16 * 32 + 16) * 4;
+        assert_eq!(rgba32[c32 + 3], 255, "32x32 center must be opaque");
+        assert!(load_ansuz_window_icon().is_some());
     }
 
     #[test]
     fn merge_demo_followup_preserves_first_frame_clipboard_and_effects() {
+        use thing_core::render::RenderIr;
+
         let first = NativeFrame {
-            commands: Vec::new(),
+            ir: RenderIr::default(),
             diagnostics: Vec::new(),
             next_wake: None,
             outbound_frames: Vec::new(),
@@ -1146,7 +1196,7 @@ mod tests {
             confirming: None,
         };
         let second = NativeFrame {
-            commands: Vec::new(),
+            ir: RenderIr::default(),
             diagnostics: Vec::new(),
             next_wake: Some(Timestamp(5000)),
             outbound_frames: Vec::new(),
@@ -1309,11 +1359,7 @@ mod tests {
                     a11y_label: None,
                 },
                 style: build::style(),
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radius: 0.0,
-                },
+                paint: Paint::default(),
                 role: Role::Region,
                 children: vec![
                     Node::Slider(SliderNode {

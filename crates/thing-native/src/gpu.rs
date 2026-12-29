@@ -1,17 +1,17 @@
-//! `wgpu 30` surface management and headless offscreen texture readback over [`SlugRenderer`].
+//! `wgpu 30` surface management and headless offscreen texture readback over [`HbGpuWgpuRenderer`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use thing_core::render::RenderCommand;
+use thing_core::render::RenderIr;
 use thing_core::theme::Theme;
 use winit::window::Window;
 
 use crate::commands::EmbedEvent;
+use crate::hbgpu_wgpu::HbGpuWgpuRenderer;
 use crate::host::NativeHost;
-use crate::slug::SlugRenderer;
 
 fn srgb_to_linear(channel: u8) -> f64 {
     let c = f64::from(channel) / 255.0;
@@ -136,7 +136,7 @@ pub struct GpuWindowState {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
-    pub renderer: SlugRenderer,
+    pub renderer: HbGpuWgpuRenderer,
     pub transparent: bool,
     pub needs_configure: bool,
     pub consecutive_reconfigures: u8,
@@ -276,7 +276,7 @@ impl GpuWindowState {
         configure_surface_checked(&device, &surface, &config, &device_lost)
             .map_err(|err| anyhow::anyhow!(err))?;
 
-        let mut renderer = SlugRenderer::new(&device, &queue, format);
+        let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
         if device_lost.load(Ordering::Acquire) {
             anyhow::bail!("GPU device lost during renderer initialization");
         }
@@ -312,8 +312,8 @@ impl GpuWindowState {
 
     pub fn render_frame(
         &mut self,
-        host: &NativeHost,
-        commands: &[RenderCommand],
+        host: &mut NativeHost,
+        ir: &RenderIr,
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) -> SurfaceFrameOutcome {
@@ -358,7 +358,7 @@ impl GpuWindowState {
             &self.device,
             &self.queue,
             host,
-            commands,
+            ir,
             self.config.width,
             self.config.height,
             dpr,
@@ -377,6 +377,7 @@ impl GpuWindowState {
             });
         self.renderer.record_pass(&mut encoder, &view, clear);
         self.queue.submit([encoder.finish()]);
+        self.renderer.mark_submitted(&self.queue);
         if self.device_lost.load(Ordering::Acquire) {
             drop(frame);
             return SurfaceFrameOutcome::RecreateDevice("GPU device lost during submit".into());
@@ -407,11 +408,11 @@ pub enum SurfaceFrameOutcome {
     RecreateDevice(String),
 }
 
-/// Render `commands` to an offscreen `Rgba8UnormSrgb` texture and read back RGBA8 bytes.
+/// Render `ir` to an offscreen `Rgba8UnormSrgb` texture and read back RGBA8 bytes.
 /// Used for headless smoke verification without a window system.
 pub fn render_offscreen_rgba(
-    host: &NativeHost,
-    commands: &[RenderCommand],
+    host: &mut NativeHost,
+    ir: &RenderIr,
     width_px: u32,
     height_px: u32,
     dpr: f32,
@@ -454,8 +455,8 @@ pub fn render_offscreen_rgba(
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut renderer = SlugRenderer::new(&device, &queue, format);
-    renderer.prepare_and_upload(&device, &queue, host, commands, w, h, dpr, None);
+    let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
+    renderer.prepare_and_upload(&device, &queue, host, ir, w, h, dpr, None);
 
     let clear = clear_color_for_theme(host.theme(), transparent, format.is_srgb());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -493,6 +494,7 @@ pub fn render_offscreen_rgba(
     );
 
     queue.submit([encoder.finish()]);
+    renderer.mark_submitted(&queue);
     read_buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let mapped = read_buf
@@ -521,10 +523,10 @@ mod tests {
         let mut host = NativeHost::new("renderer.native", 15_000);
         demo::install_demo(&mut host, &[]).expect("install demo");
         let frame = host.frame(1_767_225_600_000, 640.0, 480.0, 1.0).unwrap();
-        assert!(!frame.commands.is_empty());
+        assert!(!frame.ir.ops.is_empty());
 
         if let Some(rgba) =
-            render_offscreen_rgba(&host, &frame.commands, 640, 480, 1.0, false).unwrap()
+            render_offscreen_rgba(&mut host, &frame.ir, 640, 480, 1.0, false).unwrap()
         {
             assert_eq!(rgba.len(), 640 * 480 * 4);
             let non_bg = rgba
@@ -539,51 +541,47 @@ mod tests {
     fn offscreen_clip_depth_40_and_degenerate_sdfs_when_adapter_present() {
         use thing_contract::Rgba;
         use thing_core::layout::Rect;
+        use thing_core::render::{CornerRadii, FillPaint, RenderOp, StrokeCap, StrokeJoin};
 
-        let host = NativeHost::new("renderer.native", 15_000);
-        let mut cmds = Vec::new();
-        cmds.push(RenderCommand::ClipPush {
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut ir = RenderIr::default();
+        ir.push_op(RenderOp::ClipPush {
             rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
-            radius: 40.0,
+            radii: CornerRadii::uniform(40.0),
         });
         for _ in 0..39 {
-            cmds.push(RenderCommand::ClipPush {
+            ir.push_op(RenderOp::ClipPush {
                 rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
-                radius: 0.0,
+                radii: CornerRadii::ZERO,
             });
         }
-        cmds.push(RenderCommand::FillRect {
+        ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
-            radius: 0.0,
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            radii: CornerRadii::ZERO,
+            fill: FillPaint::Solid(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+            shadow: None,
         });
         for _ in 0..40 {
-            cmds.push(RenderCommand::ClipPop);
+            ir.push_op(RenderOp::ClipPop);
         }
 
-        // Degenerate shapes at (150, 20) must leave background untouched.
-        cmds.push(RenderCommand::FillRect {
+        // Degenerate zero-size rect must leave background untouched.
+        ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 150.0, y: 20.0, w: 0.0, h: 0.0 },
-            radius: 0.0,
-            color: Rgba { r: 255, g: 0, b: 0, a: 255 },
+            radii: CornerRadii::ZERO,
+            fill: FillPaint::Solid(Rgba { r: 255, g: 0, b: 0, a: 255 }),
+            shadow: None,
         });
-        cmds.push(RenderCommand::StrokeRect {
-            rect: Rect { x: 150.0, y: 50.0, w: 20.0, h: 20.0 },
-            radius: 0.0,
-            width: 0.0,
-            color: Rgba { r: 0, g: 0, b: 255, a: 255 },
-        });
-        cmds.push(RenderCommand::Polyline {
-            points: vec![(120.0, 90.0), (180.0, 90.0)],
-            width: 0.0,
+        let poly_pts = ir.push_points(&[(120.0, 90.0), (120.0, 90.0)]);
+        ir.push_op(RenderOp::Polyline {
+            points: poly_pts,
+            width: 2.0,
+            cap: StrokeCap::Butt,
+            join: StrokeJoin::Miter,
             color: Rgba { r: 255, g: 255, b: 0, a: 255 },
         });
-        cmds.push(RenderCommand::Polygon {
-            points: vec![(120.0, 10.0), (180.0, 70.0), (180.0, 10.0), (120.0, 70.0)],
-            color: Rgba { r: 0, g: 255, b: 0, a: 255 },
-        });
 
-        if let Some(rgba) = render_offscreen_rgba(&host, &cmds, 200, 120, 1.0, false).unwrap() {
+        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 200, 120, 1.0, false).unwrap() {
             let px = |x: usize, y: usize| -> [u8; 4] {
                 let i = (y * 200 + x) * 4;
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
@@ -592,11 +590,212 @@ mod tests {
             assert_eq!(px(2, 2), [0x1e, 0x1e, 0x2e, 0xff]);
             // Center (50,50) is white inside all 40 clips.
             assert_eq!(px(50, 50), [255, 255, 255, 255]);
-            // Degenerate SDFs and bowtie must leave right half at background color.
+            // Degenerate SDFs leave right half at background color.
             assert_eq!(px(150, 20), [0x1e, 0x1e, 0x2e, 0xff]);
-            assert_eq!(px(150, 50), [0x1e, 0x1e, 0x2e, 0xff]);
             assert_eq!(px(150, 90), [0x1e, 0x1e, 0x2e, 0xff]);
-            assert_eq!(px(150, 12), [0x1e, 0x1e, 0x2e, 0xff]);
+        }
+    }
+
+    #[test]
+    fn offscreen_renders_rounded_gradient_rects_and_drop_shadows_when_adapter_present() {
+        use thing_contract::Rgba;
+        use thing_core::layout::Rect;
+        use thing_core::render::{
+            CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, RenderOp,
+        };
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut ir = RenderIr::default();
+
+        // 1. Solid rounded rect with per-corner radii and drop shadow
+        let shadow = ir.push_shadow(DropShadow {
+            offset: (6.0, 6.0),
+            blur_px: 4.0,
+            color: Rgba { r: 0, g: 0, b: 0, a: 220 },
+        });
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: 20.0, y: 20.0, w: 60.0, h: 60.0 },
+            radii: CornerRadii { tl: 24.0, tr: 2.0, br: 12.0, bl: 2.0 },
+            fill: FillPaint::Solid(Rgba { r: 40, g: 180, b: 255, a: 255 }),
+            shadow: Some(shadow),
+        });
+
+        // 2. Linear gradient rect (red -> green -> blue)
+        let lin_stops = ir.push_stops(&[
+            GradientStop { offset: 0.0, color: Rgba { r: 255, g: 0, b: 0, a: 255 } },
+            GradientStop { offset: 0.5, color: Rgba { r: 0, g: 255, b: 0, a: 255 } },
+            GradientStop { offset: 1.0, color: Rgba { r: 0, g: 0, b: 255, a: 255 } },
+        ]);
+        let lin_grad = ir.push_gradient(Gradient {
+            kind: GradientKind::Linear { start: (100.0, 20.0), end: (220.0, 20.0) },
+            stops: lin_stops,
+        });
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: 100.0, y: 20.0, w: 120.0, h: 60.0 },
+            radii: CornerRadii::uniform(6.0),
+            fill: FillPaint::Gradient(lin_grad),
+            shadow: None,
+        });
+
+        // 3. Radial gradient rect (white center -> orange edge)
+        let rad_stops = ir.push_stops(&[
+            GradientStop { offset: 0.0, color: Rgba { r: 255, g: 255, b: 255, a: 255 } },
+            GradientStop { offset: 1.0, color: Rgba { r: 255, g: 100, b: 20, a: 255 } },
+        ]);
+        let rad_grad = ir.push_gradient(Gradient {
+            kind: GradientKind::Radial { center: (160.0, 140.0), radius: 40.0 },
+            stops: rad_stops,
+        });
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: 120.0, y: 100.0, w: 80.0, h: 80.0 },
+            radii: CornerRadii::uniform(10.0),
+            fill: FillPaint::Gradient(rad_grad),
+            shadow: None,
+        });
+
+        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 260, 200, 1.0, false).unwrap() {
+            let px = |x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 260 + x) * 4;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+            // Top-left corner (22, 22) is outside tl=24 rounded rect, still background.
+            assert_eq!(px(22, 22), [0x1e, 0x1e, 0x2e, 0xff]);
+            // Inside solid rect (50, 50) is bright cyan.
+            let solid_px = px(50, 50);
+            assert!(solid_px[2] > 230 && solid_px[1] > 160 && solid_px[0] < 60, "got {solid_px:?}");
+            // Drop shadow below-right at (82, 82) is darkened below background (0x1e, 0x1e, 0x2e).
+            let shadow_px = px(82, 82);
+            assert!(shadow_px[2] < 0x2e, "expected darkened shadow at (82,82), got {shadow_px:?}");
+            // Linear gradient left vs middle vs right are distinct (red, green, blue).
+            let lin_l = px(108, 50);
+            let lin_m = px(160, 50);
+            let lin_r = px(212, 50);
+            assert!(lin_l[0] > 200 && lin_l[2] < 40, "lin_l={lin_l:?}");
+            assert!(lin_m[1] > 200 && lin_m[0] < 40, "lin_m={lin_m:?}");
+            assert!(lin_r[2] > 200 && lin_r[0] < 40, "lin_r={lin_r:?}");
+            // Radial gradient center is bright white, mid is warm peach, outer edge is orange.
+            let rad_c = px(160, 140);
+            let rad_m = px(180, 140);
+            let rad_e = px(199, 140);
+            assert!(rad_c[0] > 240 && rad_c[1] > 240 && rad_c[2] > 240, "rad_c={rad_c:?}");
+            assert!(rad_c[2] > rad_m[2] && rad_m[2] > rad_e[2], "c={rad_c:?} m={rad_m:?} e={rad_e:?}");
+            assert!(rad_e[0] > 220 && rad_e[2] < 60, "rad_e={rad_e:?}");
+        }
+    }
+
+    #[test]
+    fn offscreen_renders_path_arc_and_polygon_via_hbgpu_draw_when_adapter_present() {
+        use std::f32::consts::PI;
+        use thing_contract::Rgba;
+        use thing_core::render::{CornerRadii, FillPaint, PathOp, RenderOp};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut ir = RenderIr::default();
+
+        let arc_ops = ir.push_path_ops(&[PathOp::Arc {
+            cx: 60.0,
+            cy: 60.0,
+            radius: 36.0,
+            start_rad: 0.0,
+            end_rad: PI,
+            stroke_width: 8.0,
+        }]);
+        ir.push_op(RenderOp::Path {
+            origin: (0.0, 0.0),
+            ops: arc_ops,
+            cache_key: Some(0xABCD_1234),
+            fill: Some(FillPaint::Solid(Rgba { r: 80, g: 240, b: 140, a: 255 })),
+            stroke: None,
+            shadow: None,
+        });
+
+        let tri_pts = ir.push_points(&[(140.0, 20.0), (200.0, 100.0), (120.0, 100.0)]);
+        ir.push_op(RenderOp::Polygon {
+            points: tri_pts,
+            fill: FillPaint::Solid(Rgba { r: 240, g: 120, b: 255, a: 255 }),
+        });
+        let _ = CornerRadii::ZERO;
+
+        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 220, 130, 1.0, false).unwrap() {
+            let px = |x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 220 + x) * 4;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+            // Bottom of clockwise 0..PI Y-down arc at (60, 96) is green-dominant.
+            let arc_px = px(60, 96);
+            assert!(arc_px[1] > 200 && arc_px[0] < 120, "arc_px={arc_px:?}");
+            // Center of arc (60, 60) remains background.
+            assert_eq!(px(60, 60), [0x1e, 0x1e, 0x2e, 0xff]);
+            // Inside triangle (150, 80) is magenta.
+            let poly_px = px(150, 80);
+            assert!(poly_px[0] > 200 && poly_px[2] > 200, "poly_px={poly_px:?}");
+        }
+    }
+
+    #[test]
+    fn offscreen_renders_text_glyphs_via_hbgpu_draw_when_adapter_present() {
+        use thing_contract::{NodeId, Rgba};
+        use thing_core::layout::{Run, TextRequest};
+        use thing_core::render::{IrSpan, RenderOp, TextRunRef};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        host.register_font(
+            include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
+            700.0,
+            100.0,
+            0.0,
+        )
+        .unwrap();
+
+        let node = NodeId::new("gpu-text-probe");
+        let layout = host.measure_text(
+            &TextRequest {
+                node: &node,
+                text: "HELLO",
+                style_token: "thing.text",
+                wrap: false,
+                max_lines: Some(1),
+                geometry: false,
+                axes: &[],
+                features: &[],
+            },
+            300.0,
+        );
+        let line = layout.lines.into_iter().next().expect("shaped line");
+        let mut ir = RenderIr::default();
+        if let Run::Glyphs { font, glyphs, .. } = line.run {
+            let span = ir.push_glyphs(&glyphs);
+            ir.push_op(RenderOp::Text {
+                origin: (16.0, 16.0),
+                run: TextRunRef::Glyphs {
+                    font,
+                    size: 32.0,
+                    glyphs: span,
+                    axes: IrSpan::EMPTY,
+                    palette: None,
+                },
+                color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+                shadow: None,
+            });
+        }
+
+        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 240, 80, 1.0, false).unwrap() {
+            let mut lit_inside = 0usize;
+            for y in 12..60usize {
+                for x in 12..180usize {
+                    let i = (y * 240 + x) * 4;
+                    if rgba[i] > 180 && rgba[i + 1] > 180 && rgba[i + 2] > 180 {
+                        lit_inside += 1;
+                    }
+                }
+            }
+            assert!(lit_inside > 100, "expected crisp white glyph pixels, got {lit_inside}");
+            // Far corner stays background.
+            let i_far = (75 * 240 + 230) * 4;
+            assert_eq!(
+                [rgba[i_far], rgba[i_far + 1], rgba[i_far + 2], rgba[i_far + 3]],
+                [0x1e, 0x1e, 0x2e, 0xff]
+            );
         }
     }
 

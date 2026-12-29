@@ -5,14 +5,15 @@ use std::path::PathBuf;
 
 use cultcache_rs::DatabaseEntry;
 use thing_contract::authoring::{
-    ButtonOptions, ProviderSurface, Reply, StateHandle, TextToken, auto, edges, px, size2,
+    ButtonOptions, ColorToken, ProviderSurface, Reply, StateHandle, TextToken, auto, edges, px,
+    size2,
 };
 use thing_contract::wire::{
     self, encode_asset_catalog, encode_result, encode_state, encode_surface, schema_members, ws,
 };
 use thing_contract::{
-    AssetCatalog, AssetEntry, BoxStyle, ColorRef, Count, ImageFit, Paint, PlotMark, ProviderId,
-    Rgba, Segment, ThingFields, Version,
+    AssetCatalog, AssetEntry, BoxStyle, ColorRef, CornerRadii, Count, FillPaint, ImageFit, Paint,
+    PlotMark, ProviderId, Rgba, Segment, SolidFill, ThingFields, Version,
 };
 use thing_core::theme::Theme;
 
@@ -146,7 +147,15 @@ pub fn install_demo(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<Dem
             bento_style.grid_auto_rows = px(136.0);
             bento_style.overflow = thing_contract::Overflow::Scroll;
 
-            ui.bento_styled(bento_style, Paint::default(), |ui| {
+            let bento_paint = Paint {
+                background: Some(FillPaint::Solid(SolidFill {
+                    color: ColorToken::Surface.into_color_ref(),
+                })),
+                border: None,
+                radii: CornerRadii::uniform(6.0),
+                shadow: None,
+            };
+            ui.bento_styled(bento_style, bento_paint, |ui| {
                 // 2x1 hero status + deploy confirm action
                 ui.card_span(2, 1, |ui| {
                     ui.title(state_handle.field(DemoTelemetry::HEADLINE));
@@ -357,16 +366,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn demo_installs_and_renders_dense_bento_commands() {
+    fn demo_installs_and_renders_dense_bento_ir() {
+        use thing_core::render::RenderOp;
+
         let mut host = NativeHost::new("renderer.native", 15_000);
         let _demo = install_demo(&mut host, &[]).expect("install demo");
         let frame = host.frame(1_767_225_600_000, 960.0, 640.0, 1.0).unwrap();
         assert!(frame.diagnostics.is_empty(), "diagnostics: {:?}", frame.diagnostics);
-        assert!(frame.commands.len() > 20);
-        assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Image { .. })));
-        assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Polygon { .. })));
-        assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Polyline { .. })));
-        assert!(frame.commands.iter().any(|c| matches!(c, thing_core::render::RenderCommand::Embed { .. })));
+        assert!(frame.ir.ops.len() > 20);
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Image { .. })));
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Polygon { .. })));
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Polyline { .. })));
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Embed { .. })));
     }
 
     #[test]

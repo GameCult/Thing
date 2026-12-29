@@ -1,0 +1,950 @@
+//! `wgpu 30` renderer over `thing-hbgpu` (`GpuFrameCompiler` + `HbGpuAtlas` + `HbGpuEncoder`).
+//!
+//! Allocates all GPU buffers unmapped and updates them via `queue.write_buffer` /
+//! `queue.write_texture` to avoid DX12 TDR stalls.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bytemuck::{Pod, Zeroable};
+use thing_core::layout::Rect;
+use thing_core::render::RenderIr;
+use thing_core::theme::{Theme, fallback as fallback_color};
+use thing_hbgpu::{
+    AtlasConfig, AtlasDelta, AtlasError, AtlasLayout, AtlasTexelFormat, CompileError,
+    CompiledFrame, GpuBatchKind, GpuFrame, GpuFrameCompiler, GpuInstance, HbGpuAtlas,
+    HbGpuEncoder,
+};
+
+use crate::commands::{EmbedEvent, ImageCache, rgba_to_f32};
+use crate::host::NativeHost;
+
+pub const ATLAS_TOTAL_TEXELS: u32 = 262_144;
+pub const ATLAS_PERSISTENT_TEXELS: u32 = 196_608;
+pub const ATLAS_RESET_WATERMARK_TEXELS: u32 = 163_840;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Globals {
+    pub logical_viewport: [f32; 2],
+    pub phys_viewport: [f32; 2],
+    pub dpr: f32,
+    pub is_srgb: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuClipEntry {
+    pub rect: [f32; 4],
+    pub radii: [f32; 4],
+    pub inv_abcd: [f32; 4],
+    pub inv_txty: [f32; 2],
+    pub parent: i32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuInstanceData {
+    pub bounds: [f32; 4],
+    pub radii: [f32; 4],
+    pub xform_abcd: [f32; 4],
+    pub xform_txty: [f32; 2],
+    pub opacity: f32,
+    pub stroke_width: f32,
+    pub color: [f32; 4],
+    pub gradient: [f32; 4],
+    pub shadow_blur_px: f32,
+    pub atlas_offset: u32,
+    pub flags: u32,
+    pub data_offset: u32,
+    pub data_len: u32,
+    pub clip_id: i32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuStopData {
+    pub color: [f32; 4],
+    pub offset: f32,
+    pub _pad: [u32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RenderBatchKind {
+    Rect,
+    HbGpuDraw,
+    HbGpuPaint,
+    Image { tex_id: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RenderBatch {
+    scissor: [u32; 4],
+    kind: RenderBatchKind,
+    range: Range<u32>,
+}
+
+struct StorageBuf {
+    buf: wgpu::Buffer,
+    cap_bytes: usize,
+}
+
+impl StorageBuf {
+    fn new(device: &wgpu::Device, label: &str, min_bytes: usize, usage: wgpu::BufferUsages) -> Self {
+        let cap_bytes = min_bytes.max(256);
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: cap_bytes as u64,
+            usage,
+            mapped_at_creation: false,
+        });
+        Self { buf, cap_bytes }
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        bytes: &[u8],
+    ) -> bool {
+        let needed = bytes.len().max(256);
+        let mut reallocated = false;
+        if needed > self.cap_bytes {
+            let new_cap = needed.next_power_of_two();
+            let usage = self.buf.usage();
+            self.buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: new_cap as u64,
+                usage,
+                mapped_at_creation: false,
+            });
+            self.cap_bytes = new_cap;
+            reallocated = true;
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buf, 0, bytes);
+        }
+        reallocated
+    }
+}
+
+struct LoweringColors {
+    placeholder: [f32; 4],
+    error: [f32; 4],
+}
+
+impl LoweringColors {
+    fn from_theme(theme: &Theme) -> Self {
+        let placeholder = theme
+            .color("thing.placeholder")
+            .unwrap_or_else(fallback_color);
+        let error = theme.color("thing.error").unwrap_or_else(fallback_color);
+        Self {
+            placeholder: rgba_to_f32(&placeholder),
+            error: rgba_to_f32(&error),
+        }
+    }
+}
+
+pub struct HbGpuWgpuRenderer {
+    is_srgb: bool,
+    globals_buf: wgpu::Buffer,
+    clips_buf: StorageBuf,
+    instances_buf: StorageBuf,
+    stops_buf: StorageBuf,
+    atlas_buf: wgpu::Buffer,
+    main_bgl: wgpu::BindGroupLayout,
+    image_bgl: wgpu::BindGroupLayout,
+    main_bg: wgpu::BindGroup,
+    img_sampler: wgpu::Sampler,
+    fallback_image_bg: wgpu::BindGroup,
+    rect_pipeline: wgpu::RenderPipeline,
+    draw_pipeline: wgpu::RenderPipeline,
+    paint_pipeline: wgpu::RenderPipeline,
+    image_pipeline: wgpu::RenderPipeline,
+    encoder: HbGpuEncoder,
+    atlas: HbGpuAtlas,
+    compiler: GpuFrameCompiler,
+    next_frame_id: u64,
+    last_compiled_frame_id: u64,
+    pending_submit_frame_id: Option<u64>,
+    completed_frame_id: Arc<AtomicU64>,
+    cpu_clips: Vec<GpuClipEntry>,
+    cpu_instances: Vec<GpuInstanceData>,
+    cpu_stops: Vec<GpuStopData>,
+    render_batches: Vec<RenderBatch>,
+    pub image_cache: ImageCache,
+    uploaded_images: HashMap<u32, wgpu::BindGroup>,
+}
+
+impl HbGpuWgpuRenderer {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hbgpu.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("hbgpu.wgsl").into()),
+        });
+
+        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hbgpu_globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &globals_buf,
+            0,
+            bytemuck::bytes_of(&Globals {
+                logical_viewport: [1.0, 1.0],
+                phys_viewport: [1.0, 1.0],
+                dpr: 1.0,
+                is_srgb: u32::from(target_format.is_srgb()),
+                _pad0: 0,
+                _pad1: 0,
+            }),
+        );
+
+        let ro_storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let clips_buf = StorageBuf::new(
+            device,
+            "hbgpu_clips",
+            4096.max(std::mem::size_of::<GpuClipEntry>()),
+            ro_storage,
+        );
+        let instances_buf = StorageBuf::new(
+            device,
+            "hbgpu_instances",
+            131_072.max(std::mem::size_of::<GpuInstanceData>()),
+            ro_storage,
+        );
+        let stops_buf = StorageBuf::new(
+            device,
+            "hbgpu_stops",
+            8192.max(std::mem::size_of::<GpuStopData>()),
+            ro_storage,
+        );
+        let atlas_bytes = u64::from(ATLAS_TOTAL_TEXELS) * 16;
+        let atlas_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hbgpu_atlas"),
+            size: atlas_bytes,
+            usage: ro_storage,
+            mapped_at_creation: false,
+        });
+
+        let bgl_entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let main_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hbgpu_main_bgl"),
+            entries: &[
+                bgl_entry(0, wgpu::BufferBindingType::Uniform),
+                bgl_entry(1, wgpu::BufferBindingType::Storage { read_only: true }),
+                bgl_entry(2, wgpu::BufferBindingType::Storage { read_only: true }),
+                bgl_entry(3, wgpu::BufferBindingType::Storage { read_only: true }),
+                bgl_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
+            ],
+        });
+
+        let image_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hbgpu_image_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let img_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("hbgpu_img_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let fallback_image_bg = Self::upload_rgba_texture(
+            device,
+            queue,
+            &image_bgl,
+            &img_sampler,
+            1,
+            1,
+            &[255, 255, 255, 255],
+        );
+
+        let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hbgpu_main_layout"),
+            bind_group_layouts: &[Some(&main_bgl)],
+            immediate_size: 0,
+        });
+        let img_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hbgpu_img_layout"),
+            bind_group_layouts: &[Some(&main_bgl), Some(&image_bgl)],
+            immediate_size: 0,
+        });
+
+        let target = [Some(wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+
+        let mk_pipe = |label, layout: &wgpu::PipelineLayout, vs, fs| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    targets: &target,
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let rect_pipeline = mk_pipe("hbgpu_rect", &main_layout, "vs_rect", "fs_rect");
+        let draw_pipeline = mk_pipe("hbgpu_draw", &main_layout, "vs_hbgpu", "fs_hbgpu_draw");
+        let paint_pipeline = mk_pipe("hbgpu_paint", &main_layout, "vs_hbgpu", "fs_hbgpu_paint");
+        let image_pipeline = mk_pipe("hbgpu_image", &img_layout, "vs_image", "fs_image");
+
+        let main_bg = Self::build_main_bg(
+            device,
+            &main_bgl,
+            &globals_buf,
+            &clips_buf.buf,
+            &instances_buf.buf,
+            &stops_buf.buf,
+            &atlas_buf,
+        );
+
+        let encoder = HbGpuEncoder::new().expect("create HbGpuEncoder");
+        let atlas = HbGpuAtlas::new(AtlasConfig {
+            total_texels: ATLAS_TOTAL_TEXELS,
+            persistent_texels: ATLAS_PERSISTENT_TEXELS,
+            reset_watermark_texels: ATLAS_RESET_WATERMARK_TEXELS,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        })
+        .expect("create HbGpuAtlas");
+
+        Self {
+            is_srgb: target_format.is_srgb(),
+            globals_buf,
+            clips_buf,
+            instances_buf,
+            stops_buf,
+            atlas_buf,
+            main_bgl,
+            image_bgl,
+            main_bg,
+            img_sampler,
+            fallback_image_bg,
+            rect_pipeline,
+            draw_pipeline,
+            paint_pipeline,
+            image_pipeline,
+            encoder,
+            atlas,
+            compiler: GpuFrameCompiler::new(),
+            next_frame_id: 1,
+            last_compiled_frame_id: 0,
+            pending_submit_frame_id: None,
+            completed_frame_id: Arc::new(AtomicU64::new(0)),
+            cpu_clips: Vec::new(),
+            cpu_instances: Vec::new(),
+            cpu_stops: Vec::new(),
+            render_batches: Vec::new(),
+            image_cache: ImageCache::default(),
+            uploaded_images: HashMap::new(),
+        }
+    }
+
+    fn upload_rgba_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image_bgl: &wgpu::BindGroupLayout,
+        img_sampler: &wgpu::Sampler,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> wgpu::BindGroup {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hbgpu_image_tex"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hbgpu_image_bg"),
+            layout: image_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(img_sampler),
+                },
+            ],
+        })
+    }
+
+    fn build_main_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        clips: &wgpu::Buffer,
+        instances: &wgpu::Buffer,
+        stops: &wgpu::Buffer,
+        atlas: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hbgpu_main_bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: clips.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: instances.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: stops.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: atlas.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    pub fn set_asset_dir(&mut self, asset_dir: Option<PathBuf>) {
+        self.image_cache.set_asset_dir(asset_dir);
+    }
+
+    pub fn mark_submitted(&mut self, queue: &wgpu::Queue) {
+        if let Some(frame_id) = self.pending_submit_frame_id.take() {
+            let completed = Arc::clone(&self.completed_frame_id);
+            queue.on_submitted_work_done(move || {
+                completed.fetch_max(frame_id, Ordering::Release);
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_and_upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        host: &mut NativeHost,
+        ir: &RenderIr,
+        width_px: u32,
+        height_px: u32,
+        dpr: f32,
+        on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
+    ) {
+        let w_px = width_px.max(1);
+        let h_px = height_px.max(1);
+        let dpr_safe = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
+        let logical_w = (w_px as f32 / dpr_safe).max(1.0);
+        let logical_h = (h_px as f32 / dpr_safe).max(1.0);
+
+        queue.write_buffer(
+            &self.globals_buf,
+            0,
+            bytemuck::bytes_of(&Globals {
+                logical_viewport: [logical_w, logical_h],
+                phys_viewport: [w_px as f32, h_px as f32],
+                dpr: dpr_safe,
+                is_srgb: u32::from(self.is_srgb),
+                _pad0: 0,
+                _pad1: 0,
+            }),
+        );
+
+        let colors = LoweringColors::from_theme(host.theme());
+        let frame_id = self.next_frame_id;
+        let done = self.completed_frame_id.load(Ordering::Acquire).min(frame_id);
+
+        let compile_res = self.compiler.compile(
+            ir,
+            host.measure_mut(),
+            &mut self.encoder,
+            &mut self.atlas,
+            frame_id,
+            done,
+        );
+
+        let compiled = match compile_res {
+            Ok(c) => {
+                self.next_frame_id = frame_id + 1;
+                self.last_compiled_frame_id = frame_id;
+                self.pending_submit_frame_id = Some(frame_id);
+                c
+            }
+            Err(CompileError::Atlas(
+                AtlasError::ResetPending { .. }
+                | AtlasError::PersistentAtlasFull { .. }
+                | AtlasError::DynamicRingFull { .. },
+            )) => {
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let retired = self
+                    .completed_frame_id
+                    .fetch_max(self.last_compiled_frame_id, Ordering::AcqRel)
+                    .max(self.last_compiled_frame_id)
+                    .min(frame_id);
+                match self.compiler.compile(
+                    ir,
+                    host.measure_mut(),
+                    &mut self.encoder,
+                    &mut self.atlas,
+                    frame_id,
+                    retired,
+                ) {
+                    Ok(c) => {
+                        self.next_frame_id = frame_id + 1;
+                        self.last_compiled_frame_id = frame_id;
+                        self.pending_submit_frame_id = Some(frame_id);
+                        c
+                    }
+                    Err(err) => {
+                        log::error!("GpuFrameCompiler failed after GPU poll retry: {err}");
+                        self.render_batches.clear();
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                log::error!("GpuFrameCompiler failed: {err}");
+                self.render_batches.clear();
+                return;
+            }
+        };
+
+        let CompiledFrame { frame, atlas_delta } = compiled;
+        Self::upload_atlas_delta(queue, &self.atlas_buf, &atlas_delta);
+        self.pack_frame(
+            device,
+            queue,
+            &frame,
+            &colors,
+            w_px,
+            h_px,
+            dpr_safe,
+            on_embed,
+        );
+
+        let mut need_rebind = false;
+        need_rebind |= self.clips_buf.upload(
+            device,
+            queue,
+            "hbgpu_clips",
+            bytemuck::cast_slice(&self.cpu_clips),
+        );
+        need_rebind |= self.instances_buf.upload(
+            device,
+            queue,
+            "hbgpu_instances",
+            bytemuck::cast_slice(&self.cpu_instances),
+        );
+        need_rebind |= self.stops_buf.upload(
+            device,
+            queue,
+            "hbgpu_stops",
+            bytemuck::cast_slice(&self.cpu_stops),
+        );
+
+        if need_rebind {
+            self.main_bg = Self::build_main_bg(
+                device,
+                &self.main_bgl,
+                &self.globals_buf,
+                &self.clips_buf.buf,
+                &self.instances_buf.buf,
+                &self.stops_buf.buf,
+                &self.atlas_buf,
+            );
+        }
+    }
+
+    fn upload_atlas_delta(
+        queue: &wgpu::Queue,
+        atlas_buf: &wgpu::Buffer,
+        delta: &AtlasDelta<'_>,
+    ) {
+        if delta.chunks.is_empty() {
+            return;
+        }
+        let bpt = delta.texel_format.bytes_per_texel() as u64;
+        for chunk in delta.chunks {
+            let start = chunk.byte_offset as usize;
+            let end = start + chunk.byte_len as usize;
+            if let Some(slice) = delta.staging_bytes.get(start..end) {
+                if !slice.is_empty() {
+                    queue.write_buffer(
+                        atlas_buf,
+                        u64::from(chunk.dst_texel_offset) * bpt,
+                        slice,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pack_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &GpuFrame,
+        colors: &LoweringColors,
+        width_px: u32,
+        height_px: u32,
+        dpr: f32,
+        mut on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
+    ) {
+        self.cpu_clips.clear();
+        self.cpu_instances.clear();
+        self.cpu_stops.clear();
+        self.render_batches.clear();
+
+        self.cpu_clips.extend(frame.clips.iter().map(|c| GpuClipEntry {
+            rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
+            radii: [c.radii.tl, c.radii.tr, c.radii.br, c.radii.bl],
+            inv_abcd: [
+                c.inv_transform.a,
+                c.inv_transform.b,
+                c.inv_transform.c,
+                c.inv_transform.d,
+            ],
+            inv_txty: [c.inv_transform.tx, c.inv_transform.ty],
+            parent: c.parent.map_or(-1, |id| id as i32),
+            _pad: 0,
+        }));
+
+        self.cpu_stops.extend(frame.stops.iter().map(|s| GpuStopData {
+            color: rgba_to_f32(&s.color),
+            offset: s.offset,
+            _pad: [0; 3],
+        }));
+
+        for batch in &frame.batches {
+            let scissor = match batch.scissor {
+                Some(r) => {
+                    let x0 = ((r.x * dpr).floor().max(0.0) as u32).min(width_px);
+                    let y0 = ((r.y * dpr).floor().max(0.0) as u32).min(height_px);
+                    let x1 = (((r.x + r.w) * dpr).ceil().max(0.0) as u32).min(width_px);
+                    let y1 = (((r.y + r.h) * dpr).ceil().max(0.0) as u32).min(height_px);
+                    let w = x1.saturating_sub(x0);
+                    let h = y1.saturating_sub(y0);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    [x0, y0, w, h]
+                }
+                None => [0, 0, width_px, height_px],
+            };
+
+            let clip_id = batch.clip_id.map_or(-1, |id| id as i32);
+            let start = batch.start as usize;
+            let end = start.saturating_add(batch.count as usize).min(frame.instances.len());
+            let slice = &frame.instances[start..end];
+
+            match batch.kind {
+                GpuBatchKind::SolidRect | GpuBatchKind::GradientRect => {
+                    for &inst in slice {
+                        self.push_render_instance(
+                            scissor,
+                            RenderBatchKind::Rect,
+                            pack_instance(inst, clip_id),
+                        );
+                    }
+                }
+                GpuBatchKind::HbGpuDraw => {
+                    for &inst in slice {
+                        self.push_render_instance(
+                            scissor,
+                            RenderBatchKind::HbGpuDraw,
+                            pack_instance(inst, clip_id),
+                        );
+                    }
+                }
+                GpuBatchKind::HbGpuPaint => {
+                    for &inst in slice {
+                        self.push_render_instance(
+                            scissor,
+                            RenderBatchKind::HbGpuPaint,
+                            pack_instance(inst, clip_id),
+                        );
+                    }
+                }
+                GpuBatchKind::Image => {
+                    for &inst in slice {
+                        let resolved = frame
+                            .image(&inst)
+                            .and_then(|img| frame.str(img.uri))
+                            .and_then(|uri| self.image_cache.resolve(uri));
+                        if let Some((tex_id, _)) = resolved {
+                            if let std::collections::hash_map::Entry::Vacant(e) =
+                                self.uploaded_images.entry(tex_id)
+                            {
+                                if let Some(decoded) = self.image_cache.get_by_id(tex_id) {
+                                    let bg = Self::upload_rgba_texture(
+                                        device,
+                                        queue,
+                                        &self.image_bgl,
+                                        &self.img_sampler,
+                                        decoded.width,
+                                        decoded.height,
+                                        &decoded.rgba,
+                                    );
+                                    e.insert(bg);
+                                }
+                            }
+                            self.push_render_instance(
+                                scissor,
+                                RenderBatchKind::Image { tex_id },
+                                pack_instance(inst, clip_id),
+                            );
+                        } else {
+                            self.push_placeholder(scissor, clip_id, inst, colors);
+                        }
+                    }
+                }
+                GpuBatchKind::Embed => {
+                    let mut hook_opt = on_embed.take();
+                    for &inst in slice {
+                        if let Some(hook) = hook_opt.as_deref_mut() {
+                            if let Some(emb) = frame.embed(&inst) {
+                                let slot_kind = frame.str(emb.slot_kind).unwrap_or("").to_string();
+                                let slot_id = frame.str(emb.slot_id).unwrap_or("").to_string();
+                                hook(EmbedEvent {
+                                    rect: Rect {
+                                        x: inst.bounds[0],
+                                        y: inst.bounds[1],
+                                        w: inst.bounds[2] - inst.bounds[0],
+                                        h: inst.bounds[3] - inst.bounds[1],
+                                    },
+                                    slot_kind,
+                                    slot_id,
+                                });
+                            }
+                        }
+                        self.push_placeholder(scissor, clip_id, inst, colors);
+                    }
+                }
+            }
+        }
+
+        for evicted_id in self.image_cache.take_evicted() {
+            self.uploaded_images.remove(&evicted_id);
+        }
+    }
+
+    fn push_placeholder(
+        &mut self,
+        scissor: [u32; 4],
+        clip_id: i32,
+        inst: GpuInstance,
+        colors: &LoweringColors,
+    ) {
+        let mut fill = pack_instance(inst, clip_id);
+        fill.color = colors.placeholder;
+        fill.stroke_width = 0.0;
+        fill.flags = 0;
+        fill.data_offset = 0;
+        fill.data_len = 0;
+        self.push_render_instance(scissor, RenderBatchKind::Rect, fill);
+
+        let mut stroke = fill;
+        stroke.color = colors.error;
+        stroke.stroke_width = 1.0;
+        self.push_render_instance(scissor, RenderBatchKind::Rect, stroke);
+    }
+
+    fn push_render_instance(
+        &mut self,
+        scissor: [u32; 4],
+        kind: RenderBatchKind,
+        data: GpuInstanceData,
+    ) {
+        let idx = self.cpu_instances.len() as u32;
+        self.cpu_instances.push(data);
+        if let Some(last) = self.render_batches.last_mut() {
+            if last.scissor == scissor && last.kind == kind {
+                last.range.end = idx + 1;
+                return;
+            }
+        }
+        self.render_batches.push(RenderBatch {
+            scissor,
+            kind,
+            range: idx..(idx + 1),
+        });
+    }
+
+    pub fn record_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        clear_color: wgpu::Color,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hbgpu_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        pass.set_bind_group(0, &self.main_bg, &[]);
+        for batch in &self.render_batches {
+            if batch.scissor[2] == 0 || batch.scissor[3] == 0 {
+                continue;
+            }
+            pass.set_scissor_rect(
+                batch.scissor[0],
+                batch.scissor[1],
+                batch.scissor[2],
+                batch.scissor[3],
+            );
+            match &batch.kind {
+                RenderBatchKind::Rect => {
+                    pass.set_pipeline(&self.rect_pipeline);
+                    pass.draw(0..4, batch.range.clone());
+                }
+                RenderBatchKind::HbGpuDraw => {
+                    pass.set_pipeline(&self.draw_pipeline);
+                    pass.draw(0..4, batch.range.clone());
+                }
+                RenderBatchKind::HbGpuPaint => {
+                    pass.set_pipeline(&self.paint_pipeline);
+                    pass.draw(0..4, batch.range.clone());
+                }
+                RenderBatchKind::Image { tex_id } => {
+                    let bg = self
+                        .uploaded_images
+                        .get(tex_id)
+                        .unwrap_or(&self.fallback_image_bg);
+                    pass.set_pipeline(&self.image_pipeline);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.draw(0..4, batch.range.clone());
+                }
+            }
+        }
+    }
+}
+
+fn pack_instance(inst: GpuInstance, clip_id: i32) -> GpuInstanceData {
+    GpuInstanceData {
+        bounds: inst.bounds,
+        radii: inst.radii,
+        xform_abcd: [
+            inst.transform.a,
+            inst.transform.b,
+            inst.transform.c,
+            inst.transform.d,
+        ],
+        xform_txty: [inst.transform.tx, inst.transform.ty],
+        opacity: inst.opacity,
+        stroke_width: inst.stroke_width,
+        color: inst.color,
+        gradient: inst.gradient,
+        shadow_blur_px: inst.shadow_blur_px,
+        atlas_offset: inst.atlas_offset,
+        flags: inst.flags,
+        data_offset: inst.data_offset,
+        data_len: inst.data_len,
+        clip_id,
+        _pad0: 0,
+        _pad1: 0,
+    }
+}
