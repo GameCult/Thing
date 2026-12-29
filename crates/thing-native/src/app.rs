@@ -62,6 +62,37 @@ fn merge_demo_followup(first: NativeFrame, updated: NativeFrame) -> NativeFrame 
     merged
 }
 
+fn apply_cursor_left(
+    widget_mode: bool,
+    widget_chrome: &mut WidgetChromeInteraction,
+    dirty: &mut bool,
+) {
+    if widget_mode {
+        let had_hover = widget_chrome.hovered.take().is_some();
+        let had_press = widget_chrome.pressed.take().is_some();
+        if had_hover || had_press {
+            *dirty = true;
+        }
+    }
+}
+
+fn apply_focus_change(
+    focused: bool,
+    widget_mode: bool,
+    widget_chrome: &mut WidgetChromeInteraction,
+    host: &mut NativeHost,
+    dirty: &mut bool,
+) {
+    if !focused {
+        widget_chrome.pressed = None;
+        if widget_mode {
+            widget_chrome.hovered = None;
+        }
+    }
+    host.push_event(InputEvent::Focus(focused));
+    *dirty = true;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_cursor_move(
     logical: (f32, f32),
@@ -169,11 +200,20 @@ fn apply_mouse_input(
                 button: btn,
                 modifiers,
             },
-            ElementState::Released => InputEvent::PointerUp {
-                at: pos,
-                button: btn,
-                modifiers,
-            },
+            ElementState::Released => {
+                let over_overlay = (widget_mode && widget_chrome_hit_test(pos, viewport).is_some())
+                    || (is_confirming && confirm_bar_contains(pos, viewport));
+                let at = if releasing_primary && core_press_active && over_overlay {
+                    (-1.0, -1.0)
+                } else {
+                    pos
+                };
+                InputEvent::PointerUp {
+                    at,
+                    button: btn,
+                    modifiers,
+                }
+            }
         };
         host.push_event(ev);
         *dirty = true;
@@ -234,6 +274,7 @@ impl WidgetChromeInteraction {
                     self.pressed = Some(ctrl);
                     return (true, None);
                 }
+                self.pressed = None;
                 (false, None)
             }
             (ElementState::Released, MouseButton::Left) => {
@@ -317,6 +358,7 @@ impl NativeApp {
         self.is_confirming = false;
         self.next_wake = None;
         self.last_hints = HostHints::default();
+        self.widget_chrome.pressed = None;
         if self.ime_allowed {
             self.ime_allowed = false;
             if let Some(window) = &self.window {
@@ -516,19 +558,19 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
             }
             WindowEvent::Focused(focused) => {
-                self.host.push_event(InputEvent::Focus(focused));
-                self.dirty = true;
+                apply_focus_change(
+                    focused,
+                    self.opts.widget,
+                    &mut self.widget_chrome,
+                    &mut self.host,
+                    &mut self.dirty,
+                );
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = translate_modifiers(mods.state());
             }
             WindowEvent::CursorLeft { .. } => {
-                if self.opts.widget
-                    && (self.widget_chrome.hovered.take().is_some()
-                        || self.widget_chrome.pressed.take().is_some())
-                {
-                    self.dirty = true;
-                }
+                apply_cursor_left(self.opts.widget, &mut self.widget_chrome, &mut self.dirty);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
@@ -1284,5 +1326,259 @@ mod tests {
         let f_confirm_commit = host.frame(140, 1280.0, 760.0, 1.0).unwrap();
         assert!(!host.has_active_press());
         assert_eq!(f_confirm_commit.outbound_frames.len(), 1);
+    }
+
+    #[test]
+    fn widget_chrome_press_clears_on_cursor_left_focus_loss_and_content_press() {
+        use crate::commands::widget_chrome_buttons;
+        use thing_core::input::PointerButton;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let close_center = (
+            buttons[3].rect.x + buttons[3].rect.w * 0.5,
+            buttons[3].rect.y + buttons[3].rect.h * 0.5,
+        );
+        let viewport = (1280.0, 760.0);
+        let mods = thing_core::input::Modifiers::default();
+
+        // 1. Hover + press Close chrome button, then CursorLeft must clear BOTH hovered and pressed.
+        let mut host = mount_slider_and_button_host();
+        let mut cursor_logical = None;
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut last_hints = HostHints::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+
+        apply_cursor_move(
+            close_center,
+            viewport,
+            true,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(chrome.hovered, Some(WidgetControl::Close));
+
+        let out_down = apply_mouse_input(
+            close_center,
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(out_down, MouseOutcome::None);
+        assert_eq!(chrome.pressed, Some(WidgetControl::Close));
+
+        dirty = false;
+        apply_cursor_left(true, &mut chrome, &mut dirty);
+        assert!(dirty);
+        assert_eq!(chrome.hovered, None);
+        assert_eq!(chrome.pressed, None);
+
+        // Focus loss also clears both hovered and pressed.
+        apply_cursor_move(
+            close_center,
+            viewport,
+            true,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        let _ = apply_mouse_input(
+            close_center,
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(chrome.hovered, Some(WidgetControl::Close));
+        assert_eq!(chrome.pressed, Some(WidgetControl::Close));
+        apply_focus_change(false, true, &mut chrome, &mut host, &mut dirty);
+        assert_eq!(chrome.hovered, None);
+        assert_eq!(chrome.pressed, None);
+
+        // 2. Press Close, then press content without CursorLeft, then release on Close:
+        // WidgetControlAction::Exit must NOT fire and PointerUp reaches Core cleanly.
+        let mut host = mount_slider_and_button_host();
+        let mut chrome = WidgetChromeInteraction::default();
+        let _ = apply_mouse_input(
+            close_center,
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(chrome.pressed, Some(WidgetControl::Close));
+
+        let out_content_down = apply_mouse_input(
+            (40.0, 10.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(out_content_down, MouseOutcome::None);
+        assert_eq!(chrome.pressed, None, "content press must clear stale chrome press");
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        let out_release_on_close = apply_mouse_input(
+            close_center,
+            viewport,
+            ElementState::Released,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(
+            out_release_on_close,
+            MouseOutcome::None,
+            "stale Close press must not fire WidgetControlAction::Exit"
+        );
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerUp {
+                at: (-1.0, -1.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            }]
+        );
+        host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(!host.has_active_press());
+    }
+
+    #[test]
+    fn content_press_released_over_overlay_emits_off_surface_pointer_up() {
+        use crate::commands::widget_chrome_buttons;
+        use thing_core::input::PointerButton;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let pin_center = (
+            buttons[0].rect.x + buttons[0].rect.w * 0.5,
+            buttons[0].rect.y + buttons[0].rect.h * 0.5,
+        );
+        let viewport = (1280.0, 760.0);
+        let mods = thing_core::input::Modifiers::default();
+
+        // (a) Released over widget chrome emits PointerUp at (-1.0, -1.0) rather than raw pos.
+        let mut host = mount_slider_and_button_host();
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+
+        let _ = apply_mouse_input(
+            (40.0, 10.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        let _ = apply_mouse_input(
+            pin_center,
+            viewport,
+            ElementState::Released,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerUp {
+                at: (-1.0, -1.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            }]
+        );
+
+        // (b) Released over confirm bar emits PointerUp at (-1.0, -1.0) rather than raw pos.
+        let mut host = mount_slider_and_button_host();
+        let _ = apply_mouse_input(
+            (40.0, 10.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            false,
+            true,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        let confirm_pos = (640.0, 745.0);
+        assert!(confirm_bar_contains(confirm_pos, viewport));
+        let _ = apply_mouse_input(
+            confirm_pos,
+            viewport,
+            ElementState::Released,
+            MouseButton::Left,
+            false,
+            true,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(
+            host.pending_events(),
+            &[InputEvent::PointerUp {
+                at: (-1.0, -1.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            }]
+        );
     }
 }
