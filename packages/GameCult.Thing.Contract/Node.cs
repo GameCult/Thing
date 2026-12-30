@@ -852,10 +852,14 @@ public sealed class ParamDecl
     }
 }
 
-[CultDocument("gamecult.thing.surface", "gamecult.thing.surface.v2")]
+[CultDocument(DocumentType, SchemaName)]
 [MessagePackObject]
 public sealed class SurfaceDocument
 {
+    public const string DocumentType = "gamecult.thing.surface";
+    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
+    public const string SchemaName = "gamecult.thing.surface.v2";
+
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string Label { get; }
     [Key(2)] public long Version { get; }
@@ -876,10 +880,14 @@ public sealed class SurfaceDocument
     [IgnoreMember] public string RecordKey => ThingKeys.SurfaceKey(ProviderId, Label);
 }
 
-[CultDocument("gamecult.thing.composition", "gamecult.thing.composition.v2")]
+[CultDocument(DocumentType, SchemaName)]
 [MessagePackObject]
 public sealed class CompositionDocument
 {
+    public const string DocumentType = "gamecult.thing.composition";
+    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
+    public const string SchemaName = "gamecult.thing.composition.v2";
+
     [Key(0)] public string Publisher { get; }
     [Key(1)] public string Name { get; }
     [Key(2)] public long Version { get; }
