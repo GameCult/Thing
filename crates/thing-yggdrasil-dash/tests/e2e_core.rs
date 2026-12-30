@@ -1071,7 +1071,7 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
         (WidgetId::Traffic, &["Top Pages Hit", "Top Referers"]),
         (
             WidgetId::Mind,
-            &["Resident Minds", "Recent Launches", "Systemd Units"],
+            &["Resident Minds", "Recent Turns", "Systemd Units"],
         ),
         (WidgetId::Origins, &["Countries", "Referers", "Top ASNs"]),
         (WidgetId::Forge, &["Top Repos"]),
