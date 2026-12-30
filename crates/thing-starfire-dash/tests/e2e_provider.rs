@@ -23,7 +23,7 @@ use thing_contract::{
 };
 use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
-use thing_core::render::{RenderOp, balanced, validate};
+use thing_core::render::{RenderIr, RenderOp, TextRunRef, balanced, validate};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_hbgpu::{
@@ -32,7 +32,11 @@ use thing_hbgpu::{
 };
 use thing_starfire_dash::PROVIDER_ID;
 use thing_starfire_dash::collect::demo::DemoGenerator;
-use thing_starfire_dash::model::{AgentFilterMode, AgentsWidget, JobsWidget, WidgetId};
+use thing_starfire_dash::model::{
+    AgentBadge, AgentFilterMode, AgentsWidget, AgyCollection, CollectedAgent, CollectedJob,
+    CollectorStatus, GpuInfo, HostCollection, JobState, JobsCollection, JobsWidget, StarfireSource,
+    WidgetId,
+};
 use thing_starfire_dash::provider::StarfireWidgetProvider;
 use thing_starfire_dash::server::{ClientHub, serve_listener};
 use thing_state::RecordStore;
@@ -174,6 +178,90 @@ fn make_ws_cmd(surface_key: &str, version: Version, command: CommandId, seq: usi
     .unwrap()
 }
 
+fn assert_no_glyph_clipping(card_id: &str, ir: &RenderIr, vp: (f32, f32)) {
+    let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
+    let mut text_count = 0usize;
+
+    for op in &ir.ops {
+        match op {
+            RenderOp::ClipPush { rect, .. } => {
+                let intersected = if let Some(prev) = clip_stack.last() {
+                    let x0 = prev.x.max(rect.x);
+                    let y0 = prev.y.max(rect.y);
+                    let x1 = (prev.x + prev.w).min(rect.x + rect.w);
+                    let y1 = (prev.y + prev.h).min(rect.y + rect.h);
+                    thing_core::layout::Rect {
+                        x: x0,
+                        y: y0,
+                        w: (x1 - x0).max(0.0),
+                        h: (y1 - y0).max(0.0),
+                    }
+                } else {
+                    *rect
+                };
+                clip_stack.push(intersected);
+            }
+            RenderOp::ClipPop => {
+                clip_stack.pop();
+            }
+            RenderOp::Text { origin, run, .. } => {
+                text_count += 1;
+                let (width, font_size) = match *run {
+                    TextRunRef::Glyphs { size, glyphs, .. } => {
+                        let gs = ir.glyphs(glyphs).unwrap_or(&[]);
+                        for g in gs {
+                            assert_ne!(
+                                g.id, 0,
+                                "card {card_id} ({vp:?}): missing glyph (.notdef id=0) at origin {origin:?}"
+                            );
+                        }
+                        let w = if gs.is_empty() {
+                            0.0
+                        } else {
+                            gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.35
+                        };
+                        (w, size)
+                    }
+                    TextRunRef::Cells { text, .. } => {
+                        let ct = ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
+                        (ct.chars().count() as f32 * 8.0, 12.0)
+                    }
+                };
+
+                assert!(
+                    origin.0 >= -0.5
+                        && origin.0 + width <= vp.0 + 1.0
+                        && origin.1 >= -0.5
+                        && origin.1 + font_size <= vp.1 + 1.5,
+                    "card {card_id} text extent ({:.1}..{:.1}, {:.1}..{:.1}) overflows viewport {:?}",
+                    origin.0,
+                    origin.0 + width,
+                    origin.1,
+                    origin.1 + font_size,
+                    vp
+                );
+
+                if let Some(clip) = clip_stack.last() {
+                    assert!(
+                        origin.0 >= clip.x - 0.5
+                            && origin.0 + width <= clip.x + clip.w + 1.5
+                            && origin.1 >= clip.y - 0.5
+                            && origin.1 + font_size <= clip.y + clip.h + 1.5,
+                        "card {card_id} text extent ({:.1}..{:.1}, {:.1}..{:.1}) clipped by ClipPush {:?}",
+                        origin.0,
+                        origin.0 + width,
+                        origin.1,
+                        origin.1 + font_size,
+                        clip
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(text_count > 0, "card {card_id} emitted zero text runs");
+}
+
 #[test]
 fn e2e_manifest_hbgpu_render_and_filter_toggles() {
     let mut demo = DemoGenerator::new();
@@ -246,19 +334,7 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
             );
             assert_eq!(validate(&out.ir), Ok(()));
             assert!(balanced(&out.ir));
-
-            // Ensure no text runs extend outside the card viewport.
-            for op in &out.ir.ops {
-                if let RenderOp::Text { origin, .. } = op {
-                    assert!(
-                        origin.0 >= -1.0 && origin.0 <= vp.0 + 1.0 && origin.1 >= -1.0 && origin.1 <= vp.1 + 1.0,
-                        "card {} text origin {:?} outside viewport {:?}",
-                        desc.id,
-                        origin,
-                        vp
-                    );
-                }
-            }
+            assert_no_glyph_clipping(&desc.id, &out.ir, vp);
 
             let mut gpu_measure = new_hb_measure();
             let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
@@ -430,4 +506,136 @@ fn ws_upgrade(addr: SocketAddr, path: &str) -> TcpStream {
     let resp_str = std::str::from_utf8(&resp).unwrap();
     assert!(resp_str.starts_with("HTTP/1.1 101 "), "got {resp_str}");
     sock
+}
+
+#[test]
+fn e2e_worst_case_starfire_live_values_zero_clipping() {
+    let now_s = 1_798_650_500;
+    let long_note = "compiling workspace crate thing-native-renderer-shader-pipeline-pass-with-extra-long-note";
+    assert!(long_note.len() >= 80);
+
+    let worst_case = StarfireSource {
+        observed_at_s: now_s,
+        demo: false,
+        agy: AgyCollection {
+            status: CollectorStatus::Live,
+            running_count: 1,
+            active_count: 2,
+            subagent_count: 1,
+            tasks_count: 2,
+            agents: vec![
+                CollectedAgent {
+                    conversation_id: "live-1".to_string(),
+                    title: "Starfire Live Integration".to_string(),
+                    badge: AgentBadge::Run,
+                    is_running: true,
+                    is_active: true,
+                    is_subagent: false,
+                    agent_name: "Hands".to_string(),
+                    step_count: 142,
+                    last_modified_s: now_s - 5,
+                    active_tasks: 2,
+                },
+                CollectedAgent {
+                    conversation_id: "live-2".to_string(),
+                    title: "Soul Verification Sweep".to_string(),
+                    badge: AgentBadge::Wait,
+                    is_running: false,
+                    is_active: true,
+                    is_subagent: true,
+                    agent_name: "Soul".to_string(),
+                    step_count: 28,
+                    last_modified_s: now_s - 45,
+                    active_tasks: 0,
+                },
+            ],
+            note: String::new(),
+        },
+        jobs: JobsCollection {
+            status: CollectorStatus::Live,
+            jobs: vec![CollectedJob {
+                key: "long-note-job".to_string(),
+                label: "Workspace Release Build".to_string(),
+                pid: Some(4242),
+                state: JobState::Running,
+                progress: None,
+                total: None,
+                unit: None,
+                note: Some(long_note.to_string()),
+                updated_s: now_s - 12,
+                started_s: Some(now_s - 180),
+            }],
+            corrupt_files: 0,
+        },
+        host: HostCollection {
+            status: CollectorStatus::Live,
+            hostname: "Starfire".to_string(),
+            cpu_pct: 99,
+            ram_used_bytes: (63.8 * 1024.0 * 1024.0 * 1024.0) as u64,
+            ram_total_bytes: 64 * 1024 * 1024 * 1024,
+            ram_pct: 99,
+            disk_c_pct: Some(80),
+            disk_d_pct: Some(93),
+            disk_f_pct: Some(97),
+            gpu: Some(GpuInfo {
+                name: "NVIDIA GeForce GTX 1070".to_string(),
+                util_pct: 98,
+                vram_used_mb: 7_990,
+                vram_total_mb: 8_192,
+                temp_c: Some(82),
+            }),
+            top_proc_name: Some("language_server_windows_x64.exe".to_string()),
+            top_proc_bytes: (14.7 * 1024.0 * 1024.0 * 1024.0) as u64,
+        },
+    };
+
+    let provider = StarfireWidgetProvider::new(worst_case).unwrap();
+    let snap = provider.snapshot();
+    assert_eq!(snap.host.ram_detail, "64/64G");
+    assert_eq!(snap.host.second_detail, "8/8G");
+    assert_eq!(snap.host.cpu_disk_line, "CPU 99% · C:80 D:93 F:97");
+    assert_eq!(snap.host.gpu_line, "GTX 1070 · 98% · 82°C");
+    assert!(snap.host.top_proc_line.starts_with("14.7G · "));
+    assert!(snap.jobs.rows[0].detail.chars().count() <= 22);
+
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.worst_case"),
+        Box::new(new_hb_measure()),
+    );
+    let mut ids = SeqIds::new();
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    for desc in &provider.manifest().widgets {
+        let vp = (
+            f32::from(desc.span.cols) * 246.0,
+            f32::from(desc.span.rows) * 219.0,
+        );
+        let mut card_core = Core::new(
+            Config::new(Metrics::Pixels, "renderer.e2e.worst_case.card"),
+            Box::new(new_hb_measure()),
+        );
+        card_core.show(
+            ProviderId::new(PROVIDER_ID),
+            RecordKey::new(&desc.surface_key),
+        );
+        let out = card_core.frame(
+            FrameInput {
+                now: Timestamp(1_798_650_500_000),
+                viewport: vp,
+                scale: 1.0,
+                events: vec![],
+            },
+            Ports {
+                state: &mut store,
+                ids: &mut ids,
+            },
+        );
+        assert!(out.diagnostics.is_empty());
+        assert_eq!(validate(&out.ir), Ok(()));
+        assert!(balanced(&out.ir));
+        assert_no_glyph_clipping(&desc.id, &out.ir, vp);
+    }
 }

@@ -171,6 +171,7 @@ impl DemoGenerator {
             ram_total_bytes: ram_total,
             ram_pct,
             disk_c_pct: Some(71),
+            disk_d_pct: Some(93),
             disk_f_pct: Some(44),
             gpu: Some(GpuInfo {
                 name: "NVIDIA GeForce GTX 1070".to_string(),

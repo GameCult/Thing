@@ -17,12 +17,13 @@ use crate::model::{AgentBadge, AgyCollection, CollectedAgent, CollectorStatus};
 
 const TASK_LOG_WINDOW_S: i64 = 120;
 const MAX_TASK_ENTRIES_PER_CONV: usize = 64;
+const MAX_TASK_DIR_SCAN: usize = 4096;
 
 const AGY_QUERY: &str = "\
 SELECT conversation_id, title, status, not_fully_idle, killed, agent_name, \
        parent_conversation_id, nesting_depth, step_count, last_modified_time, workspace_uris \
 FROM conversation_summaries \
-WHERE killed = 0 \
+WHERE COALESCE(killed, 0) = 0 OR lower(trim(CAST(killed AS TEXT))) = 'false' \
 ORDER BY last_modified_time DESC \
 LIMIT 40";
 
@@ -150,8 +151,9 @@ pub fn collect_agy(db_path: &Path, brain_dir: &Path, now_s: i64) -> AgyCollectio
         let workspace_uris: String = row.get(10).unwrap_or_default();
 
         let title = resolve_title(&raw_title, &workspace_uris, &conversation_id);
-        let is_running = status.trim().eq_ignore_ascii_case("RUNNING");
-        let is_waiting = status.to_ascii_uppercase().contains("WAIT");
+        let norm_status = normalize_status(&status);
+        let is_running = norm_status == "RUNNING";
+        let is_waiting = norm_status.contains("WAIT");
         let is_active = is_running || not_fully_idle;
         let is_subagent = nesting_depth > 0 || !parent_id.trim().is_empty();
 
@@ -228,6 +230,15 @@ pub fn sqlite_ro_uri(path: &Path) -> String {
     } else {
         format!("file:{escaped}?mode=ro")
     }
+}
+
+fn normalize_status(raw: &str) -> String {
+    let upper = raw.trim().to_ascii_uppercase();
+    upper
+        .strip_prefix("CASCADE_RUN_STATUS_")
+        .unwrap_or(&upper)
+        .trim()
+        .to_string()
 }
 
 fn parse_sqlite_bool(val: ValueRef<'_>) -> bool {
@@ -358,7 +369,8 @@ fn count_recent_task_logs(brain_dir: &Path, conversation_id: &str, now_s: i64) -
     };
 
     let mut count = 0u32;
-    for entry in entries.take(MAX_TASK_ENTRIES_PER_CONV).flatten() {
+    let mut matched_logs = 0usize;
+    for entry in entries.take(MAX_TASK_DIR_SCAN).flatten() {
         let Ok(ft) = entry.file_type() else {
             continue;
         };
@@ -382,6 +394,10 @@ fn count_recent_task_logs(brain_dir: &Path, conversation_id: &str, now_s: i64) -
         let mtime_s = dur.as_secs() as i64;
         if now_s.saturating_sub(mtime_s) <= TASK_LOG_WINDOW_S {
             count = count.saturating_add(1);
+            matched_logs += 1;
+            if matched_logs >= MAX_TASK_ENTRIES_PER_CONV {
+                break;
+            }
         }
     }
     count
@@ -582,6 +598,120 @@ mod tests {
         assert!(!AGY_QUERY.contains("raw_summary"));
         assert!(!AGY_QUERY.contains("conversations_fts"));
         assert!(!out.agents.iter().any(|a| a.conversation_id == "conv-killed-3"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cascade_status_prefix_killed_null_or_false_and_noise_task_files() {
+        let dir = temp_dir("cascade_killed_and_tasks");
+        let db_path = dir.join("conversation_summaries.db");
+        let brain_dir = dir.join("brain");
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                step_count INTEGER NOT NULL DEFAULT 0,
+                last_modified_time datetime NOT NULL,
+                workspace_uris TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '',
+                agent_name TEXT NOT NULL DEFAULT '',
+                parent_conversation_id TEXT NOT NULL DEFAULT '',
+                nesting_depth INTEGER NOT NULL DEFAULT 0,
+                not_fully_idle numeric NOT NULL DEFAULT 'false',
+                killed numeric DEFAULT 'false'
+            );",
+        )
+        .unwrap();
+
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+
+        // 1. CASCADE_RUN_STATUS_RUNNING with DEFAULT 'false' (string 'false')
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, status, last_modified_time, not_fully_idle
+            ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "conv-cascade-run",
+                "Cascade Running Task",
+                "CASCADE_RUN_STATUS_RUNNING",
+                now_s,
+                1,
+            ],
+        )
+        .unwrap();
+
+        // 2. CASCADE_RUN_STATUS_IDLE with killed = NULL
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, status, last_modified_time, not_fully_idle, killed
+            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+            rusqlite::params![
+                "conv-null-killed",
+                "Null Killed Idle",
+                "CASCADE_RUN_STATUS_IDLE",
+                now_s - 20,
+                0,
+            ],
+        )
+        .unwrap();
+
+        // 3. killed = 'true' excluded
+        conn.execute(
+            "INSERT INTO conversation_summaries (
+                conversation_id, title, status, last_modified_time, killed
+            ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "conv-str-killed",
+                "String Killed",
+                "CASCADE_RUN_STATUS_RUNNING",
+                now_s,
+                "true",
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Create 80 non-task noise files + 1 real task-*.log file
+        let tasks_dir = brain_dir
+            .join("conv-cascade-run")
+            .join(".system_generated")
+            .join("tasks");
+        fs::create_dir_all(&tasks_dir).unwrap();
+        for i in 0..80 {
+            fs::write(tasks_dir.join(format!("000-noise-{i:03}.tmp")), b"noise").unwrap();
+        }
+        fs::write(tasks_dir.join("task-real.log"), b"running").unwrap();
+
+        let out = collect_agy(&db_path, &brain_dir, now_s);
+        assert_eq!(out.status, CollectorStatus::Live);
+        assert_eq!(out.agents.len(), 2);
+        assert_eq!(out.running_count, 1);
+        assert_eq!(out.tasks_count, 1);
+
+        let running = out
+            .agents
+            .iter()
+            .find(|a| a.conversation_id == "conv-cascade-run")
+            .unwrap();
+        assert_eq!(running.badge, AgentBadge::Run);
+        assert!(running.is_running);
+        assert_eq!(running.active_tasks, 1);
+
+        let idle = out
+            .agents
+            .iter()
+            .find(|a| a.conversation_id == "conv-null-killed")
+            .unwrap();
+        assert_eq!(idle.badge, AgentBadge::Idle);
+        assert!(!idle.is_running);
+
+        assert!(!out.agents.iter().any(|a| a.conversation_id == "conv-str-killed"));
 
         let _ = fs::remove_dir_all(&dir);
     }

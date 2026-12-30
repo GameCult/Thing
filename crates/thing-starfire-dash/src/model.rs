@@ -86,6 +86,7 @@ pub enum JobState {
     Failed,
     Done,
     Proc,
+    Other,
 }
 
 impl JobState {
@@ -96,6 +97,7 @@ impl JobState {
             Self::Failed => "FAIL",
             Self::Done => "DONE",
             Self::Proc => "PROC",
+            Self::Other => "INFO",
         }
     }
 
@@ -219,6 +221,7 @@ pub struct HostCollection {
     pub ram_total_bytes: u64,
     pub ram_pct: u8,
     pub disk_c_pct: Option<u8>,
+    pub disk_d_pct: Option<u8>,
     pub disk_f_pct: Option<u8>,
     pub gpu: Option<GpuInfo>,
     pub top_proc_name: Option<String>,
@@ -235,6 +238,7 @@ impl Default for HostCollection {
             ram_total_bytes: 0,
             ram_pct: 0,
             disk_c_pct: None,
+            disk_d_pct: None,
             disk_f_pct: None,
             gpu: None,
             top_proc_name: None,
@@ -387,9 +391,40 @@ fn format_gb(bytes: u64) -> String {
     }
 }
 
-fn format_mb_as_gb(mb: u64) -> String {
-    let gb = mb as f64 / 1024.0;
-    format!("{gb:.1}G")
+/// Formats a compact `used/totalG` pair (<= 6 chars for typical <100G capacities) so it fits
+/// inside the 1x1 radial gauge text column (`~54 px`) without clipping.
+fn format_compact_gb_pair(used_bytes: u64, total_bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let used = (used_bytes as f64 / GIB).round() as u64;
+    let total = ((total_bytes as f64 / GIB).round() as u64).max(1);
+    if used < 100 && total < 100 {
+        format!("{used}/{total}G")
+    } else {
+        format!("{used}/{total}")
+    }
+}
+
+fn format_compact_mb_pair(used_mb: u64, total_mb: u64) -> String {
+    let used = (used_mb as f64 / 1024.0).round() as u64;
+    let total = ((total_mb as f64 / 1024.0).round() as u64).max(1);
+    if used < 100 && total < 100 {
+        format!("{used}/{total}G")
+    } else {
+        format!("{used}/{total}")
+    }
+}
+
+pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    if max_chars <= 3 {
+        return trimmed.chars().take(max_chars).collect();
+    }
+    let mut out: String = trimmed.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
 }
 
 impl StarfireSource {
@@ -475,9 +510,19 @@ impl StarfireSource {
             .filter(|j| !(hide_done && j.state.is_done()))
             .take(5)
             .map(|j| {
-                let detail = match (j.progress, j.total, j.unit.as_deref()) {
-                    (Some(p), Some(t), Some(u)) if !u.is_empty() => format!("{p}/{t} {u}"),
+                let raw_detail = match (j.progress, j.total, j.unit.as_deref()) {
+                    (Some(p), Some(0), Some(u)) if !u.trim().is_empty() => {
+                        format!("{p} {}", u.trim())
+                    }
+                    (Some(p), Some(0), _) => format!("{p}"),
+                    (Some(p), Some(t), Some(u)) if !u.trim().is_empty() => {
+                        format!("{p}/{t} {}", u.trim())
+                    }
                     (Some(p), Some(t), _) => format!("{p}/{t}"),
+                    (Some(p), None, Some(u)) if !u.trim().is_empty() => {
+                        format!("{p} {}", u.trim())
+                    }
+                    (Some(p), None, _) => format!("{p}"),
                     _ => j
                         .note
                         .clone()
@@ -492,7 +537,7 @@ impl StarfireSource {
                     key: j.key.clone(),
                     badge: j.state.badge().to_string(),
                     label: j.label.clone(),
-                    detail,
+                    detail: truncate_chars(&raw_detail, 22),
                     age: format_age(self.observed_at_s, j.updated_s),
                 }
             })
@@ -524,11 +569,7 @@ impl StarfireSource {
 
         // 3. Host projection
         let ram_detail = if self.host.ram_total_bytes > 0 {
-            format!(
-                "{}/{}",
-                format_gb(self.host.ram_used_bytes),
-                format_gb(self.host.ram_total_bytes)
-            )
+            format_compact_gb_pair(self.host.ram_used_bytes, self.host.ram_total_bytes)
         } else {
             "—".to_string()
         };
@@ -540,11 +581,7 @@ impl StarfireSource {
                 0
             };
             let vram_detail = if gpu.vram_total_mb > 0 {
-                format!(
-                    "{}/{}",
-                    format_mb_as_gb(gpu.vram_used_mb),
-                    format_mb_as_gb(gpu.vram_total_mb)
-                )
+                format_compact_mb_pair(gpu.vram_used_mb, gpu.vram_total_mb)
             } else {
                 "—".to_string()
             };
@@ -552,7 +589,7 @@ impl StarfireSource {
                 .temp_c
                 .map(|t| format!(" · {t}°C"))
                 .unwrap_or_default();
-            let short_name = shorten_gpu_name(&gpu.name);
+            let short_name = truncate_chars(&shorten_gpu_name(&gpu.name), 12);
             let line = format!("{short_name} · {}%{temp_str}", gpu.util_pct);
             ("VRAM", vram_pct, vram_detail, line)
         } else {
@@ -562,26 +599,31 @@ impl StarfireSource {
                 .disk_c_pct
                 .map(|p| format!("C:{p}%"))
                 .unwrap_or_else(|| "—".to_string());
-            ("Disk", disk_pct, disk_detail, "No GPU detected".to_string())
+            ("Disk", disk_pct, disk_detail, "No GPU".to_string())
         };
 
         let mut disk_parts = Vec::new();
         if let Some(c) = self.host.disk_c_pct {
-            disk_parts.push(format!("C:{c}%"));
+            disk_parts.push(format!("C:{c}"));
+        }
+        if let Some(d) = self.host.disk_d_pct {
+            disk_parts.push(format!("D:{d}"));
         }
         if let Some(f) = self.host.disk_f_pct {
-            disk_parts.push(format!("F:{f}%"));
+            disk_parts.push(format!("F:{f}"));
         }
         let cpu_disk_line = if disk_parts.is_empty() {
             format!("CPU {}%", self.host.cpu_pct)
         } else {
-            format!("CPU {}% · Disk {}", self.host.cpu_pct, disk_parts.join(" "))
+            format!("CPU {}% · {}", self.host.cpu_pct, disk_parts.join(" "))
         };
 
         let top_proc_line = match (&self.host.top_proc_name, self.host.top_proc_bytes) {
             (Some(name), bytes) if bytes > 0 => {
-                let short = name.strip_suffix(".exe").unwrap_or(name);
-                format!("{short} {}", format_gb(bytes))
+                let short = strip_exe_suffix(name);
+                let size = format_gb(bytes);
+                let max_name = 22usize.saturating_sub(size.chars().count() + 3);
+                format!("{size} · {}", truncate_chars(short, max_name))
             }
             _ => "—".to_string(),
         };
@@ -605,6 +647,15 @@ impl StarfireSource {
             host_second_pct: second_pct,
             host_second_label: second_label,
         }
+    }
+}
+
+fn strip_exe_suffix(name: &str) -> &str {
+    let trimmed = name.trim();
+    if trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
     }
 }
 

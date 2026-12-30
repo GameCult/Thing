@@ -12,6 +12,7 @@ use crate::model::{CollectedJob, CollectorStatus, JobState, JobsCollection};
 
 const MAX_JOB_FILE_BYTES: u64 = 64 * 1024;
 const MAX_JOB_FILES: usize = 128;
+const MAX_JOB_DIR_SCAN: usize = 4096;
 
 const WATCHED_PROCESS_NAMES: &[&str] = &[
     "cargo.exe",
@@ -60,7 +61,8 @@ pub fn collect_jobs_with_options(
     let mut tracked_pids = HashSet::new();
 
     if let Ok(entries) = fs::read_dir(jobs_dir) {
-        for entry in entries.take(MAX_JOB_FILES).flatten() {
+        let mut matched_json_files = 0usize;
+        for entry in entries.take(MAX_JOB_DIR_SCAN).flatten() {
             let path = entry.path();
             let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
@@ -76,6 +78,10 @@ pub fn collect_jobs_with_options(
             };
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 continue;
+            }
+            matched_json_files += 1;
+            if matched_json_files > MAX_JOB_FILES {
+                break;
             }
             if meta.len() > MAX_JOB_FILE_BYTES {
                 corrupt_files += 1;
@@ -129,7 +135,8 @@ fn state_rank(state: JobState) -> u8 {
         JobState::Proc => 1,
         JobState::Dead => 2,
         JobState::Failed => 3,
-        JobState::Done => 4,
+        JobState::Other => 4,
+        JobState::Done => 5,
     }
 }
 
@@ -236,7 +243,7 @@ fn parse_job_state(raw: &str) -> JobState {
     } else if raw.eq_ignore_ascii_case("proc") {
         JobState::Proc
     } else {
-        JobState::Failed
+        JobState::Other
     }
 }
 
@@ -486,6 +493,45 @@ mod tests {
         let snap_hidden = source.project(crate::model::AgentFilterMode::Active, true);
         assert_eq!(snap_hidden.jobs.rows.len(), 2);
         assert!(dir.join("done-job.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn noise_tmp_files_do_not_hide_json_job_and_unknown_state_maps_to_other() {
+        let dir = temp_dir("noise_and_other");
+        for i in 0..130 {
+            fs::write(dir.join(format!("000-noise-{i:03}.tmp")), b"noise").unwrap();
+        }
+        fs::write(
+            dir.join("queued-job.json"),
+            r#"{
+                "job_id": "queued-job",
+                "label": "Queued Index",
+                "state": "queued",
+                "progress": 7,
+                "total": 0,
+                "unit": "steps",
+                "updated_at_ms": 1798650200000
+            }"#,
+        )
+        .unwrap();
+
+        let out = collect_jobs_with_options(&dir, 1_798_650_210, false);
+        assert_eq!(out.jobs.len(), 1);
+        assert_eq!(out.corrupt_files, 0);
+        assert_eq!(out.jobs[0].state, JobState::Other);
+
+        let source = crate::model::StarfireSource {
+            observed_at_s: 1_798_650_210,
+            demo: false,
+            agy: Default::default(),
+            jobs: out,
+            host: Default::default(),
+        };
+        let snap = source.project(crate::model::AgentFilterMode::Active, false);
+        assert_eq!(snap.jobs.rows[0].badge, "INFO");
+        assert_eq!(snap.jobs.rows[0].detail, "7 steps");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -190,7 +190,7 @@ fn build_glass_card(
 ) {
     let accent = widget_accent_colors(widget_id);
     let title = widget_id.card_title();
-    let (title_token, weight) = if widget_id == WidgetId::Host {
+    let (title_token, weight) = if widget_id == WidgetId::Host || title.len() > 16 {
         (TextToken::Body, 700.0)
     } else {
         (TextToken::Title, 650.0)
@@ -652,8 +652,8 @@ fn radial_arc_gauge(
             grow: 1.0,
             basis: px(0.0),
             shrink: 1.0,
-            padding: edges_xy(px(6.0), px(4.0)),
-            gap: size2(px(5.0), px(0.0)),
+            padding: edges_xy(px(5.0), px(4.0)),
+            gap: size2(px(4.0), px(0.0)),
             align_items: ItemAlign::Center,
             overflow: Overflow::Clip,
             ..BoxStyle::default()

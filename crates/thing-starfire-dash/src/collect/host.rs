@@ -181,6 +181,7 @@ fn collect_host_with_state(prev_cpu: &mut Option<CpuTimesSample>) -> HostCollect
     let cpu_pct = compute_cpu_pct(prev_cpu);
     let (ram_used_bytes, ram_total_bytes, ram_pct) = query_memory_status();
     let disk_c_pct = query_drive_used_pct("C:\\");
+    let disk_d_pct = query_drive_used_pct("D:\\");
     let disk_f_pct = query_drive_used_pct("F:\\");
     let (top_proc_name, top_proc_bytes) = query_top_process_working_set();
     let gpu = query_nvidia_smi();
@@ -193,6 +194,7 @@ fn collect_host_with_state(prev_cpu: &mut Option<CpuTimesSample>) -> HostCollect
         ram_total_bytes,
         ram_pct,
         disk_c_pct,
+        disk_d_pct,
         disk_f_pct,
         gpu,
         top_proc_name,
@@ -202,10 +204,16 @@ fn collect_host_with_state(prev_cpu: &mut Option<CpuTimesSample>) -> HostCollect
 
 #[cfg(windows)]
 fn compute_cpu_pct(prev_cpu: &mut Option<CpuTimesSample>) -> u8 {
-    let Some(first) = *prev_cpu else {
-        *prev_cpu = sample_cpu_times();
-        thread::sleep(Duration::from_millis(40));
-        return compute_cpu_pct(prev_cpu);
+    let first = match *prev_cpu {
+        Some(sample) => sample,
+        None => {
+            let Some(sample) = sample_cpu_times() else {
+                return 0;
+            };
+            *prev_cpu = Some(sample);
+            thread::sleep(Duration::from_millis(40));
+            sample
+        }
     };
     let Some(curr) = sample_cpu_times() else {
         return 0;
@@ -367,6 +375,7 @@ fn collect_host_with_state(_prev_cpu: &mut Option<CpuTimesSample>) -> HostCollec
         ram_total_bytes: 0,
         ram_pct: 0,
         disk_c_pct: None,
+        disk_d_pct: None,
         disk_f_pct: None,
         gpu,
         top_proc_name: None,
