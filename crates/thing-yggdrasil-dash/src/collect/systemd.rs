@@ -119,10 +119,32 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
 
 #[cfg(target_os = "linux")]
 const MAX_SUBPROCESS_STDOUT_BYTES: u64 = 256 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 4 * 1024;
 
 #[cfg(target_os = "linux")]
 fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, String> {
     run_bounded_with_cap(program, args, timeout_ms, MAX_SUBPROCESS_STDOUT_BYTES)
+}
+
+#[cfg(target_os = "linux")]
+fn drain_pipe_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+    let mut reader = pipe;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+                // Keep draining past `cap` so the child never hits SIGPIPE.
+            }
+        }
+    }
+    buf
 }
 
 #[cfg(target_os = "linux")]
@@ -132,7 +154,6 @@ pub(crate) fn run_bounded_with_cap(
     timeout_ms: u64,
     max_stdout_bytes: u64,
 ) -> Result<String, String> {
-    use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -141,36 +162,63 @@ pub(crate) fn run_bounded_with_cap(
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{program} spawn failed: {e}"))?;
 
     let stdout_pipe = child.stdout.take();
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
-    let reader_handle = std::thread::Builder::new()
-        .name("ygg-run-bounded".to_string())
+    let stderr_pipe = child.stderr.take();
+    let stdout_cap = usize::try_from(max_stdout_bytes).unwrap_or(usize::MAX);
+    let (tx_out, rx_out) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (tx_err, rx_err) = mpsc::sync_channel::<Vec<u8>>(1);
+
+    let out_handle = std::thread::Builder::new()
+        .name("ygg-run-bounded-out".to_string())
         .spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(out) = stdout_pipe {
-                let _ = out.take(max_stdout_bytes).read_to_end(&mut buf);
-            }
-            let _ = tx.send(buf);
+            let buf = stdout_pipe
+                .map(|p| drain_pipe_capped(p, stdout_cap))
+                .unwrap_or_default();
+            let _ = tx_out.send(buf);
         })
         .map_err(|e| {
             let _ = child.kill();
             let _ = child.wait();
-            format!("{program} reader spawn failed: {e}")
+            format!("{program} stdout reader spawn failed: {e}")
+        })?;
+
+    let err_handle = std::thread::Builder::new()
+        .name("ygg-run-bounded-err".to_string())
+        .spawn(move || {
+            let buf = stderr_pipe
+                .map(|p| drain_pipe_capped(p, MAX_SUBPROCESS_STDERR_BYTES))
+                .unwrap_or_default();
+            let _ = tx_err.send(buf);
+        })
+        .map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                let _ = out_handle.join();
+            }
+            format!("{program} stderr reader spawn failed: {e}")
         })?;
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let bytes = match rx.recv_timeout(Duration::from_millis(250)) {
+                let bytes = match rx_out.recv_timeout(Duration::from_millis(250)) {
                     Ok(b) => {
-                        let _ = reader_handle.join();
+                        let _ = out_handle.join();
+                        b
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let err_bytes = match rx_err.recv_timeout(Duration::from_millis(250)) {
+                    Ok(b) => {
+                        let _ = err_handle.join();
                         b
                     }
                     Err(_) => Vec::new(),
@@ -178,14 +226,21 @@ pub(crate) fn run_bounded_with_cap(
                 if status.success() {
                     return Ok(String::from_utf8_lossy(&bytes).into_owned());
                 }
-                return Err(format!("{program} exited {status}"));
+                let err_text = String::from_utf8_lossy(&err_bytes).trim().to_string();
+                if err_text.is_empty() {
+                    return Err(format!("{program} exited {status}"));
+                }
+                return Err(format!("{program} exited {status}: {err_text}"));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
-                        let _ = reader_handle.join();
+                    if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                        let _ = out_handle.join();
+                    }
+                    if rx_err.recv_timeout(Duration::from_millis(100)).is_ok() {
+                        let _ = err_handle.join();
                     }
                     return Err(format!("{program} timed out"));
                 }
@@ -194,8 +249,11 @@ pub(crate) fn run_bounded_with_cap(
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
-                    let _ = reader_handle.join();
+                if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    let _ = out_handle.join();
+                }
+                if rx_err.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    let _ = err_handle.join();
                 }
                 return Err(format!("{program} wait error: {e}"));
             }
@@ -760,7 +818,7 @@ pub fn merge_discovered_face_units(
 
     let loaded_set: HashSet<&str> = listed
         .iter()
-        .filter(|u| u.load != "not-found")
+        .filter(|u| u.load == "loaded")
         .map(|u| u.id.strip_suffix(".service").unwrap_or(&u.id))
         .collect();
 
@@ -1020,15 +1078,22 @@ StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
         .expect("128 KiB stdout should not deadlock");
         assert_eq!(big.len(), 131_072);
 
-        // Exceeding MAX_SUBPROCESS_STDOUT_BYTES (256 KiB) stays bounded
+        // Exceeding MAX_SUBPROCESS_STDOUT_BYTES (256 KiB) drains cleanly without SIGPIPE and caps stored output
         let capped = run_bounded(
             "sh",
             &["-c", "head -c 300000 /dev/zero | tr '\\0' 'a'"],
             2000,
+        )
+        .expect("exceeding stdout cap must drain cleanly without SIGPIPE");
+        assert_eq!(capped.len(), MAX_SUBPROCESS_STDOUT_BYTES as usize);
+
+        // Non-zero exit includes bounded stderr detail
+        let err_with_stderr = run_bounded("sh", &["-c", "echo 'bad cursor' >&2; exit 2"], 2000)
+            .expect_err("expected exit error");
+        assert!(
+            err_with_stderr.contains("exited") && err_with_stderr.contains("bad cursor"),
+            "expected stderr snippet in error, got {err_with_stderr:?}"
         );
-        if let Ok(s) = capped {
-            assert!(s.len() <= MAX_SUBPROCESS_STDOUT_BYTES as usize);
-        }
 
         // Timeout returns cleanly even if a sleeping grandchild inherits stdout
         let started = std::time::Instant::now();

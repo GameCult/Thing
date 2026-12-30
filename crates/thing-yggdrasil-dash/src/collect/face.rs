@@ -12,15 +12,15 @@ use serde_json::Value;
 
 use crate::model::{StatusRow, TimeWindow};
 
-const MAX_EVENTS_PER_UNIT: usize = 4_000;
+const MAX_EVENTS_PER_UNIT: usize = 8_000;
 const ROLLING_WINDOW_SECS: i64 = 86_400;
-const MAX_ERROR_REASON_CHARS: usize = 36;
+const MAX_ERROR_REASON_CHARS: usize = 24;
 #[cfg(target_os = "linux")]
 const JOURNALCTL_TIMEOUT_MS: u64 = 2_000;
 #[cfg(target_os = "linux")]
-const JOURNALCTL_MAX_STDOUT_BYTES: u64 = 512 * 1024;
+const JOURNALCTL_MAX_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 #[cfg(target_os = "linux")]
-const JOURNALCTL_SEED_LIMIT: &str = "400";
+const JOURNALCTL_SEED_LIMIT: &str = "4000";
 #[cfg(target_os = "linux")]
 const JOURNALCTL_TAIL_LIMIT: &str = "300";
 
@@ -48,14 +48,29 @@ pub enum FaceEventKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaceEvent {
     pub ts_s: i64,
+    pub ts_us: i64,
+    pub seq: u64,
     pub cursor: Option<String>,
     pub kind: FaceEventKind,
+}
+
+impl FaceEvent {
+    pub fn synthetic(ts_s: i64, seq: u64, kind: FaceEventKind) -> Self {
+        Self {
+            ts_s,
+            ts_us: ts_s.saturating_mul(1_000_000),
+            seq,
+            cursor: None,
+            kind,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalLine {
     pub unit: String,
     pub ts_s: i64,
+    pub ts_us: i64,
     pub cursor: String,
     pub event: Option<FaceEventKind>,
 }
@@ -127,6 +142,7 @@ struct UnitJournalState {
 #[derive(Default)]
 pub struct FaceActivityTracker {
     units: BTreeMap<String, UnitJournalState>,
+    next_seq: u64,
 }
 
 impl FaceActivityTracker {
@@ -165,12 +181,11 @@ impl FaceActivityTracker {
                 continue;
             }
             polled += 1;
-            let state = self.units.entry(unit.clone()).or_default();
-            let cursor_copy = if state.seeded {
-                state.cursor.clone()
-            } else {
-                None
-            };
+            let cursor_copy = self
+                .units
+                .get(unit)
+                .filter(|s| s.seeded)
+                .and_then(|s| s.cursor.clone());
 
             let res = if let Some(ref cursor) = cursor_copy {
                 run_bounded_with_cap(
@@ -212,22 +227,12 @@ impl FaceActivityTracker {
                 )
             };
 
-            match res {
-                Ok(stdout) => {
-                    ok += 1;
-                    state.seeded = true;
-                    ingest_unit_stdout(state, &stdout, now_s);
+            if let Err(err) = self.apply_unit_poll_result(unit, cursor_copy.is_some(), res, now_s) {
+                if first_err.is_none() {
+                    first_err = Some(format!("{unit}: {err}"));
                 }
-                Err(err) => {
-                    if cursor_copy.is_some() {
-                        // Rotated or invalid journal cursor: clear so next poll re-seeds cleanly.
-                        state.cursor = None;
-                        state.seeded = false;
-                    }
-                    if first_err.is_none() {
-                        first_err = Some(format!("{unit}: {err}"));
-                    }
-                }
+            } else {
+                ok += 1;
             }
         }
 
@@ -238,6 +243,32 @@ impl FaceActivityTracker {
             polled,
             ok,
             err: first_err,
+        }
+    }
+
+    pub fn apply_unit_poll_result(
+        &mut self,
+        unit: &str,
+        used_cursor: bool,
+        res: Result<String, String>,
+        now_s: i64,
+    ) -> Result<(), String> {
+        let state = self.units.entry(unit.to_string()).or_default();
+        match res {
+            Ok(stdout) => {
+                state.seeded = true;
+                ingest_unit_stdout(state, &mut self.next_seq, &stdout, now_s, !used_cursor);
+                Ok(())
+            }
+            Err(err) => {
+                // Keep cursor, seeded, and 24h events intact on transient timeouts/spawn errors;
+                // only clear cursor on a non-zero journalctl exit while seeking with a cursor.
+                if used_cursor && is_cursor_seek_error(&err) {
+                    state.cursor = None;
+                    state.seeded = false;
+                }
+                Err(err)
+            }
         }
     }
 
@@ -264,13 +295,18 @@ impl FaceActivityTracker {
             return false;
         }
         let state = self.units.entry(unit.to_string()).or_default();
+        let is_reseed = !state.seeded;
         state.seeded = true;
-        ingest_unit_stdout(state, stdout, now_s);
+        ingest_unit_stdout(state, &mut self.next_seq, stdout, now_s, is_reseed);
         true
     }
 
     pub fn cursor_for(&self, unit: &str) -> Option<&str> {
         self.units.get(unit).and_then(|s| s.cursor.as_deref())
+    }
+
+    pub fn is_seeded(&self, unit: &str) -> bool {
+        self.units.get(unit).is_some_and(|s| s.seeded)
     }
 
     pub fn data(&self) -> FaceActivityData {
@@ -284,7 +320,17 @@ impl FaceActivityTracker {
     }
 }
 
-fn ingest_unit_stdout(state: &mut UnitJournalState, stdout: &str, now_s: i64) {
+fn is_cursor_seek_error(err: &str) -> bool {
+    err.contains("exited ")
+}
+
+fn ingest_unit_stdout(
+    state: &mut UnitJournalState,
+    next_seq: &mut u64,
+    stdout: &str,
+    now_s: i64,
+    dedup_by_event: bool,
+) {
     let cutoff = now_s.saturating_sub(ROLLING_WINDOW_SECS);
     for raw_line in stdout.lines() {
         let line = raw_line.trim();
@@ -299,18 +345,20 @@ fn ingest_unit_stdout(state: &mut UnitJournalState, stdout: &str, now_s: i64) {
             if parsed.ts_s < cutoff {
                 continue;
             }
-            if state
-                .events
-                .iter()
-                .any(|e| e.cursor.as_deref() == Some(parsed.cursor.as_str()))
-            {
+            if state.events.iter().any(|e| {
+                e.cursor.as_deref() == Some(parsed.cursor.as_str())
+                    || (dedup_by_event && e.ts_us == parsed.ts_us && e.kind == kind)
+            }) {
                 continue;
             }
             while state.events.len() >= MAX_EVENTS_PER_UNIT {
                 state.events.pop_front();
             }
+            *next_seq = next_seq.wrapping_add(1);
             state.events.push_back(FaceEvent {
                 ts_s: parsed.ts_s,
+                ts_us: parsed.ts_us,
+                seq: *next_seq,
                 cursor: Some(parsed.cursor),
                 kind,
             });
@@ -399,6 +447,7 @@ pub fn parse_journal_json_line(line: &str) -> Option<JournalLine> {
     Some(JournalLine {
         unit,
         ts_s,
+        ts_us,
         cursor: cursor.to_string(),
         event,
     })
@@ -499,10 +548,19 @@ fn sanitize_error_reason(raw: &str) -> String {
     if trimmed.is_empty() {
         return "turn failed".to_string();
     }
-    if trimmed.chars().count() <= MAX_ERROR_REASON_CHARS {
-        trimmed.to_string()
+    let compacted = if let Some(rest) = trimmed.strip_prefix("agy exited (Some(") {
+        if let Some(end) = rest.find("))") {
+            format!("agy exited ({})", rest[..end].trim())
+        } else {
+            trimmed.to_string()
+        }
     } else {
-        let prefix: String = trimmed.chars().take(MAX_ERROR_REASON_CHARS - 3).collect();
+        trimmed.to_string()
+    };
+    if compacted.chars().count() <= MAX_ERROR_REASON_CHARS {
+        compacted
+    } else {
+        let prefix: String = compacted.chars().take(MAX_ERROR_REASON_CHARS - 3).collect();
         format!("{prefix}...")
     }
 }
@@ -581,7 +639,7 @@ impl FaceActivityData {
         }
 
         let mut minds = BTreeMap::new();
-        let mut all_recent_turns: Vec<(i64, usize, RecentFaceTurn)> = Vec::new();
+        let mut all_recent_turns: Vec<(i64, u64, usize, RecentFaceTurn)> = Vec::new();
         let mut active_faces_count = 0usize;
         let mut total_turns_in_window = 0usize;
         let mut total_tools_in_window = 0u64;
@@ -593,7 +651,12 @@ impl FaceActivityData {
                 .unwrap_or_else(|| (format!("mind-face@{slug}"), false, false, false));
 
             let mut evs = events_by_slug.remove(slug).unwrap_or_default();
-            evs.sort_by(|a, b| a.1.ts_s.cmp(&b.1.ts_s).then_with(|| a.0.cmp(&b.0)));
+            evs.sort_by(|a, b| {
+                a.1.ts_us
+                    .cmp(&b.1.ts_us)
+                    .then_with(|| a.1.seq.cmp(&b.1.seq))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
 
             let mut turns_in_window = 0usize;
             let mut tools_in_window = 0u64;
@@ -604,10 +667,11 @@ impl FaceActivityData {
             let mut idle_streak: Option<u32> = None;
             let mut next_cooldown_s: Option<u32> = None;
             let mut daily_cap: Option<(i64, u32)> = None;
-            let mut last_ok_at_s: Option<i64> = None;
-            let mut last_error: Option<(i64, String)> = None;
+            let mut last_ok: Option<(i64, u64, i64)> = None;
+            let mut last_error: Option<(i64, u64, i64, String)> = None;
 
             for &(ev_seq, ev) in &evs {
+                let order_seq = ev.seq.max(ev_seq as u64);
                 match &ev.kind {
                     FaceEventKind::TurnOk {
                         context_tokens,
@@ -617,7 +681,7 @@ impl FaceActivityData {
                         last_turn_at_s = Some(ev.ts_s);
                         last_context_tokens = Some(*context_tokens);
                         last_tools = Some(*tools);
-                        last_ok_at_s = Some(ev.ts_s);
+                        last_ok = Some((ev.ts_us, order_seq, ev.ts_s));
                         last_error = None;
 
                         if *tools > 0 {
@@ -632,7 +696,8 @@ impl FaceActivityData {
                             }
                         }
                         all_recent_turns.push((
-                            ev.ts_s,
+                            ev.ts_us,
+                            order_seq,
                             ev_seq,
                             RecentFaceTurn {
                                 slug: slug.clone(),
@@ -657,9 +722,10 @@ impl FaceActivityData {
                         daily_cap = Some((ev.ts_s, *cap));
                     }
                     FaceEventKind::TurnFailed { reason } => {
-                        last_error = Some((ev.ts_s, reason.clone()));
+                        last_error = Some((ev.ts_us, order_seq, ev.ts_s, reason.clone()));
                         all_recent_turns.push((
-                            ev.ts_s,
+                            ev.ts_us,
+                            order_seq,
                             ev_seq,
                             RecentFaceTurn {
                                 slug: slug.clone(),
@@ -673,10 +739,14 @@ impl FaceActivityData {
                 }
             }
 
-            // Last error is only active if strictly newer than the last TurnOk (or no TurnOk occurred).
-            let final_error = match (last_error, last_ok_at_s) {
-                (Some((err_ts, reason)), Some(ok_ts)) if err_ts > ok_ts => Some((err_ts, reason)),
-                (Some((err_ts, reason)), None) => Some((err_ts, reason)),
+            // Last error is only active if strictly newer in (ts_us, seq) than the last TurnOk.
+            let final_error = match (last_error, last_ok) {
+                (Some((err_us, err_seq, err_s, reason)), Some((ok_us, ok_seq, _)))
+                    if (err_us, err_seq) > (ok_us, ok_seq) =>
+                {
+                    Some((err_s, reason))
+                }
+                (Some((_, _, err_s, reason)), None) => Some((err_s, reason)),
                 _ => None,
             };
 
@@ -684,8 +754,8 @@ impl FaceActivityData {
             let daily_cap_hit = match (daily_cap, now_date) {
                 (Some((cap_ts, cap)), Some(cur_day)) => {
                     let cap_day = utc_date(cap_ts);
-                    let turn_on_later_day = last_ok_at_s
-                        .and_then(utc_date)
+                    let turn_on_later_day = last_ok
+                        .and_then(|(_, _, ok_s)| utc_date(ok_s))
                         .is_some_and(|ok_day| cap_day.is_some_and(|cd| ok_day > cd));
                     if cap_day == Some(cur_day) && !turn_on_later_day {
                         Some(cap)
@@ -727,12 +797,13 @@ impl FaceActivityData {
         all_recent_turns.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.2.slug.cmp(&b.2.slug))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.slug.cmp(&b.3.slug))
         });
         let recent_turns = all_recent_turns
             .into_iter()
             .take(3)
-            .map(|(_, _, t)| t)
+            .map(|(_, _, _, t)| t)
             .collect();
 
         FaceSnapshot {
@@ -851,7 +922,7 @@ mod tests {
             })
         );
 
-        // Nested parentheses & control-char sanitization + 36-char bound
+        // Nested parentheses & control-char sanitization + 24-char bound
         let line_fail2 = mk_json_line(
             "mind-face@nibu.service",
             now_s,
@@ -861,7 +932,7 @@ mod tests {
         assert_eq!(
             parse_journal_json_line(&line_fail2).unwrap().event,
             Some(FaceEventKind::TurnFailed {
-                reason: "agy exited (Some(2)) before result".to_string()
+                reason: "agy exited (2)".to_string()
             })
         );
 
@@ -1108,5 +1179,104 @@ mod tests {
         assert!(snap.recent_turns[1].failed);
         assert_eq!(snap.recent_turns[2].slug, "eureka");
         assert_eq!(snap.recent_turns[2].tools, Some(0));
+    }
+
+    #[test]
+    fn transient_error_preserves_cursor_and_history_while_cursor_error_reseeds_without_dropping_or_duplicating() {
+        let now_s = 1_798_600_000_i64;
+        let mut tracker = FaceActivityTracker::new();
+        let unit = "mind-face@nibu.service";
+        let units = vec![active_unit("mind-face@nibu")];
+
+        let seed_line = mk_json_line(
+            unit,
+            now_s - 600,
+            "c1",
+            "mind-face: turn ok context=40000 input=500 cache_read=35000 output=100 tools=4",
+        );
+        tracker
+            .apply_unit_poll_result(unit, false, Ok(seed_line.clone()), now_s)
+            .unwrap();
+        assert_eq!(tracker.cursor_for(unit), Some("c1"));
+        assert!(tracker.is_seeded(unit));
+
+        // 1) Transient timeout / spawn failure must NOT wipe cursor, seeded, or 24h events!
+        for transient in ["journalctl timed out", "journalctl spawn failed: EAGAIN"] {
+            let _ = tracker.apply_unit_poll_result(unit, true, Err(transient.to_string()), now_s);
+            assert_eq!(tracker.cursor_for(unit), Some("c1"));
+            assert!(tracker.is_seeded(unit));
+            let snap = tracker.data().project_window(TimeWindow::H1, now_s, &units, &[]);
+            assert_eq!(snap.minds["nibu"].turns_in_window, 1);
+        }
+
+        // 2) Cursor seek failure (non-zero exit with cursor active) clears cursor & seeded
+        //    so next poll re-seeds, while keeping existing 24h events intact.
+        let _ = tracker.apply_unit_poll_result(
+            unit,
+            true,
+            Err("journalctl exited exit status: 1: Failed to seek to cursor: Invalid argument"
+                .to_string()),
+            now_s,
+        );
+        assert_eq!(tracker.cursor_for(unit), None);
+        assert!(!tracker.is_seeded(unit));
+        let snap_mid = tracker.data().project_window(TimeWindow::H1, now_s, &units, &[]);
+        assert_eq!(snap_mid.minds["nibu"].turns_in_window, 1);
+
+        // 3) Re-seed replays the old entry (even with a rotated cursor) plus a newer entry:
+        //    old event is deduplicated and new event is appended cleanly.
+        let reseed_stdout = [
+            mk_json_line(
+                unit,
+                now_s - 600,
+                "c1-rotated",
+                "mind-face: turn ok context=40000 input=500 cache_read=35000 output=100 tools=4",
+            ),
+            mk_json_line(
+                unit,
+                now_s - 30,
+                "c2",
+                "mind-face: turn ok context=45000 input=600 cache_read=40000 output=150 tools=7",
+            ),
+        ]
+        .join("\n");
+        tracker
+            .apply_unit_poll_result(unit, false, Ok(reseed_stdout), now_s)
+            .unwrap();
+        assert_eq!(tracker.cursor_for(unit), Some("c2"));
+        assert!(tracker.is_seeded(unit));
+        let snap_after = tracker.data().project_window(TimeWindow::H1, now_s, &units, &[]);
+        assert_eq!(snap_after.minds["nibu"].turns_in_window, 2);
+        assert_eq!(snap_after.minds["nibu"].tools_in_window, 11);
+    }
+
+    #[test]
+    fn same_second_turn_ok_then_turn_failed_preserves_error() {
+        let now_s = 1_798_600_000_i64;
+        let mut tracker = FaceActivityTracker::new();
+        let unit = "mind-face@eureka.service";
+        let units = vec![active_unit("mind-face@eureka")];
+
+        let line_ok = serde_json::json!({
+            "_SYSTEMD_UNIT": unit,
+            "__REALTIME_TIMESTAMP": format!("{}100000", now_s - 10),
+            "__CURSOR": "s1",
+            "MESSAGE": "mind-face: turn ok context=40000 input=500 cache_read=35000 output=100 tools=2",
+        })
+        .to_string();
+        let line_err = serde_json::json!({
+            "_SYSTEMD_UNIT": unit,
+            "__REALTIME_TIMESTAMP": format!("{}100000", now_s - 10),
+            "__CURSOR": "s2",
+            "MESSAGE": "mind-face: turn failed (turn idle timed out)",
+        })
+        .to_string();
+
+        tracker.ingest_lines_for_unit(unit, &[line_ok, line_err].join("\n"), now_s);
+        let snap = tracker.data().project_window(TimeWindow::M5, now_s, &units, &[]);
+        assert_eq!(
+            snap.minds["eureka"].last_error,
+            Some((now_s - 10, "turn idle timed out".to_string()))
+        );
     }
 }

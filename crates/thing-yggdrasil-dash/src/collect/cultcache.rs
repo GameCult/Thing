@@ -281,11 +281,10 @@ fn parse_rfc3339_ts(raw: &str) -> Option<i64> {
 }
 
 fn check_heartbeat_stale(
-    at_s: Option<i64>,
+    at: i64,
     now_s: i64,
     stale_limit_s: i64,
 ) -> Option<HeartbeatRead> {
-    let at = at_s?;
     let age_s = now_s.saturating_sub(at).max(0);
     if age_s > stale_limit_s {
         Some(HeartbeatRead {
@@ -389,14 +388,19 @@ fn parse_positive_score(raw: &str) -> Option<f64> {
 }
 
 fn decode_live_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
-    let at_s = slots[0].as_str().and_then(parse_rfc3339_ts);
+    let Some(at_s) = slots[0].as_str().and_then(parse_rfc3339_ts) else {
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (invalid poll_trace timestamp)".to_string(),
+            "schema-mismatch",
+        );
+    };
     let Some(tempo_s) = slots[1].as_i64().filter(|&t| t >= 0) else {
         return HeartbeatRead::err(
             "heartbeat.cc: schema-mismatch (tempo_s not int)".to_string(),
             "schema-mismatch",
         );
     };
-    let stale_limit_s = (tempo_s.max(60) * 3).max(900);
+    let stale_limit_s = tempo_s.max(60).saturating_mul(3).max(900);
     if let Some(stale) = check_heartbeat_stale(at_s, now_s, stale_limit_s) {
         return stale;
     }
@@ -530,7 +534,7 @@ fn decode_live_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
             launches.len()
         ),
         status: "live".to_string(),
-        observed_at_s: at_s,
+        observed_at_s: Some(at_s),
         traces,
         launches,
         busy_count,
@@ -540,7 +544,12 @@ fn decode_live_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
 }
 
 fn decode_legacy_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
-    let at_s = slots[0].as_str().and_then(parse_rfc3339_ts);
+    let Some(at_s) = slots[0].as_str().and_then(parse_rfc3339_ts) else {
+        return HeartbeatRead::err(
+            "heartbeat.cc: schema-mismatch (invalid poll_trace timestamp)".to_string(),
+            "schema-mismatch",
+        );
+    };
     if let Some(stale) = check_heartbeat_stale(at_s, now_s, 900) {
         return stale;
     }
@@ -635,7 +644,7 @@ fn decode_legacy_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
             launches.len()
         ),
         status: "live".to_string(),
-        observed_at_s: at_s,
+        observed_at_s: Some(at_s),
         traces,
         launches,
         busy_count,
@@ -866,7 +875,7 @@ mod tests {
             "idle wait",
         );
         let poll_payload = rmp_serde::to_vec(&(
-            1735416000_i64,
+            "2026-12-28T20:00:00Z",
             vec![inst_a, inst_b],
             vec!["libby:run:01"],
             Vec::<String>::new(),
@@ -904,7 +913,10 @@ mod tests {
             std::fs::write(&inc_lock, b"").unwrap();
         }
 
-        let readout = read_cultcache_snapshots(&hb_path, &inc_path);
+        let ro_now_s = DateTime::parse_from_rfc3339("2026-12-28T20:00:10Z")
+            .unwrap()
+            .timestamp();
+        let readout = read_cultcache_snapshots_at(&hb_path, &inc_path, ro_now_s);
         assert_eq!(readout.heartbeat_status, "live");
         assert_eq!(readout.incidents_status, "live");
         assert_eq!(readout.incidents_count, 1);
@@ -1181,6 +1193,135 @@ mod tests {
         assert!(stale.launches.is_empty());
         assert_eq!(stale.busy_count, 0);
         assert!(stale.heartbeat_summary.contains("16m ago"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_trace_invalid_timestamps_fail_closed_to_schema_mismatch() {
+        let dir = temp_dir("badts");
+        let inc_path = dir.join("missing-inc.cc");
+        let now_s = 1_798_600_000_i64;
+
+        let live_inst = vec![(
+            "eureka",
+            Option::<u32>::None,
+            1000_u16,
+            true,
+            true,
+            true,
+            0_i64,
+            "80.0",
+            "",
+        )];
+        let legacy_inst = vec![(
+            "eureka",
+            0.0_f64,
+            0.0_f64,
+            0.9_f64,
+            10_i64,
+            true,
+            false,
+            0_i64,
+            5_i64,
+            0_i64,
+            "quota",
+            "ok",
+            "frozen",
+        )];
+
+        let bad_cases: [(&str, Vec<u8>); 6] = [
+            (
+                "live-null",
+                rmp_serde::to_vec(&(Option::<String>::None, 120_u32, &live_inst, vec!["eureka"]))
+                    .unwrap(),
+            ),
+            (
+                "live-malformed",
+                rmp_serde::to_vec(&("not-a-timestamp", 120_u32, &live_inst, vec!["eureka"]))
+                    .unwrap(),
+            ),
+            (
+                "live-int",
+                rmp_serde::to_vec(&(1_798_600_000_i64, 120_u32, &live_inst, vec!["eureka"]))
+                    .unwrap(),
+            ),
+            (
+                "legacy-null",
+                rmp_serde::to_vec(&(
+                    Option::<String>::None,
+                    &legacy_inst,
+                    vec!["eureka:run:01"],
+                    Vec::<String>::new(),
+                    "ready",
+                ))
+                .unwrap(),
+            ),
+            (
+                "legacy-malformed",
+                rmp_serde::to_vec(&(
+                    "2026-99-99",
+                    &legacy_inst,
+                    vec!["eureka:run:01"],
+                    Vec::<String>::new(),
+                    "ready",
+                ))
+                .unwrap(),
+            ),
+            (
+                "legacy-int",
+                rmp_serde::to_vec(&(
+                    1_735_416_000_i64,
+                    &legacy_inst,
+                    vec!["eureka:run:01"],
+                    Vec::<String>::new(),
+                    "ready",
+                ))
+                .unwrap(),
+            ),
+        ];
+
+        for (tag, payload) in bad_cases {
+            let hb_path = dir.join(format!("{tag}.cc"));
+            let mut store = SingleFileMessagePackBackingStore::new(&hb_path);
+            store
+                .push(&CultCacheEnvelope {
+                    key: "0001".to_string(),
+                    r#type: "eureka.heartbeat.poll_trace.v1".to_string(),
+                    payload,
+                    stored_at: "2026-12-30T00:00:00Z".to_string(),
+                    schema_id: Some("eureka.heartbeat.poll_trace.v1".to_string()),
+                })
+                .unwrap();
+
+            let ro = read_cultcache_snapshots_at(&hb_path, &inc_path, now_s);
+            assert_eq!(ro.heartbeat_status, "schema-mismatch", "{tag} must fail closed");
+            assert!(ro.traces.is_empty(), "{tag} must emit 0 traces");
+            assert!(ro.launches.is_empty(), "{tag} must emit 0 launches");
+            assert_eq!(ro.heartbeat_observed_at_s, None, "{tag}");
+        }
+
+        // Extreme tempo_s must saturate rather than overflow.
+        let extreme_path = dir.join("extreme-tempo.cc");
+        let mut extreme_store = SingleFileMessagePackBackingStore::new(&extreme_path);
+        let extreme_payload = rmp_serde::to_vec(&(
+            "2026-12-30T00:00:00Z",
+            i64::MAX,
+            &live_inst,
+            vec!["eureka"],
+        ))
+        .unwrap();
+        extreme_store
+            .push(&CultCacheEnvelope {
+                key: "0001".to_string(),
+                r#type: "eureka.heartbeat.poll_trace.v1".to_string(),
+                payload: extreme_payload,
+                stored_at: "2026-12-30T00:00:00Z".to_string(),
+                schema_id: Some("eureka.heartbeat.poll_trace.v1".to_string()),
+            })
+            .unwrap();
+        let ro_ext = read_cultcache_snapshots_at(&extreme_path, &inc_path, now_s);
+        assert_eq!(ro_ext.heartbeat_status, "live");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

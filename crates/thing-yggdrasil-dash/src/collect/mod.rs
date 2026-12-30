@@ -789,25 +789,43 @@ fn build_mind_projection(
                 None => detail,
             };
 
-            if let Some((err_ts, reason)) = &f.last_error {
+            if !f.unit_active {
+                let base = if f.is_mod { "mod stopped" } else { "face stopped" };
+                let act = if f.turns_in_window > 0 {
+                    format!("{base} · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    base.to_string()
+                };
+                ("STOP".to_string(), act, age_str)
+            } else if let Some((err_ts, reason)) = &f.last_error {
                 let err_age = format_compact_duration(now_s.saturating_sub(*err_ts).max(0));
                 ("ERR".to_string(), reason.clone(), err_age)
             } else if let Some(cap) = f.daily_cap_hit {
-                ("CAP".to_string(), with_ctx(format!("cap {cap}")), age_str)
+                let act = if f.turns_in_window > 0 {
+                    format!("cap {cap} · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    with_ctx(format!("cap {cap}"))
+                };
+                ("CAP".to_string(), act, age_str)
             } else if f.is_mod {
                 let act = if f.turns_in_window > 0 {
-                    with_ctx(format!("{}t ({})", f.turns_in_window, window.as_str()))
+                    with_ctx(format!(
+                        "mod · {} {}",
+                        f.turns_in_window,
+                        run_word(f.turns_in_window)
+                    ))
                 } else {
                     with_ctx("mod idle".to_string())
                 };
                 ("MOD".to_string(), act, age_str)
             } else if let Some(streak) = f.idle_streak {
                 let cd = f.next_cooldown_s.unwrap_or(0);
-                (
-                    "IDLE".to_string(),
-                    with_ctx(format!("cd {cd}s (x{streak})")),
-                    age_str,
-                )
+                let act = if f.turns_in_window > 0 {
+                    format!("cd {cd}s · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    with_ctx(format!("cd {cd}s (x{streak})"))
+                };
+                ("IDLE".to_string(), act, age_str)
             } else if f.turns_in_window > 0
                 || f.last_turn_at_s
                     .is_some_and(|ts| now_s.saturating_sub(ts) <= 300)
@@ -815,7 +833,11 @@ fn build_mind_projection(
                 let lt = f.last_tools.unwrap_or(0);
                 (
                     "ACTV".to_string(),
-                    with_ctx(format!("{lt}t · {} turns", f.turns_in_window)),
+                    with_ctx(format!(
+                        "{lt}t · {} {}",
+                        f.turns_in_window,
+                        run_word(f.turns_in_window)
+                    )),
                     age_str,
                 )
             } else {
@@ -936,10 +958,16 @@ fn build_mind_projection(
             "demo" => "hb demo".to_string(),
             other => format!("hb {}", compact_status_token(other)),
         };
+        let face_word = if face.active_faces_count == 1 {
+            "face"
+        } else {
+            "faces"
+        };
         let summary = format!(
-            "faces: {} up · {} turns ({}) · {hb_part}",
+            "{} {face_word} · {} {} ({}) · {hb_part}",
             face.active_faces_count,
             face.total_turns_in_window,
+            run_word(face.total_turns_in_window),
             window.as_str()
         );
         (
@@ -1047,6 +1075,10 @@ fn build_mind_projection(
         units: projected_units,
         alert_badges,
     }
+}
+
+fn run_word(n: usize) -> &'static str {
+    if n == 1 { "run" } else { "runs" }
 }
 
 fn compact_mind_unit_name(unit: &str) -> String {
@@ -1903,14 +1935,14 @@ mod tests {
         assert_eq!(widget_5m.busy_kpi, "4 live");
         assert_eq!(widget_5m.released_kpi, "2 (5m)");
         assert_eq!(widget_5m.launches_kpi, "15 (5m)");
-        assert!(widget_5m.heartbeat_summary.contains("faces: 4 up · 2 turns (5m) · hb stale 28d"));
+        assert!(widget_5m.heartbeat_summary.contains("4 faces · 2 runs (5m) · hb stale 28d"));
 
         let row = |name: &str| widget_5m.minds.iter().find(|m| m.name == name).unwrap();
         assert_eq!(row("nibu").state, "ACTV");
-        assert_eq!(row("nibu").activity, "57k ctx · 15t · 1 turns");
+        assert_eq!(row("nibu").activity, "57k ctx · 15t · 1 run");
         assert_eq!(row("nibu").timing, "22s");
         assert_eq!(row("eureka").state, "IDLE");
-        assert_eq!(row("eureka").activity, "42k ctx · cd 300s (x5)");
+        assert_eq!(row("eureka").activity, "cd 300s · 1 run");
         assert_eq!(row("eureka").timing, "3m");
         assert_eq!(row("weksa").state, "IDLE");
         assert_eq!(row("weksa").activity, "face up · quiet 24h");
@@ -1967,6 +1999,47 @@ mod tests {
         );
         assert_eq!(widget_24h.released_kpi, "4 (24h)");
         assert_eq!(widget_24h.launches_kpi, "19 (24h)");
+
+        // Stopped (inactive/dead) Face & Mod units with 24h events MUST project as STOP, never ACTV/IDLE!
+        let stopped_units = vec![
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+        ];
+        let stopped_snap = tracker
+            .data()
+            .project_window(TimeWindow::M5, now_s, &stopped_units, &[]);
+        let stopped_widget = build_mind_projection(
+            TimeWindow::M5,
+            now_s,
+            &stopped_snap,
+            &[],
+            &[],
+            &stopped_units,
+            &[],
+            "headline",
+            "heartbeat.cc stale (28d ago)",
+            "stale",
+            Some(stale_obs),
+            "Qdrant: 9 collections (green)",
+        );
+        let stopped_nibu = stopped_widget.minds.iter().find(|m| m.name == "nibu").unwrap();
+        assert_eq!(stopped_nibu.state, "STOP");
+        assert_eq!(stopped_nibu.activity, "face stopped · 1 run");
+        assert_eq!(stopped_nibu.timing, "22s");
+        let stopped_void = stopped_widget.minds.iter().find(|m| m.name == "void").unwrap();
+        assert_eq!(stopped_void.state, "STOP");
+        assert_eq!(stopped_void.activity, "mod stopped");
+        assert_eq!(stopped_void.timing, "1h");
     }
 
     #[test]

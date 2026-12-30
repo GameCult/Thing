@@ -569,17 +569,25 @@ fn build_demo_face_data(now_s: i64, tick: u64) -> FaceActivityData {
     let mut units = BTreeMap::new();
     let tick_s = (tick % 20) as i64;
     let extra_tools = (tick % 7) as u32;
+    let seq = std::cell::Cell::new(0u64);
+    let next_seq = || {
+        let next = seq.get() + 1;
+        seq.set(next);
+        next
+    };
 
-    let turn_ok = |ts_s: i64, ctx: u64, tools: u32| FaceEvent {
-        ts_s,
-        cursor: None,
-        kind: FaceEventKind::TurnOk {
-            context_tokens: ctx,
-            input_tokens: 1_800,
-            cache_read_tokens: ctx.saturating_sub(2_400),
-            output_tokens: 420,
-            tools,
-        },
+    let turn_ok = |ts_s: i64, ctx: u64, tools: u32| {
+        FaceEvent::synthetic(
+            ts_s,
+            next_seq(),
+            FaceEventKind::TurnOk {
+                context_tokens: ctx,
+                input_tokens: 1_800,
+                cache_read_tokens: ctx.saturating_sub(2_400),
+                output_tokens: 420,
+                tools,
+            },
+        )
     };
 
     units.insert(
@@ -604,14 +612,14 @@ fn build_demo_face_data(now_s: i64, tick: u64) -> FaceActivityData {
         vec![
             turn_ok(now_s - 2_400, 29_500, 5),
             turn_ok(now_s - 195, 34_800, 0),
-            FaceEvent {
-                ts_s: now_s - 195,
-                cursor: None,
-                kind: FaceEventKind::IdleBackoff {
+            FaceEvent::synthetic(
+                now_s - 195,
+                next_seq(),
+                FaceEventKind::IdleBackoff {
                     idle_streak: 4,
                     next_cooldown_s: 300,
                 },
-            },
+            ),
         ],
     );
     units.insert(
