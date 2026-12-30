@@ -264,6 +264,9 @@ fn run_ws_loop<W: EventWake>(
         match connect_ws_interruptible(url, config, shutdown, reconnect) {
             Ok(mut ws) => {
                 backoff = INITIAL_BACKOFF;
+                // Drop any outbound frames queued while disconnected so stale actions cannot fire
+                // against the freshly connected session.
+                while outbound_rx.try_recv().is_ok() {}
                 if !wake.wake(NativeEvent {
                     conn_id,
                     kind: NativeEventKind::WsConnected,
@@ -525,5 +528,58 @@ mod tests {
             "WsHandle::shutdown blocked for {elapsed:?} on stalled handshake"
         );
         let _ = stall_server.join();
+    }
+
+    #[test]
+    fn reconnect_drains_stale_outbound_frames_queued_while_disconnected() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (stream1, _) = listener.accept().unwrap();
+            let mut ws1 = tungstenite::accept(stream1).unwrap();
+            let _ = ws1.close(None);
+            drop(ws1);
+
+            let (stream2, _) = listener.accept().unwrap();
+            let mut ws2 = tungstenite::accept(stream2).unwrap();
+            ws2.read().unwrap()
+        });
+
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let mut handle = WsHandle::spawn(3, format!("ws://{addr}/ws"), wake_tx).unwrap();
+        let out_tx = handle.outbound_sender();
+
+        // Wait for initial connect then peer close -> disconnect.
+        let mut saw_disconnect = false;
+        for _ in 0..8 {
+            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+                if matches!(ev.kind, NativeEventKind::WsDisconnected(_)) {
+                    saw_disconnect = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_disconnect);
+
+        // Queue a stale frame while disconnected.
+        out_tx.send(vec![0x10, 9, 9, 9]).unwrap();
+
+        // On reconnect, stale frame is drained before WsConnected; sending a fresh frame arrives.
+        let mut saw_reconnect = false;
+        for _ in 0..8 {
+            if let Ok(ev) = wake_rx.recv_timeout(Duration::from_secs(3)) {
+                if matches!(ev.kind, NativeEventKind::WsConnected) {
+                    saw_reconnect = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_reconnect);
+        out_tx.send(vec![0x10, 1, 2, 3]).unwrap();
+
+        let received = server.join().unwrap();
+        assert_eq!(received, Message::Binary(vec![0x10, 1, 2, 3].into()));
+        handle.shutdown();
     }
 }

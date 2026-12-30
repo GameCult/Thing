@@ -19,6 +19,7 @@ use thing_core::render::{
 use thing_core::theme::{Theme, fallback as fallback_color};
 use thing_state::RecordStore;
 
+use crate::backdrop::BackdropPanel;
 use crate::cli::validate_ws_url;
 use crate::commands::push_text_line_op;
 
@@ -421,6 +422,35 @@ pub fn layout_bento<T>(
     }
 
     placed
+}
+
+pub fn bento_content_height<T>(placed: &[PlacedTile<T>], area: Rect) -> f32 {
+    placed
+        .iter()
+        .map(|t| (t.rect.y + t.rect.h - area.y).max(0.0))
+        .fold(0.0_f32, f32::max)
+}
+
+pub fn mosaic_scrollbar_ops(ir: &mut RenderIr, area: Rect, content_h: f32, scroll_y: f32) {
+    let max_scroll = (content_h - area.h).max(0.0);
+    if max_scroll <= 0.0 || content_h <= 0.0 || area.h < 24.0 || area.w < 12.0 {
+        return;
+    }
+    let thumb_h = ((area.h / content_h) * area.h).clamp(24.0, area.h);
+    let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = area.y + ratio * (area.h - thumb_h);
+    let thumb_rect = Rect {
+        x: area.x + area.w - 5.0,
+        y: thumb_y,
+        w: 4.0,
+        h: thumb_h,
+    };
+    ir.push_op(RenderOp::FillRect {
+        rect: thumb_rect,
+        radii: CornerRadii::uniform(2.0),
+        fill: FillPaint::Solid(Rgba { r: 168, g: 188, b: 238, a: 130 }),
+        shadow: None,
+    });
 }
 
 pub fn mix_path_cache_key(provider_id: &str, surface_key: &str, k: u64) -> u64 {
@@ -962,6 +992,22 @@ pub fn reconnecting_badge_ops(
         theme,
         &mut measure_text,
     );
+}
+
+pub fn modal_backdrop_panel(modal_rect_screen: Rect, dpr: f32) -> Option<BackdropPanel> {
+    let dpr_safe = if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 };
+    if modal_rect_screen.w < 60.0 || modal_rect_screen.h < 32.0 {
+        return None;
+    }
+    let pw = modal_rect_screen.w * dpr_safe;
+    let ph = modal_rect_screen.h * dpr_safe;
+    Some(BackdropPanel {
+        x: modal_rect_screen.x * dpr_safe,
+        y: modal_rect_screen.y * dpr_safe,
+        w: pw,
+        h: ph,
+        radius: (14.0 * dpr_safe).clamp(0.0, 0.5 * pw.min(ph)),
+    })
 }
 
 pub fn modal_scrim_ops(ir: &mut RenderIr, vw: f32, vh: f32) {

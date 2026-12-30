@@ -602,14 +602,16 @@ pub fn run(opts: CliOptions) -> Result<()> {
         win_shell::set_process_app_id(app_id);
     }
 
-    let host = if let Some(cfg) = opts.providers.clone() {
+    let host = if opts.demo {
+        AnsuzHost::new_demo("renderer.native", 15_000)
+    } else if let Some(url) = &opts.url {
+        AnsuzHost::new_single_url("renderer.native", 15_000, url.clone())
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else if let Some(cfg) = opts.providers.clone() {
         AnsuzHost::new_providers("renderer.native", 15_000, cfg)
     } else if let Some(path) = &opts.config {
         let cfg = ProvidersConfig::from_file(path).map_err(|e| anyhow::anyhow!(e))?;
         AnsuzHost::new_providers("renderer.native", 15_000, cfg)
-    } else if let Some(url) = &opts.url {
-        AnsuzHost::new_single_url("renderer.native", 15_000, url.clone())
-            .map_err(|e| anyhow::anyhow!(e))?
     } else {
         AnsuzHost::new_demo("renderer.native", 15_000)
     };
@@ -713,6 +715,7 @@ struct NativeApp {
     last_cursor: Option<winit::window::CursorIcon>,
     ime_allowed: bool,
     last_modal_ime: Option<ImeRequest>,
+    modal_ime_composing: bool,
     last_hints: HostHints,
     is_confirming: bool,
     next_wake: Option<Timestamp>,
@@ -745,6 +748,7 @@ impl NativeApp {
             last_cursor: None,
             ime_allowed: false,
             last_modal_ime: None,
+            modal_ime_composing: false,
             last_hints: HostHints::default(),
             is_confirming: false,
             next_wake: None,
@@ -759,15 +763,14 @@ impl NativeApp {
         self.opts.widget || self.opts.acrylic || self.opts.opacity < 1.0
     }
 
-    fn reset_ui_for_reconnect(&mut self) {
-        if !self.host.is_confirming() {
-            self.is_confirming = false;
-        }
+    fn reset_demo_ui_state(&mut self) {
+        self.is_confirming = self.host.is_confirming();
         self.next_wake = None;
         self.last_hints = HostHints::default();
         self.widget_chrome.pressed = None;
         if !self.host.has_modal() {
             self.last_modal_ime = None;
+            self.modal_ime_composing = false;
         }
         if self.ime_allowed {
             self.ime_allowed = false;
@@ -1051,15 +1054,26 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: NativeEvent) {
-        let is_connect = matches!(event.kind, NativeEventKind::WsConnected);
         if let NativeEventKind::WsDisconnected(ref reason) = event.kind {
             log::info!("WS conn {} disconnected: {reason}", event.conn_id);
         }
-        if self.host.on_ws_event(event.conn_id, event.kind) {
+        let effect = self.host.on_ws_event(event.conn_id, event.kind);
+        if effect.dirty {
             self.dirty = true;
         }
-        if is_connect {
-            self.reset_ui_for_reconnect();
+        if effect.closed_modal {
+            self.last_modal_ime = None;
+            self.modal_ime_composing = false;
+        }
+        self.is_confirming = self.host.is_confirming();
+        if effect.cleared_ime {
+            self.last_hints = self.host.host_hints(self.cursor_logical);
+            if self.ime_allowed {
+                self.ime_allowed = false;
+                if let Some(window) = &self.window {
+                    window.set_ime_allowed(false);
+                }
+            }
         }
     }
 
@@ -1196,12 +1210,14 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     && !self.modifiers.ctrl
                     && !self.modifiers.alt
                     && !self.modifiers.meta
-                    && self
-                        .host
-                        .can_escape_close_modal(self.last_modal_ime.as_ref())
+                    && self.host.can_escape_close_modal(
+                        self.modal_ime_composing,
+                        self.last_modal_ime.as_ref(),
+                    )
                 {
                     self.host.close_modal();
                     self.last_modal_ime = None;
+                    self.modal_ime_composing = false;
                     self.dirty = true;
                     return;
                 }
@@ -1234,7 +1250,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     Some(HostAction::ReconnectOrReset) => {
                         if self.host.is_demo() {
                             self.host.reset_demo();
-                            self.reset_ui_for_reconnect();
+                            self.reset_demo_ui_state();
                             if let Ok(demo_state) = demo::install_demo_surfaces(&mut self.host) {
                                 self.demo = Some(demo_state);
                             }
@@ -1281,6 +1297,15 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
             }
             WindowEvent::Ime(ime) => {
+                match &ime {
+                    winit::event::Ime::Preedit(text, _) => {
+                        self.modal_ime_composing = self.host.has_modal() && !text.is_empty();
+                    }
+                    winit::event::Ime::Commit(_) | winit::event::Ime::Disabled => {
+                        self.modal_ime_composing = false;
+                    }
+                    winit::event::Ime::Enabled => {}
+                }
                 if let Some(ev) = translate_ime(ime) {
                     if self.host.push_input_to_focus(ev) {
                         self.dirty = true;
@@ -1354,6 +1379,11 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 } else {
                     None
                 };
+                self.modal_ime_composing = self.host.has_modal()
+                    && frame
+                        .ime
+                        .as_ref()
+                        .is_some_and(|i| i.window.composition.is_some());
                 self.update_cursor(&window, self.last_hints);
 
                 let wants_ime = frame.ime.is_some();

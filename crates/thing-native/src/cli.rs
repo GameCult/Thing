@@ -116,6 +116,7 @@ impl CliOptions {
         let mut opts = defaults;
         let mut saw_url = false;
         let mut saw_demo = false;
+        let mut saw_config = false;
         let raw: Vec<String> = args.into_iter().map(Into::into).collect();
         let mut i = 0usize;
         while i < raw.len() {
@@ -192,6 +193,7 @@ impl CliOptions {
                     if v.trim().is_empty() {
                         return Err("--config path cannot be empty".into());
                     }
+                    saw_config = true;
                     opts.config = Some(PathBuf::from(v));
                     opts.demo = false;
                 }
@@ -272,6 +274,12 @@ impl CliOptions {
         }
         if (saw_url && saw_demo) || (opts.url.is_some() && opts.demo) {
             return Err("--url and --demo cannot both be set".into());
+        }
+        if (saw_url && saw_config) || (opts.url.is_some() && opts.config.is_some()) {
+            return Err("--url and --config cannot both be set".into());
+        }
+        if (saw_config && saw_demo) || (opts.config.is_some() && opts.demo) {
+            return Err("--config and --demo cannot both be set".into());
         }
         if opts.app_id.as_deref() == Some("GameCult.Ansuz") {
             opts.use_ansuz_icon = true;
@@ -374,6 +382,9 @@ mod tests {
         let cfg = CliOptions::parse(["--config", "providers.toml"]).unwrap();
         assert_eq!(cfg.config, Some(PathBuf::from("providers.toml")));
         assert!(!cfg.demo);
+
+        assert!(CliOptions::parse(["--url", "ws://10.77.0.1:80/ws", "--config", "p.toml"]).is_err());
+        assert!(CliOptions::parse(["--config", "p.toml", "--demo"]).is_err());
     }
 
     #[test]
