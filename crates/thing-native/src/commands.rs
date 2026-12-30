@@ -370,7 +370,7 @@ pub struct EmbedEvent {
     pub slot_id: String,
 }
 
-fn push_text_line_op(
+pub(crate) fn push_text_line_op(
     ir: &mut RenderIr,
     origin: (f32, f32),
     run: Run,

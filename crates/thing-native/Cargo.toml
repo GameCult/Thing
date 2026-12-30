@@ -25,6 +25,7 @@ thing-state = { path = "../thing-state" }
 anyhow = { workspace = true }
 cultcache-rs = { workspace = true }
 serde = { workspace = true }
+toml = "1"
 wgpu = "30.0.0"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 pollster = "1.0.3"

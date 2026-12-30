@@ -6,8 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use log::{Level, LevelFilter, Metadata, Record};
-use thing_core::command::HostEffect;
-use thing_core::input::{HostHints, InputEvent};
+use thing_core::input::{HostHints, ImeRequest, InputEvent};
 use thing_core::time::Timestamp;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowAttributesExtWindows;
@@ -17,24 +16,26 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 #[cfg(target_os = "windows")]
-use crate::backdrop::{BackdropCompositor, collect_backdrop_panels};
+use crate::backdrop::BackdropCompositor;
 use crate::cli::CliOptions;
 use crate::commands::{
-    WidgetChromeState, WidgetControl, confirm_bar_contains, confirm_bar_ops,
-    widget_chrome_hit_test, widget_chrome_ops,
+    WidgetChromeState, WidgetControl, confirm_bar_contains, widget_chrome_hit_test,
 };
 use crate::demo::{self, DemoState};
 use crate::gpu::{GpuWindowState, SurfaceFrameOutcome};
-use crate::host::{NativeFrame, NativeHost};
+use crate::host::{AnsuzHost, NativeFrame};
 use crate::input::{
-    HostAction, KeyInput, cursor_shape_to_winit, physical_to_logical, resize_direction_to_cursor,
-    translate_ime, translate_key, translate_modifiers, translate_mouse_button, translate_wheel,
-    widget_resize_direction, widget_should_drag_window,
+    HostAction, KeyInput, WIDGET_DRAG_TOP_PX, cursor_shape_to_winit, physical_to_logical,
+    resize_direction_to_cursor, translate_ime, translate_key, translate_modifiers,
+    translate_mouse_button, translate_wheel, widget_resize_direction,
+    widget_should_drag_window_in_region,
 };
-use crate::ws_client::{NativeEvent, WsHandle};
+use crate::mosaic::{HOST_HEADER_BOTTOM, ProvidersConfig};
+use crate::ws_client::{NativeEvent, NativeEventKind};
 
 const ANSUZ_ICON_PNG: &[u8] = include_bytes!("../../../Resources/Icons/ansuz-256.png");
 const ANSUZ_ICON_ICO: &[u8] = include_bytes!("../../../Resources/Icons/ansuz.ico");
@@ -207,7 +208,7 @@ fn apply_focus_change(
     focused: bool,
     widget_mode: bool,
     widget_chrome: &mut WidgetChromeInteraction,
-    host: &mut NativeHost,
+    host: &mut AnsuzHost,
     dirty: &mut bool,
 ) {
     if !focused {
@@ -216,7 +217,7 @@ fn apply_focus_change(
             widget_chrome.hovered = None;
         }
     }
-    host.push_event(InputEvent::Focus(focused));
+    host.on_window_focus(focused);
     *dirty = true;
 }
 
@@ -229,7 +230,7 @@ fn apply_cursor_move(
     cursor_logical: &mut Option<(f32, f32)>,
     widget_chrome: &mut WidgetChromeInteraction,
     last_hints: &mut HostHints,
-    host: &mut NativeHost,
+    host: &mut AnsuzHost,
     dirty: &mut bool,
 ) -> HostHints {
     *cursor_logical = Some(logical);
@@ -242,19 +243,16 @@ fn apply_cursor_move(
     } else {
         false
     };
-    let hints = if over_chrome {
-        *last_hints
-    } else {
-        let hints = host.host_hints(Some(logical));
-        *last_hints = hints;
-        hints
-    };
-    if host.has_active_press() {
-        let at = if over_chrome { (-1.0, -1.0) } else { logical };
-        host.push_event(InputEvent::PointerMove { at, modifiers });
+    let (hints, host_dirty) = host.on_pointer_move(logical, viewport, modifiers, over_chrome);
+    if host_dirty {
         *dirty = true;
     }
-    hints
+    if !over_chrome {
+        *last_hints = hints;
+        hints
+    } else {
+        *last_hints
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,7 +274,7 @@ fn apply_mouse_input(
     modifiers: thing_core::input::Modifiers,
     always_on_top: &mut bool,
     widget_chrome: &mut WidgetChromeInteraction,
-    host: &mut NativeHost,
+    host: &mut AnsuzHost,
     dirty: &mut bool,
 ) -> MouseOutcome {
     let core_press_active = host.has_active_press();
@@ -307,9 +305,14 @@ fn apply_mouse_input(
             *dirty = true;
             return MouseOutcome::None;
         }
-        if state == ElementState::Pressed && button == MouseButton::Left {
+        if state == ElementState::Pressed && button == MouseButton::Left && !host.has_modal() {
             let hints = host.host_hints(Some(pos));
-            if widget_should_drag_window(pos, modifiers, hints) {
+            let drag_top = if host.show_host_header() {
+                HOST_HEADER_BOTTOM
+            } else {
+                WIDGET_DRAG_TOP_PX
+            };
+            if widget_should_drag_window_in_region(pos, modifiers, hints, drag_top) {
                 return MouseOutcome::DragWindow;
             }
         }
@@ -321,29 +324,21 @@ fn apply_mouse_input(
         return MouseOutcome::None;
     }
     if let Some(btn) = translate_mouse_button(button) {
-        let ev = match state {
-            ElementState::Pressed => InputEvent::PointerDown {
-                at: pos,
-                button: btn,
-                modifiers,
-            },
+        match state {
+            ElementState::Pressed => {
+                if host.on_pointer_down(pos, viewport, btn, modifiers) {
+                    *dirty = true;
+                }
+            }
             ElementState::Released => {
                 let over_overlay = (widget_mode && widget_chrome_hit_test(pos, viewport).is_some())
                     || (is_confirming && confirm_bar_contains(pos, viewport));
-                let at = if releasing_primary && core_press_active && over_overlay {
-                    (-1.0, -1.0)
-                } else {
-                    pos
-                };
-                InputEvent::PointerUp {
-                    at,
-                    button: btn,
-                    modifiers,
+                let overlay_for_active = releasing_primary && core_press_active && over_overlay;
+                if host.on_pointer_up(pos, viewport, btn, modifiers, overlay_for_active) {
+                    *dirty = true;
                 }
             }
-        };
-        host.push_event(ev);
-        *dirty = true;
+        }
     }
     MouseOutcome::None
 }
@@ -607,9 +602,23 @@ pub fn run(opts: CliOptions) -> Result<()> {
         win_shell::set_process_app_id(app_id);
     }
 
+    let host = if opts.demo {
+        AnsuzHost::new_demo("renderer.native", 15_000)
+    } else if let Some(url) = &opts.url {
+        AnsuzHost::new_single_url("renderer.native", 15_000, url.clone())
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else if let Some(cfg) = opts.providers.clone() {
+        AnsuzHost::new_providers("renderer.native", 15_000, cfg)
+    } else if let Some(path) = &opts.config {
+        let cfg = ProvidersConfig::from_file(path).map_err(|e| anyhow::anyhow!(e))?;
+        AnsuzHost::new_providers("renderer.native", 15_000, cfg)
+    } else {
+        AnsuzHost::new_demo("renderer.native", 15_000)
+    };
+
     let event_loop = EventLoop::<NativeEvent>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
-    let mut app = NativeApp::new(opts, proxy);
+    let mut app = NativeApp::new(opts, host, proxy);
     event_loop.run_app(&mut app)?;
     if let Some(err) = app.fatal_error.take() {
         return Err(err);
@@ -694,9 +703,8 @@ struct NativeApp {
     #[cfg(target_os = "windows")]
     backdrop: Option<BackdropCompositor>,
     window: Option<Arc<Window>>,
-    host: NativeHost,
+    host: AnsuzHost,
     demo: Option<DemoState>,
-    ws: Option<WsHandle>,
     clipboard: Option<arboard::Clipboard>,
     modifiers: thing_core::input::Modifiers,
     cursor_logical: Option<(f32, f32)>,
@@ -706,6 +714,8 @@ struct NativeApp {
     widget_chrome: WidgetChromeInteraction,
     last_cursor: Option<winit::window::CursorIcon>,
     ime_allowed: bool,
+    last_modal_ime: Option<ImeRequest>,
+    modal_ime_composing: bool,
     last_hints: HostHints,
     is_confirming: bool,
     next_wake: Option<Timestamp>,
@@ -716,7 +726,7 @@ struct NativeApp {
 }
 
 impl NativeApp {
-    fn new(opts: CliOptions, proxy: EventLoopProxy<NativeEvent>) -> Self {
+    fn new(opts: CliOptions, host: AnsuzHost, proxy: EventLoopProxy<NativeEvent>) -> Self {
         let decorated = !opts.widget;
         let always_on_top = opts.always_on_top;
         Self {
@@ -726,9 +736,8 @@ impl NativeApp {
             #[cfg(target_os = "windows")]
             backdrop: None,
             window: None,
-            host: NativeHost::new("renderer.native", 15_000),
+            host,
             demo: None,
-            ws: None,
             clipboard: arboard::Clipboard::new().ok(),
             modifiers: Default::default(),
             cursor_logical: None,
@@ -738,6 +747,8 @@ impl NativeApp {
             widget_chrome: WidgetChromeInteraction::default(),
             last_cursor: None,
             ime_allowed: false,
+            last_modal_ime: None,
+            modal_ime_composing: false,
             last_hints: HostHints::default(),
             is_confirming: false,
             next_wake: None,
@@ -752,12 +763,15 @@ impl NativeApp {
         self.opts.widget || self.opts.acrylic || self.opts.opacity < 1.0
     }
 
-    fn reset_session_state(&mut self) {
-        self.host.reset_store();
-        self.is_confirming = false;
+    fn reset_demo_ui_state(&mut self) {
+        self.is_confirming = self.host.is_confirming();
         self.next_wake = None;
         self.last_hints = HostHints::default();
         self.widget_chrome.pressed = None;
+        if !self.host.has_modal() {
+            self.last_modal_ime = None;
+            self.modal_ime_composing = false;
+        }
         if self.ime_allowed {
             self.ime_allowed = false;
             if let Some(window) = &self.window {
@@ -811,17 +825,16 @@ impl NativeApp {
     }
 
     fn init_session(&mut self) -> Result<()> {
-        if let Some(url) = self.opts.url.clone() {
-            demo::register_fonts(&mut self.host, &self.opts.fonts)
-                .map_err(|e| anyhow::anyhow!(e))?;
-            let ws = WsHandle::spawn(url, self.proxy.clone())
-                .map_err(|e| anyhow::anyhow!(e))?;
-            self.host.set_outbound_sender(Some(ws.outbound_sender()));
-            self.ws = Some(ws);
-        } else {
+        if self.host.is_demo() {
             let demo_state = demo::install_demo(&mut self.host, &self.opts.fonts)
                 .map_err(|e| anyhow::anyhow!(e))?;
             self.demo = Some(demo_state);
+        } else {
+            demo::register_fonts(&mut self.host, &self.opts.fonts)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            self.host
+                .spawn_all_ws(self.proxy.clone())
+                .map_err(|e| anyhow::anyhow!(e))?;
         }
         if self.opts.opacity < 1.0 {
             let mut theme = self.host.theme().clone();
@@ -1041,20 +1054,25 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: NativeEvent) {
-        match event {
-            NativeEvent::WsConnected => {
-                self.reset_session_state();
-            }
-            NativeEvent::WsFrame(bytes) => match self.host.apply_ws_frame(&bytes) {
-                Ok(mutated) => {
-                    if mutated {
-                        self.dirty = true;
-                    }
+        if let NativeEventKind::WsDisconnected(ref reason) = event.kind {
+            log::info!("WS conn {} disconnected: {reason}", event.conn_id);
+        }
+        let effect = self.host.on_ws_event(event.conn_id, event.kind);
+        if effect.dirty {
+            self.dirty = true;
+        }
+        if effect.closed_modal {
+            self.last_modal_ime = None;
+            self.modal_ime_composing = false;
+        }
+        self.is_confirming = self.host.is_confirming();
+        if effect.cleared_ime {
+            self.last_hints = self.host.host_hints(self.cursor_logical);
+            if self.ime_allowed {
+                self.ime_allowed = false;
+                if let Some(window) = &self.window {
+                    window.set_ime_allowed(false);
                 }
-                Err(err) => log::warn!("refused WS frame: {err}"),
-            },
-            NativeEvent::WsDisconnected(reason) => {
-                log::info!("WS disconnected: {reason}");
             }
         }
     }
@@ -1094,6 +1112,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.modal_ime_composing = false;
+                }
                 apply_focus_change(
                     focused,
                     self.opts.widget,
@@ -1107,6 +1128,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             }
             WindowEvent::CursorLeft { .. } => {
                 apply_cursor_left(self.opts.widget, &mut self.widget_chrome, &mut self.dirty);
+                if self.host.on_cursor_left() {
+                    self.dirty = true;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
@@ -1169,14 +1193,43 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                         }
                     },
                 }
+                if !self.host.has_modal() {
+                    self.last_modal_ime = None;
+                    self.modal_ime_composing = false;
+                }
+                self.is_confirming = self.host.is_confirming();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
-                let ev = translate_wheel(pos, delta, self.scale_factor, self.modifiers);
-                self.host.push_event(ev);
-                self.dirty = true;
+                let size = self.logical_size(&window);
+                let scale = self.scale_factor;
+                let mods = self.modifiers;
+                if self
+                    .host
+                    .on_wheel(pos, size, |local| translate_wheel(local, delta, scale, mods))
+                {
+                    self.dirty = true;
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && event.logical_key == WinitKey::Named(NamedKey::Escape)
+                    && !self.modifiers.ctrl
+                    && !self.modifiers.alt
+                    && !self.modifiers.meta
+                    && self.host.can_escape_close_modal(
+                        self.modal_ime_composing,
+                        self.last_modal_ime.as_ref(),
+                    )
+                {
+                    self.host.close_modal();
+                    self.last_modal_ime = None;
+                    self.modal_ime_composing = false;
+                    self.is_confirming = self.host.is_confirming();
+                    self.dirty = true;
+                    return;
+                }
                 let tr = translate_key(
                     KeyInput::from(&event),
                     self.modifiers,
@@ -1204,47 +1257,68 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                         self.dirty = true;
                     }
                     Some(HostAction::ReconnectOrReset) => {
-                        if let Some(ws) = &self.ws {
-                            ws.request_reconnect();
-                        } else {
-                            self.reset_session_state();
-                            if let Ok(demo_state) =
-                                demo::install_demo(&mut self.host, &self.opts.fonts)
-                            {
+                        if self.host.is_demo() {
+                            self.host.reset_demo();
+                            self.reset_demo_ui_state();
+                            if let Ok(demo_state) = demo::install_demo_surfaces(&mut self.host) {
                                 self.demo = Some(demo_state);
                             }
+                        } else {
+                            self.host.request_reconnect_all();
                         }
                     }
                     Some(HostAction::Paste) => {
                         if let Some(cb) = &mut self.clipboard {
                             if let Ok(text) = cb.get_text() {
-                                if !text.is_empty() {
-                                    self.host.push_event(InputEvent::Text(text));
+                                if !text.is_empty()
+                                    && self.host.push_input_to_focus(InputEvent::Text(text))
+                                {
                                     self.dirty = true;
                                 }
                             }
                         }
                     }
                     Some(HostAction::ConfirmAccept) => {
-                        self.host.confirm(true, now_ms());
-                        self.dirty = true;
+                        if self.host.confirm(true, now_ms()) {
+                            self.dirty = true;
+                        }
                     }
                     Some(HostAction::ConfirmCancel) => {
-                        self.host.confirm(false, now_ms());
-                        self.dirty = true;
+                        if self.host.confirm(false, now_ms()) {
+                            self.dirty = true;
+                        }
+                    }
+                    Some(HostAction::FocusNextTile) => {
+                        if self.host.cycle_focus(false) {
+                            self.dirty = true;
+                        }
+                    }
+                    Some(HostAction::FocusPrevTile) => {
+                        if self.host.cycle_focus(true) {
+                            self.dirty = true;
+                        }
                     }
                     None => {
-                        if !tr.events.is_empty() {
-                            self.host.push_events(tr.events);
+                        if !tr.events.is_empty() && self.host.push_inputs_to_focus(tr.events) {
                             self.dirty = true;
                         }
                     }
                 }
             }
             WindowEvent::Ime(ime) => {
+                match &ime {
+                    winit::event::Ime::Preedit(text, _) => {
+                        self.modal_ime_composing = self.host.has_modal() && !text.is_empty();
+                    }
+                    winit::event::Ime::Commit(_) | winit::event::Ime::Disabled => {
+                        self.modal_ime_composing = false;
+                    }
+                    winit::event::Ime::Enabled => {}
+                }
                 if let Some(ev) = translate_ime(ime) {
-                    self.host.push_event(ev);
-                    self.dirty = true;
+                    if self.host.push_input_to_focus(ev) {
+                        self.dirty = true;
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1270,7 +1344,19 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 } else {
                     1.0
                 };
-                let mut frame = match self.host.frame(now_ms(), lw, lh, scale) {
+                let chrome_state = WidgetChromeState {
+                    pinned: self.always_on_top,
+                    maximized: window.is_maximized(),
+                    hovered: self.widget_chrome.hovered,
+                };
+                let mut frame = match self.host.frame_with_chrome(
+                    now_ms(),
+                    lw,
+                    lh,
+                    scale,
+                    self.opts.widget,
+                    chrome_state,
+                ) {
                     Ok(f) => f,
                     Err(err) => {
                         log::error!("Core::frame error: {err}");
@@ -1281,7 +1367,14 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 if let Some(demo) = &mut self.demo {
                     if !frame.outbound_frames.is_empty() {
                         demo.process_outbound(&mut self.host, &frame.outbound_frames);
-                        if let Ok(updated) = self.host.frame(now_ms(), lw, lh, scale) {
+                        if let Ok(updated) = self.host.frame_with_chrome(
+                            now_ms(),
+                            lw,
+                            lh,
+                            scale,
+                            self.opts.widget,
+                            chrome_state,
+                        ) {
                             frame = merge_demo_followup(frame, updated);
                         }
                     }
@@ -1290,6 +1383,16 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.last_hints = self.host.host_hints(self.cursor_logical);
                 self.is_confirming = frame.confirming.is_some();
                 self.next_wake = frame.next_wake;
+                self.last_modal_ime = if self.host.has_modal() {
+                    frame.ime.clone()
+                } else {
+                    None
+                };
+                self.modal_ime_composing = self.host.has_modal()
+                    && frame
+                        .ime
+                        .as_ref()
+                        .is_some_and(|i| i.window.composition.is_some());
                 self.update_cursor(&window, self.last_hints);
 
                 let wants_ime = frame.ime.is_some();
@@ -1310,51 +1413,22 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     }
                 }
 
-                for effect in frame.effects {
-                    if let HostEffect::OpenSurface { key } = effect {
-                        if self.host.show_surface_key(&key).is_ok() {
-                            self.dirty = true;
-                        }
-                    }
-                }
-
-                let mut ir = frame.ir;
-                let theme = self.host.theme().clone();
-                if self.opts.widget {
-                    widget_chrome_ops(
-                        &mut ir,
-                        lw,
-                        lh,
-                        WidgetChromeState {
-                            pinned: self.always_on_top,
-                            maximized: window.is_maximized(),
-                            hovered: self.widget_chrome.hovered,
-                        },
-                        &theme,
-                        |req, w| self.host.measure_text(req, w),
-                    );
-                }
-                if let Some(confirm) = &frame.confirming {
-                    confirm_bar_ops(
-                        &mut ir,
-                        lw,
-                        lh,
-                        &confirm.text,
-                        &theme,
-                        |req, w| self.host.measure_text(req, w),
-                    );
+                if self.host.handle_effects(&frame.effects) {
+                    self.is_confirming = self.host.is_confirming();
+                    self.dirty = true;
                 }
 
                 #[cfg(target_os = "windows")]
                 if let Some(backdrop) = &mut self.backdrop {
-                    let panels = collect_backdrop_panels(&ir, scale);
-                    backdrop.sync_panels(&panels);
+                    backdrop.sync_panels(&frame.backdrop_panels);
                 }
 
-                let outcome = self
-                    .gpu
-                    .as_mut()
-                    .map(|gpu| gpu.render_frame(&mut self.host, &ir, scale, None));
+                let ir = &frame.ir;
+                let outcome = self.gpu.as_mut().map(|gpu| {
+                    self.host.with_measure_mut(|measure, theme| {
+                        gpu.render_frame(measure, theme, ir, scale, None)
+                    })
+                });
                 match outcome {
                     Some(
                         SurfaceFrameOutcome::Presented
@@ -1421,9 +1495,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             self.backdrop = None;
         }
         self.clipboard = None;
-        if let Some(mut ws) = self.ws.take() {
-            ws.shutdown();
-        }
+        self.host.shutdown_all_ws();
     }
 }
 
@@ -1572,29 +1644,39 @@ mod tests {
 
         let first = NativeFrame {
             ir: RenderIr::default(),
+            backdrop_panels: Vec::new(),
             diagnostics: Vec::new(),
             next_wake: None,
             outbound_frames: Vec::new(),
-            effects: vec![HostEffect::OpenSurface {
-                key: "thing:surface:ygg.demo.one".into(),
-            }],
+            effects: vec![(
+                1,
+                thing_core::command::HostEffect::OpenSurface {
+                    key: "thing:surface:ygg.demo.one".into(),
+                },
+            )],
             ime: None,
             clipboard: Some("copied-token".into()),
             hints: HostHints::default(),
             confirming: None,
+            show_host_header: false,
         };
         let second = NativeFrame {
             ir: RenderIr::default(),
+            backdrop_panels: Vec::new(),
             diagnostics: Vec::new(),
             next_wake: Some(Timestamp(5000)),
             outbound_frames: Vec::new(),
-            effects: vec![HostEffect::OpenSurface {
-                key: "thing:surface:ygg.demo.two".into(),
-            }],
+            effects: vec![(
+                1,
+                thing_core::command::HostEffect::OpenSurface {
+                    key: "thing:surface:ygg.demo.two".into(),
+                },
+            )],
             ime: None,
             clipboard: None,
             hints: HostHints::default(),
             confirming: None,
+            show_host_header: false,
         };
         let merged = merge_demo_followup(first, second);
         assert_eq!(merged.clipboard.as_deref(), Some("copied-token"));
@@ -1705,14 +1787,16 @@ mod tests {
         assert_eq!(act, None);
     }
 
-    fn mount_slider_and_button_host() -> NativeHost {
+    fn mount_slider_and_button_host() -> AnsuzHost {
         use thing_contract::{
             BoxNode, ButtonNode, CommandDecl, CommandId, DatabaseEntry, Node, NodeCommon, NodeId,
             Paint, ProviderId, Role, SchemaId, Segment, SliderNode, SurfaceDocument, Version, wire,
         };
         use thing_testkit::{build, store};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host =
+            AnsuzHost::new_single_url("renderer.native", 15_000, "ws://127.0.0.1:1/ws".into())
+                .unwrap();
         host.register_font(
             include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
             400.0,
@@ -1720,6 +1804,7 @@ mod tests {
             0.0,
         )
         .unwrap();
+        host.on_ws_event(1, NativeEventKind::WsConnected);
 
         let doc = SurfaceDocument {
             provider_id: ProviderId::new("ygg.dash"),
@@ -1785,8 +1870,13 @@ mod tests {
             payload,
         })
         .unwrap();
+        let mount = thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::MountSurface {
+            provider_id: "ygg.dash".into(),
+            surface_key: key,
+        })
+        .unwrap();
         host.apply_ws_frame(&admit).unwrap();
-        host.show_surface_key(&key).unwrap();
+        host.apply_ws_frame(&mount).unwrap();
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
         host
     }
@@ -1827,7 +1917,7 @@ mod tests {
         );
         assert_eq!(cursor_logical, Some((300.0, 300.0)));
         assert!(!dirty);
-        assert!(host.pending_events().is_empty());
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
 
         // Idle move into widget chrome button: hover transition marks dirty, no PointerMove queued.
         apply_cursor_move(
@@ -1842,7 +1932,7 @@ mod tests {
             &mut dirty,
         );
         assert!(dirty);
-        assert!(host.pending_events().is_empty());
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
 
         // Idle move within the SAME chrome button: hover unchanged, does NOT mark dirty.
         dirty = false;
@@ -1858,7 +1948,7 @@ mod tests {
             &mut dirty,
         );
         assert!(!dirty);
-        assert!(host.pending_events().is_empty());
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
 
         // Leaving chrome button: hover transition marks dirty.
         apply_cursor_move(
@@ -1873,14 +1963,10 @@ mod tests {
             &mut dirty,
         );
         assert!(dirty);
-        assert!(host.pending_events().is_empty());
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
 
         // Start a real Core press on the slider at (40, 10) and drain it into Core.
-        host.push_event(InputEvent::PointerDown {
-            at: (40.0, 10.0),
-            button: PointerButton::Primary,
-            modifiers: mods,
-        });
+        assert!(host.on_pointer_down((40.0, 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
         host.frame(110, 1280.0, 760.0, 1.0).unwrap();
         assert!(host.has_active_press());
 
@@ -1899,7 +1985,7 @@ mod tests {
         );
         assert!(dirty);
         assert_eq!(
-            host.pending_events(),
+            host.providers()[0].cards[0].pending_events(),
             &[InputEvent::PointerMove { at: (410.0, 410.0), modifiers: mods }]
         );
 
@@ -1918,7 +2004,7 @@ mod tests {
         );
         assert!(dirty);
         assert_eq!(
-            host.pending_events(),
+            host.providers()[0].cards[0].pending_events(),
             &[InputEvent::PointerMove { at: (-1.0, -1.0), modifiers: mods }]
         );
     }
@@ -2166,7 +2252,7 @@ mod tests {
             "stale Close press must not fire WidgetControlAction::Exit"
         );
         assert_eq!(
-            host.pending_events(),
+            host.providers()[0].cards[0].pending_events(),
             &[InputEvent::PointerUp {
                 at: (-1.0, -1.0),
                 button: PointerButton::Primary,
@@ -2226,7 +2312,7 @@ mod tests {
             &mut dirty,
         );
         assert_eq!(
-            host.pending_events(),
+            host.providers()[0].cards[0].pending_events(),
             &[InputEvent::PointerUp {
                 at: (-1.0, -1.0),
                 button: PointerButton::Primary,
@@ -2268,12 +2354,80 @@ mod tests {
             &mut dirty,
         );
         assert_eq!(
-            host.pending_events(),
+            host.providers()[0].cards[0].pending_events(),
             &[InputEvent::PointerUp {
                 at: (-1.0, -1.0),
                 button: PointerButton::Primary,
                 modifiers: mods,
             }]
         );
+    }
+
+    #[test]
+    fn header_drag_works_at_y36_when_host_header_is_shown() {
+        use crate::mosaic::{GridConfig, ProviderConfig, ProvidersConfig};
+        use thing_contract::widget::WidgetSpan;
+
+        let mut single = mount_slider_and_button_host();
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+        let mods = thing_core::input::Modifiers::default();
+
+        // Single-provider no-manifest fallback: show_host_header == false -> y=36 does NOT drag.
+        assert!(!single.show_host_header());
+        let out_single = apply_mouse_input(
+            (300.0, 36.0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut single,
+            &mut dirty,
+        );
+        assert_eq!(out_single, MouseOutcome::None);
+
+        // Multi-provider host: show_host_header == true -> empty header area at y=36 drags window.
+        let cfg = ProvidersConfig {
+            grid: GridConfig::default(),
+            providers: vec![
+                ProviderConfig {
+                    id: "a".into(),
+                    label: "A".into(),
+                    url: "ws://10.0.0.1/ws".into(),
+                    order: 0,
+                    enabled: true,
+                    default_span: WidgetSpan::S2X1,
+                },
+                ProviderConfig {
+                    id: "b".into(),
+                    label: "B".into(),
+                    url: "ws://10.0.0.2/ws".into(),
+                    order: 1,
+                    enabled: true,
+                    default_span: WidgetSpan::S2X1,
+                },
+            ],
+        };
+        let mut multi = AnsuzHost::new_providers("renderer.native", 15_000, cfg);
+        assert!(multi.show_host_header());
+        let out_multi = apply_mouse_input(
+            (600.0, 36.0),
+            (1280.0, 760.0),
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut multi,
+            &mut dirty,
+        );
+        assert_eq!(out_multi, MouseOutcome::DragWindow);
     }
 }

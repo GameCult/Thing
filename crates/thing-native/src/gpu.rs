@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result};
 use thing_core::render::RenderIr;
 use thing_core::theme::Theme;
+use thing_hbgpu::HbGpuMeasure;
 use winit::window::Window;
 
 use crate::commands::EmbedEvent;
 use crate::hbgpu_wgpu::HbGpuWgpuRenderer;
-use crate::host::NativeHost;
 
 fn srgb_to_linear(channel: u8) -> f64 {
     let c = f64::from(channel) / 255.0;
@@ -352,7 +352,8 @@ impl GpuWindowState {
 
     pub fn render_frame(
         &mut self,
-        host: &mut NativeHost,
+        measure: &mut HbGpuMeasure,
+        theme: &Theme,
         ir: &RenderIr,
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
@@ -397,7 +398,8 @@ impl GpuWindowState {
         self.renderer.prepare_and_upload(
             &self.device,
             &self.queue,
-            host,
+            measure,
+            theme,
             ir,
             self.config.width,
             self.config.height,
@@ -412,7 +414,7 @@ impl GpuWindowState {
         }
 
         let clear = clear_color_for_theme(
-            host.theme(),
+            theme,
             self.transparent,
             self.config.format.is_srgb(),
         );
@@ -457,7 +459,8 @@ pub enum SurfaceFrameOutcome {
 /// Render `ir` to an offscreen `Rgba8UnormSrgb` texture and read back RGBA8 bytes.
 /// Used for headless smoke verification without a window system.
 pub fn render_offscreen_rgba(
-    host: &mut NativeHost,
+    measure: &mut HbGpuMeasure,
+    theme: &Theme,
     ir: &RenderIr,
     width_px: u32,
     height_px: u32,
@@ -502,9 +505,9 @@ pub fn render_offscreen_rgba(
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
-    renderer.prepare_and_upload(&device, &queue, host, ir, w, h, dpr, None);
+    renderer.prepare_and_upload(&device, &queue, measure, theme, ir, w, h, dpr, None);
 
-    let clear = clear_color_for_theme(host.theme(), transparent, format.is_srgb());
+    let clear = clear_color_for_theme(theme, transparent, format.is_srgb());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("offscreen_encoder"),
     });
@@ -563,16 +566,20 @@ pub fn render_offscreen_rgba(
 mod tests {
     use super::*;
     use crate::demo;
+    use crate::host::AnsuzHost;
 
     #[test]
     fn offscreen_smoke_renders_demo_when_adapter_present() {
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host = AnsuzHost::new_demo("renderer.native", 15_000);
         demo::install_demo(&mut host, &[]).expect("install demo");
         let frame = host.frame(1_767_225_600_000, 640.0, 480.0, 1.0).unwrap();
         assert!(!frame.ir.ops.is_empty());
 
-        if let Some(rgba) =
-            render_offscreen_rgba(&mut host, &frame.ir, 640, 480, 1.0, false).unwrap()
+        if let Some(rgba) = host
+            .with_measure_mut(|measure, theme| {
+                render_offscreen_rgba(measure, theme, &frame.ir, 640, 480, 1.0, false)
+            })
+            .unwrap()
         {
             assert_eq!(rgba.len(), 640 * 480 * 4);
             let non_bg = rgba
@@ -589,7 +596,8 @@ mod tests {
         use thing_core::layout::Rect;
         use thing_core::render::{CornerRadii, FillPaint, RenderOp, StrokeCap, StrokeJoin};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut ir = RenderIr::default();
         ir.push_op(RenderOp::ClipPush {
             rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
@@ -627,7 +635,9 @@ mod tests {
             color: Rgba { r: 255, g: 255, b: 0, a: 255 },
         });
 
-        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 200, 120, 1.0, false).unwrap() {
+        if let Some(rgba) =
+            render_offscreen_rgba(&mut measure, &theme, &ir, 200, 120, 1.0, false).unwrap()
+        {
             let px = |x: usize, y: usize| -> [u8; 4] {
                 let i = (y * 200 + x) * 4;
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
@@ -650,7 +660,8 @@ mod tests {
             CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, RenderOp,
         };
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut ir = RenderIr::default();
 
         // 1. Solid rounded rect with per-corner radii and drop shadow
@@ -699,7 +710,9 @@ mod tests {
             shadow: None,
         });
 
-        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 260, 200, 1.0, false).unwrap() {
+        if let Some(rgba) =
+            render_offscreen_rgba(&mut measure, &theme, &ir, 260, 200, 1.0, false).unwrap()
+        {
             let px = |x: usize, y: usize| -> [u8; 4] {
                 let i = (y * 260 + x) * 4;
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
@@ -735,7 +748,8 @@ mod tests {
         use thing_contract::Rgba;
         use thing_core::render::{CornerRadii, FillPaint, PathOp, RenderOp};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut ir = RenderIr::default();
 
         let arc_ops = ir.push_path_ops(&[PathOp::Arc {
@@ -762,7 +776,9 @@ mod tests {
         });
         let _ = CornerRadii::ZERO;
 
-        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 220, 130, 1.0, false).unwrap() {
+        if let Some(rgba) =
+            render_offscreen_rgba(&mut measure, &theme, &ir, 220, 130, 1.0, false).unwrap()
+        {
             let px = |x: usize, y: usize| -> [u8; 4] {
                 let i = (y * 220 + x) * 4;
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
@@ -781,20 +797,23 @@ mod tests {
     #[test]
     fn offscreen_renders_text_glyphs_via_hbgpu_draw_when_adapter_present() {
         use thing_contract::{NodeId, Rgba};
-        use thing_core::layout::{Run, TextRequest};
+        use thing_core::layout::{Measure, Run, TextRequest};
         use thing_core::render::{IrSpan, RenderOp, TextRunRef};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
-        host.register_font(
-            include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
-            700.0,
-            100.0,
-            0.0,
-        )
-        .unwrap();
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
+        measure.set_theme(&theme);
+        measure
+            .register_font(
+                include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
+                700.0,
+                100.0,
+                0.0,
+            )
+            .unwrap();
 
         let node = NodeId::new("gpu-text-probe");
-        let layout = host.measure_text(
+        let layout = measure.text(
             &TextRequest {
                 node: &node,
                 text: "HELLO",
@@ -825,7 +844,9 @@ mod tests {
             });
         }
 
-        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 240, 80, 1.0, false).unwrap() {
+        if let Some(rgba) =
+            render_offscreen_rgba(&mut measure, &theme, &ir, 240, 80, 1.0, false).unwrap()
+        {
             let mut lit_inside = 0usize;
             for y in 12..60usize {
                 for x in 12..180usize {
@@ -851,7 +872,8 @@ mod tests {
         use thing_core::layout::Rect;
         use thing_core::render::{CornerRadii, DropShadow, FillPaint, PathOp, RenderOp};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut ir = RenderIr::default();
 
         let shadow = ir.push_shadow(DropShadow {
@@ -886,7 +908,9 @@ mod tests {
             shadow: Some(shadow),
         });
 
-        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 240, 128, 1.0, true).unwrap() {
+        if let Some(rgba) =
+            render_offscreen_rgba(&mut measure, &theme, &ir, 240, 128, 1.0, true).unwrap()
+        {
             let alpha = |x: usize, y: usize| -> u8 { rgba[(y * 240 + x) * 4 + 3] };
 
             // PathOp::RoundedRect corner arc center is (70, 70), r=10 => corner edge ~ (77.1, 77.1).

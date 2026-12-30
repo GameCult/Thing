@@ -5,6 +5,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq)]
 pub struct CliOptions {
     pub url: Option<String>,
+    pub config: Option<PathBuf>,
+    pub providers: Option<crate::mosaic::ProvidersConfig>,
     pub demo: bool,
     pub fonts: Vec<PathBuf>,
     pub asset_dir: Option<PathBuf>,
@@ -28,6 +30,8 @@ impl Default for CliOptions {
     fn default() -> Self {
         Self {
             url: None,
+            config: None,
+            providers: None,
             demo: false,
             fonts: Vec::new(),
             asset_dir: None,
@@ -50,7 +54,10 @@ impl Default for CliOptions {
 }
 
 pub fn validate_ws_url(v: &str) -> Result<(), String> {
-    if !v.starts_with("ws://") || v.len() <= "ws://".len() {
+    if !v.starts_with("ws://")
+        || v.len() <= "ws://".len()
+        || v.chars().any(char::is_whitespace)
+    {
         return Err(format!("must be a ws:// endpoint (got {v:?})"));
     }
     Ok(())
@@ -61,7 +68,8 @@ Usage: thing-native [OPTIONS]
 
 Options:
   --url <ws://...>     Connect to a Thing 2 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
-  --demo               Run the offline dense bento showcase (default when --url is omitted)
+  --config <path>      Load multi-provider configuration from TOML file
+  --demo               Run the offline dense bento showcase (default when --url and --config are omitted)
   --font <path>        Register a font file (repeatable)
   --asset-dir <dir>    Allow local file:// / path Image URIs strictly inside <dir>
   --widget             Undecorated transparent widget with 6px edge resize and drag move
@@ -93,9 +101,22 @@ impl CliOptions {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
+        let mut opts = Self::parse_flags_with_defaults(defaults, args)?;
+        if !opts.help && opts.url.is_none() && opts.config.is_none() && opts.providers.is_none() {
+            opts.demo = true;
+        }
+        Ok(opts)
+    }
+
+    pub fn parse_flags_with_defaults<I, S>(defaults: Self, args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let mut opts = defaults;
         let mut saw_url = false;
         let mut saw_demo = false;
+        let mut saw_config = false;
         let raw: Vec<String> = args.into_iter().map(Into::into).collect();
         let mut i = 0usize;
         while i < raw.len() {
@@ -165,6 +186,15 @@ impl CliOptions {
                     validate_ws_url(&v).map_err(|e| format!("--url {e}"))?;
                     saw_url = true;
                     opts.url = Some(v);
+                    opts.demo = false;
+                }
+                "--config" => {
+                    let v = take_val(&mut i, inline_val, "--config")?;
+                    if v.trim().is_empty() {
+                        return Err("--config path cannot be empty".into());
+                    }
+                    saw_config = true;
+                    opts.config = Some(PathBuf::from(v));
                     opts.demo = false;
                 }
                 "--font" => {
@@ -245,8 +275,11 @@ impl CliOptions {
         if (saw_url && saw_demo) || (opts.url.is_some() && opts.demo) {
             return Err("--url and --demo cannot both be set".into());
         }
-        if !opts.help && opts.url.is_none() {
-            opts.demo = true;
+        if (saw_url && saw_config) || (opts.url.is_some() && opts.config.is_some()) {
+            return Err("--url and --config cannot both be set".into());
+        }
+        if (saw_config && saw_demo) || (opts.config.is_some() && opts.demo) {
+            return Err("--config and --demo cannot both be set".into());
         }
         if opts.app_id.as_deref() == Some("GameCult.Ansuz") {
             opts.use_ansuz_icon = true;
@@ -343,6 +376,15 @@ mod tests {
         assert!(CliOptions::parse(["--unknown"]).is_err());
         assert!(CliOptions::parse(["--app-id", ""]).is_err());
         assert!(CliOptions::parse(["--app-id"]).is_err());
+        assert!(CliOptions::parse(["--config", ""]).is_err());
+        assert!(CliOptions::parse(["--config"]).is_err());
+
+        let cfg = CliOptions::parse(["--config", "providers.toml"]).unwrap();
+        assert_eq!(cfg.config, Some(PathBuf::from("providers.toml")));
+        assert!(!cfg.demo);
+
+        assert!(CliOptions::parse(["--url", "ws://10.77.0.1:80/ws", "--config", "p.toml"]).is_err());
+        assert!(CliOptions::parse(["--config", "p.toml", "--demo"]).is_err());
     }
 
     #[test]

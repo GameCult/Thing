@@ -1,23 +1,26 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use thing_native::app;
-use thing_native::cli::{CliOptions, validate_ws_url};
+use thing_native::cli::CliOptions;
+use thing_native::mosaic::{StartupMode, default_providers_toml_path, resolve_startup_mode};
 
 const DEFAULT_ANSUZ_URL: &str = "ws://10.77.0.1:18890/ws";
 const ANSUZ_APP_ID: &str = "GameCult.Ansuz";
-const UNSET_URL_SENTINEL: &str = "\0ansuz-env-or-default";
 
 const ANSUZ_USAGE: &str = "\
 Usage: ansuz [OPTIONS]
 
 Defaults:
   Live widget mode (--widget --acrylic), 1280x760, title \"Ansuz\",
-  AppUserModelID \"GameCult.Ansuz\", endpoint ws://10.77.0.1:18890/ws (or $ANSUZ_URL).
+  AppUserModelID \"GameCult.Ansuz\", %LOCALAPPDATA%\\GameCult\\Ansuz\\providers.toml
+  if present, else $ANSUZ_URL or ws://10.77.0.1:18890/ws.
 
 Options:
-  --url <ws://...>     Connect to a Thing 2 WebSocket provider (default: $ANSUZ_URL or ws://10.77.0.1:18890/ws)
+  --url <ws://...>     Connect to a single Thing 2 WebSocket provider
+  --config <path>      Load multi-provider configuration from TOML file
   --demo               Run the offline dense bento showcase instead of connecting
   --font <path>        Register a font file (repeatable)
   --asset-dir <dir>    Allow local file:// / path Image URIs strictly inside <dir>
@@ -65,7 +68,6 @@ fn attach_parent_console() {
 
 fn ansuz_defaults() -> CliOptions {
     CliOptions {
-        url: Some(UNSET_URL_SENTINEL.to_owned()),
         widget: true,
         acrylic: true,
         width: 1280,
@@ -77,35 +79,68 @@ fn ansuz_defaults() -> CliOptions {
     }
 }
 
-fn parse_ansuz_args<I, S>(args: I, env_url: Option<&str>) -> Result<CliOptions, String>
+fn parse_ansuz_args_with<I, S, F>(
+    args: I,
+    env_url: Option<&str>,
+    default_config_path: Option<&Path>,
+    default_config_exists: bool,
+    read_file: F,
+) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
+    F: FnOnce(&Path) -> Result<String, String>,
 {
-    let mut opts = CliOptions::parse_with_defaults(ansuz_defaults(), args)?;
+    let mut opts = CliOptions::parse_flags_with_defaults(ansuz_defaults(), args)?;
     if opts.help {
-        if opts.url.as_deref() == Some(UNSET_URL_SENTINEL) {
-            opts.url = None;
-        }
         return Ok(opts);
     }
-    if opts.url.as_deref() == Some(UNSET_URL_SENTINEL) {
-        let url = match env_url.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(v) => {
-                validate_ws_url(v).map_err(|e| format!("ANSUZ_URL {e}"))?;
-                v.to_owned()
+
+    match resolve_startup_mode(
+        opts.demo,
+        opts.url.as_deref(),
+        opts.config.as_deref(),
+        default_config_path,
+        default_config_exists,
+        env_url,
+        DEFAULT_ANSUZ_URL,
+        read_file,
+    )? {
+        StartupMode::Demo => {
+            opts.demo = true;
+            opts.url = None;
+            opts.providers = None;
+        }
+        StartupMode::Providers(cfg) => {
+            opts.demo = false;
+            if cfg.providers.len() == 1 && cfg.providers[0].id == "default" {
+                opts.url = Some(cfg.providers[0].url.clone());
+            } else {
+                opts.url = None;
             }
-            None => DEFAULT_ANSUZ_URL.to_owned(),
-        };
-        opts.url = Some(url);
+            opts.providers = Some(cfg);
+        }
     }
+
     Ok(opts)
 }
 
 fn main() -> ExitCode {
     app::init_logger();
     let env_url = std::env::var("ANSUZ_URL").ok();
-    let opts = match parse_ansuz_args(std::env::args().skip(1), env_url.as_deref()) {
+    let default_cfg_path = default_providers_toml_path();
+    let default_cfg_exists = default_cfg_path.as_ref().is_some_and(|p| p.is_file());
+
+    let opts = match parse_ansuz_args_with(
+        std::env::args().skip(1),
+        env_url.as_deref(),
+        default_cfg_path.as_deref(),
+        default_cfg_exists,
+        |path| {
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))
+        },
+    ) {
         Ok(o) => o,
         Err(err) => {
             #[cfg(target_os = "windows")]
@@ -135,7 +170,14 @@ mod tests {
 
     #[test]
     fn defaults_match_ansuz_live_widget() {
-        let opts = parse_ansuz_args(Vec::<String>::new(), None).unwrap();
+        let opts = parse_ansuz_args_with(
+            Vec::<String>::new(),
+            None,
+            None,
+            false,
+            |_| unreachable!("no config file"),
+        )
+        .unwrap();
         assert_eq!(opts.url.as_deref(), Some("ws://10.77.0.1:18890/ws"));
         assert!(!opts.demo);
         assert!(opts.widget);
@@ -149,9 +191,17 @@ mod tests {
 
     #[test]
     fn demo_flag_clears_default_url_cleanly() {
-        let opts = parse_ansuz_args(["--demo"], None).unwrap();
+        let opts = parse_ansuz_args_with(
+            ["--demo"],
+            None,
+            Some(Path::new("Z:\\fake\\providers.toml")),
+            true,
+            |_| unreachable!("--demo must not read providers.toml"),
+        )
+        .unwrap();
         assert!(opts.demo);
         assert!(opts.url.is_none());
+        assert!(opts.providers.is_none());
         assert!(opts.widget);
         assert!(opts.acrylic);
         assert_eq!(opts.title, "Ansuz");
@@ -160,10 +210,13 @@ mod tests {
     }
 
     #[test]
-    fn url_flag_overrides_default_and_env_url() {
-        let opts = parse_ansuz_args(
+    fn url_flag_overrides_config_env_and_default() {
+        let opts = parse_ansuz_args_with(
             ["--url", "ws://127.0.0.1:19999/ws"],
             Some("ws://10.77.0.2:18890/ws"),
+            Some(Path::new("Z:\\fake\\providers.toml")),
+            true,
+            |_| unreachable!("--url must not read providers.toml"),
         )
         .unwrap();
         assert_eq!(opts.url.as_deref(), Some("ws://127.0.0.1:19999/ws"));
@@ -171,52 +224,130 @@ mod tests {
     }
 
     #[test]
+    fn config_flag_and_localappdata_precedence() {
+        let explicit_p = Path::new("Z:\\fake\\custom.toml");
+        let appdata_p = Path::new("Z:\\fake\\GameCult\\Ansuz\\providers.toml");
+        let toml_body = r#"
+[[provider]]
+id = "ygg"
+label = "Yggdrasil"
+url = "ws://10.77.0.1:18890/ws?mode=widgets"
+"#;
+        let opts_cfg = parse_ansuz_args_with(
+            ["--config", "Z:\\fake\\custom.toml"],
+            Some("ws://10.77.0.9:18890/ws"),
+            Some(appdata_p),
+            true,
+            |p| {
+                assert_eq!(p, explicit_p);
+                Ok(toml_body.to_owned())
+            },
+        )
+        .unwrap();
+        assert!(!opts_cfg.demo);
+        assert_eq!(opts_cfg.providers.as_ref().unwrap().providers[0].id, "ygg");
+
+        let opts_appdata = parse_ansuz_args_with(
+            Vec::<String>::new(),
+            Some("ws://10.77.0.9:18890/ws"),
+            Some(appdata_p),
+            true,
+            |p| {
+                assert_eq!(p, appdata_p);
+                Ok(toml_body.to_owned())
+            },
+        )
+        .unwrap();
+        assert!(!opts_appdata.demo);
+        assert_eq!(opts_appdata.providers.as_ref().unwrap().providers[0].id, "ygg");
+    }
+
+    #[test]
     fn env_ansuz_url_overrides_default_and_rejects_invalid() {
-        let opts = parse_ansuz_args(Vec::<String>::new(), Some("ws://10.77.0.9:18890/ws")).unwrap();
+        let opts = parse_ansuz_args_with(
+            Vec::<String>::new(),
+            Some("ws://10.77.0.9:18890/ws"),
+            None,
+            false,
+            |_| unreachable!("no config"),
+        )
+        .unwrap();
         assert_eq!(opts.url.as_deref(), Some("ws://10.77.0.9:18890/ws"));
         assert!(!opts.demo);
 
-        // Blank env var falls back to default.
-        let blank = parse_ansuz_args(Vec::<String>::new(), Some("  ")).unwrap();
+        let blank = parse_ansuz_args_with(
+            Vec::<String>::new(),
+            Some("  "),
+            None,
+            false,
+            |_| unreachable!("no config"),
+        )
+        .unwrap();
         assert_eq!(blank.url.as_deref(), Some("ws://10.77.0.1:18890/ws"));
 
-        assert!(parse_ansuz_args(Vec::<String>::new(), Some("https://bad")).is_err());
+        assert!(
+            parse_ansuz_args_with(
+                Vec::<String>::new(),
+                Some("https://bad"),
+                None,
+                false,
+                |_| unreachable!("no config"),
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn help_demo_and_explicit_url_succeed_when_env_ansuz_url_is_invalid() {
-        let help = parse_ansuz_args(["--help"], Some("https://bad")).unwrap();
+        let help = parse_ansuz_args_with(
+            ["--help"],
+            Some("https://bad"),
+            None,
+            false,
+            |_| unreachable!("help"),
+        )
+        .unwrap();
         assert!(help.help);
         assert!(help.url.is_none());
 
-        let demo = parse_ansuz_args(["--demo"], Some("https://bad")).unwrap();
+        let demo = parse_ansuz_args_with(
+            ["--demo"],
+            Some("https://bad"),
+            None,
+            false,
+            |_| unreachable!("demo"),
+        )
+        .unwrap();
         assert!(demo.demo);
         assert!(demo.url.is_none());
 
-        let explicit = parse_ansuz_args(["--url", "ws://127.0.0.1:18890/ws"], Some("https://bad"))
-            .unwrap();
+        let explicit = parse_ansuz_args_with(
+            ["--url", "ws://127.0.0.1:18890/ws"],
+            Some("https://bad"),
+            None,
+            false,
+            |_| unreachable!("url"),
+        )
+        .unwrap();
         assert_eq!(explicit.url.as_deref(), Some("ws://127.0.0.1:18890/ws"));
         assert!(!explicit.demo);
 
-        // Passing the exact default URL explicitly still bypasses invalid ANSUZ_URL.
-        let explicit_default =
-            parse_ansuz_args(["--url", "ws://10.77.0.1:18890/ws"], Some("https://bad")).unwrap();
-        assert_eq!(
-            explicit_default.url.as_deref(),
-            Some("ws://10.77.0.1:18890/ws")
-        );
-        assert!(!explicit_default.demo);
-
         assert!(ANSUZ_USAGE.contains("ws://10.77.0.1:18890/ws"));
         assert!(ANSUZ_USAGE.contains("ANSUZ_URL"));
-        assert!(ANSUZ_USAGE.contains("1280"));
-        assert!(ANSUZ_USAGE.contains("760"));
-        assert!(ANSUZ_USAGE.contains("GameCult.Ansuz"));
+        assert!(ANSUZ_USAGE.contains("providers.toml"));
+        assert!(ANSUZ_USAGE.contains("--config"));
     }
 
     #[test]
     fn width_and_height_flags_override_defaults() {
-        let opts = parse_ansuz_args(["--width", "640", "--height=400", "--demo"], None).unwrap();
+        let opts = parse_ansuz_args_with(
+            ["--width", "640", "--height=400", "--demo"],
+            None,
+            None,
+            false,
+            |_| unreachable!("demo"),
+        )
+        .unwrap();
         assert_eq!(opts.width, 640);
         assert_eq!(opts.height, 400);
         assert!(opts.demo);
