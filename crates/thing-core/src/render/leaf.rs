@@ -178,7 +178,9 @@ impl<'a> Painter<'a> {
             let accent = self.named(id, "thing.control.accent");
             let fill = self.input.theme.color("thing.control.active").unwrap_or_else(|| {
                 let base = self.named(id, "thing.control.fill");
-                let blend = |f: u8, a: u8| ((u16::from(f) * 78 + u16::from(a) * 22 + 50) / 100) as u8;
+                let w = (22u32 * u32::from(accent.a) + 127) / 255;
+                let inv = 100 - w;
+                let blend = |f: u8, a: u8| ((u32::from(f) * inv + u32::from(a) * w + 50) / 100) as u8;
                 thing_contract::Rgba {
                     r: blend(base.r, accent.r),
                     g: blend(base.g, accent.g),

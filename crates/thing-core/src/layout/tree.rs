@@ -441,7 +441,7 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Plot(n) => {
                 if !self.hidden(&n.common.id) {
-                    let (style, invalid) = plot_style(n.width.as_ref(), n.height.as_ref(), self.dev);
+                    let (style, invalid) = plot_style(n.width.as_ref(), n.height.as_ref(), self.dev, self.main);
                     self.report(&n.common.id, invalid);
                     let index = self.entry(&n.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");

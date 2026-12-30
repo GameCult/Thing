@@ -1071,6 +1071,63 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
     assert_eq!(plot.width, Some(Dimension::Percent(Scalar { value: 100.0 })));
     assert_eq!(plot.height, Some(px(120.0)));
 
+    // ParamKind::Bind also expands cleanly into ButtonNode.active, qualifying absent provider.
+    let comp_bind = composition(
+        "bind-card",
+        &[("act", ParamKind::Command), ("selected", ParamKind::Bind)],
+        boxed(
+            "card-root",
+            vec![Node::Button(ButtonNode {
+                common: common("act-btn"),
+                content: vec![text("act-lbl", "Filter")],
+                on_activate: CommandRef::Param(param("act")),
+                enabled: lit_bool(true),
+                active: Some(BoolSource::Param(param("selected"))),
+            })],
+        ),
+    );
+    let active_bind_arg = Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: SchemaId::new("gamecult.thing.test.row.v1"),
+            key: RecordKey::new("flag"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    };
+    let doc_bind = surface(
+        boxed(
+            "root",
+            vec![use_of(
+                "u",
+                "bind-card",
+                vec![
+                    command_arg("act", "go"),
+                    Arg { name: "selected".into(), value: ArgValue::Bind(active_bind_arg) },
+                ],
+            )],
+        ),
+        &["go"],
+    );
+    let res_bind = run(&doc_bind, &state_with(&[comp_bind]));
+    assert!(res_bind.diagnostics.is_empty(), "{:?}", res_bind.diagnostics);
+    let expanded_bind = res_bind.tree.expect("resolved bind tree");
+    let Node::Box(root_b) = &expanded_bind.document().root else { unreachable!() };
+    let Node::Box(u_box_b) = &root_b.children[0] else { unreachable!() };
+    let Node::Button(btn_b) = &u_box_b.children[0] else { unreachable!() };
+    assert_eq!(
+        btn_b.active,
+        Some(BoolSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new("provider.t")),
+                schema: SchemaId::new("gamecult.thing.test.row.v1"),
+                key: RecordKey::new("flag"),
+            }),
+            member: path(&["Active"]),
+            format: None,
+        }))
+    );
+
     // Unbound Param in ButtonNode.active outside a composition refuses with UnboundParam.
     let unbound_btn = Node::Button(ButtonNode {
         common: common("unbound-active"),

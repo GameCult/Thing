@@ -2250,19 +2250,74 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
     assert_eq!(root_node.content, Some((900.0, 600.0)));
     assert_eq!(root_node.max_scroll, Some((0.0, 200.0)));
 
-    // 5. Invalid Dimension::Fr emits StyleValueInvalid "width"/"height" and falls back to 300x150.
-    let invalid_plot = make_plot(
-        "bad",
-        Some(Dimension::Fr(Scalar { value: 1.0 })),
-        Some(Dimension::Fr(Scalar { value: 2.0 })),
-    );
-    let laid_bad = lay_with(&mut state, bx("root", plain(), vec![invalid_plot]), &pixels(900.0, 600.0, 1.0));
-    assert_eq!(rect(&laid_bad, "bad"), (0.0, 0.0, 300.0, 150.0));
-    let details: Vec<(&str, &str)> = laid_bad
-        .diagnostics
-        .iter()
-        .filter(|d| d.code == Code::StyleValueInvalid)
-        .map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str()))
-        .collect();
-    assert_eq!(details, [("bad", "width"), ("bad", "height")]);
+    // 5. Invalid Dimension arms (Fr, Auto, Content) and invalid numbers (NaN, -5, Infinity, > MAX_DEVICE)
+    //    emit StyleValueInvalid "width"/"height" and fall back to 300x150.
+    let invalid_cases: Vec<(&str, Dimension, Dimension)> = vec![
+        ("fr", Dimension::Fr(Scalar { value: 1.0 }), Dimension::Fr(Scalar { value: 2.0 })),
+        ("auto", Dimension::Auto, Dimension::Auto),
+        ("content", Dimension::Content, Dimension::Content),
+        ("nan", px(f64::NAN), px(f64::NAN)),
+        ("neg", px(-5.0), px(-5.0)),
+        ("inf", px(f64::INFINITY), px(f64::INFINITY)),
+        ("huge", px(2_097_153.0), px(2_097_153.0)),
+    ];
+    for (tag, bad_w, bad_h) in invalid_cases {
+        let plot = make_plot("bad", Some(bad_w), Some(bad_h));
+        let laid_bad = lay_with(&mut state, bx("root", plain(), vec![plot]), &pixels(900.0, 600.0, 1.0));
+        assert_eq!(rect(&laid_bad, "bad"), (0.0, 0.0, 300.0, 150.0), "{tag}");
+        let details: Vec<(&str, &str)> = laid_bad
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == Code::StyleValueInvalid)
+            .map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str()))
+            .collect();
+        assert_eq!(details, [("bad", "width"), ("bad", "height")], "{tag}");
+    }
+
+    // 6. Plot inside a horizontal Row with a sibling and explicit Px height shrinks horizontally
+    //    without overflowing the Row (flex_shrink stays 1.0 when main == Axis::X).
+    let row_400 = BoxStyle {
+        direction: Direction::Row,
+        size: size2(px(400.0), Dimension::Auto),
+        ..plain()
+    };
+    let sibling = bx("sib", BoxStyle { shrink: 0.0, ..sized(200.0, 40.0) }, vec![]);
+    let row_plot = make_plot("rp", None, Some(px(120.0)));
+    let laid_row = lay_with(&mut state, bx("root", row_400, vec![sibling, row_plot]), &pixels(900.0, 600.0, 1.0));
+    assert!(laid_row.diagnostics.is_empty());
+    assert_eq!(rect(&laid_row, "sib"), (0.0, 0.0, 200.0, 40.0));
+    assert_eq!(rect(&laid_row, "rp"), (200.0, 0.0, 200.0, 120.0));
+
+    // 7. Single tall Plot (Percent(100) x Px(600)) inside a 900x400 Overflow::Scroll column
+    //    must not be clamped by max_size: 100% and must produce max_scroll.y > 0.
+    let tall_scroll = BoxStyle {
+        direction: Direction::Column,
+        overflow: Overflow::Scroll,
+        size: size2(px(900.0), px(400.0)),
+        ..plain()
+    };
+    let tall_plot = make_plot("tall", Some(Dimension::Percent(Scalar { value: 100.0 })), Some(px(600.0)));
+    let laid_tall = lay_with(&mut state, bx("root", tall_scroll, vec![tall_plot]), &pixels(1000.0, 600.0, 1.0));
+    assert!(laid_tall.diagnostics.is_empty());
+    assert_eq!(rect(&laid_tall, "tall"), (0.0, 0.0, 900.0, 600.0));
+    let tall_root = laid_tall.nodes.iter().find(|n| n.id.as_str() == "root").unwrap();
+    assert_eq!(tall_root.content, Some((900.0, 600.0)));
+    assert_eq!(tall_root.max_scroll, Some((0.0, 200.0)));
+
+    // 8. Cells mode explicit Px and Percent sizes convert at CELL_PX (8x16).
+    let cells_col = BoxStyle {
+        direction: Direction::Column,
+        size: size2(px(320.0), px(320.0)), // 40 x 20 cells
+        ..plain()
+    };
+    let cell_px_plot = make_plot("cp", Some(px(160.0)), Some(px(80.0))); // 20 x 5 cells
+    let cell_pct_plot = make_plot(
+        "cpct",
+        Some(Dimension::Percent(Scalar { value: 50.0 })),
+        Some(Dimension::Percent(Scalar { value: 50.0 })),
+    ); // 20 x 10 cells
+    let laid_cells = lay_with(&mut state, bx("root", cells_col, vec![cell_px_plot, cell_pct_plot]), &cells(80.0, 40.0));
+    assert!(laid_cells.diagnostics.is_empty());
+    assert_eq!(rect(&laid_cells, "cp"), (0.0, 0.0, 20.0, 5.0));
+    assert_eq!(rect(&laid_cells, "cpct"), (0.0, 5.0, 20.0, 10.0));
 }

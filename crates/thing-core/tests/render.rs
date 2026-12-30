@@ -2959,4 +2959,150 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             RenderOp::Text { .. },
         ] if *f == expected_blend && *s == accent
     ));
+
+    // 5. busy == true overrides active == true (renders disabled fill + 1.0 border).
+    let busy_doc = surface_of(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]));
+    let mut busy_state = MemState::new();
+    busy_state.put(&busy_doc.provider_id, &busy_doc);
+    let resolved_busy = resolve(&busy_doc, &busy_state, &Limits::default()).tree.unwrap();
+    let mut busy_ledger = Ledger::new();
+    let mut busy_binder = Binder::new(Limits::default());
+    busy_binder.bind(resolved_busy, &mut busy_state, &mut busy_ledger);
+    let busy_key = busy_doc.record_key();
+    let mut busy_cmds = Commands::new("renderer.render-test", 15_000);
+    let mut busy_drafts = Drafts::new();
+    let busy_tree = busy_binder.tree(&busy_key).unwrap();
+    let said = busy_cmds.activate(
+        Activation { node: nid("b"), kind: ActivationKind::Press },
+        busy_tree,
+        &mut busy_drafts,
+        Timestamp(0),
+        &mut SeqIds::new(),
+        &mut busy_state,
+        &mut busy_ledger,
+    );
+    assert!(said.is_empty());
+    let busy_states = busy_cmds.view(&busy_key);
+    assert!(busy_states.get(&nid("b")).busy);
+    let busy_frame = pixels(1.0);
+    let busy_laid = layout(busy_tree, &busy_frame, &mut *measure(&busy_frame)).unwrap();
+    let busy_input = RenderInput {
+        session: Session::new(&busy_drafts, &busy_states),
+        ..input(&busy_frame, &scroll, &std_theme)
+    };
+    let busy_rendered = render(busy_tree, &busy_laid, &busy_input, &mut *measure(&busy_frame));
+    assert!(matches!(
+        busy_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == disabled && *s == border
+    ));
+
+    // 6. Repeat Item-bound ButtonNode.active renders one active and one inactive button.
+    let mut rep_state = MemState::new();
+    let rep_schema = SchemaId::new("gamecult.thing.test.filter.v1");
+    for (key, id, is_active) in [("f1", "a", true), ("f2", "b", false)] {
+        rep_state.put_value(
+            Address { provider: ProviderId::new(PROVIDER), schema: rep_schema.clone(), key: RecordKey::new(key) },
+            thing_core::port::StateValue::Record(vec![
+                ("Id".into(), thing_core::port::StateValue::Text(id.into())),
+                ("Active".into(), thing_core::port::StateValue::Bool(is_active)),
+            ]),
+        );
+    }
+    let rep_node = Node::Repeat(RepeatNode {
+        common: common("filters"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: rep_schema,
+            key_prefix: "f".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![text("lbl", "F")],
+            on_activate: command("dismiss"),
+            enabled: lit_bool(true),
+            active: Some(BoolSource::Bound(item_bind(path(&["Active"])))),
+        })),
+    });
+    let rep_rendered = with_state(&mut rep_state, flat("root", plain(), vec![rep_node]), &pixels(1.0));
+    let active_fills = rep_rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == expected_blend))
+        .count();
+    let inactive_fills = rep_rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == fill))
+        .count();
+    assert_eq!((active_fills, inactive_fills), (1, 1));
+
+    // 7. Absent & type-mismatched active binding renders inactive cleanly.
+    let missing_bind = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("missing"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    });
+    let absent_rendered = rendered(flat("root", plain(), vec![make_btn(true, Some(missing_bind))]));
+    assert!(matches!(
+        absent_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == border
+    ));
+
+    let mut bad_type_state = MemState::new();
+    bad_type_state.put_value(
+        Address {
+            provider: ProviderId::new(PROVIDER),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("wrong-type"),
+        },
+        thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Text("yes".into()))]),
+    );
+    let wrong_type_bind = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("wrong-type"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    });
+    let wrong_type_rendered = with_state(&mut bad_type_state, flat("root", plain(), vec![make_btn(true, Some(wrong_type_bind))]), &pixels(1.0));
+    assert!(matches!(
+        wrong_type_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == border
+    ));
+
+    // 8. Transparent accent (accent.a == 0) produces zero RGB bleed into base fill.
+    let mut transparent_theme = Theme::std();
+    let transparent_accent = Rgba { r: 255, g: 0, b: 255, a: 0 };
+    transparent_theme.colors.insert("thing.control.accent".into(), transparent_accent.clone());
+    let transparent_rendered = render(&custom_tree, &custom_laid, &input(&custom_frame, &scroll, &transparent_theme), &mut *measure(&custom_frame));
+    assert!(transparent_rendered.diagnostics.is_empty());
+    assert!(matches!(
+        transparent_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.5, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == transparent_accent
+    ));
 }
