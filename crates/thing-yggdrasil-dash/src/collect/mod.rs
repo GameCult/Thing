@@ -240,12 +240,13 @@ impl TelemetrySource {
         let anubis_win = self.anubis.get(window);
         let anubis_summary = if anubis_win.available {
             format!(
-                "Anubis {:.0}/m blocked · {:.0}/m solved",
-                anubis_win.stopped_rpm, anubis_win.solved_rpm
+                "Anubis {} blk · {} ok",
+                format_compact_rate(anubis_win.stopped_rpm),
+                format_compact_rate(anubis_win.solved_rpm),
             )
         } else {
             let filtered_out_rpm = (raw_forge_rpm - filtered_forge_rpm).max(0.0);
-            format!("{filtered_out_rpm:.0}/m filtered")
+            format!("{}/m filtered", format_compact_rate(filtered_out_rpm))
         };
 
         // --- 4. Face & Mind Activity ---
@@ -684,6 +685,20 @@ fn compact_mind_unit_name(unit: &str) -> String {
         .to_string()
 }
 
+fn format_compact_rate(rate_per_min: f64) -> String {
+    if !rate_per_min.is_finite() || rate_per_min <= 0.0 {
+        return "0".to_string();
+    }
+    let rounded = rate_per_min.round();
+    if rounded >= 1_000_000.0 {
+        format!("{:.1}M", (rounded / 100_000.0).round() / 10.0)
+    } else if rounded >= 1_000.0 {
+        format!("{:.1}k", (rounded / 100.0).round() / 10.0)
+    } else {
+        format!("{rounded:.0}")
+    }
+}
+
 fn format_compact_duration(secs: i64) -> String {
     if secs < 60 {
         format!("{secs}s")
@@ -718,6 +733,11 @@ impl CollectorHealth {
     fn mark_ok(&mut self, now_s: i64) {
         self.last_ok_at_s = Some(now_s);
         self.last_err = None;
+    }
+
+    fn mark_degraded(&mut self, now_s: i64, err: impl Into<String>) {
+        self.last_ok_at_s = Some(now_s);
+        self.last_err = Some(err.into());
     }
 
     fn mark_err(&mut self, err: impl Into<String>) {
@@ -827,13 +847,7 @@ impl LiveCollector {
 
             if self.anubis.is_configured() {
                 let (ok, total, err) = self.anubis.poll(now_s);
-                if ok > 0 {
-                    self.anubis_health.mark_ok(now_s);
-                } else {
-                    self.anubis_health.mark_err(
-                        err.unwrap_or_else(|| format!("0/{total} anubis metrics reachable")),
-                    );
-                }
+                update_anubis_health(&mut self.anubis_health, ok, total, err, now_s);
             }
 
             self.sys_snap = collect_host_and_units();
@@ -931,7 +945,7 @@ impl LiveCollector {
                 traffic.apply_forge_passed(&passed_sums);
             }
         }
-        let anubis = self.anubis.summaries(now_s);
+        let anubis = self.anubis.summaries(now_s, stale_s);
 
         let mut player_series: Vec<f64> = self.player_history.iter().copied().collect();
         if player_series.len() < 2 {
@@ -1028,6 +1042,23 @@ pub fn spawn_collector_loop(
             }
         })
         .expect("spawn collector thread")
+}
+
+fn update_anubis_health(
+    health: &mut CollectorHealth,
+    ok: usize,
+    total: usize,
+    err: Option<String>,
+    now_s: i64,
+) {
+    if total > 0 && ok == total {
+        health.mark_ok(now_s);
+    } else if ok > 0 {
+        let detail = err.unwrap_or_else(|| "endpoint error".to_string());
+        health.mark_degraded(now_s, format!("{ok}/{total} ok: {detail}"));
+    } else {
+        health.mark_err(err.unwrap_or_else(|| format!("0/{total} anubis metrics reachable")));
+    }
 }
 
 fn update_cultcache_health(
@@ -1286,5 +1317,63 @@ mod tests {
         assert_eq!(row("weksa").timing, "3d");
         assert_eq!(row("aqua").timing, "no turns");
         assert!(widget.urgency_series.iter().filter(|&&v| v > 0.0).count() == 4);
+    }
+
+    #[test]
+    fn format_compact_rate_uses_k_notation_for_high_rates() {
+        assert_eq!(format_compact_rate(0.0), "0");
+        assert_eq!(format_compact_rate(2.0), "2");
+        assert_eq!(format_compact_rate(387.0), "387");
+        assert_eq!(format_compact_rate(999.4), "999");
+        assert_eq!(format_compact_rate(1000.0), "1.0k");
+        assert_eq!(format_compact_rate(12450.0), "12.5k");
+    }
+
+    #[test]
+    fn anubis_partial_endpoint_failure_reports_degraded_with_error_detail() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req);
+                let body = "anubis_challenges_issued 10\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let mut tracker = AnubisTracker::new(&[
+            format!("http://{live_addr}/metrics"),
+            format!("http://{dead_addr}/metrics"),
+        ]);
+        let mut health = CollectorHealth::default();
+
+        let (ok, total, err) = tracker.poll(1000);
+        assert_eq!(ok, 1);
+        assert_eq!(total, 2);
+        assert!(err.is_some());
+        update_anubis_health(&mut health, ok, total, err, 1000);
+
+        let (st, dt) = health.status(1005, 60, "unreachable");
+        assert_eq!(st, "degraded");
+        assert!(dt.starts_with("1/2 ok:"), "expected 1/2 ok detail, got {dt:?}");
+
+        // Recovery clears last_err and restores live status
+        update_anubis_health(&mut health, 2, 2, None, 1010);
+        let (st_ok, dt_ok) = health.status(1010, 60, "unreachable");
+        assert_eq!(st_ok, "live");
+        assert_eq!(dt_ok, "ok (0s ago)");
+
+        handle.join().unwrap();
     }
 }

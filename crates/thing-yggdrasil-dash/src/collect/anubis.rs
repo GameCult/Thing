@@ -431,8 +431,18 @@ impl AnubisTracker {
         }
     }
 
-    pub fn summarize(&self, window: TimeWindow, now_s: i64) -> AnubisWindowSummary {
-        let available = self.endpoints.iter().any(|e| e.last_ok_at_s.is_some());
+    pub fn summarize(
+        &self,
+        window: TimeWindow,
+        now_s: i64,
+        stale_after_s: u64,
+    ) -> AnubisWindowSummary {
+        let available = self.endpoints.iter().any(|e| {
+            e.last_ok_at_s.is_some_and(|ok_at| {
+                u64::try_from(now_s.saturating_sub(ok_at))
+                    .is_ok_and(|age| age <= stale_after_s)
+            })
+        });
         if !available {
             return AnubisWindowSummary::default();
         }
@@ -464,9 +474,9 @@ impl AnubisTracker {
         }
 
         let stopped = total.stopped();
-        let elapsed_s = match self.first_sample_s {
-            Some(first) => now_s.saturating_sub(first).max(5).min(window.seconds()),
-            None => window.seconds(),
+        let elapsed_s = match (self.first_sample_s, self.last_sample_s) {
+            (Some(first), Some(last)) => last.saturating_sub(first).max(5).min(window.seconds()),
+            _ => window.seconds(),
         };
         let stopped_rpm = (stopped as f64) * 60.0 / (elapsed_s as f64);
         let solved_rpm = (total.solved as f64) * 60.0 / (elapsed_s as f64);
@@ -483,11 +493,11 @@ impl AnubisTracker {
         }
     }
 
-    pub fn summaries(&self, now_s: i64) -> AnubisWindowSummaries {
+    pub fn summaries(&self, now_s: i64, stale_after_s: u64) -> AnubisWindowSummaries {
         AnubisWindowSummaries {
-            m5: self.summarize(TimeWindow::M5, now_s),
-            h1: self.summarize(TimeWindow::H1, now_s),
-            h24: self.summarize(TimeWindow::H24, now_s),
+            m5: self.summarize(TimeWindow::M5, now_s, stale_after_s),
+            h1: self.summarize(TimeWindow::H1, now_s, stale_after_s),
+            h24: self.summarize(TimeWindow::H24, now_s, stale_after_s),
         }
     }
 }
@@ -588,7 +598,7 @@ anubis_unrelated_metric{foo="bar"} 12345
             },
         );
 
-        let sum_5m = tracker.summarize(TimeWindow::M5, 1060);
+        let sum_5m = tracker.summarize(TimeWindow::M5, 1060, 60);
         assert!(sum_5m.available);
         assert_eq!(sum_5m.challenged, 300);
         assert_eq!(sum_5m.denied, 100);
@@ -620,19 +630,115 @@ anubis_unrelated_metric{foo="bar"} 12345
             },
         );
 
-        let sum_after_reset = tracker.summarize(TimeWindow::M5, 1120);
+        let sum_after_reset = tracker.summarize(TimeWindow::M5, 1120, 60);
         assert_eq!(sum_after_reset.challenged, 300 + 12 + 50);
         assert_eq!(sum_after_reset.denied, 100 + 4 + 10);
         assert_eq!(sum_after_reset.solved, 8 + 1 + 2);
         assert_eq!(sum_after_reset.proxied, 60 + 3 + 10);
 
-        // At t = 1500, 5m window rolls off while 1h and 24h retain the samples
-        let rolled_5m = tracker.summarize(TimeWindow::M5, 1500);
+        // At t = 1500 (with generous stale bound), 5m window rolls off while 1h and 24h retain the samples
+        let rolled_5m = tracker.summarize(TimeWindow::M5, 1500, 600);
         assert_eq!(rolled_5m.stopped, 0);
-        let retained_1h = tracker.summarize(TimeWindow::H1, 1500);
+        let retained_1h = tracker.summarize(TimeWindow::H1, 1500, 600);
         assert_eq!(retained_1h.stopped, sum_after_reset.stopped);
-        let retained_24h = tracker.summarize(TimeWindow::H24, 1500);
+        let retained_24h = tracker.summarize(TimeWindow::H24, 1500, 600);
         assert_eq!(retained_24h.stopped, sum_after_reset.stopped);
+    }
+
+    #[test]
+    fn summarize_warmup_rate_stays_steady_between_6s_polls() {
+        let mut tracker = AnubisTracker::new(&["http://127.0.0.1:9093/metrics".to_string()]);
+        tracker.record_counters(
+            0,
+            1000,
+            AnubisRawCounters {
+                challenges_issued: 100,
+                challenges_validated: 10,
+                policy_denied: 20,
+                proxied_requests: 50,
+            },
+        );
+        // 6s later: +48 issued, +12 denied (=60 stopped -> 600/m), +6 solved (-> 60/m)
+        tracker.record_counters(
+            0,
+            1006,
+            AnubisRawCounters {
+                challenges_issued: 148,
+                challenges_validated: 16,
+                policy_denied: 32,
+                proxied_requests: 60,
+            },
+        );
+
+        for now_s in [1006, 1008, 1010] {
+            let sum = tracker.summarize(TimeWindow::M5, now_s, 60);
+            assert!(sum.available);
+            assert!(
+                (sum.stopped_rpm - 600.0).abs() < 1e-6,
+                "sawtooth decay at now_s={now_s}: got {}",
+                sum.stopped_rpm
+            );
+            assert!(
+                (sum.solved_rpm - 60.0).abs() < 1e-6,
+                "sawtooth decay at now_s={now_s}: got {}",
+                sum.solved_rpm
+            );
+        }
+    }
+
+    #[test]
+    fn summarize_marks_available_false_after_stale_expiry() {
+        let mut tracker = AnubisTracker::new(&[
+            "http://127.0.0.1:9093/metrics".to_string(),
+            "http://127.0.0.1:9094/metrics".to_string(),
+        ]);
+        tracker.record_counters(
+            0,
+            1000,
+            AnubisRawCounters {
+                challenges_issued: 100,
+                challenges_validated: 5,
+                policy_denied: 10,
+                proxied_requests: 20,
+            },
+        );
+        tracker.record_counters(
+            0,
+            1010,
+            AnubisRawCounters {
+                challenges_issued: 130,
+                challenges_validated: 7,
+                policy_denied: 15,
+                proxied_requests: 25,
+            },
+        );
+
+        assert!(tracker.summaries(1070, 60).m5.available);
+        let expired = tracker.summaries(1071, 60);
+        assert!(!expired.m5.available);
+        assert!(!expired.h1.available);
+        assert!(!expired.h24.available);
+        assert_eq!(expired.m5.stopped_rpm, 0.0);
+
+        // Endpoint 1 refreshing revives tracker availability
+        tracker.record_counters(1, 1071, AnubisRawCounters::default());
+        assert!(tracker.summaries(1071, 60).m5.available);
+    }
+
+    #[test]
+    fn prometheus_text_parser_handles_scientific_notation_and_float_timestamps() {
+        let payload = br#"
+anubis_challenges_issued{method="fast"} 1.94786e+06
+anubis_challenges_issued{method="legacy"} 52140.0 1735416000000
+anubis_challenges_validated{method="pow"} 2.5e3 1735416000123
+anubis_policy_results{action="DENY",rule="bots"} 4.2e+02
+anubis_proxied_requests_total{upstream="forgejo"} 1.5e2 1735416000000
+"#;
+        let parsed = parse_prometheus_metrics(payload);
+        assert_eq!(parsed.challenges_issued, 1_947_860 + 52_140);
+        assert_eq!(parsed.challenges_validated, 2_500);
+        assert_eq!(parsed.policy_denied, 420);
+        assert_eq!(parsed.proxied_requests, 150);
     }
 
     #[test]
@@ -667,6 +773,64 @@ anubis_unrelated_metric{foo="bar"} 12345
         assert_eq!(ok, 1);
         assert_eq!(total, 1);
         assert!(err.is_none());
-        assert!(tracker.summarize(TimeWindow::M5, 2000).available);
+        assert!(tracker.summarize(TimeWindow::M5, 2000, 60).available);
+    }
+
+    #[test]
+    fn scrape_handles_large_multi_chunk_transfer_encoding() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for poll_idx in 0..2u64 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req);
+
+                let mut body = String::from(
+                    "anubis_challenges_issued{method=\"metarefresh\"} 100\n",
+                );
+                // Pad past 32 KiB with unrelated Go/Prometheus lines across multiple chunks.
+                for i in 0..900 {
+                    body.push_str(&format!(
+                        "go_memstats_dummy_metric{{bucket=\"b{i:03}\"}} {i}\n"
+                    ));
+                }
+                let final_issued = 100 + poll_idx * 40;
+                let final_denied = 20 + poll_idx * 10;
+                let final_solved = 5 + poll_idx * 2;
+                body.push_str(&format!(
+                    "anubis_challenges_issued{{method=\"fast\"}} {final_issued}\n\
+                     anubis_policy_results{{action=\"DENY\"}} {final_denied}\n\
+                     anubis_challenges_validated {final_solved}\n"
+                ));
+                assert!(body.len() > 32 * 1024, "body must exceed 32 KiB");
+
+                let mut resp = Vec::from(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        .as_slice(),
+                );
+                for chunk in body.as_bytes().chunks(4096) {
+                    resp.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                    resp.extend_from_slice(chunk);
+                    resp.extend_from_slice(b"\r\n");
+                }
+                resp.extend_from_slice(b"0\r\n\r\n");
+                sock.write_all(&resp).unwrap();
+            }
+        });
+
+        let mut tracker = AnubisTracker::new(&[format!("http://{addr}/metrics")]);
+        let (ok1, total1, err1) = tracker.poll(3000);
+        assert_eq!((ok1, total1, err1), (1, 1, None));
+        let (ok2, total2, err2) = tracker.poll(3010);
+        assert_eq!((ok2, total2, err2), (1, 1, None));
+
+        let sum = tracker.summarize(TimeWindow::M5, 3010, 60);
+        assert!(sum.available);
+        assert_eq!(sum.challenged, 40);
+        assert_eq!(sum.denied, 10);
+        assert_eq!(sum.stopped, 50);
+        assert_eq!(sum.solved, 2);
+        handle.join().unwrap();
     }
 }

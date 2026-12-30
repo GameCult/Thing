@@ -341,14 +341,7 @@ pub fn build_surface(
                                     widget_id,
                                     span,
                                     (c0, c1),
-                                    |ui| {
-                                        conditional_badge(
-                                            ui,
-                                            &forge,
-                                            ForgeWidget::SCRAPER_BADGES,
-                                            amber(),
-                                        );
-                                    },
+                                    |_| {},
                                     |ui| {
                                         forge_filter_button(
                                             ui,

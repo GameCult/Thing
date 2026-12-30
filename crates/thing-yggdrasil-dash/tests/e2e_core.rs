@@ -29,6 +29,7 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_yggdrasil_dash::PROVIDER_ID;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
+use thing_yggdrasil_dash::collect::systemd::FORGE_RUNNER_UNIT;
 use thing_yggdrasil_dash::model::WidgetId;
 use thing_yggdrasil_dash::provider::DashboardProvider;
 
@@ -1581,6 +1582,110 @@ fn e2e_hbgpu_hide_two_widgets_header_single_line_1280x760() {
     }
 }
 
+fn collect_text_run_extents(out: &thing_core::FrameOutput) -> Vec<(f32, f32, f32, Option<f32>)> {
+    let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
+    let mut runs = Vec::new();
+    for op in &out.ir.ops {
+        match op {
+            RenderOp::ClipPush { rect, .. } => push_clipped_rect(&mut clip_stack, *rect),
+            RenderOp::ClipPop => {
+                clip_stack.pop();
+            }
+            RenderOp::Text { origin, run, .. } => {
+                let width = match *run {
+                    TextRunRef::Glyphs { size, glyphs, .. } => {
+                        let gs = out.ir.glyphs(glyphs).unwrap_or(&[]);
+                        if gs.is_empty() {
+                            0.0
+                        } else {
+                            gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5
+                        }
+                    }
+                    TextRunRef::Cells { text, .. } => {
+                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
+                        ct.chars().count() as f32 * 8.0
+                    }
+                };
+                let active_clip_x1 = clip_stack.last().map(|c| c.x + c.w);
+                runs.push((origin.0, origin.1, origin.0 + width, active_clip_x1));
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+fn find_card_text_nodes<'a>(
+    card: &Node,
+    card_id: &NodeId,
+    bound: &thing_core::bind::BoundTree,
+    laid: &'a thing_core::layout::LaidTree,
+    text: &str,
+) -> Vec<&'a thing_core::layout::LaidNode> {
+    let mut candidate_ids: Vec<NodeId> = Vec::new();
+    if let Some(id) = find_literal_id(card, text) {
+        candidate_ids.push(id);
+    }
+    for (nid, field, val) in bound.sites() {
+        if field == thing_core::bind::Field::Content
+            && matches!(val, thing_core::bind::Bound::Text(s) if s == text)
+        {
+            candidate_ids.push(nid.clone());
+        }
+    }
+
+    laid.nodes
+        .iter()
+        .enumerate()
+        .filter(|(idx, n)| candidate_ids.contains(&n.id) && is_descendant_of(laid, *idx, card_id))
+        .map(|(_, n)| n)
+        .collect()
+}
+
+fn assert_card_text_unclipped_horizontally(
+    doc_root: &Node,
+    bound: &thing_core::bind::BoundTree,
+    laid: &thing_core::layout::LaidTree,
+    text_extents: &[(f32, f32, f32, Option<f32>)],
+    widget_id: WidgetId,
+    text: &str,
+    vp: (f32, f32),
+    label: &str,
+) {
+    let card = find_card_box(doc_root, widget_id.title())
+        .unwrap_or_else(|| panic!("{label}: missing card {:?}", widget_id.title()));
+    let card_id = match card {
+        Node::Box(b) => &b.common.id,
+        _ => unreachable!(),
+    };
+    let matching_nodes = find_card_text_nodes(card, card_id, bound, laid, text);
+    assert!(
+        !matching_nodes.is_empty(),
+        "{label}: {text:?} not found inside card {:?}",
+        widget_id.title()
+    );
+
+    let unclipped = matching_nodes.iter().any(|node| {
+        text_extents.iter().any(|&(ox, oy, glyph_end_x, active_clip_x1)| {
+            (ox - node.rect.x).abs() <= 1.5
+                && (oy - node.rect.y).abs() <= 1.5
+                && active_clip_x1.is_none_or(|clip_x1| glyph_end_x <= clip_x1 + 1.5)
+        })
+    });
+    assert!(
+        unclipped,
+        "{label}: horizontal glyph clipping for {text:?} in {:?} at {vp:?}; nodes={:?}, matching_extents={:?}",
+        widget_id.title(),
+        matching_nodes.iter().map(|n| n.rect).collect::<Vec<_>>(),
+        text_extents
+            .iter()
+            .filter(|&&(ox, oy, _, _)| matching_nodes
+                .iter()
+                .any(|n| (ox - n.rect.x).abs() <= 1.5 && (oy - n.rect.y).abs() <= 1.5))
+            .collect::<Vec<_>>()
+    );
+}
+
 fn assert_forge_header_single_line_and_content(
     provider: &DashboardProvider,
     vp: (f32, f32),
@@ -1589,6 +1694,7 @@ fn assert_forge_header_single_line_and_content(
 ) {
     let (bound, laid, out, card_rects, visible_runs) =
         run_hbgpu_frame(provider, vp, require_within_viewport_y, label);
+    let text_extents = collect_text_run_extents(&out);
     assert_eq!(card_rects.len(), 6, "{label}: expected 6 cards at {vp:?}");
     let doc_root = &provider.surface_document().root;
     let snap = provider.snapshot();
@@ -1628,7 +1734,8 @@ fn assert_forge_header_single_line_and_content(
         .expect("Forge laid rect")
         .rect;
 
-    // Verify Forge header controls ("Forge Traffic", "Filtered", "Raw", "Hide") sit on ONE single line.
+    // Verify Forge header controls ("Forge Traffic", "Filtered", "Raw", "Hide") sit on ONE single line
+    // with zero horizontal glyph clipping.
     let mut header_y_centers = Vec::new();
     for hdr_text in ["Forge Traffic", "Filtered", "Raw", "Hide"] {
         assert_card_text_visible(
@@ -1639,6 +1746,16 @@ fn assert_forge_header_single_line_and_content(
             WidgetId::Forge,
             hdr_text,
             8.0,
+            label,
+        );
+        assert_card_text_unclipped_horizontally(
+            doc_root,
+            &bound,
+            &laid,
+            &text_extents,
+            WidgetId::Forge,
+            hdr_text,
+            vp,
             label,
         );
         let id = find_literal_id(forge_card, hdr_text)
@@ -1666,7 +1783,7 @@ fn assert_forge_header_single_line_and_content(
         "{label}: Forge header wrapped onto multiple lines at {vp:?} (y centers {header_y_centers:?})"
     );
 
-    // Verify Forge KPIs, Top Repos, Anubis footer, and Runner remain unclipped.
+    // Verify Forge KPIs, Top Repos, Anubis footer, and Runner remain unclipped horizontally.
     for text in [
         snap.forge.status.as_str(),
         snap.forge.rpm_kpi.as_str(),
@@ -1685,6 +1802,16 @@ fn assert_forge_header_single_line_and_content(
             WidgetId::Forge,
             text,
             8.0,
+            label,
+        );
+        assert_card_text_unclipped_horizontally(
+            doc_root,
+            &bound,
+            &laid,
+            &text_extents,
+            WidgetId::Forge,
+            text,
+            vp,
             label,
         );
     }
@@ -1730,5 +1857,36 @@ fn e2e_hbgpu_forge_filtered_and_raw_toggle_single_line_zero_overlap() {
 
     for (vp, require_y) in viewports {
         assert_forge_header_single_line_and_content(&provider, vp, require_y, "forge-raw");
+    }
+
+    // 3. Long live Anubis summary (12450/m blocked, 125/m solved) paired with "running job" runner status
+    let mut high_vol = demo.next_source(1_735_416_010);
+    high_vol.anubis.m5.available = true;
+    high_vol.anubis.m5.stopped_rpm = 12_450.0;
+    high_vol.anubis.m5.solved_rpm = 125.0;
+    if let Some(runner) = high_vol
+        .forge_checks
+        .iter_mut()
+        .find(|c| c.key == FORGE_RUNNER_UNIT)
+    {
+        runner.status = "active".to_string();
+        runner.detail = "running job".to_string();
+    }
+    for bytes in provider.apply_source(high_vol).unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+    assert_eq!(
+        provider.snapshot().forge.anubis_summary,
+        "Anubis 12.5k blk · 125 ok"
+    );
+    assert_eq!(provider.snapshot().forge.runner_kpi, "running job");
+
+    for (vp, require_y) in viewports {
+        assert_forge_header_single_line_and_content(
+            &provider,
+            vp,
+            require_y,
+            "forge-high-vol-anubis",
+        );
     }
 }
