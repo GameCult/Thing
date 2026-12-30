@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use thing_yggdrasil_dash::collect::anubis::parse_anubis_endpoint;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
 use thing_yggdrasil_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_yggdrasil_dash::net_guard::validate_bind_addr;
@@ -19,6 +20,8 @@ struct CliArgs {
     demo: bool,
     web_root: PathBuf,
     nginx_log: PathBuf,
+    forge_passed_log: Option<PathBuf>,
+    anubis_metrics: Vec<String>,
     geoip_country: Option<PathBuf>,
     geoip_asn: Option<PathBuf>,
     heartbeat_cc: PathBuf,
@@ -32,6 +35,8 @@ fn parse_args() -> Result<Option<CliArgs>> {
     let mut demo = false;
     let mut web_root = PathBuf::from("packages/thing-web");
     let mut nginx_log = PathBuf::from("/var/log/nginx/access.log");
+    let mut forge_passed_log: Option<PathBuf> = None;
+    let mut anubis_metrics: Vec<String> = Vec::new();
     let mut geoip_country: Option<PathBuf> = None;
     let mut geoip_asn: Option<PathBuf> = None;
     let mut heartbeat_cc = PathBuf::from("/var/lib/mind-heartbeat/heartbeat.cc");
@@ -58,6 +63,17 @@ fn parse_args() -> Result<Option<CliArgs>> {
             "--nginx-log" => {
                 let val = args.next().context("--nginx-log requires <path>")?;
                 nginx_log = PathBuf::from(val);
+            }
+            "--forge-passed-log" => {
+                let val = args.next().context("--forge-passed-log requires <path>")?;
+                forge_passed_log = Some(PathBuf::from(val));
+            }
+            "--anubis-metrics" => {
+                let val = args.next().context("--anubis-metrics requires <url>")?;
+                if let Err(err) = parse_anubis_endpoint(&val) {
+                    bail!("invalid --anubis-metrics {val:?}: {err}");
+                }
+                anubis_metrics.push(val);
             }
             "--geoip-country" => {
                 let val = args.next().context("--geoip-country requires <path>")?;
@@ -91,6 +107,8 @@ fn parse_args() -> Result<Option<CliArgs>> {
         demo,
         web_root,
         nginx_log,
+        forge_passed_log,
+        anubis_metrics,
         geoip_country,
         geoip_asn,
         heartbeat_cc,
@@ -112,6 +130,8 @@ fn print_help() {
          \t--demo                     Emit animated synthetic telemetry\n\
          \t--web-root <path>          Static web assets root (default: packages/thing-web)\n\
          \t--nginx-log <path>         Nginx access log (default: /var/log/nginx/access.log)\n\
+         \t--forge-passed-log <path>  Optional nginx forge-passed log (default: none)\n\
+         \t--anubis-metrics <url>     Repeatable loopback Anubis /metrics URL (e.g. http://127.0.0.1:9093/metrics)\n\
          \t--geoip-country <path>     MaxMind/DB-IP Country .mmdb (requires --features geoip)\n\
          \t--geoip-asn <path>         MaxMind/DB-IP ASN .mmdb (requires --features geoip)\n\
          \t--heartbeat-cc <path>      Read-only heartbeat.cc path\n\
@@ -138,6 +158,8 @@ fn main() -> Result<()> {
     let cfg = CollectorConfig {
         demo: cli.demo,
         nginx_log: cli.nginx_log,
+        forge_passed_log: cli.forge_passed_log,
+        anubis_metrics: cli.anubis_metrics,
         geoip_country: cli.geoip_country,
         geoip_asn: cli.geoip_asn,
         heartbeat_cc: cli.heartbeat_cc,

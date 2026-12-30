@@ -4,6 +4,7 @@
 //! `DemoGenerator` under `--demo`, tracking explicit per-collector freshness (`live`, `demo`,
 //! `stale`, `unreachable`, `unreadable`).
 
+pub mod anubis;
 pub mod cultcache;
 pub mod demo;
 pub mod http;
@@ -19,15 +20,16 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
+use crate::collect::anubis::{AnubisTracker, AnubisWindowSummaries};
 use crate::collect::cultcache::{CultCacheReadout, MindTraceEntry, read_cultcache_snapshots};
 use crate::collect::demo::DemoGenerator;
 use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
 use crate::collect::nginx::{GeoIpLookup, NginxTailer, WindowSummaries};
 use crate::collect::systemd::{FORGE_RUNNER_UNIT, HostAndUnitsSnapshot, collect_host_and_units};
 use crate::model::{
-    BadgeRow, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
-    HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget, StatusRow,
-    TimeWindow, TrafficWidget, WidgetId,
+    BadgeRow, DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget, GameServerRow,
+    GamesWidget, HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget,
+    StatusRow, TimeWindow, TrafficWidget, WidgetId,
 };
 
 const CANONICAL_MINDS: [&str; 8] = [
@@ -38,6 +40,8 @@ const CANONICAL_MINDS: [&str; 8] = [
 pub struct CollectorConfig {
     pub demo: bool,
     pub nginx_log: PathBuf,
+    pub forge_passed_log: Option<PathBuf>,
+    pub anubis_metrics: Vec<String>,
     pub geoip_country: Option<PathBuf>,
     pub geoip_asn: Option<PathBuf>,
     pub heartbeat_cc: PathBuf,
@@ -50,6 +54,7 @@ pub struct TelemetrySource {
     pub mode_label: String,
     pub observed_at_s: i64,
     pub traffic: WindowSummaries,
+    pub anubis: AnubisWindowSummaries,
     pub traffic_status: String,
     pub geoip_status: String,
     pub forge_status: String,
@@ -85,7 +90,12 @@ pub struct TelemetrySource {
 }
 
 impl TelemetrySource {
-    pub fn project(&self, window: TimeWindow, layout: &LayoutState) -> DashboardSnapshot {
+    pub fn project(
+        &self,
+        window: TimeWindow,
+        layout: &LayoutState,
+        forge_filter: ForgeFilterMode,
+    ) -> DashboardSnapshot {
         let sum = self.traffic.get(window);
 
         // --- 1. Website Traffic ---
@@ -173,13 +183,24 @@ impl TelemetrySource {
         );
 
         // --- 3. Forge Traffic ---
+        let forge_view = sum.forge_view(forge_filter);
         let forge_rpm = if window.seconds() > 0 {
+            (forge_view.total as f64) * 60.0 / (window.seconds() as f64)
+        } else {
+            0.0
+        };
+        let raw_forge_rpm = if window.seconds() > 0 {
             (sum.forge_total as f64) * 60.0 / (window.seconds() as f64)
         } else {
             0.0
         };
-        let forge_scraper_pct = pct_of(sum.forge_bot, sum.forge_total);
-        let is_scraper_heavy = sum.forge_total >= 10 && forge_scraper_pct >= 50.0;
+        let filtered_forge_rpm = if window.seconds() > 0 {
+            (sum.forge_filtered.total as f64) * 60.0 / (window.seconds() as f64)
+        } else {
+            0.0
+        };
+        let forge_scraper_pct = pct_of(forge_view.bot, forge_view.total);
+        let is_scraper_heavy = forge_view.total >= 10 && forge_scraper_pct >= 50.0;
         let scraper_badges = if is_scraper_heavy {
             vec![BadgeRow {
                 key: "scraper".to_string(),
@@ -206,15 +227,26 @@ impl TelemetrySource {
             .map(|v| format!("Forgejo v{v}"))
             .unwrap_or_else(|| "Forgejo".to_string());
         let forge_headline = format!(
-            "{ver_str} · {forge_rpm:.1} req/m · {} reqs ({})",
-            sum.forge_total,
+            "{ver_str} · {} · {forge_rpm:.1} req/m · {} reqs ({})",
+            forge_filter.as_str(),
+            forge_view.total,
             window.as_str()
         );
-        let top_repo_callout = sum
-            .forge_repos
+        let top_repo_callout = forge_view
+            .repos
             .first()
             .map(|r| format!("Repo: {} ({})", r.label, r.value))
             .unwrap_or_else(|| "Repo: none".to_string());
+        let anubis_win = self.anubis.get(window);
+        let anubis_summary = if anubis_win.available {
+            format!(
+                "Anubis {:.0}/m blocked · {:.0}/m solved",
+                anubis_win.stopped_rpm, anubis_win.solved_rpm
+            )
+        } else {
+            let filtered_out_rpm = (raw_forge_rpm - filtered_forge_rpm).max(0.0);
+            format!("{filtered_out_rpm:.0}/m filtered")
+        };
 
         // --- 4. Face & Mind Activity ---
         let mind_proj = build_mind_projection(
@@ -346,17 +378,19 @@ impl TelemetrySource {
                 status: compact_status_token(&self.forge_status),
                 rpm_kpi: format!("{forge_rpm:.1}/m"),
                 scraper_pct_kpi: format!("{forge_scraper_pct:.0}%"),
-                git_ops_kpi: format!("{} git", sum.forge_git),
-                web_api_kpi: format!("{} web/api", sum.forge_web_api),
+                git_ops_kpi: format!("{} git", forge_view.git),
+                web_api_kpi: format!("{} web/api", forge_view.web_api),
                 runner_kpi,
                 is_scraper_heavy,
                 top_repo_callout,
-                rpm_series: sum.forge_rpm_series.clone(),
-                bot_rpm_series: sum.forge_bot_rpm_series.clone(),
-                top_repos: sum.forge_repos.iter().take(4).cloned().collect(),
-                routes: sum.forge_routes.clone(),
+                rpm_series: forge_view.rpm_series.clone(),
+                bot_rpm_series: forge_view.bot_rpm_series.clone(),
+                top_repos: forge_view.repos.iter().take(4).cloned().collect(),
+                routes: forge_view.routes,
                 checks: self.forge_checks.clone(),
                 scraper_badges,
+                filter_mode_label: forge_filter.as_str().to_string(),
+                anubis_summary,
             },
             games: GamesWidget {
                 headline: games_headline,
@@ -718,6 +752,10 @@ pub struct LiveCollector {
     cfg: CollectorConfig,
     nginx: NginxTailer,
     nginx_health: CollectorHealth,
+    forge_passed: Option<NginxTailer>,
+    forge_passed_health: CollectorHealth,
+    anubis: AnubisTracker,
+    anubis_health: CollectorHealth,
     http_snap: HttpProbesSnapshot,
     http_health: CollectorHealth,
     sys_snap: HostAndUnitsSnapshot,
@@ -734,11 +772,20 @@ impl LiveCollector {
     pub fn new(cfg: CollectorConfig) -> Self {
         let geoip = GeoIpLookup::open(cfg.geoip_country.as_deref(), cfg.geoip_asn.as_deref());
         let nginx = NginxTailer::new(cfg.nginx_log.clone(), geoip);
+        let forge_passed = cfg
+            .forge_passed_log
+            .clone()
+            .map(NginxTailer::new_forge_passed);
+        let anubis = AnubisTracker::new(&cfg.anubis_metrics);
         let sys_snap = collect_host_and_units();
         Self {
             cfg,
             nginx,
             nginx_health: CollectorHealth::default(),
+            forge_passed,
+            forge_passed_health: CollectorHealth::default(),
+            anubis,
+            anubis_health: CollectorHealth::default(),
             http_snap: HttpProbesSnapshot::default(),
             http_health: CollectorHealth::default(),
             sys_snap,
@@ -757,6 +804,12 @@ impl LiveCollector {
             Ok(_) => self.nginx_health.mark_ok(now_s),
             Err(err) => self.nginx_health.mark_err(err),
         }
+        if let Some(fp) = &mut self.forge_passed {
+            match fp.poll() {
+                Ok(_) => self.forge_passed_health.mark_ok(now_s),
+                Err(err) => self.forge_passed_health.mark_err(err),
+            }
+        }
 
         let slow_due = self
             .last_slow_poll
@@ -771,6 +824,17 @@ impl LiveCollector {
                 self.http_health.mark_err("all local HTTP probes unreachable");
             }
             push_bounded(&mut self.player_history, f64::from(self.http_snap.total_players), 30);
+
+            if self.anubis.is_configured() {
+                let (ok, total, err) = self.anubis.poll(now_s);
+                if ok > 0 {
+                    self.anubis_health.mark_ok(now_s);
+                } else {
+                    self.anubis_health.mark_err(
+                        err.unwrap_or_else(|| format!("0/{total} anubis metrics reachable")),
+                    );
+                }
+            }
 
             self.sys_snap = collect_host_and_units();
             if self.sys_snap.systemctl_ok {
@@ -811,7 +875,7 @@ impl LiveCollector {
             self.cc_snap.heartbeat_status
         );
 
-        let collectors = vec![
+        let mut collectors = vec![
             StatusRow {
                 key: "nginx".to_string(),
                 name: "nginx-tail".to_string(),
@@ -839,6 +903,35 @@ impl LiveCollector {
             hb_row,
             inc_row,
         ];
+        if self.forge_passed.is_some() {
+            let (fp_st, fp_dt) = self
+                .forge_passed_health
+                .status(now_s, stale_s, "unreadable");
+            collectors.push(StatusRow {
+                key: "forge-passed".to_string(),
+                name: "forge-passed-log".to_string(),
+                status: fp_st,
+                detail: fp_dt,
+            });
+        }
+        if self.anubis.is_configured() {
+            let (an_st, an_dt) = self.anubis_health.status(now_s, stale_s, "unreachable");
+            collectors.push(StatusRow {
+                key: "anubis".to_string(),
+                name: "anubis-metrics".to_string(),
+                status: an_st,
+                detail: an_dt,
+            });
+        }
+
+        let mut traffic = WindowSummaries::from_rings(&self.nginx.rings, now_s);
+        if let Some(fp) = &self.forge_passed {
+            if fp.lines_parsed > 0 || self.forge_passed_health.last_ok_at_s.is_some() {
+                let passed_sums = WindowSummaries::from_rings(&fp.rings, now_s);
+                traffic.apply_forge_passed(&passed_sums);
+            }
+        }
+        let anubis = self.anubis.summaries(now_s);
 
         let mut player_series: Vec<f64> = self.player_history.iter().copied().collect();
         if player_series.len() < 2 {
@@ -853,7 +946,8 @@ impl LiveCollector {
         TelemetrySource {
             mode_label: "LIVE".to_string(),
             observed_at_s: now_s,
-            traffic: WindowSummaries::from_rings(&self.nginx.rings, now_s),
+            traffic,
+            anubis,
             traffic_status: nginx_st,
             geoip_status: self.nginx.geoip_status().to_string(),
             forge_status: http_st.clone(),

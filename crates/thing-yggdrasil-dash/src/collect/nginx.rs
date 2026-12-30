@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::DateTime;
 
-use crate::model::{KVRow, TimeWindow};
+use crate::model::{ForgeFilterMode, KVRow, TimeWindow};
 
 const STARTUP_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LINES_PER_TICK: usize = 50_000;
@@ -99,6 +99,11 @@ pub struct TrafficBucket {
     pub forge_web_api: u64,
     pub forge_repos: BoundedMap,
     pub forge_routes: BoundedMap,
+    pub forge_filtered_total: u64,
+    pub forge_filtered_git: u64,
+    pub forge_filtered_web_api: u64,
+    pub forge_filtered_repos: BoundedMap,
+    pub forge_filtered_routes: BoundedMap,
 }
 
 impl TrafficBucket {
@@ -160,6 +165,22 @@ impl TrafficBucket {
             if let Some(repo) = &ev.forge_repo {
                 self.forge_repos.add(repo, 1);
             }
+            if ev.status != 403 && ev.status != 429 && !ev.is_bot {
+                self.forge_filtered_total = self.forge_filtered_total.saturating_add(1);
+                match ev.forge_kind {
+                    Some(ForgeKind::Git) => {
+                        self.forge_filtered_git = self.forge_filtered_git.saturating_add(1);
+                    }
+                    Some(ForgeKind::Api | ForgeKind::Web) | None => {
+                        self.forge_filtered_web_api =
+                            self.forge_filtered_web_api.saturating_add(1);
+                    }
+                }
+                self.forge_filtered_routes.add(route, 1);
+                if let Some(repo) = &ev.forge_repo {
+                    self.forge_filtered_repos.add(repo, 1);
+                }
+            }
         }
     }
 }
@@ -182,6 +203,18 @@ pub struct ParsedAccess {
     pub forge_route: Option<String>,
     pub forge_repo: Option<String>,
     pub forge_kind: Option<ForgeKind>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ForgeTrafficSummary {
+    pub total: u64,
+    pub bot: u64,
+    pub git: u64,
+    pub web_api: u64,
+    pub rpm_series: Vec<f64>,
+    pub bot_rpm_series: Vec<f64>,
+    pub repos: Vec<KVRow>,
+    pub routes: Vec<KVRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -227,6 +260,44 @@ pub struct WindowTrafficSummary {
     pub forge_bot_rpm_series: Vec<f64>,
     pub forge_repos: Vec<KVRow>,
     pub forge_routes: Vec<KVRow>,
+    pub forge_filtered: ForgeTrafficSummary,
+}
+
+impl WindowTrafficSummary {
+    pub fn forge_raw(&self) -> ForgeTrafficSummary {
+        ForgeTrafficSummary {
+            total: self.forge_total,
+            bot: self.forge_bot,
+            git: self.forge_git,
+            web_api: self.forge_web_api,
+            rpm_series: self.forge_rpm_series.clone(),
+            bot_rpm_series: self.forge_bot_rpm_series.clone(),
+            repos: self.forge_repos.clone(),
+            routes: self.forge_routes.clone(),
+        }
+    }
+
+    pub fn forge_view(&self, mode: ForgeFilterMode) -> ForgeTrafficSummary {
+        match mode {
+            ForgeFilterMode::Filtered => self.forge_filtered.clone(),
+            ForgeFilterMode::Raw => self.forge_raw(),
+        }
+    }
+
+    pub fn apply_forge_raw(&mut self, raw: &WindowTrafficSummary) {
+        self.forge_total = raw.forge_total;
+        self.forge_bot = raw.forge_bot;
+        self.forge_git = raw.forge_git;
+        self.forge_web_api = raw.forge_web_api;
+        self.forge_rpm_series = raw.forge_rpm_series.clone();
+        self.forge_bot_rpm_series = raw.forge_bot_rpm_series.clone();
+        self.forge_repos = raw.forge_repos.clone();
+        self.forge_routes = raw.forge_routes.clone();
+    }
+
+    pub fn apply_forge_passed(&mut self, passed: &WindowTrafficSummary) {
+        self.forge_filtered = passed.forge_raw();
+    }
 }
 
 /// Optional MaxMindDB GeoIP reader wrapper.
@@ -400,6 +471,8 @@ impl TrafficRings {
         out.bot_rpm_series = Vec::with_capacity(30);
         out.forge_rpm_series = Vec::with_capacity(30);
         out.forge_bot_rpm_series = Vec::with_capacity(30);
+        out.forge_filtered.rpm_series = Vec::with_capacity(30);
+        out.forge_filtered.bot_rpm_series = vec![0.0; 30];
 
         for i in 0..30 {
             let b_ts = start_bucket + i * 10;
@@ -410,12 +483,16 @@ impl TrafficRings {
                 out.bot_rpm_series.push((b.bot as f64) * 6.0);
                 out.forge_rpm_series.push((b.forge_total as f64) * 6.0);
                 out.forge_bot_rpm_series.push((b.forge_bot as f64) * 6.0);
+                out.forge_filtered
+                    .rpm_series
+                    .push((b.forge_filtered_total as f64) * 6.0);
             } else {
                 out.rpm_series.push(0.0);
                 out.human_rpm_series.push(0.0);
                 out.bot_rpm_series.push(0.0);
                 out.forge_rpm_series.push(0.0);
                 out.forge_bot_rpm_series.push(0.0);
+                out.forge_filtered.rpm_series.push(0.0);
             }
         }
 
@@ -435,6 +512,7 @@ impl TrafficRings {
         let mut raw_bot = vec![0u64; mins as usize];
         let mut raw_forge = vec![0u64; mins as usize];
         let mut raw_forge_bot = vec![0u64; mins as usize];
+        let mut raw_forge_filtered = vec![0u64; mins as usize];
 
         for (idx, b_ts) in (0..mins).map(|i| (i as usize, start_bucket + i * 60)) {
             if let Some(b) = self.buckets_1m.get(&b_ts) {
@@ -444,6 +522,7 @@ impl TrafficRings {
                 raw_bot[idx] = b.bot;
                 raw_forge[idx] = b.forge_total;
                 raw_forge_bot[idx] = b.forge_bot;
+                raw_forge_filtered[idx] = b.forge_filtered_total;
             }
         }
 
@@ -452,6 +531,8 @@ impl TrafficRings {
         out.bot_rpm_series = downsample_rpm(&raw_bot, points);
         out.forge_rpm_series = downsample_rpm(&raw_forge, points);
         out.forge_bot_rpm_series = downsample_rpm(&raw_forge_bot, points);
+        out.forge_filtered.rpm_series = downsample_rpm(&raw_forge_filtered, points);
+        out.forge_filtered.bot_rpm_series = vec![0.0; points];
         out.req_per_sec = out.total_requests as f64 / ((mins * 60) as f64);
         finalize_summary(&mut out, acc);
         out
@@ -482,6 +563,18 @@ impl WindowSummaries {
             TimeWindow::H24 => &self.h24,
         }
     }
+
+    pub fn apply_forge_raw(&mut self, raw: &Self) {
+        self.m5.apply_forge_raw(&raw.m5);
+        self.h1.apply_forge_raw(&raw.h1);
+        self.h24.apply_forge_raw(&raw.h24);
+    }
+
+    pub fn apply_forge_passed(&mut self, passed: &Self) {
+        self.m5.apply_forge_passed(&passed.m5);
+        self.h1.apply_forge_passed(&passed.h1);
+        self.h24.apply_forge_passed(&passed.h24);
+    }
 }
 
 #[derive(Default)]
@@ -496,6 +589,8 @@ struct MapAccumulator {
     referers: HashMap<String, u64>,
     forge_repos: HashMap<String, u64>,
     forge_routes: HashMap<String, u64>,
+    forge_filtered_repos: HashMap<String, u64>,
+    forge_filtered_routes: HashMap<String, u64>,
 }
 
 fn accumulate_bucket(b: &TrafficBucket, out: &mut WindowTrafficSummary, acc: &mut MapAccumulator) {
@@ -511,6 +606,15 @@ fn accumulate_bucket(b: &TrafficBucket, out: &mut WindowTrafficSummary, acc: &mu
     out.forge_bot = out.forge_bot.saturating_add(b.forge_bot);
     out.forge_git = out.forge_git.saturating_add(b.forge_git);
     out.forge_web_api = out.forge_web_api.saturating_add(b.forge_web_api);
+    out.forge_filtered.total = out
+        .forge_filtered
+        .total
+        .saturating_add(b.forge_filtered_total);
+    out.forge_filtered.git = out.forge_filtered.git.saturating_add(b.forge_filtered_git);
+    out.forge_filtered.web_api = out
+        .forge_filtered
+        .web_api
+        .saturating_add(b.forge_filtered_web_api);
 
     if b.ip_overflow {
         acc.ip_overflow = true;
@@ -532,6 +636,10 @@ fn accumulate_bucket(b: &TrafficBucket, out: &mut WindowTrafficSummary, acc: &mu
     b.referers.merge_into(&mut acc.referers);
     b.forge_repos.merge_into(&mut acc.forge_repos);
     b.forge_routes.merge_into(&mut acc.forge_routes);
+    b.forge_filtered_repos
+        .merge_into(&mut acc.forge_filtered_repos);
+    b.forge_filtered_routes
+        .merge_into(&mut acc.forge_filtered_routes);
 }
 
 fn finalize_summary(out: &mut WindowTrafficSummary, acc: MapAccumulator) {
@@ -576,6 +684,9 @@ fn finalize_summary(out: &mut WindowTrafficSummary, acc: MapAccumulator) {
 
     out.forge_repos = top_kv_share(&acc.forge_repos, out.forge_total, 8);
     out.forge_routes = top_kv(&acc.forge_routes, 8);
+    out.forge_filtered.repos =
+        top_kv_share(&acc.forge_filtered_repos, out.forge_filtered.total, 8);
+    out.forge_filtered.routes = top_kv(&acc.forge_filtered_routes, 8);
 }
 
 /// Compares recent tail buckets against earlier baseline buckets to detect traffic spikes.
@@ -735,6 +846,7 @@ fn top_kv_bars(map: &HashMap<String, u64>, total: u64, limit: usize) -> Vec<KVRo
 pub struct NginxTailer {
     path: PathBuf,
     geoip: GeoIpLookup,
+    assume_all_forge: bool,
     last_id: Option<(u64, u64)>,
     offset: u64,
     discarding_oversized_line: bool,
@@ -748,6 +860,21 @@ impl NginxTailer {
         Self {
             path,
             geoip,
+            assume_all_forge: false,
+            last_id: None,
+            offset: 0,
+            discarding_oversized_line: false,
+            rings: TrafficRings::default(),
+            lines_parsed: 0,
+            lines_skipped: 0,
+        }
+    }
+
+    pub fn new_forge_passed(path: PathBuf) -> Self {
+        Self {
+            path,
+            geoip: GeoIpLookup::open(None, None),
+            assume_all_forge: true,
             last_id: None,
             offset: 0,
             discarding_oversized_line: false,
@@ -829,7 +956,18 @@ impl NginxTailer {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Some(ev) = parse_nginx_line(trimmed, &self.geoip) {
+            if let Some(mut ev) = parse_nginx_line(trimmed, &self.geoip) {
+                if self.assume_all_forge
+                    && ev.forge_route.is_none()
+                    && !is_anubis_internal_path(&ev.path)
+                {
+                    ev.forge_route = classify_forge_route("forge.gamecult.org", &ev.path);
+                    ev.forge_repo = classify_forge_repo("forge.gamecult.org", &ev.path);
+                    ev.forge_kind = ev
+                        .forge_route
+                        .as_ref()
+                        .map(|_| classify_forge_kind(&ev.path, &ev.user_agent));
+                }
                 self.rings.record(&ev);
                 self.lines_parsed = self.lines_parsed.saturating_add(1);
             } else {
@@ -1108,12 +1246,16 @@ fn forge_subpath<'a>(vhost: &str, path: &'a str) -> Option<&'a str> {
     if is_anubis_internal_path(path) {
         return None;
     }
-    if vhost == "eureka.gamecult.org" || vhost == "forge.gamecult.org" || vhost == "(default)" {
+    if vhost == "eureka.gamecult.org"
+        || vhost == "forge.gamecult.org"
+        || vhost == "git.erycina.org"
+        || vhost == "(default)"
+    {
         if path == "/forge" {
             Some("/")
         } else if let Some(sub) = path.strip_prefix("/forge/") {
             Some(sub)
-        } else if vhost == "forge.gamecult.org" {
+        } else if vhost == "forge.gamecult.org" || vhost == "git.erycina.org" {
             Some(path)
         } else {
             None
@@ -1552,5 +1694,64 @@ mod tests {
             "Anubis assets must never appear in Top Repos: {:?}",
             sum.forge_repos
         );
+    }
+
+    #[test]
+    fn forge_passed_log_separation_git_erycina_and_fallback_filtering() {
+        let dir = temp_dir("forge-passed");
+        let raw_log = dir.join("access.log");
+        let passed_log = dir.join("forge-passed.log");
+
+        let raw_lines = concat!(
+            "203.0.113.10 - - [28/Dec/2026:20:00:05 +0000] \"GET /forge/GameCult/Aetheria HTTP/2.0\" 403 128 \"-\" \"ClaudeBot/1.0\"\n",
+            "203.0.113.11 - - [28/Dec/2026:20:00:06 +0000] \"GET /forge/GameCult/Aetheria HTTP/2.0\" 429 64 \"-\" \"Mozilla/5.0\"\n",
+            "203.0.113.12 - - [28/Dec/2026:20:00:07 +0000] \"GET /forge/GameCult/Thing HTTP/2.0\" 200 4096 \"-\" \"Mozilla/5.0\"\n",
+            "git.erycina.org 203.0.113.13 - - [28/Dec/2026:20:00:08 +0000] \"GET /Erycina/Site/info/refs?service=git-upload-pack HTTP/1.1\" 200 512 \"-\" \"git/2.43.0\"\n",
+        );
+        let passed_lines = concat!(
+            "203.0.113.12 - - [28/Dec/2026:20:00:07 +0000] \"GET /forge/GameCult/Thing HTTP/2.0\" 200 4096 \"-\" \"Mozilla/5.0\"\n",
+            "203.0.113.13 - - [28/Dec/2026:20:00:08 +0000] \"GET /Erycina/Site/info/refs?service=git-upload-pack HTTP/1.1\" 200 512 \"-\" \"git/2.43.0\"\n",
+        );
+        std::fs::write(&raw_log, raw_lines).unwrap();
+        std::fs::write(&passed_log, passed_lines).unwrap();
+
+        let mut raw_tailer = NginxTailer::new(raw_log, GeoIpLookup::open(None, None));
+        let mut passed_tailer = NginxTailer::new_forge_passed(passed_log);
+        assert_eq!(raw_tailer.poll().unwrap(), 4);
+        assert_eq!(passed_tailer.poll().unwrap(), 2);
+
+        let now_s = DateTime::parse_from_str("28/Dec/2026:20:00:30 +0000", "%d/%b/%Y:%H:%M:%S %z")
+            .unwrap()
+            .timestamp();
+
+        let mut combined = WindowSummaries::from_rings(&raw_tailer.rings, now_s);
+        let raw_view = combined.get(TimeWindow::M5).forge_view(ForgeFilterMode::Raw);
+        assert_eq!(raw_view.total, 4);
+        assert_eq!(raw_view.bot, 1);
+        assert_eq!(raw_view.git, 1);
+        assert_eq!(raw_view.web_api, 3);
+
+        // Fallback filtered view (before applying passed_tailer) excludes 403, 429, and bots.
+        let fallback_filtered = combined
+            .get(TimeWindow::M5)
+            .forge_view(ForgeFilterMode::Filtered);
+        assert_eq!(fallback_filtered.total, 2);
+        assert_eq!(fallback_filtered.bot, 0);
+        assert_eq!(fallback_filtered.git, 1);
+        assert_eq!(fallback_filtered.web_api, 1);
+
+        // Dedicated --forge-passed-log overrides filtered view cleanly, including root git.erycina.org combined lines.
+        let passed_sums = WindowSummaries::from_rings(&passed_tailer.rings, now_s);
+        combined.apply_forge_passed(&passed_sums);
+        let dedicated_filtered = combined
+            .get(TimeWindow::M5)
+            .forge_view(ForgeFilterMode::Filtered);
+        assert_eq!(dedicated_filtered.total, 2);
+        assert_eq!(dedicated_filtered.git, 1);
+        assert_eq!(dedicated_filtered.web_api, 1);
+        assert!(dedicated_filtered.repos.iter().any(|r| r.label == "GameCult/Thing"));
+        assert!(dedicated_filtered.repos.iter().any(|r| r.label == "Erycina/Site"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

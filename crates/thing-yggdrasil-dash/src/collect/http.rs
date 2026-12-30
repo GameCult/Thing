@@ -10,7 +10,6 @@ use serde::Deserialize;
 use crate::model::{GameServerRow, StatusRow};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
-const IO_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
@@ -20,13 +19,23 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-/// Issues a bounded HTTP/1.1 GET against `addr` for `path`, supporting `Content-Length`,
-/// `Transfer-Encoding: chunked`, and connection-close EOF. Never panics.
+/// Issues a bounded HTTP/1.1 GET against `addr` for `path` using the default 1500ms timeout.
 pub fn probe_http(addr: SocketAddr, host_header: &str, path: &str) -> Result<HttpResponse, String> {
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+    probe_http_with_timeout(addr, host_header, path, CONNECT_TIMEOUT)
+}
+
+/// Issues a bounded HTTP/1.1 GET against `addr` for `path` with an explicit connect/IO timeout,
+/// supporting `Content-Length`, `Transfer-Encoding: chunked`, and connection-close EOF. Never panics.
+pub fn probe_http_with_timeout(
+    addr: SocketAddr,
+    host_header: &str,
+    path: &str,
+    timeout: Duration,
+) -> Result<HttpResponse, String> {
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
         .map_err(|e| format!("connect {addr}: {e}"))?;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept: application/json,text/plain,*/*\r\n\r\n"

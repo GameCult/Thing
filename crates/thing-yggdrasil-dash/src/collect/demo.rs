@@ -7,6 +7,7 @@
 use std::net::IpAddr;
 
 use crate::collect::TelemetrySource;
+use crate::collect::anubis::{AnubisWindowSummaries, AnubisWindowSummary};
 use crate::collect::cultcache::MindTraceEntry;
 use crate::collect::http::format_capacity_bar;
 use crate::collect::nginx::{
@@ -19,6 +20,8 @@ use crate::model::{GameServerRow, StatusRow};
 pub struct DemoGenerator {
     tick: u64,
     rings: TrafficRings,
+    forge_raw_rings: TrafficRings,
+    forge_passed_rings: TrafficRings,
     player_series: Vec<f64>,
     load_series: Vec<f64>,
     seeded: bool,
@@ -29,6 +32,8 @@ impl DemoGenerator {
         Self {
             tick: 0,
             rings: TrafficRings::default(),
+            forge_raw_rings: TrafficRings::default(),
+            forge_passed_rings: TrafficRings::default(),
             player_series: Vec::new(),
             load_series: Vec::new(),
             seeded: false,
@@ -312,12 +317,60 @@ impl DemoGenerator {
                 status: "demo".to_string(),
                 detail: "count-only".to_string(),
             },
+            StatusRow {
+                key: "anubis".to_string(),
+                name: "anubis-metrics".to_string(),
+                status: "demo".to_string(),
+                detail: "2 instances synthetic".to_string(),
+            },
         ];
+
+        let mut traffic = WindowSummaries::from_rings(&self.rings, now_s);
+        let forge_raw = WindowSummaries::from_rings(&self.forge_raw_rings, now_s);
+        let forge_passed = WindowSummaries::from_rings(&self.forge_passed_rings, now_s);
+        traffic.apply_forge_raw(&forge_raw);
+        traffic.apply_forge_passed(&forge_passed);
+
+        let wobble = (self.tick % 9) as f64;
+        let stopped_5m_rpm = 386.0 + wobble;
+        let anubis = AnubisWindowSummaries {
+            m5: AnubisWindowSummary {
+                available: true,
+                challenged: ((stopped_5m_rpm * 0.80) * 5.0) as u64,
+                denied: ((stopped_5m_rpm * 0.20) * 5.0) as u64,
+                solved: 10,
+                proxied: 110,
+                stopped: (stopped_5m_rpm * 5.0) as u64,
+                stopped_rpm: stopped_5m_rpm,
+                solved_rpm: 2.0,
+            },
+            h1: AnubisWindowSummary {
+                available: true,
+                challenged: 18_240,
+                denied: 4_560,
+                solved: 120,
+                proxied: 1_320,
+                stopped: 22_800,
+                stopped_rpm: 380.0,
+                solved_rpm: 2.0,
+            },
+            h24: AnubisWindowSummary {
+                available: true,
+                challenged: 345_600,
+                denied: 86_400,
+                solved: 2_880,
+                proxied: 31_680,
+                stopped: 432_000,
+                stopped_rpm: 300.0,
+                solved_rpm: 2.0,
+            },
+        };
 
         TelemetrySource {
             mode_label: "DEMO".to_string(),
             observed_at_s: now_s,
-            traffic: WindowSummaries::from_rings(&self.rings, now_s),
+            traffic,
+            anubis,
             traffic_status: "demo".to_string(),
             geoip_status: "demo".to_string(),
             forge_status: "demo".to_string(),
@@ -392,6 +445,46 @@ impl DemoGenerator {
                 }
             }
         }
+
+        // Seed dedicated Forge Raw (~412/m, ~88% scrapers/challenges) and Filtered (~22/m, 0% scrapers)
+        // across 5m (10s buckets) + 1h/24h (1m buckets).
+        for mins_ago in 6..60i64 {
+            let ts = now_s - mins_ago * 60;
+            for j in 0..22u64 {
+                self.forge_passed_rings
+                    .record(&demo_forge_passed_event(ts, (mins_ago as u64) * 29 + j));
+            }
+            for j in 0..412u64 {
+                let ev = if j < 363 {
+                    demo_forge_bot_event(ts, (mins_ago as u64) * 431 + j)
+                } else if j < 390 {
+                    demo_forge_challenge_event(ts, (mins_ago as u64) * 431 + j)
+                } else {
+                    demo_forge_passed_event(ts, (mins_ago as u64) * 431 + j)
+                };
+                self.forge_raw_rings.record(&ev);
+            }
+        }
+        for slot in 0..30i64 {
+            let secs_ago = (29 - slot) * 10;
+            let ts = now_s - secs_ago;
+            let passed_n = 3 + ((slot as u64) % 2); // ~3.5 per 10s => ~22/m
+            for j in 0..passed_n {
+                self.forge_passed_rings
+                    .record(&demo_forge_passed_event(ts, (slot as u64) * 37 + j));
+            }
+            let raw_n = 68 + ((slot as u64) % 2); // ~68.6 per 10s => ~412/m
+            for j in 0..raw_n {
+                let ev = if j < 60 {
+                    demo_forge_bot_event(ts, (slot as u64) * 97 + j)
+                } else if j < 64 {
+                    demo_forge_challenge_event(ts, (slot as u64) * 97 + j)
+                } else {
+                    demo_forge_passed_event(ts, (slot as u64) * 97 + j)
+                };
+                self.forge_raw_rings.record(&ev);
+            }
+        }
     }
 
     fn append_tick_events(&mut self, now_s: i64) {
@@ -400,6 +493,102 @@ impl DemoGenerator {
             self.rings
                 .record(&demo_spike_event(now_s, self.tick * 41 + j));
         }
+        let passed_tick = 1 + (self.tick % 2);
+        for j in 0..passed_tick {
+            self.forge_passed_rings
+                .record(&demo_forge_passed_event(now_s, self.tick * 19 + j));
+        }
+        let raw_tick = 12 + (self.tick % 4);
+        for j in 0..raw_tick {
+            let ev = if j < 10 {
+                demo_forge_bot_event(now_s, self.tick * 73 + j)
+            } else {
+                demo_forge_passed_event(now_s, self.tick * 73 + j)
+            };
+            self.forge_raw_rings.record(&ev);
+        }
+    }
+}
+
+fn demo_forge_passed_event(ts_s: i64, seed: u64) -> ParsedAccess {
+    let (vhost, path, ua, kind) = match seed % 7 {
+        0 | 1 | 2 => (
+            "eureka.gamecult.org",
+            "/forge/GameCult/Thing/info/refs",
+            "git/2.43.0",
+            ForgeKind::Git,
+        ),
+        3 => (
+            "eureka.gamecult.org",
+            "/forge/GameCult/Eve/pulls",
+            "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0",
+            ForgeKind::Web,
+        ),
+        4 => (
+            "eureka.gamecult.org",
+            "/forge/api/v1/repos/GameCult/CultLib/commits",
+            "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0",
+            ForgeKind::Api,
+        ),
+        5 => (
+            "git.erycina.org",
+            "/Erycina/Site/git-upload-pack",
+            "git/2.43.0",
+            ForgeKind::Git,
+        ),
+        _ => (
+            "eureka.gamecult.org",
+            "/forge/GameCult/CultLib/issues",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/132.0",
+            ForgeKind::Web,
+        ),
+    };
+    let forge_repo = classify_forge_repo(vhost, path);
+    let forge_route = Some(
+        forge_repo
+            .as_ref()
+            .map(|r| format!("/forge/{r}"))
+            .unwrap_or_else(|| "/forge/api/v1".to_string()),
+    );
+    ParsedAccess {
+        vhost: vhost.to_string(),
+        ip: [198, 51, 100, ((seed % 64) + 1) as u8].into(),
+        ts_s,
+        method: if kind == ForgeKind::Git { "POST" } else { "GET" }.to_string(),
+        path: path.to_string(),
+        hit_path: normalize_hit_path(vhost, path),
+        status: 200,
+        bytes: 3_200 + (seed % 8) * 512,
+        referer: "(direct)".to_string(),
+        user_agent: ua.to_string(),
+        is_bot: false,
+        country: "US".to_string(),
+        asn: "AS7922 Comcast".to_string(),
+        forge_route,
+        forge_repo,
+        forge_kind: Some(kind),
+    }
+}
+
+fn demo_forge_challenge_event(ts_s: i64, seed: u64) -> ParsedAccess {
+    let path = "/forge/GameCult/Aetheria";
+    ParsedAccess {
+        vhost: "eureka.gamecult.org".to_string(),
+        ip: [203, 0, 113, ((seed % 200) + 1) as u8].into(),
+        ts_s,
+        method: "GET".to_string(),
+        path: path.to_string(),
+        hit_path: normalize_hit_path("eureka.gamecult.org", path),
+        status: 403,
+        bytes: 512,
+        referer: "(direct)".to_string(),
+        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0".to_string(),
+        is_bot: false,
+        country: "DE".to_string(),
+        asn: "AS24940 Hetzner".to_string(),
+        forge_route: Some("/forge/GameCult/Aetheria".to_string()),
+        forge_repo: Some("GameCult/Aetheria".to_string()),
+        forge_kind: Some(ForgeKind::Web),
     }
 }
 

@@ -14,9 +14,9 @@ use thing_contract::{CommandResult, Seq, SurfaceDocument, Version, wire};
 use crate::PROVIDER_ID;
 use crate::collect::TelemetrySource;
 use crate::model::{
-    DashboardMeta, DashboardSnapshot, ForgeWidget, GamesWidget, HostWidget, KEY_FORGE, KEY_GAMES,
-    KEY_HOST, KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState, MindWidget,
-    OriginsWidget, TimeWindow, TrafficWidget,
+    DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget, GamesWidget, HostWidget,
+    KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState,
+    MindWidget, OriginsWidget, TimeWindow, TrafficWidget,
 };
 use crate::surface::{DashCtx, SurfaceVectorState, build_surface};
 
@@ -40,8 +40,13 @@ impl DashboardProvider {
         let layout = LayoutState::default();
         let ctx = DashCtx::new(TimeWindow::M5, layout.clone());
         let version = Version::new(1)?;
-        let initial_snap = initial_source.project(TimeWindow::M5, &layout);
-        let last_vector_state = SurfaceVectorState::from_snapshot(TimeWindow::M5, &initial_snap);
+        let initial_snap =
+            initial_source.project(TimeWindow::M5, &layout, ForgeFilterMode::Filtered);
+        let last_vector_state = SurfaceVectorState::from_snapshot(
+            TimeWindow::M5,
+            ForgeFilterMode::Filtered,
+            &initial_snap,
+        );
         let surface = build_surface(version, &layout, &last_vector_state);
         let layout_version = surface.version();
         let mut provider = Self {
@@ -58,6 +63,10 @@ impl DashboardProvider {
 
     pub fn window(&self) -> TimeWindow {
         self.ctx.window
+    }
+
+    pub fn active_forge_filter(&self) -> ForgeFilterMode {
+        self.ctx.forge_filter
     }
 
     pub fn layout(&self) -> &LayoutState {
@@ -77,7 +86,8 @@ impl DashboardProvider {
     }
 
     pub fn snapshot(&self) -> DashboardSnapshot {
-        self.source.project(self.ctx.window, &self.ctx.layout)
+        self.source
+            .project(self.ctx.window, &self.ctx.layout, self.ctx.forge_filter)
     }
 
     /// Emits the full initial WebSocket handshake stream:
@@ -119,7 +129,8 @@ impl DashboardProvider {
     pub fn apply_source(&mut self, source: TelemetrySource) -> Result<Vec<Vec<u8>>> {
         self.source = source;
         let snap = self.snapshot();
-        let next_vec = SurfaceVectorState::from_snapshot(self.ctx.window, &snap);
+        let next_vec =
+            SurfaceVectorState::from_snapshot(self.ctx.window, self.ctx.forge_filter, &snap);
         let mut frames = Vec::new();
         if next_vec != self.last_vector_state {
             self.last_vector_state = next_vec;
@@ -175,9 +186,10 @@ impl DashboardProvider {
         let reply = encode_result_contract_frame(&result)?;
 
         let mut broadcasts = Vec::new();
-        if self.ctx.needs_rebuild || self.ctx.window_changed {
+        if self.ctx.needs_rebuild || self.ctx.window_changed || self.ctx.forge_filter_changed {
             let snap = self.snapshot();
-            let next_vec = SurfaceVectorState::from_snapshot(self.ctx.window, &snap);
+            let next_vec =
+                SurfaceVectorState::from_snapshot(self.ctx.window, self.ctx.forge_filter, &snap);
             if self.ctx.needs_rebuild || next_vec != self.last_vector_state {
                 self.last_vector_state = next_vec;
                 let next_ver = Version::new(self.surface.version().get() + 1)?;
@@ -604,5 +616,78 @@ mod tests {
             Outcome::Failed(_)
         ));
         assert!(d_stale_v2.broadcasts.is_empty());
+    }
+
+    #[test]
+    fn forge_filter_toggle_switches_view_without_bumping_layout_version() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+        assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Filtered);
+        let v1 = provider.version();
+        let layout_v1 = provider.layout_version;
+
+        let filtered_snap = provider.snapshot();
+        assert_eq!(filtered_snap.forge.filter_mode_label, "Filtered");
+        assert_eq!(filtered_snap.forge.scraper_pct_kpi, "0%");
+        assert!(filtered_snap.forge.anubis_summary.starts_with("Anubis "));
+
+        // Mint a Raw toggle click and a prior-epoch 1h click at v1.
+        let cmd_raw = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Forge.title(),
+            "Raw",
+        )
+        .expect("Raw button in Forge card");
+        let ws_raw_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_raw, vec![]);
+        let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_1h, vec![]);
+
+        // Toggle Filtered -> Raw: ForgeWidget rate/sparkline/repos switch, layout_version stays at 1.
+        let d_raw = provider.handle_invocation_frame(&ws_raw_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_raw.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Raw);
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version, layout_v1);
+        assert!(!d_raw.broadcasts.is_empty());
+        assert!(matches!(
+            ws::decode(&d_raw.broadcasts[0]).unwrap(),
+            Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
+        ));
+
+        let raw_snap = provider.snapshot();
+        assert_eq!(raw_snap.forge.filter_mode_label, "Raw");
+        assert_ne!(raw_snap.forge.rpm_kpi, filtered_snap.forge.rpm_kpi);
+        assert_ne!(raw_snap.forge.rpm_series, filtered_snap.forge.rpm_series);
+        assert_ne!(raw_snap.forge.top_repos, filtered_snap.forge.top_repos);
+        assert!(raw_snap.forge.is_scraper_heavy);
+
+        // Prior-epoch 1h click minted at v1 still succeeds cleanly at v2!
+        let d_1h = provider.handle_invocation_frame(&ws_1h_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_1h.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.window(), TimeWindow::H1);
+        assert_eq!(provider.layout_version, layout_v1);
+
+        // Toggle Raw -> Filtered cleanly.
+        let cmd_filtered = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Forge.title(),
+            "Filtered",
+        )
+        .expect("Filtered button in Forge card");
+        let ws_filtered = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_filtered, vec![]);
+        let d_filt = provider.handle_invocation_frame(&ws_filtered).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_filt.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Filtered);
+        assert_eq!(provider.layout_version, layout_v1);
+        assert_eq!(provider.snapshot().forge.scraper_pct_kpi, "0%");
     }
 }

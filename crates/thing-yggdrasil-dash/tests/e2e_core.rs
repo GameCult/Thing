@@ -1580,3 +1580,155 @@ fn e2e_hbgpu_hide_two_widgets_header_single_line_1280x760() {
         );
     }
 }
+
+fn assert_forge_header_single_line_and_content(
+    provider: &DashboardProvider,
+    vp: (f32, f32),
+    require_within_viewport_y: bool,
+    label: &str,
+) {
+    let (bound, laid, out, card_rects, visible_runs) =
+        run_hbgpu_frame(provider, vp, require_within_viewport_y, label);
+    assert_eq!(card_rects.len(), 6, "{label}: expected 6 cards at {vp:?}");
+    let doc_root = &provider.surface_document().root;
+    let snap = provider.snapshot();
+
+    // Flush right edge check at standard desktop viewports.
+    if require_within_viewport_y {
+        let header_rect = out
+            .ir
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                RenderOp::StrokeRect { rect, radii, .. } if is_header_rect(*rect, *radii, vp.0) => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .expect("top header bar rect");
+        let max_card_x1 = card_rects
+            .iter()
+            .map(|c| c.x + c.w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            ((header_rect.x + header_rect.w) - max_card_x1).abs() <= 1.0,
+            "{label}: right edge mismatch at {vp:?}"
+        );
+    }
+
+    let forge_card = find_card_box(doc_root, WidgetId::Forge.title()).expect("Forge card");
+    let forge_card_id = match forge_card {
+        Node::Box(b) => &b.common.id,
+        _ => unreachable!(),
+    };
+    let forge_rect = laid
+        .nodes
+        .iter()
+        .find(|n| &n.id == forge_card_id)
+        .expect("Forge laid rect")
+        .rect;
+
+    // Verify Forge header controls ("Forge Traffic", "Filtered", "Raw", "Hide") sit on ONE single line.
+    let mut header_y_centers = Vec::new();
+    for hdr_text in ["Forge Traffic", "Filtered", "Raw", "Hide"] {
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Forge,
+            hdr_text,
+            8.0,
+            label,
+        );
+        let id = find_literal_id(forge_card, hdr_text)
+            .unwrap_or_else(|| panic!("{label}: missing {hdr_text:?} literal in Forge card"));
+        let node = laid
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("{label}: missing laid node for {hdr_text:?}"));
+        assert!(
+            node.rect.x >= forge_rect.x - 0.5
+                && node.rect.x + node.rect.w <= forge_rect.x + forge_rect.w + 0.5,
+            "{label}: header item {hdr_text:?} ({:?}) overflows Forge card {forge_rect:?} at {vp:?}",
+            node.rect
+        );
+        header_y_centers.push(node.rect.y + node.rect.h * 0.5);
+    }
+    let min_yc = header_y_centers.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_yc = header_y_centers
+        .iter()
+        .copied()
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_yc - min_yc <= 6.0,
+        "{label}: Forge header wrapped onto multiple lines at {vp:?} (y centers {header_y_centers:?})"
+    );
+
+    // Verify Forge KPIs, Top Repos, Anubis footer, and Runner remain unclipped.
+    for text in [
+        snap.forge.status.as_str(),
+        snap.forge.rpm_kpi.as_str(),
+        snap.forge.scraper_pct_kpi.as_str(),
+        snap.forge.git_ops_kpi.as_str(),
+        snap.forge.web_api_kpi.as_str(),
+        snap.forge.anubis_summary.as_str(),
+        "Runner",
+        snap.forge.runner_kpi.as_str(),
+    ] {
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Forge,
+            text,
+            8.0,
+            label,
+        );
+    }
+}
+
+#[test]
+fn e2e_hbgpu_forge_filtered_and_raw_toggle_single_line_zero_overlap() {
+    let mut demo = DemoGenerator::new();
+    let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.forge_filter"),
+        Box::new(new_hb_measure()),
+    );
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let viewports = [
+        ((1000.0_f32, 900.0_f32), false),
+        ((1280.0_f32, 760.0_f32), true),
+        ((1600.0_f32, 900.0_f32), true),
+        ((1920.0_f32, 1080.0_f32), true),
+    ];
+
+    // 1. Default Filtered view
+    assert_eq!(provider.snapshot().forge.filter_mode_label, "Filtered");
+    assert_eq!(provider.snapshot().forge.scraper_pct_kpi, "0%");
+    for (vp, require_y) in viewports {
+        assert_forge_header_single_line_and_content(&provider, vp, require_y, "forge-filtered");
+    }
+
+    // 2. Toggle to Raw view via 0x10 CommandInvocation
+    let cmd_raw = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Forge.title(),
+        "Raw",
+    )
+    .expect("Raw button in Forge card");
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_raw, vec![], 1);
+    assert_eq!(provider.snapshot().forge.filter_mode_label, "Raw");
+    assert!(provider.snapshot().forge.is_scraper_heavy);
+
+    for (vp, require_y) in viewports {
+        assert_forge_header_single_line_and_content(&provider, vp, require_y, "forge-raw");
+    }
+}

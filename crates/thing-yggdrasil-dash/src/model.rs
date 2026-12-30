@@ -23,6 +23,23 @@ pub enum TimeWindow {
     H24,
 }
 
+/// Closed Forge Traffic filter mode (`Filtered` excludes nginx/Anubis stops; `Raw` shows all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ForgeFilterMode {
+    #[default]
+    Filtered,
+    Raw,
+}
+
+impl ForgeFilterMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Filtered => "Filtered",
+            Self::Raw => "Raw",
+        }
+    }
+}
+
 impl TimeWindow {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -420,6 +437,10 @@ pub struct ForgeWidget {
     pub checks: Vec<StatusRow>,
     #[cultcache(key = 14)]
     pub scraper_badges: Vec<BadgeRow>,
+    #[cultcache(key = 15)]
+    pub filter_mode_label: String,
+    #[cultcache(key = 16)]
+    pub anubis_summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]

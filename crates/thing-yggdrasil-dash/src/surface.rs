@@ -24,10 +24,10 @@ use thing_contract::{
 };
 
 use crate::model::{
-    BadgeRow, CardSpan, DashboardMeta, DashboardSnapshot, ForgeWidget, GameServerRow, GamesWidget,
-    HiddenWidgetRow, HostWidget, KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_META, KEY_MIND, KEY_ORIGINS,
-    KEY_TRAFFIC, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget, StatusRow,
-    TimeWindow, TrafficWidget, WidgetId,
+    BadgeRow, CardSpan, DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget,
+    GameServerRow, GamesWidget, HiddenWidgetRow, HostWidget, KEY_FORGE, KEY_GAMES, KEY_HOST,
+    KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, KVRow, LayoutState, MindActivityRow, MindWidget,
+    OriginsWidget, StatusRow, TimeWindow, TrafficWidget, WidgetId,
 };
 use crate::{PROVIDER_ID, SURFACE_LABEL};
 
@@ -42,6 +42,7 @@ const CACHE_GAUGE_ARC_BASE: i64 = 0x414E_5355_5A00_0200_u64 as i64;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceVectorState {
     pub active_window: TimeWindow,
+    pub active_forge_filter: ForgeFilterMode,
     pub traffic_rpm: Vec<f64>,
     pub traffic_human_pct: u8,
     pub forge_rpm: Vec<f64>,
@@ -52,9 +53,14 @@ pub struct SurfaceVectorState {
 }
 
 impl SurfaceVectorState {
-    pub fn from_snapshot(window: TimeWindow, snap: &DashboardSnapshot) -> Self {
+    pub fn from_snapshot(
+        window: TimeWindow,
+        forge_filter: ForgeFilterMode,
+        snap: &DashboardSnapshot,
+    ) -> Self {
         Self {
             active_window: window,
+            active_forge_filter: forge_filter,
             traffic_rpm: snap.traffic.rpm_series.clone(),
             traffic_human_pct: parse_pct_u8(&snap.traffic.human_pct_kpi),
             forge_rpm: snap.forge.rpm_series.clone(),
@@ -205,12 +211,20 @@ fn wght_tnum(weight: f64) -> (Vec<FontAxis>, Vec<FontFeature>) {
     (wght_axis(weight), tnum_features())
 }
 
+/// Typed command dispatched by the Forge Traffic filter toggle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForgeCommand {
+    SetForgeFilter(ForgeFilterMode),
+}
+
 /// Shared mutable authoring context passed into `ProviderSurface::handle_invocation`.
 #[derive(Clone, Debug)]
 pub struct DashCtx {
     pub window: TimeWindow,
+    pub forge_filter: ForgeFilterMode,
     pub layout: LayoutState,
     pub window_changed: bool,
+    pub forge_filter_changed: bool,
     pub needs_rebuild: bool,
 }
 
@@ -218,14 +232,17 @@ impl DashCtx {
     pub fn new(window: TimeWindow, layout: LayoutState) -> Self {
         Self {
             window,
+            forge_filter: ForgeFilterMode::Filtered,
             layout,
             window_changed: false,
+            forge_filter_changed: false,
             needs_rebuild: false,
         }
     }
 
     pub fn clear_flags(&mut self) {
         self.window_changed = false;
+        self.forge_filter_changed = false;
         self.needs_rebuild = false;
     }
 }
@@ -291,6 +308,7 @@ pub fn build_surface(
                                             amber(),
                                         );
                                     },
+                                    |_| {},
                                     |ui| build_traffic_body(ui, &traffic, vec_state),
                                 ),
                                 WidgetId::Mind => build_glass_card(
@@ -306,6 +324,7 @@ pub fn build_surface(
                                             crimson(),
                                         );
                                     },
+                                    |_| {},
                                     |ui| build_mind_body(ui, &mind),
                                 ),
                                 WidgetId::Origins => build_glass_card(
@@ -313,6 +332,7 @@ pub fn build_surface(
                                     widget_id,
                                     span,
                                     (c0, c1),
+                                    |_| {},
                                     |_| {},
                                     |ui| build_origins_body(ui, &origins),
                                 ),
@@ -327,6 +347,21 @@ pub fn build_surface(
                                             &forge,
                                             ForgeWidget::SCRAPER_BADGES,
                                             amber(),
+                                        );
+                                    },
+                                    |ui| {
+                                        forge_filter_button(
+                                            ui,
+                                            "Filtered",
+                                            ForgeFilterMode::Filtered,
+                                            vec_state.active_forge_filter
+                                                == ForgeFilterMode::Filtered,
+                                        );
+                                        forge_filter_button(
+                                            ui,
+                                            "Raw",
+                                            ForgeFilterMode::Raw,
+                                            vec_state.active_forge_filter == ForgeFilterMode::Raw,
                                         );
                                     },
                                     |ui| build_forge_body(ui, &forge, vec_state),
@@ -344,6 +379,7 @@ pub fn build_surface(
                                             amber(),
                                         );
                                     },
+                                    |_| {},
                                     |ui| build_games_body(ui, &games),
                                 ),
                                 WidgetId::Host => build_glass_card(
@@ -351,6 +387,7 @@ pub fn build_surface(
                                     widget_id,
                                     span,
                                     (c0, c1),
+                                    |_| {},
                                     |_| {},
                                     |ui| build_host_body(ui, &host, vec_state),
                                 ),
@@ -369,6 +406,7 @@ fn build_glass_card(
     span: CardSpan,
     accent: (ColorRef, ColorRef),
     header_pill: impl FnOnce(&mut Ui<'_, DashCtx>),
+    header_actions: impl FnOnce(&mut Ui<'_, DashCtx>),
     body: impl FnOnce(&mut Ui<'_, DashCtx>),
 ) {
     ui.column_styled(
@@ -403,7 +441,7 @@ fn build_glass_card(
                 },
                 Paint::default(),
                 |ui| {
-                    build_card_header(ui, widget_id, span, header_pill);
+                    build_card_header(ui, widget_id, span, header_pill, header_actions);
                     ui.column_styled(
                         BoxStyle {
                             overflow: Overflow::Clip,
@@ -825,11 +863,63 @@ fn window_button(
     );
 }
 
+fn forge_filter_button(
+    ui: &mut Ui<'_, DashCtx>,
+    label: &'static str,
+    mode: ForgeFilterMode,
+    active: bool,
+) {
+    let paint = if active {
+        Paint {
+            background: Some(linear_gradient(
+                0.0,
+                0.0,
+                72.0,
+                28.0,
+                vec![
+                    (0.0, rgba(96, 165, 250, 86)),
+                    (1.0, rgba(37, 99, 235, 118)),
+                ],
+            )),
+            border: Some(border_solid(rgba(96, 165, 250, 215), 1.0)),
+            radii: CornerRadii::uniform(6.0),
+            shadow: Some(drop_shadow(0.0, 0.0, 8.0, rgba(59, 130, 246, 115))),
+        }
+    } else {
+        Paint::default()
+    };
+    ui.row_styled(
+        BoxStyle {
+            padding: edges(px(1.0)),
+            align_items: ItemAlign::Center,
+            shrink: 0.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        paint,
+        |ui| {
+            ui.button(label, move |ctx| {
+                let cmd = ForgeCommand::SetForgeFilter(mode);
+                match cmd {
+                    ForgeCommand::SetForgeFilter(next_mode) => {
+                        if ctx.forge_filter != next_mode {
+                            ctx.forge_filter = next_mode;
+                            ctx.forge_filter_changed = true;
+                        }
+                    }
+                }
+                Reply::ok()
+            });
+        },
+    );
+}
+
 fn build_card_header(
     ui: &mut Ui<'_, DashCtx>,
     id: WidgetId,
     span: CardSpan,
     header_pill: impl FnOnce(&mut Ui<'_, DashCtx>),
+    header_actions: impl FnOnce(&mut Ui<'_, DashCtx>),
 ) {
     let (title_token, weight) = if span.cols() == 1 {
         (TextToken::Body, 700.0)
@@ -849,7 +939,7 @@ fn build_card_header(
         |ui| {
             ui.row_styled(
                 BoxStyle {
-                    gap: size2(px(8.0), px(0.0)),
+                    gap: size2(px(6.0), px(0.0)),
                     align_items: ItemAlign::Center,
                     grow: 1.0,
                     basis: px(0.0),
@@ -863,12 +953,25 @@ fn build_card_header(
                     header_pill(ui);
                 },
             );
-            ui.button("Hide", move |ctx| {
-                if ctx.layout.hide(id) {
-                    ctx.needs_rebuild = true;
-                }
-                Reply::ok()
-            });
+            ui.row_styled(
+                BoxStyle {
+                    gap: size2(px(4.0), px(0.0)),
+                    align_items: ItemAlign::Center,
+                    shrink: 0.0,
+                    overflow: Overflow::Clip,
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    header_actions(ui);
+                    ui.button("Hide", move |ctx| {
+                        if ctx.layout.hide(id) {
+                            ctx.needs_rebuild = true;
+                        }
+                        Reply::ok()
+                    });
+                },
+            );
         },
     );
 }
@@ -1855,8 +1958,8 @@ fn build_forge_body(
             vector_sparkline(
                 ui,
                 &vec_state.forge_rpm,
-                160.0,
-                46.0,
+                152.0,
+                40.0,
                 rgba(96, 165, 250, 255),
                 rgba(59, 130, 246, 140),
                 rgba(59, 130, 246, 10),
@@ -1891,14 +1994,35 @@ fn build_forge_body(
                 );
             });
         });
-        weighted_pane(ui, 1.20, |ui| {
+        weighted_pane(ui, 1.15, |ui| {
             tight_kv_section(ui, "Top Repos", state, ForgeWidget::TOP_REPOS);
+        });
+    });
+
+    ui.row_styled(
+        BoxStyle {
+            gap: size2(px(8.0), px(0.0)),
+            align_items: ItemAlign::Center,
+            justify_content: ContentAlign::SpaceBetween,
+            shrink: 0.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        Paint::default(),
+        |ui| {
+            flex_line_rich(
+                ui,
+                state.field(ForgeWidget::ANUBIS_SUMMARY),
+                TextToken::Placeholder,
+                wght_axis(500.0),
+                tnum_features(),
+            );
             hero_strip(ui, |ui| {
                 single_line_rich(ui, "Runner", TextToken::Placeholder, wght_axis(600.0), Vec::new());
                 tight_badge(ui, state.field(ForgeWidget::RUNNER_KPI), slate());
             });
-        });
-    });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
