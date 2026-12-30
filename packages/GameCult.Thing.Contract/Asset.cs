@@ -24,10 +24,12 @@ public sealed class AssetEntry
     }
 }
 
-[CultDocument("gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1")]
+[CultDocument("gamecult.thing.asset_catalog", SchemaName)]
 [MessagePackObject]
 public sealed class AssetCatalog
 {
+    public const string SchemaName = "gamecult.thing.asset_catalog.v1";
+
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string CatalogId { get; }
     [Key(2)] public long Version { get; }

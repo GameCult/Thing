@@ -147,10 +147,12 @@ public sealed class CapturedInput
     }
 }
 
-[CultDocument("gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1")]
+[CultDocument("gamecult.thing.command_invocation", SchemaName)]
 [MessagePackObject]
 public sealed class CommandInvocation
 {
+    public const string SchemaName = "gamecult.thing.command_invocation.v1";
+
     [Key(0)] public string InvocationId { get; }
     [Key(1)] public string SurfaceKey { get; }
     [Key(2)] public long SurfaceVersion { get; }

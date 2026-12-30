@@ -100,10 +100,12 @@ public sealed class OpenExternalEffect : Effect
 /// state as free text or as an untyped value. <c>Seq</c> counts from 1 per invocation. The copied invocation id is a
 /// convenience: core binds a result to an invocation it issued, so the copy is not provenance.
 /// </summary>
-[CultDocument("gamecult.thing.command_result", "gamecult.thing.command_result.v1")]
+[CultDocument("gamecult.thing.command_result", SchemaName)]
 [MessagePackObject(AllowPrivate = true)]
 public sealed class CommandResult
 {
+    public const string SchemaName = "gamecult.thing.command_result.v1";
+
     [Key(0)] public string InvocationId { get; }
     [Key(1)] public int Seq { get; }
     [Key(2)] public Outcome Outcome { get; }
