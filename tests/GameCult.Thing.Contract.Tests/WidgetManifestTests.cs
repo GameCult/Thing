@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.IO;
 using GameCult.Thing.Contract.Authoring;
@@ -145,7 +146,7 @@ public sealed class WidgetManifestTests
     }
 
     [Test]
-    public void SpanConstructorAndBuilderRejectInvalidInputsAndDefaultArrays()
+    public void SpanConstructorAndBuilderRejectInvalidWhitespaceDefaultArraysAndForeignSurfaces()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new WidgetSpan(0, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new WidgetSpan(7, 1));
@@ -162,98 +163,164 @@ public sealed class WidgetManifestTests
         }
 
         Assert.Throws<ArgumentException>(() =>
-            new WidgetManifest(1, "p", "P", default(ImmutableArray<WidgetDescriptor>), ImmutableArray<string>.Empty));
+            new WidgetManifest(1u, "p", "P", default(ImmutableArray<WidgetDescriptor>), ImmutableArray<string>.Empty));
         Assert.Throws<ArgumentException>(() =>
-            new WidgetManifest(1, "p", "P", ImmutableArray<WidgetDescriptor>.Empty, default(ImmutableArray<string>)));
+            new WidgetManifest(1u, "p", "P", ImmutableArray<WidgetDescriptor>.Empty, default(ImmutableArray<string>)));
+
+        foreach (var blank in new[] { "", " ", "\t\n" })
+        {
+            Assert.Throws<ArgumentException>(() =>
+                WidgetManifest.Create("p", "P").AddWidget(blank, "Title", "thing:surface:p.a", WidgetSpan.S1X1));
+            Assert.Throws<ArgumentException>(() =>
+                WidgetManifest.Create("p", "P").AddWidget("a", blank, "thing:surface:p.a", WidgetSpan.S1X1));
+            Assert.Throws<ArgumentException>(() =>
+                WidgetManifest.Create("p", "P").AddWidget("a", "Title", blank, WidgetSpan.S1X1));
+            Assert.Throws<ArgumentException>(() =>
+                WidgetManifest.Create("p", "P").AllowModal(blank));
+            Assert.Throws<InvalidOperationException>(() =>
+                WidgetManifest.Create(blank, "P").AddWidget("a", "Title", "thing:surface:p.a", WidgetSpan.S1X1));
+        }
+
         Assert.Throws<ArgumentException>(() =>
-            WidgetManifest.Create("p", "P").AddWidget("", "Title", "thing:surface:p.a", WidgetSpan.S1X1));
+            WidgetManifest.Create("p", "P").AddWidget("a", "Title", "thing:surface:p.   ", WidgetSpan.S1X1));
+        Assert.Throws<InvalidOperationException>(() =>
+            WidgetManifest.Create(" ", "P").AddWidget("a", "Title", "thing:surface: .a", WidgetSpan.S1X1));
+
+        // Foreign provider fails fast at builder time
+        var foreignSurface = ProviderSurface<string>.Define(
+            "evil.other",
+            "card",
+            1,
+            "Evil",
+            ui => ui.Text("evil"));
+        var foreignZeroCtx = ProviderSurface.Define(
+            "evil.other",
+            "card2",
+            1,
+            "Evil2",
+            ui => ui.Text("evil2"));
+
         Assert.Throws<ArgumentException>(() =>
-            WidgetManifest.Create("p", "P").AddWidget("a", "", "thing:surface:p.a", WidgetSpan.S1X1));
+            WidgetManifest.Create("ygg.dash", "Ygg").AddCard("c", "C", WidgetSpan.S1X1, foreignSurface));
         Assert.Throws<ArgumentException>(() =>
-            WidgetManifest.Create("p", "P").AddWidget("a", "Title", "", WidgetSpan.S1X1));
+            WidgetManifest.Create("ygg.dash", "Ygg").AddCard("c", "C", WidgetSpan.S1X1, foreignZeroCtx));
         Assert.Throws<ArgumentException>(() =>
-            WidgetManifest.Create("p", "P").AllowModal(""));
+            WidgetManifest.Create("ygg.dash", "Ygg").AddWidget("c", "C", "thing:surface:evil.other.card", WidgetSpan.S1X1));
+        Assert.Throws<ArgumentException>(() =>
+            WidgetManifest.Create("ygg.dash", "Ygg").AllowModalSurface(foreignSurface));
+        Assert.Throws<ArgumentException>(() =>
+            WidgetManifest.Create("ygg.dash", "Ygg").AllowModalSurface(foreignZeroCtx));
+        Assert.Throws<ArgumentException>(() =>
+            WidgetManifest.Create("ygg.dash", "Ygg").AllowModal("thing:surface:evil.other.modal"));
     }
 
     [Test]
-    public void ValidateRejectsEveryTamperedOrSpoofedManifest()
+    public void ValidateRejectsEveryTamperedWhitespaceOverlappingOrSpoofedManifest()
     {
         var baseManifest = CanonicalManifest();
 
         // 1. Wrong version
-        var badVersion = new WidgetManifest(2, baseManifest.ProviderId, baseManifest.DisplayName, baseManifest.Widgets, baseManifest.AllowedModalKeys);
+        var badVersion = new WidgetManifest(2u, baseManifest.ProviderId, baseManifest.DisplayName, baseManifest.Widgets, baseManifest.AllowedModalKeys);
         Assert.Throws<InvalidOperationException>(() => badVersion.Validate("ygg.dash", WidgetManifest.RecordKey));
 
         // 2. Wrong record key
         Assert.Throws<InvalidOperationException>(() => baseManifest.Validate("ygg.dash", "thing:other"));
 
-        // 3. Mismatched or empty provider_id
+        // 3. Mismatched, empty, or whitespace-only provider_id
         Assert.Throws<InvalidOperationException>(() => baseManifest.Validate("other.provider", WidgetManifest.RecordKey));
-        var emptyProvider = new WidgetManifest(1, "", baseManifest.DisplayName, baseManifest.Widgets, baseManifest.AllowedModalKeys);
-        Assert.Throws<InvalidOperationException>(() => emptyProvider.Validate("", WidgetManifest.RecordKey));
+        foreach (var blank in new[] { "", "   " })
+        {
+            var blankProvider = new WidgetManifest(1u, blank, baseManifest.DisplayName, baseManifest.Widgets, baseManifest.AllowedModalKeys);
+            Assert.Throws<InvalidOperationException>(() => blankProvider.Validate(blank, WidgetManifest.RecordKey));
+        }
 
-        // 4. Empty display_name
-        var emptyDisplayName = new WidgetManifest(1, "ygg.dash", "", baseManifest.Widgets, baseManifest.AllowedModalKeys);
-        Assert.Throws<InvalidOperationException>(() => emptyDisplayName.Validate("ygg.dash", WidgetManifest.RecordKey));
+        // 4. Empty or whitespace-only display_name
+        foreach (var blank in new[] { "", " \t " })
+        {
+            var blankDisplayName = new WidgetManifest(1u, "ygg.dash", blank, baseManifest.Widgets, baseManifest.AllowedModalKeys);
+            Assert.Throws<InvalidOperationException>(() => blankDisplayName.Validate("ygg.dash", WidgetManifest.RecordKey));
+        }
 
-        // 5a. Empty / duplicate widget id
-        var emptyId = new WidgetManifest(
-            1,
-            "ygg.dash",
-            "Dash",
-            ImmutableArray.Create(new WidgetDescriptor("", "Title", "thing:surface:ygg.dash.a", WidgetSpan.S1X1, 0)),
-            ImmutableArray<string>.Empty);
-        Assert.Throws<InvalidOperationException>(() => emptyId.Validate("ygg.dash", WidgetManifest.RecordKey));
+        // 5a. Empty, whitespace, or duplicate widget id
+        foreach (var blank in new[] { "", "   " })
+        {
+            var blankId = new WidgetManifest(
+                1u,
+                "ygg.dash",
+                "Dash",
+                ImmutableArray.Create(new WidgetDescriptor(blank, "Title", "thing:surface:ygg.dash.a", WidgetSpan.S1X1, 0)),
+                ImmutableArray<string>.Empty);
+            Assert.Throws<InvalidOperationException>(() => blankId.Validate("ygg.dash", WidgetManifest.RecordKey));
+        }
 
         var dupId = baseManifest.AddWidget("traffic", "Other", "thing:surface:ygg.dash.other", WidgetSpan.S1X1);
         Assert.Throws<InvalidOperationException>(() => dupId.Validate("ygg.dash", WidgetManifest.RecordKey));
 
-        // 5b. Empty widget title
-        var emptyTitle = new WidgetManifest(
-            1,
-            "ygg.dash",
-            "Dash",
-            ImmutableArray.Create(new WidgetDescriptor("a", "", "thing:surface:ygg.dash.a", WidgetSpan.S1X1, 0)),
-            ImmutableArray<string>.Empty);
-        Assert.Throws<InvalidOperationException>(() => emptyTitle.Validate("ygg.dash", WidgetManifest.RecordKey));
+        // 5b. Empty or whitespace widget title
+        foreach (var blank in new[] { "", "  " })
+        {
+            var blankTitle = new WidgetManifest(
+                1u,
+                "ygg.dash",
+                "Dash",
+                ImmutableArray.Create(new WidgetDescriptor("a", blank, "thing:surface:ygg.dash.a", WidgetSpan.S1X1, 0)),
+                ImmutableArray<string>.Empty);
+            Assert.Throws<InvalidOperationException>(() => blankTitle.Validate("ygg.dash", WidgetManifest.RecordKey));
+        }
 
-        // 5c. Empty / duplicate / spoofed widget surface_key
-        var emptySurfaceKey = new WidgetManifest(
-            1,
-            "ygg.dash",
-            "Dash",
-            ImmutableArray.Create(new WidgetDescriptor("a", "A", "", WidgetSpan.S1X1, 0)),
-            ImmutableArray<string>.Empty);
-        Assert.Throws<InvalidOperationException>(() => emptySurfaceKey.Validate("ygg.dash", WidgetManifest.RecordKey));
+        // 5c. Empty, whitespace, duplicate, or spoofed widget surface_key
+        foreach (var badKey in new[] { "", "  ", "thing:surface:ygg.dash.  ", "thing:surface:evil.dash.card", "thing:composition:ygg.dash.c.v1" })
+        {
+            var badWidget = new WidgetManifest(
+                1u,
+                "ygg.dash",
+                "Dash",
+                ImmutableArray.Create(new WidgetDescriptor("a", "A", badKey, WidgetSpan.S1X1, 0)),
+                ImmutableArray<string>.Empty);
+            Assert.Throws<InvalidOperationException>(() => badWidget.Validate("ygg.dash", WidgetManifest.RecordKey));
+        }
 
         var dupSurfaceKey = baseManifest.AddWidget("extra", "Extra", "thing:surface:ygg.dash.traffic", WidgetSpan.S1X1);
         Assert.Throws<InvalidOperationException>(() => dupSurfaceKey.Validate("ygg.dash", WidgetManifest.RecordKey));
 
-        var spoofedSurfaceKey = baseManifest.AddWidget("spoof", "Spoof", "thing:surface:evil.dash.card", WidgetSpan.S1X1);
-        Assert.Throws<InvalidOperationException>(() => spoofedSurfaceKey.Validate("ygg.dash", WidgetManifest.RecordKey));
-
-        var wrongPrefixKey = baseManifest.AddWidget("comp", "Comp", "thing:composition:ygg.dash.c.v1", WidgetSpan.S1X1);
-        Assert.Throws<InvalidOperationException>(() => wrongPrefixKey.Validate("ygg.dash", WidgetManifest.RecordKey));
-
-        // 6. Spoofed / empty / duplicate allowed_modal_keys
-        var spoofedModal = baseManifest.AllowModal("thing:surface:evil.dash.inspector");
-        Assert.Throws<InvalidOperationException>(() => spoofedModal.Validate("ygg.dash", WidgetManifest.RecordKey));
+        // 6. Spoofed / empty / whitespace / duplicate / overlapping allowed_modal_keys
+        foreach (var badModal in new[] { "", "   ", "thing:surface:ygg.dash. ", "thing:surface:evil.dash.inspector" })
+        {
+            var badModalManifest = new WidgetManifest(
+                1u,
+                "ygg.dash",
+                "Dash",
+                baseManifest.Widgets,
+                ImmutableArray.Create(badModal));
+            Assert.Throws<InvalidOperationException>(() => badModalManifest.Validate("ygg.dash", WidgetManifest.RecordKey));
+        }
 
         var dupModal = baseManifest.AllowModal("thing:surface:ygg.dash.inspector");
         Assert.Throws<InvalidOperationException>(() => dupModal.Validate("ygg.dash", WidgetManifest.RecordKey));
 
-        var emptyModal = new WidgetManifest(
-            1,
-            "ygg.dash",
-            "Dash",
-            baseManifest.Widgets,
-            ImmutableArray.Create(""));
-        Assert.Throws<InvalidOperationException>(() => emptyModal.Validate("ygg.dash", WidgetManifest.RecordKey));
+        var overlapModal = baseManifest.AllowModal("thing:surface:ygg.dash.traffic");
+        Assert.Throws<InvalidOperationException>(() => overlapModal.Validate("ygg.dash", WidgetManifest.RecordKey));
     }
 
     [Test]
-    public void DecodeRejectsEmptyTrailingBytesNilArraysInvalidSpansAndExcessiveDepth()
+    public void EncodeRejectsLoneSurrogatesAndDecodeRejectsMalformedAritiesUtf8VersionAndDepth()
     {
+        var unpairedSurrogate = "\uD800";
+        var badManifest = new WidgetManifest(
+            1u,
+            "ygg.dash",
+            unpairedSurrogate,
+            ImmutableArray<WidgetDescriptor>.Empty,
+            ImmutableArray<string>.Empty);
+        var encodeEx = Assert.Throws<ThingWsFrameException>(() => badManifest.EncodePayload())!;
+        Assert.That(encodeEx.Kind, Is.EqualTo(ThingWsFrameErrorKind.InvalidUtf8));
+
+        var badModalManifest = WidgetManifest.Create("ygg.dash", "Dash")
+            .AllowModal($"thing:surface:ygg.dash.{unpairedSurrogate}");
+        Assert.That(
+            Assert.Throws<ThingWsFrameException>(() => badModalManifest.EncodeFrames())!.Kind,
+            Is.EqualTo(ThingWsFrameErrorKind.InvalidUtf8));
+
         Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(ReadOnlySpan<byte>.Empty));
 
         var trailing = GoldenPayload.Concat(new byte[] { 0x00 }).ToArray();
@@ -267,7 +334,44 @@ public sealed class WidgetManifestTests
         {
             1, "ygg.dash", "Dash", null, Array.Empty<string>(),
         });
-        Assert.Throws<MessagePackSerializationException>(() => WidgetManifest.DecodePayload(nilWidgets));
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(nilWidgets));
+
+        // 6-element manifest, 4-element manifest, 6-element descriptor, 4-element descriptor, 3-element span
+        var extraManifest = MessagePackSerializer.Serialize(new object?[]
+        {
+            1, "ygg.dash", "Dash", Array.Empty<object>(), Array.Empty<string>(), "extra",
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(extraManifest));
+
+        var shortManifest = MessagePackSerializer.Serialize(new object?[]
+        {
+            1, "ygg.dash", "Dash", Array.Empty<object>(),
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(shortManifest));
+
+        var extraDesc = MessagePackSerializer.Serialize(new object?[]
+        {
+            1, "ygg.dash", "Dash",
+            new object?[] { new object?[] { "w", "W", "thing:surface:ygg.dash.w", new object?[] { 1, 1 }, 0, "extra" } },
+            Array.Empty<string>(),
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(extraDesc));
+
+        var shortDesc = MessagePackSerializer.Serialize(new object?[]
+        {
+            1, "ygg.dash", "Dash",
+            new object?[] { new object?[] { "w", "W", "thing:surface:ygg.dash.w", new object?[] { 1, 1 } } },
+            Array.Empty<string>(),
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(shortDesc));
+
+        var extraSpan = MessagePackSerializer.Serialize(new object?[]
+        {
+            1, "ygg.dash", "Dash",
+            new object?[] { new object?[] { "w", "W", "thing:surface:ygg.dash.w", new object?[] { 1, 1, 1 }, 0 } },
+            Array.Empty<string>(),
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(extraSpan));
 
         // Out-of-range span in raw payload (cols = 0, cols = 7, rows = 0, rows = 7)
         foreach (var (cols, rows) in new[] { (0, 1), (7, 1), (1, 0), (1, 7) })
@@ -283,7 +387,31 @@ public sealed class WidgetManifestTests
                 },
                 Array.Empty<string>(),
             });
-            Assert.Throws<MessagePackSerializationException>(() => WidgetManifest.DecodePayload(badSpanBytes));
+            Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(badSpanBytes));
+        }
+
+        // u32 ManifestVersion: -1 rejected as InvalidDataException, 0x80000000u decoded cleanly and rejected by Validate
+        var negVersionBytes = MessagePackSerializer.Serialize(new object?[]
+        {
+            -1, "ygg.dash", "Dash", Array.Empty<object>(), Array.Empty<string>(),
+        });
+        Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(negVersionBytes));
+
+        var highVersionBytes = MessagePackSerializer.Serialize(new object?[]
+        {
+            0x8000_0000u, "ygg.dash", "Dash", Array.Empty<object>(), Array.Empty<string>(),
+        });
+        var decodedHighVersion = WidgetManifest.DecodePayload(highVersionBytes);
+        Assert.That(decodedHighVersion.ManifestVersion, Is.EqualTo(0x8000_0000u));
+        Assert.Throws<InvalidOperationException>(() => decodedHighVersion.Validate("ygg.dash", WidgetManifest.RecordKey));
+
+        // Invalid UTF-8 bytes inside display_name (0xff, 0xc3 0x28, overlong 0xc0 0xaf)
+        foreach (var badUtf8 in new[] { new byte[] { 0xff }, new byte[] { 0xc3, 0x28 }, new byte[] { 0xc0, 0xaf } })
+        {
+            var raw = new List<byte> { 0x95, 0x01, 0xa1, (byte)'p', (byte)(0xa0 | badUtf8.Length) };
+            raw.AddRange(badUtf8);
+            raw.AddRange(new byte[] { 0x90, 0x90 });
+            Assert.Throws<InvalidDataException>(() => WidgetManifest.DecodePayload(raw.ToArray()));
         }
     }
 }

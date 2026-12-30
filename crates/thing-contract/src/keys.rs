@@ -60,11 +60,11 @@ pub(crate) fn surface_key(provider: &ProviderId, label: &Segment) -> String {
     format!("thing:surface:{}.{}", provider.as_str(), label.as_str())
 }
 
-/// Inverse of [`surface_key`]: extracts the non-empty provider id from `thing:surface:<provider>.<label>`.
+/// Inverse of [`surface_key`]: extracts the non-empty, non-whitespace provider id from `thing:surface:<provider>.<label>`.
 pub fn provider_of_surface_key(key: &str) -> Option<&str> {
     let rest = key.strip_prefix("thing:surface:")?;
     let (provider, label) = rest.rsplit_once('.')?;
-    (!provider.is_empty() && !label.is_empty()).then_some(provider)
+    (!provider.trim().is_empty() && !label.trim().is_empty()).then_some(provider)
 }
 
 pub(crate) fn composition_key(publisher: &str, name: &Segment, version: Version) -> String {

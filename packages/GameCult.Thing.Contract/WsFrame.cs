@@ -452,7 +452,7 @@ public abstract class ThingWsFrame
         return buffer.WrittenSpan.ToArray();
     }
 
-    private static void WriteStrictMsgPackString(ref MessagePackWriter writer, string? value)
+    internal static void WriteStrictMsgPackString(ref MessagePackWriter writer, string? value)
     {
         if (value is null)
         {
@@ -568,19 +568,31 @@ public abstract class ThingWsFrame
         }
     }
 
-    private static string ReadRequiredMsgPackString(ref MessagePackReader reader, string fieldName)
+    private static string ReadRequiredMsgPackString(ref MessagePackReader reader, string fieldName) =>
+        ReadRequiredMsgPackString(
+            ref reader,
+            fieldName,
+            static message => new ThingWsFrameException(ThingWsFrameErrorKind.MalformedCatalog, $"malformed schema catalog: {message}"));
+
+    internal static string ReadRequiredMsgPackString(
+        ref MessagePackReader reader,
+        string fieldName,
+        Func<string, Exception> createException)
     {
-        var value = ReadOptionalMsgPackString(ref reader);
-        return value ?? throw new ThingWsFrameException(
-            ThingWsFrameErrorKind.MalformedCatalog,
-            $"malformed schema catalog: required string field '{fieldName}' was nil");
+        var value = ReadOptionalMsgPackString(ref reader, createException);
+        return value ?? throw createException($"required string field '{fieldName}' was nil");
     }
 
-    private static string? ReadOptionalMsgPackString(ref MessagePackReader reader)
+    private static string? ReadOptionalMsgPackString(ref MessagePackReader reader) =>
+        ReadOptionalMsgPackString(
+            ref reader,
+            static message => new ThingWsFrameException(ThingWsFrameErrorKind.MalformedCatalog, $"malformed schema catalog: {message}"));
+
+    private static string? ReadOptionalMsgPackString(ref MessagePackReader reader, Func<string, Exception> createException)
     {
         if (reader.TryReadNil()) return null;
         var sequence = reader.ReadStringSequence()
-            ?? throw new ThingWsFrameException(ThingWsFrameErrorKind.MalformedCatalog, "malformed schema catalog: expected string");
+            ?? throw createException("expected string");
         if (sequence.IsEmpty) return string.Empty;
         return sequence.IsSingleSegment
             ? Utf8Strict.GetString(sequence.FirstSpan)

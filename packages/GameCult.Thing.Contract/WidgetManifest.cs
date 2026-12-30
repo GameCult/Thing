@@ -1,8 +1,10 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Text;
 using GameCult.Thing.Contract.Authoring;
 using MessagePack;
 
@@ -126,12 +128,15 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
 {
     public const string SchemaName = "gamecult.thing.widget_manifest.v1";
     public const string RecordKey = "thing:widgets";
-    public const int CurrentVersion = 1;
+    public const uint CurrentVersion = 1u;
 
+    private const int ManifestSlotCount = 5;
+    private const int DescriptorSlotCount = 5;
+    private const int SpanSlotCount = 2;
     private const string SurfaceKeyPrefix = "thing:surface:";
 
     [Key(0)]
-    public int ManifestVersion { get; }
+    public uint ManifestVersion { get; }
 
     [Key(1)]
     public string ProviderId { get; }
@@ -157,7 +162,7 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
 
     [SerializationConstructor]
     public WidgetManifest(
-        int manifestVersion,
+        uint manifestVersion,
         string providerId,
         string displayName,
         ImmutableArray<WidgetDescriptor> widgets,
@@ -203,20 +208,17 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
 
     public WidgetManifest AddWidget(string id, string title, string surfaceKey, WidgetSpan span, int? order = null)
     {
-        if (string.IsNullOrEmpty(id))
+        if (string.IsNullOrWhiteSpace(id))
         {
-            throw new ArgumentException("Widget id must be non-empty.", nameof(id));
+            throw new ArgumentException("Widget id must be non-empty and non-whitespace.", nameof(id));
         }
 
-        if (string.IsNullOrEmpty(title))
+        if (string.IsNullOrWhiteSpace(title))
         {
-            throw new ArgumentException("Widget title must be non-empty.", nameof(title));
+            throw new ArgumentException("Widget title must be non-empty and non-whitespace.", nameof(title));
         }
 
-        if (string.IsNullOrEmpty(surfaceKey))
-        {
-            throw new ArgumentException("Widget surfaceKey must be non-empty.", nameof(surfaceKey));
-        }
+        EnsureOwnedSurfaceKey(surfaceKey, nameof(surfaceKey), "widget");
 
         if (span is null) throw new ArgumentNullException(nameof(span));
 
@@ -244,10 +246,7 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
 
     public WidgetManifest AllowModal(string surfaceKey)
     {
-        if (string.IsNullOrEmpty(surfaceKey))
-        {
-            throw new ArgumentException("Allowed modal surfaceKey must be non-empty.", nameof(surfaceKey));
-        }
+        EnsureOwnedSurfaceKey(surfaceKey, nameof(surfaceKey), "allowed modal");
 
         return new WidgetManifest(
             ManifestVersion,
@@ -270,12 +269,49 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
     }
 
     /// <summary>Encodes this manifest into canonical MessagePack array bytes matching Rust <c>WidgetManifest::encode_payload</c>.</summary>
-    public byte[] EncodePayload() =>
-        MessagePackSerializer.Serialize(this, MessagePackSerializerOptions.Standard);
+    public byte[] EncodePayload()
+    {
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(64, Widgets.Length * 48 + AllowedModalKeys.Length * 32));
+        var writer = new MessagePackWriter(buffer);
+        try
+        {
+            writer.WriteArrayHeader(ManifestSlotCount);
+            writer.Write(ManifestVersion);
+            ThingWsFrame.WriteStrictMsgPackString(ref writer, ProviderId);
+            ThingWsFrame.WriteStrictMsgPackString(ref writer, DisplayName);
+
+            writer.WriteArrayHeader(Widgets.Length);
+            foreach (var widget in Widgets)
+            {
+                writer.WriteArrayHeader(DescriptorSlotCount);
+                ThingWsFrame.WriteStrictMsgPackString(ref writer, widget.Id);
+                ThingWsFrame.WriteStrictMsgPackString(ref writer, widget.Title);
+                ThingWsFrame.WriteStrictMsgPackString(ref writer, widget.SurfaceKey);
+                writer.WriteArrayHeader(SpanSlotCount);
+                writer.Write(widget.Span.Cols);
+                writer.Write(widget.Span.Rows);
+                writer.Write(widget.Order);
+            }
+
+            writer.WriteArrayHeader(AllowedModalKeys.Length);
+            foreach (var modalKey in AllowedModalKeys)
+            {
+                ThingWsFrame.WriteStrictMsgPackString(ref writer, modalKey);
+            }
+
+            writer.Flush();
+            return buffer.WrittenSpan.ToArray();
+        }
+        catch (EncoderFallbackException ex)
+        {
+            throw new ThingWsFrameException(ThingWsFrameErrorKind.InvalidUtf8, "invalid UTF-8 in widget manifest", ex);
+        }
+    }
 
     /// <summary>
     /// Depth-checks and decodes a <see cref="WidgetManifest"/> from canonical MessagePack array bytes,
-    /// refusing empty, overly deep (&gt; 256 containers), malformed, or trailing-byte payloads.
+    /// refusing empty, overly deep (&gt; 256 containers), wrong-arity, invalid UTF-8, out-of-range span,
+    /// negative version, malformed, or trailing-byte payloads.
     /// </summary>
     public static WidgetManifest DecodePayload(ReadOnlySpan<byte> payload)
     {
@@ -290,8 +326,66 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             static message => new InvalidDataException($"Invalid widget manifest payload: {message}"));
 
         var owned = payload.ToArray();
-        var decoded = MessagePackSerializer.Deserialize<WidgetManifest>(owned, MessagePackSerializerOptions.Standard);
-        return decoded ?? throw new InvalidDataException("Widget manifest payload decoded to nil.");
+        try
+        {
+            var reader = new MessagePackReader(owned);
+            var manifestCount = ReadExactArrayHeader(ref reader, ManifestSlotCount, "widget manifest");
+
+            var manifestVersion = reader.ReadUInt32();
+            var providerId = ReadStrictString(ref reader, "provider_id");
+            var displayName = ReadStrictString(ref reader, "display_name");
+
+            var widgetCount = ReadBoundedArrayHeader(ref reader, owned.Length, "widgets");
+            var widgetsBuilder = ImmutableArray.CreateBuilder<WidgetDescriptor>(widgetCount);
+            for (var i = 0; i < widgetCount; i++)
+            {
+                ReadExactArrayHeader(ref reader, DescriptorSlotCount, $"widget[{i}]");
+                var id = ReadStrictString(ref reader, "id");
+                var title = ReadStrictString(ref reader, "title");
+                var surfaceKey = ReadStrictString(ref reader, "surface_key");
+
+                ReadExactArrayHeader(ref reader, SpanSlotCount, $"widget[{i}].span");
+                var cols = reader.ReadUInt16();
+                var rows = reader.ReadUInt16();
+                var span = new WidgetSpan(cols, rows);
+                var order = reader.ReadInt32();
+                widgetsBuilder.Add(new WidgetDescriptor(id, title, surfaceKey, span, order));
+            }
+
+            var modalCount = ReadBoundedArrayHeader(ref reader, owned.Length, "allowed_modal_keys");
+            var modalsBuilder = ImmutableArray.CreateBuilder<string>(modalCount);
+            for (var i = 0; i < modalCount; i++)
+            {
+                modalsBuilder.Add(ReadStrictString(ref reader, $"allowed_modal_keys[{i}]"));
+            }
+
+            if (reader.Consumed != owned.Length)
+            {
+                throw new InvalidDataException(
+                    $"Invalid widget manifest payload: {owned.Length - reader.Consumed} trailing bytes.");
+            }
+
+            _ = manifestCount;
+            return new WidgetManifest(
+                manifestVersion,
+                providerId,
+                displayName,
+                widgetsBuilder.MoveToImmutable(),
+                modalsBuilder.MoveToImmutable());
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is MessagePackSerializationException
+            or EndOfStreamException
+            or InvalidOperationException
+            or OverflowException
+            or DecoderFallbackException
+            or ArgumentException)
+        {
+            throw new InvalidDataException($"Invalid widget manifest payload: {ex.Message}", ex);
+        }
     }
 
     /// <summary>Returns the 5-row schema catalog matching Rust <c>wire::schema_members::&lt;WidgetManifest&gt;()</c>.</summary>
@@ -340,15 +434,15 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             return false;
         }
 
-        if (string.IsNullOrEmpty(ProviderId) || !string.Equals(ProviderId, frameProviderId, StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(ProviderId) || !string.Equals(ProviderId, frameProviderId, StringComparison.Ordinal))
         {
             error = $"Widget manifest provider_id '{ProviderId}' does not match frame provider_id '{frameProviderId}'.";
             return false;
         }
 
-        if (string.IsNullOrEmpty(DisplayName))
+        if (string.IsNullOrWhiteSpace(DisplayName))
         {
-            error = "Widget manifest display_name must be non-empty.";
+            error = "Widget manifest display_name must be non-empty and non-whitespace.";
             return false;
         }
 
@@ -357,9 +451,9 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
         for (var i = 0; i < Widgets.Length; i++)
         {
             var widget = Widgets[i];
-            if (string.IsNullOrEmpty(widget.Id))
+            if (string.IsNullOrWhiteSpace(widget.Id))
             {
-                error = $"Widget[{i}] id must be non-empty.";
+                error = $"Widget[{i}] id must be non-empty and non-whitespace.";
                 return false;
             }
 
@@ -369,15 +463,15 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
                 return false;
             }
 
-            if (string.IsNullOrEmpty(widget.Title))
+            if (string.IsNullOrWhiteSpace(widget.Title))
             {
-                error = $"Widget[{i}] ('{widget.Id}') title must be non-empty.";
+                error = $"Widget[{i}] ('{widget.Id}') title must be non-empty and non-whitespace.";
                 return false;
             }
 
-            if (string.IsNullOrEmpty(widget.SurfaceKey))
+            if (string.IsNullOrWhiteSpace(widget.SurfaceKey))
             {
-                error = $"Widget[{i}] ('{widget.Id}') surface_key must be non-empty.";
+                error = $"Widget[{i}] ('{widget.Id}') surface_key must be non-empty and non-whitespace.";
                 return false;
             }
 
@@ -405,15 +499,21 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
         for (var i = 0; i < AllowedModalKeys.Length; i++)
         {
             var key = AllowedModalKeys[i];
-            if (string.IsNullOrEmpty(key))
+            if (string.IsNullOrWhiteSpace(key))
             {
-                error = $"AllowedModalKeys[{i}] must be non-empty.";
+                error = $"AllowedModalKeys[{i}] must be non-empty and non-whitespace.";
                 return false;
             }
 
             if (!seenModalKeys.Add(key))
             {
                 error = $"Duplicate allowed modal key '{key}'.";
+                return false;
+            }
+
+            if (seenSurfaceKeys.Contains(key))
+            {
+                error = $"Surface key '{key}' cannot appear in both widgets and allowed_modal_keys.";
                 return false;
             }
 
@@ -442,7 +542,14 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             return null;
         }
 
-        return rest.Substring(0, lastDot);
+        var provider = rest.Substring(0, lastDot);
+        var label = rest.Substring(lastDot + 1);
+        if (string.IsNullOrWhiteSpace(provider) || string.IsNullOrWhiteSpace(label))
+        {
+            return null;
+        }
+
+        return provider;
     }
 
     public bool Equals(WidgetManifest? other)
@@ -483,4 +590,65 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
         foreach (var key in AllowedModalKeys) hash.Add(key, StringComparer.Ordinal);
         return hash.ToHashCode();
     }
+
+    private void EnsureOwnedSurfaceKey(string surfaceKey, string paramName, string context)
+    {
+        if (string.IsNullOrWhiteSpace(ProviderId))
+        {
+            throw new InvalidOperationException("Widget manifest provider_id must be non-empty and non-whitespace.");
+        }
+
+        if (string.IsNullOrWhiteSpace(surfaceKey))
+        {
+            throw new ArgumentException($"Allowed/widget {context} surfaceKey must be non-empty and non-whitespace.", paramName);
+        }
+
+        if (!string.Equals(ProviderOfSurfaceKey(surfaceKey), ProviderId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Surface key '{surfaceKey}' for {context} is not owned by provider '{ProviderId}'.",
+                paramName);
+        }
+    }
+
+    private static int ReadExactArrayHeader(ref MessagePackReader reader, int expectedLength, string context)
+    {
+        if (reader.NextMessagePackType != MessagePackType.Array)
+        {
+            throw new InvalidDataException($"Invalid widget manifest payload: {context} is not a MessagePack array.");
+        }
+
+        var count = reader.ReadArrayHeader();
+        if (count != expectedLength)
+        {
+            throw new InvalidDataException(
+                $"Invalid widget manifest payload: expected {expectedLength} {context} slots, got {count}.");
+        }
+
+        return count;
+    }
+
+    private static int ReadBoundedArrayHeader(ref MessagePackReader reader, int totalLength, string context)
+    {
+        if (reader.NextMessagePackType != MessagePackType.Array)
+        {
+            throw new InvalidDataException($"Invalid widget manifest payload: {context} is not a MessagePack array.");
+        }
+
+        var count = reader.ReadArrayHeader();
+        var remaining = totalLength - reader.Consumed;
+        if (count < 0 || count > remaining)
+        {
+            throw new InvalidDataException(
+                $"Invalid widget manifest payload: {context} array length {count} exceeds remaining bytes.");
+        }
+
+        return count;
+    }
+
+    private static string ReadStrictString(ref MessagePackReader reader, string fieldName) =>
+        ThingWsFrame.ReadRequiredMsgPackString(
+            ref reader,
+            fieldName,
+            static message => new InvalidDataException($"Invalid widget manifest payload: {message}"));
 }

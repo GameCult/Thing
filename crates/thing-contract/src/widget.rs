@@ -3,9 +3,11 @@
 //! `0x03 AdmitState` at canonical record key `"thing:widgets"`.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::io::Cursor;
 
 use cultcache_rs::{CultSlots, DatabaseEntry, check_payload_depth};
+use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
 
 use crate::authoring::ProviderSurface;
 use crate::keys::provider_of_surface_key;
@@ -88,6 +90,21 @@ pub struct WidgetManifest {
     pub allowed_modal_keys: Vec<String>,
 }
 
+fn check_surface_owner(surface_key: &str, provider_id: &str, context: &str) -> Result<(), String> {
+    if provider_id.trim().is_empty() {
+        return Err("widget manifest provider_id must be non-empty and non-whitespace".to_string());
+    }
+    if surface_key.trim().is_empty() {
+        return Err(format!("{context} surface_key must be non-empty and non-whitespace"));
+    }
+    if provider_of_surface_key(surface_key) != Some(provider_id) {
+        return Err(format!(
+            "{context} surface_key {surface_key:?} is not owned by provider {provider_id:?}"
+        ));
+    }
+    Ok(())
+}
+
 impl WidgetManifest {
     pub fn new(provider_id: impl Into<String>, display_name: impl Into<String>) -> Self {
         Self {
@@ -110,15 +127,13 @@ impl WidgetManifest {
         let id = id.into();
         let title = title.into();
         let surface_key = surface_key.into();
-        if id.is_empty() {
-            return Err("widget id must be non-empty".to_string());
+        if id.trim().is_empty() {
+            return Err("widget id must be non-empty and non-whitespace".to_string());
         }
-        if title.is_empty() {
-            return Err("widget title must be non-empty".to_string());
+        if title.trim().is_empty() {
+            return Err("widget title must be non-empty and non-whitespace".to_string());
         }
-        if surface_key.is_empty() {
-            return Err("widget surface_key must be non-empty".to_string());
-        }
+        check_surface_owner(&surface_key, &self.provider_id, "widget")?;
         let span = WidgetSpan::new(span.cols, span.rows)?;
         let resolved_order = match order.into() {
             Some(explicit) => explicit,
@@ -149,9 +164,7 @@ impl WidgetManifest {
 
     pub fn allow_modal(mut self, surface_key: impl Into<String>) -> Result<Self, String> {
         let surface_key = surface_key.into();
-        if surface_key.is_empty() {
-            return Err("allowed modal surface_key must be non-empty".to_string());
-        }
+        check_surface_owner(&surface_key, &self.provider_id, "allowed modal")?;
         self.allowed_modal_keys.push(surface_key);
         Ok(self)
     }
@@ -188,16 +201,200 @@ impl WidgetManifest {
     }
 }
 
+struct StrictSpanSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictSpanSeed {
+    type Value = WidgetSpan;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictSpanVisitor;
+
+        impl<'de> Visitor<'de> for StrictSpanVisitor {
+            type Value = WidgetSpan;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 2-element [cols, rows] WidgetSpan array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let cols: u16 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let rows: u16 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(3, &self));
+                }
+                WidgetSpan::new(cols, rows).map_err(de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_seq(StrictSpanVisitor)
+    }
+}
+
+struct StrictDescriptorSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictDescriptorSeed {
+    type Value = WidgetDescriptor;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictDescriptorVisitor;
+
+        impl<'de> Visitor<'de> for StrictDescriptorVisitor {
+            type Value = WidgetDescriptor;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 5-element WidgetDescriptor array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let id: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let title: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let surface_key: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                let span: WidgetSpan = seq
+                    .next_element_seed(StrictSpanSeed)?
+                    .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                let order: i32 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(6, &self));
+                }
+                Ok(WidgetDescriptor {
+                    id,
+                    title,
+                    surface_key,
+                    span,
+                    order,
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(StrictDescriptorVisitor)
+    }
+}
+
+struct StrictDescriptorVecSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictDescriptorVecSeed {
+    type Value = Vec<WidgetDescriptor>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictDescriptorVecVisitor;
+
+        impl<'de> Visitor<'de> for StrictDescriptorVecVisitor {
+            type Value = Vec<WidgetDescriptor>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an array of WidgetDescriptor")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut widgets = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(256));
+                while let Some(descriptor) = seq.next_element_seed(StrictDescriptorSeed)? {
+                    widgets.push(descriptor);
+                }
+                Ok(widgets)
+            }
+        }
+
+        deserializer.deserialize_seq(StrictDescriptorVecVisitor)
+    }
+}
+
+struct StrictManifestSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictManifestSeed {
+    type Value = WidgetManifest;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictManifestVisitor;
+
+        impl<'de> Visitor<'de> for StrictManifestVisitor {
+            type Value = WidgetManifest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 5-element WidgetManifest array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let manifest_version: u32 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let provider_id: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let display_name: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                let widgets: Vec<WidgetDescriptor> = seq
+                    .next_element_seed(StrictDescriptorVecSeed)?
+                    .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                let allowed_modal_keys: Vec<String> = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(6, &self));
+                }
+                Ok(WidgetManifest {
+                    manifest_version,
+                    provider_id,
+                    display_name,
+                    widgets,
+                    allowed_modal_keys,
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(StrictManifestVisitor)
+    }
+}
+
 /// Depth-check and decode a [`WidgetManifest`] from canonical MessagePack array bytes,
-/// refusing empty, overly deep (> 256 containers), malformed, or trailing-byte payloads.
+/// refusing empty, overly deep (> 256 containers), wrong-arity, out-of-range span,
+/// malformed, or trailing-byte payloads.
 pub fn decode_widget_manifest(payload: &[u8]) -> Result<WidgetManifest, String> {
     if payload.is_empty() {
         return Err("widget manifest payload is empty".to_string());
     }
     check_payload_depth(payload).map_err(|e| format!("depth refused: {e}"))?;
     let mut cursor = Cursor::new(payload);
-    let manifest: WidgetManifest =
-        rmp_serde::from_read(&mut cursor).map_err(|e| format!("failed to decode widget manifest: {e}"))?;
+    let mut de = rmp_serde::Deserializer::new(&mut cursor);
+    let manifest = StrictManifestSeed
+        .deserialize(&mut de)
+        .map_err(|e| format!("failed to decode widget manifest: {e}"))?;
     let consumed = cursor.position() as usize;
     if consumed != payload.len() {
         return Err(format!(
@@ -225,30 +422,36 @@ pub fn validate_widget_manifest(
             "invalid widget manifest record key {record_key:?}, expected {WIDGET_MANIFEST_KEY:?}"
         ));
     }
-    if manifest.provider_id.is_empty() || manifest.provider_id != frame_provider_id {
+    if manifest.provider_id.trim().is_empty() || manifest.provider_id != frame_provider_id {
         return Err(format!(
             "widget manifest provider_id {:?} does not match frame provider_id {:?}",
             manifest.provider_id, frame_provider_id
         ));
     }
-    if manifest.display_name.is_empty() {
-        return Err("widget manifest display_name must be non-empty".to_string());
+    if manifest.display_name.trim().is_empty() {
+        return Err("widget manifest display_name must be non-empty and non-whitespace".to_string());
     }
 
     let mut seen_ids = HashSet::with_capacity(manifest.widgets.len());
     let mut seen_surface_keys = HashSet::with_capacity(manifest.widgets.len());
     for (idx, widget) in manifest.widgets.iter().enumerate() {
-        if widget.id.is_empty() {
-            return Err(format!("widget[{idx}] id must be non-empty"));
+        if widget.id.trim().is_empty() {
+            return Err(format!("widget[{idx}] id must be non-empty and non-whitespace"));
         }
         if !seen_ids.insert(widget.id.as_str()) {
             return Err(format!("duplicate widget id {:?}", widget.id));
         }
-        if widget.title.is_empty() {
-            return Err(format!("widget[{idx}] ({:?}) title must be non-empty", widget.id));
+        if widget.title.trim().is_empty() {
+            return Err(format!(
+                "widget[{idx}] ({:?}) title must be non-empty and non-whitespace",
+                widget.id
+            ));
         }
-        if widget.surface_key.is_empty() {
-            return Err(format!("widget[{idx}] ({:?}) surface_key must be non-empty", widget.id));
+        if widget.surface_key.trim().is_empty() {
+            return Err(format!(
+                "widget[{idx}] ({:?}) surface_key must be non-empty and non-whitespace",
+                widget.id
+            ));
         }
         if !seen_surface_keys.insert(widget.surface_key.as_str()) {
             return Err(format!("duplicate widget surface_key {:?}", widget.surface_key));
@@ -265,11 +468,17 @@ pub fn validate_widget_manifest(
 
     let mut seen_modal_keys = HashSet::with_capacity(manifest.allowed_modal_keys.len());
     for (idx, key) in manifest.allowed_modal_keys.iter().enumerate() {
-        if key.is_empty() {
-            return Err(format!("allowed_modal_keys[{idx}] must be non-empty"));
+        if key.trim().is_empty() {
+            return Err(format!("allowed_modal_keys[{idx}] must be non-empty and non-whitespace"));
         }
         if !seen_modal_keys.insert(key.as_str()) {
             return Err(format!("duplicate allowed modal key {:?}", key));
+        }
+        if seen_surface_keys.contains(key.as_str()) {
+            return Err(format!(
+                "surface_key {:?} cannot appear in both widgets and allowed_modal_keys",
+                key
+            ));
         }
         if provider_of_surface_key(key) != Some(frame_provider_id) {
             return Err(format!(
@@ -484,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn span_and_builder_reject_invalid_inputs() {
+    fn span_and_builder_reject_invalid_whitespace_and_foreign_surfaces() {
         assert!(WidgetSpan::new(0, 1).is_err());
         assert!(WidgetSpan::new(7, 1).is_err());
         assert!(WidgetSpan::new(1, 0).is_err());
@@ -495,23 +704,62 @@ mod tests {
             }
         }
 
+        // Empty and whitespace-only fields
+        for blank in ["", " ", "\t\n"] {
+            assert!(WidgetManifest::new("p", "P")
+                .add_widget(blank, "Title", "thing:surface:p.a", WidgetSpan::S1X1, 0)
+                .is_err());
+            assert!(WidgetManifest::new("p", "P")
+                .add_widget("a", blank, "thing:surface:p.a", WidgetSpan::S1X1, 0)
+                .is_err());
+            assert!(WidgetManifest::new("p", "P")
+                .add_widget("a", "Title", blank, WidgetSpan::S1X1, 0)
+                .is_err());
+            assert!(WidgetManifest::new("p", "P").allow_modal(blank).is_err());
+            assert!(WidgetManifest::new(blank, "P")
+                .add_widget("a", "Title", "thing:surface:p.a", WidgetSpan::S1X1, 0)
+                .is_err());
+        }
+
+        // Whitespace surface_key provider/label segments
         assert!(WidgetManifest::new("p", "P")
-            .add_widget("", "Title", "thing:surface:p.a", WidgetSpan::S1X1, 0)
+            .add_widget("a", "Title", "thing:surface:p.   ", WidgetSpan::S1X1, 0)
             .is_err());
-        assert!(WidgetManifest::new("p", "P")
-            .add_widget("a", "", "thing:surface:p.a", WidgetSpan::S1X1, 0)
+        assert!(WidgetManifest::new(" ", "P")
+            .add_widget("a", "Title", "thing:surface: .a", WidgetSpan::S1X1, 0)
             .is_err());
-        assert!(WidgetManifest::new("p", "P")
-            .add_widget("a", "Title", "", WidgetSpan::S1X1, 0)
-            .is_err());
+
+        // Out-of-range span
         assert!(WidgetManifest::new("p", "P")
             .add_widget("a", "Title", "thing:surface:p.a", WidgetSpan { cols: 0, rows: 1 }, 0)
             .is_err());
-        assert!(WidgetManifest::new("p", "P").allow_modal("").is_err());
+
+        // Foreign provider fails fast at builder time
+        let foreign_surface = ProviderSurface::<()>::build(
+            ProviderId::new("evil.other"),
+            Segment::new("card").unwrap(),
+            Version::new(1).unwrap(),
+            "Evil",
+            |ui| {
+                ui.text("evil");
+            },
+        );
+        assert!(WidgetManifest::new("ygg.dash", "Ygg")
+            .add_card("c", "C", WidgetSpan::S1X1, &foreign_surface)
+            .is_err());
+        assert!(WidgetManifest::new("ygg.dash", "Ygg")
+            .add_widget("c", "C", "thing:surface:evil.other.card", WidgetSpan::S1X1, 0)
+            .is_err());
+        assert!(WidgetManifest::new("ygg.dash", "Ygg")
+            .allow_modal_surface(&foreign_surface)
+            .is_err());
+        assert!(WidgetManifest::new("ygg.dash", "Ygg")
+            .allow_modal("thing:surface:evil.other.modal")
+            .is_err());
     }
 
     #[test]
-    fn validate_rejects_every_tampered_or_spoofed_manifest() {
+    fn validate_rejects_every_tampered_whitespace_overlapping_or_spoofed_manifest() {
         let base = canonical_manifest();
 
         // 1. Wrong version
@@ -522,16 +770,20 @@ mod tests {
         // 2. Wrong record key
         assert!(validate_widget_manifest("ygg.dash", "thing:other", &base).is_err());
 
-        // 3. Mismatched or empty provider_id
+        // 3. Mismatched, empty, or whitespace-only provider_id
         assert!(validate_widget_manifest("other.provider", WIDGET_MANIFEST_KEY, &base).is_err());
-        let mut empty_prov = base.clone();
-        empty_prov.provider_id.clear();
-        assert!(validate_widget_manifest("", WIDGET_MANIFEST_KEY, &empty_prov).is_err());
+        for blank in ["", "   "] {
+            let mut empty_prov = base.clone();
+            empty_prov.provider_id = blank.to_string();
+            assert!(validate_widget_manifest(blank, WIDGET_MANIFEST_KEY, &empty_prov).is_err());
+        }
 
-        // 4. Empty display_name
-        let mut empty_name = base.clone();
-        empty_name.display_name.clear();
-        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_name).is_err());
+        // 4. Empty or whitespace-only display_name
+        for blank in ["", " \t "] {
+            let mut empty_name = base.clone();
+            empty_name.display_name = blank.to_string();
+            assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_name).is_err());
+        }
 
         // 5a. cols = 0 / 7, rows = 0 / 7
         for bad_span in [
@@ -545,24 +797,30 @@ mod tests {
             assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &m).is_err());
         }
 
-        // 5b. Empty or duplicate widget id
-        let mut empty_id = base.clone();
-        empty_id.widgets[0].id.clear();
-        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_id).is_err());
+        // 5b. Empty, whitespace, or duplicate widget id
+        for blank in ["", "   "] {
+            let mut bad_id = base.clone();
+            bad_id.widgets[0].id = blank.to_string();
+            assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &bad_id).is_err());
+        }
 
         let mut dup_id = base.clone();
         dup_id.widgets[1].id = "traffic".to_string();
         assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &dup_id).is_err());
 
-        // 5c. Empty widget title
-        let mut empty_title = base.clone();
-        empty_title.widgets[0].title.clear();
-        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_title).is_err());
+        // 5c. Empty or whitespace widget title
+        for blank in ["", "  "] {
+            let mut bad_title = base.clone();
+            bad_title.widgets[0].title = blank.to_string();
+            assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &bad_title).is_err());
+        }
 
-        // 5d. Empty or duplicate widget surface_key
-        let mut empty_skey = base.clone();
-        empty_skey.widgets[0].surface_key.clear();
-        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_skey).is_err());
+        // 5d. Empty, whitespace, or duplicate widget surface_key
+        for blank in ["", "  ", "thing:surface:ygg.dash.  "] {
+            let mut bad_skey = base.clone();
+            bad_skey.widgets[0].surface_key = blank.to_string();
+            assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &bad_skey).is_err());
+        }
 
         let mut dup_skey = base.clone();
         dup_skey.widgets[1].surface_key = "thing:surface:ygg.dash.traffic".to_string();
@@ -577,7 +835,7 @@ mod tests {
         bad_prefix.widgets[0].surface_key = "thing:composition:ygg.dash.c.v1".to_string();
         assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &bad_prefix).is_err());
 
-        // 6. Spoofed / empty / duplicate allowed_modal_keys
+        // 6. Spoofed / empty / whitespace / duplicate / overlapping allowed_modal_keys
         let mut spoofed_modal = base.clone();
         spoofed_modal.allowed_modal_keys[0] = "thing:surface:evil.dash.inspector".to_string();
         assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &spoofed_modal).is_err());
@@ -586,13 +844,19 @@ mod tests {
         dup_modal.allowed_modal_keys.push("thing:surface:ygg.dash.inspector".to_string());
         assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &dup_modal).is_err());
 
-        let mut empty_modal = base.clone();
-        empty_modal.allowed_modal_keys.push(String::new());
-        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &empty_modal).is_err());
+        for blank in ["", "   ", "thing:surface:ygg.dash. "] {
+            let mut bad_modal = base.clone();
+            bad_modal.allowed_modal_keys.push(blank.to_string());
+            assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &bad_modal).is_err());
+        }
+
+        let mut overlap_modal = base.clone();
+        overlap_modal.allowed_modal_keys.push("thing:surface:ygg.dash.traffic".to_string());
+        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &overlap_modal).is_err());
     }
 
     #[test]
-    fn decode_rejects_empty_trailing_bytes_and_excessive_depth() {
+    fn decode_rejects_empty_trailing_depth_bad_utf8_wrong_arity_and_bad_spans() {
         assert!(decode_widget_manifest(&[]).is_err());
 
         let mut payload = canonical_manifest().encode_payload().unwrap();
@@ -603,5 +867,99 @@ mod tests {
         let deep = vec![0x91u8; 300];
         let deep_err = decode_widget_manifest(&deep).unwrap_err();
         assert!(deep_err.contains("depth"), "unexpected error: {deep_err}");
+
+        // 6-element manifest (extra slot)
+        let extra_manifest = rmp_serde::to_vec(&(
+            1u32,
+            "ygg.dash",
+            "Dash",
+            Vec::<WidgetDescriptor>::new(),
+            Vec::<String>::new(),
+            "extra",
+        ))
+        .unwrap();
+        assert!(decode_widget_manifest(&extra_manifest).is_err());
+
+        // 4-element manifest (missing slot)
+        let short_manifest = rmp_serde::to_vec(&(1u32, "ygg.dash", "Dash", Vec::<WidgetDescriptor>::new())).unwrap();
+        assert!(decode_widget_manifest(&short_manifest).is_err());
+
+        // 6-element descriptor (extra slot)
+        let extra_desc = rmp_serde::to_vec(&(
+            1u32,
+            "ygg.dash",
+            "Dash",
+            vec![("w", "W", "thing:surface:ygg.dash.w", (1u16, 1u16), 0i32, "extra")],
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        assert!(decode_widget_manifest(&extra_desc).is_err());
+
+        // 4-element descriptor (missing slot)
+        let short_desc = rmp_serde::to_vec(&(
+            1u32,
+            "ygg.dash",
+            "Dash",
+            vec![("w", "W", "thing:surface:ygg.dash.w", (1u16, 1u16))],
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        assert!(decode_widget_manifest(&short_desc).is_err());
+
+        // 3-element span (extra slot)
+        let extra_span = rmp_serde::to_vec(&(
+            1u32,
+            "ygg.dash",
+            "Dash",
+            vec![("w", "W", "thing:surface:ygg.dash.w", (1u16, 1u16, 1u16), 0i32)],
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        assert!(decode_widget_manifest(&extra_span).is_err());
+
+        // Out-of-range span (cols = 0 / 7, rows = 0 / 7) refused at decode door
+        for (cols, rows) in [(0u16, 1u16), (7, 1), (1, 0), (1, 7)] {
+            let bad_span = rmp_serde::to_vec(&(
+                1u32,
+                "ygg.dash",
+                "Dash",
+                vec![("w", "W", "thing:surface:ygg.dash.w", (cols, rows), 0i32)],
+                Vec::<String>::new(),
+            ))
+            .unwrap();
+            assert!(decode_widget_manifest(&bad_span).is_err());
+        }
+
+        // u32 ManifestVersion: -1 rejected at decode, 0x80000000 decoded cleanly and rejected by validate
+        let neg_ver = rmp_serde::to_vec(&(
+            -1i32,
+            "ygg.dash",
+            "Dash",
+            Vec::<WidgetDescriptor>::new(),
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        assert!(decode_widget_manifest(&neg_ver).is_err());
+
+        let high_ver = rmp_serde::to_vec(&(
+            0x8000_0000u32,
+            "ygg.dash",
+            "Dash",
+            Vec::<WidgetDescriptor>::new(),
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        let decoded_high = decode_widget_manifest(&high_ver).unwrap();
+        assert_eq!(decoded_high.manifest_version, 0x8000_0000u32);
+        assert!(validate_widget_manifest("ygg.dash", WIDGET_MANIFEST_KEY, &decoded_high).is_err());
+
+        // Invalid UTF-8 bytes inside display_name (0xff, 0xc3 0x28, overlong 0xc0 0xaf)
+        for bad_utf8 in [&[0xff][..], &[0xc3, 0x28][..], &[0xc0, 0xaf][..]] {
+            let mut raw = vec![0x95, 0x01, 0xa1, b'p'];
+            raw.push(0xa0 | (bad_utf8.len() as u8));
+            raw.extend_from_slice(bad_utf8);
+            raw.extend_from_slice(&[0x90, 0x90]);
+            assert!(decode_widget_manifest(&raw).is_err());
+        }
     }
 }
