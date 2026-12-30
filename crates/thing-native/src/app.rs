@@ -365,10 +365,13 @@ mod win_shell {
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
     use windows::Win32::UI::Shell::{SHStrDupW, SetCurrentProcessExplicitAppUserModelID};
+    #[cfg(target_pointer_width = "64")]
+    use windows::Win32::UI::WindowsAndMessaging::SetClassLongPtrW;
+    #[cfg(target_pointer_width = "32")]
+    use windows::Win32::UI::WindowsAndMessaging::SetClassLongW;
     use windows::Win32::UI::WindowsAndMessaging::{
         GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
-        LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, SetClassLongPtrW,
-        WM_SETICON,
+        LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
     };
     use windows::core::{HSTRING, PCWSTR};
 
@@ -402,6 +405,7 @@ mod win_shell {
         hwnd_raw: *mut c_void,
         app_id: &str,
         title: &str,
+        use_pe_icon: bool,
     ) {
         let hwnd = HWND(hwnd_raw);
         let exe_path = match std::env::current_exe() {
@@ -415,7 +419,7 @@ mod win_shell {
         };
         let exe_str = exe_path.to_string_lossy();
         let relaunch_cmd = format!("\"{exe_str}\"");
-        let relaunch_icon = format!("{exe_str},0");
+        let relaunch_icon = use_pe_icon.then(|| format!("{exe_str},-1"));
 
         let store: IPropertyStore = match unsafe { SHGetPropertyStoreForWindow(hwnd) } {
             Ok(s) => s,
@@ -425,7 +429,7 @@ mod win_shell {
             }
         };
 
-        let props: [(&str, &PROPERTYKEY, &str); 4] = [
+        let mut props: Vec<(&str, &PROPERTYKEY, &str)> = vec![
             ("PKEY_AppUserModel_ID", &PKEY_AppUserModel_ID, app_id),
             (
                 "PKEY_AppUserModel_RelaunchCommand",
@@ -437,12 +441,14 @@ mod win_shell {
                 &PKEY_AppUserModel_RelaunchDisplayNameResource,
                 title,
             ),
-            (
+        ];
+        if let Some(ref icon) = relaunch_icon {
+            props.push((
                 "PKEY_AppUserModel_RelaunchIconResource",
                 &PKEY_AppUserModel_RelaunchIconResource,
-                &relaunch_icon,
-            ),
-        ];
+                icon,
+            ));
+        }
 
         for (name, key, value) in props {
             match propvar_from_str(value) {
@@ -459,9 +465,44 @@ mod win_shell {
 
         match unsafe { store.Commit() } {
             Ok(()) => log::info!(
-                "window AppUserModel properties committed (id={app_id}, relaunch={relaunch_cmd}, icon={relaunch_icon})"
+                "window AppUserModel properties committed (id={app_id}, relaunch={relaunch_cmd}, icon={})",
+                relaunch_icon.as_deref().unwrap_or("<none>")
             ),
             Err(err) => log::warn!("IPropertyStore::Commit failed: {err}"),
+        }
+    }
+
+    pub fn clear_window_app_user_model_properties(hwnd_raw: *mut c_void) {
+        let hwnd = HWND(hwnd_raw);
+        let store: IPropertyStore = match unsafe { SHGetPropertyStoreForWindow(hwnd) } {
+            Ok(s) => s,
+            Err(err) => {
+                log::warn!("SHGetPropertyStoreForWindow failed on exit: {err}");
+                return;
+            }
+        };
+        let empty = PROPVARIANT::default();
+        for (name, key) in [
+            ("PKEY_AppUserModel_ID", &PKEY_AppUserModel_ID),
+            (
+                "PKEY_AppUserModel_RelaunchCommand",
+                &PKEY_AppUserModel_RelaunchCommand,
+            ),
+            (
+                "PKEY_AppUserModel_RelaunchDisplayNameResource",
+                &PKEY_AppUserModel_RelaunchDisplayNameResource,
+            ),
+            (
+                "PKEY_AppUserModel_RelaunchIconResource",
+                &PKEY_AppUserModel_RelaunchIconResource,
+            ),
+        ] {
+            if let Err(err) = unsafe { store.SetValue(key, &empty) } {
+                log::warn!("IPropertyStore::SetValue({name}, VT_EMPTY) failed on exit: {err}");
+            }
+        }
+        if let Err(err) = unsafe { store.Commit() } {
+            log::warn!("IPropertyStore::Commit failed on exit: {err}");
         }
     }
 
@@ -496,7 +537,10 @@ mod win_shell {
                             Some(WPARAM(icon_kind as usize)),
                             Some(LPARAM(icon_ptr)),
                         );
+                        #[cfg(target_pointer_width = "64")]
                         let _ = SetClassLongPtrW(hwnd, class_idx, icon_ptr);
+                        #[cfg(target_pointer_width = "32")]
+                        let _ = SetClassLongW(hwnd, class_idx, icon_ptr as i32);
                     }
                 }
                 Ok(_) => log::warn!("LoadImageW({label}) returned invalid handle"),
@@ -892,6 +936,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         #[cfg(target_os = "windows")]
         {
             attrs = attrs
+                .with_visible(false)
                 .with_taskbar_icon(taskbar_icon)
                 .with_skip_taskbar(self.opts.skip_taskbar)
                 .with_no_redirection_bitmap(transparent);
@@ -919,7 +964,12 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         #[cfg(target_os = "windows")]
         if let Some(raw) = hwnd_raw {
             if let Some(ref app_id) = self.opts.app_id {
-                win_shell::apply_window_app_user_model_properties(raw, app_id, &self.opts.title);
+                win_shell::apply_window_app_user_model_properties(
+                    raw,
+                    app_id,
+                    &self.opts.title,
+                    self.opts.use_ansuz_icon,
+                );
             }
             if self.opts.use_ansuz_icon {
                 win_shell::apply_window_and_class_icons(raw);
@@ -983,6 +1033,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             event_loop.exit();
             return;
         }
+
+        #[cfg(target_os = "windows")]
+        window.set_visible(true);
 
         self.dirty = true;
     }
@@ -1352,6 +1405,16 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "windows")]
+        if self.opts.app_id.is_some()
+            && let Some(window) = &self.window
+            && let Ok(wh) = window.window_handle()
+            && let RawWindowHandle::Win32(h) = wh.as_raw()
+        {
+            win_shell::clear_window_app_user_model_properties(
+                h.hwnd.get() as *mut std::ffi::c_void,
+            );
+        }
         self.gpu = None;
         #[cfg(target_os = "windows")]
         {

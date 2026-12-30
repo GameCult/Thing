@@ -4,8 +4,11 @@ fn main() {
         #[cfg(target_os = "windows")]
         {
             let mut res = winresource::WindowsResource::new();
-            res.set_icon("../../Resources/Icons/ansuz.ico");
-            res.compile().expect("failed to compile Windows PE icon resource");
+            res.set("FileDescription", "Ansuz")
+                .set("ProductName", "Ansuz")
+                .set_icon("../../Resources/Icons/ansuz.ico")
+                .compile_for("ansuz")
+                .expect("failed to compile Windows PE icon resource");
         }
     }
 }
