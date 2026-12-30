@@ -120,7 +120,6 @@ fn the_v2_store_csharp_wrote_opens_to_five_records_that_re_encode_to_the_goldens
 }
 
 #[test]
-#[ignore = "written-by-ts-v2.cc lags pending TS regeneration (packages/thing-contract/node_modules absent on Starfire)"]
 fn the_v2_store_typescript_wrote_opens_to_five_records_that_re_encode_to_the_goldens() {
     open_foreign_v2("written-by-ts-v2.cc");
 }

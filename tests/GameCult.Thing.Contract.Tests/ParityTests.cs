@@ -61,7 +61,6 @@ public sealed class ParityTests
     }
 
     [Test]
-    [Ignore("written-by-ts-v2.cc lags pending TS regeneration (packages/thing-contract/node_modules absent on Starfire)")]
     public void TheStoreTypeScriptWroteOpensToFiveRecordsThatReEncodeToTheGoldens()
     {
         using var cache = OpenCopy(ParityPath("written-by-ts-v2.cc"), out var scratch);
