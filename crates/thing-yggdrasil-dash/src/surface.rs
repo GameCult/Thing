@@ -954,7 +954,7 @@ fn build_card_header(
     header_pill: impl FnOnce(&mut Ui<'_, DashCtx>),
     header_actions: impl FnOnce(&mut Ui<'_, DashCtx>),
 ) {
-    let (title_token, weight) = if span.cols() == 1 {
+    let (title_token, weight) = if span.cols() == 1 || id.title().len() > 16 {
         (TextToken::Body, 700.0)
     } else {
         (TextToken::Title, 650.0)
@@ -2452,7 +2452,7 @@ fn build_inspector_overlay(
                                 |ui| {
                                     single_line_rich(
                                         ui,
-                                        "All clear \u{2014} no active items",
+                                        inspector.field(InspectorState::EMPTY_MESSAGE),
                                         TextToken::Body,
                                         wght_axis(600.0),
                                         Vec::new(),
@@ -2482,22 +2482,45 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
         },
         Paint::default(),
         |ui| {
-            weighted_pane(ui, 0.96, |ui| {
+            weighted_pane(ui, 0.98, |ui| {
                 kpi_strip(ui, |ui| {
                     compact_kpi_tile(ui, "PLAYERS", state.field(GamesWidget::PLAYERS_KPI));
                     compact_kpi_tile(ui, "PING", state.field(GamesWidget::AVG_PING_KPI));
-                    compact_kpi_tile(ui, "SVCS", state.field(GamesWidget::SERVICES_KPI));
                 });
-                plot_box(ui, state, GamesWidget::PLAYER_SERIES, PlotMark::Area, 54.0);
-                single_line_rich(
-                    ui,
-                    state.field(GamesWidget::INCIDENTS_SUMMARY),
-                    TextToken::Placeholder,
-                    wght_axis(500.0),
-                    tnum_features(),
+                plot_box(ui, state, GamesWidget::PLAYER_SERIES, PlotMark::Area, 38.0);
+                ui.row_styled(
+                    BoxStyle {
+                        wrap: Wrap::Wrap,
+                        gap: size2(px(4.0), px(0.0)),
+                        align_items: ItemAlign::Center,
+                        shrink: 0.0,
+                        overflow: Overflow::Clip,
+                        ..BoxStyle::default()
+                    },
+                    Paint::default(),
+                    |ui| {
+                        single_line_rich(
+                            ui,
+                            state.field(GamesWidget::SERVICES_KPI),
+                            TextToken::Text,
+                            wght_axis(600.0),
+                            tnum_features(),
+                        );
+                        single_line(ui, "\u{00B7}", TextToken::Placeholder);
+                        ui.text_rich(
+                            state.field(GamesWidget::INCIDENTS_SUMMARY),
+                            TextToken::Placeholder,
+                            true,
+                            None,
+                            false,
+                            wght_axis(500.0),
+                            tnum_features(),
+                            None,
+                        );
+                    },
                 );
             });
-            weighted_pane(ui, 1.04, |ui| {
+            weighted_pane(ui, 1.02, |ui| {
                 ui.column_styled(
                     BoxStyle {
                         gap: size2(px(0.0), px(2.0)),

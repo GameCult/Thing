@@ -329,13 +329,7 @@ fn collect_linux() -> HostAndUnitsSnapshot {
     }
 
     let show_failed_map = if !raw_failed_ids.is_empty() {
-        let mut args: Vec<&str> = Vec::with_capacity(raw_failed_ids.len().min(MAX_FAILED_UNITS_SHOW) + 4);
-        args.push("show");
-        for id in raw_failed_ids.iter().take(MAX_FAILED_UNITS_SHOW) {
-            args.push(id.as_str());
-        }
-        args.push("--property=Id,ActiveState,SubState,Result,ExecMainStatus,StateChangeTimestamp");
-        args.push("--no-pager");
+        let args = build_show_failed_args(&raw_failed_ids);
         run_bounded("systemctl", &args, 2000)
             .map(|out| parse_systemctl_show_failed(&out))
             .unwrap_or_default()
@@ -451,7 +445,7 @@ pub fn parse_df_pk(stdout: &str) -> Option<(f64, f64, f64)> {
     Some((used_gib, total_gib, pct))
 }
 
-/// Extracts raw unit IDs (capped at `MAX_FAILED_UNITS_SHOW`) from `systemctl list-units --failed`.
+/// Extracts raw unit IDs (aligned 1:1 with `parse_failed_units`) from `systemctl list-units --failed`.
 pub fn parse_failed_unit_ids(stdout: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in stdout.lines() {
@@ -461,12 +455,22 @@ pub fn parse_failed_unit_ids(stdout: &str) -> Vec<String> {
         }
         if let Some(unit_raw) = trimmed.split_whitespace().next() {
             out.push(unit_raw.to_string());
-            if out.len() >= MAX_FAILED_UNITS_SHOW {
-                break;
-            }
         }
     }
     out
+}
+
+/// Builds bounded `systemctl show` arguments with `--` before unit IDs (capped at `MAX_FAILED_UNITS_SHOW`).
+pub fn build_show_failed_args(ids: &[String]) -> Vec<&str> {
+    let mut args = Vec::with_capacity(ids.len().min(MAX_FAILED_UNITS_SHOW) + 4);
+    args.push("show");
+    args.push("--property=Id,ActiveState,SubState,Result,ExecMainStatus,StateChangeTimestamp");
+    args.push("--no-pager");
+    args.push("--");
+    for id in ids.iter().take(MAX_FAILED_UNITS_SHOW) {
+        args.push(id.as_str());
+    }
+    args
 }
 
 /// Parses multi-unit `systemctl show ... --property=Id,ActiveState,SubState,Result,ExecMainStatus,StateChangeTimestamp --no-pager`
@@ -780,6 +784,78 @@ StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
             assert_eq!(d.reason, "unknown");
             assert_eq!(d.changed_at, "-");
         }
+    }
+
+    #[test]
+    fn build_show_failed_args_places_flags_before_double_dash_and_ids() {
+        let ids = vec!["-.mount".to_string(), "--host=evil".to_string()];
+        let args = build_show_failed_args(&ids);
+        let dash_dash = args
+            .iter()
+            .position(|&a| a == "--")
+            .expect("must emit -- option terminator");
+        let mount_idx = args
+            .iter()
+            .position(|&a| a == "-.mount")
+            .expect("must include -.mount");
+        let evil_idx = args
+            .iter()
+            .position(|&a| a == "--host=evil")
+            .expect("must include --host=evil");
+
+        assert_eq!(args[0], "show");
+        assert!(args[..dash_dash].contains(&"--no-pager"));
+        assert!(
+            args[..dash_dash]
+                .iter()
+                .any(|a| a.starts_with("--property="))
+        );
+        assert!(dash_dash < mount_idx && dash_dash < evil_idx);
+        assert_eq!(&args[dash_dash + 1..], &["-.mount", "--host=evil"]);
+    }
+
+    #[test]
+    fn failed_units_over_24_plus_unseen_mind_stay_aligned_1_to_1() {
+        let mut list_out = String::new();
+        for i in 0..26 {
+            list_out.push_str(&format!(
+                "worker-{i:02}.service loaded failed failed Worker {i:02}\n"
+            ));
+        }
+
+        let mut failed_units = parse_failed_units(&list_out);
+        let mut raw_failed_ids = parse_failed_unit_ids(&list_out);
+        assert_eq!(failed_units.len(), 26);
+        assert_eq!(raw_failed_ids.len(), 26);
+
+        // Append an unseen failed Mind unit exactly as collect_linux does.
+        failed_units.push(StatusRow {
+            key: "mind-self@void".to_string(),
+            name: "mind-self@void".to_string(),
+            status: "failed".to_string(),
+            detail: "failed".to_string(),
+        });
+        raw_failed_ids.push("mind-self@void".to_string());
+
+        let show_args = build_show_failed_args(&raw_failed_ids);
+        let dash_dash = show_args.iter().position(|&a| a == "--").unwrap();
+        assert_eq!(show_args[dash_dash + 1..].len(), MAX_FAILED_UNITS_SHOW);
+
+        let show_details = vec![FailedUnitDetail {
+            unit: "mind-self@void".to_string(),
+            active_state: "failed".to_string(),
+            sub_state: "failed".to_string(),
+            reason: "exit-code (137)".to_string(),
+            changed_at: "2026-12-30 03:18 UTC".to_string(),
+        }];
+        let details = enrich_failed_units(&mut failed_units, &raw_failed_ids, &show_details);
+        assert_eq!(details.len(), 27);
+        assert_eq!(failed_units[24].name, "worker-24");
+        assert_eq!(details[24].unit, "worker-24.service");
+        assert_eq!(details[24].reason, "unknown");
+        assert_eq!(failed_units[26].name, "mind-self@void");
+        assert_eq!(details[26].unit, "mind-self@void");
+        assert_eq!(details[26].reason, "exit-code (137)");
     }
 
     #[cfg(target_os = "linux")]

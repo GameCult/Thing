@@ -153,7 +153,13 @@ impl DashboardProvider {
         if next_vec != self.last_vector_state {
             self.last_vector_state = next_vec;
             let next_ver = Version::new(self.surface.version().get() + 1)?;
-            self.surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+            let next_surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+            let commands_shifted =
+                !command_ids_match(self.surface.document(), next_surface.document());
+            self.surface = next_surface;
+            if commands_shifted {
+                self.layout_version = next_ver;
+            }
             frames.push(encode_surface_contract_frame(self.surface.document())?);
         }
         frames.extend(self.diff_snapshot_records(&snap)?);
@@ -219,8 +225,11 @@ impl DashboardProvider {
             if self.ctx.needs_rebuild || next_vec != self.last_vector_state {
                 self.last_vector_state = next_vec;
                 let next_ver = Version::new(self.surface.version().get() + 1)?;
-                self.surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
-                if self.ctx.needs_rebuild {
+                let next_surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+                let commands_shifted =
+                    !command_ids_match(self.surface.document(), next_surface.document());
+                self.surface = next_surface;
+                if self.ctx.needs_rebuild || commands_shifted {
                     self.layout_version = next_ver;
                 }
                 broadcasts.push(encode_surface_contract_frame(self.surface.document())?);
@@ -252,6 +261,13 @@ impl DashboardProvider {
         }
         Ok(changed)
     }
+}
+
+fn command_ids_match(a: &SurfaceDocument, b: &SurfaceDocument) -> bool {
+    a.commands
+        .iter()
+        .map(|c| &c.id)
+        .eq(b.commands.iter().map(|c| &c.id))
 }
 
 fn stored_at_now() -> String {
@@ -791,5 +807,108 @@ mod tests {
         assert_eq!(provider.active_inspector(), None);
         assert_eq!(provider.version().get(), 4);
         assert_eq!(provider.layout_version.get(), 4);
+    }
+
+    #[test]
+    fn apply_source_unchanged_command_ids_accepts_prior_inspector_clicks() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+
+        // Open Inspector on Alerts tab (v1 -> v2, layout_version = 2).
+        let cmd_alerts = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Mind.title(),
+            "1 ALERT \u{203A}",
+        )
+        .unwrap();
+        let ws_open = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_alerts, vec![]);
+        let d_open = provider.handle_invocation_frame(&ws_open).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_open.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        // Mint SwitchInspectorTab at v2 before a 2s telemetry tick bumps surface version (v2 -> v3).
+        let v2 = provider.version();
+        let cmd_inc_tab =
+            find_button_cmd(&provider.surface_document().root, "Incidents (2)").unwrap();
+        let ws_switch_v2 = make_ws_cmd(&provider.surface_key(), v2, cmd_inc_tab, vec![]);
+
+        let tick1 = provider.apply_source(demo.next_source(1_735_416_002)).unwrap();
+        assert!(!tick1.is_empty());
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        let d_switch = provider.handle_invocation_frame(&ws_switch_v2).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_switch.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
+        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        // Mint CloseInspector at v4 before another 2s telemetry tick bumps surface version (v4 -> v5).
+        let v4 = provider.version();
+        let cmd_close = find_button_cmd(&provider.surface_document().root, "Close").unwrap();
+        let ws_close_v4 = make_ws_cmd(&provider.surface_key(), v4, cmd_close, vec![]);
+
+        let tick2 = provider.apply_source(demo.next_source(1_735_416_004)).unwrap();
+        assert!(!tick2.is_empty());
+        assert_eq!(provider.version().get(), 5);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        let d_close = provider.handle_invocation_frame(&ws_close_v4).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_close.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), None);
+        assert_eq!(provider.version().get(), 6);
+        assert_eq!(provider.layout_version.get(), 6);
+    }
+
+    #[test]
+    fn apply_source_command_table_shift_bumps_layout_version_and_rejects_stale_hide() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+        assert_eq!(provider.snapshot().inspector.alerts_count, 1);
+        let v1 = provider.version();
+
+        // Mint Mind's "Hide" click while "1 ALERT ›" is present (command IDs shifted if pill disappears).
+        let cmd_hide_mind = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Mind.title(),
+            "Hide",
+        )
+        .unwrap();
+        let ws_hide_mind_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_hide_mind, vec![]);
+
+        // 2s telemetry tick clears the Mind alert (alerts_count: 1 -> 0).
+        let mut cleared = demo.next_source(1_735_416_002);
+        cleared.failed_units.clear();
+        cleared.failed_unit_details.clear();
+        for u in &mut cleared.mind_units {
+            if u.status == "failed" {
+                u.status = "active".to_string();
+            }
+        }
+        let frames = provider.apply_source(cleared).unwrap();
+        assert!(!frames.is_empty());
+        assert_eq!(provider.snapshot().inspector.alerts_count, 0);
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        // Mind's stale Hide click MUST be rejected rather than silently hiding Origins!
+        let d_stale = provider.handle_invocation_frame(&ws_hide_mind_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_stale.reply).outcome(),
+            Outcome::Failed(_)
+        ));
+        assert!(d_stale.broadcasts.is_empty());
+        assert!(provider.layout().is_visible(WidgetId::Mind));
+        assert!(provider.layout().is_visible(WidgetId::Origins));
     }
 }

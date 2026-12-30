@@ -619,7 +619,6 @@ fn build_inspector_projection(
         title: tab.title().to_string(),
         subtitle: tab.subtitle().to_string(),
         empty_message: tab.empty_message().to_string(),
-        has_rows: !rows.is_empty(),
         alerts_count,
         incidents_count: inc_count,
         failed_count,

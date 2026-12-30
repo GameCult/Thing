@@ -686,6 +686,7 @@ fn decode_incident_envelope(env: &CultCacheEnvelope, now_s: i64) -> (i64, Incide
                         .to_string();
                     let (recorded_at, age, sort_ts) = match slots[4]
                         .as_i64()
+                        .filter(|&ms| ms > 0)
                         .and_then(DateTime::<Utc>::from_timestamp_millis)
                     {
                         Some(dt) => {
@@ -1085,7 +1086,25 @@ mod tests {
         let unknown_schema_payload =
             rmp_serde::to_vec(&("private-unknown-schema-secret", 42_i64)).unwrap();
 
+        let payload_zero_ts = rmp_serde::to_vec(&(
+            "idunn.operator_incident.v1",
+            "zero-ts:kiko:0",
+            "zero-ts-test",
+            "kiko",
+            0_i64,
+        ))
+        .unwrap();
+
         let mut inc_store = SingleFileMessagePackBackingStore::new(&inc_path);
+        inc_store
+            .push(&CultCacheEnvelope {
+                key: "zero-ts:kiko:0".to_string(),
+                r#type: "idunn.operator_incident.v1".to_string(),
+                payload: payload_zero_ts,
+                stored_at: "2026-12-29T15:34:06Z".to_string(),
+                schema_id: Some("idunn.operator_incident.v1".to_string()),
+            })
+            .unwrap();
         inc_store
             .push(&CultCacheEnvelope {
                 key: "continuity-exhausted:raven-muninn:1790810515156".to_string(),
@@ -1116,8 +1135,17 @@ mod tests {
 
         let readout = read_cultcache_snapshots_at(&hb_path, &inc_path, now_s);
         assert_eq!(readout.incidents_status, "live");
-        assert_eq!(readout.incidents_count, 3);
-        assert_eq!(readout.incidents.len(), 3);
+        assert_eq!(readout.incidents_count, 4);
+        assert_eq!(readout.incidents.len(), 4);
+
+        let zero_ts = readout
+            .incidents
+            .iter()
+            .find(|i| i.subject == "kiko")
+            .unwrap();
+        assert_eq!(zero_ts.recorded_at, "2026-12-29 15:34 UTC");
+        assert_eq!(zero_ts.age, "12h ago");
+        assert!(!zero_ts.recorded_at.contains("1970-01-01"));
 
         // Sorted newest-first: void (1d ago), legacy (1d ago / 2026-12-28), raven-muninn (90d ago)
         let void_inc = readout

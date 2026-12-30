@@ -616,14 +616,12 @@ pub struct InspectorState {
     #[cultcache(key = 3)]
     pub empty_message: String,
     #[cultcache(key = 4)]
-    pub has_rows: bool,
-    #[cultcache(key = 5)]
     pub alerts_count: u64,
-    #[cultcache(key = 6)]
+    #[cultcache(key = 5)]
     pub incidents_count: u64,
-    #[cultcache(key = 7)]
+    #[cultcache(key = 6)]
     pub failed_count: u64,
-    #[cultcache(key = 8)]
+    #[cultcache(key = 7)]
     pub rows: Vec<InspectorItemRow>,
 }
 

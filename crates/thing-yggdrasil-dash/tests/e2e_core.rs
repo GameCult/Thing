@@ -1099,7 +1099,12 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
         card_checks.push((widget_id, card_id, heading_ids));
     }
 
-    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+    for vp in [
+        (1000.0_f32, 900.0_f32),
+        (1280.0_f32, 760.0_f32),
+        (1600.0_f32, 900.0_f32),
+        (1920.0_f32, 1080.0_f32),
+    ] {
         let (bound, laid, out, card_rects, visible_runs) =
             run_hbgpu_frame(&provider, vp, true, "canonical-5x3");
         assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
@@ -1320,6 +1325,16 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
             &laid,
             &visible_runs,
             WidgetId::Games,
+            "Bifrost",
+            8.0,
+            "canonical-3rd-games-service",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Games,
             "Heimdall",
             8.0,
             "canonical-4th-games-service",
@@ -1355,15 +1370,35 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
             "canonical-games-incidents-summary",
         );
         let text_extents = collect_text_run_extents(&out);
+        for kpi_text in [
+            "PLAYERS",
+            "PING",
+            snap.games.players_kpi.as_str(),
+            snap.games.avg_ping_kpi.as_str(),
+            snap.games.services_kpi.as_str(),
+            "2 idunn incidents (inspect)",
+            "2 INCIDENTS \u{203A}",
+        ] {
+            assert_card_text_unclipped_horizontally(
+                doc_root,
+                &bound,
+                &laid,
+                &text_extents,
+                WidgetId::Games,
+                kpi_text,
+                vp,
+                "canonical-games-unclipped",
+            );
+        }
         assert_card_text_unclipped_horizontally(
             doc_root,
             &bound,
             &laid,
             &text_extents,
-            WidgetId::Games,
-            "2 idunn incidents (inspect)",
+            WidgetId::Mind,
+            "1 ALERT \u{203A}",
             vp,
-            "canonical-games-incidents-summary-unclipped",
+            "canonical-mind-alert-pill-unclipped",
         );
         assert_card_text_visible(
             doc_root,
@@ -1374,6 +1409,16 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
             "1 FAILED \u{203A}",
             8.0,
             "canonical-host-failed-badge",
+        );
+        assert_card_text_unclipped_horizontally(
+            doc_root,
+            &bound,
+            &laid,
+            &text_extents,
+            WidgetId::Host,
+            "1 FAILED \u{203A}",
+            vp,
+            "canonical-host-failed-pill-unclipped",
         );
         assert_card_text_visible(
             doc_root,
@@ -2166,7 +2211,14 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     invoke_cmd(&mut provider, &mut store, &mut core, cmd_alerts, vec![], 1);
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Alerts));
 
-    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+    let overlay_viewports = [
+        (1000.0_f32, 900.0_f32),
+        (1280.0_f32, 760.0_f32),
+        (1600.0_f32, 900.0_f32),
+        (1920.0_f32, 1080.0_f32),
+    ];
+
+    for vp in overlay_viewports {
         assert_overlay_frame_clean(
             &provider,
             vp,
@@ -2190,7 +2242,7 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     invoke_cmd(&mut provider, &mut store, &mut core, cmd_inc_tab, vec![], 2);
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
 
-    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+    for vp in overlay_viewports {
         assert_overlay_frame_clean(
             &provider,
             vp,
@@ -2211,7 +2263,7 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     invoke_cmd(&mut provider, &mut store, &mut core, cmd_failed_tab, vec![], 3);
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
 
-    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+    for vp in overlay_viewports {
         assert_overlay_frame_clean(
             &provider,
             vp,
@@ -2327,7 +2379,7 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     }
     assert_eq!(provider.active_inspector(), None);
 
-    // 6. Verify 0-row empty state ("All clear — no active items") and 20-item scroll overflow!
+    // 6. Verify 0-row empty state (bound from InspectorState::EMPTY_MESSAGE) and 20-item scroll overflow!
     let mut empty_src = demo.next_source(1_798_601_650);
     empty_src.incidents.clear();
     empty_src.incidents_count = 0;
@@ -2346,7 +2398,7 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     assert_overlay_frame_clean(
         &provider,
         (1280.0, 760.0),
-        &["All clear \u{2014} no active items"],
+        &[InspectorTab::Incidents.empty_message()],
         "overlay-empty-state",
     );
 
