@@ -682,6 +682,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 return;
             }
         };
+        // Store the window before attaching BackdropCompositor / GpuWindowState so error exits
+        // and panic unwinds always follow NativeApp's `gpu -> backdrop -> window` field drop order.
+        self.window = Some(Arc::clone(&window));
 
         #[cfg(target_os = "windows")]
         if self.opts.acrylic {
@@ -713,6 +716,8 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             }
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
+                self.gpu = None;
+                self.backdrop = None;
                 self.fatal_error = Some(err.context("initialize GPU renderer"));
                 event_loop.exit();
                 return;
@@ -721,12 +726,13 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
 
         if let Err(err) = self.init_session() {
             log::error!("failed to initialize host session: {err}");
+            self.gpu = None;
+            self.backdrop = None;
             self.fatal_error = Some(err.context("initialize host session"));
             event_loop.exit();
             return;
         }
 
-        self.window = Some(window);
         self.dirty = true;
     }
 
