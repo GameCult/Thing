@@ -9,6 +9,7 @@ pub mod gpu;
 pub mod hbgpu_wgpu;
 pub mod host;
 pub mod input;
+pub mod mosaic;
 pub mod ws_client;
 
 pub use ws_client as ws;

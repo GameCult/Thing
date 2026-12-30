@@ -17,11 +17,10 @@ use thing_core::theme::{Theme, fallback as fallback_color};
 use thing_hbgpu::{
     AtlasConfig, AtlasDelta, AtlasError, AtlasLayout, AtlasTexelFormat, CompileError,
     CompiledFrame, GpuBatchKind, GpuFrame, GpuFrameCompiler, GpuInstance, HbGpuAtlas,
-    HbGpuEncoder,
+    HbGpuEncoder, HbGpuMeasure,
 };
 
 use crate::commands::{EmbedEvent, ImageCache, rgba_to_f32};
-use crate::host::NativeHost;
 
 pub const ATLAS_TOTAL_TEXELS: u32 = 262_144;
 pub const ATLAS_PERSISTENT_TEXELS: u32 = 196_608;
@@ -528,7 +527,8 @@ impl HbGpuWgpuRenderer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        host: &mut NativeHost,
+        measure: &mut HbGpuMeasure,
+        theme: &Theme,
         ir: &RenderIr,
         width_px: u32,
         height_px: u32,
@@ -560,13 +560,13 @@ impl HbGpuWgpuRenderer {
             }),
         );
 
-        let colors = LoweringColors::from_theme(host.theme());
+        let colors = LoweringColors::from_theme(theme);
         let frame_id = self.alloc_frame_id();
         let done = self.completed_frame_id.load(Ordering::Acquire).min(frame_id);
 
         let compile_res = self.compiler.compile(
             ir,
-            host.measure_mut(),
+            measure,
             &mut self.encoder,
             &mut self.atlas,
             frame_id,
@@ -597,7 +597,7 @@ impl HbGpuWgpuRenderer {
                             .min(retry_frame_id);
                         match self.compiler.compile(
                             ir,
-                            host.measure_mut(),
+                            measure,
                             &mut self.encoder,
                             &mut self.atlas,
                             retry_frame_id,
@@ -831,12 +831,7 @@ impl HbGpuWgpuRenderer {
                                 let slot_kind = frame.str(emb.slot_kind).unwrap_or("").to_string();
                                 let slot_id = frame.str(emb.slot_id).unwrap_or("").to_string();
                                 hook(EmbedEvent {
-                                    rect: Rect {
-                                        x: inst.bounds[0],
-                                        y: inst.bounds[1],
-                                        w: inst.bounds[2] - inst.bounds[0],
-                                        h: inst.bounds[3] - inst.bounds[1],
-                                    },
+                                    rect: transform_embed_rect(&inst),
                                     slot_kind,
                                     slot_id,
                                 });
@@ -956,6 +951,31 @@ impl HbGpuWgpuRenderer {
     }
 }
 
+fn transform_embed_rect(inst: &GpuInstance) -> Rect {
+    let p0 = inst
+        .transform
+        .transform_point((inst.bounds[0], inst.bounds[1]));
+    let p1 = inst
+        .transform
+        .transform_point((inst.bounds[2], inst.bounds[1]));
+    let p2 = inst
+        .transform
+        .transform_point((inst.bounds[0], inst.bounds[3]));
+    let p3 = inst
+        .transform
+        .transform_point((inst.bounds[2], inst.bounds[3]));
+    let min_x = p0.0.min(p1.0).min(p2.0).min(p3.0);
+    let min_y = p0.1.min(p1.1).min(p2.1).min(p3.1);
+    let max_x = p0.0.max(p1.0).max(p2.0).max(p3.0);
+    let max_y = p0.1.max(p1.1).max(p2.1).max(p3.1);
+    Rect {
+        x: min_x,
+        y: min_y,
+        w: (max_x - min_x).max(0.0),
+        h: (max_y - min_y).max(0.0),
+    }
+}
+
 fn pack_instance(inst: GpuInstance, clip_id: i32) -> GpuInstanceData {
     GpuInstanceData {
         bounds: inst.bounds,
@@ -1039,7 +1059,8 @@ mod tests {
             return;
         };
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut renderer =
             HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
         renderer.atlas = HbGpuAtlas::new(AtlasConfig {
@@ -1054,7 +1075,17 @@ mod tests {
         // Frame 1: persistent path allocation exceeds watermark=1 and arms PendingReset
         // with last_served_frame_id=1 while completed_frame_id remains 0.
         let ir1 = path_ir(Some(0x1111));
-        renderer.prepare_and_upload(&device, &queue, &mut host, &ir1, 200, 200, 1.0, None);
+        renderer.prepare_and_upload(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &ir1,
+            200,
+            200,
+            1.0,
+            None,
+        );
         assert!(!renderer.render_batches.is_empty());
         assert_eq!(renderer.last_compiled_frame_id, 1);
         assert_eq!(renderer.next_frame_id, 2);
@@ -1064,7 +1095,17 @@ mod tests {
         // frame_id=2; retry must allocate monotonic retry_frame_id=3, retire 1, reset the
         // atlas, and compile non-empty batches.
         let ir2 = path_ir(None);
-        renderer.prepare_and_upload(&device, &queue, &mut host, &ir2, 200, 200, 1.0, None);
+        renderer.prepare_and_upload(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &ir2,
+            200,
+            200,
+            1.0,
+            None,
+        );
         assert!(!renderer.render_batches.is_empty());
         assert_eq!(renderer.last_compiled_frame_id, 3);
         assert_eq!(renderer.next_frame_id, 4);
@@ -1072,7 +1113,17 @@ mod tests {
 
         // Frame 3: subsequent frame compiles cleanly on the reset atlas without wedging.
         let ir3 = path_ir(Some(0x2222));
-        renderer.prepare_and_upload(&device, &queue, &mut host, &ir3, 200, 200, 1.0, None);
+        renderer.prepare_and_upload(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &ir3,
+            200,
+            200,
+            1.0,
+            None,
+        );
         assert!(!renderer.render_batches.is_empty());
         assert_eq!(renderer.last_compiled_frame_id, 4);
         assert_eq!(renderer.next_frame_id, 5);
@@ -1084,7 +1135,8 @@ mod tests {
             return;
         };
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
         let mut renderer =
             HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
 
@@ -1135,7 +1187,8 @@ mod tests {
         renderer.prepare_and_upload(
             &device,
             &queue,
-            &mut host,
+            &mut measure,
+            &theme,
             &ir,
             200,
             200,
@@ -1147,5 +1200,83 @@ mod tests {
         assert_eq!(events[0].slot_id, "slot-a");
         assert_eq!(events[1].slot_kind, "terminal");
         assert_eq!(events[1].slot_id, "slot-b");
+    }
+
+    #[test]
+    fn translated_embed_emits_screen_space_rect() {
+        use thing_core::render::Affine2D;
+
+        let inst = GpuInstance {
+            bounds: [10.0, 12.0, 50.0, 32.0],
+            radii: [0.0; 4],
+            transform: Affine2D::translate(120.0, 80.0),
+            color: [1.0; 4],
+            opacity: 1.0,
+            stroke_width: 0.0,
+            shadow_blur_px: 0.0,
+            atlas_offset: 0,
+            flags: 0,
+            data_offset: 0,
+            data_len: 0,
+            gradient: [0.0; 4],
+        };
+        assert_eq!(
+            transform_embed_rect(&inst),
+            Rect {
+                x: 130.0,
+                y: 92.0,
+                w: 40.0,
+                h: 20.0,
+            }
+        );
+
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
+        let mut renderer =
+            HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+        let mut ir = RenderIr::default();
+        let kind = ir.push_str("gl.viewport");
+        let id = ir.push_str("lobby");
+        ir.push_op(RenderOp::TransformPush {
+            matrix: Affine2D::translate(120.0, 80.0),
+        });
+        ir.push_op(RenderOp::Embed {
+            rect: Rect {
+                x: 10.0,
+                y: 12.0,
+                w: 40.0,
+                h: 20.0,
+            },
+            slot_kind: kind,
+            slot_id: id,
+        });
+        ir.push_op(RenderOp::TransformPop);
+
+        let mut events = Vec::new();
+        renderer.prepare_and_upload(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &ir,
+            400,
+            300,
+            1.0,
+            Some(&mut |ev| events.push(ev)),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].rect,
+            Rect {
+                x: 130.0,
+                y: 92.0,
+                w: 40.0,
+                h: 20.0,
+            }
+        );
     }
 }

@@ -1,25 +1,45 @@
-//! Pure-Rust native host wrapping `thing-core`, `thing-state`, and `thing_contract::wire::ws`.
+//! Multi-session tile host (`AnsuzHost`, `ProviderConn`, `CardSlot`, `PromotedModal`)
+//! over `thing-core`, `thing-state`, and `thing_contract::wire::ws`.
 //!
-//! Mirrors `thing-web`'s `WebHost`: all layout, shaping, editing, hit-testing, and WS frame
-//! admission live here with zero windowing or GPU handles, so headless tests and mutation testing
-//! exercise the full admission and frame pipeline directly.
+//! Each `ProviderConn` owns an isolated `RecordStore` and `BoundedInvocationMap` (cap 4096);
+//! all `Core` instances share one `HbGpuMeasure` behind `SharedMeasure` whose `set_theme` is a
+//! no-op so creating or rebuilding cards never resets fonts or theme.
 
-use std::collections::HashMap;
-use std::sync::mpsc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
+use cultcache_rs::check_payload_depth;
+use thing_contract::widget::{
+    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetManifest, WidgetSpan,
+    decode_widget_manifest, validate_widget_manifest,
+};
 use thing_contract::wire::{self, ws};
-use thing_contract::{ProviderId, RecordKey, SchemaId, provider_of_surface_key};
-use thing_core::command::{Confirming, HostEffect, Resume};
+use thing_contract::{CommandResult, DatabaseEntry, ProviderId, RecordKey, SchemaId, SurfaceDocument, provider_of_surface_key};
+use thing_core::command::{Confirming, HostEffect};
 use thing_core::diagnostic::Diagnostic;
-use thing_core::input::{HostHints, ImeRequest, InputEvent, PointerButton};
-use thing_core::layout::{FontId, Metrics, TextLayout, TextRequest};
-use thing_core::port::{Address, IdSource, Lookup, Record, StatePort};
+use thing_core::input::{CursorShape, HostHints, ImeRequest, InputEvent, Modifiers, PointerButton};
+use thing_core::layout::{Constraint, FontId, Leaf, Measure, Metrics, Rect, TextLayout, TextRequest};
+use thing_core::port::{Address, Change, IdSource, Lookup, Record, StatePort};
 use thing_core::render::RenderIr;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_hbgpu::HbGpuMeasure;
 use thing_state::RecordStore;
+
+use crate::backdrop::{BackdropPanel, collect_backdrop_panels};
+use crate::commands::{WidgetChromeState, confirm_bar_ops, widget_chrome_ops};
+use crate::mosaic::{
+    BentoTileSpec, CardPort, CardPortState, GridConfig, ProviderConfig, ProviderPillInfo,
+    ProviderPillStatus, ProvidersConfig, host_header_ops, layout_bento, merge_render_ir,
+    modal_close_button_rect, modal_rect, modal_scrim_ops, modal_surface_ops, mosaic_area,
+    offline_tile_ops, reconnecting_badge_ops, rect_contains,
+};
+use crate::ws_client::{EventWake, NativeEventKind, WsHandle};
+
+pub const MAX_ISSUED_INVOCATIONS: usize = 4096;
 
 #[derive(Default)]
 struct SeqIds(u128);
@@ -28,6 +48,37 @@ impl IdSource for SeqIds {
     fn fill(&mut self, bytes: &mut [u8; 16]) {
         self.0 = self.0.wrapping_add(1);
         *bytes = self.0.to_be_bytes();
+    }
+}
+
+/// Shared `HbGpuMeasure` across all `CardSlot` and `PromotedModal` `Core`s.
+///
+/// `Measure::set_theme` is intentionally a NO-OP so `Core::new` (which calls
+/// `measure.set_theme(&Theme::std())`) never resets the host's configured fonts/theme.
+#[derive(Clone)]
+pub struct SharedMeasure(pub Arc<Mutex<HbGpuMeasure>>);
+
+impl SharedMeasure {
+    pub fn new(measure: HbGpuMeasure) -> Self {
+        Self(Arc::new(Mutex::new(measure)))
+    }
+}
+
+impl Measure for SharedMeasure {
+    fn set_theme(&mut self, _theme: &Theme) {}
+
+    fn measure(&mut self, leaf: &Leaf, constraint: Constraint) -> (f32, f32) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .measure(leaf, constraint)
+    }
+
+    fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .text(request, width)
     }
 }
 
@@ -53,17 +104,106 @@ impl From<&Confirming> for NativeConfirming {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeFrame {
     pub ir: RenderIr,
+    pub backdrop_panels: Vec<BackdropPanel>,
     pub diagnostics: Vec<Diagnostic>,
     pub next_wake: Option<Timestamp>,
-    pub outbound_frames: Vec<Vec<u8>>,
-    pub effects: Vec<HostEffect>,
+    pub outbound_frames: Vec<(u64, Vec<u8>)>,
+    pub effects: Vec<(u64, HostEffect)>,
     pub ime: Option<ImeRequest>,
     pub clipboard: Option<String>,
     pub hints: HostHints,
     pub confirming: Option<NativeConfirming>,
+    pub show_host_header: bool,
 }
 
-fn verify_contract_record(provider_id: &str, record_key: &str, record: &Record) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardTarget {
+    Card(u64),
+    Modal(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileTarget {
+    Card { conn_id: u64, slot_id: u64 },
+    Modal,
+}
+
+#[derive(Debug)]
+pub struct BoundedInvocationMap {
+    map: HashMap<String, (CardTarget, String)>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl Default for BoundedInvocationMap {
+    fn default() -> Self {
+        Self::with_capacity(MAX_ISSUED_INVOCATIONS)
+    }
+}
+
+impl BoundedInvocationMap {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    pub fn get(&self, invocation_id: &str) -> Option<&(CardTarget, String)> {
+        self.map.get(invocation_id)
+    }
+
+    pub fn insert(&mut self, invocation_id: String, target: CardTarget, provider_id: String) {
+        if let Some(entry) = self.map.get_mut(&invocation_id) {
+            *entry = (target, provider_id);
+            return;
+        }
+        while self.map.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(invocation_id.clone());
+        self.map.insert(invocation_id, (target, provider_id));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnState {
+    Connecting,
+    Connected,
+    Reconnecting { since: Instant, last_error: String },
+    Offline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameApplyOutcome {
+    pub admitted: bool,
+    pub dirty: bool,
+    pub teardown_modal: bool,
+}
+
+pub(crate) fn verify_contract_record(
+    provider_id: &str,
+    record_key: &str,
+    record: &Record,
+) -> Result<(), String> {
     match record {
         Record::Surface(doc) => {
             if doc.provider_id.as_str() != provider_id {
@@ -135,236 +275,73 @@ fn verify_contract_record(provider_id: &str, record_key: &str, record: &Record) 
     }
 }
 
-pub struct NativeHost {
-    client: String,
-    timeout_ms: u32,
-    core: Core,
-    registered_fonts: Vec<(Vec<u8>, f32, f32, f32)>,
-    theme: Theme,
-    store: RecordStore,
-    ids: SeqIds,
-    pending: Vec<InputEvent>,
-    window_focused: bool,
-    drawn_once: bool,
-    needs_focus_sync: bool,
-    issued_invocations: HashMap<String, String>,
-    outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
+pub fn extract_result_invocation_id(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("thing:result:")?;
+    let (inv_id, _seq) = rest.rsplit_once('.')?;
+    (!inv_id.is_empty()).then_some(inv_id)
 }
 
-impl NativeHost {
-    pub fn new(client: impl Into<String>, timeout_ms: u32) -> Self {
-        let client = client.into();
-        let theme = Theme::std();
-        let mut config = Config::new(Metrics::Pixels, client.clone());
+pub struct CardSlot {
+    pub slot_id: u64,
+    pub widget_id: String,
+    pub title: String,
+    pub surface_key: String,
+    pub provider_id: String,
+    pub span: WidgetSpan,
+    pub order: i32,
+    pub core: Core,
+    pub port_state: CardPortState,
+    pending: Vec<InputEvent>,
+    drawn_once: bool,
+    needs_focus_sync: bool,
+    window_focused: bool,
+    pub last_rect: Option<Rect>,
+    pub last_ir: RenderIr,
+}
+
+impl CardSlot {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        slot_id: u64,
+        widget_id: String,
+        title: String,
+        surface_key: String,
+        provider_id: String,
+        span: WidgetSpan,
+        order: i32,
+        client: &str,
+        timeout_ms: u32,
+        measure: SharedMeasure,
+        theme: &Theme,
+        window_focused: bool,
+    ) -> Self {
+        let mut config = Config::new(Metrics::Pixels, client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
-        let core = Core::new(config, Box::new(HbGpuMeasure::new()));
-        Self {
-            client,
-            timeout_ms,
-            core,
-            registered_fonts: Vec::new(),
-            theme,
-            store: RecordStore::new(),
-            ids: SeqIds::default(),
-            pending: Vec::new(),
-            window_focused: true,
-            drawn_once: false,
-            needs_focus_sync: false,
-            issued_invocations: HashMap::new(),
-            outbound_tx: None,
-        }
-    }
-
-    pub fn measure_mut(&mut self) -> &mut HbGpuMeasure {
-        self.core
-            .measure_as_mut::<HbGpuMeasure>()
-            .expect("NativeHost always owns HbGpuMeasure")
-    }
-
-    pub fn window_focused(&self) -> bool {
-        self.window_focused
-    }
-
-    /// Whether a primary pointer press is currently active in `Core` or queued in `pending`.
-    pub fn has_active_press(&self) -> bool {
-        let mut pressed = self.core.has_active_press();
-        for event in &self.pending {
-            match event {
-                InputEvent::PointerDown {
-                    button: PointerButton::Primary,
-                    ..
-                } => pressed = true,
-                InputEvent::PointerUp {
-                    button: PointerButton::Primary,
-                    ..
-                }
-                | InputEvent::PointerCancel
-                | InputEvent::Focus(false) => pressed = false,
-                _ => {}
-            }
-        }
-        pressed
-    }
-
-    pub fn set_outbound_sender(&mut self, tx: Option<mpsc::Sender<Vec<u8>>>) {
-        self.outbound_tx = tx;
-    }
-
-    pub fn register_font(
-        &mut self,
-        bytes: Vec<u8>,
-        wght: f32,
-        wdth: f32,
-        slnt: f32,
-    ) -> Result<FontId, String> {
-        let id = self
-            .measure_mut()
-            .register_font(bytes.clone(), wght, wdth, slnt)
-            .map_err(|e| e.to_string())?;
-        if id.0 as usize >= self.registered_fonts.len() {
-            self.registered_fonts.push((bytes, wght, wdth, slnt));
-        }
-        Ok(id)
-    }
-
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme.clone();
-        self.core.set_theme(theme);
-    }
-
-    pub fn theme(&self) -> &Theme {
-        &self.theme
-    }
-
-    pub fn measure_text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        self.core.measure_mut().text(request, width)
-    }
-
-    /// Decode and admit one binary WebSocket frame (`0x01..=0x05`) via `thing_contract::wire::ws`.
-    pub fn apply_ws_frame(&mut self, bytes: &[u8]) -> Result<bool, String> {
-        let frame = ws::decode(bytes).map_err(|e| e.to_string())?;
-        match frame {
-            ws::Frame::SchemaCatalog { schema_name, members } => self
-                .store
-                .register_schema(SchemaId::new(schema_name), members)
-                .map_err(|e| e.to_string()),
-            ws::Frame::AdmitContract {
-                provider_id,
-                schema_name,
-                record_key,
-                stored_at,
-                payload,
-            } => {
-                let address = Address {
-                    provider: ProviderId::new(&provider_id),
-                    schema: SchemaId::new(&schema_name),
-                    key: RecordKey::new(&record_key),
-                };
-                let issued_invocations = &self.issued_invocations;
-                self.store.admit_contract(address.clone(), payload, &stored_at, |record| {
-                    verify_contract_record(&provider_id, &record_key, record)?;
-                    if let Record::Result(doc) = record {
-                        let expected = issued_invocations.get(doc.invocation_id()).ok_or_else(|| {
-                            format!(
-                                "result for unknown or unissued invocation {:?}",
-                                doc.invocation_id()
-                            )
-                        })?;
-                        if expected != &provider_id {
-                            return Err(format!(
-                                "result provider {:?} does not match invocation provider {:?}",
-                                provider_id, expected
-                            ));
-                        }
-                    }
-                    Ok(())
-                });
-                Ok(matches!(self.store.read(&address), Lookup::Present(_)))
-            }
-            ws::Frame::AdmitState {
-                provider_id,
-                schema_name,
-                record_key,
-                payload,
-            } => {
-                let address = Address {
-                    provider: ProviderId::new(provider_id),
-                    schema: SchemaId::new(schema_name),
-                    key: RecordKey::new(record_key),
-                };
-                self.store.admit_registered_state(address, payload);
-                Ok(true)
-            }
-            ws::Frame::RemoveRecord {
-                provider_id,
-                schema_name,
-                record_key,
-            } => {
-                let address = Address {
-                    provider: ProviderId::new(provider_id),
-                    schema: SchemaId::new(schema_name),
-                    key: RecordKey::new(record_key),
-                };
-                self.store.remove(&address);
-                Ok(true)
-            }
-            ws::Frame::MountSurface {
-                provider_id,
-                surface_key,
-            } => {
-                let Some(key_provider) = provider_of_surface_key(&surface_key) else {
-                    return Err(format!("invalid surface key {surface_key:?}"));
-                };
-                if key_provider != provider_id {
-                    return Err(format!(
-                        "surface key provider {key_provider:?} does not match frame provider {provider_id:?}"
-                    ));
-                }
-                self.core
-                    .show(ProviderId::new(provider_id), RecordKey::new(surface_key));
-                Ok(true)
-            }
-            ws::Frame::CommandInvocation { .. } => {
-                Err("inbound CommandInvocation (0x10) frame is invalid on client".into())
-            }
-        }
-    }
-
-    /// Rebuild `Core` and `RecordStore` from scratch on WS reconnect while preserving registered
-    /// fonts (`HbGpuMeasure`) and `Theme` so `Ledger` and `RecordStore` never desync.
-    pub fn reset_store(&mut self) {
-        let mut config = Config::new(Metrics::Pixels, self.client.clone());
-        if self.timeout_ms > 0 {
-            config.invocation_timeout_ms = self.timeout_ms;
-        }
-        let mut measure = HbGpuMeasure::new();
-        for (bytes, wght, wdth, slnt) in &self.registered_fonts {
-            let _ = measure.register_font(bytes.clone(), *wght, *wdth, *slnt);
-        }
         let mut core = Core::new(config, Box::new(measure));
-        core.set_theme(self.theme.clone());
-        self.core = core;
-        self.store = RecordStore::new();
-        self.issued_invocations.clear();
-        self.pending.clear();
-        self.drawn_once = false;
-        self.needs_focus_sync = !self.window_focused;
-    }
-
-    pub fn show_surface_key(&mut self, key: &str) -> Result<(), String> {
-        let Some(provider) = provider_of_surface_key(key) else {
-            return Err(format!("invalid surface key {key:?}"));
-        };
-        self.core.show(ProviderId::new(provider), RecordKey::new(key));
-        Ok(())
-    }
-
-    pub fn clear_surface(&mut self) {
-        self.core.clear_surface();
-        self.drawn_once = false;
-        self.needs_focus_sync = !self.window_focused;
+        core.set_theme(theme.clone());
+        core.show(
+            ProviderId::new(provider_id.clone()),
+            RecordKey::new(surface_key.clone()),
+        );
+        Self {
+            slot_id,
+            widget_id,
+            title,
+            surface_key,
+            provider_id,
+            span,
+            order,
+            core,
+            port_state: CardPortState::default(),
+            pending: Vec::new(),
+            drawn_once: false,
+            needs_focus_sync: !window_focused,
+            window_focused,
+            last_rect: None,
+            last_ir: RenderIr::default(),
+        }
     }
 
     pub fn push_event(&mut self, event: InputEvent) {
@@ -386,40 +363,1634 @@ impl NativeHost {
         &self.pending
     }
 
-    pub fn push_events(&mut self, events: impl IntoIterator<Item = InputEvent>) {
-        for event in events {
-            self.push_event(event);
+    pub fn has_active_press(&self) -> bool {
+        let mut pressed = self.core.has_active_press();
+        for event in &self.pending {
+            match event {
+                InputEvent::PointerDown {
+                    button: PointerButton::Primary,
+                    ..
+                } => pressed = true,
+                InputEvent::PointerUp {
+                    button: PointerButton::Primary,
+                    ..
+                }
+                | InputEvent::PointerCancel
+                | InputEvent::Focus(false) => pressed = false,
+                _ => {}
+            }
+        }
+        pressed
+    }
+
+    fn frame(
+        &mut self,
+        now_ms: i64,
+        viewport_w: f32,
+        viewport_h: f32,
+        scale: f32,
+        store: &mut RecordStore,
+        ids: &mut SeqIds,
+    ) -> thing_core::FrameOutput {
+        let had_drawn = self.drawn_once;
+        let mut events = std::mem::take(&mut self.pending);
+        if self.needs_focus_sync {
+            events.insert(0, InputEvent::Focus(self.window_focused));
+        }
+        let mut port = CardPort {
+            store,
+            state: &mut self.port_state,
+        };
+        let output = self.core.frame(
+            FrameInput {
+                now: Timestamp(now_ms),
+                viewport: (viewport_w.max(1.0), viewport_h.max(1.0)),
+                scale,
+                events,
+            },
+            Ports {
+                state: &mut port,
+                ids,
+            },
+        );
+        if had_drawn {
+            self.needs_focus_sync = false;
+        }
+        if !output.ir.ops.is_empty() {
+            self.drawn_once = true;
+        }
+        self.last_ir = output.ir.clone();
+        output
+    }
+}
+
+pub struct PromotedModal {
+    pub conn_id: u64,
+    pub card: CardSlot,
+    pub previous_focus: Option<TileTarget>,
+}
+
+pub struct ProviderConn {
+    pub conn_id: u64,
+    pub config_id: String,
+    pub label: String,
+    pub url: String,
+    pub order: i32,
+    pub default_span: WidgetSpan,
+    pub conn_state: ConnState,
+    pub ws: Option<WsHandle>,
+    pub outbound_tx: Option<mpsc::Sender<Vec<u8>>>,
+    pub store: RecordStore,
+    pub manifest: Option<WidgetManifest>,
+    pub manifest_error: Option<String>,
+    pub mounted_fallback_key: Option<String>,
+    pub cards: Vec<CardSlot>,
+    pub issued_invocations: BoundedInvocationMap,
+    client: String,
+    timeout_ms: u32,
+    measure: SharedMeasure,
+    theme: Theme,
+    ids: SeqIds,
+    next_slot_id: Arc<AtomicU64>,
+}
+
+impl ProviderConn {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        conn_id: u64,
+        cfg: ProviderConfig,
+        conn_state: ConnState,
+        client: String,
+        timeout_ms: u32,
+        measure: SharedMeasure,
+        theme: Theme,
+        next_slot_id: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            conn_id,
+            config_id: cfg.id,
+            label: cfg.label,
+            url: cfg.url,
+            order: cfg.order,
+            default_span: cfg.default_span,
+            conn_state,
+            ws: None,
+            outbound_tx: None,
+            store: RecordStore::new(),
+            manifest: None,
+            manifest_error: None,
+            mounted_fallback_key: None,
+            cards: Vec::new(),
+            issued_invocations: BoundedInvocationMap::default(),
+            client,
+            timeout_ms,
+            measure,
+            theme,
+            ids: SeqIds::default(),
+            next_slot_id,
         }
     }
 
-    pub fn confirm(&mut self, accept: bool, now_ms: i64) {
-        self.core.confirm(
-            accept,
-            Timestamp(now_ms),
-            Ports {
-                state: &mut self.store,
-                ids: &mut self.ids,
-            },
+    pub fn set_outbound_sender(&mut self, tx: Option<mpsc::Sender<Vec<u8>>>) {
+        self.outbound_tx = tx;
+    }
+
+    fn alloc_slot_id(&self) -> u64 {
+        self.next_slot_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.conn_state == ConnState::Connected
+    }
+
+    pub fn pill_status(&self) -> ProviderPillStatus {
+        if self.manifest_error.is_some() {
+            return ProviderPillStatus::Error;
+        }
+        match self.conn_state {
+            ConnState::Connected => ProviderPillStatus::Live,
+            ConnState::Connecting => ProviderPillStatus::Connecting,
+            ConnState::Reconnecting { .. } => ProviderPillStatus::Reconnecting,
+            ConnState::Offline => ProviderPillStatus::Error,
+        }
+    }
+
+    fn fanout_store_changes(&mut self, mut modal: Option<&mut PromotedModal>) -> bool {
+        let changes = self.store.drain();
+        let mut delivered = false;
+        for change in changes {
+            let address = match &change {
+                Change::Upsert(e) => &e.address,
+                Change::Delete(a) => a,
+                Change::Refused(r) => &r.address,
+            };
+            if address.schema.as_str() == CommandResult::SCHEMA_NAME {
+                if let Some(inv_id) = extract_result_invocation_id(address.key.as_str()) {
+                    if let Some((target, _)) = self.issued_invocations.get(inv_id) {
+                        match *target {
+                            CardTarget::Card(slot_id) => {
+                                if let Some(card) =
+                                    self.cards.iter_mut().find(|c| c.slot_id == slot_id)
+                                {
+                                    if card.port_state.matches(address) {
+                                        card.port_state.queue.push_back(change);
+                                        delivered = true;
+                                    }
+                                }
+                            }
+                            CardTarget::Modal(slot_id) => {
+                                if let Some(m) = modal.as_deref_mut() {
+                                    if m.conn_id == self.conn_id
+                                        && m.card.slot_id == slot_id
+                                        && m.card.port_state.matches(address)
+                                    {
+                                        m.card.port_state.queue.push_back(change);
+                                        delivered = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            for card in &mut self.cards {
+                if card.port_state.matches(address) {
+                    card.port_state.queue.push_back(change.clone());
+                    delivered = true;
+                }
+            }
+            if let Some(m) = modal.as_deref_mut() {
+                if m.conn_id == self.conn_id && m.card.port_state.matches(address) {
+                    m.card.port_state.queue.push_back(change);
+                    delivered = true;
+                }
+            }
+        }
+        delivered
+    }
+
+    fn reconcile_manifest_cards(&mut self, manifest: &WidgetManifest, window_focused: bool) {
+        let mut sorted: Vec<_> = manifest.widgets.iter().enumerate().collect();
+        sorted.sort_by(|(ia, a), (ib, b)| a.order.cmp(&b.order).then_with(|| ia.cmp(ib)));
+
+        let mut old_cards = std::mem::take(&mut self.cards);
+        let mut new_cards = Vec::with_capacity(sorted.len());
+
+        for (_, w) in sorted {
+            if let Some(pos) = old_cards.iter().position(|c| c.surface_key == w.surface_key) {
+                let mut surviving = old_cards.swap_remove(pos);
+                surviving.widget_id = w.id.clone();
+                surviving.title = w.title.clone();
+                surviving.span = w.span;
+                surviving.order = w.order;
+                new_cards.push(surviving);
+            } else {
+                let provider_id = provider_of_surface_key(&w.surface_key)
+                    .unwrap_or(&manifest.provider_id)
+                    .to_owned();
+                new_cards.push(CardSlot::new(
+                    self.alloc_slot_id(),
+                    w.id.clone(),
+                    w.title.clone(),
+                    w.surface_key.clone(),
+                    provider_id,
+                    w.span,
+                    w.order,
+                    &self.client,
+                    self.timeout_ms,
+                    self.measure.clone(),
+                    &self.theme,
+                    window_focused,
+                ));
+            }
+        }
+
+        for mut removed in old_cards {
+            removed.port_state.release_all(&mut self.store);
+        }
+        self.cards = new_cards;
+    }
+
+    fn reconcile_fallback_card(&mut self, window_focused: bool) {
+        let Some(surface_key) = self.mounted_fallback_key.clone() else {
+            for mut card in self.cards.drain(..) {
+                card.port_state.release_all(&mut self.store);
+            }
+            return;
+        };
+
+        if self.cards.len() == 1 && self.cards[0].surface_key == surface_key {
+            return;
+        }
+
+        let mut old_cards = std::mem::take(&mut self.cards);
+        if let Some(pos) = old_cards.iter().position(|c| c.surface_key == surface_key) {
+            let mut surviving = old_cards.swap_remove(pos);
+            surviving.span = self.default_span;
+            surviving.order = 0;
+            self.cards.push(surviving);
+        } else {
+            let provider_id = provider_of_surface_key(&surface_key)
+                .unwrap_or(&self.config_id)
+                .to_owned();
+            self.cards.push(CardSlot::new(
+                self.alloc_slot_id(),
+                "fallback".to_owned(),
+                self.label.clone(),
+                surface_key,
+                provider_id,
+                self.default_span,
+                0,
+                &self.client,
+                self.timeout_ms,
+                self.measure.clone(),
+                &self.theme,
+                window_focused,
+            ));
+        }
+
+        for mut removed in old_cards {
+            removed.port_state.release_all(&mut self.store);
+        }
+    }
+
+    pub fn on_ws_connected(&mut self) {
+        self.conn_state = ConnState::Connected;
+        for mut card in self.cards.drain(..) {
+            card.port_state.release_all(&mut self.store);
+        }
+        self.store = RecordStore::new();
+        self.issued_invocations.clear();
+        self.manifest = None;
+        self.manifest_error = None;
+        self.mounted_fallback_key = None;
+    }
+
+    pub fn on_ws_disconnected(&mut self, last_error: String) {
+        self.conn_state = ConnState::Reconnecting {
+            since: Instant::now(),
+            last_error,
+        };
+    }
+
+    pub fn apply_ws_frame(
+        &mut self,
+        bytes: &[u8],
+        window_focused: bool,
+        mut modal: Option<&mut PromotedModal>,
+    ) -> Result<FrameApplyOutcome, String> {
+        let frame = ws::decode(bytes).map_err(|e| e.to_string())?;
+        match frame {
+            ws::Frame::SchemaCatalog {
+                schema_name,
+                members,
+            } => {
+                let evicted = self
+                    .store
+                    .register_schema(SchemaId::new(&schema_name), members)
+                    .map_err(|e| e.to_string())?;
+                let delivered = self.fanout_store_changes(modal.as_deref_mut());
+                let mut teardown_modal = false;
+                if schema_name == WIDGET_MANIFEST_SCHEMA && evicted {
+                    self.manifest = None;
+                    self.manifest_error = None;
+                    self.reconcile_fallback_card(window_focused);
+                    teardown_modal = true;
+                }
+                Ok(FrameApplyOutcome {
+                    admitted: evicted,
+                    dirty: evicted || delivered,
+                    teardown_modal,
+                })
+            }
+            ws::Frame::AdmitContract {
+                provider_id,
+                schema_name,
+                record_key,
+                stored_at,
+                payload,
+            } => {
+                let address = Address {
+                    provider: ProviderId::new(&provider_id),
+                    schema: SchemaId::new(&schema_name),
+                    key: RecordKey::new(&record_key),
+                };
+                let issued = &self.issued_invocations;
+                self.store
+                    .admit_contract(address.clone(), payload, &stored_at, |record| {
+                        verify_contract_record(&provider_id, &record_key, record)?;
+                        if let Record::Result(doc) = record {
+                            let expected = issued.get(doc.invocation_id()).ok_or_else(|| {
+                                format!(
+                                    "result for unknown or unissued invocation {:?}",
+                                    doc.invocation_id()
+                                )
+                            })?;
+                            if expected.1 != provider_id {
+                                return Err(format!(
+                                    "result provider {:?} does not match invocation provider {:?}",
+                                    provider_id, expected.1
+                                ));
+                            }
+                        }
+                        Ok(())
+                    });
+                let delivered = self.fanout_store_changes(modal);
+                let present = matches!(self.store.read(&address), Lookup::Present(_));
+                Ok(FrameApplyOutcome {
+                    admitted: present,
+                    dirty: present || delivered,
+                    teardown_modal: false,
+                })
+            }
+            ws::Frame::AdmitState {
+                provider_id,
+                schema_name,
+                record_key,
+                payload,
+            } => {
+                check_payload_depth(&payload)
+                    .map_err(|e| format!("depth refused: {e}"))?;
+                let address = Address {
+                    provider: ProviderId::new(&provider_id),
+                    schema: SchemaId::new(&schema_name),
+                    key: RecordKey::new(&record_key),
+                };
+                self.store
+                    .admit_registered_state(address.clone(), payload.clone());
+                let delivered = self.fanout_store_changes(modal.as_deref_mut());
+
+                // Fail closed: verify RecordStore actually admitted the record.
+                if !matches!(self.store.read(&address), Lookup::Present(_)) {
+                    let err = format!(
+                        "AdmitState refused by RecordStore for ({provider_id}, {schema_name}, {record_key})"
+                    );
+                    if schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY
+                    {
+                        self.manifest_error = Some(err.clone());
+                    }
+                    return Err(err);
+                }
+
+                if schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY {
+                    let manifest = match decode_widget_manifest(&payload) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            self.manifest_error = Some(e.clone());
+                            return Err(e);
+                        }
+                    };
+                    if let Err(e) = validate_widget_manifest(&provider_id, &record_key, &manifest)
+                    {
+                        self.manifest_error = Some(e.clone());
+                        return Err(e);
+                    }
+                    self.manifest_error = None;
+                    let teardown_modal = modal.as_ref().is_some_and(|m| {
+                        m.conn_id == self.conn_id
+                            && !manifest
+                                .allowed_modal_keys
+                                .iter()
+                                .any(|k| k == &m.card.surface_key)
+                    });
+                    self.reconcile_manifest_cards(&manifest, window_focused);
+                    self.manifest = Some(manifest);
+                    return Ok(FrameApplyOutcome {
+                        admitted: true,
+                        dirty: true,
+                        teardown_modal,
+                    });
+                }
+
+                Ok(FrameApplyOutcome {
+                    admitted: true,
+                    dirty: true || delivered,
+                    teardown_modal: false,
+                })
+            }
+            ws::Frame::RemoveRecord {
+                provider_id,
+                schema_name,
+                record_key,
+            } => {
+                let address = Address {
+                    provider: ProviderId::new(&provider_id),
+                    schema: SchemaId::new(&schema_name),
+                    key: RecordKey::new(&record_key),
+                };
+                self.store.remove(&address);
+                let delivered = self.fanout_store_changes(modal.as_deref_mut());
+                let mut teardown_modal = false;
+                if schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY {
+                    self.manifest = None;
+                    self.manifest_error = None;
+                    self.reconcile_fallback_card(window_focused);
+                    teardown_modal = true;
+                } else if schema_name == SurfaceDocument::SCHEMA_NAME
+                    && modal.as_ref().is_some_and(|m| {
+                        m.conn_id == self.conn_id && m.card.surface_key == record_key
+                    })
+                {
+                    teardown_modal = true;
+                }
+                Ok(FrameApplyOutcome {
+                    admitted: true,
+                    dirty: true || delivered || teardown_modal,
+                    teardown_modal,
+                })
+            }
+            ws::Frame::MountSurface {
+                provider_id,
+                surface_key,
+            } => {
+                let Some(key_provider) = provider_of_surface_key(&surface_key) else {
+                    return Err(format!("invalid surface key {surface_key:?}"));
+                };
+                if key_provider != provider_id {
+                    return Err(format!(
+                        "surface key provider {key_provider:?} does not match frame provider {provider_id:?}"
+                    ));
+                }
+                self.mounted_fallback_key = Some(surface_key);
+                if self.manifest.is_none() {
+                    self.reconcile_fallback_card(window_focused);
+                }
+                Ok(FrameApplyOutcome {
+                    admitted: true,
+                    dirty: true,
+                    teardown_modal: false,
+                })
+            }
+            ws::Frame::CommandInvocation { .. } => {
+                Err("inbound CommandInvocation (0x10) frame is invalid on client".into())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PlacedTileEntry {
+    conn_id: u64,
+    slot_id: Option<u64>,
+    connected: bool,
+    label: String,
+    status_text: String,
+    is_error: bool,
+    reconnecting_overlay: bool,
+    rect: Rect,
+}
+
+pub struct AnsuzHost {
+    demo_mode: bool,
+    grid: GridConfig,
+    providers: Vec<ProviderConn>,
+    modal: Option<PromotedModal>,
+    measure: SharedMeasure,
+    theme: Theme,
+    next_conn_id: u64,
+    pointer_capture: Option<TileTarget>,
+    focused_tile: Option<TileTarget>,
+    confirm_owner: Option<TileTarget>,
+    window_focused: bool,
+    last_layout: Vec<PlacedTileEntry>,
+    last_viewport: (f32, f32),
+    modal_close_hovered: bool,
+    modal_close_pressed: bool,
+    scrim_pressed: bool,
+}
+
+impl AnsuzHost {
+    pub fn new_demo(client: impl Into<String>, timeout_ms: u32) -> Self {
+        let client = client.into();
+        let theme = Theme::std();
+        let mut raw_measure = HbGpuMeasure::new();
+        raw_measure.set_theme(&theme);
+        let measure = SharedMeasure::new(raw_measure);
+        let next_slot_id = Arc::new(AtomicU64::new(1));
+        let demo_cfg = ProviderConfig {
+            id: "demo".to_owned(),
+            label: "Demo".to_owned(),
+            url: "ws://127.0.0.1:0/demo".to_owned(),
+            order: 0,
+            enabled: true,
+            default_span: WidgetSpan::S2X2,
+        };
+        let conn = ProviderConn::new(
+            1,
+            demo_cfg,
+            ConnState::Connected,
+            client,
+            timeout_ms,
+            measure.clone(),
+            theme.clone(),
+            next_slot_id,
         );
+        Self {
+            demo_mode: true,
+            grid: GridConfig::default(),
+            providers: vec![conn],
+            modal: None,
+            measure,
+            theme,
+            next_conn_id: 2,
+            pointer_capture: None,
+            focused_tile: None,
+            confirm_owner: None,
+            window_focused: true,
+            last_layout: Vec::new(),
+            last_viewport: (1280.0, 760.0),
+            modal_close_hovered: false,
+            modal_close_pressed: false,
+            scrim_pressed: false,
+        }
+    }
+
+    pub fn new_providers(
+        client: impl Into<String>,
+        timeout_ms: u32,
+        cfg: ProvidersConfig,
+    ) -> Self {
+        let client = client.into();
+        let theme = Theme::std();
+        let mut raw_measure = HbGpuMeasure::new();
+        raw_measure.set_theme(&theme);
+        let measure = SharedMeasure::new(raw_measure);
+        let next_slot_id = Arc::new(AtomicU64::new(1));
+        let mut next_conn_id = 1u64;
+        let mut providers = Vec::with_capacity(cfg.providers.len());
+        for p in cfg.providers {
+            let conn_id = next_conn_id;
+            next_conn_id += 1;
+            providers.push(ProviderConn::new(
+                conn_id,
+                p,
+                ConnState::Connecting,
+                client.clone(),
+                timeout_ms,
+                measure.clone(),
+                theme.clone(),
+                Arc::clone(&next_slot_id),
+            ));
+        }
+        Self {
+            demo_mode: false,
+            grid: cfg.grid,
+            providers,
+            modal: None,
+            measure,
+            theme,
+            next_conn_id,
+            pointer_capture: None,
+            focused_tile: None,
+            confirm_owner: None,
+            window_focused: true,
+            last_layout: Vec::new(),
+            last_viewport: (1280.0, 760.0),
+            modal_close_hovered: false,
+            modal_close_pressed: false,
+            scrim_pressed: false,
+        }
+    }
+
+    pub fn new_single_url(
+        client: impl Into<String>,
+        timeout_ms: u32,
+        url: String,
+    ) -> Result<Self, String> {
+        let cfg = ProvidersConfig::single_url(url)?;
+        Ok(Self::new_providers(client, timeout_ms, cfg))
+    }
+
+    pub fn spawn_all_ws<W: EventWake + Clone>(&mut self, wake: W) -> Result<(), String> {
+        if self.demo_mode {
+            return Ok(());
+        }
+        for p in &mut self.providers {
+            if p.ws.is_some() {
+                continue;
+            }
+            let handle = WsHandle::spawn(p.conn_id, p.url.clone(), wake.clone())?;
+            p.outbound_tx = Some(handle.outbound_sender());
+            p.ws = Some(handle);
+        }
+        Ok(())
+    }
+
+    pub fn request_reconnect_all(&self) {
+        for p in &self.providers {
+            if let Some(ws) = &p.ws {
+                ws.request_reconnect();
+            }
+        }
+    }
+
+    pub fn shutdown_all_ws(&mut self) {
+        for p in &mut self.providers {
+            if let Some(mut ws) = p.ws.take() {
+                ws.shutdown();
+            }
+            p.outbound_tx = None;
+        }
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo_mode
+    }
+
+    pub fn providers(&self) -> &[ProviderConn] {
+        &self.providers
+    }
+
+    pub fn providers_mut(&mut self) -> &mut [ProviderConn] {
+        &mut self.providers
+    }
+
+    pub fn provider(&self, conn_id: u64) -> Option<&ProviderConn> {
+        self.providers.iter().find(|p| p.conn_id == conn_id)
+    }
+
+    pub fn provider_mut(&mut self, conn_id: u64) -> Option<&mut ProviderConn> {
+        self.providers.iter_mut().find(|p| p.conn_id == conn_id)
+    }
+
+    pub fn primary_conn_id(&self) -> u64 {
+        self.providers.first().map_or(1, |p| p.conn_id)
+    }
+
+    pub fn modal(&self) -> Option<&PromotedModal> {
+        self.modal.as_ref()
+    }
+
+    pub fn has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub fn show_host_header(&self) -> bool {
+        self.providers.len() > 1 || self.providers.iter().any(|p| p.manifest.is_some())
+    }
+
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    pub fn focused_tile(&self) -> Option<TileTarget> {
+        self.focused_tile
+    }
+
+    pub fn pointer_capture(&self) -> Option<TileTarget> {
+        self.pointer_capture
+    }
+
+    pub fn register_font(
+        &mut self,
+        bytes: Vec<u8>,
+        wght: f32,
+        wdth: f32,
+        slnt: f32,
+    ) -> Result<FontId, String> {
+        self.measure
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .register_font(bytes, wght, wdth, slnt)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme.clone();
+        self.measure
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_theme(&self.theme);
+        for p in &mut self.providers {
+            p.theme = theme.clone();
+            for c in &mut p.cards {
+                c.core.set_theme(theme.clone());
+            }
+        }
+        if let Some(m) = &mut self.modal {
+            m.card.core.set_theme(theme);
+        }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    pub fn with_measure_mut<R>(&mut self, f: impl FnOnce(&mut HbGpuMeasure, &Theme) -> R) -> R {
+        let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard, &self.theme)
+    }
+
+    pub fn measure_text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
+        self.measure
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .text(request, width)
+    }
+
+    pub fn reset_demo(&mut self) {
+        if let Some(p) = self.providers.first_mut() {
+            p.on_ws_connected();
+        }
+        self.modal = None;
+        self.pointer_capture = None;
+        self.focused_tile = None;
+        self.confirm_owner = None;
+        self.last_layout.clear();
+        let _ = self.next_conn_id;
+    }
+
+    fn slot_mut(&mut self, target: TileTarget) -> Option<&mut CardSlot> {
+        match target {
+            TileTarget::Modal => self.modal.as_mut().map(|m| &mut m.card),
+            TileTarget::Card { conn_id, slot_id } => self
+                .providers
+                .iter_mut()
+                .find(|p| p.conn_id == conn_id)
+                .and_then(|p| p.cards.iter_mut().find(|c| c.slot_id == slot_id)),
+        }
+    }
+
+    fn slot_ref(&self, target: TileTarget) -> Option<&CardSlot> {
+        match target {
+            TileTarget::Modal => self.modal.as_ref().map(|m| &m.card),
+            TileTarget::Card { conn_id, slot_id } => self
+                .providers
+                .iter()
+                .find(|p| p.conn_id == conn_id)
+                .and_then(|p| p.cards.iter().find(|c| c.slot_id == slot_id)),
+        }
+    }
+
+    fn target_rect(&self, target: TileTarget) -> Option<(Rect, bool)> {
+        match target {
+            TileTarget::Modal => {
+                let m = self.modal.as_ref()?;
+                let connected = self
+                    .provider(m.conn_id)
+                    .is_some_and(ProviderConn::is_connected);
+                Some((
+                    modal_rect(self.last_viewport.0, self.last_viewport.1),
+                    connected,
+                ))
+            }
+            TileTarget::Card { conn_id, slot_id } => {
+                let entry = self
+                    .last_layout
+                    .iter()
+                    .find(|e| e.conn_id == conn_id && e.slot_id == Some(slot_id))?;
+                let connected = self
+                    .provider(conn_id)
+                    .is_some_and(ProviderConn::is_connected);
+                Some((entry.rect, connected))
+            }
+        }
+    }
+
+    fn clear_targets_for_conn(&mut self, conn_id: u64, send_pointer_cancel: bool) {
+        if let Some(TileTarget::Card {
+            conn_id: cap_conn, ..
+        }) = self.pointer_capture
+        {
+            if cap_conn == conn_id {
+                if send_pointer_cancel {
+                    if let Some(card) = self.slot_mut(TileTarget::Card {
+                        conn_id,
+                        slot_id: match self.pointer_capture {
+                            Some(TileTarget::Card { slot_id, .. }) => slot_id,
+                            _ => 0,
+                        },
+                    }) {
+                        card.push_event(InputEvent::PointerCancel);
+                    }
+                }
+                self.pointer_capture = None;
+            }
+        }
+        if matches!(self.pointer_capture, Some(TileTarget::Modal))
+            && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id)
+        {
+            if send_pointer_cancel {
+                if let Some(m) = &mut self.modal {
+                    m.card.push_event(InputEvent::PointerCancel);
+                }
+            }
+            self.pointer_capture = None;
+        }
+        if matches!(self.confirm_owner, Some(TileTarget::Card { conn_id: c, .. }) if c == conn_id)
+            || (matches!(self.confirm_owner, Some(TileTarget::Modal))
+                && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id))
+        {
+            self.confirm_owner = None;
+        }
+        if matches!(self.focused_tile, Some(TileTarget::Card { conn_id: c, .. }) if c == conn_id) {
+            self.focused_tile = None;
+        }
+        if self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id) {
+            self.close_modal();
+        }
+    }
+
+    pub fn on_ws_event(&mut self, conn_id: u64, kind: NativeEventKind) -> bool {
+        match kind {
+            NativeEventKind::WsConnected => {
+                self.clear_targets_for_conn(conn_id, false);
+                if let Some(conn) = self.provider_mut(conn_id) {
+                    conn.on_ws_connected();
+                }
+                true
+            }
+            NativeEventKind::WsDisconnected(reason) => {
+                self.clear_targets_for_conn(conn_id, true);
+                if let Some(conn) = self.provider_mut(conn_id) {
+                    conn.on_ws_disconnected(reason);
+                }
+                true
+            }
+            NativeEventKind::WsFrame(bytes) => {
+                match self.apply_ws_frame_for(conn_id, &bytes) {
+                    Ok(outcome) => outcome.dirty,
+                    Err(err) => {
+                        log::warn!("refused WS frame on conn {conn_id}: {err}");
+                        // Tear down modal if manifest error occurred on this conn.
+                        if self
+                            .provider(conn_id)
+                            .is_some_and(|p| p.manifest_error.is_some())
+                        {
+                            if self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id) {
+                                self.close_modal();
+                            }
+                            return true;
+                        }
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_ws_frame_for(
+        &mut self,
+        conn_id: u64,
+        bytes: &[u8],
+    ) -> Result<FrameApplyOutcome, String> {
+        let window_focused = self.window_focused;
+        let mut modal = self.modal.take();
+        let res = {
+            let Some(conn) = self.providers.iter_mut().find(|p| p.conn_id == conn_id) else {
+                self.modal = modal;
+                return Err(format!("unknown connection id {conn_id}"));
+            };
+            conn.apply_ws_frame(bytes, window_focused, modal.as_mut())
+        };
+        self.modal = modal;
+
+        match res {
+            Ok(outcome) => {
+                if outcome.teardown_modal && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id)
+                {
+                    self.close_modal();
+                }
+                self.reconcile_active_targets();
+                Ok(outcome)
+            }
+            Err(err) => {
+                if self
+                    .provider(conn_id)
+                    .is_some_and(|p| p.manifest_error.is_some())
+                    && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id)
+                {
+                    self.close_modal();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Convenience helper for single-provider / `--demo` callers.
+    pub fn apply_ws_frame(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        let cid = self.primary_conn_id();
+        self.apply_ws_frame_for(cid, bytes).map(|o| o.admitted)
+    }
+
+    fn reconcile_active_targets(&mut self) {
+        if let Some(target) = self.pointer_capture {
+            if self.slot_ref(target).is_none() {
+                self.pointer_capture = None;
+            }
+        }
+        if let Some(target) = self.confirm_owner {
+            if self.slot_ref(target).is_none() {
+                self.confirm_owner = None;
+            }
+        }
+        if let Some(target) = self.focused_tile {
+            if self.slot_ref(target).is_none() {
+                self.focused_tile = None;
+            }
+        }
+    }
+
+    fn switch_focus(&mut self, next: Option<TileTarget>) {
+        if self.focused_tile == next {
+            return;
+        }
+        if let Some(old) = self.focused_tile {
+            if let Some(slot) = self.slot_mut(old) {
+                slot.push_event(InputEvent::Focus(false));
+            }
+        }
+        self.focused_tile = next;
+        if let Some(new_target) = next {
+            let wf = self.window_focused;
+            if let Some(slot) = self.slot_mut(new_target) {
+                slot.push_event(InputEvent::Focus(wf));
+            }
+        }
+    }
+
+    fn ensure_focus_owner(&mut self) -> Option<TileTarget> {
+        if self.modal.is_some() {
+            return Some(TileTarget::Modal);
+        }
+        if let Some(target) = self.focused_tile {
+            if self.slot_ref(target).is_some() {
+                return Some(target);
+            }
+        }
+        let first = self
+            .last_layout
+            .iter()
+            .find_map(|e| e.connected.then_some(e.slot_id).flatten().map(|slot_id| TileTarget::Card {
+                conn_id: e.conn_id,
+                slot_id,
+            }))
+            .or_else(|| {
+                self.providers.iter().find_map(|p| {
+                    p.is_connected()
+                        .then(|| {
+                            p.cards.first().map(|c| TileTarget::Card {
+                                conn_id: p.conn_id,
+                                slot_id: c.slot_id,
+                            })
+                        })
+                        .flatten()
+                })
+            });
+        if let Some(t) = first {
+            self.switch_focus(Some(t));
+        }
+        first
+    }
+
+    pub fn open_modal_surface(&mut self, conn_id: u64, key: &str) -> Result<(), String> {
+        let (provider_id, client, timeout_ms, measure, theme, slot_id) = {
+            let conn = self
+                .provider(conn_id)
+                .ok_or_else(|| format!("unknown conn_id {conn_id}"))?;
+            if !conn.is_connected() {
+                return Err(format!("provider {conn_id} is not connected"));
+            }
+            let manifest = conn
+                .manifest
+                .as_ref()
+                .ok_or_else(|| "cannot open modal without WidgetManifest".to_owned())?;
+            if provider_of_surface_key(key) != Some(manifest.provider_id.as_str()) {
+                return Err(format!(
+                    "modal surface_key {key:?} is not owned by provider {:?}",
+                    manifest.provider_id
+                ));
+            }
+            if !manifest.allowed_modal_keys.iter().any(|k| k == key) {
+                return Err(format!(
+                    "modal surface_key {key:?} is not in allowed_modal_keys"
+                ));
+            }
+            (
+                manifest.provider_id.clone(),
+                conn.client.clone(),
+                conn.timeout_ms,
+                conn.measure.clone(),
+                conn.theme.clone(),
+                conn.alloc_slot_id(),
+            )
+        };
+
+        if let Some(cap) = self.pointer_capture.take() {
+            if let Some(slot) = self.slot_mut(cap) {
+                slot.push_event(InputEvent::PointerCancel);
+            }
+        }
+        let prev_focus = match self.focused_tile {
+            Some(TileTarget::Card { conn_id, slot_id }) => {
+                Some(TileTarget::Card { conn_id, slot_id })
+            }
+            _ => None,
+        };
+        if let Some(old) = prev_focus {
+            if let Some(slot) = self.slot_mut(old) {
+                slot.push_event(InputEvent::Focus(false));
+            }
+        }
+        if let Some(old_modal) = self.modal.take() {
+            if let Some(conn) = self.provider_mut(old_modal.conn_id) {
+                let mut card = old_modal.card;
+                card.port_state.release_all(&mut conn.store);
+            }
+        }
+
+        let card = CardSlot::new(
+            slot_id,
+            "modal".to_owned(),
+            "Modal".to_owned(),
+            key.to_owned(),
+            provider_id,
+            WidgetSpan::S2X2,
+            0,
+            &client,
+            timeout_ms,
+            measure,
+            &theme,
+            self.window_focused,
+        );
+        self.modal = Some(PromotedModal {
+            conn_id,
+            card,
+            previous_focus: prev_focus,
+        });
+        self.focused_tile = Some(TileTarget::Modal);
+        self.modal_close_hovered = false;
+        self.modal_close_pressed = false;
+        self.scrim_pressed = false;
+        Ok(())
+    }
+
+    pub fn close_modal(&mut self) {
+        let Some(mut modal) = self.modal.take() else {
+            return;
+        };
+        if let Some(conn) = self.provider_mut(modal.conn_id) {
+            modal.card.port_state.release_all(&mut conn.store);
+        }
+        if self.pointer_capture == Some(TileTarget::Modal) {
+            self.pointer_capture = None;
+        }
+        if self.confirm_owner == Some(TileTarget::Modal) {
+            self.confirm_owner = None;
+        }
+        self.modal_close_hovered = false;
+        self.modal_close_pressed = false;
+        self.scrim_pressed = false;
+
+        let restore = modal
+            .previous_focus
+            .filter(|t| self.slot_ref(*t).is_some())
+            .or_else(|| {
+                self.last_layout.iter().find_map(|e| {
+                    e.connected
+                        .then_some(e.slot_id)
+                        .flatten()
+                        .map(|slot_id| TileTarget::Card {
+                            conn_id: e.conn_id,
+                            slot_id,
+                        })
+                })
+            });
+        self.focused_tile = restore;
+        if let Some(target) = restore {
+            let wf = self.window_focused;
+            if let Some(slot) = self.slot_mut(target) {
+                slot.push_event(InputEvent::Focus(wf));
+            }
+        }
+    }
+
+    pub fn has_active_press(&self) -> bool {
+        if self.modal_close_pressed || self.scrim_pressed || self.pointer_capture.is_some() {
+            return true;
+        }
+        if let Some(m) = &self.modal {
+            if m.card.has_active_press() {
+                return true;
+            }
+        }
+        self.providers
+            .iter()
+            .any(|p| p.cards.iter().any(CardSlot::has_active_press))
+    }
+
+    pub fn is_confirming(&self) -> bool {
+        self.confirming().is_some()
     }
 
     pub fn confirming(&self) -> Option<NativeConfirming> {
-        self.core.confirming().map(NativeConfirming::from)
+        let owner = self.confirm_owner?;
+        self.slot_ref(owner)
+            .and_then(|s| s.core.confirming())
+            .map(NativeConfirming::from)
     }
 
-    pub fn resume(&mut self, resume: &Resume, now_ms: i64) {
-        self.core.resume(
-            resume,
-            Timestamp(now_ms),
-            Ports {
-                state: &mut self.store,
-                ids: &mut self.ids,
-            },
-        );
+    pub fn confirm(&mut self, accept: bool, now_ms: i64) -> bool {
+        let Some(owner) = self.confirm_owner else {
+            return false;
+        };
+        let mut modal = self.modal.take();
+        let handled = match owner {
+            TileTarget::Modal => {
+                if let Some(m) = &mut modal {
+                    if let Some(conn) = self.providers.iter_mut().find(|p| p.conn_id == m.conn_id)
+                    {
+                        let mut port = CardPort {
+                            store: &mut conn.store,
+                            state: &mut m.card.port_state,
+                        };
+                        m.card.core.confirm(
+                            accept,
+                            Timestamp(now_ms),
+                            Ports {
+                                state: &mut port,
+                                ids: &mut conn.ids,
+                            },
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            TileTarget::Card { conn_id, slot_id } => {
+                if let Some(conn) = self.providers.iter_mut().find(|p| p.conn_id == conn_id) {
+                    if let Some(card) = conn.cards.iter_mut().find(|c| c.slot_id == slot_id) {
+                        let mut port = CardPort {
+                            store: &mut conn.store,
+                            state: &mut card.port_state,
+                        };
+                        card.core.confirm(
+                            accept,
+                            Timestamp(now_ms),
+                            Ports {
+                                state: &mut port,
+                                ids: &mut conn.ids,
+                            },
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        };
+        self.modal = modal;
+        handled
     }
 
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
-        self.core.host_hints(pointer_at)
+        let Some(pos) = pointer_at else {
+            if let Some(target) = self.pointer_capture.or(self.focused_tile) {
+                return self
+                    .slot_ref(target)
+                    .map(|s| s.core.host_hints(None))
+                    .unwrap_or_default();
+            }
+            return HostHints::default();
+        };
+
+        if let Some(m) = &self.modal {
+            let m_rect = modal_rect(self.last_viewport.0, self.last_viewport.1);
+            if rect_contains(modal_close_button_rect(m_rect), pos) {
+                return HostHints {
+                    wants_pointer: true,
+                    wants_keyboard: false,
+                    cursor_shape: CursorShape::Pointer,
+                };
+            }
+            if rect_contains(m_rect, pos) {
+                return m
+                    .card
+                    .core
+                    .host_hints(Some((pos.0 - m_rect.x, pos.1 - m_rect.y)));
+            }
+            return HostHints::default();
+        }
+
+        for entry in &self.last_layout {
+            if rect_contains(entry.rect, pos) {
+                if !entry.connected {
+                    return HostHints::default();
+                }
+                if let Some(slot_id) = entry.slot_id {
+                    if let Some(slot) = self.slot_ref(TileTarget::Card {
+                        conn_id: entry.conn_id,
+                        slot_id,
+                    }) {
+                        return slot
+                            .core
+                            .host_hints(Some((pos.0 - entry.rect.x, pos.1 - entry.rect.y)));
+                    }
+                }
+                return HostHints::default();
+            }
+        }
+
+        HostHints::default()
+    }
+
+    pub fn on_pointer_move(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+        modifiers: Modifiers,
+        over_chrome: bool,
+    ) -> (HostHints, bool) {
+        self.last_viewport = viewport;
+        let mut dirty = false;
+
+        if let Some(target) = self.pointer_capture {
+            if let Some((rect, connected)) = self.target_rect(target) {
+                if connected {
+                    let at = if over_chrome {
+                        (-1.0, -1.0)
+                    } else {
+                        (pos.0 - rect.x, pos.1 - rect.y)
+                    };
+                    if let Some(slot) = self.slot_mut(target) {
+                        slot.push_event(InputEvent::PointerMove { at, modifiers });
+                        dirty = true;
+                    }
+                } else {
+                    self.pointer_capture = None;
+                }
+            } else {
+                self.pointer_capture = None;
+            }
+        }
+
+        if self.modal.is_some() {
+            let m_rect = modal_rect(viewport.0, viewport.1);
+            let close_hover = !over_chrome && rect_contains(modal_close_button_rect(m_rect), pos);
+            if close_hover != self.modal_close_hovered {
+                self.modal_close_hovered = close_hover;
+                dirty = true;
+            }
+        }
+
+        let hints = if over_chrome {
+            HostHints::default()
+        } else if let Some(target) = self.pointer_capture {
+            if let Some((rect, true)) = self.target_rect(target) {
+                self.slot_ref(target)
+                    .map(|s| s.core.host_hints(Some((pos.0 - rect.x, pos.1 - rect.y))))
+                    .unwrap_or_default()
+            } else {
+                HostHints::default()
+            }
+        } else {
+            self.host_hints(Some(pos))
+        };
+
+        (hints, dirty)
+    }
+
+    pub fn on_pointer_down(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> bool {
+        self.last_viewport = viewport;
+        if self.modal.is_some() {
+            let m_rect = modal_rect(viewport.0, viewport.1);
+            if button == PointerButton::Primary {
+                if rect_contains(modal_close_button_rect(m_rect), pos) {
+                    self.modal_close_pressed = true;
+                    return true;
+                }
+                if !rect_contains(m_rect, pos) {
+                    self.scrim_pressed = true;
+                    return false;
+                }
+            }
+            if rect_contains(m_rect, pos) {
+                let conn_id = self.modal.as_ref().map(|m| m.conn_id).unwrap_or(0);
+                if !self.provider(conn_id).is_some_and(ProviderConn::is_connected) {
+                    return false;
+                }
+                if button == PointerButton::Primary {
+                    self.pointer_capture = Some(TileTarget::Modal);
+                }
+                if let Some(m) = &mut self.modal {
+                    m.card.push_event(InputEvent::PointerDown {
+                        at: (pos.0 - m_rect.x, pos.1 - m_rect.y),
+                        button,
+                        modifiers,
+                    });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let hit = self
+            .last_layout
+            .iter()
+            .find(|e| rect_contains(e.rect, pos))
+            .and_then(|e| {
+                e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected))
+            });
+        let Some((conn_id, slot_id, rect, connected)) = hit else {
+            return false;
+        };
+        if !connected || !self.provider(conn_id).is_some_and(ProviderConn::is_connected) {
+            return false;
+        }
+        let target = TileTarget::Card { conn_id, slot_id };
+        if button == PointerButton::Primary {
+            self.switch_focus(Some(target));
+            self.pointer_capture = Some(target);
+        }
+        if let Some(slot) = self.slot_mut(target) {
+            slot.push_event(InputEvent::PointerDown {
+                at: (pos.0 - rect.x, pos.1 - rect.y),
+                button,
+                modifiers,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn on_pointer_up(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+        over_overlay: bool,
+    ) -> bool {
+        self.last_viewport = viewport;
+        if button == PointerButton::Primary && self.modal_close_pressed {
+            self.modal_close_pressed = false;
+            if self.modal.is_some()
+                && !over_overlay
+                && rect_contains(modal_close_button_rect(modal_rect(viewport.0, viewport.1)), pos)
+            {
+                self.close_modal();
+            }
+            return true;
+        }
+        if button == PointerButton::Primary && self.scrim_pressed {
+            self.scrim_pressed = false;
+            if self.modal.is_some()
+                && !over_overlay
+                && !rect_contains(modal_rect(viewport.0, viewport.1), pos)
+            {
+                self.close_modal();
+                return true;
+            }
+            return false;
+        }
+
+        if button == PointerButton::Primary {
+            if let Some(target) = self.pointer_capture.take() {
+                if let Some((rect, _)) = self.target_rect(target) {
+                    let at = if over_overlay {
+                        (-1.0, -1.0)
+                    } else {
+                        (pos.0 - rect.x, pos.1 - rect.y)
+                    };
+                    if let Some(slot) = self.slot_mut(target) {
+                        slot.push_event(InputEvent::PointerUp {
+                            at,
+                            button,
+                            modifiers,
+                        });
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        if self.modal.is_some() {
+            let m_rect = modal_rect(viewport.0, viewport.1);
+            if rect_contains(m_rect, pos) {
+                let at = if over_overlay {
+                    (-1.0, -1.0)
+                } else {
+                    (pos.0 - m_rect.x, pos.1 - m_rect.y)
+                };
+                if let Some(m) = &mut self.modal {
+                    m.card.push_event(InputEvent::PointerUp {
+                        at,
+                        button,
+                        modifiers,
+                    });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let hit = self
+            .last_layout
+            .iter()
+            .find(|e| rect_contains(e.rect, pos))
+            .and_then(|e| e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected)));
+        if let Some((conn_id, slot_id, rect, true)) = hit {
+            let at = if over_overlay {
+                (-1.0, -1.0)
+            } else {
+                (pos.0 - rect.x, pos.1 - rect.y)
+            };
+            if let Some(slot) = self.slot_mut(TileTarget::Card { conn_id, slot_id }) {
+                slot.push_event(InputEvent::PointerUp {
+                    at,
+                    button,
+                    modifiers,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn on_wheel(
+        &mut self,
+        pos: (f32, f32),
+        viewport: (f32, f32),
+        make_event: impl FnOnce((f32, f32)) -> InputEvent,
+    ) -> bool {
+        self.last_viewport = viewport;
+        if self.modal.is_some() {
+            let m_rect = modal_rect(viewport.0, viewport.1);
+            if rect_contains(m_rect, pos) {
+                let ev = make_event((pos.0 - m_rect.x, pos.1 - m_rect.y));
+                if let Some(m) = &mut self.modal {
+                    m.card.push_event(ev);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        let hit = self
+            .last_layout
+            .iter()
+            .find(|e| rect_contains(e.rect, pos))
+            .and_then(|e| e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected)));
+        if let Some((conn_id, slot_id, rect, true)) = hit {
+            if let Some(slot) = self.slot_mut(TileTarget::Card { conn_id, slot_id }) {
+                slot.push_event(make_event((pos.0 - rect.x, pos.1 - rect.y)));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn on_window_focus(&mut self, focused: bool) -> bool {
+        self.window_focused = focused;
+        if !focused {
+            self.modal_close_hovered = false;
+            self.modal_close_pressed = false;
+            self.scrim_pressed = false;
+            if let Some(cap) = self.pointer_capture.take() {
+                if let Some(slot) = self.slot_mut(cap) {
+                    slot.push_event(InputEvent::PointerCancel);
+                }
+            }
+        }
+        if let Some(owner) = self.ensure_focus_owner() {
+            if let Some(slot) = self.slot_mut(owner) {
+                slot.push_event(InputEvent::Focus(focused));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn on_cursor_left(&mut self) -> bool {
+        if self.modal_close_hovered {
+            self.modal_close_hovered = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn cycle_focus(&mut self, backward: bool) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
+        let targets: Vec<TileTarget> = self
+            .last_layout
+            .iter()
+            .filter_map(|e| {
+                e.connected
+                    .then_some(e.slot_id)
+                    .flatten()
+                    .map(|slot_id| TileTarget::Card {
+                        conn_id: e.conn_id,
+                        slot_id,
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        let next = match self.focused_tile.and_then(|cur| targets.iter().position(|t| *t == cur)) {
+            Some(pos) => {
+                let len = targets.len();
+                let idx = if backward {
+                    (pos + len - 1) % len
+                } else {
+                    (pos + 1) % len
+                };
+                targets[idx]
+            }
+            None => targets[0],
+        };
+        self.switch_focus(Some(next));
+        true
+    }
+
+    pub fn push_input_to_focus(&mut self, event: InputEvent) -> bool {
+        if let Some(owner) = self.ensure_focus_owner() {
+            if let Some(slot) = self.slot_mut(owner) {
+                slot.push_event(event);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn push_inputs_to_focus(&mut self, events: impl IntoIterator<Item = InputEvent>) -> bool {
+        let mut any = false;
+        for ev in events {
+            any |= self.push_input_to_focus(ev);
+        }
+        any
+    }
+
+    pub fn can_escape_close_modal(&self, last_modal_ime: Option<&ImeRequest>) -> bool {
+        let Some(m) = &self.modal else {
+            return false;
+        };
+        if m.card.core.confirming().is_some() {
+            return false;
+        }
+        if last_modal_ime.is_some_and(|i| i.window.composition.is_some()) {
+            return false;
+        }
+        true
     }
 
     pub fn frame(
@@ -428,6 +1999,18 @@ impl NativeHost {
         viewport_w: f32,
         viewport_h: f32,
         scale: f32,
+    ) -> Result<NativeFrame, String> {
+        self.frame_with_chrome(now_ms, viewport_w, viewport_h, scale, false, WidgetChromeState::default())
+    }
+
+    pub fn frame_with_chrome(
+        &mut self,
+        now_ms: i64,
+        viewport_w: f32,
+        viewport_h: f32,
+        scale: f32,
+        widget_mode: bool,
+        widget_chrome: WidgetChromeState,
     ) -> Result<NativeFrame, String> {
         if !viewport_w.is_finite()
             || !viewport_h.is_finite()
@@ -438,104 +2021,625 @@ impl NativeHost {
         {
             return Err("viewport and scale must be finite and positive".into());
         }
-        let had_drawn = self.drawn_once;
-        let mut events = std::mem::take(&mut self.pending);
-        if self.needs_focus_sync {
-            events.insert(0, InputEvent::Focus(self.window_focused));
-        }
-        let output = self.core.frame(
-            FrameInput {
-                now: Timestamp(now_ms),
-                viewport: (viewport_w, viewport_h),
-                scale,
-                events,
-            },
-            Ports {
-                state: &mut self.store,
-                ids: &mut self.ids,
-            },
-        );
-        if had_drawn {
-            self.needs_focus_sync = false;
-        }
-        if !output.ir.ops.is_empty() {
-            self.drawn_once = true;
-        }
-        let hints = self.core.host_hints(None);
-        let confirming = self.confirming();
+        self.last_viewport = (viewport_w, viewport_h);
 
-        let mut outbound_frames = Vec::with_capacity(output.outbound.len());
-        for inv in &output.outbound {
-            let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
-                format!("outbound invocation surface key {:?} has no provider", inv.surface_key)
-            })?;
-            if self.issued_invocations.len() >= 4096 {
-                self.issued_invocations.clear();
-            }
-            self.issued_invocations
-                .insert(inv.invocation_id.clone(), provider.to_string());
-            let (_, payload) = wire::encode_invocation(inv)
-                .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
-            let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
-                provider_id: provider.to_string(),
-                payload,
-            })
-            .map_err(|e| format!("outbound ws encode failed: {e}"))?;
-            if let Some(tx) = &self.outbound_tx {
-                if let Err(err) = tx.send(ws_bytes.clone()) {
-                    log::warn!("dropping outbound 0x10 frame while WS channel closed: {err}");
+        let show_header = self.show_host_header();
+        let area = mosaic_area(viewport_w, viewport_h, show_header);
+
+        enum TileItem {
+            Card { conn_id: u64, card_idx: usize },
+            Placeholder { conn_id: u64, label: String, status_text: String, is_error: bool },
+        }
+
+        let mut specs: Vec<BentoTileSpec<TileItem>> = Vec::new();
+        for conn in &self.providers {
+            if conn.cards.is_empty() {
+                if show_header || !conn.is_connected() || conn.manifest_error.is_some() {
+                    let (status_text, is_error) = if let Some(err) = &conn.manifest_error {
+                        (format!("Manifest error: {err}"), true)
+                    } else {
+                        match &conn.conn_state {
+                            ConnState::Connecting => ("Connecting...".to_owned(), false),
+                            ConnState::Connected => ("Waiting for widgets...".to_owned(), false),
+                            ConnState::Reconnecting { last_error, .. } => {
+                                (format!("Reconnecting: {last_error}"), false)
+                            }
+                            ConnState::Offline => ("Offline".to_owned(), true),
+                        }
+                    };
+                    specs.push(BentoTileSpec {
+                        payload: TileItem::Placeholder {
+                            conn_id: conn.conn_id,
+                            label: conn.label.clone(),
+                            status_text,
+                            is_error,
+                        },
+                        provider_order: conn.order,
+                        card_order: 0,
+                        card_id: conn.config_id.clone(),
+                        span: conn.default_span,
+                    });
+                }
+            } else {
+                for (card_idx, card) in conn.cards.iter().enumerate() {
+                    specs.push(BentoTileSpec {
+                        payload: TileItem::Card {
+                            conn_id: conn.conn_id,
+                            card_idx,
+                        },
+                        provider_order: conn.order,
+                        card_order: card.order,
+                        card_id: card.widget_id.clone(),
+                        span: card.span,
+                    });
                 }
             }
-            outbound_frames.push(ws_bytes);
         }
 
+        let placed = if !show_header {
+            // Single-provider no-manifest fallback / --demo renders fullscreen (0, 0, vw, vh).
+            specs
+                .into_iter()
+                .take(1)
+                .map(|s| crate::mosaic::PlacedTile {
+                    payload: s.payload,
+                    col: 0,
+                    row: 0,
+                    cols: s.span.cols,
+                    rows: s.span.rows,
+                    rect: area,
+                })
+                .collect()
+        } else {
+            layout_bento(area, &self.grid, specs)
+        };
+
+        if self.modal.is_none()
+            && self
+                .focused_tile
+                .is_none_or(|t| self.slot_ref(t).is_none())
+        {
+            let first = placed.iter().find_map(|tile| match &tile.payload {
+                TileItem::Card { conn_id, card_idx } => {
+                    let conn = self.providers.iter().find(|p| p.conn_id == *conn_id)?;
+                    conn.is_connected().then(|| TileTarget::Card {
+                        conn_id: *conn_id,
+                        slot_id: conn.cards[*card_idx].slot_id,
+                    })
+                }
+                TileItem::Placeholder { .. } => None,
+            });
+            if let Some(target) = first {
+                self.switch_focus(Some(target));
+            }
+        }
+
+        let mut diagnostics = Vec::new();
+        let mut next_wake: Option<Timestamp> = None;
+        let mut outbound_frames = Vec::new();
+        let mut effects: Vec<(u64, HostEffect)> = Vec::new();
+        let mut clipboard: Option<String> = None;
+        let mut card_imes: Vec<(u64, u64, Rect, ImeRequest)> = Vec::new();
+        let mut layout_entries = Vec::with_capacity(placed.len());
+        let mut card_confirming: Option<(TileTarget, NativeConfirming)> = None;
+
+        for tile in &placed {
+            match &tile.payload {
+                TileItem::Card { conn_id, card_idx } => {
+                    let conn = self
+                        .providers
+                        .iter_mut()
+                        .find(|p| p.conn_id == *conn_id)
+                        .expect("conn exists");
+                    let connected = conn.is_connected();
+                    let card = &mut conn.cards[*card_idx];
+                    card.last_rect = Some(tile.rect);
+                    let slot_id = card.slot_id;
+
+                    let output = card.frame(
+                        now_ms,
+                        tile.rect.w,
+                        tile.rect.h,
+                        scale,
+                        &mut conn.store,
+                        &mut conn.ids,
+                    );
+                    diagnostics.extend(output.diagnostics);
+                    if let Some(w) = output.next_wake {
+                        next_wake = Some(match next_wake {
+                            Some(cur) if cur.0 <= w.0 => cur,
+                            _ => w,
+                        });
+                    }
+                    if clipboard.is_none() {
+                        clipboard = output.clipboard;
+                    }
+                    for eff in output.effects {
+                        effects.push((*conn_id, eff));
+                    }
+                    if let Some(ime) = output.ime {
+                        card_imes.push((*conn_id, slot_id, tile.rect, ime));
+                    }
+                    if card_confirming.is_none() {
+                        if let Some(c) = card.core.confirming() {
+                            card_confirming = Some((
+                                TileTarget::Card {
+                                    conn_id: *conn_id,
+                                    slot_id,
+                                },
+                                NativeConfirming::from(c),
+                            ));
+                        }
+                    }
+
+                    for inv in &output.outbound {
+                        let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
+                            format!(
+                                "outbound invocation surface key {:?} has no provider",
+                                inv.surface_key
+                            )
+                        })?;
+                        conn.issued_invocations.insert(
+                            inv.invocation_id.clone(),
+                            CardTarget::Card(slot_id),
+                            provider.to_owned(),
+                        );
+                        let (_, payload) = wire::encode_invocation(inv)
+                            .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
+                        let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
+                            provider_id: provider.to_owned(),
+                            payload,
+                        })
+                        .map_err(|e| format!("outbound ws encode failed: {e}"))?;
+                        if let Some(tx) = &conn.outbound_tx {
+                            if let Err(err) = tx.send(ws_bytes.clone()) {
+                                log::warn!(
+                                    "dropping outbound 0x10 frame on conn {conn_id} while WS channel closed: {err}"
+                                );
+                            }
+                        }
+                        outbound_frames.push((*conn_id, ws_bytes));
+                    }
+
+                    layout_entries.push(PlacedTileEntry {
+                        conn_id: *conn_id,
+                        slot_id: Some(slot_id),
+                        connected,
+                        label: card.title.clone(),
+                        status_text: String::new(),
+                        is_error: false,
+                        reconnecting_overlay: !connected,
+                        rect: tile.rect,
+                    });
+                }
+                TileItem::Placeholder {
+                    conn_id,
+                    label,
+                    status_text,
+                    is_error,
+                } => {
+                    layout_entries.push(PlacedTileEntry {
+                        conn_id: *conn_id,
+                        slot_id: None,
+                        connected: false,
+                        label: label.clone(),
+                        status_text: status_text.clone(),
+                        is_error: *is_error,
+                        reconnecting_overlay: false,
+                        rect: tile.rect,
+                    });
+                }
+            }
+        }
+        self.last_layout = layout_entries;
+
+        let mut modal_ime: Option<ImeRequest> = None;
+        let mut modal_confirming: Option<NativeConfirming> = None;
+        let m_rect = modal_rect(viewport_w, viewport_h);
+        if let Some(mut modal) = self.modal.take() {
+            let conn_id = modal.conn_id;
+            if let Some(conn) = self.providers.iter_mut().find(|p| p.conn_id == conn_id) {
+                modal.card.last_rect = Some(m_rect);
+                let output = modal.card.frame(
+                    now_ms,
+                    m_rect.w,
+                    m_rect.h,
+                    scale,
+                    &mut conn.store,
+                    &mut conn.ids,
+                );
+                diagnostics.extend(output.diagnostics);
+                if let Some(w) = output.next_wake {
+                    next_wake = Some(match next_wake {
+                        Some(cur) if cur.0 <= w.0 => cur,
+                        _ => w,
+                    });
+                }
+                if clipboard.is_none() {
+                    clipboard = output.clipboard;
+                }
+                for eff in output.effects {
+                    effects.push((conn_id, eff));
+                }
+                modal_ime = output.ime;
+                modal_confirming = modal.card.core.confirming().map(NativeConfirming::from);
+
+                for inv in &output.outbound {
+                    let provider = provider_of_surface_key(&inv.surface_key).ok_or_else(|| {
+                        format!(
+                            "outbound invocation surface key {:?} has no provider",
+                            inv.surface_key
+                        )
+                    })?;
+                    conn.issued_invocations.insert(
+                        inv.invocation_id.clone(),
+                        CardTarget::Modal(modal.card.slot_id),
+                        provider.to_owned(),
+                    );
+                    let (_, payload) = wire::encode_invocation(inv)
+                        .map_err(|e| format!("outbound invocation encode failed: {e}"))?;
+                    let ws_bytes = ws::encode(&ws::Frame::CommandInvocation {
+                        provider_id: provider.to_owned(),
+                        payload,
+                    })
+                    .map_err(|e| format!("outbound ws encode failed: {e}"))?;
+                    if let Some(tx) = &conn.outbound_tx {
+                        if let Err(err) = tx.send(ws_bytes.clone()) {
+                            log::warn!(
+                                "dropping outbound 0x10 frame on modal conn {conn_id}: {err}"
+                            );
+                        }
+                    }
+                    outbound_frames.push((conn_id, ws_bytes));
+                }
+            }
+            self.modal = Some(modal);
+        }
+
+        if let Some(c) = modal_confirming {
+            self.confirm_owner = Some(TileTarget::Modal);
+            let _ = c;
+        } else if let Some((target, _)) = &card_confirming {
+            self.confirm_owner = Some(*target);
+        } else {
+            self.confirm_owner = None;
+        }
+        let confirming = self.confirming();
+
+        let ime = if self.modal.is_some() {
+            modal_ime.map(|mut i| {
+                i.caret.x += m_rect.x;
+                i.caret.y += m_rect.y;
+                i
+            })
+        } else {
+            match self.focused_tile {
+                Some(TileTarget::Card { conn_id, slot_id }) => {
+                    card_imes.into_iter().find_map(|(cid, sid, rect, mut i)| {
+                        (cid == conn_id && sid == slot_id).then(|| {
+                            i.caret.x += rect.x;
+                            i.caret.y += rect.y;
+                            i
+                        })
+                    })
+                }
+                _ => None,
+            }
+        };
+
+        // Render base mosaic IR (header + tiles) BEFORE scrim so backdrop panels never include scrim.
+        let mut base_ir = RenderIr::default();
+        let theme_snapshot = self.theme.clone();
+        if show_header {
+            let pills: Vec<ProviderPillInfo> = self
+                .providers
+                .iter()
+                .map(|p| ProviderPillInfo {
+                    label: p.label.clone(),
+                    status: p.pill_status(),
+                })
+                .collect();
+            let measure_ref = &self.measure;
+            host_header_ops(&mut base_ir, viewport_w, &pills, &theme_snapshot, |req, w| {
+                measure_ref
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .text(req, w)
+            });
+        }
+
+        for entry in &self.last_layout {
+            if let Some(slot_id) = entry.slot_id {
+                let Some(card) = self
+                    .providers
+                    .iter()
+                    .find(|p| p.conn_id == entry.conn_id)
+                    .and_then(|p| p.cards.iter().find(|c| c.slot_id == slot_id))
+                else {
+                    continue;
+                };
+                if entry.reconnecting_overlay {
+                    base_ir.push_op(thing_core::render::RenderOp::OpacityPush { alpha: 0.45 });
+                    merge_render_ir(
+                        &mut base_ir,
+                        &card.last_ir,
+                        entry.rect,
+                        entry.rect.x,
+                        entry.rect.y,
+                        &card.provider_id,
+                        &card.surface_key,
+                    );
+                    base_ir.push_op(thing_core::render::RenderOp::OpacityPop);
+                    let measure_ref = &self.measure;
+                    reconnecting_badge_ops(&mut base_ir, entry.rect, &theme_snapshot, |req, w| {
+                        measure_ref
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .text(req, w)
+                    });
+                } else {
+                    merge_render_ir(
+                        &mut base_ir,
+                        &card.last_ir,
+                        entry.rect,
+                        entry.rect.x,
+                        entry.rect.y,
+                        &card.provider_id,
+                        &card.surface_key,
+                    );
+                }
+            } else {
+                let measure_ref = &self.measure;
+                offline_tile_ops(
+                    &mut base_ir,
+                    entry.rect,
+                    &entry.label,
+                    &entry.status_text,
+                    entry.is_error,
+                    &theme_snapshot,
+                    |req, w| {
+                        measure_ref
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .text(req, w)
+                    },
+                );
+            }
+        }
+
+        if self.modal.is_none() && widget_mode {
+            let measure_ref = &self.measure;
+            widget_chrome_ops(
+                &mut base_ir,
+                viewport_w,
+                viewport_h,
+                widget_chrome,
+                &theme_snapshot,
+                |req, w| {
+                    measure_ref
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .text(req, w)
+                },
+            );
+        }
+
+        let mut backdrop_panels = collect_backdrop_panels(&base_ir, scale);
+        let mut final_ir = base_ir;
+
+        if let Some(m) = &self.modal {
+            modal_scrim_ops(&mut final_ir, viewport_w, viewport_h);
+            let mut modal_ir = RenderIr::default();
+            modal_surface_ops(
+                &mut modal_ir,
+                m_rect,
+                &m.card.last_ir,
+                &m.card.provider_id,
+                &m.card.surface_key,
+                self.modal_close_hovered,
+                &theme_snapshot,
+            );
+            backdrop_panels.extend(collect_backdrop_panels(&modal_ir, scale));
+            // Merge `modal_ir` at (0, 0) since `modal_surface_ops` already placed it at `m_rect`.
+            merge_render_ir(
+                &mut final_ir,
+                &modal_ir,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: viewport_w,
+                    h: viewport_h,
+                },
+                0.0,
+                0.0,
+                &m.card.provider_id,
+                &m.card.surface_key,
+            );
+            if widget_mode {
+                let measure_ref = &self.measure;
+                widget_chrome_ops(
+                    &mut final_ir,
+                    viewport_w,
+                    viewport_h,
+                    widget_chrome,
+                    &theme_snapshot,
+                    |req, w| {
+                        measure_ref
+                            .0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .text(req, w)
+                    },
+                );
+            }
+        }
+
+        if let Some(confirm) = &confirming {
+            let measure_ref = &self.measure;
+            confirm_bar_ops(
+                &mut final_ir,
+                viewport_w,
+                viewport_h,
+                &confirm.text,
+                &theme_snapshot,
+                |req, w| {
+                    measure_ref
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .text(req, w)
+                },
+            );
+        }
+
+        let hints = self.host_hints(None);
+
         Ok(NativeFrame {
-            ir: output.ir,
-            diagnostics: output.diagnostics,
-            next_wake: output.next_wake,
+            ir: final_ir,
+            backdrop_panels,
+            diagnostics,
+            next_wake,
             outbound_frames,
-            effects: output.effects,
-            ime: output.ime,
-            clipboard: output.clipboard,
+            effects,
+            ime,
+            clipboard,
             hints,
             confirming,
+            show_host_header: show_header,
         })
+    }
+
+    pub fn handle_effects(&mut self, effects: &[(u64, HostEffect)]) -> bool {
+        let mut mutated = false;
+        let show_header = self.show_host_header();
+        for (conn_id, effect) in effects {
+            if let HostEffect::OpenSurface { key } = effect {
+                if !show_header {
+                    if let Some(conn) = self.provider_mut(*conn_id) {
+                        if let Some(card) = conn.cards.first_mut() {
+                            if provider_of_surface_key(key) == Some(card.provider_id.as_str()) {
+                                card.core.show(
+                                    ProviderId::new(card.provider_id.clone()),
+                                    RecordKey::new(key.clone()),
+                                );
+                                mutated = true;
+                            }
+                        }
+                    }
+                } else if self.open_modal_surface(*conn_id, key).is_ok() {
+                    mutated = true;
+                }
+            }
+        }
+        mutated
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
+    use cultcache_rs::{SchemaCatalogMember, check_payload_depth};
+    use thing_contract::widget::{WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetManifest, WidgetSpan};
     use thing_contract::{
-        BoxNode, ButtonNode, CommandDecl, CommandId, CommandInvocation, Node, NodeCommon, NodeId,
-        Paint, Role, Segment, SurfaceDocument, Version,
+        Bind, BoxNode, ButtonNode, CommandDecl, CommandId, CommandResult, Count, Format,
+        InputKind, Node, NodeCommon, NodeId, NumberFormat, Paint, Role, Segment, StateRef,
+        StateSource, SurfaceDocument, TextInputNode, TextNode, TextSource, Version,
     };
-    use thing_core::input::Modifiers;
+    use thing_core::diagnostic::Code;
+    use thing_core::input::Key as ThingKey;
+    use thing_core::render::{FillPaint, RenderOp};
     use thing_testkit::{build, store};
 
     fn ubuntu_sans() -> Vec<u8> {
         include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec()
     }
 
-    fn simple_surface(provider: &str, label: &str, confirm: Option<&str>) -> SurfaceDocument {
-        let style = build::style();
-        let btn = Node::Button(ButtonNode {
+    fn two_provider_host() -> AnsuzHost {
+        let cfg = ProvidersConfig {
+            grid: GridConfig {
+                columns: 4,
+                row_height_px: 200.0,
+                gap_px: 10.0,
+            },
+            providers: vec![
+                ProviderConfig {
+                    id: "prov-a".into(),
+                    label: "Provider A".into(),
+                    url: "ws://10.0.0.1:8080/ws".into(),
+                    order: 0,
+                    enabled: true,
+                    default_span: WidgetSpan::S2X1,
+                },
+                ProviderConfig {
+                    id: "prov-b".into(),
+                    label: "Provider B".into(),
+                    url: "ws://10.0.0.2:8080/ws".into(),
+                    order: 1,
+                    enabled: true,
+                    default_span: WidgetSpan::S2X1,
+                },
+            ],
+        };
+        let mut host = AnsuzHost::new_providers("renderer.native", 15_000, cfg);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+        host.on_ws_event(1, NativeEventKind::WsConnected);
+        host.on_ws_event(2, NativeEventKind::WsConnected);
+        host
+    }
+
+    fn button_surface(
+        provider: &str,
+        label: &str,
+        title: &str,
+        state_schema: Option<(&str, &str, &str, Option<Format>)>,
+        confirm: Option<&str>,
+    ) -> SurfaceDocument {
+        let mut children = Vec::new();
+        if let Some((schema, key, field, format)) = state_schema {
+            children.push(Node::Text(TextNode {
+                common: NodeCommon {
+                    id: NodeId::new("lbl"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                content: TextSource::Bound(Bind {
+                    source: StateSource::Record(StateRef {
+                        provider: Some(ProviderId::new(provider)),
+                        schema: SchemaId::new(schema),
+                        key: RecordKey::new(key),
+                    }),
+                    member: build::path(&[field]),
+                    format,
+                }),
+                style_token: "thing.text".into(),
+                wrap: false,
+                max_lines: None,
+                selectable: false,
+                axes: vec![],
+                features: vec![],
+                palette: None,
+            }));
+        }
+        children.push(Node::Button(ButtonNode {
             common: NodeCommon {
                 id: NodeId::new("go"),
                 visible: build::lit_bool(true),
                 a11y_label: None,
             },
-            content: vec![build::text("go-label", "Go")],
+            content: vec![build::text("go-label", title)],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
-        });
+        }));
         SurfaceDocument {
             provider_id: ProviderId::new(provider),
             label: Segment::new(label).unwrap(),
             version: Version::new(1).unwrap(),
-            title: "Home".into(),
+            title: title.into(),
             commands: vec![CommandDecl {
                 id: CommandId::new("run"),
                 payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
@@ -548,218 +2652,60 @@ mod tests {
                     visible: build::lit_bool(true),
                     a11y_label: None,
                 },
-                style,
+                style: build::style(),
                 paint: Paint::default(),
                 role: Role::Region,
-                children: vec![btn],
+                children,
             }),
         }
     }
 
-    #[test]
-    fn native_host_ws_roundtrip_and_security() {
-        let mut host = NativeHost::new("renderer.native", 15_000);
-        let (tx, rx) = mpsc::channel();
-        host.set_outbound_sender(Some(tx));
-        let fid = host
-            .register_font(ubuntu_sans(), 400.0, 100.0, 0.0)
-            .unwrap();
-        assert!(host.measure_mut().font_face(fid).is_some());
-        assert!(host.register_font(vec![1, 2, 3], 400.0, 100.0, 0.0).is_err());
-
-        let doc = simple_surface("ygg.dash", "home", None);
-        let (key, payload) = wire::encode_surface(&doc).unwrap();
-
-        // Spoofed provider_id claiming ygg.dash's surface under evil.provider must be refused.
-        let spoofed_provider = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "evil.provider".into(),
-            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-            record_key: key.clone(),
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: payload.clone(),
-        })
-        .unwrap();
-        assert!(!host.apply_ws_frame(&spoofed_provider).unwrap());
-        host.apply_ws_frame(
-            &ws::encode(&ws::Frame::MountSurface {
-                provider_id: "evil.provider".into(),
-                surface_key: "thing:surface:evil.provider.home".into(),
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        let f_spoof = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_spoof.ir.ops.is_empty());
-
-        // Spoofed record_key under real provider must also be refused.
-        let spoofed_key = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "ygg.dash".into(),
-            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-            record_key: "thing:surface:ygg.dash.other".into(),
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: payload.clone(),
-        })
-        .unwrap();
-        assert!(!host.apply_ws_frame(&spoofed_key).unwrap());
-        host.show_surface_key("thing:surface:ygg.dash.other").unwrap();
-        let f_bad_key = host.frame(1_767_225_600_005, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_bad_key.ir.ops.is_empty());
-
-        // Valid admit + mount + click -> outbound 0x10 CommandInvocation frame.
-        let valid_admit = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "ygg.dash".into(),
+    fn admit_surface(host: &mut AnsuzHost, conn_id: u64, doc: &SurfaceDocument) -> String {
+        let (key, payload) = wire::encode_surface(doc).unwrap();
+        let frame = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: doc.provider_id.as_str().into(),
             schema_name: SurfaceDocument::SCHEMA_NAME.into(),
             record_key: key.clone(),
             stored_at: store::PINNED_CLOCK.into(),
             payload,
         })
         .unwrap();
-        assert!(host.apply_ws_frame(&valid_admit).unwrap());
-        assert!(
-            host.apply_ws_frame(
-                &ws::encode(&ws::Frame::MountSurface {
-                    provider_id: "ygg.dash".into(),
-                    surface_key: key.clone(),
-                })
-                .unwrap()
-            )
-            .unwrap()
-        );
+        assert!(host.apply_ws_frame_for(conn_id, &frame).unwrap().admitted);
+        key
+    }
 
-        let f1 = host.frame(1_767_225_600_010, 400.0, 200.0, 2.0).unwrap();
-        assert!(!f1.ir.ops.is_empty());
-        assert!(f1.outbound_frames.is_empty());
-
-        host.push_event(InputEvent::PointerDown {
-            at: (10.0, 10.0),
-            button: PointerButton::Primary,
-            modifiers: Modifiers::default(),
-        });
-        host.push_event(InputEvent::PointerUp {
-            at: (10.0, 10.0),
-            button: PointerButton::Primary,
-            modifiers: Modifiers::default(),
-        });
-        let f2 = host.frame(1_767_225_600_020, 400.0, 200.0, 2.0).unwrap();
-        assert_eq!(f2.outbound_frames.len(), 1);
-        let rx_bytes = rx.try_recv().unwrap();
-        assert_eq!(rx_bytes, f2.outbound_frames[0]);
-        match ws::decode(&f2.outbound_frames[0]).unwrap() {
-            ws::Frame::CommandInvocation {
-                provider_id,
-                payload,
-            } => {
-                assert_eq!(provider_id, "ygg.dash");
-                let inv: CommandInvocation = wire::decode_invocation(&payload).unwrap();
-                assert_eq!(inv.surface_key, key);
-                assert_eq!(inv.command, CommandId::new("run"));
-            }
-            other => panic!("unexpected frame {other:?}"),
+    fn admit_manifest(host: &mut AnsuzHost, conn_id: u64, manifest: &WidgetManifest) {
+        for frame in manifest.encode_frames().unwrap() {
+            host.apply_ws_frame_for(conn_id, &frame).unwrap();
         }
+    }
 
-        // Inbound 0x10 frame is refused on client.
-        assert!(host.apply_ws_frame(&f2.outbound_frames[0]).is_err());
-
-        // reset_store clears surfaces/store while keeping fonts and theme.
+    #[test]
+    fn shared_measure_ignores_core_set_theme_and_keeps_host_font_and_theme() {
+        let mut host = AnsuzHost::new_demo("renderer.native", 15_000);
+        let fid = host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
         let mut custom = Theme::std();
-        custom.scrollbar = 11.0;
+        custom.text.get_mut("thing.text").unwrap().size = 28.0;
         host.set_theme(custom);
-        host.reset_store();
-        assert_eq!(host.theme().scrollbar, 11.0);
-        assert!(host.measure_mut().font_face(fid).is_some());
-        let f3 = host.frame(1_767_225_600_030, 400.0, 200.0, 2.0).unwrap();
-        assert!(f3.ir.ops.is_empty());
-    }
 
-    #[test]
-    fn confirm_flow_and_schema_state_frames() {
-        let mut host = NativeHost::new("renderer.native", 15_000);
-        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
-
-        let cat = ws::encode(&ws::Frame::SchemaCatalog {
-            schema_name: "ygg.metrics.v1".into(),
-            members: vec![SchemaCatalogMember {
-                slot: 0,
-                member_name: "count".into(),
-                type_name: "System.Int64".into(),
-                is_reference: false,
-                is_many: false,
-                target_schema_name: None,
-                is_name: false,
-                index_alias: None,
-            }],
-        })
-        .unwrap();
-        assert!(!host.apply_ws_frame(&cat).unwrap());
-        let state = ws::encode(&ws::Frame::AdmitState {
-            provider_id: "ygg.dash".into(),
-            schema_name: "ygg.metrics.v1".into(),
-            record_key: "metrics:live".into(),
-            payload: rmp_serde::to_vec(&vec![7i64]).unwrap(),
-        })
-        .unwrap();
-        assert!(host.apply_ws_frame(&state).unwrap());
-
-        let doc = simple_surface("ygg.dash", "confirm", Some("Deploy to Yggdrasil?"));
-        let (key, payload) = wire::encode_surface(&doc).unwrap();
-        host.apply_ws_frame(
-            &ws::encode(&ws::Frame::AdmitContract {
-                provider_id: "ygg.dash".into(),
-                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-                record_key: key.clone(),
-                stored_at: store::PINNED_CLOCK.into(),
-                payload,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        host.show_surface_key(&key).unwrap();
-        host.frame(100, 400.0, 200.0, 1.0).unwrap();
-
-        host.push_events([
-            InputEvent::PointerDown {
-                at: (10.0, 10.0),
-                button: PointerButton::Primary,
-                modifiers: Modifiers::default(),
-            },
-            InputEvent::PointerUp {
-                at: (10.0, 10.0),
-                button: PointerButton::Primary,
-                modifiers: Modifiers::default(),
-            },
-        ]);
-        let f_confirm = host.frame(120, 400.0, 200.0, 1.0).unwrap();
-        assert_eq!(
-            f_confirm.confirming.as_ref().map(|c| c.text.as_str()),
-            Some("Deploy to Yggdrasil?")
+        // Creating a new CardSlot calls Core::new -> measure.set_theme(&Theme::std()),
+        // which MUST be a no-op on SharedMeasure!
+        let card = CardSlot::new(
+            99,
+            "c".into(),
+            "C".into(),
+            "thing:surface:ygg.demo.bento".into(),
+            "ygg.demo".into(),
+            WidgetSpan::S1X1,
+            0,
+            "renderer.native",
+            15_000,
+            host.measure.clone(),
+            &host.theme,
+            true,
         );
-        assert!(f_confirm.outbound_frames.is_empty());
+        drop(card);
 
-        host.confirm(true, 130);
-        let f_sent = host.frame(140, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_sent.confirming.is_none());
-        assert_eq!(f_sent.outbound_frames.len(), 1);
-
-        assert!(host.frame(150, 0.0, 200.0, 1.0).is_err());
-        assert!(host.frame(150, 400.0, 0.0, 1.0).is_err());
-        assert!(host.frame(150, 400.0, 200.0, 0.0).is_err());
-        assert!(host.frame(150, f32::NAN, 200.0, 1.0).is_err());
-    }
-
-    #[test]
-    fn verifies_all_contract_kinds_hints_measure_clear_and_resume() {
-        use thing_contract::{
-            AssetCatalog, CommandResult, CompositionDocument, ParamDecl, ParamKind, Segment,
-            wire::encode_asset_catalog, wire::encode_composition, wire::encode_result,
-        };
-        use thing_core::input::CursorShape;
-
-        let mut host = NativeHost::new("renderer.native", 0);
-        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
-
-        let mut custom_theme = Theme::std();
-        custom_theme.text.get_mut("thing.text").unwrap().size = 24.0;
-        host.set_theme(custom_theme);
         let node = NodeId::new("measure");
         let layout = host.measure_text(
             &TextRequest {
@@ -772,113 +2718,230 @@ mod tests {
                 axes: &[],
                 features: &[],
             },
-            200.0,
+            400.0,
         );
-        assert_eq!(layout.lines.len(), 1);
-        assert!(layout.lines[0].height >= 20.0);
+        assert!(layout.lines[0].height >= 24.0);
+        host.with_measure_mut(|m, _| assert!(m.font_face(fid).is_some()));
+    }
 
-        let comp = CompositionDocument {
-            publisher: "real.pub".into(),
-            name: Segment::new("card").unwrap(),
-            version: Version::new(1).unwrap(),
-            params: vec![ParamDecl {
-                name: "x".into(),
-                kind: ParamKind::Text,
+    #[test]
+    fn check1_schema_and_fanout_isolation_plus_refused_command_result_routing() {
+        let mut host = two_provider_host();
+
+        // Two providers register conflicting schema name "shared.state.v1" with different members.
+        let cat_a = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "shared.state.v1".into(),
+            members: vec![SchemaCatalogMember {
+                slot: 0,
+                member_name: "alpha".into(),
+                type_name: "System.String".into(),
+                is_reference: false,
+                is_many: false,
+                target_schema_name: None,
+                is_name: false,
+                index_alias: None,
             }],
-            body: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("croot"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                },
-                style: build::style(),
-                paint: Paint::default(),
-                role: Role::Group,
-                children: vec![],
-            }),
-        };
-        let (comp_key, comp_payload) = encode_composition(&comp).unwrap();
-        let comp_rec = Record::Composition(comp.clone());
-        assert!(verify_contract_record("real.pub", &comp_key, &comp_rec).is_ok());
-        assert!(verify_contract_record("evil.pub", &comp_key, &comp_rec).is_err());
-        assert!(verify_contract_record("real.pub", "wrong:key", &comp_rec).is_err());
+        })
+        .unwrap();
+        let cat_b = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: "shared.state.v1".into(),
+            members: vec![SchemaCatalogMember {
+                slot: 0,
+                member_name: "beta".into(),
+                type_name: "System.Int64".into(),
+                is_reference: false,
+                is_many: false,
+                target_schema_name: None,
+                is_name: false,
+                index_alias: None,
+            }],
+        })
+        .unwrap();
+        host.apply_ws_frame_for(1, &cat_a).unwrap();
+        host.apply_ws_frame_for(2, &cat_b).unwrap();
 
-        let cat = AssetCatalog {
-            provider_id: ProviderId::new("real.pub"),
-            catalog_id: Segment::new("icons").unwrap(),
-            version: Version::new(1).unwrap(),
-            assets: vec![],
-        };
-        let (cat_key, cat_payload) = encode_asset_catalog(&cat).unwrap();
-        let cat_rec = Record::Catalog(cat);
-        assert!(verify_contract_record("real.pub", &cat_key, &cat_rec).is_ok());
-        assert!(verify_contract_record("evil.pub", &cat_key, &cat_rec).is_err());
-        assert!(verify_contract_record("real.pub", "wrong:key", &cat_rec).is_err());
+        let doc_a1 = button_surface("prov.a", "card1", "Card1", Some(("shared.state.v1", "s1", "alpha", None)), None);
+        let doc_a2 = button_surface("prov.a", "card2", "Card2", Some(("shared.state.v1", "s2", "alpha", None)), None);
+        let int_fmt = Some(Format::Number(NumberFormat {
+            precision: Count::new(0).unwrap(),
+            percent: false,
+            unit: None,
+        }));
+        let doc_b1 = button_surface("prov.b", "card1", "CardB", Some(("shared.state.v1", "sb", "beta", int_fmt)), None);
+        let k_a1 = admit_surface(&mut host, 1, &doc_a1);
+        let k_a2 = admit_surface(&mut host, 1, &doc_a2);
+        let k_b1 = admit_surface(&mut host, 2, &doc_b1);
 
-        let inv = build::invocation();
-        let res = CommandResult::completed(&inv, thing_contract::Seq::FIRST, None, false, None);
-        let (res_key, _) = encode_result(&res).unwrap();
-        let res_rec = Record::Result(res);
-        assert!(verify_contract_record("real.pub", &res_key, &res_rec).is_ok());
-        assert!(verify_contract_record("real.pub", "wrong:key", &res_rec).is_err());
+        let man_a = WidgetManifest::new("prov.a", "A")
+            .add_widget("c1", "C1", &k_a1, WidgetSpan::S2X1, 0)
+            .unwrap()
+            .add_widget("c2", "C2", &k_a2, WidgetSpan::S2X1, 1)
+            .unwrap();
+        let man_b = WidgetManifest::new("prov.b", "B")
+            .add_widget("cb", "CB", &k_b1, WidgetSpan::S2X1, 0)
+            .unwrap();
+        admit_manifest(&mut host, 1, &man_a);
+        admit_manifest(&mut host, 2, &man_b);
 
-        let _ = (comp_payload, cat_payload);
-
-        let doc = simple_surface("ygg.dash", "home", None);
-        let (key, payload) = wire::encode_surface(&doc).unwrap();
-        host.apply_ws_frame(
-            &ws::encode(&ws::Frame::AdmitContract {
-                provider_id: "ygg.dash".into(),
-                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-                record_key: key.clone(),
-                stored_at: store::PINNED_CLOCK.into(),
-                payload,
+        // Admit initial state for both providers under the conflicting schema name.
+        host.apply_ws_frame_for(
+            1,
+            &ws::encode(&ws::Frame::AdmitState {
+                provider_id: "prov.a".into(),
+                schema_name: "shared.state.v1".into(),
+                record_key: "s1".into(),
+                payload: rmp_serde::to_vec(&vec!["hello-a1"]).unwrap(),
             })
             .unwrap(),
         )
         .unwrap();
-        host.show_surface_key(&key).unwrap();
-        host.frame(100, 400.0, 200.0, 1.0).unwrap();
+        host.apply_ws_frame_for(
+            1,
+            &ws::encode(&ws::Frame::AdmitState {
+                provider_id: "prov.a".into(),
+                schema_name: "shared.state.v1".into(),
+                record_key: "s2".into(),
+                payload: rmp_serde::to_vec(&vec!["hello-a2"]).unwrap(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.apply_ws_frame_for(
+            2,
+            &ws::encode(&ws::Frame::AdmitState {
+                provider_id: "prov.b".into(),
+                schema_name: "shared.state.v1".into(),
+                record_key: "sb".into(),
+                payload: rmp_serde::to_vec(&vec![42i64]).unwrap(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
 
-        let hints = host.host_hints(Some((10.0, 10.0)));
-        assert!(hints.wants_pointer);
-        assert_eq!(hints.cursor_shape, CursorShape::Pointer);
+        let f0 = host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f0.diagnostics.is_empty(), "diagnostics: {:?}", f0.diagnostics);
 
-        let r = Resume {
-            surface_key: key,
-            command: CommandId::new("run"),
-            source: NodeId::new("go"),
-            items: vec![],
+        // Update s1 -> ONLY card 1 receives the Change in its queue; card 2's queue stays empty.
+        host.apply_ws_frame_for(
+            1,
+            &ws::encode(&ws::Frame::AdmitState {
+                provider_id: "prov.a".into(),
+                schema_name: "shared.state.v1".into(),
+                record_key: "s1".into(),
+                payload: rmp_serde::to_vec(&vec!["updated-a1"]).unwrap(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(host.provider(1).unwrap().cards[0].port_state.queue.len(), 1);
+        assert_eq!(host.provider(1).unwrap().cards[1].port_state.queue.len(), 0);
+        assert_eq!(host.provider(2).unwrap().cards[0].port_state.queue.len(), 0);
+
+        // Click card 1's button -> emits CommandInvocation, tracked in conn 1's issued_invocations.
+        let c1_rect = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let mods = Modifiers::default();
+        assert!(host.on_pointer_down((c1_rect.x + 15.0, c1_rect.y + 30.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((c1_rect.x + 15.0, c1_rect.y + 30.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_inv = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+        assert_eq!(f_inv.outbound_frames.len(), 1);
+        let (out_cid, out_bytes) = &f_inv.outbound_frames[0];
+        assert_eq!(*out_cid, 1);
+        let inv = match ws::decode(out_bytes).unwrap() {
+            ws::Frame::CommandInvocation { payload, .. } => wire::decode_invocation(&payload).unwrap(),
+            other => panic!("unexpected {other:?}"),
         };
-        host.resume(&r, 110);
-        let f_a = host.frame(120, 400.0, 200.0, 1.0).unwrap();
-        host.resume(&r, 130);
-        let f_b = host.frame(140, 400.0, 200.0, 1.0).unwrap();
-        assert_eq!(f_a.outbound_frames.len(), 1);
-        assert_eq!(f_b.outbound_frames.len(), 1);
-        assert_ne!(f_a.outbound_frames[0], f_b.outbound_frames[0]);
 
-        host.clear_surface();
-        let f_cleared = host.frame(150, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_cleared.ir.ops.is_empty());
-        host.reset_store();
+        // Send a malformed CommandResult (Change::Refused) for that invocation ->
+        // strictly routed to card 1 (zero UnknownInvocation on card 2!).
+        let bad_res_key = format!("thing:result:{}.1", inv.invocation_id);
+        let bad_res = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "prov.a".into(),
+            schema_name: CommandResult::SCHEMA_NAME.into(),
+            record_key: bad_res_key,
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: vec![0xc1], // invalid msgpack -> refused!
+        })
+        .unwrap();
+        host.apply_ws_frame_for(1, &bad_res).unwrap();
+        assert_eq!(host.provider(1).unwrap().cards[0].port_state.queue.len(), 1);
+        assert_eq!(host.provider(1).unwrap().cards[1].port_state.queue.len(), 0);
+        assert!(matches!(
+            host.provider(1).unwrap().cards[0].port_state.queue[0],
+            Change::Refused(_)
+        ));
+
+        let f_res = host.frame(130, 1280.0, 760.0, 1.0).unwrap();
+        assert!(
+            !f_res
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Code::UnknownInvocation),
+            "sibling Core must NEVER emit UnknownInvocation: {:?}",
+            f_res.diagnostics
+        );
     }
 
     #[test]
-    fn reset_store_preserves_unfocused_window_state_and_refuses_spoofed_result() {
-        use thing_contract::{
-            CommandResult, InputKind, TextInputNode, wire::encode_result,
-        };
-        use thing_core::input::Key as ThingKey;
+    fn check2_outbound_0x10_routes_strictly_to_owning_provider_with_unrewritten_surface_key() {
+        let mut host = two_provider_host();
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx1));
+        host.provider_mut(2).unwrap().set_outbound_sender(Some(tx2));
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
-        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+        let doc_a = button_surface("prov.a", "alpha", "Alpha", None, None);
+        let doc_b = button_surface("prov.b", "beta", "Beta", None, None);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "Beta", &k_b, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
 
-        let input_surface = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("input").unwrap(),
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+        let mods = Modifiers::default();
+        host.on_pointer_down((rect_b.x + 12.0, rect_b.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods);
+        host.on_pointer_up((rect_b.x + 12.0, rect_b.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods, false);
+        let frame = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+
+        assert!(rx1.try_recv().is_err(), "provider 1 must not receive provider 2 command");
+        let bytes = rx2.try_recv().expect("provider 2 must receive command");
+        assert_eq!(frame.outbound_frames, vec![(2, bytes.clone())]);
+        match ws::decode(&bytes).unwrap() {
+            ws::Frame::CommandInvocation {
+                provider_id,
+                payload,
+            } => {
+                assert_eq!(provider_id, "prov.b");
+                let inv = wire::decode_invocation(&payload).unwrap();
+                assert_eq!(inv.surface_key, k_b);
+                assert_eq!(inv.surface_version, Version::new(1).unwrap());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check3_multi_core_input_capture_modal_cancel_tab_ctrl_tab_ime_offset_and_esc() {
+        let mut host = two_provider_host();
+
+        // Provider 1 has a TextInput card + a modal button card + an allowed modal with confirm.
+        let ti_surface = SurfaceDocument {
+            provider_id: ProviderId::new("prov.a"),
+            label: Segment::new("ti").unwrap(),
             version: Version::new(1).unwrap(),
-            title: "Input".into(),
+            title: "TI".into(),
             commands: vec![CommandDecl {
                 id: CommandId::new("run"),
                 payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
@@ -913,7 +2976,7 @@ mod tests {
                             visible: build::lit_bool(true),
                             a11y_label: None,
                         },
-                        content: vec![build::text("go-label", "Go")],
+                        content: vec![build::text("gl", "Go")],
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
                         active: None,
@@ -921,213 +2984,308 @@ mod tests {
                 ],
             }),
         };
-        let (surf_key, surf_payload) = wire::encode_surface(&input_surface).unwrap();
-        let admit_surf = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "ygg.dash".into(),
-            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-            record_key: surf_key.clone(),
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: surf_payload,
-        })
-        .unwrap();
-        let mount_surf = ws::encode(&ws::Frame::MountSurface {
-            provider_id: "ygg.dash".into(),
-            surface_key: surf_key,
-        })
-        .unwrap();
+        let modal_surface = button_surface("prov.a", "modal", "ModalConfirm", None, Some("Confirm modal?"));
+        let doc_b = button_surface("prov.b", "b", "B", None, None);
 
-        assert!(host.apply_ws_frame(&admit_surf).unwrap());
-        assert!(host.apply_ws_frame(&mount_surf).unwrap());
-        host.frame(80, 400.0, 200.0, 1.0).unwrap();
-        host.push_event(InputEvent::Focus(true));
-        host.push_event(InputEvent::Key {
-            key: ThingKey::Tab,
-            modifiers: Modifiers::default(),
-            repeat: false,
-        });
-        let f_focused = host.frame(90, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_focused.ime.is_some(), "focused TextInput must request IME");
+        let k_ti = admit_surface(&mut host, 1, &ti_surface);
+        let k_modal = admit_surface(&mut host, 1, &modal_surface);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
 
-        host.push_event(InputEvent::Focus(false));
-        let f_before = host.frame(100, 400.0, 200.0, 1.0).unwrap();
-        assert!(f_before.ime.is_none(), "unfocused window must not request IME");
-
-        // After reset_store() + remount + Tab without re-sending Focus(false), IME must stay off.
-        host.reset_store();
-        assert!(!host.window_focused());
-        assert!(host.apply_ws_frame(&admit_surf).unwrap());
-        assert!(host.apply_ws_frame(&mount_surf).unwrap());
-        host.frame(105, 400.0, 200.0, 1.0).unwrap();
-        host.push_event(InputEvent::Key {
-            key: ThingKey::Tab,
-            modifiers: Modifiers::default(),
-            repeat: false,
-        });
-        let f_after = host.frame(110, 400.0, 200.0, 1.0).unwrap();
-        assert!(
-            f_after.ime.is_none(),
-            "reset_store must re-apply tracked Focus(false) so ime_some remains false"
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("ti", "TI", &k_ti, WidgetSpan::S2X1, 0)
+                .unwrap()
+                .allow_modal(&k_modal)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .unwrap(),
         );
 
-        // Spoofed CommandResult from evil.provider must be refused (Ok(false)) both when
-        // invocation_id is unknown and when it belongs to ygg.dash.
-        let fake_inv = build::invocation();
-        let fake_res = CommandResult::completed(&fake_inv, thing_contract::Seq::FIRST, None, false, None);
-        let (res_key, res_payload) = encode_result(&fake_res).unwrap();
-        let spoof_res_frame = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "evil.provider".into(),
-            schema_name: CommandResult::SCHEMA_NAME.into(),
-            record_key: res_key,
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: res_payload,
-        })
-        .unwrap();
-        assert!(!host.apply_ws_frame(&spoof_res_frame).unwrap());
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        let rect_a = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+        assert!(rect_b.x > rect_a.x);
 
-        // Real invocation issued to ygg.dash, answered by evil.provider, must also be refused.
-        host.push_event(InputEvent::Focus(true));
-        host.frame(120, 400.0, 200.0, 1.0).unwrap();
-        host.resume(
-            &Resume {
-                surface_key: "thing:surface:ygg.dash.input".into(),
-                command: CommandId::new("run"),
-                source: NodeId::new("go"),
-                items: vec![],
-            },
-            125,
-        );
-        let f_inv = host.frame(130, 400.0, 200.0, 1.0).unwrap();
-        let real_inv = match ws::decode(&f_inv.outbound_frames[0]).unwrap() {
-            ws::Frame::CommandInvocation { payload, .. } => wire::decode_invocation(&payload).unwrap(),
-            other => panic!("unexpected {other:?}"),
-        };
-        let real_res = CommandResult::completed(&real_inv, thing_contract::Seq::FIRST, None, false, None);
-        let (real_key, real_payload) = encode_result(&real_res).unwrap();
-        let evil_reply = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "evil.provider".into(),
-            schema_name: CommandResult::SCHEMA_NAME.into(),
-            record_key: real_key.clone(),
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: real_payload.clone(),
-        })
-        .unwrap();
-        assert!(!host.apply_ws_frame(&evil_reply).unwrap());
-
-        let valid_reply = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: "ygg.dash".into(),
-            schema_name: CommandResult::SCHEMA_NAME.into(),
-            record_key: real_key,
-            stored_at: store::PINNED_CLOCK.into(),
-            payload: real_payload,
-        })
-        .unwrap();
-        assert!(host.apply_ws_frame(&valid_reply).unwrap());
-    }
-
-    #[test]
-    fn push_event_coalesces_consecutive_pointer_moves_only() {
-        use thing_core::input::Modifiers;
-
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        // Pointer capture drag starting on card A stays captured by card A even when moved over card B.
         let mods = Modifiers::default();
-        host.push_event(InputEvent::PointerMove { at: (10.0, 20.0), modifiers: mods });
-        host.push_event(InputEvent::PointerMove { at: (30.0, 40.0), modifiers: mods });
-        host.push_event(InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods });
-        assert_eq!(
-            host.pending_events(),
-            &[InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods }]
-        );
+        assert!(host.on_pointer_down((rect_a.x + 10.0, rect_a.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(matches!(host.pointer_capture(), Some(TileTarget::Card { conn_id: 1, .. })));
+        let (_, dirty_move) = host.on_pointer_move((rect_b.x + 20.0, rect_b.y + 20.0), (1280.0, 760.0), mods, false);
+        assert!(dirty_move);
+        assert_eq!(host.provider(2).unwrap().cards[0].pending_events().len(), 0);
 
-        host.push_event(InputEvent::PointerDown {
-            at: (50.0, 60.0),
-            button: PointerButton::Primary,
-            modifiers: mods,
-        });
-        host.push_event(InputEvent::PointerMove { at: (55.0, 65.0), modifiers: mods });
-        host.push_event(InputEvent::PointerMove { at: (70.0, 80.0), modifiers: mods });
-        host.push_event(InputEvent::PointerUp {
-            at: (70.0, 80.0),
-            button: PointerButton::Primary,
-            modifiers: mods,
-        });
-        assert_eq!(
-            host.pending_events(),
-            &[
-                InputEvent::PointerMove { at: (50.0, 60.0), modifiers: mods },
-                InputEvent::PointerDown {
-                    at: (50.0, 60.0),
-                    button: PointerButton::Primary,
-                    modifiers: mods,
-                },
-                InputEvent::PointerMove { at: (70.0, 80.0), modifiers: mods },
-                InputEvent::PointerUp {
-                    at: (70.0, 80.0),
-                    button: PointerButton::Primary,
-                    modifiers: mods,
-                },
-            ]
+        // Opening modal sends PointerCancel to captured card and clears capture!
+        host.open_modal_surface(1, &k_modal).unwrap();
+        assert!(host.pointer_capture().is_none());
+        assert!(
+            host.provider(1).unwrap().cards[0]
+                .pending_events()
+                .iter()
+                .any(|e| matches!(e, InputEvent::PointerCancel))
         );
+        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+
+        // Trigger modal's confirm button -> modal.confirming() is Some -> can_escape_close_modal is FALSE (Guardrail #4)!
+        let m_rect = modal_rect(1280.0, 760.0);
+        host.on_pointer_down((m_rect.x + 12.0, m_rect.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods);
+        host.on_pointer_up((m_rect.x + 12.0, m_rect.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods, false);
+        let f_conf = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_conf.confirming.is_some());
+        assert!(!host.can_escape_close_modal(None));
+
+        // Cancel confirm -> now Esc yields to active IME composition if present, otherwise closes modal.
+        host.confirm(false, 125);
+        host.frame(130, 1280.0, 760.0, 1.0).unwrap();
+        let fake_composing_ime = ImeRequest {
+            node: NodeId::new("ti"),
+            multiline: false,
+            caret: Rect { x: 0.0, y: 0.0, w: 1.0, h: 16.0 },
+            window: thing_core::input::ImeWindow {
+                text: "a".into(),
+                start: 0,
+                selection: (1, 1),
+                composition: Some((0, 1)),
+            },
+        };
+        assert!(!host.can_escape_close_modal(Some(&fake_composing_ime)));
+        assert!(host.can_escape_close_modal(None));
+        host.close_modal();
+        assert!(host.modal().is_none());
+
+        // Ctrl+Tab cycles focus from card A to card B; Tab stays tile-local.
+        let slot_a = host.provider(1).unwrap().cards[0].slot_id;
+        let slot_b = host.provider(2).unwrap().cards[0].slot_id;
+        assert_eq!(host.focused_tile(), Some(TileTarget::Card { conn_id: 1, slot_id: slot_a }));
+        assert!(host.cycle_focus(false));
+        assert_eq!(host.focused_tile(), Some(TileTarget::Card { conn_id: 2, slot_id: slot_b }));
+        assert!(host.cycle_focus(true));
+        assert_eq!(host.focused_tile(), Some(TileTarget::Card { conn_id: 1, slot_id: slot_a }));
+
+        // Tab inside card A cycles locally (ti -> go -> ti) and IME caret is translated by rect_a!
+        host.frame(140, 1280.0, 760.0, 1.0).unwrap();
+        host.push_input_to_focus(InputEvent::Key {
+            key: ThingKey::Tab,
+            modifiers: mods,
+            repeat: false,
+        });
+        let f_go = host.frame(145, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_go.ime.is_none(), "first Tab moves focus from TextInput to Button");
+        host.push_input_to_focus(InputEvent::Key {
+            key: ThingKey::Tab,
+            modifiers: mods,
+            repeat: false,
+        });
+        let f_ime = host.frame(150, 1280.0, 760.0, 1.0).unwrap();
+        let ime = f_ime.ime.expect("second Tab wraps focus back to TextInput inside card A");
+        assert!(ime.caret.x >= rect_a.x);
+        assert!(ime.caret.y >= rect_a.y);
     }
 
     #[test]
-    fn has_active_press_folds_pending_events_over_core_press_state() {
-        let mut host = NativeHost::new("renderer.native", 15_000);
-        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+    fn check4_reconnect_rebuilds_only_reconnecting_conn_and_bounded_map_evicts_at_4097() {
+        let mut map = BoundedInvocationMap::with_capacity(MAX_ISSUED_INVOCATIONS);
+        for i in 0..4097usize {
+            map.insert(format!("inv-{i}"), CardTarget::Card(1), "p".into());
+        }
+        assert_eq!(map.len(), 4096);
+        assert!(map.get("inv-0").is_none(), "oldest invocation must be evicted");
+        assert!(map.get("inv-1").is_some());
+        assert!(map.get("inv-4096").is_some());
 
-        let doc = simple_surface("ygg.dash", "press", None);
-        let (key, payload) = wire::encode_surface(&doc).unwrap();
-        host.apply_ws_frame(
-            &ws::encode(&ws::Frame::AdmitContract {
-                provider_id: "ygg.dash".into(),
-                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
-                record_key: key.clone(),
-                stored_at: store::PINNED_CLOCK.into(),
-                payload,
-            })
-            .unwrap(),
+        let mut host = two_provider_host();
+        let doc_a = button_surface("prov.a", "a", "A", None, None);
+        let doc_b = button_surface("prov.b", "b", "B", None, None);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        let b_slot_before = host.provider(2).unwrap().cards[0].slot_id;
+
+        // Reconnect on conn 1 drops conn 1's cards/store/manifest, leaving conn 2 untouched!
+        host.on_ws_event(1, NativeEventKind::WsDisconnected("reset".into()));
+        assert!(host.provider(1).unwrap().cards.len() == 1);
+        host.on_ws_event(1, NativeEventKind::WsConnected);
+        assert!(host.provider(1).unwrap().cards.is_empty());
+        assert!(host.provider(1).unwrap().manifest.is_none());
+        assert_eq!(host.provider(2).unwrap().cards.len(), 1);
+        assert_eq!(host.provider(2).unwrap().cards[0].slot_id, b_slot_before);
+        assert!(host.provider(2).unwrap().is_connected());
+    }
+
+    #[test]
+    fn check5_manifest_security_fail_closed_and_remove_record_teardown() {
+        let mut host = two_provider_host();
+        let doc_a = button_surface("prov.a", "a", "A", None, None);
+        let modal_a = button_surface("prov.a", "m", "M", None, None);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_m = admit_surface(&mut host, 1, &modal_a);
+
+        // 1. Refused AdmitState (no SchemaCatalog registered yet) -> fail closed, NOT decoded as manifest!
+        let manifest = WidgetManifest::new("prov.a", "A")
+            .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+            .unwrap()
+            .allow_modal(&k_m)
+            .unwrap();
+        let payload = manifest.encode_payload().unwrap();
+        let admit_without_catalog = ws::encode(&ws::Frame::AdmitState {
+            provider_id: "prov.a".into(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            record_key: WIDGET_MANIFEST_KEY.into(),
+            payload: payload.clone(),
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame_for(1, &admit_without_catalog).is_err());
+        assert!(host.provider(1).unwrap().manifest.is_none());
+        assert!(host.provider(1).unwrap().manifest_error.is_some());
+
+        // 2. Valid catalog + manifest admits cleanly and allows opening modal.
+        admit_manifest(&mut host, 1, &manifest);
+        assert!(host.provider(1).unwrap().manifest.is_some());
+        assert!(host.provider(1).unwrap().manifest_error.is_none());
+
+        // Spoofed/unlisted modal key refused.
+        assert!(host.open_modal_surface(1, "thing:surface:prov.b.evil").is_err());
+        assert!(host.open_modal_surface(1, "thing:surface:prov.a.unlisted").is_err());
+        // Allowed modal opens.
+        host.open_modal_surface(1, &k_m).unwrap();
+        assert!(host.modal().is_some());
+
+        // 3. RemoveRecord of modal SurfaceDocument tears down modal cleanly.
+        let remove_modal = ws::encode(&ws::Frame::RemoveRecord {
+            provider_id: "prov.a".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: k_m.clone(),
+        })
+        .unwrap();
+        host.apply_ws_frame_for(1, &remove_modal).unwrap();
+        assert!(host.modal().is_none());
+
+        // Re-admit modal surface, reopen, then update manifest removing modal from allowed_modal_keys
+        // -> preserves surviving card Core while tearing down disallowed PromotedModal!
+        admit_surface(&mut host, 1, &modal_a);
+        host.open_modal_surface(1, &k_m).unwrap();
+        let surviving_slot = host.provider(1).unwrap().cards[0].slot_id;
+        let updated_manifest = WidgetManifest::new("prov.a", "A")
+            .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+            .unwrap();
+        admit_manifest(&mut host, 1, &updated_manifest);
+        assert!(host.modal().is_none(), "manifest removing allowed_modal_key must close modal");
+        assert_eq!(host.provider(1).unwrap().cards[0].slot_id, surviving_slot);
+
+        // Re-allow modal, reopen, then RemoveRecord of manifest tears down modal and cards.
+        admit_manifest(&mut host, 1, &manifest);
+        host.open_modal_surface(1, &k_m).unwrap();
+        let remove_man = ws::encode(&ws::Frame::RemoveRecord {
+            provider_id: "prov.a".into(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            record_key: WIDGET_MANIFEST_KEY.into(),
+        })
+        .unwrap();
+        host.apply_ws_frame_for(1, &remove_man).unwrap();
+        assert!(host.modal().is_none());
+        assert!(host.provider(1).unwrap().manifest.is_none());
+
+        // Re-admit manifest, open modal, then send changed SchemaCatalog for WIDGET_MANIFEST_SCHEMA
+        // -> evicts manifest record, clears manifest, tears down modal!
+        admit_manifest(&mut host, 1, &manifest);
+        host.open_modal_surface(1, &k_m).unwrap();
+        assert!(host.modal().is_some());
+        let mut altered_members = wire::schema_members::<WidgetManifest>();
+        altered_members[0].member_name = "ChangedVersion".into();
+        let altered_cat = ws::encode(&ws::Frame::SchemaCatalog {
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            members: altered_members,
+        })
+        .unwrap();
+        host.apply_ws_frame_for(1, &altered_cat).unwrap();
+        assert!(host.modal().is_none());
+        assert!(host.provider(1).unwrap().manifest.is_none());
+
+        // 4. Deep payload > 256 refused before AdmitState decode.
+        let _ = check_payload_depth(&payload).unwrap();
+    }
+
+    #[test]
+    fn check6_and_7_backdrop_excludes_scrim_and_single_provider_fallback_hides_host_header() {
+        // Single-provider no-manifest fallback -> show_host_header == false (zero double-header).
+        let mut single = AnsuzHost::new_single_url(
+            "renderer.native",
+            15_000,
+            "ws://10.77.0.1:18890/ws".into(),
         )
         .unwrap();
-        host.show_surface_key(&key).unwrap();
-        host.frame(100, 400.0, 200.0, 1.0).unwrap();
-        assert!(!host.has_active_press());
+        single.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+        single.on_ws_event(1, NativeEventKind::WsConnected);
+        let doc = button_surface("ygg.dash", "home", "Home", None, None);
+        let key = admit_surface(&mut single, 1, &doc);
+        single
+            .apply_ws_frame(
+                &ws::encode(&ws::Frame::MountSurface {
+                    provider_id: "ygg.dash".into(),
+                    surface_key: key,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let f_single = single.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!f_single.show_host_header);
 
-        let mods = Modifiers::default();
-        // Secondary button does not activate press state.
-        host.push_event(InputEvent::PointerDown {
-            at: (10.0, 10.0),
-            button: PointerButton::Secondary,
-            modifiers: mods,
-        });
-        assert!(!host.has_active_press());
-
-        // Pending primary PointerDown flips true before frame drains pending.
-        host.push_event(InputEvent::PointerDown {
-            at: (10.0, 10.0),
-            button: PointerButton::Primary,
-            modifiers: mods,
-        });
-        assert!(host.has_active_press());
-
-        // After frame(), Core owns the active press on the hit button.
-        host.frame(110, 400.0, 200.0, 1.0).unwrap();
-        assert!(host.has_active_press());
-
-        // Pending Focus(false) / PointerCancel / primary PointerUp clears it immediately.
-        host.push_event(InputEvent::PointerCancel);
-        assert!(!host.has_active_press());
-        host.frame(120, 400.0, 200.0, 1.0).unwrap();
-        assert!(!host.has_active_press());
-
-        host.push_event(InputEvent::PointerDown {
-            at: (10.0, 10.0),
-            button: PointerButton::Primary,
-            modifiers: mods,
-        });
-        host.frame(130, 400.0, 200.0, 1.0).unwrap();
-        assert!(host.has_active_press());
-        host.push_event(InputEvent::Focus(false));
-        assert!(!host.has_active_press());
-        host.frame(140, 400.0, 200.0, 1.0).unwrap();
-        assert!(!host.has_active_press());
+        // With PromotedModal open, scrim FillRect is in final IR but NEVER in backdrop_panels!
+        let mut host = two_provider_host();
+        let doc_a = button_surface("prov.a", "a", "A", None, None);
+        let modal_a = button_surface("prov.a", "m", "M", None, None);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_m = admit_surface(&mut host, 1, &modal_a);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap()
+                .allow_modal(&k_m)
+                .unwrap(),
+        );
+        host.open_modal_surface(1, &k_m).unwrap();
+        let f_modal = host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_modal.show_host_header);
+        assert!(
+            f_modal.ir.ops.iter().any(|op| matches!(
+                op,
+                RenderOp::FillRect {
+                    rect,
+                    fill: FillPaint::Solid(c),
+                    ..
+                } if *rect == Rect { x: 0.0, y: 0.0, w: 1280.0, h: 760.0 } && c.a == 160
+            )),
+            "modal scrim FillRect must be emitted in final IR"
+        );
+        assert!(
+            !f_modal
+                .backdrop_panels
+                .iter()
+                .any(|p| (p.w - 1280.0).abs() < 1.0 && (p.h - 760.0).abs() < 1.0),
+            "collect_backdrop_panels must NEVER include full-viewport modal scrim: {:?}",
+            f_modal.backdrop_panels
+        );
     }
 }

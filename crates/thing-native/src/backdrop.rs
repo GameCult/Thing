@@ -688,8 +688,9 @@ mod tests {
     #[test]
     fn collect_backdrop_panels_extracts_exact_7_ansuz_bento_panels_without_wells_or_chrome() {
         use crate::commands::{WidgetChromeState, widget_chrome_ops};
-        use crate::host::NativeHost;
+        use thing_core::layout::Measure;
         use thing_core::theme::Theme;
+        use thing_hbgpu::HbGpuMeasure;
 
         let mut ir = RenderIr::default();
 
@@ -767,15 +768,16 @@ mod tests {
         }
 
         // Overlay real widget chrome pills ([Pin] [-] [Max] [Close]) on top-right.
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut measure = HbGpuMeasure::new();
         let theme = Theme::std();
+        measure.set_theme(&theme);
         widget_chrome_ops(
             &mut ir,
             1280.0,
             744.0,
             WidgetChromeState::default(),
             &theme,
-            |req, w| host.measure_text(req, w),
+            |req, w| measure.text(req, w),
         );
 
         let expected_logical = [

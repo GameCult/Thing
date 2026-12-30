@@ -21,6 +21,8 @@ pub enum HostAction {
     Paste,
     ConfirmAccept,
     ConfirmCancel,
+    FocusNextTile,
+    FocusPrevTile,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -172,11 +174,20 @@ pub fn widget_should_drag_window(
     modifiers: Modifiers,
     hints: HostHints,
 ) -> bool {
+    widget_should_drag_window_in_region(pos_logical, modifiers, hints, WIDGET_DRAG_TOP_PX)
+}
+
+pub fn widget_should_drag_window_in_region(
+    pos_logical: (f32, f32),
+    modifiers: Modifiers,
+    hints: HostHints,
+    drag_top_px: f32,
+) -> bool {
     if modifiers.alt {
         return true;
     }
     pos_logical.1 >= 0.0
-        && pos_logical.1 < WIDGET_DRAG_TOP_PX
+        && pos_logical.1 < drag_top_px
         && hints.cursor_shape == CursorShape::Default
 }
 
@@ -267,6 +278,16 @@ pub fn translate_key(
         }
 
         if modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+            if let WinitKey::Named(NamedKey::Tab) = key.logical_key {
+                return KeyTranslation {
+                    host_action: Some(if modifiers.shift {
+                        HostAction::FocusPrevTile
+                    } else {
+                        HostAction::FocusNextTile
+                    }),
+                    events: Vec::new(),
+                };
+            }
             if let WinitKey::Character(ch) = key.logical_key {
                 if modifiers.shift {
                     if ch.eq_ignore_ascii_case("t") {
@@ -719,5 +740,39 @@ mod tests {
             .host_action,
             Some(HostAction::ConfirmCancel)
         );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Named(NamedKey::Tab),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                Modifiers { ctrl: true, ..Default::default() },
+                false,
+            )
+            .host_action,
+            Some(HostAction::FocusNextTile)
+        );
+        assert_eq!(
+            translate_key(
+                KeyInput {
+                    logical_key: &WinitKey::Named(NamedKey::Tab),
+                    text: None,
+                    pressed: true,
+                    repeat: false,
+                },
+                ctrl_shift,
+                false,
+            )
+            .host_action,
+            Some(HostAction::FocusPrevTile)
+        );
+        assert!(widget_should_drag_window_in_region(
+            (300.0, 36.0),
+            Modifiers::default(),
+            HostHints::default(),
+            60.0,
+        ));
     }
 }

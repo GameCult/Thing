@@ -1,5 +1,5 @@
 //! Offline dense bento showcase built via typed `thing_contract::authoring` APIs
-//! and admitted through `NativeHost::apply_ws_frame` (identical wire path to live WS).
+//! and admitted through `AnsuzHost::apply_ws_frame` (identical wire path to live WS).
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ use thing_contract::{
 };
 use thing_core::theme::Theme;
 
-use crate::host::NativeHost;
+use crate::host::AnsuzHost;
 
 const DEMO_STORED_AT: &str = "2026-12-28T00:00:00Z";
 
@@ -88,7 +88,7 @@ fn demo_tile_data_uri() -> String {
     format!("data:image/png;base64,{b64}")
 }
 
-pub fn register_fonts(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<(), String> {
+pub fn register_fonts(host: &mut AnsuzHost, font_paths: &[PathBuf]) -> Result<(), String> {
     let title_font_id = if !font_paths.is_empty() {
         for path in font_paths {
             let bytes = std::fs::read(path)
@@ -115,8 +115,12 @@ pub fn register_fonts(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<(
     Ok(())
 }
 
-pub fn install_demo(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<DemoState, String> {
+pub fn install_demo(host: &mut AnsuzHost, font_paths: &[PathBuf]) -> Result<DemoState, String> {
     register_fonts(host, font_paths)?;
+    install_demo_surfaces(host)
+}
+
+pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> {
 
     let provider = ProviderId::new("ygg.demo");
     let state_handle = StateHandle::<DemoTelemetry>::new("live");
@@ -327,8 +331,8 @@ pub fn install_demo(host: &mut NativeHost, font_paths: &[PathBuf]) -> Result<Dem
 impl DemoState {
     /// Handle local outbound `0x10` frames emitted during `--demo` mode so buttons, toggles,
     /// and confirm dialogs complete through the exact `ws::Frame` admission path.
-    pub fn process_outbound(&mut self, host: &mut NativeHost, outbound_frames: &[Vec<u8>]) {
-        for raw in outbound_frames {
+    pub fn process_outbound(&mut self, host: &mut AnsuzHost, outbound_frames: &[(u64, Vec<u8>)]) {
+        for (conn_id, raw) in outbound_frames {
             let Ok(ws::Frame::CommandInvocation { provider_id, payload }) = ws::decode(raw) else {
                 continue;
             };
@@ -344,7 +348,7 @@ impl DemoState {
                     stored_at: DEMO_STORED_AT.into(),
                     payload: res_payload,
                 }) {
-                    let _ = host.apply_ws_frame(&frame);
+                    let _ = host.apply_ws_frame_for(*conn_id, &frame);
                 }
             }
             if let Ok((state_key, state_payload)) = encode_state("live", &self.telemetry) {
@@ -354,7 +358,7 @@ impl DemoState {
                     record_key: state_key,
                     payload: state_payload,
                 }) {
-                    let _ = host.apply_ws_frame(&frame);
+                    let _ = host.apply_ws_frame_for(*conn_id, &frame);
                 }
             }
         }
@@ -369,7 +373,7 @@ mod tests {
     fn demo_installs_and_renders_dense_bento_ir() {
         use thing_core::render::RenderOp;
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host = AnsuzHost::new_demo("renderer.native", 15_000);
         let _demo = install_demo(&mut host, &[]).expect("install demo");
         let frame = host.frame(1_767_225_600_000, 960.0, 640.0, 1.0).unwrap();
         assert!(frame.diagnostics.is_empty(), "diagnostics: {:?}", frame.diagnostics);
@@ -382,7 +386,7 @@ mod tests {
 
     #[test]
     fn register_fonts_with_override_keeps_title_font_and_translucent_surface() {
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host = AnsuzHost::new_demo("renderer.native", 15_000);
         let dir = std::env::temp_dir().join(format!("thing_native_font_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let font_path = dir.join("ui.ttf");
@@ -407,7 +411,7 @@ mod tests {
 
         use crate::input::{widget_resize_direction, widget_should_drag_window};
 
-        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut host = AnsuzHost::new_demo("renderer.native", 15_000);
         let _demo = install_demo(&mut host, &[]).expect("install demo");
         // Small viewport forces root Overflow::Scroll to overflow (max_scroll > 0 -> wants_pointer = true).
         host.frame(1_767_225_600_000, 640.0, 320.0, 1.0).unwrap();
