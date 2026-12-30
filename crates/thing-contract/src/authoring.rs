@@ -86,13 +86,13 @@ use crate::{
     AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ButtonNode,
     CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef, CommandInvocation,
     CommandRef, CommandResult, CompositionRef, ContentAlign, CornerRadii, Count, Dimension, Direction, Display,
-    DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, Format, GridAutoFlow, ImageFit, ImageNode,
-    InputKind, InputValue, ItemAlign, MemberIndex, MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId,
-    NumberArg, NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint,
-    PathNode, PathOp, PlotMark, PlotNode, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, Rgba, Role,
-    Scalar, SchemaId, Segment, SelectOption, Seq, Size2, SliderNode, SlotArg, SolidFill, StateRef, StrokeStyle,
-    SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken, ToggleNode, UseNode,
-    Version, Wrap, wire,
+    DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, FontTag, Format, Gradient, GradientKind,
+    GradientStop, GridAutoFlow, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, LinearGradient, MemberIndex,
+    MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource,
+    OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PathNode, PathOp, PlotMark, PlotNode,
+    Position, ProviderId, RadialGradient, RecordKey, RecordsSource, RepeatNode, Rgba, Role, Scalar, SchemaId, Segment,
+    SelectOption, Seq, Size2, SliderNode, SlotArg, SolidFill, StateRef, StrokeStyle, SurfaceDocument, TextArg,
+    TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken, ToggleNode, UseNode, Version, Wrap, wire,
 };
 
 pub use crate::StateSource;
@@ -144,6 +144,56 @@ pub fn size2(width: Dimension, height: Dimension) -> Size2 {
 
 pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> ColorRef {
     ColorRef::Rgba(Rgba { r, g, b, a })
+}
+
+pub fn solid_fill(color: ColorRef) -> FillPaint {
+    FillPaint::Solid(SolidFill { color })
+}
+
+pub fn linear_gradient(
+    start_x: f64,
+    start_y: f64,
+    end_x: f64,
+    end_y: f64,
+    stops: Vec<(f64, ColorRef)>,
+) -> FillPaint {
+    FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient { start_x, start_y, end_x, end_y }),
+        stops: stops.into_iter().map(|(offset, color)| GradientStop { offset, color }).collect(),
+    })
+}
+
+pub fn radial_gradient(cx: f64, cy: f64, radius: f64, stops: Vec<(f64, ColorRef)>) -> FillPaint {
+    FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Radial(RadialGradient { cx, cy, radius }),
+        stops: stops.into_iter().map(|(offset, color)| GradientStop { offset, color }).collect(),
+    })
+}
+
+pub fn drop_shadow(offset_x: f64, offset_y: f64, blur_radius: f64, color: ColorRef) -> DropShadow {
+    DropShadow { offset_x, offset_y, blur_px: blur_radius, color }
+}
+
+pub fn border_solid(color: ColorRef, width: f64) -> Border {
+    Border { fill: solid_fill(color), width }
+}
+
+pub fn border_fill(fill: FillPaint, width: f64) -> Border {
+    Border { fill, width }
+}
+
+pub fn font_axis(tag: &str, value: f64) -> FontAxis {
+    FontAxis { tag: FontTag::new(tag).expect("valid 4-byte OpenType axis tag"), value }
+}
+
+pub fn font_feature(tag: &str, value: u32) -> FontFeature {
+    let count = Count::new(i32::try_from(value).expect("FontFeature value fits i32")).expect("value >= 0");
+    FontFeature {
+        tag: FontTag::new(tag).expect("valid 4-byte OpenType feature tag"),
+        value: count,
+        start: Count::new(0).expect("0 >= 0"),
+        end: None,
+    }
 }
 
 impl Default for Edges {

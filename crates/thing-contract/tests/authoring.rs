@@ -9,7 +9,8 @@ use cultcache_rs::{CultSlots, CultTypeName, DatabaseEntry};
 use thing_contract::authoring::{
     ButtonOptions, ColorToken, CommandHandle, FieldStep, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
     arg_bind, arg_bind_formatted, arg_bool, arg_collection, arg_command, arg_number, arg_slot,
-    arg_text, auto, content, edges, edges_xy, fr, pct, px, rgba, size2,
+    arg_text, auto, border_fill, border_solid, content, drop_shadow, edges, edges_xy, font_axis,
+    font_feature, fr, linear_gradient, pct, px, radial_gradient, rgba, size2, solid_fill,
 };
 use thing_contract::{
     Anchor, AssetCatalog, AssetEntry, BoxStyle, CapturedInput, ChoiceValue, CommandId,
@@ -1933,5 +1934,79 @@ fn authoring_path_and_text_rich_emit_v2_nodes() {
         &root.children[1],
         Node::Text(t) if t.axes.len() == 1 && t.features.len() == 1 && t.palette == Some(Count::new(0).unwrap())
     ));
+}
+
+#[test]
+fn authoring_paint_and_typography_helpers_construct_expected_wire_types() {
+    let c0 = rgba(56, 189, 248, 255);
+    let c1 = rgba(59, 130, 246, 180);
+
+    assert_eq!(
+        solid_fill(c0.clone()),
+        thing_contract::FillPaint::Solid(thing_contract::SolidFill { color: c0.clone() }),
+    );
+
+    let lin = linear_gradient(0.0, 1.0, 100.0, 200.0, vec![(0.0, c0.clone()), (1.0, c1.clone())]);
+    assert_eq!(
+        lin,
+        thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+            gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
+                start_x: 0.0,
+                start_y: 1.0,
+                end_x: 100.0,
+                end_y: 200.0,
+            }),
+            stops: vec![
+                thing_contract::GradientStop { offset: 0.0, color: c0.clone() },
+                thing_contract::GradientStop { offset: 1.0, color: c1.clone() },
+            ],
+        }),
+    );
+
+    let rad = radial_gradient(50.0, 60.0, 40.0, vec![(0.0, c0.clone()), (1.0, c1.clone())]);
+    assert_eq!(
+        rad,
+        thing_contract::FillPaint::Gradient(thing_contract::Gradient {
+            gradient_kind: thing_contract::GradientKind::Radial(thing_contract::RadialGradient {
+                cx: 50.0,
+                cy: 60.0,
+                radius: 40.0,
+            }),
+            stops: vec![
+                thing_contract::GradientStop { offset: 0.0, color: c0.clone() },
+                thing_contract::GradientStop { offset: 1.0, color: c1.clone() },
+            ],
+        }),
+    );
+
+    let sh = drop_shadow(0.0, 8.0, 18.0, rgba(0, 0, 0, 145));
+    assert_eq!(
+        sh,
+        thing_contract::DropShadow {
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_px: 18.0,
+            color: rgba(0, 0, 0, 145),
+        },
+    );
+
+    assert_eq!(
+        border_solid(c0.clone(), 1.5),
+        thing_contract::Border { fill: solid_fill(c0.clone()), width: 1.5 },
+    );
+    assert_eq!(
+        border_fill(lin.clone(), 2.0),
+        thing_contract::Border { fill: lin, width: 2.0 },
+    );
+
+    let ax = font_axis("wght", 700.0);
+    assert_eq!(ax.tag.as_str(), "wght");
+    assert_eq!(ax.value, 700.0);
+
+    let feat = font_feature("tnum", 1);
+    assert_eq!(feat.tag.as_str(), "tnum");
+    assert_eq!(feat.value.get(), 1);
+    assert_eq!(feat.start.get(), 0);
+    assert_eq!(feat.end, None);
 }
 }

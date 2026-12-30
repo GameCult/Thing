@@ -2544,6 +2544,7 @@ dependencies = [
  "serde_json",
  "thing-contract",
  "thing-core",
+ "thing-hbgpu",
  "thing-state",
  "thing-testkit",
  "tungstenite",

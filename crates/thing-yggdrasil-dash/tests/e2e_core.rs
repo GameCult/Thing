@@ -1,9 +1,14 @@
-//! End-to-end integration test feeding `yggdrasil-dash`'s real `wire::ws` binary stream
-//! directly into `thing_state::RecordStore` and `thing_core::Core::frame` across responsive
-//! viewports (`360×800`, `640×900`, `1000×900`, `1280×760`, `1800×1000`, `1920×1080`),
-//! verifying the canonical hole-free `5×3` widget geometry, zero size-adjustment buttons,
-//! zero text overlap, zero `.notdef` tofu glyphs, zero scroll at `1280×760`/`1920×1080`,
-//! all key widget sections visibly rendered inside their card clip rects, and live `Hide`/`Show`.
+//! End-to-end integration test feeding Ansuz (`yggdrasil-dash`)'s real `wire::ws` binary stream
+//! directly into `thing_state::RecordStore`, `thing_core::Core::frame`, and `thing_hbgpu::GpuFrameCompiler`
+//! across viewports (`1000×900`, `1280×760`, `1600×900`, `1800×1000`, `1920×1080`, plus `640×700`
+//! scroll), verifying:
+//! - Exact 5-column gapless `5×3` packing (`15/15` cells occupied, zero bottom-right void!)
+//! - Zero scroll at `1280×760`, `1600×900`, `1920×1080`, flush left/right alignment (`<= 1px`)
+//! - Zero text/card overlap, zero `.notdef` (`glyph_id != 0`) glyphs, zero clipping
+//! - `RenderIr` emits `FillPaint::Gradient`, `DropShadow`, `RenderOp::Path` (Ansuz 5-facet rune +
+//!   radial arc gauges + Human/Bot bar + sparklines), and `Text` with `FontAxis`/`FontFeature`
+//! - `GpuFrameCompiler::compile` succeeds cleanly with zero `UnsupportedStrokedPath` errors
+//! - Live `Hide`/`Show` and `TimeWindow` (`5m -> 1h`) `0x10` commands + `SurfaceDocument` version bumps
 
 use thing_contract::wire::ws::{self, Frame};
 use thing_contract::{
@@ -12,10 +17,13 @@ use thing_contract::{
 };
 use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
-use thing_core::render::{RenderCommand, balanced};
-use thing_core::text::PixelMeasure;
+use thing_core::render::{RenderOp, TextRunRef, balanced, validate};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
+use thing_hbgpu::{
+    AtlasConfig, AtlasLayout, AtlasTexelFormat, GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder,
+    HbGpuMeasure,
+};
 use thing_state::RecordStore;
 use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
@@ -105,6 +113,52 @@ fn contains_literal(node: &Node, text: &str) -> bool {
         Node::Repeat(r) => contains_literal(&r.template, text),
         Node::Overlay(o) => o.children.iter().any(|c| contains_literal(c, text)),
         _ => false,
+    }
+}
+
+fn collect_paths<'a>(node: &'a Node, out: &mut Vec<&'a thing_contract::PathNode>) {
+    match node {
+        Node::Path(p) => out.push(p),
+        Node::Box(b) => {
+            for c in &b.children {
+                collect_paths(c, out);
+            }
+        }
+        Node::Button(b) => {
+            for c in &b.content {
+                collect_paths(c, out);
+            }
+        }
+        Node::Repeat(r) => collect_paths(&r.template, out),
+        Node::Overlay(o) => {
+            for c in &o.children {
+                collect_paths(c, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_rich_text_nodes<'a>(node: &'a Node, out: &mut Vec<&'a thing_contract::TextNode>) {
+    match node {
+        Node::Text(t) => out.push(t),
+        Node::Box(b) => {
+            for c in &b.children {
+                collect_rich_text_nodes(c, out);
+            }
+        }
+        Node::Button(b) => {
+            for c in &b.content {
+                collect_rich_text_nodes(c, out);
+            }
+        }
+        Node::Repeat(r) => collect_rich_text_nodes(&r.template, out),
+        Node::Overlay(o) => {
+            for c in &o.children {
+                collect_rich_text_nodes(c, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -204,6 +258,14 @@ fn invoke_cmd(
     }
 }
 
+fn is_bento_card_rect(rect: thing_core::layout::Rect, radii: thing_core::render::CornerRadii) -> bool {
+    rect.h >= 213.0 && (radii.tl - 14.0).abs() < 0.1
+}
+
+fn is_header_rect(rect: thing_core::layout::Rect, radii: thing_core::render::CornerRadii, vp_w: f32) -> bool {
+    rect.y <= 20.0 && rect.w >= vp_w * 0.5 && rect.h >= 24.0 && (radii.tl - 14.0).abs() < 0.1
+}
+
 fn assert_clean_frame(
     core: &mut Core,
     store: &mut RecordStore,
@@ -226,34 +288,39 @@ fn assert_clean_frame(
         out.diagnostics
     );
     assert!(
-        !out.commands.is_empty(),
-        "{label} ({viewport:?}) produced zero render commands"
+        !out.ir.ops.is_empty(),
+        "{label} ({viewport:?}) produced zero RenderIr ops"
+    );
+    assert_eq!(
+        validate(&out.ir),
+        Ok(()),
+        "{label} ({viewport:?}) produced invalid RenderIr"
     );
     assert!(
-        balanced(&out.commands),
+        balanced(&out.ir),
         "{label} ({viewport:?}) produced unbalanced ClipPush/ClipPop"
     );
 
     let mut card_rects = Vec::new();
-    for cmd in &out.commands {
-        match cmd {
-            RenderCommand::StrokeRect { rect, .. } => {
+    for op in &out.ir.ops {
+        match op {
+            RenderOp::StrokeRect { rect, radii, .. } => {
                 assert!(
                     rect.x >= -0.5 && rect.x + rect.w <= viewport.0 + 0.5,
                     "{label} ({viewport:?}) StrokeRect horizontal overflow: {rect:?}"
                 );
-                if rect.h >= 209.0 && rect.w >= 200.0 {
+                if is_bento_card_rect(*rect, *radii) {
                     card_rects.push(*rect);
                 }
             }
-            RenderCommand::FillRect { rect, .. } => {
+            RenderOp::FillRect { rect, .. } => {
                 assert!(
                     rect.x >= -0.5 && rect.x + rect.w <= viewport.0 + 0.5,
                     "{label} ({viewport:?}) FillRect horizontal overflow: {rect:?}"
                 );
             }
-            RenderCommand::Polygon { points, .. } | RenderCommand::Polyline { points, .. } => {
-                for &(px, _) in points {
+            RenderOp::Polygon { points, .. } | RenderOp::Polyline { points, .. } => {
+                for &(px, _) in out.ir.points(*points).unwrap_or(&[]) {
                     assert!(
                         px >= -0.5 && px <= viewport.0 + 0.5,
                         "{label} ({viewport:?}) Plot vertex x={px} overflows viewport {}",
@@ -299,8 +366,13 @@ fn assert_zero_text_overlap(
         "{label} diagnostics at {viewport:?}: {:?}",
         out.diagnostics
     );
+    assert_eq!(
+        validate(&out.ir),
+        Ok(()),
+        "{label} invalid RenderIr at {viewport:?}"
+    );
     assert!(
-        balanced(&out.commands),
+        balanced(&out.ir),
         "{label} unbalanced clips at {viewport:?}"
     );
 
@@ -308,9 +380,9 @@ fn assert_zero_text_overlap(
     let mut card_rects = Vec::new();
     let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
     let mut text_runs: Vec<(f32, f32, f32, f32)> = Vec::new();
-    for cmd in &out.commands {
-        match cmd {
-            RenderCommand::ClipPush { rect, .. } => {
+    for op in &out.ir.ops {
+        match op {
+            RenderOp::ClipPush { rect, .. } => {
                 let clipped = if let Some(prev) = clip_stack.last() {
                     let x0 = prev.x.max(rect.x);
                     let y0 = prev.y.max(rect.y);
@@ -327,11 +399,11 @@ fn assert_zero_text_overlap(
                 };
                 clip_stack.push(clipped);
             }
-            RenderCommand::ClipPop => {
+            RenderOp::ClipPop => {
                 clip_stack.pop();
             }
-            RenderCommand::StrokeRect { rect, .. } => {
-                if rect.h >= 209.0 && rect.w >= 200.0 {
+            RenderOp::StrokeRect { rect, radii, .. } => {
+                if is_bento_card_rect(*rect, *radii) {
                     if require_within_viewport_y {
                         assert!(
                             rect.y + rect.h <= viewport.1 + 0.5,
@@ -340,24 +412,26 @@ fn assert_zero_text_overlap(
                         );
                     }
                     card_rects.push(*rect);
-                } else if rect.y <= 20.0 && rect.w >= viewport.0 * 0.5 && rect.h >= 24.0 {
+                } else if is_header_rect(*rect, *radii, viewport.0) {
                     header_rects.push(*rect);
                 }
             }
-            RenderCommand::Text { origin, run, .. } => {
-                let (width, font_size) = match run {
-                    thing_core::layout::Run::Glyphs { size, glyphs, .. } => {
-                        for g in glyphs {
+            RenderOp::Text { origin, run, .. } => {
+                let (width, font_size) = match *run {
+                    TextRunRef::Glyphs { size, glyphs, .. } => {
+                        let gs = out.ir.glyphs(glyphs).unwrap_or(&[]);
+                        for g in gs {
                             assert_ne!(
                                 g.id, 0,
                                 "{label} ({viewport:?}): missing glyph (.notdef id=0) at origin {origin:?}"
                             );
                         }
-                        let w = glyphs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
-                        (w, *size)
+                        let w = gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
+                        (w, size)
                     }
-                    thing_core::layout::Run::Cells { text, .. } => {
-                        (text.as_str().chars().count() as f32 * 8.0, 12.0)
+                    TextRunRef::Cells { text, .. } => {
+                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
+                        (ct.chars().count() as f32 * 8.0, 12.0)
                     }
                 };
                 let mut x0 = origin.0;
@@ -514,7 +588,15 @@ fn assert_card_text_visible(
     );
 }
 
-fn run_pixel_frame(
+fn new_hb_measure() -> HbGpuMeasure {
+    let mut measure = HbGpuMeasure::new();
+    measure
+        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
+        .expect("register bundled variable font");
+    measure
+}
+
+fn run_hbgpu_frame(
     provider: &DashboardProvider,
     viewport: (f32, f32),
     require_within_viewport_y: bool,
@@ -526,13 +608,9 @@ fn run_pixel_frame(
     Vec<thing_core::layout::Rect>,
     Vec<(f32, f32, f32, f32)>,
 ) {
-    let mut px_measure = PixelMeasure::new();
-    px_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.pixel"),
-        Box::new(px_measure),
+        Config::new(Metrics::Pixels, "renderer.e2e.hbgpu"),
+        Box::new(new_hb_measure()),
     );
     let mut store = RecordStore::new();
     let mut ids = SeqIds::new();
@@ -547,10 +625,7 @@ fn run_pixel_frame(
     let mut ledger = thing_core::port::Ledger::new();
     binder.bind(resolved, &mut store, &mut ledger);
     let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
-    let mut layout_measure = PixelMeasure::new();
-    layout_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
+    let mut layout_measure = new_hb_measure();
 
     let laid = thing_core::layout::layout(
         &bound,
@@ -590,13 +665,34 @@ fn run_pixel_frame(
             ids: &mut ids,
         },
     );
+
+    // Compile RenderIr via GpuFrameCompiler to guarantee zero UnsupportedStrokedPath or atlas errors.
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(&out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .unwrap_or_else(|e| panic!("{label} ({viewport:?}): GpuFrameCompiler failed: {e}"));
+    assert!(
+        !compiled.frame.instances.is_empty(),
+        "{label} ({viewport:?}): GpuFrame emitted zero instances"
+    );
+
     let (card_rects, visible_runs) =
         assert_zero_text_overlap(&out, viewport, require_within_viewport_y, label);
     (bound, laid, out, card_rects, visible_runs)
 }
 
 #[test]
-fn e2e_wire_ws_responsive_tetris_and_hide_show() {
+fn e2e_wire_ws_responsive_5col_and_hide_show() {
     let mut demo = DemoGenerator::new();
     let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
 
@@ -620,15 +716,15 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
 
-    // Responsive Tetris packing across narrow, medium, 4-col, and ultrawide viewports.
     let viewports = [
-        ("1-col-narrow", (360.0, 800.0)),
-        ("2-col-medium", (640.0, 900.0)),
-        ("4-col-compact", (1000.0, 900.0)),
-        ("ultrawide", (1800.0, 1000.0)),
+        ("5-col-1000", (1000.0, 900.0)),
+        ("5-col-1280", (1280.0, 760.0)),
+        ("5-col-1600", (1600.0, 900.0)),
+        ("5-col-1920", (1920.0, 1080.0)),
     ];
     for (name, vp) in viewports {
-        assert_clean_frame(&mut core, &mut store, &mut ids, vp, name);
+        let cards = assert_clean_frame(&mut core, &mut store, &mut ids, vp, name);
+        assert_eq!(cards.len(), 6, "{name}: expected 6 bento cards");
     }
 
     // Live Hide -> Show wire commands (0x10) on Website Traffic.
@@ -643,7 +739,7 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     assert!(!provider.layout().is_visible(WidgetId::Traffic));
 
     let cards_after_hide =
-        assert_clean_frame(&mut core, &mut store, &mut ids, (1800.0, 1000.0), "after-hide");
+        assert_clean_frame(&mut core, &mut store, &mut ids, (1600.0, 900.0), "after-hide");
     assert_eq!(
         cards_after_hide.len(),
         5,
@@ -664,7 +760,7 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     assert!(provider.layout().is_visible(WidgetId::Traffic));
 
     let cards_after_show =
-        assert_clean_frame(&mut core, &mut store, &mut ids, (1800.0, 1000.0), "after-show");
+        assert_clean_frame(&mut core, &mut store, &mut ids, (1600.0, 900.0), "after-show");
     assert_eq!(
         cards_after_show.len(),
         6,
@@ -672,13 +768,9 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     );
 
     // Narrow viewport (640x700) activates vertical scroll cleanly with flush right-edge overlay thumb.
-    let mut px_measure = PixelMeasure::new();
-    px_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
     let mut narrow_core = Core::new(
         Config::new(Metrics::Pixels, "renderer.e2e.narrow"),
-        Box::new(px_measure),
+        Box::new(new_hb_measure()),
     );
     let mut narrow_store = RecordStore::new();
     for bytes in provider.snapshot_frames().unwrap() {
@@ -686,9 +778,10 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     }
 
     let limits = thing_core::resolve::Limits::default();
-    let narrow_resolved = thing_core::resolve::resolve(provider.surface_document(), &narrow_store, &limits)
-        .tree
-        .expect("resolve narrow surface");
+    let narrow_resolved =
+        thing_core::resolve::resolve(provider.surface_document(), &narrow_store, &limits)
+            .tree
+            .expect("resolve narrow surface");
     let mut narrow_binder = thing_core::bind::Binder::new(limits);
     let mut narrow_ledger = thing_core::port::Ledger::new();
     narrow_binder.bind(narrow_resolved, &mut narrow_store, &mut narrow_ledger);
@@ -696,10 +789,7 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
         .tree(&provider.surface_key())
         .expect("bound narrow")
         .clone();
-    let mut narrow_layout_measure = PixelMeasure::new();
-    narrow_layout_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
+    let mut narrow_layout_measure = new_hb_measure();
     let narrow_laid = thing_core::layout::layout(
         &narrow_bound,
         &thing_core::layout::LayoutFrame {
@@ -735,11 +825,14 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
     let (narrow_cards, _) =
         assert_zero_text_overlap(&narrow_out, (640.0, 700.0), false, "narrow-scroll-640x700");
     let thumbs: Vec<thing_core::layout::Rect> = narrow_out
-        .commands
+        .ir
+        .ops
         .iter()
-        .filter_map(|cmd| match cmd {
-            RenderCommand::FillRect { rect, radius, .. }
-                if *radius == 0.0 && (rect.w - 6.0).abs() < 0.5 && rect.h > 6.0 =>
+        .filter_map(|op| match op {
+            RenderOp::FillRect { rect, radii, .. }
+                if *radii == thing_core::render::CornerRadii::ZERO
+                    && (rect.w - 6.0).abs() < 0.5
+                    && rect.h > 6.0 =>
             {
                 Some(*rect)
             }
@@ -770,7 +863,7 @@ fn e2e_wire_ws_responsive_tetris_and_hide_show() {
 }
 
 #[test]
-fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
+fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
     let mut demo = DemoGenerator::new();
     let provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
 
@@ -795,7 +888,7 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
     );
     assert_eq!(snap.mind.minds.len(), 8);
 
-    // Confirm ZERO size buttons or span pills in SurfaceDocument.
+    // Confirm ZERO size buttons or span pills and ZERO stroked PathNodes in SurfaceDocument.
     let doc_root = &provider.surface_document().root;
     for forbidden in ["W-", "W+", "H-", "H+", "Size", "2x2", "1x2", "2x1", "1x1"] {
         assert!(
@@ -803,32 +896,32 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
             "SurfaceDocument must not contain forbidden size control or span pill {forbidden:?}"
         );
     }
+    assert!(contains_literal(doc_root, "Ansuz"), "header must display Ansuz title");
 
-    let mut px_measure = PixelMeasure::new();
-    px_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
-    let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.pixel.canonical"),
-        Box::new(px_measure),
+    let mut path_nodes = Vec::new();
+    collect_paths(doc_root, &mut path_nodes);
+    assert!(
+        path_nodes.len() >= 12,
+        "expected Ansuz rune (5 facets) + arc gauges + Human/Bot bar + sparklines (>=12 PathNodes), got {}",
+        path_nodes.len()
     );
-    let mut store = RecordStore::new();
-    let mut ids = SeqIds::new();
-    for bytes in provider.snapshot_frames().unwrap() {
-        apply_ws_frame(&mut store, &mut core, &bytes);
+    for p in &path_nodes {
+        assert!(
+            p.stroke.is_none(),
+            "PathNode {:?} must have stroke: None for thing-hbgpu v2b",
+            p.common.id
+        );
+        assert!(p.fill.is_some(), "PathNode {:?} must have fill", p.common.id);
     }
 
-    let limits = thing_core::resolve::Limits::default();
-    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
-    let resolved = resolution.tree.expect("resolve surface");
-    let mut binder = thing_core::bind::Binder::new(limits);
-    let mut ledger = thing_core::port::Ledger::new();
-    binder.bind(resolved, &mut store, &mut ledger);
-    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
-    let mut layout_measure = PixelMeasure::new();
-    layout_measure
-        .register_font(UBUNTU_SANS.to_vec(), 400.0, 100.0, 0.0)
-        .expect("register bundled font");
+    let mut text_nodes = Vec::new();
+    collect_rich_text_nodes(doc_root, &mut text_nodes);
+    assert!(
+        text_nodes
+            .iter()
+            .any(|t| t.features.iter().any(|f| f.tag.as_str() == "tnum")),
+        "SurfaceDocument must use OpenType tnum tabular-nums feature"
+    );
 
     // Collect every card's box ID and its required visible section heading IDs.
     let required_sections: &[(WidgetId, &[&str])] = &[
@@ -863,56 +956,41 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
         card_checks.push((widget_id, card_id, heading_ids));
     }
 
-    for vp in [(1280.0_f32, 760.0_f32), (1920.0_f32, 1080.0_f32)] {
-        let laid = thing_core::layout::layout(
-            &bound,
-            &thing_core::layout::LayoutFrame {
-                viewport: vp,
-                scale: 1.0,
-                metrics: Metrics::Pixels,
-            },
-            &mut layout_measure,
-        )
-        .expect("layout");
-
-        // ZERO scroll on default 1280x760 and 1920x1080.
-        for node in &laid.nodes {
-            assert!(
-                node.max_scroll.is_none() || node.max_scroll == Some((0.0, 0.0)),
-                "unexpected scroll on {:?} at {vp:?}: {:?}",
-                node.id,
-                node.max_scroll
-            );
-        }
-        assert_eq!(
-            laid.nodes[0].max_scroll, None,
-            "outer root must not scroll at {vp:?}"
-        );
-
-        let out = core.frame(
-            FrameInput {
-                now: Timestamp(1_735_416_000_000),
-                viewport: vp,
-                scale: 1.0,
-                events: vec![],
-            },
-            Ports {
-                state: &mut store,
-                ids: &mut ids,
-            },
-        );
-        let (card_rects, visible_runs) =
-            assert_zero_text_overlap(&out, vp, true, "canonical-5x3");
+    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+        let (bound, laid, out, card_rects, visible_runs) =
+            run_hbgpu_frame(&provider, vp, true, "canonical-5x3");
         assert_eq!(card_rects.len(), 6, "expected all 6 bento cards at {vp:?}");
+
+        // Verify RenderIr emits gradients, drop shadows, vector paths, and OpenType axes.
+        assert!(
+            !out.ir.gradients.is_empty() && !out.ir.stops.is_empty(),
+            "expected FillPaint::Gradient in RenderIr at {vp:?}"
+        );
+        assert!(
+            !out.ir.shadows.is_empty(),
+            "expected DropShadow in RenderIr at {vp:?}"
+        );
+        assert!(
+            out.ir
+                .ops
+                .iter()
+                .filter(|op| matches!(op, RenderOp::Path { .. }))
+                .count()
+                >= 12,
+            "expected >= 12 RenderOp::Path in RenderIr at {vp:?}"
+        );
+        assert!(
+            !out.ir.axes.is_empty(),
+            "expected FontAxis entries in RenderIr at {vp:?}"
+        );
 
         // Flush alignment between top header bar and bento card outer edges (zero right-edge gap).
         let header_rect = out
-            .commands
+            .ir
+            .ops
             .iter()
-            .find_map(|cmd| match cmd {
-                RenderCommand::StrokeRect { rect, .. }
-                    if rect.y <= 20.0 && rect.w >= vp.0 * 0.5 && rect.h >= 24.0 =>
-                {
+            .find_map(|op| match op {
+                RenderOp::StrokeRect { rect, radii, .. } if is_header_rect(*rect, *radii, vp.0) => {
                     Some(*rect)
                 }
                 _ => None,
@@ -937,43 +1015,52 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
             "right edge mismatch at {vp:?}: header_x1={header_x1} vs max_card_x1={max_card_x1}"
         );
 
-        // Verify exact 5x3 hole-free canonical packing geometry at 1280x760.
-        if vp == (1280.0, 760.0) {
-            let rect_of = |w: WidgetId| {
-                let (_, cid, _) = card_checks.iter().find(|(id, _, _)| *id == w).unwrap();
-                laid.nodes.iter().find(|n| &n.id == cid).unwrap().rect
-            };
-            let r_traffic = rect_of(WidgetId::Traffic);
-            let r_mind = rect_of(WidgetId::Mind);
-            let r_origins = rect_of(WidgetId::Origins);
-            let r_forge = rect_of(WidgetId::Forge);
-            let r_games = rect_of(WidgetId::Games);
-            let r_host = rect_of(WidgetId::Host);
+        // Verify exact 5x3 hole-free 15/15 cell packing geometry at ALL 3 viewports!
+        let rect_of = |w: WidgetId| {
+            let (_, cid, _) = card_checks.iter().find(|(id, _, _)| *id == w).unwrap();
+            laid.nodes.iter().find(|n| &n.id == cid).unwrap().rect
+        };
+        let r_traffic = rect_of(WidgetId::Traffic);
+        let r_mind = rect_of(WidgetId::Mind);
+        let r_origins = rect_of(WidgetId::Origins);
+        let r_forge = rect_of(WidgetId::Forge);
+        let r_games = rect_of(WidgetId::Games);
+        let r_host = rect_of(WidgetId::Host);
 
-            // Rows 1-2 (5x2): Traffic (2x2), Mind (2x2), Origins (1x2) share top Y and 430px height.
-            assert!((r_traffic.y - r_mind.y).abs() < 0.5);
-            assert!((r_mind.y - r_origins.y).abs() < 0.5);
-            assert!((r_traffic.h - 430.0).abs() < 1.0, "Traffic 2x2 h={}", r_traffic.h);
-            assert!((r_mind.h - 430.0).abs() < 1.0, "Mind 2x2 h={}", r_mind.h);
-            assert!((r_origins.h - 430.0).abs() < 1.0, "Origins 1x2 h={}", r_origins.h);
-            assert!(r_traffic.x < r_mind.x && r_mind.x < r_origins.x);
+        // Rows 1-2 (5x2): Traffic (2x2), Mind (2x2), Origins (1x2) share top Y and 438px height.
+        assert!((r_traffic.y - r_mind.y).abs() < 0.5);
+        assert!((r_mind.y - r_origins.y).abs() < 0.5);
+        assert!(
+            (r_traffic.h - 438.0).abs() < 1.0,
+            "{vp:?} Traffic 2x2 h={}",
+            r_traffic.h
+        );
+        assert!((r_mind.h - 438.0).abs() < 1.0, "{vp:?} Mind 2x2 h={}", r_mind.h);
+        assert!(
+            (r_origins.h - 438.0).abs() < 1.0,
+            "{vp:?} Origins 1x2 h={}",
+            r_origins.h
+        );
+        assert!(r_traffic.x < r_mind.x && r_mind.x < r_origins.x);
 
-            // Row 3 (5x1): Forge (2x1), Games (2x1), Host (1x1) share row-3 Y and 210px height.
-            assert!((r_forge.y - r_games.y).abs() < 0.5);
-            assert!((r_games.y - r_host.y).abs() < 0.5);
-            assert!((r_forge.y - (r_traffic.y + r_traffic.h + 10.0)).abs() < 1.0);
-            assert!((r_forge.h - 210.0).abs() < 1.0, "Forge 2x1 h={}", r_forge.h);
-            assert!((r_games.h - 210.0).abs() < 1.0, "Games 2x1 h={}", r_games.h);
-            assert!((r_host.h - 210.0).abs() < 1.0, "Host 1x1 h={}", r_host.h);
+        // Row 3 (5x1): Forge (2x1), Games (2x1), Host (1x1) share row-3 Y and 214px height.
+        assert!((r_forge.y - r_games.y).abs() < 0.5);
+        assert!((r_games.y - r_host.y).abs() < 0.5);
+        assert!((r_forge.y - (r_traffic.y + r_traffic.h + 10.0)).abs() < 1.0);
+        assert!((r_forge.h - 214.0).abs() < 1.0, "{vp:?} Forge 2x1 h={}", r_forge.h);
+        assert!((r_games.h - 214.0).abs() < 1.0, "{vp:?} Games 2x1 h={}", r_games.h);
+        assert!((r_host.h - 214.0).abs() < 1.0, "{vp:?} Host 1x1 h={}", r_host.h);
 
-            // Exact column alignment (hole-free 5x3!).
-            assert!((r_forge.x - r_traffic.x).abs() < 0.5);
-            assert!((r_forge.w - r_traffic.w).abs() < 0.5);
-            assert!((r_games.x - r_mind.x).abs() < 0.5);
-            assert!((r_games.w - r_mind.w).abs() < 0.5);
-            assert!((r_host.x - r_origins.x).abs() < 0.5);
-            assert!((r_host.w - r_origins.w).abs() < 0.5);
-        }
+        // Exact column alignment (hole-free 5x3, 15/15 cells!).
+        assert!((r_forge.x - r_traffic.x).abs() < 0.5);
+        assert!((r_forge.w - r_traffic.w).abs() < 0.5);
+        assert!((r_games.x - r_mind.x).abs() < 0.5);
+        assert!((r_games.w - r_mind.w).abs() < 0.5);
+        assert!((r_host.x - r_origins.x).abs() < 0.5);
+        assert!((r_host.w - r_origins.w).abs() < 0.5);
+        // Rightmost cards flush with header right edge!
+        assert!(((r_origins.x + r_origins.w) - header_x1).abs() <= 1.0);
+        assert!(((r_host.x + r_host.w) - header_x1).abs() <= 1.0);
 
         // Verify EVERY key content section heading is unclipped inside its card AND emitted as a visible Text run.
         for (widget_id, card_id, heading_ids) in &card_checks {
@@ -1006,7 +1093,7 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
                     visible_runs.iter().any(|&(x0, _, y0, _)| {
                         (x0 - h_node.rect.x).abs() <= 1.0 && (y0 - h_node.rect.y).abs() <= 1.0
                     }),
-                    "{:?} heading {heading_name:?} at {:?} not found in visible RenderCommand::Text runs at {vp:?}",
+                    "{:?} heading {heading_name:?} at {:?} not found in visible RenderOp::Text runs at {vp:?}",
                     widget_id.title(),
                     h_node.rect
                 );
@@ -1123,7 +1210,7 @@ fn e2e_pixel_measure_canonical_5x3_zero_overlap_and_all_sections_visible() {
 }
 
 #[test]
-fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
+fn e2e_hbgpu_degraded_live_statuses_never_clip_or_crush() {
     let mut demo = DemoGenerator::new();
     let mut src = demo.next_source(1_735_416_000);
     src.mode_label = "LIVE".to_string();
@@ -1149,11 +1236,10 @@ fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
     assert!(snap.games.services.iter().all(|s| s.status == "down"));
 
     let (bound, laid, _out, card_rects, visible_runs) =
-        run_pixel_frame(&provider, (1280.0, 760.0), true, "degraded-live");
+        run_hbgpu_frame(&provider, (1280.0, 760.0), true, "degraded-live");
     assert_eq!(card_rects.len(), 6);
     let doc_root = &provider.surface_document().root;
 
-    // All 4 Games services and "down" tokens must render without vertical clipping or crush.
     for svc_name in ["Ghostlight", "StreamPixels", "Bifrost", "Heimdall"] {
         assert_card_text_visible(
             doc_root,
@@ -1177,7 +1263,6 @@ fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
         "degraded-games-status",
     );
 
-    // Forge KPIs must never crush behind degraded status.
     for kpi in [
         snap.forge.status.as_str(),
         snap.forge.rpm_kpi.as_str(),
@@ -1197,7 +1282,6 @@ fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
         );
     }
 
-    // Origins KPIs must never crush behind "no-mmdb".
     for kpi in [
         snap.origins.geoip_status.as_str(),
         snap.origins.unique_origins_kpi.as_str(),
@@ -1215,7 +1299,6 @@ fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
         );
     }
 
-    // Host status normalized to "non-linux" and visible.
     assert_card_text_visible(
         doc_root,
         &bound,
@@ -1229,7 +1312,7 @@ fn e2e_pixel_measure_degraded_live_statuses_never_clip_or_crush() {
 }
 
 #[test]
-fn e2e_pixel_measure_hide_two_widgets_header_single_line_1280x760() {
+fn e2e_hbgpu_hide_two_widgets_header_single_line_1280x760() {
     let mut demo = DemoGenerator::new();
     let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
     let mut store = RecordStore::new();
@@ -1242,14 +1325,13 @@ fn e2e_pixel_measure_hide_two_widgets_header_single_line_1280x760() {
     }
 
     let (_, _, base_out, _, _) =
-        run_pixel_frame(&provider, (1280.0, 760.0), true, "hide-two-baseline");
+        run_hbgpu_frame(&provider, (1280.0, 760.0), true, "hide-two-baseline");
     let baseline_header_rect = base_out
-        .commands
+        .ir
+        .ops
         .iter()
-        .find_map(|cmd| match cmd {
-            RenderCommand::StrokeRect { rect, .. }
-                if rect.y <= 20.0 && rect.w >= 640.0 && rect.h >= 24.0 =>
-            {
+        .find_map(|op| match op {
+            RenderOp::StrokeRect { rect, radii, .. } if is_header_rect(*rect, *radii, 1280.0) => {
                 Some(*rect)
             }
             _ => None,
@@ -1282,16 +1364,15 @@ fn e2e_pixel_measure_hide_two_widgets_header_single_line_1280x760() {
     assert_eq!(hidden_titles, vec!["Origins", "Host"]);
 
     let (bound, laid, out, card_rects, visible_runs) =
-        run_pixel_frame(&provider, (1280.0, 760.0), true, "hide-two-widgets");
+        run_hbgpu_frame(&provider, (1280.0, 760.0), true, "hide-two-widgets");
     assert_eq!(card_rects.len(), 4);
 
     let header_rect = out
-        .commands
+        .ir
+        .ops
         .iter()
-        .find_map(|cmd| match cmd {
-            RenderCommand::StrokeRect { rect, .. }
-                if rect.y <= 20.0 && rect.w >= 640.0 && rect.h >= 24.0 =>
-            {
+        .find_map(|op| match op {
+            RenderOp::StrokeRect { rect, radii, .. } if is_header_rect(*rect, *radii, 1280.0) => {
                 Some(*rect)
             }
             _ => None,

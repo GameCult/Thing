@@ -110,6 +110,9 @@ impl TrafficBucket {
     }
 
     pub fn record(&mut self, ev: &ParsedAccess) {
+        if is_anubis_internal_path(&ev.path) {
+            return;
+        }
         self.total = self.total.saturating_add(1);
         if ev.is_bot {
             self.bot = self.bot.saturating_add(1);
@@ -1096,7 +1099,15 @@ pub fn normalize_referer(raw: &str) -> String {
     truncate_str(&host, 64)
 }
 
+pub fn is_anubis_internal_path(path: &str) -> bool {
+    let no_query = path.split('?').next().unwrap_or(path);
+    no_query.contains("/.within.website/") || no_query.ends_with("/.within.website")
+}
+
 fn forge_subpath<'a>(vhost: &str, path: &'a str) -> Option<&'a str> {
+    if is_anubis_internal_path(path) {
+        return None;
+    }
     if vhost == "eureka.gamecult.org" || vhost == "forge.gamecult.org" || vhost == "(default)" {
         if path == "/forge" {
             Some("/")
@@ -1498,5 +1509,48 @@ mod tests {
         assert_eq!(cur, 0.0);
         assert!(!is_spike, "0/m must never sit next to SPIKE badge (got {label})");
         assert_eq!(label, "steady");
+    }
+
+    #[test]
+    fn anubis_internal_pow_paths_filtered_from_top_pages_repos_and_humans() {
+        let geoip = GeoIpLookup::open(None, None);
+        let anubis_forge_js = r#"eureka.gamecult.org 203.0.113.55 - - [28/Dec/2026:20:00:05 +0000] "GET /forge/.within.website/x/cmd/anubis/static/js/main.mjs?cacheBuster=1 HTTP/2.0" 200 18432 "-" "Mozilla/5.0""#;
+        let anubis_pass = r#"gamecult.org 203.0.113.56 - - [28/Dec/2026:20:00:06 +0000] "POST /.within.website/x/cmd/anubis/api/pass-challenge HTTP/2.0" 302 0 "-" "Mozilla/5.0""#;
+        let real_forge = r#"eureka.gamecult.org 203.0.113.57 - - [28/Dec/2026:20:00:07 +0000] "GET /forge/GameCult/Thing HTTP/2.0" 200 4096 "-" "Mozilla/5.0""#;
+
+        assert!(is_anubis_internal_path("/forge/.within.website/x/cmd/anubis/static/js/main.mjs"));
+        assert!(is_anubis_internal_path("/.within.website/x/cmd/anubis/api/pass-challenge"));
+        assert_eq!(
+            classify_forge_repo("eureka.gamecult.org", "/forge/.within.website/x/cmd/anubis/static/js/main.mjs"),
+            None
+        );
+
+        let mut rings = TrafficRings::default();
+        for line in [anubis_forge_js, anubis_pass, real_forge] {
+            let ev = parse_nginx_line(line, &geoip).expect("parse line");
+            rings.record(&ev);
+        }
+
+        let now_s = DateTime::parse_from_str("28/Dec/2026:20:00:30 +0000", "%d/%b/%Y:%H:%M:%S %z")
+            .unwrap()
+            .timestamp();
+        let sum = rings.summarize(TimeWindow::M5, now_s);
+        assert_eq!(sum.total_requests, 1);
+        assert_eq!(sum.human_requests, 1);
+        assert_eq!(sum.forge_total, 1);
+        assert_eq!(sum.top_paths.len(), 1);
+        assert_eq!(sum.top_paths[0].label, "eureka.gamecult.org/forge/GameCult/Thing");
+        assert_eq!(sum.forge_repos.len(), 1);
+        assert_eq!(sum.forge_repos[0].label, "GameCult/Thing");
+        assert!(
+            !sum.top_paths.iter().any(|r| r.label.contains(".within.website")),
+            "Anubis assets must never appear in Top Pages Hit: {:?}",
+            sum.top_paths
+        );
+        assert!(
+            !sum.forge_repos.iter().any(|r| r.label.contains(".within.website")),
+            "Anubis assets must never appear in Top Repos: {:?}",
+            sum.forge_repos
+        );
     }
 }

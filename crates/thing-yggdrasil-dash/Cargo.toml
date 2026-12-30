@@ -30,5 +30,6 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 
 [dev-dependencies]
 thing-core = { path = "../thing-core" }
+thing-hbgpu = { path = "../thing-hbgpu" }
 thing-state = { path = "../thing-state" }
 thing-testkit = { path = "../thing-testkit" }

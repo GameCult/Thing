@@ -18,7 +18,7 @@ use crate::model::{
     KEY_HOST, KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState, MindWidget,
     OriginsWidget, TimeWindow, TrafficWidget,
 };
-use crate::surface::{DashCtx, build_surface};
+use crate::surface::{DashCtx, SurfaceVectorState, build_surface};
 
 #[derive(Clone, Debug)]
 pub struct InvocationDispatch {
@@ -30,6 +30,7 @@ pub struct DashboardProvider {
     ctx: DashCtx,
     surface: thing_contract::authoring::ProviderSurface<DashCtx>,
     source: TelemetrySource,
+    last_vector_state: SurfaceVectorState,
     state_cache: HashMap<&'static str, Vec<u8>>,
 }
 
@@ -38,14 +39,17 @@ impl DashboardProvider {
         let layout = LayoutState::default();
         let ctx = DashCtx::new(TimeWindow::M5, layout.clone());
         let version = Version::new(1)?;
-        let surface = build_surface(version, &layout);
+        let initial_snap = initial_source.project(TimeWindow::M5, &layout);
+        let last_vector_state = SurfaceVectorState::from_snapshot(TimeWindow::M5, &initial_snap);
+        let surface = build_surface(version, &layout, &last_vector_state);
         let mut provider = Self {
             ctx,
             surface,
             source: initial_source,
+            last_vector_state,
             state_cache: HashMap::new(),
         };
-        let _ = provider.recompute_and_diff()?;
+        let _ = provider.diff_snapshot_records(&initial_snap)?;
         Ok(provider)
     }
 
@@ -107,10 +111,21 @@ impl DashboardProvider {
         Ok(out)
     }
 
-    /// Updates telemetry source and returns only changed `0x03 AdmitState` frames.
+    /// Updates telemetry source and returns `AdmitContract` (when vector ops changed) plus
+    /// changed `0x03 AdmitState` frames.
     pub fn apply_source(&mut self, source: TelemetrySource) -> Result<Vec<Vec<u8>>> {
         self.source = source;
-        self.recompute_and_diff()
+        let snap = self.snapshot();
+        let next_vec = SurfaceVectorState::from_snapshot(self.ctx.window, &snap);
+        let mut frames = Vec::new();
+        if next_vec != self.last_vector_state {
+            self.last_vector_state = next_vec;
+            let next_ver = Version::new(self.surface.version().get() + 1)?;
+            self.surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+            frames.push(encode_surface_contract_frame(self.surface.document())?);
+        }
+        frames.extend(self.diff_snapshot_records(&snap)?);
+        Ok(frames)
     }
 
     /// Handles an inbound `0x10 CommandInvocation` frame. Always produces the `CommandResult`
@@ -144,22 +159,24 @@ impl DashboardProvider {
         let reply = encode_result_contract_frame(&result)?;
 
         let mut broadcasts = Vec::new();
-        if self.ctx.needs_rebuild {
-            let next_ver = Version::new(self.surface.version().get() + 1)?;
-            self.surface = build_surface(next_ver, &self.ctx.layout);
-            broadcasts.push(encode_surface_contract_frame(self.surface.document())?);
-            broadcasts.extend(self.recompute_and_diff()?);
-        } else if self.ctx.window_changed {
-            broadcasts.extend(self.recompute_and_diff()?);
+        if self.ctx.needs_rebuild || self.ctx.window_changed {
+            let snap = self.snapshot();
+            let next_vec = SurfaceVectorState::from_snapshot(self.ctx.window, &snap);
+            if self.ctx.needs_rebuild || next_vec != self.last_vector_state {
+                self.last_vector_state = next_vec;
+                let next_ver = Version::new(self.surface.version().get() + 1)?;
+                self.surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+                broadcasts.push(encode_surface_contract_frame(self.surface.document())?);
+            }
+            broadcasts.extend(self.diff_snapshot_records(&snap)?);
         }
         self.ctx.clear_flags();
 
         Ok(InvocationDispatch { reply, broadcasts })
     }
 
-    fn recompute_and_diff(&mut self) -> Result<Vec<Vec<u8>>> {
-        let snap = self.snapshot();
-        let encoded = encode_snapshot_records(&snap)?;
+    fn diff_snapshot_records(&mut self, snap: &DashboardSnapshot) -> Result<Vec<Vec<u8>>> {
+        let encoded = encode_snapshot_records(snap)?;
         let mut changed = Vec::new();
         for (schema_name, record_key, payload) in encoded {
             let unchanged = self
@@ -358,15 +375,19 @@ mod tests {
         let initial = provider.snapshot_frames().unwrap();
         assert_eq!(initial.len(), 16);
 
-        // 1) Window switch (5m -> 1h) does NOT bump version, broadcasts changed AdmitState frames.
+        // 1) Window switch (5m -> 1h) updates active window + vector sparklines, bumping version cleanly.
         let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
         let ws_1h = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_1h, vec![]);
         let d_1h = provider.handle_invocation_frame(&ws_1h).unwrap();
         assert!(matches!(decode_result_frame(&d_1h.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 1);
+        assert_eq!(provider.version().get(), 2);
         assert_eq!(provider.window(), TimeWindow::H1);
         assert!(!d_1h.broadcasts.is_empty());
-        assert!(d_1h.broadcasts.iter().all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })));
+        assert!(matches!(
+            ws::decode(&d_1h.broadcasts[0]).unwrap(),
+            Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
+        ));
+        assert!(d_1h.broadcasts[1..].iter().all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })));
 
         // 2) Stale surface_version is rejected with FailedOutcome.
         let cmd_24h = find_button_cmd(&provider.surface_document().root, "24h").unwrap();
@@ -396,7 +417,7 @@ mod tests {
             );
         }
 
-        // 4) Hide Traffic -> version 2 + hidden_widgets contains "traffic"
+        // 4) Hide Traffic -> version 3 + hidden_widgets contains "traffic"
         let cmd_hide = find_card_button_cmd(
             &provider.surface_document().root,
             WidgetId::Traffic.title(),
@@ -406,14 +427,14 @@ mod tests {
         let ws_hide = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_hide, vec![]);
         let d_hide = provider.handle_invocation_frame(&ws_hide).unwrap();
         assert!(matches!(decode_result_frame(&d_hide.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.version().get(), 3);
         assert!(!provider.layout().is_visible(WidgetId::Traffic));
         assert!(matches!(
             ws::decode(&d_hide.broadcasts[0]).unwrap(),
             Frame::AdmitContract { schema_name, .. } if schema_name == SurfaceDocument::SCHEMA_NAME
         ));
 
-        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 3
+        // 5) Show Traffic via RepeatOneScope "Show" button with items=["traffic"] -> version 4
         let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
         let ws_show = make_ws_cmd(
             &provider.surface_key(),
@@ -423,14 +444,18 @@ mod tests {
         );
         let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
         assert!(matches!(decode_result_frame(&d_show.reply).outcome(), Outcome::Completed(_)));
-        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.version().get(), 4);
         assert!(provider.layout().is_visible(WidgetId::Traffic));
 
-        // 6) Diff-only apply_source: identical source emits 0 frames, updated source emits changed AdmitState frames.
+        // 6) Diff-only apply_source: updated source emits changed frames (AdmitContract + AdmitState),
+        //    identical source emits 0 frames.
         let s1 = demo.next_source(1_735_416_010);
         let changed = provider.apply_source(s1.clone()).unwrap();
         assert!(!changed.is_empty());
-        assert!(changed.iter().all(|b| matches!(ws::decode(b).unwrap(), Frame::AdmitState { .. })));
+        assert!(changed.iter().all(|b| matches!(
+            ws::decode(b).unwrap(),
+            Frame::AdmitContract { .. } | Frame::AdmitState { .. }
+        )));
         let unchanged = provider.apply_source(s1).unwrap();
         assert!(unchanged.is_empty());
     }
