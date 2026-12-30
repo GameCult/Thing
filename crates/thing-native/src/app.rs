@@ -638,7 +638,7 @@ impl NativeApp {
 
 impl ApplicationHandler<NativeEvent> for NativeApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if self.window.is_some() || self.fatal_error.is_some() {
             return;
         }
         let transparent = self.transparent();
@@ -717,7 +717,12 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
                 self.gpu = None;
-                self.backdrop = None;
+                #[cfg(target_os = "windows")]
+                {
+                    self.backdrop = None;
+                }
+                self.window = None;
+                self.dirty = false;
                 self.fatal_error = Some(err.context("initialize GPU renderer"));
                 event_loop.exit();
                 return;
@@ -727,7 +732,12 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
         if let Err(err) = self.init_session() {
             log::error!("failed to initialize host session: {err}");
             self.gpu = None;
-            self.backdrop = None;
+            #[cfg(target_os = "windows")]
+            {
+                self.backdrop = None;
+            }
+            self.window = None;
+            self.dirty = false;
             self.fatal_error = Some(err.context("initialize host session"));
             event_loop.exit();
             return;
