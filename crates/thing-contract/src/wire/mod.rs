@@ -8,6 +8,11 @@ use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, decode_payload
 
 use crate::{AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, SurfaceDocument};
 
+pub use crate::widget::{
+    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_VERSION, WIDGET_SPAN_MAX, WIDGET_SPAN_MIN,
+    WidgetDescriptor, WidgetManifest, WidgetSpan, decode_widget_manifest, validate_widget_manifest,
+};
+
 fn encode_entry<T: DatabaseEntry>(key: impl Into<String>, value: &T) -> Result<(String, Vec<u8>)> {
     let mut cache = CultCache::new();
     cache.register_entry_type::<T>()?;
