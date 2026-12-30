@@ -124,6 +124,8 @@ export interface PlotOptions extends NodeOptions {
   readonly xMax?: number | null;
   readonly yMin?: number | null;
   readonly yMax?: number | null;
+  readonly width?: Dimension | null;
+  readonly height?: Dimension | null;
 }
 
 export interface OverlayOptions<TContext, TKeys extends readonly string[]> extends NodeOptions {
@@ -142,6 +144,7 @@ export interface CommandOptions {
 export interface ButtonOptions extends NodeOptions, CommandOptions {
   readonly commandId?: string;
   readonly enabled?: UiBool;
+  readonly active?: UiBool | null;
 }
 
 export interface ToggleOptions<TContext, TKeys extends readonly string[]> extends NodeOptions, CommandOptions {
@@ -805,6 +808,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         xMax: opts?.xMax ?? null,
         yMin: opts?.yMin ?? null,
         yMax: opts?.yMax ?? null,
+        width: opts?.width ?? null,
+        height: opts?.height ?? null,
       }),
     });
     return handle;
@@ -1368,6 +1373,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
 
     const loweredLabel = lowerUiText(label);
     const enabled = opts?.enabled !== undefined ? lowerUiBool(opts.enabled) : ({ kind: "Literal", value: true } as const);
+    const active = opts?.active !== undefined && opts.active !== null ? lowerUiBool(opts.active) : null;
 
     this.#entries.push({
       handle: btnHandle,
@@ -1390,6 +1396,7 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         ],
         onActivate: { kind: "Id", id: cmd.commandId },
         enabled,
+        active,
       }),
     });
 

@@ -94,13 +94,12 @@ export const numberSource = present(
     named("NumberSource"),
   ),
 );
-export const boolSource = present(
-  codecs.union<T.BoolSource>(
-    "BoolSource",
-    { 0: ["Literal", boolLiteral], 1: ["Bound", bind], 2: ["Param", boolSourceParam] },
-    named("BoolSource"),
-  ),
+const boolSourceRaw = codecs.union<T.BoolSource>(
+  "BoolSource",
+  { 0: ["Literal", boolLiteral], 1: ["Bound", bind], 2: ["Param", boolSourceParam] },
+  named("BoolSource"),
 );
+export const boolSource = present(boolSourceRaw);
 
 export const recordsSource = present(codecs.slots<T.RecordsSource>(
   { 0: ["provider", nullable(string)], 1: ["schema", text], 2: ["keyPrefix", text] },
@@ -118,13 +117,12 @@ export const collectionSource = present(
 export const dimensionPx = present(codecs.slots<T.Scalar>({ 0: ["value", float64] }, named("DimensionPx")));
 export const dimensionPercent = present(codecs.slots<T.Scalar>({ 0: ["value", float64] }, named("DimensionPercent")));
 export const dimensionFr = present(codecs.slots<T.Scalar>({ 0: ["value", float64] }, named("DimensionFr")));
-export const dimension = present(
-  codecs.union<T.Dimension>(
-    "Dimension",
-    { 0: ["Px", dimensionPx], 1: ["Percent", dimensionPercent], 2: ["Fr", dimensionFr], 3: ["Auto", unit], 4: ["Content", unit] },
-    named("Dimension"),
-  ),
+const dimensionRaw = codecs.union<T.Dimension>(
+  "Dimension",
+  { 0: ["Px", dimensionPx], 1: ["Percent", dimensionPercent], 2: ["Fr", dimensionFr], 3: ["Auto", unit], 4: ["Content", unit] },
+  named("Dimension"),
 );
+export const dimension = present(dimensionRaw);
 export const size2 = present(codecs.slots<T.Size2>({ 0: ["width", dimension], 1: ["height", dimension] }, named("Size2")));
 export const edges = present(codecs.slots<T.Edges>(
   { 0: ["top", dimension], 1: ["right", dimension], 2: ["bottom", dimension], 3: ["left", dimension] },
@@ -481,7 +479,13 @@ export const imageNode = present(codecs.slots<T.ImageNode>(
   named("ImageNode"),
 ));
 export const buttonNode = present(codecs.slots<T.ButtonNode>(
-  { 0: ["common", nodeCommon], 1: ["content", readOnlyList(node)], 2: ["onActivate", commandRef], 3: ["enabled", boolSource] },
+  {
+    0: ["common", nodeCommon],
+    1: ["content", readOnlyList(node)],
+    2: ["onActivate", commandRef],
+    3: ["enabled", boolSource],
+    4: ["active", nullable(boolSourceRaw)],
+  },
   named("ButtonNode"),
 ));
 export const toggleNode = present(codecs.slots<T.ToggleNode>(
@@ -556,6 +560,8 @@ export const plotNode = present(codecs.slots<T.PlotNode>(
     4: ["xMax", nullable(float64)],
     5: ["yMin", nullable(float64)],
     6: ["yMax", nullable(float64)],
+    7: ["width", nullable(dimensionRaw)],
+    8: ["height", nullable(dimensionRaw)],
   },
   named("PlotNode"),
 ));

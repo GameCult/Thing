@@ -1258,6 +1258,7 @@ pub struct ButtonOptions {
     pub label: String,
     pub confirm: Option<String>,
     pub enabled: BoolSource,
+    pub active: Option<BoolSource>,
     pub visible: BoolSource,
     pub a11y_label: Option<TextSource>,
     pub style_token: TextToken,
@@ -1269,6 +1270,7 @@ impl ButtonOptions {
             label: label.into(),
             confirm: None,
             enabled: bool_lit(true),
+            active: None,
             visible: bool_lit(true),
             a11y_label: None,
             style_token: TextToken::Text,
@@ -1276,6 +1278,7 @@ impl ButtonOptions {
     }
     pub fn confirm(mut self, message: impl Into<String>) -> Self { self.confirm = Some(message.into()); self }
     pub fn enabled(mut self, enabled: impl IntoBoolSource) -> Self { self.enabled = enabled.into_bool_source(); self }
+    pub fn active(mut self, active: impl IntoBoolSource) -> Self { self.active = Some(active.into_bool_source()); self }
     pub fn visible(mut self, visible: impl IntoBoolSource) -> Self { self.visible = visible.into_bool_source(); self }
     pub fn a11y_label(mut self, label: impl IntoTextSource) -> Self { self.a11y_label = Some(label.into_text_source()); self }
     pub fn style_token(mut self, token: TextToken) -> Self { self.style_token = token; self }
@@ -1734,7 +1737,17 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     }
 
     pub fn plot(&mut self, series: impl BindSeries, mark: PlotMark) {
-        self.plot_bounds(series, mark, None, None, None, None);
+        self.plot_bounds_sized(series, mark, None, None, None, None, None, None);
+    }
+
+    pub fn plot_sized(
+        &mut self,
+        series: impl BindSeries,
+        mark: PlotMark,
+        width: Option<Dimension>,
+        height: Option<Dimension>,
+    ) {
+        self.plot_bounds_sized(series, mark, None, None, None, None, width, height);
     }
 
     pub fn plot_bounds(
@@ -1746,6 +1759,21 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         y_min: Option<f64>,
         y_max: Option<f64>,
     ) {
+        self.plot_bounds_sized(series, mark, x_min, x_max, y_min, y_max, None, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn plot_bounds_sized(
+        &mut self,
+        series: impl BindSeries,
+        mark: PlotMark,
+        x_min: Option<f64>,
+        x_max: Option<f64>,
+        y_min: Option<f64>,
+        y_max: Option<f64>,
+        width: Option<Dimension>,
+        height: Option<Dimension>,
+    ) {
         let id = self.next_node_id("plot");
         self.children.push(Node::Plot(PlotNode {
             common: default_common(id),
@@ -1755,6 +1783,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             x_max,
             y_min,
             y_max,
+            width,
+            height,
         }));
     }
 
@@ -1895,6 +1925,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             })],
             on_activate: cmd.as_ref(),
             enabled: opts.enabled,
+            active: opts.active,
         }));
         cmd
     }

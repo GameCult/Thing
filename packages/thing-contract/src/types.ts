@@ -386,6 +386,7 @@ export interface ButtonNode {
   readonly content: readonly Node[];
   readonly onActivate: CommandRef;
   readonly enabled: BoolSource;
+  readonly active: BoolSource | null;
 }
 export interface ToggleNode {
   readonly common: NodeCommon;
@@ -451,6 +452,8 @@ export interface PlotNode {
   readonly xMax: number | null;
   readonly yMin: number | null;
   readonly yMax: number | null;
+  readonly width: Dimension | null;
+  readonly height: Dimension | null;
 }
 export interface EmbedNode {
   readonly common: NodeCommon;
