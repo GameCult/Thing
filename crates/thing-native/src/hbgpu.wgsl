@@ -818,6 +818,70 @@ fn hb_gpu_paint_ppe(
 // Pipeline 1: SolidRect / GradientRect / DropShadow SDF Rects
 // ============================================================================
 
+fn erf_approx(x: vec2<f32>) -> vec2<f32> {
+    let s = sign(x);
+    let a = abs(x);
+    let x1 = 1.0 + (0.278393 + (0.230389 + 0.078108 * (a * a)) * a) * a;
+    let x2 = x1 * x1;
+    return s - s / (x2 * x2);
+}
+
+fn erf_approx_scalar(x: f32) -> f32 {
+    return erf_approx(vec2<f32>(x, 0.0)).x;
+}
+
+fn gaussian_1d(x: f32, sigma: f32) -> f32 {
+    let inv_sqrt_2pi = 0.3989422804014327;
+    return exp(-(x * x) / (2.0 * sigma * sigma)) * (inv_sqrt_2pi / sigma);
+}
+
+fn rounded_box_shadow_x(
+    x: f32,
+    y: f32,
+    sigma: f32,
+    corner: f32,
+    half_size: vec2<f32>,
+) -> f32 {
+    let delta = min(half_size.y - corner - abs(y), 0.0);
+    let curved = half_size.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+    let inv_sqrt2_sigma = 0.7071067811865476 / sigma;
+    let integral = vec2<f32>(0.5)
+        + 0.5 * erf_approx((vec2<f32>(x) + vec2<f32>(-curved, curved)) * inv_sqrt2_sigma);
+    return max(integral.y - integral.x, 0.0);
+}
+
+fn rounded_box_shadow(
+    lower: vec2<f32>,
+    upper: vec2<f32>,
+    point: vec2<f32>,
+    sigma: f32,
+    corner_in: f32,
+) -> f32 {
+    let center = (lower + upper) * 0.5;
+    let half_size = max((upper - lower) * 0.5, vec2<f32>(0.0));
+    let corner = clamp(corner_in, 0.0, min(half_size.x, half_size.y));
+    let p = point - center;
+
+    let low = p.y - half_size.y;
+    let high = p.y + half_size.y;
+    let start = clamp(-3.0 * sigma, low, high);
+    let end = clamp(3.0 * sigma, low, high);
+    let span = end - start;
+    if (span <= 1e-6) {
+        return 0.0;
+    }
+
+    let steps: i32 = 6;
+    let step = span / f32(steps);
+    var y = start + step * 0.5;
+    var value: f32 = 0.0;
+    for (var i: i32 = 0; i < steps; i = i + 1) {
+        value = value + rounded_box_shadow_x(p.x, p.y - y, sigma, corner, half_size) * gaussian_1d(y, sigma);
+        y = y + step;
+    }
+    return clamp(value * step, 0.0, 1.0);
+}
+
 struct RectOut {
     @builtin(position) frag_pos: vec4<f32>,
     @location(0) local_pos: vec2<f32>,
@@ -834,7 +898,9 @@ fn vs_rect(
     let sx = length(vec2<f32>(inst.xform_abcd.x, inst.xform_abcd.y));
     let sy = length(vec2<f32>(inst.xform_abcd.z, inst.xform_abcd.w));
     let min_scale = max(min(sx, sy) * globals.dpr, 1e-4);
-    let pad_local = (1.5 / min_scale) + inst.stroke_width * 0.5;
+    let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
+    let shadow_pad = select(0.0, inst.shadow_blur_px * 2.5, is_shadow && inst.shadow_blur_px > 0.0);
+    let pad_local = (1.5 / min_scale) + inst.stroke_width * 0.5 + shadow_pad;
     let bmin = inst.bounds.xy - vec2<f32>(pad_local, pad_local);
     let bmax = inst.bounds.zw + vec2<f32>(pad_local, pad_local);
     let pos_local = mix(bmin, bmax, uv);
@@ -858,16 +924,35 @@ fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
     let px_per_local = 1.0 / max(local_per_px, 1e-6);
 
     let inst = instances[in.inst_idx];
-    let sd_raw = sd_round_rect_4(in.local_pos, inst.bounds, inst.radii);
     let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
-    let sd_orig = select(sd_raw, sd_raw + inst.shadow_blur_px, is_shadow);
-    let sd_shape = select(sd_orig, abs(sd_orig) - inst.stroke_width * 0.5, inst.stroke_width > 0.0);
 
     var cov: f32;
     if (is_shadow && inst.shadow_blur_px > 0.0) {
-        let half_feather = max(inst.shadow_blur_px, 0.5 / px_per_local);
-        cov = 1.0 - smoothstep(-half_feather, half_feather, sd_shape);
+        let sigma = max(inst.shadow_blur_px * 0.5, 0.5 / px_per_local);
+        if (inst.stroke_width > 0.0) {
+            let sd_raw = sd_round_rect_4(in.local_pos, inst.bounds, inst.radii);
+            let sd_orig = sd_raw + inst.shadow_blur_px;
+            let sw_half = inst.stroke_width * 0.5;
+            let inv_sqrt2_sigma = 0.7071067811865476 / sigma;
+            let hi = 0.5 + 0.5 * erf_approx_scalar((sd_orig + sw_half) * inv_sqrt2_sigma);
+            let lo = 0.5 + 0.5 * erf_approx_scalar((sd_orig - sw_half) * inv_sqrt2_sigma);
+            cov = clamp(hi - lo, 0.0, 1.0);
+        } else {
+            let orig_bounds = vec4<f32>(
+                inst.bounds.xy + vec2<f32>(inst.shadow_blur_px),
+                inst.bounds.zw - vec2<f32>(inst.shadow_blur_px),
+            );
+            let orig_radii = max(inst.radii - vec4<f32>(inst.shadow_blur_px), vec4<f32>(0.0));
+            let orig_center = (orig_bounds.xy + orig_bounds.zw) * 0.5;
+            let q = in.local_pos - orig_center;
+            let rx = select(orig_radii.xw, orig_radii.yz, q.x >= 0.0);
+            let corner = select(rx.x, rx.y, q.y >= 0.0);
+            cov = rounded_box_shadow(orig_bounds.xy, orig_bounds.zw, in.local_pos, sigma, corner);
+        }
     } else {
+        let sd_raw = sd_round_rect_4(in.local_pos, inst.bounds, inst.radii);
+        let sd_orig = select(sd_raw, sd_raw + inst.shadow_blur_px, is_shadow);
+        let sd_shape = select(sd_orig, abs(sd_orig) - inst.stroke_width * 0.5, inst.stroke_width > 0.0);
         cov = clamp(0.5 - sd_shape * px_per_local, 0.0, 1.0);
     }
 
@@ -917,8 +1002,9 @@ fn vs_hbgpu(
         let det = a * d - b * c;
         if (abs(det) > 1e-12) {
             let inv_det = 1.0 / abs(det);
-            let blur_em_x = inst.shadow_blur_px * length(vec2<f32>(d, c)) * inv_det;
-            let blur_em_y = inst.shadow_blur_px * length(vec2<f32>(b, a)) * inv_det;
+            let pad_px = ceil(2.5 * inst.shadow_blur_px);
+            let blur_em_x = pad_px * length(vec2<f32>(d, c)) * inv_det;
+            let blur_em_y = pad_px * length(vec2<f32>(b, a)) * inv_det;
             bmin = bmin - vec2<f32>(blur_em_x, blur_em_y);
             bmax = bmax + vec2<f32>(blur_em_x, blur_em_y);
         }
@@ -939,15 +1025,40 @@ fn vs_hbgpu(
 
 @fragment
 fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
-    let ems_per_px = fwidth(in.render_coord);
+    let dpdx_rc = dpdx(in.render_coord);
+    let dpdy_rc = dpdy(in.render_coord);
+    let ems_per_px = abs(dpdx_rc) + abs(dpdy_rc);
+    let pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
+
     let inst = instances[in.inst_idx];
-    var pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
     let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
+
+    var cov: f32 = 0.0;
     if (is_shadow && inst.shadow_blur_px > 0.0) {
-        pixels_per_em = pixels_per_em / (1.0 + 2.0 * inst.shadow_blur_px * globals.dpr);
+        let sigma = max(inst.shadow_blur_px * 0.5, 0.25);
+        let max_r = 2.4 * sigma;
+        let inv_two_sigma2 = 0.5 / (sigma * sigma);
+        let golden_angle: f32 = 2.39996323;
+        let tap_count: i32 = 25;
+        var w_sum: f32 = 0.0;
+        var cov_sum: f32 = 0.0;
+        for (var i: i32 = 0; i < tap_count; i = i + 1) {
+            let fi = f32(i);
+            let r_px = max_r * sqrt((fi + 0.5) / f32(tap_count));
+            let theta = fi * golden_angle;
+            let dx_px = r_px * cos(theta);
+            let dy_px = r_px * sin(theta);
+            let offset_em = dpdx_rc * (dx_px * globals.dpr) + dpdy_rc * (dy_px * globals.dpr);
+            let w = exp(-(r_px * r_px) * inv_two_sigma2);
+            let tap_cov = _hb_gpu_slug(in.render_coord + offset_em, pixels_per_em, inst.atlas_offset);
+            cov_sum = cov_sum + tap_cov * w;
+            w_sum = w_sum + w;
+        }
+        cov = cov_sum / max(w_sum, 1e-6);
+    } else {
+        cov = _hb_gpu_slug(in.render_coord, pixels_per_em, inst.atlas_offset);
     }
 
-    let cov = _hb_gpu_slug(in.render_coord, pixels_per_em, inst.atlas_offset);
     let p_logical = in.frag_pos.xy / globals.dpr;
     let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
 
@@ -968,27 +1079,58 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_hbgpu_paint(in: HbGpuOut) -> @location(0) vec4<f32> {
-    let ems_per_px = fwidth(in.render_coord);
-    let inst = instances[in.inst_idx];
-    var pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
-    let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
-    if (is_shadow && inst.shadow_blur_px > 0.0) {
-        pixels_per_em = pixels_per_em / (1.0 + 2.0 * inst.shadow_blur_px * globals.dpr);
-    }
+    let dpdx_rc = dpdx(in.render_coord);
+    let dpdy_rc = dpdy(in.render_coord);
+    let ems_per_px = abs(dpdx_rc) + abs(dpdy_rc);
+    let pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
 
+    let inst = instances[in.inst_idx];
+    let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
     let fg = convert_color(inst.color);
     let paint_fg = select(fg, vec4<f32>(1.0), is_shadow);
-    var layer_cov: f32 = 0.0;
-    let acc = hb_gpu_paint_ppe(in.render_coord, pixels_per_em, inst.atlas_offset, paint_fg, &layer_cov);
     let p_logical = in.frag_pos.xy / globals.dpr;
     let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
 
     var out_col: vec4<f32>;
-    if (is_shadow) {
-        let a = fg.a * acc.a * clip_cov * inst.opacity;
+    if (is_shadow && inst.shadow_blur_px > 0.0) {
+        let sigma = max(inst.shadow_blur_px * 0.5, 0.25);
+        let max_r = 2.4 * sigma;
+        let inv_two_sigma2 = 0.5 / (sigma * sigma);
+        let golden_angle: f32 = 2.39996323;
+        let tap_count: i32 = 25;
+        var w_sum: f32 = 0.0;
+        var alpha_sum: f32 = 0.0;
+        for (var i: i32 = 0; i < tap_count; i = i + 1) {
+            let fi = f32(i);
+            let r_px = max_r * sqrt((fi + 0.5) / f32(tap_count));
+            let theta = fi * golden_angle;
+            let dx_px = r_px * cos(theta);
+            let dy_px = r_px * sin(theta);
+            let offset_em = dpdx_rc * (dx_px * globals.dpr) + dpdy_rc * (dy_px * globals.dpr);
+            let w = exp(-(r_px * r_px) * inv_two_sigma2);
+            var layer_cov: f32 = 0.0;
+            let tap_acc = hb_gpu_paint_ppe(
+                in.render_coord + offset_em,
+                pixels_per_em,
+                inst.atlas_offset,
+                paint_fg,
+                &layer_cov,
+            );
+            alpha_sum = alpha_sum + tap_acc.a * w;
+            w_sum = w_sum + w;
+        }
+        let blurred_a = alpha_sum / max(w_sum, 1e-6);
+        let a = fg.a * blurred_a * clip_cov * inst.opacity;
         out_col = vec4<f32>(fg.rgb * a, a);
     } else {
-        out_col = acc * (clip_cov * inst.opacity);
+        var layer_cov: f32 = 0.0;
+        let acc = hb_gpu_paint_ppe(in.render_coord, pixels_per_em, inst.atlas_offset, paint_fg, &layer_cov);
+        if (is_shadow) {
+            let a = fg.a * acc.a * clip_cov * inst.opacity;
+            out_col = vec4<f32>(fg.rgb * a, a);
+        } else {
+            out_col = acc * (clip_cov * inst.opacity);
+        }
     }
     if (out_col.a <= 0.0) {
         discard;

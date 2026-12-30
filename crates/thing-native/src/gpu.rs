@@ -138,6 +138,7 @@ pub struct GpuWindowState {
     pub config: wgpu::SurfaceConfiguration,
     pub renderer: HbGpuWgpuRenderer,
     pub transparent: bool,
+    pub uses_composition_visual: bool,
     pub needs_configure: bool,
     pub consecutive_reconfigures: u8,
     pub device_lost: Arc<AtomicBool>,
@@ -151,6 +152,13 @@ fn create_surface_adapter_and_device(
     let surface = instance
         .create_surface(window)
         .context("create wgpu surface")?;
+    request_adapter_and_device(&instance, surface)
+}
+
+fn request_adapter_and_device(
+    instance: &wgpu::Instance,
+    surface: wgpu::Surface<'static>,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: Some(&surface),
@@ -168,15 +176,65 @@ fn create_surface_adapter_and_device(
     Ok((surface, adapter, device, queue))
 }
 
+#[cfg(target_os = "windows")]
+fn create_composition_visual_surface_adapter_and_device(
+    window: Arc<Window>,
+    visual_ptr: *mut std::ffi::c_void,
+) -> Result<(wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let dx12_desc = wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        backend_options: wgpu::BackendOptions {
+            dx12: wgpu::Dx12BackendOptions::from_env_or_default(),
+            ..wgpu::BackendOptions::from_env_or_default()
+        },
+        ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window))
+    };
+    let instance = wgpu::Instance::new(dx12_desc);
+    // Safety: caller guarantees `visual_ptr` is a valid `IDCompositionVisual` pointer that
+    // outlives this call (`create_surface_unsafe` increments COM refcount internally).
+    let surface = unsafe {
+        instance
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(visual_ptr))
+            .context("create wgpu CompositionVisual surface")?
+    };
+    request_adapter_and_device(&instance, surface)
+}
+
 impl GpuWindowState {
-    pub fn new(window: Arc<Window>, transparent: bool, asset_dir: Option<PathBuf>) -> Result<Self> {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    pub fn new(
+        window: Arc<Window>,
+        transparent: bool,
+        asset_dir: Option<PathBuf>,
+        composition_visual: Option<*mut std::ffi::c_void>,
+        on_commit: Option<&dyn Fn()>,
+    ) -> Result<Self> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        let (surface, adapter, device, queue) = {
+        let ((surface, adapter, device, queue), uses_composition_visual) = {
             #[cfg(target_os = "windows")]
-            if transparent {
+            if let Some(visual_ptr) = composition_visual {
+                match create_composition_visual_surface_adapter_and_device(
+                    window.clone(),
+                    visual_ptr,
+                ) {
+                    Ok(quad) => (quad, true),
+                    Err(err) => {
+                        log::warn!(
+                            "CompositionVisual surface/adapter/device failed ({err}); falling back to default wgpu surface"
+                        );
+                        (
+                            create_surface_adapter_and_device(
+                                window.clone(),
+                                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                            )?,
+                            false,
+                        )
+                    }
+                }
+            } else if transparent {
                 let dx12_desc = wgpu::InstanceDescriptor {
                     backends: wgpu::Backends::DX12,
                     backend_options: wgpu::BackendOptions {
@@ -189,30 +247,39 @@ impl GpuWindowState {
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 };
                 match create_surface_adapter_and_device(window.clone(), dx12_desc) {
-                    Ok(quad) => quad,
+                    Ok(quad) => (quad, false),
                     Err(err) => {
                         log::warn!(
                             "DX12 DxgiFromVisual surface/adapter/device failed ({err}); falling back to default wgpu instance"
                         );
-                        create_surface_adapter_and_device(
-                            window.clone(),
-                            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                        )?
+                        (
+                            create_surface_adapter_and_device(
+                                window.clone(),
+                                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                            )?,
+                            false,
+                        )
                     }
                 }
             } else {
-                create_surface_adapter_and_device(
-                    window.clone(),
-                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                )?
+                (
+                    create_surface_adapter_and_device(
+                        window.clone(),
+                        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                    )?,
+                    false,
+                )
             }
 
             #[cfg(not(target_os = "windows"))]
             {
-                create_surface_adapter_and_device(
-                    window.clone(),
-                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                )?
+                (
+                    create_surface_adapter_and_device(
+                        window.clone(),
+                        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                    )?,
+                    false,
+                )
             }
         };
 
@@ -275,6 +342,11 @@ impl GpuWindowState {
         };
         configure_surface_checked(&device, &surface, &config, &device_lost)
             .map_err(|err| anyhow::anyhow!(err))?;
+        if uses_composition_visual {
+            if let Some(commit) = on_commit {
+                commit();
+            }
+        }
 
         let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
         renderer.set_device_lost(Arc::clone(&device_lost));
@@ -289,6 +361,7 @@ impl GpuWindowState {
             config,
             renderer,
             transparent: surface_transparent,
+            uses_composition_visual,
             needs_configure: false,
             consecutive_reconfigures: 0,
             device_lost,
@@ -317,6 +390,7 @@ impl GpuWindowState {
         ir: &RenderIr,
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
+        on_commit: Option<&dyn Fn()>,
     ) -> SurfaceFrameOutcome {
         if self.device_lost.load(Ordering::Acquire) {
             return SurfaceFrameOutcome::RecreateDevice("GPU device lost".into());
@@ -329,6 +403,11 @@ impl GpuWindowState {
                 &self.device_lost,
             ) {
                 return SurfaceFrameOutcome::RecreateDevice(err);
+            }
+            if self.uses_composition_visual {
+                if let Some(commit) = on_commit {
+                    commit();
+                }
             }
             self.needs_configure = false;
         }
@@ -798,11 +877,92 @@ mod tests {
             }
             assert!(lit_inside > 100, "expected crisp white glyph pixels, got {lit_inside}");
             // Far corner stays background.
-            let i_far = (75 * 240 + 230) * 4;
-            assert_eq!(
-                [rgba[i_far], rgba[i_far + 1], rgba[i_far + 2], rgba[i_far + 3]],
-                [0x1e, 0x1e, 0x2e, 0xff]
+        let i_far = (75 * 240 + 230) * 4;
+        assert_eq!(
+            [rgba[i_far], rgba[i_far + 1], rgba[i_far + 2], rgba[i_far + 3]],
+            [0x1e, 0x1e, 0x2e, 0xff]
+        );
+        }
+    }
+
+    #[test]
+    fn offscreen_renders_isotropic_gaussian_shadow_on_rounded_rect_path_and_rect() {
+        use thing_contract::Rgba;
+        use thing_core::layout::Rect;
+        use thing_core::render::{CornerRadii, DropShadow, FillPaint, PathOp, RenderOp};
+
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let mut ir = RenderIr::default();
+
+        let shadow = ir.push_shadow(DropShadow {
+            offset: (0.0, 0.0),
+            blur_px: 10.0,
+            color: Rgba { r: 56, g: 189, b: 248, a: 230 },
+        });
+
+        // 1. Shadowed PathOp::RoundedRect (same path primitive used for Ansuz badge).
+        let badge_ops = ir.push_path_ops(&[PathOp::RoundedRect {
+            x: 32.0,
+            y: 32.0,
+            w: 48.0,
+            h: 48.0,
+            radii: CornerRadii::uniform(10.0),
+            stroke_width: None,
+        }]);
+        ir.push_op(RenderOp::Path {
+            origin: (0.0, 0.0),
+            ops: badge_ops,
+            cache_key: Some(0xBAD6_E001),
+            fill: Some(FillPaint::Solid(Rgba { r: 16, g: 24, b: 48, a: 255 })),
+            stroke: None,
+            shadow: Some(shadow),
+        });
+
+        // 2. Shadowed RenderOp::FillRect (analytical Evan Wallace Gaussian rounded-box shadow).
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: 160.0, y: 32.0, w: 48.0, h: 48.0 },
+            radii: CornerRadii::uniform(10.0),
+            fill: FillPaint::Solid(Rgba { r: 16, g: 24, b: 48, a: 255 }),
+            shadow: Some(shadow),
+        });
+
+        if let Some(rgba) = render_offscreen_rgba(&mut host, &ir, 240, 128, 1.0, true).unwrap() {
+            let alpha = |x: usize, y: usize| -> u8 { rgba[(y * 240 + x) * 4 + 3] };
+
+            // PathOp::RoundedRect corner arc center is (70, 70), r=10 => corner edge ~ (77.1, 77.1).
+            // Old buggy Slug ramp left diagonal corner pixels outside [32..80, 32..80] at alpha == 0.
+            let p_d78 = alpha(78, 78);
+            let p_d80 = alpha(80, 80);
+            let p_d82 = alpha(82, 82);
+            let p_d86 = alpha(86, 86);
+            assert!(p_d80 > 10 && p_d82 > 0, "expected smooth Gaussian corner glow at (80,80)={p_d80}, (82,82)={p_d82}");
+            assert!(
+                p_d78 > p_d80 && p_d80 > p_d82 && p_d82 > p_d86,
+                "expected monotonic Gaussian decay along corner diagonal: {p_d78} -> {p_d80} -> {p_d82} -> {p_d86}"
             );
+            assert_eq!(alpha(118, 118), 0, "far corner must stay transparent");
+
+            // Isotropy check: SDF distance ~4px outside corner (80,80) vs ~4px outside straight edge (84,56).
+            let p_corner_4 = alpha(80, 80);
+            let p_edge_4 = alpha(84, 56);
+            assert!(p_corner_4 > 20 && p_edge_4 > 20, "corner={p_corner_4} edge={p_edge_4}");
+            assert!(
+                u16::from(p_corner_4) * 3 >= u16::from(p_edge_4)
+                    && p_corner_4 <= p_edge_4.saturating_add(20),
+                "expected isotropic corner/edge Gaussian ratio without cross-axis spike: corner={p_corner_4}, edge={p_edge_4}"
+            );
+
+            // FillRect analytical 2D Gaussian rounded-box shadow at [160..208, 32..80].
+            let r_d78 = alpha(206, 78);
+            let r_d80 = alpha(208, 80);
+            let r_d82 = alpha(210, 82);
+            let r_d86 = alpha(214, 86);
+            assert!(r_d80 > 10 && r_d82 > 0, "expected smooth FillRect Gaussian glow at (208,80)={r_d80}, (210,82)={r_d82}");
+            assert!(
+                r_d78 > r_d80 && r_d80 > r_d82 && r_d82 > r_d86,
+                "expected monotonic FillRect Gaussian decay: {r_d78} -> {r_d80} -> {r_d82} -> {r_d86}"
+            );
+            assert_eq!(alpha(238, 120), 0, "far FillRect pixel must stay transparent");
         }
     }
 

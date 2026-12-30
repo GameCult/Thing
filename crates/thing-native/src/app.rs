@@ -9,12 +9,16 @@ use thing_core::input::{HostHints, InputEvent};
 use thing_core::time::Timestamp;
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowAttributesExtWindows;
+#[cfg(target_os = "windows")]
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
+#[cfg(target_os = "windows")]
+use crate::backdrop::{BackdropCompositor, collect_backdrop_panels};
 use crate::cli::CliOptions;
 use crate::commands::{
     WidgetChromeState, WidgetControl, confirm_bar_contains, confirm_bar_ops,
@@ -424,6 +428,8 @@ struct NativeApp {
     proxy: EventLoopProxy<NativeEvent>,
     window: Option<Arc<Window>>,
     gpu: Option<GpuWindowState>,
+    #[cfg(target_os = "windows")]
+    backdrop: Option<BackdropCompositor>,
     host: NativeHost,
     demo: Option<DemoState>,
     ws: Option<WsHandle>,
@@ -454,6 +460,8 @@ impl NativeApp {
             proxy,
             window: None,
             gpu: None,
+            #[cfg(target_os = "windows")]
+            backdrop: None,
             host: NativeHost::new("renderer.native", 15_000),
             demo: None,
             ws: None,
@@ -570,12 +578,37 @@ impl NativeApp {
         let now = Instant::now();
         let transparent = self.transparent();
         let asset_dir = self.opts.asset_dir.clone();
-        // Drop any dead DX12 visual/swapchain/device cleanly before recreating.
+        // Drop any dead DX12 swapchain/device cleanly before recreating, while keeping
+        // `self.backdrop` alive so we never collide on `CreateDesktopWindowTarget`.
         self.gpu = None;
+        #[cfg(target_os = "windows")]
+        let composition_visual = self.backdrop.as_ref().map(|b| b.content_visual_ptr());
+        #[cfg(not(target_os = "windows"))]
+        let composition_visual: Option<*mut std::ffi::c_void> = None;
+
+        #[cfg(target_os = "windows")]
+        let backdrop_ref = self.backdrop.as_ref();
+        #[cfg(target_os = "windows")]
+        let commit_hook_storage = backdrop_ref.map(|b| move || b.commit());
+        #[cfg(target_os = "windows")]
+        let on_commit: Option<&dyn Fn()> = commit_hook_storage.as_ref().map(|f| f as &dyn Fn());
+        #[cfg(not(target_os = "windows"))]
+        let on_commit: Option<&dyn Fn()> = None;
+
         match self.gpu_recovery.attempt(now, || {
-            GpuWindowState::new(window.clone(), transparent, asset_dir)
+            GpuWindowState::new(
+                window.clone(),
+                transparent,
+                asset_dir,
+                composition_visual,
+                on_commit,
+            )
         }) {
             RecoveryOutcome::Recovered(new_gpu) => {
+                #[cfg(target_os = "windows")]
+                if !new_gpu.uses_composition_visual && self.backdrop.is_some() {
+                    self.backdrop = None;
+                }
                 self.gpu = Some(new_gpu);
                 self.gpu_retry_at = None;
                 log::warn!("recreated GPU device ({reason})");
@@ -647,14 +680,63 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
 
         #[cfg(target_os = "windows")]
         if self.opts.acrylic {
-            if let Err(err) = window_vibrancy::apply_acrylic(&*window, Some((22, 24, 36, 170))) {
-                log::warn!("apply_acrylic unsupported or failed (falling back): {err}");
+            let hwnd_raw = window.window_handle().ok().and_then(|wh| match wh.as_raw() {
+                RawWindowHandle::Win32(h) => Some(h.hwnd.get() as *mut std::ffi::c_void),
+                _ => None,
+            });
+            match hwnd_raw.ok_or_else(|| anyhow::anyhow!("missing Win32 HWND")).and_then(BackdropCompositor::new) {
+                Ok(bc) => {
+                    self.backdrop = Some(bc);
+                }
+                Err(err) => {
+                    log::warn!(
+                        "per-panel Composition backdrop unsupported or failed ({err}); falling back to window_vibrancy::apply_acrylic"
+                    );
+                    if let Err(v_err) =
+                        window_vibrancy::apply_acrylic(&*window, Some((22, 24, 36, 170)))
+                    {
+                        log::warn!("apply_acrylic unsupported or failed (falling back): {v_err}");
+                    }
+                }
             }
         }
 
         self.scale_factor = window.scale_factor();
-        match GpuWindowState::new(window.clone(), transparent, self.opts.asset_dir.clone()) {
-            Ok(gpu) => self.gpu = Some(gpu),
+        #[cfg(target_os = "windows")]
+        let composition_visual = self.backdrop.as_ref().map(|b| b.content_visual_ptr());
+        #[cfg(not(target_os = "windows"))]
+        let composition_visual: Option<*mut std::ffi::c_void> = None;
+
+        #[cfg(target_os = "windows")]
+        let backdrop_ref = self.backdrop.as_ref();
+        #[cfg(target_os = "windows")]
+        let commit_hook_storage = backdrop_ref.map(|b| move || b.commit());
+        #[cfg(target_os = "windows")]
+        let on_commit: Option<&dyn Fn()> = commit_hook_storage.as_ref().map(|f| f as &dyn Fn());
+        #[cfg(not(target_os = "windows"))]
+        let on_commit: Option<&dyn Fn()> = None;
+
+        match GpuWindowState::new(
+            window.clone(),
+            transparent,
+            self.opts.asset_dir.clone(),
+            composition_visual,
+            on_commit,
+        ) {
+            Ok(gpu) => {
+                #[cfg(target_os = "windows")]
+                if !gpu.uses_composition_visual && self.backdrop.is_some() {
+                    self.backdrop = None;
+                    if self.opts.acrylic {
+                        if let Err(err) =
+                            window_vibrancy::apply_acrylic(&*window, Some((22, 24, 36, 170)))
+                        {
+                            log::warn!("apply_acrylic fallback failed: {err}");
+                        }
+                    }
+                }
+                self.gpu = Some(gpu);
+            }
             Err(err) => {
                 log::error!("failed to initialize GPU renderer: {err}");
                 self.fatal_error = Some(err.context("initialize GPU renderer"));
@@ -979,10 +1061,26 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     );
                 }
 
+                #[cfg(target_os = "windows")]
+                if let Some(backdrop) = &mut self.backdrop {
+                    let panels = collect_backdrop_panels(&ir, scale);
+                    backdrop.sync_panels(&panels);
+                }
+
+                #[cfg(target_os = "windows")]
+                let backdrop_ref = self.backdrop.as_ref();
+                #[cfg(target_os = "windows")]
+                let commit_hook_storage = backdrop_ref.map(|b| move || b.commit());
+                #[cfg(target_os = "windows")]
+                let on_commit: Option<&dyn Fn()> =
+                    commit_hook_storage.as_ref().map(|f| f as &dyn Fn());
+                #[cfg(not(target_os = "windows"))]
+                let on_commit: Option<&dyn Fn()> = None;
+
                 let outcome = self
                     .gpu
                     .as_mut()
-                    .map(|gpu| gpu.render_frame(&mut self.host, &ir, scale, None));
+                    .map(|gpu| gpu.render_frame(&mut self.host, &ir, scale, None, on_commit));
                 match outcome {
                     Some(
                         SurfaceFrameOutcome::Presented
@@ -1033,6 +1131,11 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.gpu = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.backdrop = None;
+        }
         self.clipboard = None;
         if let Some(mut ws) = self.ws.take() {
             ws.shutdown();

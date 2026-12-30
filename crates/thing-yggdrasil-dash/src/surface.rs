@@ -88,8 +88,8 @@ fn obsidian_glass_paint(grad_end_y: f64) -> Paint {
             0.0,
             grad_end_y,
             vec![
-                (0.0, rgba(15, 21, 40, 240)),
-                (1.0, rgba(8, 11, 22, 244)),
+                (0.0, rgba(14, 20, 38, 184)),
+                (1.0, rgba(8, 11, 22, 204)),
             ],
         )),
         border: Some(border_fill(
@@ -1891,7 +1891,7 @@ fn build_forge_body(
                 );
             });
         });
-        weighted_pane(ui, 1.05, |ui| {
+        weighted_pane(ui, 1.20, |ui| {
             tight_kv_section(ui, "Top Repos", state, ForgeWidget::TOP_REPOS);
             hero_strip(ui, |ui| {
                 single_line_rich(ui, "Runner", TextToken::Placeholder, wght_axis(600.0), Vec::new());
@@ -1906,8 +1906,17 @@ fn build_forge_body(
 // ---------------------------------------------------------------------------
 
 fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) {
-    split_row(ui, |ui| {
-        weighted_pane(ui, 0.95, |ui| {
+    ui.row_styled(
+        BoxStyle {
+            gap: size2(px(8.0), px(0.0)),
+            grow: 1.0,
+            shrink: 1.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        Paint::default(),
+        |ui| {
+            weighted_pane(ui, 0.80, |ui| {
             kpi_strip(ui, |ui| {
                 compact_kpi_tile(ui, "PLAYERS", state.field(GamesWidget::PLAYERS_KPI));
                 compact_kpi_tile(ui, "PING", state.field(GamesWidget::AVG_PING_KPI));
@@ -1931,7 +1940,7 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
                 );
             });
         });
-        weighted_pane(ui, 1.05, |ui| {
+        weighted_pane(ui, 1.20, |ui| {
             ui.column_styled(
                 BoxStyle {
                     gap: size2(px(0.0), px(2.0)),
@@ -2020,7 +2029,7 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
             ui.bento_styled(
                 BoxStyle {
                     grid_columns: vec![fr(1.0), fr(1.0)],
-                    gap: size2(px(4.0), px(3.0)),
+                    gap: size2(px(3.0), px(3.0)),
                     shrink: 0.0,
                     overflow: Overflow::Clip,
                     ..BoxStyle::default()
@@ -2033,8 +2042,8 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
                         |ui, item| {
                             ui.row_styled(
                                 BoxStyle {
-                                    gap: size2(px(4.0), px(0.0)),
-                                    padding: edges_xy(px(5.0), px(1.0)),
+                                    gap: size2(px(3.0), px(0.0)),
+                                    padding: edges_xy(px(4.0), px(1.0)),
                                     align_items: ItemAlign::Center,
                                     justify_content: ContentAlign::SpaceBetween,
                                     shrink: 0.0,
@@ -2112,23 +2121,75 @@ fn build_host_body(
         },
         Paint::default(),
         |ui| {
-            hero_strip(ui, |ui| {
-                tight_badge(ui, state.field(HostWidget::STATUS), slate());
-                flex_line_rich(
-                    ui,
-                    state.field(HostWidget::HOSTNAME),
-                    TextToken::Text,
-                    wght_axis(600.0),
-                    Vec::new(),
-                );
-                single_line_rich(
-                    ui,
-                    state.field(HostWidget::UPTIME_KPI),
-                    TextToken::Placeholder,
-                    wght_axis(500.0),
-                    tnum_features(),
-                );
-            });
+            ui.row_styled(
+                BoxStyle {
+                    gap: size2(px(4.0), px(0.0)),
+                    align_items: ItemAlign::Center,
+                    shrink: 0.0,
+                    overflow: Overflow::Clip,
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    ui.row_styled(
+                        BoxStyle {
+                            padding: edges_xy(px(4.0), px(1.0)),
+                            align_items: ItemAlign::Center,
+                            shrink: 0.0,
+                            overflow: Overflow::Clip,
+                            ..BoxStyle::default()
+                        },
+                        Paint {
+                            background: Some(solid_fill(slate())),
+                            border: None,
+                            radii: CornerRadii::uniform(4.0),
+                            shadow: None,
+                        },
+                        |ui| {
+                            ui.text_rich(
+                                state.field(HostWidget::STATUS),
+                                TextToken::Text,
+                                false,
+                                one_line(),
+                                false,
+                                wght_axis(600.0),
+                                tnum_features(),
+                                None,
+                            );
+                        },
+                    );
+                    ui.column_styled(
+                        BoxStyle {
+                            grow: 1.0,
+                            basis: px(0.0),
+                            min_size: size2(px(72.0), px(0.0)),
+                            shrink: 1.0,
+                            overflow: Overflow::Clip,
+                            ..BoxStyle::default()
+                        },
+                        Paint::default(),
+                        |ui| {
+                            ui.text_rich(
+                                state.field(HostWidget::HOSTNAME),
+                                TextToken::Text,
+                                false,
+                                one_line(),
+                                false,
+                                wght_axis(600.0),
+                                Vec::new(),
+                                None,
+                            );
+                        },
+                    );
+                    single_line_rich(
+                        ui,
+                        state.field(HostWidget::UPTIME_KPI),
+                        TextToken::Placeholder,
+                        wght_axis(500.0),
+                        tnum_features(),
+                    );
+                },
+            );
             kpi_strip(ui, |ui| {
                 radial_arc_gauge(
                     ui,
