@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use chrono::Utc;
 use cultcache_rs::DatabaseEntry;
+use thing_contract::authoring::ProviderSurface;
+use thing_contract::widget::{WidgetManifest, WidgetSpan};
 use thing_contract::wire::ws::{self, Frame};
-use thing_contract::{CommandResult, Seq, SurfaceDocument, Version, wire};
+use thing_contract::{CommandInvocation, CommandResult, Seq, SurfaceDocument, Version, wire};
 
 use crate::PROVIDER_ID;
 use crate::collect::TelemetrySource;
@@ -17,9 +19,12 @@ use crate::model::{
     DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget, GamesWidget, HostWidget,
     InspectorState, InspectorTab, KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_INSPECTOR, KEY_META,
     KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState, MindWidget, OriginsWidget, TimeWindow,
-    TrafficWidget,
+    TrafficWidget, WidgetId,
 };
-use crate::surface::{DashCtx, SurfaceVectorState, build_surface};
+use crate::surface::{
+    DashCtx, SurfaceVectorState, build_surface, build_widget_card_surface,
+    build_widget_inspector_surface,
+};
 
 #[derive(Clone, Debug)]
 pub struct InvocationDispatch {
@@ -242,25 +247,307 @@ impl DashboardProvider {
     }
 
     fn diff_snapshot_records(&mut self, snap: &DashboardSnapshot) -> Result<Vec<Vec<u8>>> {
-        let encoded = encode_snapshot_records(snap)?;
-        let mut changed = Vec::new();
-        for (schema_name, record_key, payload) in encoded {
-            let unchanged = self
-                .state_cache
-                .get(schema_name)
-                .is_some_and(|prev| prev == &payload);
-            if !unchanged {
-                self.state_cache.insert(schema_name, payload.clone());
-                changed.push(ws::encode(&Frame::AdmitState {
-                    provider_id: PROVIDER_ID.to_string(),
-                    schema_name: schema_name.to_string(),
-                    record_key: record_key.to_string(),
-                    payload,
-                })?);
-            }
-        }
+        let changed = diff_snapshot_records(&mut self.state_cache, snap)?;
         Ok(changed)
     }
+}
+
+struct SurfaceSlot {
+    surface: ProviderSurface<DashCtx>,
+    layout_version: Version,
+}
+
+impl SurfaceSlot {
+    fn new(surface: ProviderSurface<DashCtx>) -> Self {
+        let layout_version = surface.version();
+        Self {
+            surface,
+            layout_version,
+        }
+    }
+
+    fn dispatch(&self, ctx: &mut DashCtx, invocation: &CommandInvocation) -> CommandResult {
+        let current_version = self.surface.version();
+        let forwarded = if invocation.surface_version >= self.layout_version
+            && invocation.surface_version <= current_version
+        {
+            let mut cloned = invocation.clone();
+            cloned.surface_version = current_version;
+            cloned
+        } else {
+            invocation.clone()
+        };
+        ctx.clear_flags();
+        self.surface.handle_invocation(ctx, &forwarded)
+    }
+
+    fn replace_bumped(&mut self, next_surface: ProviderSurface<DashCtx>) {
+        let commands_shifted = !command_ids_match(self.surface.document(), next_surface.document());
+        let next_ver = next_surface.version();
+        self.surface = next_surface;
+        if commands_shifted {
+            self.layout_version = next_ver;
+        }
+    }
+}
+
+/// Multi-card `/ws?mode=widgets` provider publishing a [`WidgetManifest`] at `"thing:widgets"`,
+/// 6 individual card [`ProviderSurface`]s, and a promoted modal `inspector` surface.
+pub struct WidgetModeProvider {
+    ctx: DashCtx,
+    cards: Vec<(WidgetId, SurfaceSlot)>,
+    inspector_slot: SurfaceSlot,
+    manifest: WidgetManifest,
+    source: TelemetrySource,
+    last_vector_state: SurfaceVectorState,
+    state_cache: HashMap<&'static str, Vec<u8>>,
+}
+
+impl WidgetModeProvider {
+    pub fn new(initial_source: TelemetrySource) -> Result<Self> {
+        let ctx = DashCtx::new_widget_mode(TimeWindow::M5);
+        let version = Version::new(1)?;
+        let initial_snap = initial_source.project(
+            TimeWindow::M5,
+            &ctx.layout,
+            ForgeFilterMode::Filtered,
+            InspectorTab::Alerts,
+        );
+        let last_vector_state = SurfaceVectorState::from_snapshot(
+            TimeWindow::M5,
+            ForgeFilterMode::Filtered,
+            None,
+            &initial_snap,
+        );
+
+        let mut cards = Vec::with_capacity(WidgetId::ALL.len());
+        let mut manifest = WidgetManifest::new(PROVIDER_ID, "Yggdrasil");
+        for widget_id in WidgetId::ALL {
+            let surface = build_widget_card_surface(widget_id, version, &last_vector_state);
+            let span = widget_id.canonical_span();
+            let widget_span = WidgetSpan::new(span.cols(), span.rows())
+                .map_err(|e| anyhow::anyhow!(e))?;
+            manifest = manifest
+                .add_card(widget_id.key(), widget_id.title(), widget_span, &surface)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            cards.push((widget_id, SurfaceSlot::new(surface)));
+        }
+
+        let inspector_surface =
+            build_widget_inspector_surface(version, InspectorTab::Alerts, &last_vector_state);
+        manifest = manifest
+            .allow_modal_surface(&inspector_surface)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let inspector_slot = SurfaceSlot::new(inspector_surface);
+
+        let mut state_cache = HashMap::new();
+        let _ = diff_snapshot_records(&mut state_cache, &initial_snap)?;
+
+        Ok(Self {
+            ctx,
+            cards,
+            inspector_slot,
+            manifest,
+            source: initial_source,
+            last_vector_state,
+            state_cache,
+        })
+    }
+
+    pub fn window(&self) -> TimeWindow {
+        self.ctx.window
+    }
+
+    pub fn active_forge_filter(&self) -> ForgeFilterMode {
+        self.ctx.forge_filter
+    }
+
+    pub fn active_inspector(&self) -> Option<InspectorTab> {
+        self.ctx.active_inspector
+    }
+
+    pub fn manifest(&self) -> &WidgetManifest {
+        &self.manifest
+    }
+
+    pub fn card_surface(&self, id: WidgetId) -> &ProviderSurface<DashCtx> {
+        &self
+            .cards
+            .iter()
+            .find(|(wid, _)| *wid == id)
+            .expect("all 6 WidgetId surfaces exist")
+            .1
+            .surface
+    }
+
+    pub fn inspector_surface(&self) -> &ProviderSurface<DashCtx> {
+        &self.inspector_slot.surface
+    }
+
+    pub fn snapshot(&self) -> DashboardSnapshot {
+        self.source.project(
+            self.ctx.window,
+            &self.ctx.layout,
+            self.ctx.forge_filter,
+            self.ctx.active_inspector.unwrap_or(InspectorTab::Alerts),
+        )
+    }
+
+    /// Emits on `/ws?mode=widgets` connect:
+    /// 1. `manifest.encode_frames()` (`0x01 SchemaCatalog` + `0x03 AdmitState` at `"thing:widgets"`)
+    /// 2. All 8 state `0x01 SchemaCatalog` frames
+    /// 3. All 7 `0x02 AdmitContract` `SurfaceDocument` frames (6 cards + `inspector`)
+    /// 4. All 8 `0x03 AdmitState` frames
+    pub fn snapshot_frames(&self) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::with_capacity(25);
+
+        out.extend(self.manifest.encode_frames().map_err(|e| anyhow::anyhow!(e))?);
+
+        for (schema_name, members) in all_schema_catalogs() {
+            out.push(ws::encode(&Frame::SchemaCatalog {
+                schema_name: schema_name.to_string(),
+                members,
+            })?);
+        }
+
+        for (_, slot) in &self.cards {
+            out.push(encode_surface_contract_frame(slot.surface.document())?);
+        }
+        out.push(encode_surface_contract_frame(
+            self.inspector_slot.surface.document(),
+        )?);
+
+        let snap = self.snapshot();
+        for (schema_name, record_key, payload) in encode_snapshot_records(&snap)? {
+            out.push(ws::encode(&Frame::AdmitState {
+                provider_id: PROVIDER_ID.to_string(),
+                schema_name: schema_name.to_string(),
+                record_key: record_key.to_string(),
+                payload,
+            })?);
+        }
+
+        Ok(out)
+    }
+
+    pub fn apply_source(&mut self, source: TelemetrySource) -> Result<Vec<Vec<u8>>> {
+        self.source = source;
+        let mut frames = Vec::new();
+        self.sync_surfaces_and_records(&mut frames)?;
+        Ok(frames)
+    }
+
+    pub fn handle_invocation_frame(&mut self, raw_ws_bytes: &[u8]) -> Result<InvocationDispatch> {
+        let frame = ws::decode(raw_ws_bytes)?;
+        let Frame::CommandInvocation {
+            provider_id,
+            payload,
+        } = frame
+        else {
+            bail!("expected inbound CommandInvocation (0x10) frame");
+        };
+
+        let invocation = wire::decode_invocation(&payload)?;
+        if provider_id != PROVIDER_ID {
+            let res = CommandResult::failed(
+                &invocation,
+                Seq::FIRST,
+                format!("provider mismatch: expected {PROVIDER_ID:?}, got {provider_id:?}"),
+            );
+            return Ok(InvocationDispatch {
+                reply: encode_result_contract_frame(&res)?,
+                broadcasts: Vec::new(),
+            });
+        }
+
+        let result = if let Some((_, slot)) = self
+            .cards
+            .iter()
+            .find(|(_, s)| s.surface.surface_key() == invocation.surface_key)
+        {
+            slot.dispatch(&mut self.ctx, &invocation)
+        } else if self.inspector_slot.surface.surface_key() == invocation.surface_key {
+            self.inspector_slot.dispatch(&mut self.ctx, &invocation)
+        } else {
+            CommandResult::failed(
+                &invocation,
+                Seq::FIRST,
+                format!("unknown surface key {:?}", invocation.surface_key),
+            )
+        };
+
+        let reply = encode_result_contract_frame(&result)?;
+        let mut broadcasts = Vec::new();
+        if self.ctx.needs_rebuild
+            || self.ctx.window_changed
+            || self.ctx.forge_filter_changed
+            || self.ctx.inspector_changed
+        {
+            self.sync_surfaces_and_records(&mut broadcasts)?;
+        }
+        self.ctx.clear_flags();
+
+        Ok(InvocationDispatch { reply, broadcasts })
+    }
+
+    fn sync_surfaces_and_records(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()> {
+        let snap = self.snapshot();
+        let next_vec = SurfaceVectorState::from_snapshot(
+            self.ctx.window,
+            self.ctx.forge_filter,
+            self.ctx.active_inspector,
+            &snap,
+        );
+
+        for (id, slot) in &mut self.cards {
+            if !self.last_vector_state.card_surface_equal(*id, &next_vec) {
+                let next_ver = Version::new(slot.surface.version().get() + 1)?;
+                let next_surface = build_widget_card_surface(*id, next_ver, &next_vec);
+                slot.replace_bumped(next_surface);
+                out.push(encode_surface_contract_frame(slot.surface.document())?);
+            }
+        }
+
+        if !self.last_vector_state.inspector_surface_equal(&next_vec) {
+            let next_ver = Version::new(self.inspector_slot.surface.version().get() + 1)?;
+            let next_surface = build_widget_inspector_surface(
+                next_ver,
+                self.ctx.active_inspector.unwrap_or(InspectorTab::Alerts),
+                &next_vec,
+            );
+            self.inspector_slot.replace_bumped(next_surface);
+            out.push(encode_surface_contract_frame(
+                self.inspector_slot.surface.document(),
+            )?);
+        }
+
+        self.last_vector_state = next_vec;
+        out.extend(diff_snapshot_records(&mut self.state_cache, &snap)?);
+        Ok(())
+    }
+}
+
+fn diff_snapshot_records(
+    state_cache: &mut HashMap<&'static str, Vec<u8>>,
+    snap: &DashboardSnapshot,
+) -> Result<Vec<Vec<u8>>> {
+    let encoded = encode_snapshot_records(snap)?;
+    let mut changed = Vec::new();
+    for (schema_name, record_key, payload) in encoded {
+        let unchanged = state_cache
+            .get(schema_name)
+            .is_some_and(|prev| prev == &payload);
+        if !unchanged {
+            state_cache.insert(schema_name, payload.clone());
+            changed.push(ws::encode(&Frame::AdmitState {
+                provider_id: PROVIDER_ID.to_string(),
+                schema_name: schema_name.to_string(),
+                record_key: record_key.to_string(),
+                payload,
+            })?);
+        }
+    }
+    Ok(changed)
 }
 
 fn command_ids_match(a: &SurfaceDocument, b: &SurfaceDocument) -> bool {
@@ -910,5 +1197,166 @@ mod tests {
         assert!(d_stale.broadcasts.is_empty());
         assert!(provider.layout().is_visible(WidgetId::Mind));
         assert!(provider.layout().is_visible(WidgetId::Origins));
+    }
+
+    fn contains_overlay(node: &Node) -> bool {
+        match node {
+            Node::Overlay(_) => true,
+            Node::Box(b) => b.children.iter().any(contains_overlay),
+            Node::Button(b) => b.content.iter().any(contains_overlay),
+            Node::Repeat(r) => contains_overlay(&r.template),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn widget_mode_manifest_cards_window_switch_and_open_surface_modal() {
+        use thing_contract::Effect;
+        use thing_contract::widget::{
+            WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetSpan, decode_widget_manifest,
+            validate_widget_manifest,
+        };
+
+        let mut demo = DemoGenerator::new();
+        let mut provider = WidgetModeProvider::new(demo.next_source(1_735_416_000)).unwrap();
+
+        // 1) Manifest validates cleanly with exact canonical spans, order, and modal allowlist.
+        validate_widget_manifest(PROVIDER_ID, WIDGET_MANIFEST_KEY, provider.manifest()).unwrap();
+        assert_eq!(provider.manifest().provider_id, "yggdrasil.dash");
+        assert_eq!(provider.manifest().display_name, "Yggdrasil");
+        assert_eq!(
+            provider.manifest().allowed_modal_keys,
+            vec!["thing:surface:yggdrasil.dash.inspector".to_string()]
+        );
+        let summary: Vec<(&str, &str, WidgetSpan, i32)> = provider
+            .manifest()
+            .widgets
+            .iter()
+            .map(|w| (w.id.as_str(), w.surface_key.as_str(), w.span, w.order))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("traffic", "thing:surface:yggdrasil.dash.traffic", WidgetSpan::S2X2, 0),
+                ("mind", "thing:surface:yggdrasil.dash.mind", WidgetSpan::S2X2, 1),
+                ("origins", "thing:surface:yggdrasil.dash.origins", WidgetSpan::S1X2, 2),
+                ("forge", "thing:surface:yggdrasil.dash.forge", WidgetSpan::S2X1, 3),
+                ("games", "thing:surface:yggdrasil.dash.games", WidgetSpan::S2X1, 4),
+                ("host", "thing:surface:yggdrasil.dash.host", WidgetSpan::S1X1, 5),
+            ]
+        );
+
+        // 2) Initial handshake emits 25 frames:
+        //    manifest (2) + 8 SchemaCatalog + 7 AdmitContract (6 cards + inspector) + 8 AdmitState, ZERO MountSurface!
+        let frames = provider.snapshot_frames().unwrap();
+        assert_eq!(frames.len(), 25);
+        assert!(matches!(
+            ws::decode(&frames[0]).unwrap(),
+            Frame::SchemaCatalog { schema_name, .. } if schema_name == WIDGET_MANIFEST_SCHEMA
+        ));
+        match ws::decode(&frames[1]).unwrap() {
+            Frame::AdmitState {
+                provider_id,
+                schema_name,
+                record_key,
+                payload,
+            } => {
+                assert_eq!(provider_id, PROVIDER_ID);
+                assert_eq!(schema_name, WIDGET_MANIFEST_SCHEMA);
+                assert_eq!(record_key, WIDGET_MANIFEST_KEY);
+                let decoded = decode_widget_manifest(&payload).unwrap();
+                validate_widget_manifest(&provider_id, &record_key, &decoded).unwrap();
+            }
+            other => panic!("expected manifest AdmitState, got {other:?}"),
+        }
+        assert!(
+            frames
+                .iter()
+                .all(|f| !matches!(ws::decode(f).unwrap(), Frame::MountSurface { .. })),
+            "widget mode must not emit MountSurface frames"
+        );
+
+        // 3) No per-card Hide buttons in widget mode; Inspector has ZERO OverlayNodes and NO Close button!
+        for wid in WidgetId::ALL {
+            let doc = provider.card_surface(wid).document();
+            assert!(
+                !contains_literal(&doc.root, "Hide"),
+                "card {:?} must not contain Hide button in widget mode",
+                wid.key()
+            );
+        }
+        let insp_doc = provider.inspector_surface().document();
+        assert!(
+            !contains_overlay(&insp_doc.root),
+            "widget inspector surface must contain ZERO Node::Overlay nodes"
+        );
+        assert!(
+            !contains_literal(&insp_doc.root, "Close"),
+            "widget inspector surface must not host Close button (Ansuz hosts scrim/close)"
+        );
+
+        // 4) Clicking 1h on Traffic card updates window across all 6 cards!
+        let traffic_surface = provider.card_surface(WidgetId::Traffic);
+        let cmd_1h = find_button_cmd(&traffic_surface.document().root, "1h").unwrap();
+        let ws_1h = make_ws_cmd(
+            &traffic_surface.surface_key(),
+            traffic_surface.version(),
+            cmd_1h,
+            vec![],
+        );
+        let d_1h = provider.handle_invocation_frame(&ws_1h).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_1h.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.window(), TimeWindow::H1);
+        let snap_1h = provider.snapshot();
+        assert_eq!(snap_1h.meta.window, "1h");
+        assert!(snap_1h.traffic.headline.contains("(1h)"));
+        assert!(snap_1h.forge.headline.contains("(1h)"));
+        assert!(snap_1h.mind.released_kpi.contains("(1h)"));
+
+        // 5) Clicking "2 INCIDENTS ›" on Games card returns OpenSurface("thing:surface:yggdrasil.dash.inspector")
+        //    and sets inspector.active_tab == "incidents".
+        let games_surface = provider.card_surface(WidgetId::Games);
+        let cmd_inc = find_button_cmd(&games_surface.document().root, "2 INCIDENTS \u{203A}").unwrap();
+        let ws_inc = make_ws_cmd(
+            &games_surface.surface_key(),
+            games_surface.version(),
+            cmd_inc,
+            vec![],
+        );
+        let d_inc = provider.handle_invocation_frame(&ws_inc).unwrap();
+        let res_inc = decode_result_frame(&d_inc.reply);
+        match res_inc.outcome() {
+            Outcome::Completed(c) => {
+                assert_eq!(
+                    c.effect,
+                    Some(Effect::OpenSurface(thing_contract::OpenSurfaceEffect {
+                        key: "thing:surface:yggdrasil.dash.inspector".to_string(),
+                    }))
+                );
+            }
+            other => panic!("expected Completed with OpenSurface effect, got {other:?}"),
+        }
+        assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
+        assert_eq!(provider.snapshot().inspector.active_tab, "incidents");
+
+        // 6) Clicking "Failed (1)" inside the inspector surface switches tab cleanly.
+        let insp_surface = provider.inspector_surface();
+        let cmd_failed = find_button_cmd(&insp_surface.document().root, "Failed (1)").unwrap();
+        let ws_failed = make_ws_cmd(
+            &insp_surface.surface_key(),
+            insp_surface.version(),
+            cmd_failed,
+            vec![],
+        );
+        let d_failed = provider.handle_invocation_frame(&ws_failed).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_failed.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
+        assert_eq!(provider.snapshot().inspector.active_tab, "failed");
     }
 }

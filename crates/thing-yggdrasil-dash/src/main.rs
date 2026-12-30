@@ -9,10 +9,11 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use thing_yggdrasil_dash::collect::anubis::parse_anubis_endpoint;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
+use thing_yggdrasil_dash::collect::mind_telemetry::DEFAULT_MIND_TELEMETRY_DIR;
 use thing_yggdrasil_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_yggdrasil_dash::net_guard::validate_bind_addr;
-use thing_yggdrasil_dash::provider::DashboardProvider;
-use thing_yggdrasil_dash::server::{ClientHub, serve};
+use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
+use thing_yggdrasil_dash::server::{ClientHub, DashProviders, WsMode, serve};
 
 struct CliArgs {
     bind: SocketAddr,
@@ -26,6 +27,8 @@ struct CliArgs {
     geoip_asn: Option<PathBuf>,
     heartbeat_cc: PathBuf,
     incidents_cc: PathBuf,
+    mind_telemetry_dir: PathBuf,
+    no_face_journal: bool,
     stale_after_s: u64,
 }
 
@@ -41,6 +44,8 @@ fn parse_args() -> Result<Option<CliArgs>> {
     let mut geoip_asn: Option<PathBuf> = None;
     let mut heartbeat_cc = PathBuf::from("/var/lib/mind-heartbeat/heartbeat.cc");
     let mut incidents_cc = PathBuf::from("/var/lib/gamecult/idunn-projection/incidents.cc");
+    let mut mind_telemetry_dir = PathBuf::from(DEFAULT_MIND_TELEMETRY_DIR);
+    let mut no_face_journal = false;
     let mut stale_after_s: u64 = 30;
 
     let mut args = std::env::args().skip(1);
@@ -91,6 +96,11 @@ fn parse_args() -> Result<Option<CliArgs>> {
                 let val = args.next().context("--incidents-cc requires <path>")?;
                 incidents_cc = PathBuf::from(val);
             }
+            "--mind-telemetry-dir" => {
+                let val = args.next().context("--mind-telemetry-dir requires <path>")?;
+                mind_telemetry_dir = PathBuf::from(val);
+            }
+            "--no-face-journal" => no_face_journal = true,
             "--stale-after-s" => {
                 let val = args.next().context("--stale-after-s requires <seconds>")?;
                 stale_after_s = val
@@ -113,6 +123,8 @@ fn parse_args() -> Result<Option<CliArgs>> {
         geoip_asn,
         heartbeat_cc,
         incidents_cc,
+        mind_telemetry_dir,
+        no_face_journal,
         stale_after_s,
     }))
 }
@@ -136,6 +148,8 @@ fn print_help() {
          \t--geoip-asn <path>         MaxMind/DB-IP ASN .mmdb (requires --features geoip)\n\
          \t--heartbeat-cc <path>      Read-only heartbeat.cc path\n\
          \t--incidents-cc <path>      Read-only incidents.cc path\n\
+         \t--mind-telemetry-dir <p>   Read-only mind-telemetry dir (default: /var/lib/gamecult/mind-telemetry)\n\
+         \t--no-face-journal          Disable journalctl FaceActivityTracker polling\n\
          \t--stale-after-s <secs>     Stale threshold in seconds (default: 30)"
     );
 }
@@ -164,6 +178,8 @@ fn main() -> Result<()> {
         geoip_asn: cli.geoip_asn,
         heartbeat_cc: cli.heartbeat_cc,
         incidents_cc: cli.incidents_cc,
+        mind_telemetry_dir: cli.mind_telemetry_dir,
+        no_face_journal: cli.no_face_journal,
         stale_after_s: cli.stale_after_s,
     };
 
@@ -174,30 +190,42 @@ fn main() -> Result<()> {
         LiveCollector::new(cfg.clone()).poll_once(now_s)
     };
 
-    let provider = Arc::new(Mutex::new(DashboardProvider::new(initial_source)?));
+    let standard_provider = Arc::new(Mutex::new(DashboardProvider::new(initial_source.clone())?));
+    let widget_provider = Arc::new(Mutex::new(WidgetModeProvider::new(initial_source)?));
+    let providers = DashProviders {
+        standard: Arc::clone(&standard_provider),
+        widgets: Arc::clone(&widget_provider),
+    };
     let hub = Arc::new(ClientHub::new());
     let shutdown = Arc::new(AtomicBool::new(false));
 
-    let provider_for_collector = Arc::clone(&provider);
+    let std_for_collector = Arc::clone(&standard_provider);
+    let wid_for_collector = Arc::clone(&widget_provider);
     let hub_for_collector = Arc::clone(&hub);
     let collector_handle =
         spawn_collector_loop(cfg, Arc::clone(&shutdown), move |source| {
-            let mut guard = provider_for_collector
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Ok(frames) = guard.apply_source(source) {
-                hub_for_collector.broadcast(&frames);
+            {
+                let mut guard = std_for_collector.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(frames) = guard.apply_source(source.clone()) {
+                    hub_for_collector.broadcast_mode(WsMode::Standard, &frames);
+                }
+            }
+            {
+                let mut guard = wid_for_collector.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(frames) = guard.apply_source(source) {
+                    hub_for_collector.broadcast_mode(WsMode::Widgets, &frames);
+                }
             }
         });
 
     eprintln!(
-        "yggdrasil-dash listening on http://{bind_addr}/ (ws://{bind_addr}/ws, demo={})",
+        "yggdrasil-dash listening on http://{bind_addr}/ (ws://{bind_addr}/ws, ws://{bind_addr}/ws?mode=widgets, demo={})",
         cli.demo
     );
     let serve_res = serve(
         bind_addr,
         cli.web_root,
-        provider,
+        providers,
         hub,
         Arc::clone(&shutdown),
     );

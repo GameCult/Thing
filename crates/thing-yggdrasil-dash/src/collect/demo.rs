@@ -14,6 +14,7 @@ use crate::collect::anubis::{AnubisWindowSummaries, AnubisWindowSummary};
 use crate::collect::cultcache::{IncidentDetail, MindTraceEntry, format_relative_age};
 use crate::collect::face::{FaceActivityData, FaceEvent, FaceEventKind};
 use crate::collect::http::format_capacity_bar;
+use crate::collect::mind_telemetry::{MindTelemetryEntry, MindTelemetryReadout, utc_day_string};
 use crate::collect::nginx::{
     ForgeKind, ParsedAccess, TrafficRings, WindowSummaries, classify_forge_repo, is_bot_ua,
     normalize_hit_path,
@@ -354,6 +355,12 @@ impl DemoGenerator {
                 detail: "4 units synthetic".to_string(),
             },
             StatusRow {
+                key: "mind-telemetry".to_string(),
+                name: "mind-telemetry".to_string(),
+                status: "demo".to_string(),
+                detail: "3 faces synthetic".to_string(),
+            },
+            StatusRow {
                 key: "heartbeat-cc".to_string(),
                 name: "heartbeat.cc".to_string(),
                 status: "demo".to_string(),
@@ -415,6 +422,7 @@ impl DemoGenerator {
         };
 
         let face_data = build_demo_face_data(now_s, self.tick);
+        let mind_telemetry = build_demo_mind_telemetry(now_s, self.tick);
 
         TelemetrySource {
             mode_label: "DEMO".to_string(),
@@ -444,6 +452,7 @@ impl DemoGenerator {
             mind_traces,
             mind_launches,
             mind_units,
+            mind_telemetry,
             face_data,
             hostname: "yggdrasil".to_string(),
             host_headline,
@@ -631,6 +640,83 @@ fn build_demo_face_data(now_s: i64, tick: u64) -> FaceActivityData {
     );
 
     FaceActivityData { units }
+}
+
+fn build_demo_mind_telemetry(now_s: i64, tick: u64) -> MindTelemetryReadout {
+    let tick_s = (tick % 20) as i64;
+    let extra_tools = (tick % 7) as u32;
+    let utc_day = utc_day_string(now_s).unwrap_or_else(|| "2026-12-30".to_string());
+    let mut entries = BTreeMap::new();
+
+    entries.insert(
+        "nibu".to_string(),
+        MindTelemetryEntry {
+            instance: "nibu".to_string(),
+            updated_at_unix_ms: (now_s - (22 + tick_s)) * 1000,
+            utc_day: utc_day.clone(),
+            effective_daily_turns: 1042 + (tick % 5),
+            daily_turn_cap: 3000,
+            context_tokens: 140_345,
+            flush_ceiling: 155_000,
+            idle_streak: 0,
+            spin_streak: 0,
+            spin_paused: false,
+            last_turn_tools: 15 + extra_tools,
+            last_turn_output_tokens: 420,
+            last_spin_sig: None,
+            last_turn_kind: Some("addressed".to_string()),
+            age_s: 22 + tick_s,
+            is_stale: false,
+        },
+    );
+    entries.insert(
+        "eureka".to_string(),
+        MindTelemetryEntry {
+            instance: "eureka".to_string(),
+            updated_at_unix_ms: (now_s - 45) * 1000,
+            utc_day: utc_day.clone(),
+            effective_daily_turns: 618 + (tick % 3),
+            daily_turn_cap: 3000,
+            context_tokens: 64_100,
+            flush_ceiling: 155_000,
+            idle_streak: 0,
+            spin_streak: 0,
+            spin_paused: false,
+            last_turn_tools: 4 + (extra_tools / 2),
+            last_turn_output_tokens: 210,
+            last_spin_sig: None,
+            last_turn_kind: Some("self_directed".to_string()),
+            age_s: 45,
+            is_stale: false,
+        },
+    );
+    entries.insert(
+        "weksa".to_string(),
+        MindTelemetryEntry {
+            instance: "weksa".to_string(),
+            updated_at_unix_ms: (now_s - 195) * 1000,
+            utc_day,
+            effective_daily_turns: 412,
+            daily_turn_cap: 3000,
+            context_tokens: 34_800,
+            flush_ceiling: 155_000,
+            idle_streak: 4,
+            spin_streak: 0,
+            spin_paused: false,
+            last_turn_tools: 0,
+            last_turn_output_tokens: 34,
+            last_spin_sig: None,
+            last_turn_kind: Some("self_directed".to_string()),
+            age_s: 195,
+            is_stale: false,
+        },
+    );
+
+    MindTelemetryReadout {
+        entries,
+        status: "demo".to_string(),
+        detail: "3 faces synthetic".to_string(),
+    }
 }
 
 fn demo_forge_passed_event(ts_s: i64, seed: u64) -> ParsedAccess {

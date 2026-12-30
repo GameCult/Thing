@@ -32,7 +32,10 @@ use thing_yggdrasil_dash::PROVIDER_ID;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
 use thing_yggdrasil_dash::collect::systemd::{FORGE_RUNNER_UNIT, FailedUnitDetail};
 use thing_yggdrasil_dash::model::{InspectorTab, WidgetId};
-use thing_yggdrasil_dash::provider::DashboardProvider;
+use thing_contract::widget::{
+    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, decode_widget_manifest, validate_widget_manifest,
+};
+use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
 
 static UBUNTU_SANS: &[u8] = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
 
@@ -2433,4 +2436,203 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         overlay_max_scroll > 0.0,
         "expected vertical max_scroll > 0 when 20 failed units exceed modal height"
     );
+}
+
+#[test]
+fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
+    let mut demo = DemoGenerator::new();
+    let mut provider = WidgetModeProvider::new(demo.next_source(1_735_416_000)).unwrap();
+
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.widgets"),
+        Box::new(new_hb_measure()),
+    );
+    let mut ids = SeqIds::new();
+
+    let frames = provider.snapshot_frames().unwrap();
+    let mut manifest_bytes = None;
+    for bytes in &frames {
+        if let Ok(Frame::AdmitState {
+            provider_id,
+            schema_name,
+            record_key,
+            payload,
+        }) = ws::decode(bytes)
+        {
+            if schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY {
+                manifest_bytes = Some((provider_id, record_key, payload));
+            }
+        }
+        apply_ws_frame(&mut store, &mut core, bytes);
+    }
+
+    let (prov_id, rec_key, payload) = manifest_bytes.expect("widget manifest AdmitState");
+    let manifest = decode_widget_manifest(&payload).unwrap();
+    validate_widget_manifest(&prov_id, &rec_key, &manifest).unwrap();
+
+    // Render every widget card surface through Core::frame + GpuFrameCompiler at its canonical span size.
+    for desc in &manifest.widgets {
+        let vp = (
+            f32::from(desc.span.cols) * 246.0,
+            f32::from(desc.span.rows) * 219.0,
+        );
+        let mut card_core = Core::new(
+            Config::new(Metrics::Pixels, "renderer.e2e.widget_card"),
+            Box::new(new_hb_measure()),
+        );
+        card_core.show(
+            ProviderId::new(PROVIDER_ID),
+            RecordKey::new(&desc.surface_key),
+        );
+        let out = card_core.frame(
+            FrameInput {
+                now: Timestamp(1_735_416_000_000),
+                viewport: vp,
+                scale: 1.0,
+                events: vec![],
+            },
+            Ports {
+                state: &mut store,
+                ids: &mut ids,
+            },
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "widget card {} diagnostics: {:?}",
+            desc.id,
+            out.diagnostics
+        );
+        assert_eq!(validate(&out.ir), Ok(()));
+        assert!(balanced(&out.ir));
+
+        let mut gpu_measure = new_hb_measure();
+        let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+        let mut atlas = HbGpuAtlas::new(AtlasConfig {
+            total_texels: 262_144,
+            persistent_texels: 131_072,
+            reset_watermark_texels: 114_688,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        })
+        .expect("HbGpuAtlas");
+        let mut compiler = GpuFrameCompiler::new();
+        let compiled = compiler
+            .compile(&out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+            .unwrap_or_else(|e| panic!("widget card {} GpuFrameCompiler failed: {e}", desc.id));
+        assert!(!compiled.frame.instances.is_empty());
+    }
+
+    // Invoke "1h" on Website Traffic card and "2 INCIDENTS ›" on Game Lobbies card -> OpenSurface modal.
+    let traffic_surf = provider.card_surface(WidgetId::Traffic);
+    let cmd_1h = find_button_cmd(&traffic_surf.document().root, "1h").expect("1h button on Traffic card");
+    let inv_1h = CommandInvocation {
+        invocation_id: "00000000-0000-4000-8000-000000000101".to_string(),
+        surface_key: traffic_surf.surface_key(),
+        surface_version: traffic_surf.version(),
+        command: cmd_1h,
+        payload: RecordPayload {
+            schema: SchemaId::new("gamecult.thing.empty.v1"),
+            bytes: vec![0x90],
+        },
+        captured: vec![],
+        client: "renderer.e2e.widgets".to_string(),
+        issued_at: "2026-12-30T17:00:00Z".to_string(),
+        delegation: None,
+        source: NodeId::new("src"),
+        items: vec![],
+    };
+    let (_, p1) = wire::encode_invocation(&inv_1h).unwrap();
+    let d1 = provider
+        .handle_invocation_frame(
+            &ws::encode(&Frame::CommandInvocation {
+                provider_id: PROVIDER_ID.to_string(),
+                payload: p1,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    apply_ws_frame(&mut store, &mut core, &d1.reply);
+    for b in &d1.broadcasts {
+        apply_ws_frame(&mut store, &mut core, b);
+    }
+
+    let games_surf = provider.card_surface(WidgetId::Games);
+    let cmd_inc = find_button_cmd(&games_surf.document().root, "2 INCIDENTS \u{203A}")
+        .expect("2 INCIDENTS pill on Games card");
+    let inv_inc = CommandInvocation {
+        invocation_id: "00000000-0000-4000-8000-000000000102".to_string(),
+        surface_key: games_surf.surface_key(),
+        surface_version: games_surf.version(),
+        command: cmd_inc,
+        payload: RecordPayload {
+            schema: SchemaId::new("gamecult.thing.empty.v1"),
+            bytes: vec![0x90],
+        },
+        captured: vec![],
+        client: "renderer.e2e.widgets".to_string(),
+        issued_at: "2026-12-30T17:00:01Z".to_string(),
+        delegation: None,
+        source: NodeId::new("src"),
+        items: vec![],
+    };
+    let (_, p2) = wire::encode_invocation(&inv_inc).unwrap();
+    let d2 = provider
+        .handle_invocation_frame(
+            &ws::encode(&Frame::CommandInvocation {
+                provider_id: PROVIDER_ID.to_string(),
+                payload: p2,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    apply_ws_frame(&mut store, &mut core, &d2.reply);
+    for b in &d2.broadcasts {
+        apply_ws_frame(&mut store, &mut core, b);
+    }
+    assert_eq!(provider.snapshot().inspector.active_tab, "incidents");
+
+    // Mount the promoted inspector surface directly (NO Node::Overlay) and compile through HBGPU.
+    let mut insp_core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.widget_inspector"),
+        Box::new(new_hb_measure()),
+    );
+    insp_core.show(
+        ProviderId::new(PROVIDER_ID),
+        RecordKey::new(&manifest.allowed_modal_keys[0]),
+    );
+    let insp_out = insp_core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport: (820.0, 560.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert!(
+        insp_out.diagnostics.is_empty(),
+        "widget inspector diagnostics: {:?}",
+        insp_out.diagnostics
+    );
+    assert_eq!(validate(&insp_out.ir), Ok(()));
+    assert!(balanced(&insp_out.ir));
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(&insp_out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .expect("widget inspector GpuFrameCompiler");
+    assert!(!compiled.frame.instances.is_empty());
 }
