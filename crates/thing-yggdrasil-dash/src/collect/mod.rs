@@ -7,6 +7,7 @@
 pub mod anubis;
 pub mod cultcache;
 pub mod demo;
+pub mod face;
 pub mod http;
 pub mod nginx;
 pub mod systemd;
@@ -22,9 +23,10 @@ use chrono::Utc;
 
 use crate::collect::anubis::{AnubisTracker, AnubisWindowSummaries};
 use crate::collect::cultcache::{
-    CultCacheReadout, IncidentDetail, MindTraceEntry, read_cultcache_snapshots,
+    CultCacheReadout, IncidentDetail, MindTraceEntry, read_cultcache_snapshots_at,
 };
 use crate::collect::demo::DemoGenerator;
+use crate::collect::face::{FaceActivityData, FaceActivityTracker, FacePollResult, FaceSnapshot};
 use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
 use crate::collect::nginx::{GeoIpLookup, NginxTailer, WindowSummaries};
 use crate::collect::systemd::{
@@ -76,10 +78,13 @@ pub struct TelemetrySource {
     pub incidents: Vec<IncidentDetail>,
     pub mind_headline: String,
     pub heartbeat_summary: String,
+    pub heartbeat_status: String,
+    pub heartbeat_observed_at_s: Option<i64>,
     pub qdrant_summary: String,
     pub mind_traces: Vec<MindTraceEntry>,
     pub mind_launches: Vec<String>,
     pub mind_units: Vec<StatusRow>,
+    pub face_data: FaceActivityData,
     pub hostname: String,
     pub host_headline: String,
     pub host_status: String,
@@ -257,13 +262,24 @@ impl TelemetrySource {
         };
 
         // --- 4. Face & Mind Activity ---
+        let face_snap = self.face_data.project_window(
+            window,
+            self.observed_at_s,
+            &self.mind_units,
+            &self.failed_units,
+        );
         let mind_proj = build_mind_projection(
+            window,
+            self.observed_at_s,
+            &face_snap,
             &self.mind_traces,
             &self.mind_launches,
             &self.mind_units,
             &self.failed_units,
             &self.mind_headline,
             &self.heartbeat_summary,
+            &self.heartbeat_status,
+            self.heartbeat_observed_at_s,
             &self.qdrant_summary,
         );
 
@@ -653,13 +669,19 @@ fn normalize_game_service_row(row: &StatusRow) -> StatusRow {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_mind_projection(
+    window: TimeWindow,
+    now_s: i64,
+    face: &FaceSnapshot,
     traces: &[MindTraceEntry],
     launches: &[String],
     units: &[StatusRow],
     failed_units: &[StatusRow],
     headline: &str,
     heartbeat_summary: &str,
+    heartbeat_status: &str,
+    heartbeat_observed_at_s: Option<i64>,
     qdrant_summary: &str,
 ) -> MindWidget {
     let mut trace_map: HashMap<&str, &MindTraceEntry> = HashMap::new();
@@ -687,8 +709,13 @@ fn build_mind_projection(
     let huginn_up = huginn_units.iter().filter(|u| u.status == "active").count();
     let huginn_kpi = format!("{}/{} up", huginn_up, huginn_units.len());
 
-    // Build ordered list of Mind names (canonical 8 + any extras seen in heartbeat traces or failed units).
+    // Build ordered list of Mind names (canonical 8 + any extras seen in live faces, traces, or failed units).
     let mut ordered_names: Vec<String> = CANONICAL_MINDS.iter().map(|s| (*s).to_string()).collect();
+    for slug in &face.ordered_slugs {
+        if !ordered_names.iter().any(|n| n == slug) {
+            ordered_names.push(slug.clone());
+        }
+    }
     for t in traces {
         if !ordered_names.iter().any(|n| n == &t.instance) {
             ordered_names.push(t.instance.clone());
@@ -700,6 +727,15 @@ fn build_mind_projection(
         }
     }
 
+    let has_live_faces = face.has_live_faces();
+    let max_face_turns = face
+        .minds
+        .values()
+        .map(|m| m.turns_in_window)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+
     let mut busy_count = 0usize;
     let mut released_count = 0usize;
     let mut urgency_series = Vec::with_capacity(ordered_names.len());
@@ -707,9 +743,26 @@ fn build_mind_projection(
 
     for name in &ordered_names {
         let failed_unit = failed_by_mind.get(name.as_str());
+        let face_mind = face.minds.get(name.as_str());
         let trace = trace_map.get(name.as_str()).copied();
 
-        let urgency = trace.map_or(0.0, |t| t.urgency);
+        let urgency = if has_live_faces {
+            if let Some(f) = face_mind {
+                if f.turns_in_window > 0 {
+                    ((f.turns_in_window as f64) / (max_face_turns as f64)).clamp(0.15, 1.0)
+                } else if f.unit_active {
+                    0.08
+                } else {
+                    0.0
+                }
+            } else if let Some(t) = trace {
+                t.urgency
+            } else {
+                0.0
+            }
+        } else {
+            trace.map_or(0.0, |t| t.urgency)
+        };
         urgency_series.push(urgency);
 
         if let Some(t) = trace {
@@ -723,6 +776,77 @@ fn build_mind_projection(
 
         let (state, activity, timing) = if let Some(unit_name) = failed_unit {
             ("FAIL".to_string(), format!("{unit_name} failed"), "ALERT".to_string())
+        } else if let Some(f) = face_mind {
+            let age_str = f
+                .last_turn_at_s
+                .map(|ts| format_compact_duration(now_s.saturating_sub(ts).max(0)))
+                .unwrap_or_else(|| "-".to_string());
+            let ctx_str = f
+                .last_context_tokens
+                .map(|ctx| format!("{}k ctx", (ctx + 500) / 1000));
+            let with_ctx = |detail: String| match &ctx_str {
+                Some(c) => format!("{c} · {detail}"),
+                None => detail,
+            };
+
+            if !f.unit_active {
+                let base = if f.is_mod { "mod stopped" } else { "face stopped" };
+                let act = if f.turns_in_window > 0 {
+                    format!("{base} · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    base.to_string()
+                };
+                ("STOP".to_string(), act, age_str)
+            } else if let Some((err_ts, reason)) = &f.last_error {
+                let err_age = format_compact_duration(now_s.saturating_sub(*err_ts).max(0));
+                ("ERR".to_string(), reason.clone(), err_age)
+            } else if let Some(cap) = f.daily_cap_hit {
+                let act = if f.turns_in_window > 0 {
+                    format!("cap {cap} · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    with_ctx(format!("cap {cap}"))
+                };
+                ("CAP".to_string(), act, age_str)
+            } else if f.is_mod {
+                let act = if f.turns_in_window > 0 {
+                    with_ctx(format!(
+                        "mod · {} {}",
+                        f.turns_in_window,
+                        run_word(f.turns_in_window)
+                    ))
+                } else {
+                    with_ctx("mod idle".to_string())
+                };
+                ("MOD".to_string(), act, age_str)
+            } else if let Some(streak) = f.idle_streak {
+                let cd = f.next_cooldown_s.unwrap_or(0);
+                let act = if f.turns_in_window > 0 {
+                    format!("cd {cd}s · {} {}", f.turns_in_window, run_word(f.turns_in_window))
+                } else {
+                    with_ctx(format!("cd {cd}s (x{streak})"))
+                };
+                ("IDLE".to_string(), act, age_str)
+            } else if f.turns_in_window > 0
+                || f.last_turn_at_s
+                    .is_some_and(|ts| now_s.saturating_sub(ts) <= 300)
+            {
+                let lt = f.last_tools.unwrap_or(0);
+                (
+                    "ACTV".to_string(),
+                    with_ctx(format!(
+                        "{lt}t · {} {}",
+                        f.turns_in_window,
+                        run_word(f.turns_in_window)
+                    )),
+                    age_str,
+                )
+            } else {
+                let act = match &ctx_str {
+                    Some(c) => format!("{c} · face up"),
+                    None => "face up · quiet 24h".to_string(),
+                };
+                ("IDLE".to_string(), act, age_str)
+            }
         } else if let Some(t) = trace {
             let st = if t.busy {
                 "BUSY"
@@ -762,12 +886,32 @@ fn build_mind_projection(
                 .find(|u| u.name == format!("huginn@{name}"))
                 .map(|u| u.status.as_str())
                 .unwrap_or("unknown");
-            let st = match unit_active {
-                "active" => "IDLE".to_string(),
-                "failed" => "FAIL".to_string(),
-                other => compact_status_token(other),
-            };
-            (st, "no heartbeat trace".to_string(), "-".to_string())
+            match unit_active {
+                "active" if has_live_faces => (
+                    "HUG".to_string(),
+                    "huginn up · no face".to_string(),
+                    "-".to_string(),
+                ),
+                "active" => (
+                    "IDLE".to_string(),
+                    "no heartbeat trace".to_string(),
+                    "-".to_string(),
+                ),
+                "failed" => (
+                    "FAIL".to_string(),
+                    format!("huginn@{name} failed"),
+                    "ALERT".to_string(),
+                ),
+                other => (
+                    compact_status_token(other),
+                    if has_live_faces {
+                        "no face · no trace".to_string()
+                    } else {
+                        "no heartbeat trace".to_string()
+                    },
+                    "-".to_string(),
+                ),
+            }
         };
 
         minds.push(MindActivityRow {
@@ -801,30 +945,93 @@ fn build_mind_projection(
     };
 
     let total_minds = ordered_names.len();
-    let busy_kpi = format!("{busy_count}/{total_minds} busy");
-    let released_kpi = format!("{released_count} rel");
-    let launches_kpi = format!("{} runs", launches.len());
+    let (busy_kpi, released_kpi, launches_kpi, projected_hb_summary) = if has_live_faces {
+        let hb_part = match heartbeat_status {
+            "stale" => match heartbeat_observed_at_s {
+                Some(obs) => format!(
+                    "hb stale {}",
+                    format_compact_duration(now_s.saturating_sub(obs).max(0))
+                ),
+                None => "hb stale".to_string(),
+            },
+            "live" => heartbeat_summary.to_string(),
+            "demo" => "hb demo".to_string(),
+            other => format!("hb {}", compact_status_token(other)),
+        };
+        let face_word = if face.active_faces_count == 1 {
+            "face"
+        } else {
+            "faces"
+        };
+        let summary = format!(
+            "{} {face_word} · {} {} ({}) · {hb_part}",
+            face.active_faces_count,
+            face.total_turns_in_window,
+            run_word(face.total_turns_in_window),
+            window.as_str()
+        );
+        (
+            format!("{} live", face.active_faces_count),
+            format!("{} ({})", face.total_turns_in_window, window.as_str()),
+            format!("{} ({})", face.total_tools_in_window, window.as_str()),
+            summary,
+        )
+    } else {
+        (
+            format!("{busy_count}/{total_minds} busy"),
+            format!("{released_count} rel"),
+            format!("{} runs", launches.len()),
+            heartbeat_summary.to_string(),
+        )
+    };
 
-    let recent_launches: Vec<KVRow> = launches
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(idx, raw)| {
-            if let Some((who, run)) = raw.split_once(':') {
+    let recent_launches: Vec<KVRow> = if has_live_faces {
+        face.recent_turns
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(idx, t)| {
+                let age = format_compact_duration(now_s.saturating_sub(t.ts_s).max(0));
+                let value = if t.failed {
+                    format!("err · {age}")
+                } else if t.tools == Some(0) && t.is_mod {
+                    format!("mod · {age}")
+                } else if t.tools == Some(0) {
+                    format!("idle · {age}")
+                } else if let Some(tools) = t.tools {
+                    format!("{tools}t · {age}")
+                } else {
+                    age
+                };
                 KVRow {
-                    key: format!("launch-{idx}-{raw}"),
-                    label: who.to_string(),
-                    value: run.to_string(),
+                    key: format!("turn-{idx}-{}", t.slug),
+                    label: t.slug.clone(),
+                    value,
                 }
-            } else {
-                KVRow {
-                    key: format!("launch-{idx}-{raw}"),
-                    label: raw.clone(),
-                    value: "launched".to_string(),
+            })
+            .collect()
+    } else {
+        launches
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(idx, raw)| {
+                if let Some((who, run)) = raw.split_once(':') {
+                    KVRow {
+                        key: format!("launch-{idx}-{raw}"),
+                        label: who.to_string(),
+                        value: run.to_string(),
+                    }
+                } else {
+                    KVRow {
+                        key: format!("launch-{idx}-{raw}"),
+                        label: raw.clone(),
+                        value: "launched".to_string(),
+                    }
                 }
-            }
-        })
-        .collect();
+            })
+            .collect()
+    };
 
     // Put failed Mind units first so they are immediately visible inside the 2x2 Systemd Units list.
     let mut projected_units: Vec<StatusRow> = Vec::with_capacity(5);
@@ -861,13 +1068,17 @@ fn build_mind_projection(
         alert_label,
         has_alert,
         qdrant_summary: qdrant_summary.to_string(),
-        heartbeat_summary: heartbeat_summary.to_string(),
+        heartbeat_summary: projected_hb_summary,
         urgency_series,
         minds,
         recent_launches,
         units: projected_units,
         alert_badges,
     }
+}
+
+fn run_word(n: usize) -> &'static str {
+    if n == 1 { "run" } else { "runs" }
 }
 
 fn compact_mind_unit_name(unit: &str) -> String {
@@ -972,6 +1183,8 @@ pub struct LiveCollector {
     http_health: CollectorHealth,
     sys_snap: HostAndUnitsSnapshot,
     sys_health: CollectorHealth,
+    face: FaceActivityTracker,
+    face_health: CollectorHealth,
     cc_snap: CultCacheReadout,
     hb_health: CollectorHealth,
     inc_health: CollectorHealth,
@@ -1002,6 +1215,8 @@ impl LiveCollector {
             http_health: CollectorHealth::default(),
             sys_snap,
             sys_health: CollectorHealth::default(),
+            face: FaceActivityTracker::new(),
+            face_health: CollectorHealth::default(),
             cc_snap: CultCacheReadout::default(),
             hb_health: CollectorHealth::default(),
             inc_health: CollectorHealth::default(),
@@ -1050,7 +1265,11 @@ impl LiveCollector {
             }
             push_bounded(&mut self.load_history, self.sys_snap.load1, 30);
 
-            self.cc_snap = read_cultcache_snapshots(&self.cfg.heartbeat_cc, &self.cfg.incidents_cc);
+            let face_poll = self.face.poll(&self.sys_snap.face_unit_ids, now_s);
+            update_face_health(&mut self.face_health, &face_poll, &self.sys_snap, now_s);
+
+            self.cc_snap =
+                read_cultcache_snapshots_at(&self.cfg.heartbeat_cc, &self.cfg.incidents_cc, now_s);
             update_cultcache_health(
                 &mut self.hb_health,
                 &mut self.inc_health,
@@ -1063,6 +1282,7 @@ impl LiveCollector {
         let (nginx_st, nginx_dt) = self.nginx_health.status(now_s, stale_s, "unreadable");
         let (http_st, http_dt) = self.http_health.status(now_s, stale_s, "unreachable");
         let (sys_st, sys_dt) = self.sys_health.status(now_s, stale_s, &self.sys_snap.status);
+        let (face_st, face_dt) = self.face_health.status(now_s, stale_s, "unreachable");
         let (hb_row, inc_row) = cultcache_status_rows(
             &self.hb_health,
             &self.inc_health,
@@ -1075,9 +1295,10 @@ impl LiveCollector {
         forge_checks.push(self.sys_snap.forge_runner.clone());
 
         let mind_headline = format!(
-            "{}/{} units active · heartbeat {}",
+            "{}/{} units active · {} face units · heartbeat {}",
             self.sys_snap.active_mind_count,
             self.sys_snap.mind_units.len(),
+            self.sys_snap.face_unit_ids.len(),
             self.cc_snap.heartbeat_status
         );
 
@@ -1105,6 +1326,12 @@ impl LiveCollector {
                 name: "systemd-units".to_string(),
                 status: sys_st,
                 detail: sys_dt,
+            },
+            StatusRow {
+                key: "face-journal".to_string(),
+                name: "face-journal".to_string(),
+                status: face_st,
+                detail: face_dt,
             },
             hb_row,
             inc_row,
@@ -1175,10 +1402,13 @@ impl LiveCollector {
             incidents: self.cc_snap.incidents.clone(),
             mind_headline,
             heartbeat_summary: self.cc_snap.heartbeat_summary.clone(),
+            heartbeat_status: self.cc_snap.heartbeat_status.clone(),
+            heartbeat_observed_at_s: self.cc_snap.heartbeat_observed_at_s,
             qdrant_summary: self.http_snap.qdrant_summary.clone(),
             mind_traces: self.cc_snap.traces.clone(),
             mind_launches: self.cc_snap.launches.clone(),
             mind_units: self.sys_snap.mind_units.clone(),
+            face_data: self.face.data(),
             hostname: self.sys_snap.hostname.clone(),
             host_headline: self.sys_snap.headline.clone(),
             host_status: self.sys_snap.status.clone(),
@@ -1255,6 +1485,37 @@ fn update_anubis_health(
     }
 }
 
+fn update_face_health(
+    health: &mut CollectorHealth,
+    poll: &FacePollResult,
+    sys_snap: &HostAndUnitsSnapshot,
+    now_s: i64,
+) {
+    if !poll.supported {
+        health.mark_err("unsupported-os");
+    } else if poll.polled == 0 {
+        if sys_snap.systemctl_ok {
+            health.mark_ok(now_s);
+        } else {
+            health.mark_err("no face units");
+        }
+    } else if poll.ok == poll.polled {
+        health.mark_ok(now_s);
+    } else if poll.ok > 0 {
+        let detail = poll
+            .err
+            .clone()
+            .unwrap_or_else(|| "partial journalctl error".to_string());
+        health.mark_degraded(now_s, format!("{}/{} ok: {detail}", poll.ok, poll.polled));
+    } else {
+        health.mark_err(
+            poll.err
+                .clone()
+                .unwrap_or_else(|| format!("0/{} journalctl ok", poll.polled)),
+        );
+    }
+}
+
 fn update_cultcache_health(
     hb_health: &mut CollectorHealth,
     inc_health: &mut CollectorHealth,
@@ -1263,6 +1524,8 @@ fn update_cultcache_health(
 ) {
     if cc_snap.heartbeat_status == "live" {
         hb_health.mark_ok(now_s);
+    } else if cc_snap.heartbeat_status == "stale" {
+        hb_health.mark_err(cc_snap.heartbeat_summary.clone());
     } else {
         hb_health.mark_err(format!("hb={}", cc_snap.heartbeat_status));
     }
@@ -1280,7 +1543,11 @@ fn cultcache_status_rows(
     now_s: i64,
     stale_s: u64,
 ) -> (StatusRow, StatusRow) {
-    let (hb_st, hb_dt) = hb_health.status(now_s, stale_s, &cc_snap.heartbeat_status);
+    let (hb_st, hb_dt) = if cc_snap.heartbeat_status == "stale" {
+        ("stale".to_string(), cc_snap.heartbeat_summary.clone())
+    } else {
+        hb_health.status(now_s, stale_s, &cc_snap.heartbeat_status)
+    };
     let (inc_st, inc_dt) = inc_health.status(now_s, stale_s, &cc_snap.incidents_status);
     (
         StatusRow {
@@ -1357,12 +1624,17 @@ mod tests {
             detail: "failed · exit-code".to_string(),
         }];
         let widget = build_mind_projection(
+            TimeWindow::M5,
+            1_798_600_000,
+            &FaceSnapshot::default(),
             &traces,
             &["eureka:run:42".to_string()],
             &[],
             &failed,
             "headline",
             "hb",
+            "live",
+            None,
             "qdrant",
         );
         assert!(widget.has_alert);
@@ -1382,7 +1654,20 @@ mod tests {
             status: "failed".to_string(),
             detail: "failed · exit-code".to_string(),
         }];
-        let widget = build_mind_projection(&[], &[], &[], &failed, "headline", "hb", "qdrant");
+        let widget = build_mind_projection(
+            TimeWindow::M5,
+            1_798_600_000,
+            &FaceSnapshot::default(),
+            &[],
+            &[],
+            &[],
+            &failed,
+            "headline",
+            "hb",
+            "live",
+            None,
+            "qdrant",
+        );
         assert!(widget.has_alert);
         assert!(widget.alert_label.contains("mind-face@sentinel"));
         assert!(widget.alert_badges.iter().any(|b| b.text == "1 ALERT"));
@@ -1489,12 +1774,17 @@ mod tests {
             },
         ];
         let widget = build_mind_projection(
+            TimeWindow::M5,
+            1_798_600_000,
+            &FaceSnapshot::default(),
             &traces,
             &["eureka".to_string()],
             &units,
             &[],
             "headline",
             "tempo 120s · 1/8 busy · 8 rel · 1 run",
+            "live",
+            None,
             "Qdrant: 9 collections (green)",
         );
 
@@ -1511,6 +1801,245 @@ mod tests {
         assert_eq!(row("weksa").timing, "3d");
         assert_eq!(row("aqua").timing, "no turns");
         assert!(widget.urgency_series.iter().filter(|&&v| v > 0.0).count() == 4);
+    }
+
+    #[test]
+    fn stale_heartbeat_cc_records_stale_collector_and_projects_live_faces_by_window() {
+        let now_s = 1_798_600_000_i64;
+        let stale_obs = now_s - 28 * 86_400;
+
+        // Even after a prior live poll, transitioning to stale immediately surfaces status == "stale".
+        let mut hb_health = CollectorHealth::default();
+        let mut inc_health = CollectorHealth::default();
+        hb_health.mark_ok(now_s - 5);
+        let stale_cc = CultCacheReadout {
+            heartbeat_summary: "heartbeat.cc stale (28d ago)".to_string(),
+            heartbeat_status: "stale".to_string(),
+            heartbeat_observed_at_s: Some(stale_obs),
+            incidents_summary: "incidents.cc: 0 envelopes".to_string(),
+            incidents_status: "live".to_string(),
+            ..CultCacheReadout::default()
+        };
+        update_cultcache_health(&mut hb_health, &mut inc_health, &stale_cc, now_s);
+        let (hb_row, _inc_row) =
+            cultcache_status_rows(&hb_health, &inc_health, &stale_cc, now_s, 30);
+        assert_eq!(hb_row.status, "stale");
+        assert!(hb_row.detail.contains("28d ago"));
+
+        // Live Face telemetry with stale heartbeat.cc (empty traces!) projects ACTV/IDLE/MOD/HUG/FAIL.
+        let mut tracker = FaceActivityTracker::new();
+        tracker.ingest_lines_for_unit(
+            "mind-face@nibu.service",
+            &[
+                serde_json::json!({
+                    "_SYSTEMD_UNIT": "mind-face@nibu.service",
+                    "__REALTIME_TIMESTAMP": format!("{}000000", now_s - 4_200),
+                    "__CURSOR": "n0",
+                    "MESSAGE": "mind-face: turn ok context=40000 input=500 cache_read=35000 output=100 tools=4",
+                })
+                .to_string(),
+                serde_json::json!({
+                    "_SYSTEMD_UNIT": "mind-face@nibu.service",
+                    "__REALTIME_TIMESTAMP": format!("{}000000", now_s - 22),
+                    "__CURSOR": "n1",
+                    "MESSAGE": "mind-face: turn ok context=57189 input=2669 cache_read=53857 output=663 tools=15",
+                })
+                .to_string(),
+            ]
+            .join("\n"),
+            now_s,
+        );
+        tracker.ingest_lines_for_unit(
+            "mind-face@eureka.service",
+            &[
+                serde_json::json!({
+                    "_SYSTEMD_UNIT": "mind-face@eureka.service",
+                    "__REALTIME_TIMESTAMP": format!("{}000000", now_s - 180),
+                    "__CURSOR": "e1",
+                    "MESSAGE": "mind-face: turn ok context=42000 input=300 cache_read=39000 output=80 tools=0",
+                })
+                .to_string(),
+                serde_json::json!({
+                    "_SYSTEMD_UNIT": "mind-face@eureka.service",
+                    "__REALTIME_TIMESTAMP": format!("{}000000", now_s - 180),
+                    "__CURSOR": "e2",
+                    "MESSAGE": "mind-face: continuous idle turn (tools=0) idle_streak=5 next_cooldown=300s",
+                })
+                .to_string(),
+            ]
+            .join("\n"),
+            now_s,
+        );
+        tracker.ingest_lines_for_unit(
+            "mind-mod@void.service",
+            &serde_json::json!({
+                "_SYSTEMD_UNIT": "mind-mod@void.service",
+                "__REALTIME_TIMESTAMP": format!("{}000000", now_s - 3_600),
+                "__CURSOR": "v1",
+                "MESSAGE": "mind-face: turn ok context=18000 input=200 cache_read=16000 output=50 tools=0",
+            })
+            .to_string(),
+            now_s,
+        );
+
+        let units = vec![
+            StatusRow {
+                key: "mind-face@eureka".to_string(),
+                name: "mind-face@eureka".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@weksa".to_string(),
+                name: "mind-face@weksa".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "huginn@libby".to_string(),
+                name: "huginn@libby".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+        ];
+
+        let face_5m = tracker
+            .data()
+            .project_window(TimeWindow::M5, now_s, &units, &[]);
+        let widget_5m = build_mind_projection(
+            TimeWindow::M5,
+            now_s,
+            &face_5m,
+            &[],
+            &[],
+            &units,
+            &[],
+            "headline",
+            "heartbeat.cc stale (28d ago)",
+            "stale",
+            Some(stale_obs),
+            "Qdrant: 9 collections (green)",
+        );
+        assert_eq!(widget_5m.busy_kpi, "4 live");
+        assert_eq!(widget_5m.released_kpi, "2 (5m)");
+        assert_eq!(widget_5m.launches_kpi, "15 (5m)");
+        assert!(widget_5m.heartbeat_summary.contains("4 faces · 2 runs (5m) · hb stale 28d"));
+
+        let row = |name: &str| widget_5m.minds.iter().find(|m| m.name == name).unwrap();
+        assert_eq!(row("nibu").state, "ACTV");
+        assert_eq!(row("nibu").activity, "57k ctx · 15t · 1 run");
+        assert_eq!(row("nibu").timing, "22s");
+        assert_eq!(row("eureka").state, "IDLE");
+        assert_eq!(row("eureka").activity, "cd 300s · 1 run");
+        assert_eq!(row("eureka").timing, "3m");
+        assert_eq!(row("weksa").state, "IDLE");
+        assert_eq!(row("weksa").activity, "face up · quiet 24h");
+        assert_eq!(row("void").state, "MOD");
+        assert_eq!(row("void").activity, "18k ctx · mod idle");
+        assert_eq!(row("libby").state, "HUG");
+        assert_eq!(row("libby").activity, "huginn up · no face");
+
+        assert_eq!(widget_5m.recent_launches.len(), 3);
+        assert_eq!(widget_5m.recent_launches[0].label, "nibu");
+        assert_eq!(widget_5m.recent_launches[0].value, "15t · 22s");
+        assert_eq!(widget_5m.recent_launches[1].label, "eureka");
+        assert_eq!(widget_5m.recent_launches[1].value, "idle · 3m");
+        assert_eq!(widget_5m.recent_launches[2].label, "void");
+        assert_eq!(widget_5m.recent_launches[2].value, "mod · 1h");
+
+        // Switching to 1h and 24h immediately updates turn/tool counts!
+        let face_1h = tracker
+            .data()
+            .project_window(TimeWindow::H1, now_s, &units, &[]);
+        let widget_1h = build_mind_projection(
+            TimeWindow::H1,
+            now_s,
+            &face_1h,
+            &[],
+            &[],
+            &units,
+            &[],
+            "headline",
+            "heartbeat.cc stale (28d ago)",
+            "stale",
+            Some(stale_obs),
+            "Qdrant: 9 collections (green)",
+        );
+        assert_eq!(widget_1h.released_kpi, "3 (1h)");
+        assert_eq!(widget_1h.launches_kpi, "15 (1h)");
+
+        let face_24h = tracker
+            .data()
+            .project_window(TimeWindow::H24, now_s, &units, &[]);
+        let widget_24h = build_mind_projection(
+            TimeWindow::H24,
+            now_s,
+            &face_24h,
+            &[],
+            &[],
+            &units,
+            &[],
+            "headline",
+            "heartbeat.cc stale (28d ago)",
+            "stale",
+            Some(stale_obs),
+            "Qdrant: 9 collections (green)",
+        );
+        assert_eq!(widget_24h.released_kpi, "4 (24h)");
+        assert_eq!(widget_24h.launches_kpi, "19 (24h)");
+
+        // Stopped (inactive/dead) Face & Mod units with 24h events MUST project as STOP, never ACTV/IDLE!
+        let stopped_units = vec![
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+        ];
+        let stopped_snap = tracker
+            .data()
+            .project_window(TimeWindow::M5, now_s, &stopped_units, &[]);
+        let stopped_widget = build_mind_projection(
+            TimeWindow::M5,
+            now_s,
+            &stopped_snap,
+            &[],
+            &[],
+            &stopped_units,
+            &[],
+            "headline",
+            "heartbeat.cc stale (28d ago)",
+            "stale",
+            Some(stale_obs),
+            "Qdrant: 9 collections (green)",
+        );
+        let stopped_nibu = stopped_widget.minds.iter().find(|m| m.name == "nibu").unwrap();
+        assert_eq!(stopped_nibu.state, "STOP");
+        assert_eq!(stopped_nibu.activity, "face stopped · 1 run");
+        assert_eq!(stopped_nibu.timing, "22s");
+        let stopped_void = stopped_widget.minds.iter().find(|m| m.name == "void").unwrap();
+        assert_eq!(stopped_void.state, "STOP");
+        assert_eq!(stopped_void.activity, "mod stopped");
+        assert_eq!(stopped_void.timing, "1h");
     }
 
     #[test]

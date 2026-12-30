@@ -1821,9 +1821,9 @@ fn build_traffic_body(
 
 fn build_mind_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<MindWidget>) {
     kpi_strip(ui, |ui| {
-        kpi_tile(ui, "BUSY", state.field(MindWidget::BUSY_KPI));
-        kpi_tile(ui, "RELEASED", state.field(MindWidget::RELEASED_KPI));
-        kpi_tile(ui, "LAUNCHES", state.field(MindWidget::LAUNCHES_KPI));
+        kpi_tile(ui, "FACES", state.field(MindWidget::BUSY_KPI));
+        kpi_tile(ui, "TURNS", state.field(MindWidget::RELEASED_KPI));
+        kpi_tile(ui, "TOOLS", state.field(MindWidget::LAUNCHES_KPI));
         kpi_tile(ui, "HUGINN", state.field(MindWidget::HUGINN_KPI));
     });
 
@@ -1916,7 +1916,7 @@ fn build_mind_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<MindWidget>) {
             );
         });
         weighted_pane(ui, 1.0, |ui| {
-            tight_kv_section(ui, "Recent Launches", state, MindWidget::RECENT_LAUNCHES);
+            tight_kv_section(ui, "Recent Turns", state, MindWidget::RECENT_LAUNCHES);
             tight_status_section(ui, "Systemd Units", state, MindWidget::UNITS, slate());
         });
     });

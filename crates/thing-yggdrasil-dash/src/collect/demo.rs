@@ -4,6 +4,7 @@
 //! hitting `gamecult.org/blog/sleeping-colossus` and `erycina.org/aetheria`) alongside scraper
 //! bots crawling Forgejo commits, active per-Mind heartbeat traces, game lobbies, and host gauges.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use chrono::{DateTime, Utc};
 use crate::collect::TelemetrySource;
 use crate::collect::anubis::{AnubisWindowSummaries, AnubisWindowSummary};
 use crate::collect::cultcache::{IncidentDetail, MindTraceEntry, format_relative_age};
+use crate::collect::face::{FaceActivityData, FaceEvent, FaceEventKind};
 use crate::collect::http::format_capacity_bar;
 use crate::collect::nginx::{
     ForgeKind, ParsedAccess, TrafficRings, WindowSummaries, classify_forge_repo, is_bot_ua,
@@ -343,7 +345,13 @@ impl DemoGenerator {
                 key: "systemd".to_string(),
                 name: "systemd-units".to_string(),
                 status: "demo".to_string(),
-                detail: "14/15 active · 1 failed".to_string(),
+                detail: "15/16 active · 1 failed".to_string(),
+            },
+            StatusRow {
+                key: "face-journal".to_string(),
+                name: "face-journal".to_string(),
+                status: "demo".to_string(),
+                detail: "4 units synthetic".to_string(),
             },
             StatusRow {
                 key: "heartbeat-cc".to_string(),
@@ -406,6 +414,8 @@ impl DemoGenerator {
             },
         };
 
+        let face_data = build_demo_face_data(now_s, self.tick);
+
         TelemetrySource {
             mode_label: "DEMO".to_string(),
             observed_at_s: now_s,
@@ -426,12 +436,15 @@ impl DemoGenerator {
             incidents_summary: "incidents.cc: 2 envelopes (idunn.operator_incident.v1=2)".to_string(),
             incidents_count: incidents.len(),
             incidents,
-            mind_headline: "2/8 busy · 8/8 Huginn · 1 unit alert".to_string(),
+            mind_headline: "4 faces live · 8/8 Huginn · 1 unit alert".to_string(),
             heartbeat_summary,
+            heartbeat_status: "demo".to_string(),
+            heartbeat_observed_at_s: Some(now_s),
             qdrant_summary: "Qdrant: 5 collections (green)".to_string(),
             mind_traces,
             mind_launches,
             mind_units,
+            face_data,
             hostname: "yggdrasil".to_string(),
             host_headline,
             host_status: "degraded".to_string(),
@@ -550,6 +563,74 @@ impl DemoGenerator {
             self.forge_raw_rings.record(&ev);
         }
     }
+}
+
+fn build_demo_face_data(now_s: i64, tick: u64) -> FaceActivityData {
+    let mut units = BTreeMap::new();
+    let tick_s = (tick % 20) as i64;
+    let extra_tools = (tick % 7) as u32;
+    let seq = std::cell::Cell::new(0u64);
+    let next_seq = || {
+        let next = seq.get() + 1;
+        seq.set(next);
+        next
+    };
+
+    let turn_ok = |ts_s: i64, ctx: u64, tools: u32| {
+        FaceEvent::synthetic(
+            ts_s,
+            next_seq(),
+            FaceEventKind::TurnOk {
+                context_tokens: ctx,
+                input_tokens: 1_800,
+                cache_read_tokens: ctx.saturating_sub(2_400),
+                output_tokens: 420,
+                tools,
+            },
+        )
+    };
+
+    units.insert(
+        "mind-face@nibu.service".to_string(),
+        vec![
+            turn_ok(now_s - 7_200, 31_000, 6),
+            turn_ok(now_s - 1_500, 44_000, 9),
+            turn_ok(now_s - 180, 51_200, 11),
+            turn_ok(now_s - (22 + tick_s), 57_189, 15 + extra_tools),
+        ],
+    );
+    units.insert(
+        "mind-face@eureka.service".to_string(),
+        vec![
+            turn_ok(now_s - 3_100, 48_000, 8),
+            turn_ok(now_s - 140, 62_400, 12),
+            turn_ok(now_s - 45, 64_100, 4 + (extra_tools / 2)),
+        ],
+    );
+    units.insert(
+        "mind-face@weksa.service".to_string(),
+        vec![
+            turn_ok(now_s - 2_400, 29_500, 5),
+            turn_ok(now_s - 195, 34_800, 0),
+            FaceEvent::synthetic(
+                now_s - 195,
+                next_seq(),
+                FaceEventKind::IdleBackoff {
+                    idle_streak: 4,
+                    next_cooldown_s: 300,
+                },
+            ),
+        ],
+    );
+    units.insert(
+        "mind-mod@void.service".to_string(),
+        vec![
+            turn_ok(now_s - 14_400, 18_200, 2),
+            turn_ok(now_s - 3_600, 19_400, 0),
+        ],
+    );
+
+    FaceActivityData { units }
 }
 
 fn demo_forge_passed_event(ts_s: i64, seed: u64) -> ParsedAccess {

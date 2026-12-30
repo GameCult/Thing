@@ -4,7 +4,8 @@
 
 use crate::model::StatusRow;
 
-pub const MIND_AND_FACE_UNITS: [&str; 14] = [
+pub const MIND_AND_FACE_UNITS: [&str; 15] = [
+    "mind-face@eureka",
     "mind-face@nibu",
     "mind-face@weksa",
     "mind-mod@void",
@@ -20,6 +21,14 @@ pub const MIND_AND_FACE_UNITS: [&str; 14] = [
     "huginn@nibu",
     "huginn@void",
 ];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedUnit {
+    pub id: String,
+    pub load: String,
+    pub active: String,
+    pub sub: String,
+}
 
 pub const FORGE_RUNNER_UNIT: &str = "forgejo-eureka-runner";
 pub const MAX_FAILED_UNITS_SHOW: usize = 24;
@@ -48,6 +57,7 @@ pub struct HostAndUnitsSnapshot {
     pub failed_units: Vec<StatusRow>,
     pub failed_unit_details: Vec<FailedUnitDetail>,
     pub mind_units: Vec<StatusRow>,
+    pub face_unit_ids: Vec<String>,
     pub forge_runner: StatusRow,
     pub active_mind_count: usize,
     pub systemctl_ok: bool,
@@ -93,6 +103,7 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
             failed_units: Vec::new(),
             failed_unit_details: Vec::new(),
             mind_units,
+            face_unit_ids: Vec::new(),
             forge_runner: StatusRow {
                 key: FORGE_RUNNER_UNIT.to_string(),
                 name: FORGE_RUNNER_UNIT.to_string(),
@@ -108,10 +119,43 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
 
 #[cfg(target_os = "linux")]
 const MAX_SUBPROCESS_STDOUT_BYTES: u64 = 256 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_SUBPROCESS_STDERR_BYTES: usize = 4 * 1024;
 
 #[cfg(target_os = "linux")]
 fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, String> {
-    use std::io::Read;
+    run_bounded_with_cap(program, args, timeout_ms, MAX_SUBPROCESS_STDOUT_BYTES)
+}
+
+#[cfg(target_os = "linux")]
+fn drain_pipe_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
+    let mut reader = pipe;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+                // Keep draining past `cap` so the child never hits SIGPIPE.
+            }
+        }
+    }
+    buf
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_bounded_with_cap(
+    program: &str,
+    args: &[&str],
+    timeout_ms: u64,
+    max_stdout_bytes: u64,
+) -> Result<String, String> {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -120,36 +164,66 @@ fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{program} spawn failed: {e}"))?;
 
     let stdout_pipe = child.stdout.take();
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
-    let reader_handle = std::thread::Builder::new()
-        .name("ygg-run-bounded".to_string())
+    let stderr_pipe = child.stderr.take();
+    let stdout_cap = usize::try_from(max_stdout_bytes).unwrap_or(usize::MAX);
+    let (tx_out, rx_out) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (tx_err, rx_err) = mpsc::sync_channel::<Vec<u8>>(1);
+
+    let out_handle = std::thread::Builder::new()
+        .name("ygg-run-bounded-out".to_string())
         .spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(out) = stdout_pipe {
-                let _ = out.take(MAX_SUBPROCESS_STDOUT_BYTES).read_to_end(&mut buf);
-            }
-            let _ = tx.send(buf);
+            let buf = stdout_pipe
+                .map(|p| drain_pipe_capped(p, stdout_cap))
+                .unwrap_or_default();
+            let _ = tx_out.send(buf);
         })
         .map_err(|e| {
             let _ = child.kill();
             let _ = child.wait();
-            format!("{program} reader spawn failed: {e}")
+            format!("{program} stdout reader spawn failed: {e}")
         })?;
+
+    let err_handle = match std::thread::Builder::new()
+        .name("ygg-run-bounded-err".to_string())
+        .spawn(move || {
+            let buf = stderr_pipe
+                .map(|p| drain_pipe_capped(p, MAX_SUBPROCESS_STDERR_BYTES))
+                .unwrap_or_default();
+            let _ = tx_err.send(buf);
+        })
+    {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                let _ = out_handle.join();
+            }
+            return Err(format!("{program} stderr reader spawn failed: {e}"));
+        }
+    };
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let bytes = match rx.recv_timeout(Duration::from_millis(250)) {
+                let bytes = match rx_out.recv_timeout(Duration::from_millis(250)) {
                     Ok(b) => {
-                        let _ = reader_handle.join();
+                        let _ = out_handle.join();
+                        b
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let err_bytes = match rx_err.recv_timeout(Duration::from_millis(250)) {
+                    Ok(b) => {
+                        let _ = err_handle.join();
                         b
                     }
                     Err(_) => Vec::new(),
@@ -157,14 +231,21 @@ fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
                 if status.success() {
                     return Ok(String::from_utf8_lossy(&bytes).into_owned());
                 }
-                return Err(format!("{program} exited {status}"));
+                let err_text = String::from_utf8_lossy(&err_bytes).trim().to_string();
+                if err_text.is_empty() {
+                    return Err(format!("{program} exited {status}"));
+                }
+                return Err(format!("{program} exited {status}: {err_text}"));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
-                        let _ = reader_handle.join();
+                    if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                        let _ = out_handle.join();
+                    }
+                    if rx_err.recv_timeout(Duration::from_millis(100)).is_ok() {
+                        let _ = err_handle.join();
                     }
                     return Err(format!("{program} timed out"));
                 }
@@ -173,8 +254,11 @@ fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
-                    let _ = reader_handle.join();
+                if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    let _ = out_handle.join();
+                }
+                if rx_err.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    let _ = err_handle.join();
                 }
                 return Err(format!("{program} wait error: {e}"));
             }
@@ -244,14 +328,10 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         Err(err) => (std::collections::HashMap::new(), false, Some(err)),
     };
 
-    let mut active_mind_count = 0usize;
-    let mind_units: Vec<StatusRow> = MIND_AND_FACE_UNITS
+    let mut mind_units: Vec<StatusRow> = MIND_AND_FACE_UNITS
         .iter()
         .map(|&unit| {
             if let Some((active, sub)) = lookup_unit(&unit_states, unit) {
-                if active == "active" {
-                    active_mind_count += 1;
-                }
                 StatusRow {
                     key: unit.to_string(),
                     name: unit.to_string(),
@@ -274,6 +354,26 @@ fn collect_linux() -> HostAndUnitsSnapshot {
             }
         })
         .collect();
+
+    let listed_faces = run_bounded(
+        "systemctl",
+        &[
+            "list-units",
+            "--all",
+            "--no-legend",
+            "--no-pager",
+            "--plain",
+            "--full",
+            "mind-face@*.service",
+            "mind-mod@*.service",
+        ],
+        2000,
+    )
+    .map(|out| parse_listed_units(&out))
+    .unwrap_or_default();
+
+    let face_unit_ids = merge_discovered_face_units(&mut mind_units, &listed_faces);
+    let active_mind_count = mind_units.iter().filter(|u| u.status == "active").count();
 
     let forge_runner = if let Some((active, sub)) = lookup_unit(&unit_states, FORGE_RUNNER_UNIT) {
         StatusRow {
@@ -359,6 +459,7 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         failed_units,
         failed_unit_details,
         mind_units,
+        face_unit_ids,
         forge_runner,
         active_mind_count,
         systemctl_ok,
@@ -642,6 +743,115 @@ pub fn enrich_failed_units(
     details
 }
 
+/// Parses `systemctl list-units --all --no-legend --no-pager --plain --full mind-face@*.service mind-mod@*.service`
+/// output into `ListedUnit` records.
+pub fn parse_listed_units(stdout: &str) -> Vec<ListedUnit> {
+    let mut out = Vec::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(id_raw) = parts.next() else {
+            continue;
+        };
+        let Some(load) = parts.next() else {
+            continue;
+        };
+        let Some(active) = parts.next() else {
+            continue;
+        };
+        let Some(sub) = parts.next() else {
+            continue;
+        };
+        if !(id_raw.starts_with("mind-face@") || id_raw.starts_with("mind-mod@"))
+            || !id_raw.ends_with(".service")
+        {
+            continue;
+        }
+        out.push(ListedUnit {
+            id: id_raw.to_string(),
+            load: load.to_string(),
+            active: active.to_string(),
+            sub: sub.to_string(),
+        });
+    }
+    out
+}
+
+/// Merges dynamically discovered `mind-face@*` and `mind-mod@*` units into `mind_units`
+/// (deduplicating against static `MIND_AND_FACE_UNITS` with `.service` stripped, keeping
+/// `mind-face@*` / `mind-mod@*` rows first) and returns exact `.service` unit IDs for
+/// loaded/active/failed Face and Mod units.
+pub fn merge_discovered_face_units(
+    mind_units: &mut Vec<StatusRow>,
+    listed: &[ListedUnit],
+) -> Vec<String> {
+    use std::collections::HashSet;
+
+    let is_face_or_mod = |name: &str| {
+        name.starts_with("mind-face@") || name.starts_with("mind-mod@")
+    };
+
+    for item in listed {
+        if item.load == "not-found" && item.active == "inactive" {
+            continue;
+        }
+        let short = item.id.strip_suffix(".service").unwrap_or(&item.id);
+        if let Some(existing) = mind_units.iter_mut().find(|r| r.name == short) {
+            if matches!(existing.status.as_str(), "unknown" | "unreachable") {
+                existing.status = item.active.clone();
+                existing.detail = item.sub.clone();
+            }
+        } else {
+            let insert_idx = mind_units
+                .iter()
+                .rposition(|r| is_face_or_mod(&r.name))
+                .map_or(0, |idx| idx + 1);
+            mind_units.insert(
+                insert_idx,
+                StatusRow {
+                    key: short.to_string(),
+                    name: short.to_string(),
+                    status: item.active.clone(),
+                    detail: item.sub.clone(),
+                },
+            );
+        }
+    }
+
+    let loaded_set: HashSet<&str> = listed
+        .iter()
+        .filter(|u| u.load == "loaded")
+        .map(|u| u.id.strip_suffix(".service").unwrap_or(&u.id))
+        .collect();
+
+    let mut seen_ids = HashSet::new();
+    let mut face_unit_ids = Vec::new();
+    for row in mind_units.iter() {
+        if !is_face_or_mod(&row.name) {
+            continue;
+        }
+        let is_present = loaded_set.contains(row.name.as_str())
+            || matches!(
+                row.status.as_str(),
+                "active" | "failed" | "activating" | "reloading" | "deactivating"
+            );
+        if is_present {
+            let exact = if row.name.ends_with(".service") {
+                row.name.clone()
+            } else {
+                format!("{}.service", row.name)
+            };
+            if seen_ids.insert(exact.clone()) {
+                face_unit_ids.push(exact);
+            }
+        }
+    }
+    face_unit_ids
+}
+
 /// Parses `systemctl list-units --failed --no-legend --no-pager --plain` output.
 pub fn parse_failed_units(stdout: &str) -> Vec<StatusRow> {
     let mut out = Vec::new();
@@ -873,15 +1083,22 @@ StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
         .expect("128 KiB stdout should not deadlock");
         assert_eq!(big.len(), 131_072);
 
-        // Exceeding MAX_SUBPROCESS_STDOUT_BYTES (256 KiB) stays bounded
+        // Exceeding MAX_SUBPROCESS_STDOUT_BYTES (256 KiB) drains cleanly without SIGPIPE and caps stored output
         let capped = run_bounded(
             "sh",
             &["-c", "head -c 300000 /dev/zero | tr '\\0' 'a'"],
             2000,
+        )
+        .expect("exceeding stdout cap must drain cleanly without SIGPIPE");
+        assert_eq!(capped.len(), MAX_SUBPROCESS_STDOUT_BYTES as usize);
+
+        // Non-zero exit includes bounded stderr detail
+        let err_with_stderr = run_bounded("sh", &["-c", "echo 'bad cursor' >&2; exit 2"], 2000)
+            .expect_err("expected exit error");
+        assert!(
+            err_with_stderr.contains("exited") && err_with_stderr.contains("bad cursor"),
+            "expected stderr snippet in error, got {err_with_stderr:?}"
         );
-        if let Ok(s) = capped {
-            assert!(s.len() <= MAX_SUBPROCESS_STDOUT_BYTES as usize);
-        }
 
         // Timeout returns cleanly even if a sleeping grandchild inherits stdout
         let started = std::time::Instant::now();
@@ -892,6 +1109,83 @@ StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
             started.elapsed() < std::time::Duration::from_secs(1),
             "timeout wait hung for {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn parse_listed_units_and_dedup_merges_dynamic_faces_cleanly() {
+        assert!(MIND_AND_FACE_UNITS.contains(&"mind-face@eureka"));
+
+        let listed_out = "\
+mind-face@eureka.service loaded active running Mind Face (eureka)
+mind-face@libby.service  loaded active running Mind Face (libby)
+mind-face@nibu.service   loaded active running Mind Face (nibu)
+mind-face@ghost.service  not-found inactive dead mind-face@ghost.service
+mind-mod@void.service    loaded active running Mind Mod (void)
+some-unrelated.service   loaded active running Unrelated
+";
+        let listed = parse_listed_units(listed_out);
+        assert_eq!(listed.len(), 5);
+        assert_eq!(listed[0].id, "mind-face@eureka.service");
+        assert_eq!(listed[1].id, "mind-face@libby.service");
+        assert_eq!(listed[4].id, "mind-mod@void.service");
+
+        let mut mind_units = vec![
+            StatusRow {
+                key: "mind-face@eureka".to_string(),
+                name: "mind-face@eureka".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@weksa".to_string(),
+                name: "mind-face@weksa".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-heartbeat".to_string(),
+                name: "mind-heartbeat".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+        ];
+
+        let face_unit_ids = merge_discovered_face_units(&mut mind_units, &listed);
+
+        // No duplicates for eureka/nibu/void; ghost (not-found inactive) ignored; libby inserted before heartbeat
+        let names: Vec<&str> = mind_units.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "mind-face@eureka",
+                "mind-face@nibu",
+                "mind-face@weksa",
+                "mind-mod@void",
+                "mind-face@libby",
+                "mind-heartbeat",
+            ]
+        );
+        assert_eq!(
+            face_unit_ids,
+            vec![
+                "mind-face@eureka.service",
+                "mind-face@nibu.service",
+                "mind-mod@void.service",
+                "mind-face@libby.service",
+            ]
         );
     }
 }
