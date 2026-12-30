@@ -46,25 +46,26 @@ public sealed class WsFrameTests
             indexAlias: null);
 
     [Test]
-    public void DocumentTypeAndSchemaNameConstantsMatchCultDocumentAttributes()
+    public void DocumentTypeSchemaNameAndSchemaVersionMatchRustAndCultDocumentAttributes()
     {
-        var cases = new (Type DocType, string DocumentType, string SchemaName, string ExpectedDocType, string ExpectedSchemaName)[]
+        var cases = new (Type DocType, string DocumentType, string SchemaName, string SchemaVersion, string ExpectedDocType, string ExpectedSchemaName, string ExpectedSchemaVersion)[]
         {
-            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, "gamecult.thing.surface", "gamecult.thing.surface.v2"),
-            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, "gamecult.thing.composition", "gamecult.thing.composition.v2"),
-            (typeof(CommandInvocation), CommandInvocation.DocumentType, CommandInvocation.SchemaName, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"),
-            (typeof(CommandResult), CommandResult.DocumentType, CommandResult.SchemaName, "gamecult.thing.command_result", "gamecult.thing.command_result.v1"),
-            (typeof(AssetCatalog), AssetCatalog.DocumentType, AssetCatalog.SchemaName, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"),
+            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, SurfaceDocument.SchemaVersion, "gamecult.thing.surface", "gamecult.thing.surface", "gamecult.thing.surface.v2"),
+            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, CompositionDocument.SchemaVersion, "gamecult.thing.composition", "gamecult.thing.composition", "gamecult.thing.composition.v2"),
+            (typeof(CommandInvocation), CommandInvocation.DocumentType, CommandInvocation.SchemaName, CommandInvocation.SchemaVersion, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1", "gamecult.thing.command_invocation.v1"),
+            (typeof(CommandResult), CommandResult.DocumentType, CommandResult.SchemaName, CommandResult.SchemaVersion, "gamecult.thing.command_result", "gamecult.thing.command_result.v1", "gamecult.thing.command_result.v1"),
+            (typeof(AssetCatalog), AssetCatalog.DocumentType, AssetCatalog.SchemaName, AssetCatalog.SchemaVersion, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1", "gamecult.thing.asset_catalog.v1"),
         };
 
-        foreach (var (docType, docTypeConst, schemaNameConst, expectedDocType, expectedSchemaName) in cases)
+        foreach (var (docType, docTypeConst, schemaNameConst, schemaVersionConst, expectedDocType, expectedSchemaName, expectedSchemaVersion) in cases)
         {
             Assert.That(docTypeConst, Is.EqualTo(expectedDocType), docType.Name);
             Assert.That(schemaNameConst, Is.EqualTo(expectedSchemaName), docType.Name);
+            Assert.That(schemaVersionConst, Is.EqualTo(expectedSchemaVersion), docType.Name);
             var attr = docType.GetCustomAttribute<CultDocumentAttribute>(inherit: false);
             Assert.That(attr, Is.Not.Null, docType.Name);
             Assert.That(attr!.SchemaName, Is.EqualTo(docTypeConst), docType.Name);
-            Assert.That(attr.SchemaVersion, Is.EqualTo(schemaNameConst), docType.Name);
+            Assert.That(attr.SchemaVersion, Is.EqualTo(schemaVersionConst), docType.Name);
         }
     }
 

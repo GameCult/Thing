@@ -24,13 +24,15 @@ public sealed class AssetEntry
     }
 }
 
-[CultDocument(DocumentType, SchemaName)]
+[CultDocument(DocumentType, SchemaVersion)]
 [MessagePackObject]
 public sealed class AssetCatalog
 {
     public const string DocumentType = "gamecult.thing.asset_catalog";
-    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
+    /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>AssetCatalog::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
     public const string SchemaName = "gamecult.thing.asset_catalog.v1";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c>.</summary>
+    public const string SchemaVersion = "gamecult.thing.asset_catalog.v1";
 
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string CatalogId { get; }

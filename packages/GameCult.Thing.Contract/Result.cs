@@ -100,13 +100,15 @@ public sealed class OpenExternalEffect : Effect
 /// state as free text or as an untyped value. <c>Seq</c> counts from 1 per invocation. The copied invocation id is a
 /// convenience: core binds a result to an invocation it issued, so the copy is not provenance.
 /// </summary>
-[CultDocument(DocumentType, SchemaName)]
+[CultDocument(DocumentType, SchemaVersion)]
 [MessagePackObject(AllowPrivate = true)]
 public sealed class CommandResult
 {
     public const string DocumentType = "gamecult.thing.command_result";
-    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
+    /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>CommandResult::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
     public const string SchemaName = "gamecult.thing.command_result.v1";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c>.</summary>
+    public const string SchemaVersion = "gamecult.thing.command_result.v1";
 
     [Key(0)] public string InvocationId { get; }
     [Key(1)] public int Seq { get; }

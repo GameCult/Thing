@@ -147,13 +147,15 @@ public sealed class CapturedInput
     }
 }
 
-[CultDocument(DocumentType, SchemaName)]
+[CultDocument(DocumentType, SchemaVersion)]
 [MessagePackObject]
 public sealed class CommandInvocation
 {
     public const string DocumentType = "gamecult.thing.command_invocation";
-    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
+    /// <summary>Wire schema ID (matching Rust <c>CommandInvocation::SCHEMA_NAME</c>).</summary>
     public const string SchemaName = "gamecult.thing.command_invocation.v1";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c>.</summary>
+    public const string SchemaVersion = "gamecult.thing.command_invocation.v1";
 
     [Key(0)] public string InvocationId { get; }
     [Key(1)] public string SurfaceKey { get; }

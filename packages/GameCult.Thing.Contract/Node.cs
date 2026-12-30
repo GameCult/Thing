@@ -858,13 +858,15 @@ public sealed class ParamDecl
     }
 }
 
-[CultDocument(DocumentType, SchemaName)]
+[CultDocument(DocumentType, SchemaVersion)]
 [MessagePackObject]
 public sealed class SurfaceDocument
 {
     public const string DocumentType = "gamecult.thing.surface";
-    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
-    public const string SchemaName = "gamecult.thing.surface.v2";
+    /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>SurfaceDocument::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
+    public const string SchemaName = "gamecult.thing.surface";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.surface.v2"</c>).</summary>
+    public const string SchemaVersion = "gamecult.thing.surface.v2";
 
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string Label { get; }
@@ -886,13 +888,15 @@ public sealed class SurfaceDocument
     [IgnoreMember] public string RecordKey => ThingKeys.SurfaceKey(ProviderId, Label);
 }
 
-[CultDocument(DocumentType, SchemaName)]
+[CultDocument(DocumentType, SchemaVersion)]
 [MessagePackObject]
 public sealed class CompositionDocument
 {
     public const string DocumentType = "gamecult.thing.composition";
-    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
-    public const string SchemaName = "gamecult.thing.composition.v2";
+    /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>CompositionDocument::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
+    public const string SchemaName = "gamecult.thing.composition";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.composition.v2"</c>).</summary>
+    public const string SchemaVersion = "gamecult.thing.composition.v2";
 
     [Key(0)] public string Publisher { get; }
     [Key(1)] public string Name { get; }
