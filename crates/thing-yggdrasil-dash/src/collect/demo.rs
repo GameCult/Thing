@@ -6,15 +6,19 @@
 
 use std::net::IpAddr;
 
+use chrono::{DateTime, Utc};
+
 use crate::collect::TelemetrySource;
 use crate::collect::anubis::{AnubisWindowSummaries, AnubisWindowSummary};
-use crate::collect::cultcache::MindTraceEntry;
+use crate::collect::cultcache::{IncidentDetail, MindTraceEntry, format_relative_age};
 use crate::collect::http::format_capacity_bar;
 use crate::collect::nginx::{
     ForgeKind, ParsedAccess, TrafficRings, WindowSummaries, classify_forge_repo, is_bot_ua,
     normalize_hit_path,
 };
-use crate::collect::systemd::{FORGE_RUNNER_UNIT, MIND_AND_FACE_UNITS, format_gauge_bar};
+use crate::collect::systemd::{
+    FORGE_RUNNER_UNIT, FailedUnitDetail, MIND_AND_FACE_UNITS, format_gauge_bar,
+};
 use crate::model::{GameServerRow, StatusRow};
 
 pub struct DemoGenerator {
@@ -156,8 +160,44 @@ impl DemoGenerator {
             key: "failed-mind-self@void".to_string(),
             name: "mind-self@void".to_string(),
             status: "failed".to_string(),
-            detail: "failed · exit-code (OOM guard)".to_string(),
+            detail: "exit-code (137) · 2026-12-30 03:18 UTC".to_string(),
         }];
+        let failed_unit_details = vec![FailedUnitDetail {
+            unit: "mind-self@void.service".to_string(),
+            active_state: "failed".to_string(),
+            sub_state: "failed".to_string(),
+            reason: "exit-code (137)".to_string(),
+            changed_at: "2026-12-30 03:18 UTC".to_string(),
+        }];
+
+        let recent_inc_ts = now_s - 720;
+        let recent_inc_at = DateTime::<Utc>::from_timestamp(recent_inc_ts, 0)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_else(|| "2026-12-30 03:22 UTC".to_string());
+        let raven_ts_s = 1_790_810_515_i64;
+        let raven_age = if now_s > raven_ts_s {
+            format_relative_age(raven_ts_s, now_s)
+        } else {
+            "90d ago".to_string()
+        };
+        let incidents = vec![
+            IncidentDetail {
+                key: format!("heartbeat-missed:void:{recent_inc_ts}000"),
+                kind: "heartbeat-missed".to_string(),
+                subject: "void".to_string(),
+                age: "12m ago".to_string(),
+                recorded_at: recent_inc_at,
+                schema: "idunn.operator_incident.v1".to_string(),
+            },
+            IncidentDetail {
+                key: "continuity-exhausted:raven-muninn:1790810515156".to_string(),
+                kind: "continuity-exhausted".to_string(),
+                subject: "raven-muninn".to_string(),
+                age: raven_age,
+                recorded_at: "2026-09-30 23:21 UTC".to_string(),
+                schema: "idunn.operator_incident.v1".to_string(),
+            },
+        ];
 
         let w = (self.tick % 25) as i64;
         let mind_traces = vec![
@@ -383,8 +423,9 @@ impl DemoGenerator {
             player_series: self.player_series.clone(),
             lobbies,
             game_services,
-            incidents_summary: "incidents.cc: 2 envelopes (idunn.incident.v1=2)".to_string(),
-            incidents_count: 2,
+            incidents_summary: "incidents.cc: 2 envelopes (idunn.operator_incident.v1=2)".to_string(),
+            incidents_count: incidents.len(),
+            incidents,
             mind_headline: "2/8 busy · 8/8 Huginn · 1 unit alert".to_string(),
             heartbeat_summary,
             qdrant_summary: "Qdrant: 5 collections (green)".to_string(),
@@ -402,6 +443,7 @@ impl DemoGenerator {
             uptime_kpi,
             load_series: self.load_series.clone(),
             failed_units,
+            failed_unit_details,
             collectors,
         }
     }

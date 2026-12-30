@@ -2,18 +2,31 @@
 //!
 //! Uses `SingleFileMessagePackBackingStore::with_read_only_shared_snapshot` only — never
 //! creates, writes, or exclusively locks `.cc` or sibling `.lock` files. Supports the live
-//! 4-slot `poll_trace.v1` + 9-slot `InstanceTrace` schema (dollar-free) and falls back to
+//! 4-slot `poll_trace.v1` + 9-slot `InstanceTrace` schema (dollar-free), falls back to
 //! the legacy 5-slot/10+-slot shape while explicitly skipping all legacy dollar-denominated
-//! slots (`[1, 2]` on `InstanceTrace`, `[0, 8, 9]` on `initiative.v1`). `incidents.cc`
-//! exposes envelope counts only without projecting free text.
+//! slots (`[1, 2]` on `InstanceTrace`, `[0, 8, 9]` on `initiative.v1`), and decodes ONLY
+//! structured slots `0..=4` of `idunn.operator_incident.v1` without projecting free text.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Cursor;
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
 use cultcache_rs::{CultCacheEnvelope, SingleFileMessagePackBackingStore, check_payload_depth};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+/// Safe structured projection of one `incidents.cc` envelope (`idunn.operator_incident.v1`
+/// slots `0..=4`, or envelope-level metadata for unknown schemas — never free-text payload).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncidentDetail {
+    pub key: String,
+    pub kind: String,
+    pub subject: String,
+    pub age: String,
+    pub recorded_at: String,
+    pub schema: String,
+}
 
 /// Per-Mind decoded telemetry from `heartbeat.cc` (`poll_trace.v1` slot 1).
 /// Strictly excludes dollar-denominated slots `[1, 2]`.
@@ -42,6 +55,7 @@ pub struct CultCacheReadout {
     pub incidents_summary: String,
     pub incidents_status: String,
     pub incidents_count: usize,
+    pub incidents: Vec<IncidentDetail>,
 }
 
 impl Default for CultCacheReadout {
@@ -57,13 +71,23 @@ impl Default for CultCacheReadout {
             incidents_summary: "pending".to_string(),
             incidents_status: "init".to_string(),
             incidents_count: 0,
+            incidents: Vec::new(),
         }
     }
 }
 
 pub fn read_cultcache_snapshots(heartbeat_cc: &Path, incidents_cc: &Path) -> CultCacheReadout {
+    read_cultcache_snapshots_at(heartbeat_cc, incidents_cc, Utc::now().timestamp())
+}
+
+pub fn read_cultcache_snapshots_at(
+    heartbeat_cc: &Path,
+    incidents_cc: &Path,
+    now_s: i64,
+) -> CultCacheReadout {
     let hb = read_heartbeat_cc(heartbeat_cc);
-    let (incidents_summary, incidents_status, incidents_count) = read_incidents_cc(incidents_cc);
+    let (incidents_summary, incidents_status, incidents_count, incidents) =
+        read_incidents_cc_at(incidents_cc, now_s);
     CultCacheReadout {
         heartbeat_summary: hb.summary,
         heartbeat_status: hb.status,
@@ -75,6 +99,7 @@ pub fn read_cultcache_snapshots(heartbeat_cc: &Path, incidents_cc: &Path) -> Cul
         incidents_summary,
         incidents_status,
         incidents_count,
+        incidents,
     }
 }
 
@@ -572,18 +597,145 @@ fn decode_legacy_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
     }
 }
 
-fn read_incidents_cc(path: &Path) -> (String, String, usize) {
+const IDUNN_OPERATOR_INCIDENT_V1: &str = "idunn.operator_incident.v1";
+
+fn read_incidents_cc_at(path: &Path, now_s: i64) -> (String, String, usize, Vec<IncidentDetail>) {
     let store = SingleFileMessagePackBackingStore::new(path);
     match store.with_read_only_shared_snapshot(|envelopes| {
-        Ok((summarize_incidents(&envelopes), envelopes.len()))
+        Ok((
+            summarize_incidents(&envelopes),
+            decode_incidents(&envelopes, now_s),
+            envelopes.len(),
+        ))
     }) {
-        Ok((summary, count)) => (summary, "live".to_string(), count),
+        Ok((summary, incidents, count)) => (summary, "live".to_string(), count, incidents),
         Err(err) => (
             format!("incidents.cc unreadable ({err})"),
             "unreadable".to_string(),
             0,
+            Vec::new(),
         ),
     }
+}
+
+pub fn format_relative_age(ts_s: i64, now_s: i64) -> String {
+    let diff = now_s.saturating_sub(ts_s).max(0);
+    if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3_600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3_600)
+    } else {
+        format!("{}d ago", diff / 86_400)
+    }
+}
+
+fn format_stored_at(stored_at: &str, now_s: i64) -> (String, String, i64) {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(stored_at.trim()) {
+        let utc = dt.with_timezone(&Utc);
+        let ts_s = utc.timestamp();
+        (
+            utc.format("%Y-%m-%d %H:%M UTC").to_string(),
+            format_relative_age(ts_s, now_s),
+            ts_s,
+        )
+    } else {
+        let fallback = if stored_at.trim().is_empty() {
+            "-".to_string()
+        } else {
+            stored_at.trim().to_string()
+        };
+        (fallback, "recorded".to_string(), 0)
+    }
+}
+
+fn decode_incident_envelope(env: &CultCacheEnvelope, now_s: i64) -> (i64, IncidentDetail) {
+    let envelope_schema = env
+        .schema_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(env.r#type.as_str())
+        .to_string();
+
+    let is_operator_incident = env.r#type == IDUNN_OPERATOR_INCIDENT_V1
+        || env.schema_id.as_deref() == Some(IDUNN_OPERATOR_INCIDENT_V1);
+
+    if is_operator_incident {
+        if let Ok(val) = decode_msgval(&env.payload) {
+            if let Some(slots) = val.as_array() {
+                // Strictly decode ONLY structured slots 0..=4; never inspect slots 5+.
+                if slots.len() >= 5 && slots[0].as_str() == Some(IDUNN_OPERATOR_INCIDENT_V1) {
+                    let key = slots[1]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(env.key.as_str())
+                        .to_string();
+                    let kind = slots[2]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let subject = slots[3]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let (recorded_at, age, sort_ts) = match slots[4]
+                        .as_i64()
+                        .and_then(DateTime::<Utc>::from_timestamp_millis)
+                    {
+                        Some(dt) => {
+                            let ts_s = dt.timestamp();
+                            (
+                                dt.format("%Y-%m-%d %H:%M UTC").to_string(),
+                                format_relative_age(ts_s, now_s),
+                                ts_s,
+                            )
+                        }
+                        None => format_stored_at(&env.stored_at, now_s),
+                    };
+                    return (
+                        sort_ts,
+                        IncidentDetail {
+                            key,
+                            kind,
+                            subject,
+                            age,
+                            recorded_at,
+                            schema: IDUNN_OPERATOR_INCIDENT_V1.to_string(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    // Graceful envelope-metadata fallback for any other schema (never reads payload free text).
+    let (recorded_at, age, sort_ts) = format_stored_at(&env.stored_at, now_s);
+    (
+        sort_ts,
+        IncidentDetail {
+            key: env.key.clone(),
+            kind: env.r#type.clone(),
+            subject: env.key.clone(),
+            age,
+            recorded_at,
+            schema: envelope_schema,
+        },
+    )
+}
+
+fn decode_incidents(envelopes: &[CultCacheEnvelope], now_s: i64) -> Vec<IncidentDetail> {
+    let mut rows: Vec<(i64, IncidentDetail)> = envelopes
+        .iter()
+        .map(|env| decode_incident_envelope(env, now_s))
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.key.cmp(&b.1.key)));
+    rows.into_iter().map(|(_, detail)| detail).collect()
 }
 
 fn summarize_incidents(envelopes: &[CultCacheEnvelope]) -> String {
@@ -895,6 +1047,114 @@ mod tests {
         let void = &readout.traces[7];
         assert_eq!(void.fill_reason, "custom status note");
         assert_eq!(void.note, "custom status note");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn idunn_operator_incident_v1_decodes_7_slots_without_leaking_extra_slots() {
+        let dir = temp_dir("incv1");
+        let hb_path = dir.join("missing-hb.cc");
+        let inc_path = dir.join("incidents.cc");
+
+        let ts_ms: u64 = 1_790_810_515_156; // 2026-09-30 23:21:55 UTC
+        let now_s: i64 = 1_798_601_646; // 2026-12-30 03:34:06 UTC (~90d later)
+
+        let payload_7slot = rmp_serde::to_vec(&(
+            "idunn.operator_incident.v1",
+            "continuity-exhausted:raven-muninn:1790810515156",
+            "continuity-exhausted",
+            "raven-muninn",
+            ts_ms,
+            Option::<String>::None,
+            Option::<String>::None,
+        ))
+        .unwrap();
+
+        let payload_extra_secret_slots = rmp_serde::to_vec(&(
+            "idunn.operator_incident.v1",
+            "heartbeat-missed:void:1798515246000",
+            "heartbeat-missed",
+            "void",
+            1_798_515_246_000_u64,
+            "secret-free-text-slot-5-must-not-leak",
+            "secret-free-text-slot-6-must-not-leak",
+        ))
+        .unwrap();
+
+        let unknown_schema_payload =
+            rmp_serde::to_vec(&("private-unknown-schema-secret", 42_i64)).unwrap();
+
+        let mut inc_store = SingleFileMessagePackBackingStore::new(&inc_path);
+        inc_store
+            .push(&CultCacheEnvelope {
+                key: "continuity-exhausted:raven-muninn:1790810515156".to_string(),
+                r#type: "idunn.operator_incident.v1".to_string(),
+                payload: payload_7slot,
+                stored_at: "2026-09-30T23:21:55Z".to_string(),
+                schema_id: Some("idunn.operator_incident.v1".to_string()),
+            })
+            .unwrap();
+        inc_store
+            .push(&CultCacheEnvelope {
+                key: "heartbeat-missed:void:1798515246000".to_string(),
+                r#type: "idunn.operator_incident.v1".to_string(),
+                payload: payload_extra_secret_slots,
+                stored_at: "2026-12-29T03:34:06Z".to_string(),
+                schema_id: Some("idunn.operator_incident.v1".to_string()),
+            })
+            .unwrap();
+        inc_store
+            .push(&CultCacheEnvelope {
+                key: "legacy-key-1".to_string(),
+                r#type: "idunn.legacy_notice.v0".to_string(),
+                payload: unknown_schema_payload,
+                stored_at: "2026-12-28T20:00:00Z".to_string(),
+                schema_id: Some("idunn.legacy_notice.v0".to_string()),
+            })
+            .unwrap();
+
+        let readout = read_cultcache_snapshots_at(&hb_path, &inc_path, now_s);
+        assert_eq!(readout.incidents_status, "live");
+        assert_eq!(readout.incidents_count, 3);
+        assert_eq!(readout.incidents.len(), 3);
+
+        // Sorted newest-first: void (1d ago), legacy (1d ago / 2026-12-28), raven-muninn (90d ago)
+        let void_inc = readout
+            .incidents
+            .iter()
+            .find(|i| i.subject == "void")
+            .unwrap();
+        assert_eq!(void_inc.kind, "heartbeat-missed");
+        assert_eq!(void_inc.age, "1d ago");
+        assert!(void_inc.recorded_at.contains("2026-12-29"));
+        assert_eq!(void_inc.schema, "idunn.operator_incident.v1");
+
+        let raven = readout
+            .incidents
+            .iter()
+            .find(|i| i.subject == "raven-muninn")
+            .unwrap();
+        assert_eq!(raven.key, "continuity-exhausted:raven-muninn:1790810515156");
+        assert_eq!(raven.kind, "continuity-exhausted");
+        assert_eq!(raven.age, "90d ago");
+        assert!(raven.recorded_at.contains("2026-09-30"));
+        assert_eq!(raven.schema, "idunn.operator_incident.v1");
+
+        let legacy = readout
+            .incidents
+            .iter()
+            .find(|i| i.key == "legacy-key-1")
+            .unwrap();
+        assert_eq!(legacy.kind, "idunn.legacy_notice.v0");
+        assert_eq!(legacy.subject, "legacy-key-1");
+        assert!(legacy.recorded_at.contains("2026-12-28"));
+        assert_eq!(legacy.schema, "idunn.legacy_notice.v0");
+
+        let debug_dump = format!("{readout:?}");
+        assert!(!debug_dump.contains("secret-free-text-slot-5-must-not-leak"));
+        assert!(!debug_dump.contains("secret-free-text-slot-6-must-not-leak"));
+        assert!(!debug_dump.contains("private-unknown-schema-secret"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

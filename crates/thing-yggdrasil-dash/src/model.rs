@@ -14,6 +14,51 @@ pub const KEY_FORGE: &str = "forge";
 pub const KEY_GAMES: &str = "games";
 pub const KEY_MIND: &str = "mind";
 pub const KEY_HOST: &str = "host";
+pub const KEY_INSPECTOR: &str = "yggdrasil:inspector";
+
+/// Active tab inside the System Inspector modal overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum InspectorTab {
+    Alerts,
+    Incidents,
+    Failed,
+}
+
+impl InspectorTab {
+    pub const ALL: [Self; 3] = [Self::Alerts, Self::Incidents, Self::Failed];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Alerts => "alerts",
+            Self::Incidents => "incidents",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Alerts => "Mind & Face Alerts",
+            Self::Incidents => "Idunn Operator Incidents",
+            Self::Failed => "Failed Systemd Units",
+        }
+    }
+
+    pub const fn subtitle(self) -> &'static str {
+        match self {
+            Self::Alerts => "Active Mind unit failures and heartbeat alerts",
+            Self::Incidents => "Structured idunn.operator_incident.v1 entries from incidents.cc",
+            Self::Failed => "Full untruncated systemd unit state, exit reason, and timestamp",
+        }
+    }
+
+    pub const fn empty_message(self) -> &'static str {
+        match self {
+            Self::Alerts => "All clear — no active Mind alerts",
+            Self::Incidents => "All clear — no active operator incidents",
+            Self::Failed => "All clear — no failed systemd units",
+        }
+    }
+}
 
 /// Closed dashboard time-window selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -303,6 +348,21 @@ pub struct HiddenWidgetRow {
     pub title: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, CultSlots, ThingFields)]
+#[thing(no_inspect)]
+pub struct InspectorItemRow {
+    #[cultcache(key = 0)]
+    pub key: String,
+    #[cultcache(key = 1)]
+    pub badge: String,
+    #[cultcache(key = 2)]
+    pub subject: String,
+    #[cultcache(key = 3)]
+    pub detail: String,
+    #[cultcache(key = 4)]
+    pub age: String,
+}
+
 // ---------------------------------------------------------------------------
 // 7 DatabaseEntry + ThingFields provider state schemas (TYPE == SCHEMA_NAME)
 // ---------------------------------------------------------------------------
@@ -543,7 +603,31 @@ pub struct HostWidget {
     pub failed_badges: Vec<BadgeRow>,
 }
 
-/// Complete typed snapshot published to the 7 state records.
+#[derive(Clone, Debug, PartialEq, Eq, DatabaseEntry, ThingFields)]
+#[cultcache(type = "yggdrasil.dash.inspector.v1", schema = "yggdrasil.dash.inspector.v1")]
+#[thing(no_inspect)]
+pub struct InspectorState {
+    #[cultcache(key = 0)]
+    pub active_tab: String,
+    #[cultcache(key = 1)]
+    pub title: String,
+    #[cultcache(key = 2)]
+    pub subtitle: String,
+    #[cultcache(key = 3)]
+    pub empty_message: String,
+    #[cultcache(key = 4)]
+    pub has_rows: bool,
+    #[cultcache(key = 5)]
+    pub alerts_count: u64,
+    #[cultcache(key = 6)]
+    pub incidents_count: u64,
+    #[cultcache(key = 7)]
+    pub failed_count: u64,
+    #[cultcache(key = 8)]
+    pub rows: Vec<InspectorItemRow>,
+}
+
+/// Complete typed snapshot published to the 8 state records.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DashboardSnapshot {
     pub meta: DashboardMeta,
@@ -553,6 +637,7 @@ pub struct DashboardSnapshot {
     pub games: GamesWidget,
     pub mind: MindWidget,
     pub host: HostWidget,
+    pub inspector: InspectorState,
 }
 
 #[cfg(test)]

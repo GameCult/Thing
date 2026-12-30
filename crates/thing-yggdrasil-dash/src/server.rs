@@ -723,7 +723,7 @@ mod tests {
     }
 
     fn drain_initial_snapshot(ws: &mut WebSocket<TcpStream>) {
-        for i in 0..16 {
+        for i in 0..18 {
             let msg = ws.read().unwrap_or_else(|e| panic!("snapshot frame {i}: {e}"));
             assert!(matches!(msg, Message::Binary(_)), "expected binary snapshot frame {i}");
         }

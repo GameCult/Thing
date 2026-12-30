@@ -15,6 +15,7 @@ use thing_contract::{
     CommandId, CommandInvocation, CommandRef, DatabaseEntry, Node, NodeId, ProviderId, RecordKey,
     RecordPayload, SchemaId, TextSource, Version, wire,
 };
+use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
 use thing_core::render::{PathOp, RenderOp, TextRunRef, balanced, validate};
@@ -29,8 +30,8 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_yggdrasil_dash::PROVIDER_ID;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
-use thing_yggdrasil_dash::collect::systemd::FORGE_RUNNER_UNIT;
-use thing_yggdrasil_dash::model::WidgetId;
+use thing_yggdrasil_dash::collect::systemd::{FORGE_RUNNER_UNIT, FailedUnitDetail};
+use thing_yggdrasil_dash::model::{InspectorTab, WidgetId};
 use thing_yggdrasil_dash::provider::DashboardProvider;
 
 static UBUNTU_SANS: &[u8] = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
@@ -1328,8 +1329,49 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
             &bound,
             &laid,
             &visible_runs,
+            WidgetId::Mind,
+            "1 ALERT \u{203A}",
+            8.0,
+            "canonical-mind-alert-pill",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Games,
+            "2 INCIDENTS \u{203A}",
+            8.0,
+            "canonical-games-incidents-pill",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
+            WidgetId::Games,
+            "2 idunn incidents (inspect)",
+            8.0,
+            "canonical-games-incidents-summary",
+        );
+        let text_extents = collect_text_run_extents(&out);
+        assert_card_text_unclipped_horizontally(
+            doc_root,
+            &bound,
+            &laid,
+            &text_extents,
+            WidgetId::Games,
+            "2 idunn incidents (inspect)",
+            vp,
+            "canonical-games-incidents-summary-unclipped",
+        );
+        assert_card_text_visible(
+            doc_root,
+            &bound,
+            &laid,
+            &visible_runs,
             WidgetId::Host,
-            "1 FAILED",
+            "1 FAILED \u{203A}",
             8.0,
             "canonical-host-failed-badge",
         );
@@ -1889,4 +1931,454 @@ fn e2e_hbgpu_forge_filtered_and_raw_toggle_single_line_zero_overlap() {
             "forge-high-vol-anubis",
         );
     }
+}
+
+fn assert_overlay_frame_clean(
+    provider: &DashboardProvider,
+    vp: (f32, f32),
+    expected_texts: &[&str],
+    label: &str,
+) -> (
+    thing_core::layout::LaidTree,
+    thing_core::FrameOutput,
+    thing_core::layout::Rect,
+) {
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.overlay"),
+        Box::new(new_hb_measure()),
+    );
+    let mut store = RecordStore::new();
+    let mut ids = SeqIds::new();
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let limits = thing_core::resolve::Limits::default();
+    let resolution = thing_core::resolve::resolve(provider.surface_document(), &store, &limits);
+    let resolved = resolution.tree.expect("resolve overlay surface");
+    let mut binder = thing_core::bind::Binder::new(limits);
+    let mut ledger = thing_core::port::Ledger::new();
+    binder.bind(resolved, &mut store, &mut ledger);
+    let bound = binder.tree(&provider.surface_key()).expect("bound").clone();
+    let mut layout_measure = new_hb_measure();
+    let laid = thing_core::layout::layout(
+        &bound,
+        &thing_core::layout::LayoutFrame {
+            viewport: vp,
+            scale: 1.0,
+            metrics: Metrics::Pixels,
+        },
+        &mut layout_measure,
+    )
+    .expect("layout overlay");
+
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport: vp,
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert!(
+        out.diagnostics.is_empty(),
+        "{label} ({vp:?}) diagnostics: {:?}",
+        out.diagnostics
+    );
+    assert_eq!(validate(&out.ir), Ok(()), "{label} ({vp:?}) invalid RenderIr");
+    assert!(balanced(&out.ir), "{label} ({vp:?}) unbalanced clips");
+
+    // Compile through GpuFrameCompiler to prove zero path/atlas/glyph errors.
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(&out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .unwrap_or_else(|e| panic!("{label} ({vp:?}): GpuFrameCompiler failed: {e}"));
+    assert!(!compiled.frame.instances.is_empty());
+
+    // Locate the modal backdrop scrim FillRect emitted when OverlayNode(modal=true) starts painting.
+    let scrim_idx = out
+        .ir
+        .ops
+        .iter()
+        .position(|op| match op {
+            RenderOp::FillRect { rect, radii, .. } => {
+                (rect.x - 0.0).abs() < 0.5
+                    && (rect.y - 0.0).abs() < 0.5
+                    && (rect.w - vp.0).abs() < 0.5
+                    && (rect.h - vp.1).abs() < 0.5
+                    && *radii == thing_core::render::CornerRadii::ZERO
+            }
+            _ => false,
+        })
+        .unwrap_or_else(|| panic!("{label} ({vp:?}): missing modal scrim FillRect"));
+
+    // Only inspect ops emitted at/after the modal scrim (the overlay layer!).
+    let mut overlay_dialog_rect = None;
+    let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
+    let mut overlay_runs: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for op in &out.ir.ops[scrim_idx..] {
+        match op {
+            RenderOp::ClipPush { rect, .. } => push_clipped_rect(&mut clip_stack, *rect),
+            RenderOp::ClipPop => {
+                clip_stack.pop();
+            }
+            RenderOp::StrokeRect { rect, radii, .. } => {
+                if (radii.tl - 14.0).abs() < 0.1 && rect.w >= 500.0 && rect.h >= 240.0 {
+                    overlay_dialog_rect = Some(*rect);
+                }
+            }
+            RenderOp::Text { origin, run, .. } => {
+                let (width, font_size) = match *run {
+                    TextRunRef::Glyphs { size, glyphs, .. } => {
+                        let gs = out.ir.glyphs(glyphs).unwrap_or(&[]);
+                        for g in gs {
+                            assert_ne!(
+                                g.id, 0,
+                                "{label} ({vp:?}): missing glyph (.notdef id=0) in overlay"
+                            );
+                        }
+                        let w = gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
+                        (w, size)
+                    }
+                    TextRunRef::Cells { text, .. } => {
+                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
+                        (ct.chars().count() as f32 * 8.0, 12.0)
+                    }
+                };
+                let mut x0 = origin.0;
+                let mut x1 = origin.0 + width.max(4.0);
+                let y0 = origin.1;
+                let y1 = origin.1 + font_size;
+                if let Some(active_clip) = clip_stack.last() {
+                    if active_clip.w <= 0.0
+                        || active_clip.h <= 0.0
+                        || x1 <= active_clip.x
+                        || x0 >= active_clip.x + active_clip.w
+                        || y1 <= active_clip.y
+                        || y0 >= active_clip.y + active_clip.h
+                    {
+                        continue;
+                    }
+                    x0 = x0.max(active_clip.x);
+                    x1 = x1.min(active_clip.x + active_clip.w);
+                    if x1 <= x0 + 0.5 {
+                        continue;
+                    }
+                }
+                overlay_runs.push((x0, x1, y0, font_size));
+            }
+            _ => {}
+        }
+    }
+
+    let dialog = overlay_dialog_rect
+        .unwrap_or_else(|| panic!("{label} ({vp:?}): missing centered 14px-radius dialog StrokeRect"));
+    assert!(
+        dialog.x > 40.0
+            && dialog.y > 40.0
+            && dialog.x + dialog.w < vp.0 - 40.0
+            && dialog.y + dialog.h < vp.1 - 40.0,
+        "{label} ({vp:?}): overlay dialog {dialog:?} not centered inside viewport"
+    );
+
+    // Zero text overlap inside the overlay dialog!
+    overlay_runs.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.total_cmp(&b.0)));
+    for i in 0..overlay_runs.len() {
+        for j in (i + 1)..overlay_runs.len() {
+            let (ax0, ax1, ay, asize) = overlay_runs[i];
+            let (bx0, bx1, by, bsize) = overlay_runs[j];
+            let overlap_x = ax0 < bx1 - 0.5 && bx0 < ax1 - 0.5;
+            let min_sep = asize.min(bsize) * 0.85;
+            if overlap_x {
+                assert!(
+                    by >= ay + min_sep,
+                    "{label} ({vp:?}): overlay text overlap runA=({ax0:.1}..{ax1:.1}, y={ay:.1}) vs runB=({bx0:.1}..{bx1:.1}, y={by:.1})"
+                );
+            }
+        }
+    }
+
+    // Verify expected strings are laid inside the overlay dialog and unclipped.
+    for expected in expected_texts {
+        let mut candidate_ids = Vec::new();
+        if let Some(id) = find_literal_id(&provider.surface_document().root, expected) {
+            candidate_ids.push(id);
+        }
+        for (nid, field, val) in bound.sites() {
+            if field == thing_core::bind::Field::Content
+                && matches!(val, thing_core::bind::Bound::Text(s) if s.contains(expected))
+            {
+                candidate_ids.push(nid.clone());
+            }
+        }
+        let any_laid = laid.nodes.iter().any(|n| {
+            candidate_ids.contains(&n.id)
+                && n.rect.w >= 8.0
+                && n.rect.h >= 8.0
+                && n.rect.x >= dialog.x - 0.5
+                && n.rect.x + n.rect.w <= dialog.x + dialog.w + 0.5
+                && n.rect.y >= dialog.y - 0.5
+                && n.rect.y + n.rect.h <= dialog.y + dialog.h + 0.5
+        });
+        assert!(
+            any_laid,
+            "{label} ({vp:?}): expected overlay text {expected:?} missing or clipped outside {dialog:?}"
+        );
+    }
+
+    (laid, out, dialog)
+}
+
+#[test]
+fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
+    let mut demo = DemoGenerator::new();
+    let mut provider = DashboardProvider::new(demo.next_source(1_798_601_646)).unwrap();
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new(Metrics::Pixels, "renderer.e2e.inspector"),
+        Box::new(new_hb_measure()),
+    );
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    // 1. Click "1 ALERT ›" on Mind card -> opens Alerts tab.
+    let cmd_alerts = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Mind.title(),
+        "1 ALERT \u{203A}",
+    )
+    .expect("1 ALERT pill");
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_alerts, vec![], 1);
+    assert_eq!(provider.active_inspector(), Some(InspectorTab::Alerts));
+
+    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+        assert_overlay_frame_clean(
+            &provider,
+            vp,
+            &[
+                "System Inspector",
+                "Mind & Face Alerts",
+                "Alerts (1)",
+                "Incidents (2)",
+                "Failed (1)",
+                "Close",
+                "void",
+                "mind-self@void.service",
+                "exit-code (137)",
+            ],
+            "overlay-alerts",
+        );
+    }
+
+    // 2. Switch to Incidents tab -> verifies decoded idunn.operator_incident.v1 fields.
+    let cmd_inc_tab = find_button_cmd(&provider.surface_document().root, "Incidents (2)").unwrap();
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_inc_tab, vec![], 2);
+    assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
+
+    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+        assert_overlay_frame_clean(
+            &provider,
+            vp,
+            &[
+                "Idunn Operator Incidents",
+                "raven-muninn",
+                "continuity-exhausted",
+                "2026-09-30",
+                "90d ago",
+                "heartbeat-missed",
+            ],
+            "overlay-incidents",
+        );
+    }
+
+    // 3. Switch to Failed tab -> verifies full untruncated unit Id, reason, timestamp.
+    let cmd_failed_tab = find_button_cmd(&provider.surface_document().root, "Failed (1)").unwrap();
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_failed_tab, vec![], 3);
+    assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
+
+    for vp in [(1280.0_f32, 760.0_f32), (1600.0_f32, 900.0_f32), (1920.0_f32, 1080.0_f32)] {
+        assert_overlay_frame_clean(
+            &provider,
+            vp,
+            &[
+                "Failed Systemd Units",
+                "mind-self@void.service",
+                "exit-code (137)",
+                "2026-12-30 03:18 UTC",
+            ],
+            "overlay-failed",
+        );
+    }
+
+    // 4. Test real Escape-to-close through Core::frame -> provider.handle_invocation_frame!
+    core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport: (1280.0, 760.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    let esc_out = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_100),
+            viewport: (1280.0, 760.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key {
+                key: Key::Escape,
+                modifiers: Modifiers::default(),
+                repeat: false,
+            }],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    assert_eq!(esc_out.outbound.len(), 1, "Escape must emit Overlay dismiss invocation");
+    let (_, esc_payload) = wire::encode_invocation(&esc_out.outbound[0]).unwrap();
+    let ws_esc = ws::encode(&Frame::CommandInvocation {
+        provider_id: PROVIDER_ID.to_string(),
+        payload: esc_payload,
+    })
+    .unwrap();
+    let d_esc = provider.handle_invocation_frame(&ws_esc).unwrap();
+    apply_ws_frame(&mut store, &mut core, &d_esc.reply);
+    for b in &d_esc.broadcasts {
+        apply_ws_frame(&mut store, &mut core, b);
+    }
+    assert_eq!(provider.active_inspector(), None);
+
+    // 5. Re-open via Host "1 FAILED ›" pill and test scrim click dismissal at (20, 20).
+    let cmd_host_failed = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Host.title(),
+        "1 FAILED \u{203A}",
+    )
+    .expect("1 FAILED pill");
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_host_failed, vec![], 4);
+    assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
+
+    core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_200),
+            viewport: (1280.0, 760.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    let scrim_out = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_300),
+            viewport: (1280.0, 760.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown {
+                    at: (20.0, 20.0),
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::default(),
+                },
+                InputEvent::PointerUp {
+                    at: (20.0, 20.0),
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    assert_eq!(scrim_out.outbound.len(), 1, "Scrim click must emit Overlay dismiss invocation");
+    let (_, scrim_payload) = wire::encode_invocation(&scrim_out.outbound[0]).unwrap();
+    let ws_scrim = ws::encode(&Frame::CommandInvocation {
+        provider_id: PROVIDER_ID.to_string(),
+        payload: scrim_payload,
+    })
+    .unwrap();
+    let d_scrim = provider.handle_invocation_frame(&ws_scrim).unwrap();
+    apply_ws_frame(&mut store, &mut core, &d_scrim.reply);
+    for b in &d_scrim.broadcasts {
+        apply_ws_frame(&mut store, &mut core, b);
+    }
+    assert_eq!(provider.active_inspector(), None);
+
+    // 6. Verify 0-row empty state ("All clear — no active items") and 20-item scroll overflow!
+    let mut empty_src = demo.next_source(1_798_601_650);
+    empty_src.incidents.clear();
+    empty_src.incidents_count = 0;
+    for bytes in provider.apply_source(empty_src).unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+    let cmd_alerts_again = find_card_button_cmd(
+        &provider.surface_document().root,
+        WidgetId::Mind.title(),
+        "1 ALERT \u{203A}",
+    )
+    .unwrap();
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_alerts_again, vec![], 5);
+    let cmd_inc_zero = find_button_cmd(&provider.surface_document().root, "Incidents (0)").unwrap();
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_inc_zero, vec![], 6);
+    assert_overlay_frame_clean(
+        &provider,
+        (1280.0, 760.0),
+        &["All clear \u{2014} no active items"],
+        "overlay-empty-state",
+    );
+
+    // 20 failed units -> verify vertical scroll activates cleanly inside the overlay.
+    let mut many_src = demo.next_source(1_798_601_660);
+    many_src.failed_unit_details = (0..20)
+        .map(|i| FailedUnitDetail {
+            unit: format!("huginn-worker-{i:02}.service"),
+            active_state: "failed".to_string(),
+            sub_state: "failed".to_string(),
+            reason: format!("exit-code ({})", (i % 3) + 1),
+            changed_at: "2026-12-30 03:18 UTC".to_string(),
+        })
+        .collect();
+    for bytes in provider.apply_source(many_src).unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+    let cmd_failed_20 = find_button_cmd(&provider.surface_document().root, "Failed (20)").unwrap();
+    invoke_cmd(&mut provider, &mut store, &mut core, cmd_failed_20, vec![], 7);
+    let (laid_20, _, _) = assert_overlay_frame_clean(
+        &provider,
+        (1280.0, 760.0),
+        &["huginn-worker-00.service"],
+        "overlay-20-items-scroll",
+    );
+    let overlay_max_scroll = laid_20
+        .nodes
+        .iter()
+        .filter_map(|n| n.max_scroll.map(|m| m.1))
+        .fold(0.0_f32, f32::max);
+    assert!(
+        overlay_max_scroll > 0.0,
+        "expected vertical max_scroll > 0 when 20 failed units exceed modal height"
+    );
 }

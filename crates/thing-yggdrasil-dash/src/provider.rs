@@ -15,8 +15,9 @@ use crate::PROVIDER_ID;
 use crate::collect::TelemetrySource;
 use crate::model::{
     DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget, GamesWidget, HostWidget,
-    KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState,
-    MindWidget, OriginsWidget, TimeWindow, TrafficWidget,
+    InspectorState, InspectorTab, KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_INSPECTOR, KEY_META,
+    KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, LayoutState, MindWidget, OriginsWidget, TimeWindow,
+    TrafficWidget,
 };
 use crate::surface::{DashCtx, SurfaceVectorState, build_surface};
 
@@ -40,11 +41,16 @@ impl DashboardProvider {
         let layout = LayoutState::default();
         let ctx = DashCtx::new(TimeWindow::M5, layout.clone());
         let version = Version::new(1)?;
-        let initial_snap =
-            initial_source.project(TimeWindow::M5, &layout, ForgeFilterMode::Filtered);
+        let initial_snap = initial_source.project(
+            TimeWindow::M5,
+            &layout,
+            ForgeFilterMode::Filtered,
+            InspectorTab::Alerts,
+        );
         let last_vector_state = SurfaceVectorState::from_snapshot(
             TimeWindow::M5,
             ForgeFilterMode::Filtered,
+            None,
             &initial_snap,
         );
         let surface = build_surface(version, &layout, &last_vector_state);
@@ -69,6 +75,10 @@ impl DashboardProvider {
         self.ctx.forge_filter
     }
 
+    pub fn active_inspector(&self) -> Option<InspectorTab> {
+        self.ctx.active_inspector
+    }
+
     pub fn layout(&self) -> &LayoutState {
         &self.ctx.layout
     }
@@ -86,15 +96,19 @@ impl DashboardProvider {
     }
 
     pub fn snapshot(&self) -> DashboardSnapshot {
-        self.source
-            .project(self.ctx.window, &self.ctx.layout, self.ctx.forge_filter)
+        self.source.project(
+            self.ctx.window,
+            &self.ctx.layout,
+            self.ctx.forge_filter,
+            self.ctx.active_inspector.unwrap_or(InspectorTab::Alerts),
+        )
     }
 
     /// Emits the full initial WebSocket handshake stream:
-    /// `0x01 SchemaCatalog` (x7) -> `0x02 AdmitContract (SurfaceDocument)` ->
-    /// `0x03 AdmitState` (x7) -> `0x05 MountSurface`.
+    /// `0x01 SchemaCatalog` (x8) -> `0x02 AdmitContract (SurfaceDocument)` ->
+    /// `0x03 AdmitState` (x8) -> `0x05 MountSurface`.
     pub fn snapshot_frames(&self) -> Result<Vec<Vec<u8>>> {
-        let mut out = Vec::with_capacity(16);
+        let mut out = Vec::with_capacity(18);
 
         for (schema_name, members) in all_schema_catalogs() {
             let bytes = ws::encode(&Frame::SchemaCatalog {
@@ -129,8 +143,12 @@ impl DashboardProvider {
     pub fn apply_source(&mut self, source: TelemetrySource) -> Result<Vec<Vec<u8>>> {
         self.source = source;
         let snap = self.snapshot();
-        let next_vec =
-            SurfaceVectorState::from_snapshot(self.ctx.window, self.ctx.forge_filter, &snap);
+        let next_vec = SurfaceVectorState::from_snapshot(
+            self.ctx.window,
+            self.ctx.forge_filter,
+            self.ctx.active_inspector,
+            &snap,
+        );
         let mut frames = Vec::new();
         if next_vec != self.last_vector_state {
             self.last_vector_state = next_vec;
@@ -186,10 +204,18 @@ impl DashboardProvider {
         let reply = encode_result_contract_frame(&result)?;
 
         let mut broadcasts = Vec::new();
-        if self.ctx.needs_rebuild || self.ctx.window_changed || self.ctx.forge_filter_changed {
+        if self.ctx.needs_rebuild
+            || self.ctx.window_changed
+            || self.ctx.forge_filter_changed
+            || self.ctx.inspector_changed
+        {
             let snap = self.snapshot();
-            let next_vec =
-                SurfaceVectorState::from_snapshot(self.ctx.window, self.ctx.forge_filter, &snap);
+            let next_vec = SurfaceVectorState::from_snapshot(
+                self.ctx.window,
+                self.ctx.forge_filter,
+                self.ctx.active_inspector,
+                &snap,
+            );
             if self.ctx.needs_rebuild || next_vec != self.last_vector_state {
                 self.last_vector_state = next_vec;
                 let next_ver = Version::new(self.surface.version().get() + 1)?;
@@ -254,7 +280,7 @@ fn encode_result_contract_frame(res: &CommandResult) -> Result<Vec<u8>> {
     })?)
 }
 
-fn all_schema_catalogs() -> [(&'static str, Vec<cultcache_rs::SchemaCatalogMember>); 7] {
+fn all_schema_catalogs() -> [(&'static str, Vec<cultcache_rs::SchemaCatalogMember>); 8] {
     [
         (DashboardMeta::SCHEMA_NAME, wire::schema_members::<DashboardMeta>()),
         (TrafficWidget::SCHEMA_NAME, wire::schema_members::<TrafficWidget>()),
@@ -263,10 +289,11 @@ fn all_schema_catalogs() -> [(&'static str, Vec<cultcache_rs::SchemaCatalogMembe
         (GamesWidget::SCHEMA_NAME, wire::schema_members::<GamesWidget>()),
         (MindWidget::SCHEMA_NAME, wire::schema_members::<MindWidget>()),
         (HostWidget::SCHEMA_NAME, wire::schema_members::<HostWidget>()),
+        (InspectorState::SCHEMA_NAME, wire::schema_members::<InspectorState>()),
     ]
 }
 
-fn encode_snapshot_records(snap: &DashboardSnapshot) -> Result<[(&'static str, &'static str, Vec<u8>); 7]> {
+fn encode_snapshot_records(snap: &DashboardSnapshot) -> Result<[(&'static str, &'static str, Vec<u8>); 8]> {
     let (_, meta_bytes) = wire::encode_state(KEY_META, &snap.meta)?;
     let (_, traffic_bytes) = wire::encode_state(KEY_TRAFFIC, &snap.traffic)?;
     let (_, origins_bytes) = wire::encode_state(KEY_ORIGINS, &snap.origins)?;
@@ -274,6 +301,7 @@ fn encode_snapshot_records(snap: &DashboardSnapshot) -> Result<[(&'static str, &
     let (_, games_bytes) = wire::encode_state(KEY_GAMES, &snap.games)?;
     let (_, mind_bytes) = wire::encode_state(KEY_MIND, &snap.mind)?;
     let (_, host_bytes) = wire::encode_state(KEY_HOST, &snap.host)?;
+    let (_, inspector_bytes) = wire::encode_state(KEY_INSPECTOR, &snap.inspector)?;
     Ok([
         (DashboardMeta::SCHEMA_NAME, KEY_META, meta_bytes),
         (TrafficWidget::SCHEMA_NAME, KEY_TRAFFIC, traffic_bytes),
@@ -282,6 +310,7 @@ fn encode_snapshot_records(snap: &DashboardSnapshot) -> Result<[(&'static str, &
         (GamesWidget::SCHEMA_NAME, KEY_GAMES, games_bytes),
         (MindWidget::SCHEMA_NAME, KEY_MIND, mind_bytes),
         (HostWidget::SCHEMA_NAME, KEY_HOST, host_bytes),
+        (InspectorState::SCHEMA_NAME, KEY_INSPECTOR, inspector_bytes),
     ])
 }
 
@@ -402,9 +431,9 @@ mod tests {
         assert_eq!(provider.version().get(), 1);
         assert_eq!(provider.window(), TimeWindow::M5);
 
-        // Initial snapshot emits 7 SchemaCatalog + 1 AdmitContract + 7 AdmitState + 1 MountSurface = 16 frames.
+        // Initial snapshot emits 8 SchemaCatalog + 1 AdmitContract + 8 AdmitState + 1 MountSurface = 18 frames.
         let initial = provider.snapshot_frames().unwrap();
-        assert_eq!(initial.len(), 16);
+        assert_eq!(initial.len(), 18);
 
         // 1) Window switch (5m -> 1h) updates active window + vector sparklines, bumping version cleanly.
         let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
@@ -689,5 +718,78 @@ mod tests {
         assert_eq!(provider.active_forge_filter(), ForgeFilterMode::Filtered);
         assert_eq!(provider.layout_version, layout_v1);
         assert_eq!(provider.snapshot().forge.scraper_pct_kpi, "0%");
+    }
+
+    #[test]
+    fn inspector_open_switch_close_and_layout_version_discipline() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+        assert_eq!(provider.active_inspector(), None);
+        let v1 = provider.version();
+
+        // Mint a pre-open background click at v1 to verify layout_version blocks it after overlay opens.
+        let cmd_1h_v1 = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_1h_v1, vec![]);
+
+        // 1) Click Incidents pill -> opens overlay on Incidents tab and bumps layout_version.
+        let cmd_inc = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Games.title(),
+            "2 INCIDENTS \u{203A}",
+        )
+        .expect("2 INCIDENTS pill");
+        let ws_inc = make_ws_cmd(&provider.surface_key(), v1, cmd_inc, vec![]);
+        let d_open = provider.handle_invocation_frame(&ws_inc).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_open.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version.get(), 2);
+        assert_eq!(provider.snapshot().inspector.active_tab, "incidents");
+        assert_eq!(provider.snapshot().inspector.rows.len(), 2);
+        assert!(
+            provider
+                .snapshot()
+                .inspector
+                .rows
+                .iter()
+                .any(|r| r.subject == "raven-muninn" && r.detail.contains("continuity-exhausted"))
+        );
+
+        // Pre-open click minted at v1 must now fail as stale.
+        let d_stale = provider.handle_invocation_frame(&ws_1h_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_stale.reply).outcome(),
+            Outcome::Failed(_)
+        ));
+
+        // 2) SwitchInspectorTab -> updates state & tab highlight WITHOUT bumping layout_version.
+        let v2 = provider.version();
+        let cmd_failed_tab =
+            find_button_cmd(&provider.surface_document().root, "Failed (1)").unwrap();
+        let ws_failed_tab = make_ws_cmd(&provider.surface_key(), v2, cmd_failed_tab, vec![]);
+        let d_switch = provider.handle_invocation_frame(&ws_failed_tab).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_switch.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.layout_version.get(), 2);
+        assert_eq!(provider.snapshot().inspector.rows[0].subject, "mind-self@void.service");
+
+        // 3) CloseInspector -> closes overlay AND bumps layout_version.
+        let cmd_close = find_button_cmd(&provider.surface_document().root, "Close").unwrap();
+        let ws_close = make_ws_cmd(&provider.surface_key(), provider.version(), cmd_close, vec![]);
+        let d_close = provider.handle_invocation_frame(&ws_close).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_close.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.active_inspector(), None);
+        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.layout_version.get(), 4);
     }
 }

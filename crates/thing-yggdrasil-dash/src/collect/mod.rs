@@ -21,15 +21,19 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 
 use crate::collect::anubis::{AnubisTracker, AnubisWindowSummaries};
-use crate::collect::cultcache::{CultCacheReadout, MindTraceEntry, read_cultcache_snapshots};
+use crate::collect::cultcache::{
+    CultCacheReadout, IncidentDetail, MindTraceEntry, read_cultcache_snapshots,
+};
 use crate::collect::demo::DemoGenerator;
 use crate::collect::http::{HttpProbesSnapshot, probe_all_local};
 use crate::collect::nginx::{GeoIpLookup, NginxTailer, WindowSummaries};
-use crate::collect::systemd::{FORGE_RUNNER_UNIT, HostAndUnitsSnapshot, collect_host_and_units};
+use crate::collect::systemd::{
+    FORGE_RUNNER_UNIT, FailedUnitDetail, HostAndUnitsSnapshot, collect_host_and_units,
+};
 use crate::model::{
     BadgeRow, DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget, GameServerRow,
-    GamesWidget, HostWidget, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget,
-    StatusRow, TimeWindow, TrafficWidget, WidgetId,
+    GamesWidget, HostWidget, InspectorItemRow, InspectorState, InspectorTab, KVRow, LayoutState,
+    MindActivityRow, MindWidget, OriginsWidget, StatusRow, TimeWindow, TrafficWidget, WidgetId,
 };
 
 const CANONICAL_MINDS: [&str; 8] = [
@@ -69,6 +73,7 @@ pub struct TelemetrySource {
     pub game_services: Vec<StatusRow>,
     pub incidents_summary: String,
     pub incidents_count: usize,
+    pub incidents: Vec<IncidentDetail>,
     pub mind_headline: String,
     pub heartbeat_summary: String,
     pub qdrant_summary: String,
@@ -86,6 +91,7 @@ pub struct TelemetrySource {
     pub uptime_kpi: String,
     pub load_series: Vec<f64>,
     pub failed_units: Vec<StatusRow>,
+    pub failed_unit_details: Vec<FailedUnitDetail>,
     pub collectors: Vec<StatusRow>,
 }
 
@@ -95,6 +101,7 @@ impl TelemetrySource {
         window: TimeWindow,
         layout: &LayoutState,
         forge_filter: ForgeFilterMode,
+        inspector_tab: InspectorTab,
     ) -> DashboardSnapshot {
         let sum = self.traffic.get(window);
 
@@ -289,6 +296,15 @@ impl TelemetrySource {
         } else {
             Vec::new()
         };
+        let games_incidents_summary = if self.incidents_count == 1 {
+            "1 idunn incident (inspect)".to_string()
+        } else if self.incidents_count > 1 {
+            format!("{} idunn incidents (inspect)", self.incidents_count)
+        } else if self.incidents_summary.contains("unreadable") {
+            self.incidents_summary.clone()
+        } else {
+            "0 incidents".to_string()
+        };
 
         // --- 6. Host & Services ---
         let has_failed_units = !self.failed_units.is_empty();
@@ -326,6 +342,17 @@ impl TelemetrySource {
             layout.visible_count(),
             WidgetId::ALL.len(),
             self.collectors.len()
+        );
+
+        let inspector = build_inspector_projection(
+            inspector_tab,
+            &self.mind_units,
+            &self.failed_units,
+            &self.failed_unit_details,
+            &self.mind_traces,
+            &self.incidents,
+            self.incidents_count,
+            &self.incidents_summary,
         );
 
         DashboardSnapshot {
@@ -401,7 +428,7 @@ impl TelemetrySource {
                 avg_ping_kpi,
                 services_kpi,
                 has_incidents,
-                incidents_summary: self.incidents_summary.clone(),
+                incidents_summary: games_incidents_summary,
                 player_series: self.player_series.clone(),
                 lobbies: self.lobbies.iter().take(2).cloned().collect(),
                 services: self
@@ -430,7 +457,173 @@ impl TelemetrySource {
                 collectors: self.collectors.clone(),
                 failed_badges,
             },
+            inspector,
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_inspector_projection(
+    tab: InspectorTab,
+    mind_units: &[StatusRow],
+    failed_units: &[StatusRow],
+    failed_unit_details: &[FailedUnitDetail],
+    traces: &[MindTraceEntry],
+    incidents: &[IncidentDetail],
+    incidents_count: usize,
+    incidents_summary: &str,
+) -> InspectorState {
+    let find_detail = |unit_name: &str| -> Option<&FailedUnitDetail> {
+        let stripped = unit_name.strip_suffix(".service").unwrap_or(unit_name);
+        failed_unit_details.iter().find(|d| {
+            d.unit == unit_name
+                || d.unit.strip_suffix(".service").unwrap_or(&d.unit) == stripped
+        })
+    };
+
+    // 1. Mind & Face Alerts
+    let mut seen_alert_units: BTreeMap<String, InspectorItemRow> = BTreeMap::new();
+    for u in mind_units.iter().chain(failed_units.iter()) {
+        if u.status != "failed" {
+            continue;
+        }
+        let Some(inst) = extract_mind_instance(&u.name) else {
+            continue;
+        };
+        let detail_opt = find_detail(&u.name);
+        let full_unit = detail_opt
+            .map(|d| d.unit.as_str())
+            .unwrap_or(u.name.as_str());
+        let trace_note = traces
+            .iter()
+            .find(|t| t.instance == inst)
+            .map(|t| t.note.trim())
+            .filter(|n| !n.is_empty());
+
+        let (reason_part, age_part) = if let Some(d) = detail_opt {
+            let r = if let Some(note) = trace_note {
+                if note != u.name && !d.reason.contains(note) {
+                    format!("{} · {note}", d.reason)
+                } else {
+                    d.reason.clone()
+                }
+            } else {
+                d.reason.clone()
+            };
+            (r, d.changed_at.clone())
+        } else {
+            let r = if u.detail.trim().is_empty() {
+                "failed".to_string()
+            } else {
+                u.detail.clone()
+            };
+            (r, "alert".to_string())
+        };
+
+        seen_alert_units
+            .entry(inst.to_string())
+            .or_insert_with(|| InspectorItemRow {
+                key: format!("alert-{inst}-{full_unit}"),
+                badge: "FAIL".to_string(),
+                subject: format!("{inst} · {full_unit}"),
+                detail: reason_part,
+                age: age_part,
+            });
+    }
+    let alert_rows: Vec<InspectorItemRow> = seen_alert_units.into_values().collect();
+
+    // 2. Idunn Operator Incidents
+    let mut incident_rows: Vec<InspectorItemRow> = incidents
+        .iter()
+        .enumerate()
+        .map(|(idx, inc)| {
+            let badge = if inc.schema == "idunn.operator_incident.v1" {
+                "INCIDENT".to_string()
+            } else {
+                "ENVELOPE".to_string()
+            };
+            InspectorItemRow {
+                key: format!("inc-{idx}-{}", inc.key),
+                badge,
+                subject: inc.subject.clone(),
+                detail: format!("{} · {} · {}", inc.kind, inc.recorded_at, inc.schema),
+                age: inc.age.clone(),
+            }
+        })
+        .collect();
+    if incident_rows.is_empty() && incidents_count > 0 {
+        incident_rows.push(InspectorItemRow {
+            key: "inc-summary".to_string(),
+            badge: "INCIDENT".to_string(),
+            subject: format!("{incidents_count} incident(s)"),
+            detail: incidents_summary.to_string(),
+            age: "live".to_string(),
+        });
+    }
+
+    // 3. Failed Systemd Units (full untruncated Id + ActiveState/SubState + Result + Timestamp)
+    let failed_rows: Vec<InspectorItemRow> = if !failed_unit_details.is_empty() {
+        failed_unit_details
+            .iter()
+            .enumerate()
+            .map(|(idx, d)| {
+                let state_desc = if d.sub_state != "unknown" && d.sub_state != d.active_state {
+                    format!("{} ({}) · {}", d.active_state, d.sub_state, d.reason)
+                } else {
+                    d.reason.clone()
+                };
+                let detail = if d.changed_at != "-" {
+                    format!("{state_desc} · {}", d.changed_at)
+                } else {
+                    state_desc
+                };
+                InspectorItemRow {
+                    key: format!("fail-{idx}-{}", d.unit),
+                    badge: d.active_state.to_ascii_uppercase(),
+                    subject: d.unit.clone(),
+                    detail,
+                    age: d.changed_at.clone(),
+                }
+            })
+            .collect()
+    } else {
+        failed_units
+            .iter()
+            .enumerate()
+            .map(|(idx, u)| InspectorItemRow {
+                key: format!("fail-{idx}-{}", u.key),
+                badge: "FAILED".to_string(),
+                subject: u.name.clone(),
+                detail: if u.detail.trim().is_empty() {
+                    "unknown".to_string()
+                } else {
+                    u.detail.clone()
+                },
+                age: "-".to_string(),
+            })
+            .collect()
+    };
+
+    let alerts_count = alert_rows.len() as u64;
+    let inc_count = incidents_count.max(incident_rows.len()) as u64;
+    let failed_count = failed_rows.len() as u64;
+
+    let rows = match tab {
+        InspectorTab::Alerts => alert_rows,
+        InspectorTab::Incidents => incident_rows,
+        InspectorTab::Failed => failed_rows,
+    };
+
+    InspectorState {
+        active_tab: tab.as_str().to_string(),
+        title: tab.title().to_string(),
+        subtitle: tab.subtitle().to_string(),
+        empty_message: tab.empty_message().to_string(),
+        has_rows: !rows.is_empty(),
+        alerts_count,
+        incidents_count: inc_count,
+        failed_count,
+        rows,
     }
 }
 
@@ -980,6 +1173,7 @@ impl LiveCollector {
             game_services: self.http_snap.game_services.clone(),
             incidents_summary: self.cc_snap.incidents_summary.clone(),
             incidents_count: self.cc_snap.incidents_count,
+            incidents: self.cc_snap.incidents.clone(),
             mind_headline,
             heartbeat_summary: self.cc_snap.heartbeat_summary.clone(),
             qdrant_summary: self.http_snap.qdrant_summary.clone(),
@@ -997,6 +1191,7 @@ impl LiveCollector {
             uptime_kpi: self.sys_snap.uptime_kpi.clone(),
             load_series,
             failed_units: self.sys_snap.failed_units.clone(),
+            failed_unit_details: self.sys_snap.failed_unit_details.clone(),
             collectors,
         }
     }

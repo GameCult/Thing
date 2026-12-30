@@ -22,6 +22,16 @@ pub const MIND_AND_FACE_UNITS: [&str; 14] = [
 ];
 
 pub const FORGE_RUNNER_UNIT: &str = "forgejo-eureka-runner";
+pub const MAX_FAILED_UNITS_SHOW: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedUnitDetail {
+    pub unit: String,
+    pub active_state: String,
+    pub sub_state: String,
+    pub reason: String,
+    pub changed_at: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostAndUnitsSnapshot {
@@ -36,6 +46,7 @@ pub struct HostAndUnitsSnapshot {
     pub disk_bar: String,
     pub uptime_kpi: String,
     pub failed_units: Vec<StatusRow>,
+    pub failed_unit_details: Vec<FailedUnitDetail>,
     pub mind_units: Vec<StatusRow>,
     pub forge_runner: StatusRow,
     pub active_mind_count: usize,
@@ -80,6 +91,7 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
             disk_bar: format_gauge_bar(0.0),
             uptime_kpi: "-".to_string(),
             failed_units: Vec::new(),
+            failed_unit_details: Vec::new(),
             mind_units,
             forge_runner: StatusRow {
                 key: FORGE_RUNNER_UNIT.to_string(),
@@ -285,20 +297,53 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         }
     };
 
-    let mut failed_units = run_bounded(
+    let failed_raw = run_bounded(
         "systemctl",
-        &["list-units", "--failed", "--no-legend", "--no-pager", "--plain"],
+        &[
+            "list-units",
+            "--failed",
+            "--no-legend",
+            "--no-pager",
+            "--plain",
+            "--full",
+        ],
         2000,
     )
-    .map(|out| parse_failed_units(&out))
-    .unwrap_or_default();
+    .ok();
+
+    let mut failed_units = failed_raw
+        .as_deref()
+        .map(parse_failed_units)
+        .unwrap_or_default();
+    let mut raw_failed_ids = failed_raw
+        .as_deref()
+        .map(parse_failed_unit_ids)
+        .unwrap_or_default();
 
     let mut seen_failed: HashSet<String> = failed_units.iter().map(|r| r.name.clone()).collect();
     for u in mind_units.iter().chain(std::iter::once(&forge_runner)) {
         if u.status == "failed" && seen_failed.insert(u.name.clone()) {
             failed_units.push(u.clone());
+            raw_failed_ids.push(u.name.clone());
         }
     }
+
+    let show_failed_map = if !raw_failed_ids.is_empty() {
+        let mut args: Vec<&str> = Vec::with_capacity(raw_failed_ids.len().min(MAX_FAILED_UNITS_SHOW) + 4);
+        args.push("show");
+        for id in raw_failed_ids.iter().take(MAX_FAILED_UNITS_SHOW) {
+            args.push(id.as_str());
+        }
+        args.push("--property=Id,ActiveState,SubState,Result,ExecMainStatus,StateChangeTimestamp");
+        args.push("--no-pager");
+        run_bounded("systemctl", &args, 2000)
+            .map(|out| parse_systemctl_show_failed(&out))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let failed_unit_details = enrich_failed_units(&mut failed_units, &raw_failed_ids, &show_failed_map);
 
     HostAndUnitsSnapshot {
         hostname,
@@ -318,6 +363,7 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         disk_bar,
         uptime_kpi,
         failed_units,
+        failed_unit_details,
         mind_units,
         forge_runner,
         active_mind_count,
@@ -405,6 +451,193 @@ pub fn parse_df_pk(stdout: &str) -> Option<(f64, f64, f64)> {
     Some((used_gib, total_gib, pct))
 }
 
+/// Extracts raw unit IDs (capped at `MAX_FAILED_UNITS_SHOW`) from `systemctl list-units --failed`.
+pub fn parse_failed_unit_ids(stdout: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(unit_raw) = trimmed.split_whitespace().next() {
+            out.push(unit_raw.to_string());
+            if out.len() >= MAX_FAILED_UNITS_SHOW {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Parses multi-unit `systemctl show ... --property=Id,ActiveState,SubState,Result,ExecMainStatus,StateChangeTimestamp --no-pager`
+/// output (unit stanzas separated by blank lines).
+pub fn parse_systemctl_show_failed(stdout: &str) -> Vec<FailedUnitDetail> {
+    let mut out = Vec::new();
+    let mut id: Option<String> = None;
+    let mut active: Option<String> = None;
+    let mut sub: Option<String> = None;
+    let mut result: Option<String> = None;
+    let mut exec_status: Option<String> = None;
+    let mut changed_ts: Option<String> = None;
+
+    let flush = |out: &mut Vec<FailedUnitDetail>,
+                 id: &mut Option<String>,
+                 active: &mut Option<String>,
+                 sub: &mut Option<String>,
+                 result: &mut Option<String>,
+                 exec_status: &mut Option<String>,
+                 changed_ts: &mut Option<String>| {
+        if let Some(unit) = id.take() {
+            let active_state = active
+                .take()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "failed".to_string());
+            let sub_state = sub
+                .take()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let res_str = result.take().unwrap_or_default();
+            let status_code = exec_status
+                .take()
+                .and_then(|s| s.parse::<i64>().ok());
+            let reason = format_systemd_failure_reason(&res_str, status_code);
+            let changed_at = trim_systemd_timestamp(changed_ts.take().as_deref().unwrap_or(""));
+            out.push(FailedUnitDetail {
+                unit,
+                active_state,
+                sub_state,
+                reason,
+                changed_at,
+            });
+        } else {
+            *active = None;
+            *sub = None;
+            *result = None;
+            *exec_status = None;
+            *changed_ts = None;
+        }
+    };
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush(
+                &mut out,
+                &mut id,
+                &mut active,
+                &mut sub,
+                &mut result,
+                &mut exec_status,
+                &mut changed_ts,
+            );
+            continue;
+        }
+        if let Some(v) = line.strip_prefix("Id=") {
+            id = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("SubState=") {
+            sub = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("Result=") {
+            result = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
+            exec_status = Some(v.trim().to_string());
+        } else if let Some(v) = line.strip_prefix("StateChangeTimestamp=") {
+            changed_ts = Some(v.trim().to_string());
+        }
+    }
+    flush(
+        &mut out,
+        &mut id,
+        &mut active,
+        &mut sub,
+        &mut result,
+        &mut exec_status,
+        &mut changed_ts,
+    );
+    out
+}
+
+pub fn format_systemd_failure_reason(result: &str, exec_status: Option<i64>) -> String {
+    let res = result.trim();
+    match (res.is_empty(), exec_status) {
+        (false, Some(code)) if code != 0 => format!("{res} ({code})"),
+        (false, _) => res.to_string(),
+        (true, Some(code)) if code != 0 => format!("status ({code})"),
+        (true, _) => "unknown".to_string(),
+    }
+}
+
+pub fn trim_systemd_timestamp(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "-".to_string();
+    }
+    // Strip leading weekday prefix such as "Wed 2026-12-30 03:18:12 UTC"
+    let without_day = if let Some((first, rest)) = trimmed.split_once(' ') {
+        if first.len() == 3 && first.chars().all(|c| c.is_ascii_alphabetic()) {
+            rest.trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    // Trim seconds from "YYYY-MM-DD HH:MM:SS TZ" -> "YYYY-MM-DD HH:MM TZ"
+    let parts: Vec<&str> = without_day.split_whitespace().collect();
+    if parts.len() >= 2 && parts[1].len() == 8 && parts[1].as_bytes()[2] == b':' && parts[1].as_bytes()[5] == b':' {
+        let hm = &parts[1][..5];
+        if parts.len() == 2 {
+            format!("{} {hm}", parts[0])
+        } else {
+            format!("{} {hm} {}", parts[0], parts[2..].join(" "))
+        }
+    } else {
+        without_day.to_string()
+    }
+}
+
+pub fn enrich_failed_units(
+    failed_units: &mut [StatusRow],
+    raw_ids: &[String],
+    show_details: &[FailedUnitDetail],
+) -> Vec<FailedUnitDetail> {
+    let mut details = Vec::with_capacity(failed_units.len());
+    for (idx, row) in failed_units.iter_mut().enumerate() {
+        let raw_id = raw_ids.get(idx).map(String::as_str).unwrap_or(row.name.as_str());
+        let matched = show_details.iter().find(|d| {
+            d.unit == raw_id
+                || d.unit == row.name
+                || d.unit.strip_suffix(".service") == Some(row.name.as_str())
+                || raw_id.strip_suffix(".service") == Some(d.unit.as_str())
+        });
+        if let Some(d) = matched {
+            row.status = d.active_state.clone();
+            row.detail = if d.changed_at != "-" {
+                format!("{} · {}", d.reason, d.changed_at)
+            } else {
+                d.reason.clone()
+            };
+            details.push(d.clone());
+        } else {
+            let unit_name = raw_id.to_string();
+            let active_state = if row.status.trim().is_empty() {
+                "failed".to_string()
+            } else {
+                row.status.clone()
+            };
+            details.push(FailedUnitDetail {
+                unit: unit_name,
+                active_state,
+                sub_state: "unknown".to_string(),
+                reason: "unknown".to_string(),
+                changed_at: "-".to_string(),
+            });
+        }
+    }
+    details
+}
+
 /// Parses `systemctl list-units --failed --no-legend --no-pager --plain` output.
 pub fn parse_failed_units(stdout: &str) -> Vec<StatusRow> {
     let mut out = Vec::new();
@@ -479,6 +712,74 @@ mod tests {
         assert_eq!(format_uptime(14.0 * 86400.0 + 6.0 * 3600.0), "14d 06h");
         assert_eq!(format_gauge_bar(50.0), "50%");
         assert_eq!(format_gauge_bar(150.0), "100%");
+    }
+
+    #[test]
+    fn systemctl_show_failed_parses_multi_unit_stanzas_and_falls_back_gracefully() {
+        let list_out = "\
+huginn-sources.service loaded failed failed Huginn Sources Watcher
+mind-self@void.service loaded failed failed Mind Self (void)
+backup.timer loaded failed failed Daily Backup Timer
+";
+        let raw_ids = parse_failed_unit_ids(list_out);
+        assert_eq!(
+            raw_ids,
+            vec![
+                "huginn-sources.service",
+                "mind-self@void.service",
+                "backup.timer"
+            ]
+        );
+
+        let show_out = "\
+Id=huginn-sources.service
+ActiveState=failed
+SubState=failed
+Result=exit-code
+ExecMainStatus=1
+StateChangeTimestamp=Wed 2026-12-30 03:18:12 UTC
+
+Id=mind-self@void.service
+ActiveState=failed
+SubState=failed
+Result=timeout
+ExecMainStatus=0
+StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
+";
+        let parsed = parse_systemctl_show_failed(show_out);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].unit, "huginn-sources.service");
+        assert_eq!(parsed[0].active_state, "failed");
+        assert_eq!(parsed[0].sub_state, "failed");
+        assert_eq!(parsed[0].reason, "exit-code (1)");
+        assert_eq!(parsed[0].changed_at, "2026-12-30 03:18 UTC");
+
+        assert_eq!(parsed[1].unit, "mind-self@void.service");
+        assert_eq!(parsed[1].reason, "timeout");
+        assert_eq!(parsed[1].changed_at, "2026-12-29 22:05 UTC");
+
+        // Enrich all 3: first two get full details, 3rd (missing from show) falls back cleanly.
+        let mut rows = parse_failed_units(list_out);
+        let details = enrich_failed_units(&mut rows, &raw_ids, &parsed);
+        assert_eq!(details.len(), 3);
+        assert_eq!(details[0].unit, "huginn-sources.service");
+        assert_eq!(details[0].reason, "exit-code (1)");
+        assert_eq!(rows[0].detail, "exit-code (1) · 2026-12-30 03:18 UTC");
+        assert_eq!(details[1].unit, "mind-self@void.service");
+        assert_eq!(details[1].reason, "timeout");
+        assert_eq!(details[2].unit, "backup.timer");
+        assert_eq!(details[2].active_state, "failed");
+        assert_eq!(details[2].reason, "unknown");
+
+        // Total show failure/timeout falls back gracefully for every unit.
+        let mut rows_fallback = parse_failed_units(list_out);
+        let fallback_details = enrich_failed_units(&mut rows_fallback, &raw_ids, &[]);
+        assert_eq!(fallback_details.len(), 3);
+        for d in &fallback_details {
+            assert_eq!(d.active_state, "failed");
+            assert_eq!(d.reason, "unknown");
+            assert_eq!(d.changed_at, "-");
+        }
     }
 
     #[cfg(target_os = "linux")]

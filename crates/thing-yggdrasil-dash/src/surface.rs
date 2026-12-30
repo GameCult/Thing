@@ -18,16 +18,18 @@ use thing_contract::authoring::{
     font_feature, fr, linear_gradient, pct, px, rgba, size2, solid_fill,
 };
 use thing_contract::{
-    BoxStyle, ColorRef, ContentAlign, CornerRadii, Count, DropShadow, Edges, FillPaint, FontAxis,
-    FontFeature, ItemAlign, Overflow, Paint, PathArc, PathCircle, PathLine, PathLineTo, PathMoveTo,
-    PathOp, PathRoundedRect, PlotMark, Position, ProviderId, Segment, StrokeCap, Version, Wrap,
+    Anchor, BoxStyle, ColorRef, ContentAlign, CornerRadii, Count, Dimension, DropShadow, Edges,
+    FillPaint, FontAxis, FontFeature, ItemAlign, Overflow, Paint, PathArc, PathCircle, PathLine,
+    PathLineTo, PathMoveTo, PathOp, PathRoundedRect, PlotMark, Position, ProviderId, Segment,
+    StrokeCap, Version, Wrap,
 };
 
 use crate::model::{
     BadgeRow, CardSpan, DashboardMeta, DashboardSnapshot, ForgeFilterMode, ForgeWidget,
-    GameServerRow, GamesWidget, HiddenWidgetRow, HostWidget, KEY_FORGE, KEY_GAMES, KEY_HOST,
-    KEY_META, KEY_MIND, KEY_ORIGINS, KEY_TRAFFIC, KVRow, LayoutState, MindActivityRow, MindWidget,
-    OriginsWidget, StatusRow, TimeWindow, TrafficWidget, WidgetId,
+    GameServerRow, GamesWidget, HiddenWidgetRow, HostWidget, InspectorItemRow, InspectorState,
+    InspectorTab, KEY_FORGE, KEY_GAMES, KEY_HOST, KEY_INSPECTOR, KEY_META, KEY_MIND,
+    KEY_ORIGINS, KEY_TRAFFIC, KVRow, LayoutState, MindActivityRow, MindWidget, OriginsWidget,
+    StatusRow, TimeWindow, TrafficWidget, WidgetId,
 };
 use crate::{PROVIDER_ID, SURFACE_LABEL};
 
@@ -43,6 +45,10 @@ const CACHE_GAUGE_ARC_BASE: i64 = 0x414E_5355_5A00_0200_u64 as i64;
 pub struct SurfaceVectorState {
     pub active_window: TimeWindow,
     pub active_forge_filter: ForgeFilterMode,
+    pub active_inspector: Option<InspectorTab>,
+    pub alerts_count: u64,
+    pub incidents_count: u64,
+    pub failed_count: u64,
     pub traffic_rpm: Vec<f64>,
     pub traffic_human_pct: u8,
     pub forge_rpm: Vec<f64>,
@@ -56,11 +62,16 @@ impl SurfaceVectorState {
     pub fn from_snapshot(
         window: TimeWindow,
         forge_filter: ForgeFilterMode,
+        active_inspector: Option<InspectorTab>,
         snap: &DashboardSnapshot,
     ) -> Self {
         Self {
             active_window: window,
             active_forge_filter: forge_filter,
+            active_inspector,
+            alerts_count: snap.inspector.alerts_count,
+            incidents_count: snap.inspector.incidents_count,
+            failed_count: snap.inspector.failed_count,
             traffic_rpm: snap.traffic.rpm_series.clone(),
             traffic_human_pct: parse_pct_u8(&snap.traffic.human_pct_kpi),
             forge_rpm: snap.forge.rpm_series.clone(),
@@ -223,8 +234,10 @@ pub struct DashCtx {
     pub window: TimeWindow,
     pub forge_filter: ForgeFilterMode,
     pub layout: LayoutState,
+    pub active_inspector: Option<InspectorTab>,
     pub window_changed: bool,
     pub forge_filter_changed: bool,
+    pub inspector_changed: bool,
     pub needs_rebuild: bool,
 }
 
@@ -234,8 +247,10 @@ impl DashCtx {
             window,
             forge_filter: ForgeFilterMode::Filtered,
             layout,
+            active_inspector: None,
             window_changed: false,
             forge_filter_changed: false,
+            inspector_changed: false,
             needs_rebuild: false,
         }
     }
@@ -243,6 +258,7 @@ impl DashCtx {
     pub fn clear_flags(&mut self) {
         self.window_changed = false;
         self.forge_filter_changed = false;
+        self.inspector_changed = false;
         self.needs_rebuild = false;
     }
 }
@@ -262,6 +278,7 @@ pub fn build_surface(
     let games = StateHandle::<GamesWidget>::new(KEY_GAMES);
     let mind = StateHandle::<MindWidget>::new(KEY_MIND);
     let host = StateHandle::<HostWidget>::new(KEY_HOST);
+    let inspector = StateHandle::<InspectorState>::new(KEY_INSPECTOR);
 
     ProviderSurface::build(provider_id, label, version, "Ansuz — Yggdrasil Live Dashboard", |ui| {
         // Transparent root canvas (alpha = 0) so desktop shows through gaps & rounded corners.
@@ -317,12 +334,20 @@ pub fn build_surface(
                                     span,
                                     (c0, c1),
                                     |ui| {
-                                        conditional_badge(
-                                            ui,
-                                            &mind,
-                                            MindWidget::ALERT_BADGES,
-                                            crimson(),
-                                        );
+                                        if vec_state.alerts_count > 0 {
+                                            let label = if vec_state.alerts_count == 1 {
+                                                "1 ALERT \u{203A}".to_string()
+                                            } else {
+                                                format!("{} ALERTS \u{203A}", vec_state.alerts_count)
+                                            };
+                                            inspector_pill_button(
+                                                ui,
+                                                label,
+                                                InspectorTab::Alerts,
+                                                crimson(),
+                                                rgba(251, 113, 133, 210),
+                                            );
+                                        }
                                     },
                                     |_| {},
                                     |ui| build_mind_body(ui, &mind),
@@ -365,12 +390,23 @@ pub fn build_surface(
                                     span,
                                     (c0, c1),
                                     |ui| {
-                                        conditional_badge(
-                                            ui,
-                                            &games,
-                                            GamesWidget::INCIDENT_BADGES,
-                                            amber(),
-                                        );
+                                        if vec_state.incidents_count > 0 {
+                                            let label = if vec_state.incidents_count == 1 {
+                                                "1 INCIDENT \u{203A}".to_string()
+                                            } else {
+                                                format!(
+                                                    "{} INCIDENTS \u{203A}",
+                                                    vec_state.incidents_count
+                                                )
+                                            };
+                                            inspector_pill_button(
+                                                ui,
+                                                label,
+                                                InspectorTab::Incidents,
+                                                amber(),
+                                                rgba(251, 191, 36, 210),
+                                            );
+                                        }
                                     },
                                     |_| {},
                                     |ui| build_games_body(ui, &games),
@@ -388,6 +424,10 @@ pub fn build_surface(
                         }
                     },
                 );
+
+                if let Some(active_tab) = vec_state.active_inspector {
+                    build_inspector_overlay(ui, &inspector, active_tab, vec_state);
+                }
             },
         );
     })
@@ -2018,6 +2058,415 @@ fn build_forge_body(
     );
 }
 
+fn inspector_pill_button(
+    ui: &mut Ui<'_, DashCtx>,
+    label: String,
+    tab: InspectorTab,
+    bg: ColorRef,
+    border_color: ColorRef,
+) {
+    ui.row_styled(
+        BoxStyle {
+            padding: edges(px(1.0)),
+            align_items: ItemAlign::Center,
+            shrink: 0.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        Paint {
+            background: Some(solid_fill(bg)),
+            border: Some(border_solid(border_color, 1.0)),
+            radii: CornerRadii::uniform(6.0),
+            shadow: None,
+        },
+        |ui| {
+            ui.button(label, move |ctx| {
+                let was_open = ctx.active_inspector.is_some();
+                if ctx.active_inspector != Some(tab) {
+                    ctx.active_inspector = Some(tab);
+                    ctx.inspector_changed = true;
+                }
+                if !was_open {
+                    ctx.needs_rebuild = true;
+                }
+                Reply::ok()
+            });
+        },
+    );
+}
+
+fn inspector_tab_button(
+    ui: &mut Ui<'_, DashCtx>,
+    label: String,
+    tab: InspectorTab,
+    active: bool,
+) {
+    let paint = if active {
+        Paint {
+            background: Some(linear_gradient(
+                0.0,
+                0.0,
+                110.0,
+                28.0,
+                vec![
+                    (0.0, rgba(56, 189, 248, 86)),
+                    (1.0, rgba(37, 99, 235, 118)),
+                ],
+            )),
+            border: Some(border_solid(rgba(125, 211, 252, 215), 1.0)),
+            radii: CornerRadii::uniform(6.0),
+            shadow: Some(drop_shadow(0.0, 0.0, 8.0, rgba(56, 189, 248, 105))),
+        }
+    } else {
+        Paint::default()
+    };
+    ui.row_styled(
+        BoxStyle {
+            padding: edges(px(1.0)),
+            align_items: ItemAlign::Center,
+            shrink: 0.0,
+            overflow: Overflow::Clip,
+            ..BoxStyle::default()
+        },
+        paint,
+        |ui| {
+            ui.button(label, move |ctx| {
+                if ctx.active_inspector != Some(tab) {
+                    ctx.active_inspector = Some(tab);
+                    ctx.inspector_changed = true;
+                }
+                Reply::ok()
+            });
+        },
+    );
+}
+
+fn build_inspector_overlay(
+    ui: &mut Ui<'_, DashCtx>,
+    inspector: &StateHandle<InspectorState>,
+    active_tab: InspectorTab,
+    vec_state: &SurfaceVectorState,
+) {
+    let dismiss_cmd = ui.command("close_inspector", |ctx| {
+        if ctx.active_inspector.is_some() {
+            ctx.active_inspector = None;
+            ctx.inspector_changed = true;
+            ctx.needs_rebuild = true;
+        }
+        Reply::ok()
+    });
+
+    let active_tab_has_rows = match active_tab {
+        InspectorTab::Alerts => vec_state.alerts_count > 0,
+        InspectorTab::Incidents => vec_state.incidents_count > 0,
+        InspectorTab::Failed => vec_state.failed_count > 0,
+    };
+
+    let row_badge_bg = match active_tab {
+        InspectorTab::Alerts | InspectorTab::Failed => crimson(),
+        InspectorTab::Incidents => amber(),
+    };
+
+    let overlay_paint = Paint {
+        background: Some(linear_gradient(
+            0.0,
+            0.0,
+            0.0,
+            720.0,
+            vec![
+                (0.0, rgba(14, 20, 38, 240)),
+                (1.0, rgba(8, 11, 22, 248)),
+            ],
+        )),
+        border: Some(border_fill(
+            linear_gradient(
+                0.0,
+                0.0,
+                820.0,
+                620.0,
+                vec![
+                    (0.0, rgba(125, 211, 252, 185)),
+                    (0.5, rgba(59, 130, 246, 125)),
+                    (1.0, rgba(99, 102, 241, 80)),
+                ],
+            ),
+            1.0,
+        )),
+        radii: CornerRadii::uniform(14.0),
+        shadow: Some(drop_shadow(0.0, 12.0, 28.0, rgba(0, 0, 0, 200))),
+    };
+
+    ui.overlay(Anchor::Viewport, true, &dismiss_cmd, |ui| {
+        ui.column_styled(
+            BoxStyle {
+                size: size2(px(820.0), Dimension::Content),
+                min_size: size2(px(540.0), px(280.0)),
+                max_size: size2(pct(90.0), pct(82.0)),
+                margin: edges(Dimension::Auto),
+                padding: edges(px(0.0)),
+                gap: size2(px(0.0), px(0.0)),
+                overflow: Overflow::Clip,
+                ..BoxStyle::default()
+            },
+            overlay_paint,
+            |ui| {
+                ui.column_styled(
+                    BoxStyle {
+                        size: size2(pct(100.0), px(2.0)),
+                        shrink: 0.0,
+                        overflow: Overflow::Clip,
+                        ..BoxStyle::default()
+                    },
+                    accent_bar_paint(rgba(56, 189, 248, 255), rgba(59, 130, 246, 255)),
+                    |_| {},
+                );
+
+                ui.column_styled(
+                    BoxStyle {
+                        padding: edges_xy(px(16.0), px(12.0)),
+                        gap: size2(px(0.0), px(8.0)),
+                        grow: 1.0,
+                        shrink: 1.0,
+                        overflow: Overflow::Clip,
+                        ..BoxStyle::default()
+                    },
+                    Paint::default(),
+                    |ui| {
+                        ui.row_styled(
+                            BoxStyle {
+                                gap: size2(px(10.0), px(0.0)),
+                                align_items: ItemAlign::Center,
+                                justify_content: ContentAlign::SpaceBetween,
+                                shrink: 0.0,
+                                overflow: Overflow::Clip,
+                                ..BoxStyle::default()
+                            },
+                            Paint::default(),
+                            |ui| {
+                                ui.row_styled(
+                                    BoxStyle {
+                                        gap: size2(px(8.0), px(0.0)),
+                                        align_items: ItemAlign::Center,
+                                        grow: 1.0,
+                                        basis: px(0.0),
+                                        shrink: 1.0,
+                                        overflow: Overflow::Clip,
+                                        ..BoxStyle::default()
+                                    },
+                                    Paint::default(),
+                                    |ui| {
+                                        single_line_rich(
+                                            ui,
+                                            "System Inspector",
+                                            TextToken::Title,
+                                            wght_axis(700.0),
+                                            Vec::new(),
+                                        );
+                                        single_line_rich(
+                                            ui,
+                                            "\u{00B7}",
+                                            TextToken::Placeholder,
+                                            wght_axis(500.0),
+                                            Vec::new(),
+                                        );
+                                        flex_line_rich(
+                                            ui,
+                                            inspector.field(InspectorState::TITLE),
+                                            TextToken::Body,
+                                            wght_axis(600.0),
+                                            Vec::new(),
+                                        );
+                                    },
+                                );
+                                ui.row_styled(
+                                    BoxStyle {
+                                        gap: size2(px(6.0), px(0.0)),
+                                        align_items: ItemAlign::Center,
+                                        shrink: 0.0,
+                                        overflow: Overflow::Clip,
+                                        ..BoxStyle::default()
+                                    },
+                                    Paint::default(),
+                                    |ui| {
+                                        inspector_tab_button(
+                                            ui,
+                                            format!("Alerts ({})", vec_state.alerts_count),
+                                            InspectorTab::Alerts,
+                                            active_tab == InspectorTab::Alerts,
+                                        );
+                                        inspector_tab_button(
+                                            ui,
+                                            format!("Incidents ({})", vec_state.incidents_count),
+                                            InspectorTab::Incidents,
+                                            active_tab == InspectorTab::Incidents,
+                                        );
+                                        inspector_tab_button(
+                                            ui,
+                                            format!("Failed ({})", vec_state.failed_count),
+                                            InspectorTab::Failed,
+                                            active_tab == InspectorTab::Failed,
+                                        );
+                                        ui.button("Close", |ctx| {
+                                            if ctx.active_inspector.is_some() {
+                                                ctx.active_inspector = None;
+                                                ctx.inspector_changed = true;
+                                                ctx.needs_rebuild = true;
+                                            }
+                                            Reply::ok()
+                                        });
+                                    },
+                                );
+                            },
+                        );
+
+                        single_line_rich(
+                            ui,
+                            inspector.field(InspectorState::SUBTITLE),
+                            TextToken::Placeholder,
+                            wght_axis(500.0),
+                            Vec::new(),
+                        );
+
+                        if active_tab_has_rows {
+                            ui.scroll(|ui| {
+                                ui.column_styled(
+                                    BoxStyle {
+                                        gap: size2(px(0.0), px(6.0)),
+                                        padding: edges_xy(px(0.0), px(2.0)),
+                                        ..BoxStyle::default()
+                                    },
+                                    Paint::default(),
+                                    |ui| {
+                                        ui.repeat(
+                                            inspector.collection(InspectorState::ROWS),
+                                            InspectorItemRow::KEY,
+                                            |ui, item| {
+                                                ui.column_styled(
+                                                    BoxStyle {
+                                                        padding: edges_xy(px(10.0), px(8.0)),
+                                                        gap: size2(px(0.0), px(4.0)),
+                                                        shrink: 0.0,
+                                                        overflow: Overflow::Clip,
+                                                        ..BoxStyle::default()
+                                                    },
+                                                    kpi_well_paint(),
+                                                    |ui| {
+                                                        ui.row_styled(
+                                                            BoxStyle {
+                                                                gap: size2(px(8.0), px(0.0)),
+                                                                align_items: ItemAlign::Center,
+                                                                justify_content:
+                                                                    ContentAlign::SpaceBetween,
+                                                                shrink: 0.0,
+                                                                overflow: Overflow::Clip,
+                                                                ..BoxStyle::default()
+                                                            },
+                                                            Paint::default(),
+                                                            |ui| {
+                                                                ui.row_styled(
+                                                                    BoxStyle {
+                                                                        gap: size2(px(8.0), px(0.0)),
+                                                                        align_items:
+                                                                            ItemAlign::Center,
+                                                                        grow: 1.0,
+                                                                        basis: px(0.0),
+                                                                        shrink: 1.0,
+                                                                        overflow: Overflow::Clip,
+                                                                        ..BoxStyle::default()
+                                                                    },
+                                                                    Paint::default(),
+                                                                    |ui| {
+                                                                        tight_badge(
+                                                                            ui,
+                                                                            item.field(
+                                                                                InspectorItemRow::BADGE,
+                                                                            ),
+                                                                            row_badge_bg.clone(),
+                                                                        );
+                                                                        ui.column_styled(
+                                                                            BoxStyle {
+                                                                                grow: 1.0,
+                                                                                basis: px(0.0),
+                                                                                shrink: 1.0,
+                                                                                overflow:
+                                                                                    Overflow::Clip,
+                                                                                ..BoxStyle::default()
+                                                                            },
+                                                                            Paint::default(),
+                                                                            |ui| {
+                                                                                ui.text_rich(
+                                                                                    item.field(
+                                                                                        InspectorItemRow::SUBJECT,
+                                                                                    ),
+                                                                                    TextToken::Text,
+                                                                                    true,
+                                                                                    None,
+                                                                                    false,
+                                                                                    wght_axis(650.0),
+                                                                                    Vec::new(),
+                                                                                    None,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    },
+                                                                );
+                                                                single_line_rich(
+                                                                    ui,
+                                                                    item.field(
+                                                                        InspectorItemRow::AGE,
+                                                                    ),
+                                                                    TextToken::Placeholder,
+                                                                    wght_axis(600.0),
+                                                                    tnum_features(),
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.text_rich(
+                                                            item.field(InspectorItemRow::DETAIL),
+                                                            TextToken::Placeholder,
+                                                            true,
+                                                            None,
+                                                            false,
+                                                            wght_axis(500.0),
+                                                            tnum_features(),
+                                                            None,
+                                                        );
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                        } else {
+                            ui.column_styled(
+                                BoxStyle {
+                                    padding: edges_xy(px(16.0), px(28.0)),
+                                    align_items: ItemAlign::Center,
+                                    justify_content: ContentAlign::Center,
+                                    shrink: 0.0,
+                                    overflow: Overflow::Clip,
+                                    ..BoxStyle::default()
+                                },
+                                kpi_well_paint(),
+                                |ui| {
+                                    single_line_rich(
+                                        ui,
+                                        "All clear \u{2014} no active items",
+                                        TextToken::Body,
+                                        wght_axis(600.0),
+                                        Vec::new(),
+                                    );
+                                },
+                            );
+                        }
+                    },
+                );
+            },
+        );
+    });
+}
+
 // ---------------------------------------------------------------------------
 // 5. Game Lobbies (Canonical 2×1 — ~496×214 px)
 // ---------------------------------------------------------------------------
@@ -2033,22 +2482,14 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
         },
         Paint::default(),
         |ui| {
-            weighted_pane(ui, 0.80, |ui| {
-            kpi_strip(ui, |ui| {
-                compact_kpi_tile(ui, "PLAYERS", state.field(GamesWidget::PLAYERS_KPI));
-                compact_kpi_tile(ui, "PING", state.field(GamesWidget::AVG_PING_KPI));
-            });
-            plot_box(ui, state, GamesWidget::PLAYER_SERIES, PlotMark::Area, 58.0);
-            hero_strip(ui, |ui| {
-                let (axes, features) = wght_tnum(700.0);
+            weighted_pane(ui, 0.96, |ui| {
+                kpi_strip(ui, |ui| {
+                    compact_kpi_tile(ui, "PLAYERS", state.field(GamesWidget::PLAYERS_KPI));
+                    compact_kpi_tile(ui, "PING", state.field(GamesWidget::AVG_PING_KPI));
+                    compact_kpi_tile(ui, "SVCS", state.field(GamesWidget::SERVICES_KPI));
+                });
+                plot_box(ui, state, GamesWidget::PLAYER_SERIES, PlotMark::Area, 54.0);
                 single_line_rich(
-                    ui,
-                    state.field(GamesWidget::SERVICES_KPI),
-                    TextToken::Text,
-                    axes,
-                    features,
-                );
-                flex_line_rich(
                     ui,
                     state.field(GamesWidget::INCIDENTS_SUMMARY),
                     TextToken::Placeholder,
@@ -2056,135 +2497,135 @@ fn build_games_body(ui: &mut Ui<'_, DashCtx>, state: &StateHandle<GamesWidget>) 
                     tnum_features(),
                 );
             });
-        });
-        weighted_pane(ui, 1.20, |ui| {
-            ui.column_styled(
-                BoxStyle {
-                    gap: size2(px(0.0), px(2.0)),
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    single_line_rich(
-                        ui,
-                        "Active Lobbies",
-                        TextToken::Placeholder,
-                        wght_axis(600.0),
-                        Vec::new(),
-                    );
-                    ui.repeat(
-                        state.collection(GamesWidget::LOBBIES),
-                        GameServerRow::KEY,
-                        |ui, item| {
-                            ui.column_styled(
-                                BoxStyle {
-                                    gap: size2(px(0.0), px(0.0)),
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                Paint::default(),
-                                |ui| {
-                                    ui.row_styled(
-                                        BoxStyle {
-                                            gap: size2(px(6.0), px(0.0)),
-                                            align_items: ItemAlign::Center,
-                                            shrink: 0.0,
-                                            overflow: Overflow::Clip,
-                                            ..BoxStyle::default()
-                                        },
-                                        Paint::default(),
-                                        |ui| {
-                                            flex_line_rich(
-                                                ui,
-                                                item.field(GameServerRow::NAME),
-                                                TextToken::Body,
-                                                wght_axis(600.0),
-                                                Vec::new(),
-                                            );
-                                            single_line_rich(
-                                                ui,
-                                                item.field(GameServerRow::PING),
-                                                TextToken::Placeholder,
-                                                wght_axis(500.0),
-                                                tnum_features(),
-                                            );
-                                        },
-                                    );
-                                    ui.row_styled(
-                                        BoxStyle {
-                                            gap: size2(px(6.0), px(0.0)),
-                                            align_items: ItemAlign::Center,
-                                            shrink: 0.0,
-                                            overflow: Overflow::Clip,
-                                            ..BoxStyle::default()
-                                        },
-                                        Paint::default(),
-                                        |ui| {
-                                            single_line_rich(
-                                                ui,
-                                                item.field(GameServerRow::CAPACITY_BAR),
-                                                TextToken::Text,
-                                                wght_axis(600.0),
-                                                tnum_features(),
-                                            );
-                                            flex_line(
-                                                ui,
-                                                item.field(GameServerRow::DETAIL),
-                                                TextToken::Placeholder,
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                        },
-                    );
-                },
-            );
-            ui.bento_styled(
-                BoxStyle {
-                    grid_columns: vec![fr(1.0), fr(1.0)],
-                    gap: size2(px(3.0), px(3.0)),
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    ui.repeat(
-                        state.collection(GamesWidget::SERVICES),
-                        StatusRow::KEY,
-                        |ui, item| {
-                            ui.row_styled(
-                                BoxStyle {
-                                    gap: size2(px(3.0), px(0.0)),
-                                    padding: edges_xy(px(4.0), px(1.0)),
-                                    align_items: ItemAlign::Center,
-                                    justify_content: ContentAlign::SpaceBetween,
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                service_chip_paint(),
-                                |ui| {
-                                    flex_line(ui, item.field(StatusRow::NAME), TextToken::Text);
-                                    single_line_rich(
-                                        ui,
-                                        item.field(StatusRow::STATUS),
-                                        TextToken::Placeholder,
-                                        wght_axis(600.0),
-                                        Vec::new(),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                },
-            );
-        });
-    });
+            weighted_pane(ui, 1.04, |ui| {
+                ui.column_styled(
+                    BoxStyle {
+                        gap: size2(px(0.0), px(2.0)),
+                        shrink: 0.0,
+                        overflow: Overflow::Clip,
+                        ..BoxStyle::default()
+                    },
+                    Paint::default(),
+                    |ui| {
+                        single_line_rich(
+                            ui,
+                            "Active Lobbies",
+                            TextToken::Placeholder,
+                            wght_axis(600.0),
+                            Vec::new(),
+                        );
+                        ui.repeat(
+                            state.collection(GamesWidget::LOBBIES),
+                            GameServerRow::KEY,
+                            |ui, item| {
+                                ui.column_styled(
+                                    BoxStyle {
+                                        gap: size2(px(0.0), px(0.0)),
+                                        shrink: 0.0,
+                                        overflow: Overflow::Clip,
+                                        ..BoxStyle::default()
+                                    },
+                                    Paint::default(),
+                                    |ui| {
+                                        ui.row_styled(
+                                            BoxStyle {
+                                                gap: size2(px(6.0), px(0.0)),
+                                                align_items: ItemAlign::Center,
+                                                shrink: 0.0,
+                                                overflow: Overflow::Clip,
+                                                ..BoxStyle::default()
+                                            },
+                                            Paint::default(),
+                                            |ui| {
+                                                flex_line_rich(
+                                                    ui,
+                                                    item.field(GameServerRow::NAME),
+                                                    TextToken::Body,
+                                                    wght_axis(600.0),
+                                                    Vec::new(),
+                                                );
+                                                single_line_rich(
+                                                    ui,
+                                                    item.field(GameServerRow::PING),
+                                                    TextToken::Placeholder,
+                                                    wght_axis(500.0),
+                                                    tnum_features(),
+                                                );
+                                            },
+                                        );
+                                        ui.row_styled(
+                                            BoxStyle {
+                                                gap: size2(px(6.0), px(0.0)),
+                                                align_items: ItemAlign::Center,
+                                                shrink: 0.0,
+                                                overflow: Overflow::Clip,
+                                                ..BoxStyle::default()
+                                            },
+                                            Paint::default(),
+                                            |ui| {
+                                                single_line_rich(
+                                                    ui,
+                                                    item.field(GameServerRow::CAPACITY_BAR),
+                                                    TextToken::Text,
+                                                    wght_axis(600.0),
+                                                    tnum_features(),
+                                                );
+                                                flex_line(
+                                                    ui,
+                                                    item.field(GameServerRow::DETAIL),
+                                                    TextToken::Placeholder,
+                                                );
+                                            },
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+                ui.bento_styled(
+                    BoxStyle {
+                        grid_columns: vec![fr(1.0), fr(1.0)],
+                        gap: size2(px(3.0), px(3.0)),
+                        shrink: 0.0,
+                        overflow: Overflow::Clip,
+                        ..BoxStyle::default()
+                    },
+                    Paint::default(),
+                    |ui| {
+                        ui.repeat(
+                            state.collection(GamesWidget::SERVICES),
+                            StatusRow::KEY,
+                            |ui, item| {
+                                ui.row_styled(
+                                    BoxStyle {
+                                        gap: size2(px(3.0), px(0.0)),
+                                        padding: edges_xy(px(4.0), px(1.0)),
+                                        align_items: ItemAlign::Center,
+                                        justify_content: ContentAlign::SpaceBetween,
+                                        shrink: 0.0,
+                                        overflow: Overflow::Clip,
+                                        ..BoxStyle::default()
+                                    },
+                                    service_chip_paint(),
+                                    |ui| {
+                                        flex_line(ui, item.field(StatusRow::NAME), TextToken::Text);
+                                        single_line_rich(
+                                            ui,
+                                            item.field(StatusRow::STATUS),
+                                            TextToken::Placeholder,
+                                            wght_axis(600.0),
+                                            Vec::new(),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+            });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2347,7 +2788,15 @@ fn build_host_body(
                 spark_glow,
             );
             hero_strip(ui, |ui| {
-                conditional_badge(ui, state, HostWidget::FAILED_BADGES, crimson());
+                if vec_state.failed_count > 0 {
+                    inspector_pill_button(
+                        ui,
+                        format!("{} FAILED \u{203A}", vec_state.failed_count),
+                        InspectorTab::Failed,
+                        crimson(),
+                        rgba(251, 113, 133, 210),
+                    );
+                }
                 flex_line_rich(
                     ui,
                     state.field(HostWidget::FAILED_KPI),
