@@ -1385,12 +1385,14 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         content: vec![text("btn-txt", "Send")],
                         on_activate: command("do_action"),
                         enabled: lit_bool(true),
+                        active: None,
                     }),
                     Node::Button(thing_contract::ButtonNode {
                         common: common("btn-ext"),
                         content: vec![text("btn-ext-txt", "Ext")],
                         on_activate: command("open_ext"),
                         enabled: lit_bool(true),
+                        active: None,
                     }),
                     Node::Embed(EmbedNode {
                         common: common("emb"),
@@ -1414,6 +1416,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         x_max: None,
                         y_min: None,
                         y_max: None,
+                        width: None,
+                        height: None,
                     }),
                     Node::Plot(PlotNode {
                         common: common("plot-line"),
@@ -1423,6 +1427,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         x_max: None,
                         y_min: None,
                         y_max: None,
+                        width: None,
+                        height: None,
                     }),
                     Node::Box(BoxNode {
                         common: common("scroll-box"),
@@ -1816,6 +1822,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         content: vec![text("go-txt", "Go")],
                         on_activate: command("go"),
                         enabled: lit_bool(true),
+                        active: None,
                     }),
                 ],
             ),
@@ -1884,6 +1891,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     content: vec![text("sbt", "Ok")],
                     on_activate: command("go"),
                     enabled: lit_bool(true),
+                    active: None,
                 })],
             ),
             commands: big_doc.commands.clone(),

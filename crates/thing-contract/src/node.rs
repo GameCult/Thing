@@ -10,7 +10,8 @@ use crate::command::{CommandDecl, CommandRef};
 use crate::keys::{NodeId, ProviderId, composition_key, surface_key};
 use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, ParamName, TextSource};
 use crate::style::{
-    BoxStyle, CornerRadii, DropShadow, FillPaint, FontAxis, FontFeature, Paint, Role, StrokeCap, StrokeStyle,
+    BoxStyle, CornerRadii, Dimension, DropShadow, FillPaint, FontAxis, FontFeature, Paint, Role, StrokeCap,
+    StrokeStyle,
 };
 
 /// What every node carries.
@@ -298,6 +299,8 @@ pub struct ButtonNode {
     pub on_activate: CommandRef,
     #[cultcache(key = 3)]
     pub enabled: BoolSource,
+    #[cultcache(key = 4)]
+    pub active: Option<BoolSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]
@@ -465,6 +468,10 @@ pub struct PlotNode {
     pub y_min: Option<f64>,
     #[cultcache(key = 6)]
     pub y_max: Option<f64>,
+    #[cultcache(key = 7)]
+    pub width: Option<Dimension>,
+    #[cultcache(key = 8)]
+    pub height: Option<Dimension>,
 }
 
 /// A leaf the host draws: `slot_kind` is a name the host declares it supports.

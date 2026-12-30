@@ -344,6 +344,51 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
     (style, auto_fill_min, slots.invalid)
 }
 
+fn plot_dim(d: &c::Dimension, dev: Device, axis: Axis) -> Option<Dimension> {
+    match d {
+        c::Dimension::Px(s) => length(s, dev, axis, false).map(Dimension::length),
+        c::Dimension::Percent(s) => percent(s, false).map(Dimension::percent),
+        c::Dimension::Auto | c::Dimension::Content | c::Dimension::Fr(_) => None,
+    }
+}
+
+/// A Plot's style: explicit `Px`/`Percent` `width`/`height` when authored (falling back to
+/// `dev.plot()` `300x150` logical px when `None` or invalid). Default/percent sides stay capped
+/// at `100%` of the parent so default plots shrink cleanly inside narrow cards, while explicit
+/// valid `Px` sides keep `max_size: auto` (and `flex_shrink: 0.0` for `Px` height in a vertical
+/// parent) so tall plots and stacked timelines keep their authored extent and scroll cleanly.
+pub(super) fn plot_style(
+    width: Option<&c::Dimension>,
+    height: Option<&c::Dimension>,
+    dev: Device,
+    main: Axis,
+) -> (Style, Invalid) {
+    let mut slots = Slots { dev, invalid: Vec::new() };
+    let (def_w, def_h) = dev.plot();
+    let valid_w = width.and_then(|dim| plot_dim(dim, dev, Axis::X));
+    let w = match width {
+        None => Dimension::length(def_w),
+        Some(_) => slots.take("width", valid_w, Dimension::length(def_w)),
+    };
+    let valid_h = height.and_then(|dim| plot_dim(dim, dev, Axis::Y));
+    let h = match height {
+        None => Dimension::length(def_h),
+        Some(_) => slots.take("height", valid_h, Dimension::length(def_h)),
+    };
+    let explicit_px_w = valid_w.is_some() && matches!(width, Some(c::Dimension::Px(_)));
+    let explicit_px_h = valid_h.is_some() && matches!(height, Some(c::Dimension::Px(_)));
+    let style = Style {
+        size: Size { width: w, height: h },
+        max_size: Size {
+            width: if explicit_px_w { LengthPercentageAuto::auto() } else { LengthPercentageAuto::percent(1.0) },
+            height: if explicit_px_h { LengthPercentageAuto::auto() } else { LengthPercentageAuto::percent(1.0) },
+        },
+        flex_shrink: if main == Axis::Y && explicit_px_h { 0.0 } else { 1.0 },
+        ..Style::default()
+    };
+    (style, slots.invalid)
+}
+
 /// An Embed's style: exactly its declared size, never shrunk.
 pub(super) fn embed_style(width: f64, height: f64, dev: Device) -> (Style, Invalid) {
     let mut slots = Slots { dev, invalid: Vec::new() };

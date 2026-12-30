@@ -230,6 +230,7 @@ fn full_surface() -> SurfaceDocument {
             content: vec![text("go-label", "Go")],
             on_activate: command("go"),
             enabled: bound_bool.clone(),
+            active: Some(BoolSource::Param(param("active"))),
         }),
         Node::Toggle(ToggleNode { common: common("flag"), checked: bound_bool, on_change: CommandRef::Param(param("toggle")) }),
         Node::Slider(SliderNode {
@@ -297,6 +298,8 @@ fn full_surface() -> SurfaceDocument {
             x_max: None,
             y_min: None,
             y_max: Some(100.0),
+            width: Some(Dimension::Percent(Scalar { value: 100.0 })),
+            height: Some(px(120.0)),
         }),
         Node::Embed(EmbedNode {
             common: common("viewport"),
@@ -327,6 +330,8 @@ fn full_surface() -> SurfaceDocument {
             x_max: None,
             y_min: None,
             y_max: None,
+            width: None,
+            height: None,
         }),
         Node::Plot(PlotNode {
             common: common("trend-bar"),
@@ -336,6 +341,8 @@ fn full_surface() -> SurfaceDocument {
             x_max: None,
             y_min: None,
             y_max: None,
+            width: None,
+            height: None,
         }),
     ] {
         children.push(plot_choice);

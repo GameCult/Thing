@@ -29,6 +29,7 @@ fn text_input_surface() -> SurfaceDocument {
         content: vec![text("btn-lbl", "OK")],
         on_activate: command("go"),
         enabled: lit_bool(true),
+        active: None,
     });
     let mut root_style = style();
     root_style.padding = edges(px(16.0));
@@ -171,6 +172,7 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         content: vec![text("footer-lbl", "Footer")],
         on_activate: command("go"),
         enabled: lit_bool(true),
+        active: None,
     });
     let mut root_style = style();
     root_style.margin = edges(px(0.0));

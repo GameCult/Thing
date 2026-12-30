@@ -645,7 +645,7 @@ fn leaves_draw_what_this_cut_owns() {
 fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     // Render invents no form: a Button and a TextInput whose laid node carries no control are the
     // placeholder and nothing else, not chrome as a bordered control.
-    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
     let field = Node::TextInput(TextInputNode {
         common: common("field"),
         multiline: false,
@@ -684,6 +684,7 @@ fn a_compact_buttons_overflowing_content_is_clipped_to_its_rect() {
         content: vec![text("label", "abcd efgh ijkl")],
         on_activate: command("dismiss"),
         enabled: lit_bool(true),
+        active: None,
     });
     let root = flat("root", BoxStyle { size: size2(px(80.0), px(32.0)), ..plain() }, vec![button]);
     let (laid, out) = inline(root, &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
@@ -756,7 +757,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     commit: command("dismiss"),
                 }),
                 (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
-                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0) }),
+                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None }),
                 (7, _) => Node::TextInput(TextInputNode {
                     common: common(&id),
                     multiline: next() % 2 == 0,
@@ -765,7 +766,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     initial: lit_text(["", "typed words"][(next() % 2) as usize]),
                     submit: command("dismiss"),
                 }),
-                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None }),
+                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None }),
                 (2, d) if d < 3 => {
                     let anchor = if next() % 2 == 0 { Anchor::Viewport } else { at(&generated[(next() % generated.len() as u64) as usize]) };
                     let children = (0..(next() % 3)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
@@ -931,7 +932,7 @@ fn series_bind(key: &str) -> Bind {
 }
 
 fn plot_node(mark: PlotMark, bounds: [Option<f64>; 4]) -> Node {
-    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3] })
+    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3], width: None, height: None })
 }
 
 /// A plot over `values` in a root that is exactly the plot: its rect is (0, 0, 300, 150).
@@ -1210,7 +1211,7 @@ fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
 #[test]
 fn a_disabled_button_is_the_disabled_token_and_its_content_follows_the_chrome() {
     let button = |enabled: bool| {
-        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled) });
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled), active: None });
         rendered(flat("root", plain(), vec![node]))
     };
     let on = button(true);
@@ -1364,7 +1365,7 @@ fn cells_content_keeps_clear_of_every_bordered_controls_border() {
     let button = |height: f64| {
         let mut style = plain();
         style.size = size2(px(20.0 * 8.0), px(height * 16.0));
-        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) });
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
         flat("root", style, vec![node])
     };
     assert_eq!(cells_text_origins(button(3.0)), [(1.0, 1.0)]);
@@ -1419,7 +1420,7 @@ fn render_paints_the_form_layout_stated_for_a_cells_control() {
                 Node::Select(SelectNode { common: common("c"), options, value, on_change: command("dismiss") })
             }
             "toggle" => Node::Toggle(ToggleNode { common: common("c"), checked: lit_bool(true), on_change: command("dismiss") }),
-            _ => Node::Button(ButtonNode { common: common("c"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) }),
+            _ => Node::Button(ButtonNode { common: common("c"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None }),
         };
         let (_, rendered) = inline(flat("root", style, vec![node]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
         let rects: Vec<(f32, f32)> = rendered
@@ -2031,6 +2032,7 @@ fn button_renders_rounded_corners_in_pixels_and_square_in_cells() {
             content: vec![text("label", "Hide")],
             on_activate: command("dismiss"),
             enabled: lit_bool(true),
+            active: None,
         })
     };
 
@@ -2821,4 +2823,286 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
         .filter_map(|d| d.node.as_ref().map(|n| n.as_str()))
         .collect();
     assert_eq!(invalid_nodes, ["empty-bad", "zero-bad"]);
+}
+
+#[test]
+fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
+    let make_btn = |enabled: bool, active: Option<BoolSource>| {
+        Node::Button(ButtonNode {
+            common: common("b"),
+            content: vec![text("label", "Go")],
+            on_activate: command("dismiss"),
+            enabled: lit_bool(enabled),
+            active,
+        })
+    };
+
+    // 1. Theme::std() has no "thing.control.active": zero missing-token faults,
+    //    fill is 22% accent blended over fill, border is 1.5px accent in Pixels.
+    let std_theme = Theme::std();
+    let fill = std_theme.color("thing.control.fill").unwrap();
+    let accent = std_theme.color("thing.control.accent").unwrap();
+    let expected_blend = Rgba {
+        r: ((u16::from(fill.r) * 78 + u16::from(accent.r) * 22 + 50) / 100) as u8,
+        g: ((u16::from(fill.g) * 78 + u16::from(accent.g) * 22 + 50) / 100) as u8,
+        b: ((u16::from(fill.b) * 78 + u16::from(accent.b) * 22 + 50) / 100) as u8,
+        a: fill.a.max(accent.a),
+    };
+
+    let active_std = rendered(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]));
+    assert!(active_std.diagnostics.is_empty(), "{:?}", active_std.diagnostics);
+    assert!(matches!(
+        active_std.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.5, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == expected_blend && *s == accent
+    ));
+
+    // In Cells, active border width is 1.0 (not 1.5).
+    let (_, active_cells) = inline(
+        flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]),
+        &frame(40.0, 10.0, 1.0, Metrics::Cells),
+        &ScrollOffsets::default(),
+    );
+    assert!(active_cells.diagnostics.is_empty());
+    assert!(active_cells.ir.ops.iter().any(|op| matches!(
+        op,
+        RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. } if *s == accent
+    )));
+
+    // 2. Theme WITH "thing.control.active" uses that exact fill color + 1.5px accent border.
+    let mut custom_theme = Theme::std();
+    let custom_active = Rgba { r: 12, g: 34, b: 56, a: 255 };
+    custom_theme.colors.insert("thing.control.active".into(), custom_active.clone());
+    let custom_tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]))).unwrap();
+    let custom_frame = pixels(1.0);
+    let custom_laid = layout(&custom_tree, &custom_frame, &mut *measure(&custom_frame)).unwrap();
+    let scroll = ScrollOffsets::default();
+    let active_custom = render(&custom_tree, &custom_laid, &input(&custom_frame, &scroll, &custom_theme), &mut *measure(&custom_frame));
+    assert!(active_custom.diagnostics.is_empty());
+    assert!(matches!(
+        active_custom.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.5, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == custom_active && *s == accent
+    ));
+
+    // 3. Disabled always wins over active: thing.control.disabled + 1.0 thing.control.border.
+    let disabled_active = rendered(flat("root", plain(), vec![make_btn(false, Some(lit_bool(true)))]));
+    let disabled = std_theme.color("thing.control.disabled").unwrap();
+    let border = std_theme.color("thing.control.border").unwrap();
+    assert!(matches!(
+        disabled_active.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == disabled && *s == border
+    ));
+
+    // 4. Dynamic state-bound active flips fill + border without rebuilding SurfaceDocument.
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.render-test"), Box::new(FixedMeasure::pixels()));
+    let mut port = MemState::new();
+    let mut ids = SeqIds::new();
+    let addr = Address {
+        provider: ProviderId::new(PROVIDER),
+        schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+        key: RecordKey::new("flag"),
+    };
+    let active_bind = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("flag"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    });
+    let dyn_doc = surface_of(flat("root", plain(), vec![make_btn(true, Some(active_bind))]));
+    port.put(&dyn_doc.provider_id, &dyn_doc);
+    port.put_value(
+        addr.clone(),
+        thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Bool(false))]),
+    );
+    core.show(dyn_doc.provider_id.clone(), RecordKey::new(dyn_doc.record_key()));
+
+    let frame_off = core.frame(
+        FrameInput { now: Timestamp(1), viewport: (400.0, 200.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut port, ids: &mut ids },
+    );
+    assert!(matches!(
+        frame_off.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == border
+    ));
+
+    port.put_value(
+        addr,
+        thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Bool(true))]),
+    );
+    let frame_on = core.frame(
+        FrameInput { now: Timestamp(2), viewport: (400.0, 200.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut port, ids: &mut ids },
+    );
+    assert!(matches!(
+        frame_on.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.5, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == expected_blend && *s == accent
+    ));
+
+    // 5. busy == true overrides active == true (renders disabled fill + 1.0 border).
+    let busy_doc = surface_of(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]));
+    let mut busy_state = MemState::new();
+    busy_state.put(&busy_doc.provider_id, &busy_doc);
+    let resolved_busy = resolve(&busy_doc, &busy_state, &Limits::default()).tree.unwrap();
+    let mut busy_ledger = Ledger::new();
+    let mut busy_binder = Binder::new(Limits::default());
+    busy_binder.bind(resolved_busy, &mut busy_state, &mut busy_ledger);
+    let busy_key = busy_doc.record_key();
+    let mut busy_cmds = Commands::new("renderer.render-test", 15_000);
+    let mut busy_drafts = Drafts::new();
+    let busy_tree = busy_binder.tree(&busy_key).unwrap();
+    let said = busy_cmds.activate(
+        Activation { node: nid("b"), kind: ActivationKind::Press },
+        busy_tree,
+        &mut busy_drafts,
+        Timestamp(0),
+        &mut SeqIds::new(),
+        &mut busy_state,
+        &mut busy_ledger,
+    );
+    assert!(said.is_empty());
+    let busy_states = busy_cmds.view(&busy_key);
+    assert!(busy_states.get(&nid("b")).busy);
+    let busy_frame = pixels(1.0);
+    let busy_laid = layout(busy_tree, &busy_frame, &mut *measure(&busy_frame)).unwrap();
+    let busy_input = RenderInput {
+        session: Session::new(&busy_drafts, &busy_states),
+        ..input(&busy_frame, &scroll, &std_theme)
+    };
+    let busy_rendered = render(busy_tree, &busy_laid, &busy_input, &mut *measure(&busy_frame));
+    assert!(matches!(
+        busy_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == disabled && *s == border
+    ));
+
+    // 6. Repeat Item-bound ButtonNode.active renders one active and one inactive button.
+    let mut rep_state = MemState::new();
+    let rep_schema = SchemaId::new("gamecult.thing.test.filter.v1");
+    for (key, id, is_active) in [("f1", "a", true), ("f2", "b", false)] {
+        rep_state.put_value(
+            Address { provider: ProviderId::new(PROVIDER), schema: rep_schema.clone(), key: RecordKey::new(key) },
+            thing_core::port::StateValue::Record(vec![
+                ("Id".into(), thing_core::port::StateValue::Text(id.into())),
+                ("Active".into(), thing_core::port::StateValue::Bool(is_active)),
+            ]),
+        );
+    }
+    let rep_node = Node::Repeat(RepeatNode {
+        common: common("filters"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: rep_schema,
+            key_prefix: "f".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![text("lbl", "F")],
+            on_activate: command("dismiss"),
+            enabled: lit_bool(true),
+            active: Some(BoolSource::Bound(item_bind(path(&["Active"])))),
+        })),
+    });
+    let rep_rendered = with_state(&mut rep_state, flat("root", plain(), vec![rep_node]), &pixels(1.0));
+    let active_fills = rep_rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == expected_blend))
+        .count();
+    let inactive_fills = rep_rendered
+        .ir
+        .ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == fill))
+        .count();
+    assert_eq!((active_fills, inactive_fills), (1, 1));
+
+    // 7. Absent & type-mismatched active binding renders inactive cleanly.
+    let missing_bind = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("missing"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    });
+    let absent_rendered = rendered(flat("root", plain(), vec![make_btn(true, Some(missing_bind))]));
+    assert!(matches!(
+        absent_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == border
+    ));
+
+    let mut bad_type_state = MemState::new();
+    bad_type_state.put_value(
+        Address {
+            provider: ProviderId::new(PROVIDER),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("wrong-type"),
+        },
+        thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Text("yes".into()))]),
+    );
+    let wrong_type_bind = BoolSource::Bound(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            key: RecordKey::new("wrong-type"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    });
+    let wrong_type_rendered = with_state(&mut bad_type_state, flat("root", plain(), vec![make_btn(true, Some(wrong_type_bind))]), &pixels(1.0));
+    assert!(matches!(
+        wrong_type_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == border
+    ));
+
+    // 8. Transparent accent (accent.a == 0) produces zero RGB bleed into base fill.
+    let mut transparent_theme = Theme::std();
+    let transparent_accent = Rgba { r: 255, g: 0, b: 255, a: 0 };
+    transparent_theme.colors.insert("thing.control.accent".into(), transparent_accent.clone());
+    let transparent_rendered = render(&custom_tree, &custom_laid, &input(&custom_frame, &scroll, &transparent_theme), &mut *measure(&custom_frame));
+    assert!(transparent_rendered.diagnostics.is_empty());
+    assert!(matches!(
+        transparent_rendered.ir.ops.as_slice(),
+        [
+            RenderOp::FillRect { fill: FillPaint::Solid(f), .. },
+            RenderOp::StrokeRect { width: 1.5, fill: FillPaint::Solid(s), .. },
+            RenderOp::Text { .. },
+        ] if *f == fill && *s == transparent_accent
+    ));
 }

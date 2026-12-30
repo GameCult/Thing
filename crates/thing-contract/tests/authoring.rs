@@ -2009,4 +2009,48 @@ fn authoring_paint_and_typography_helpers_construct_expected_wire_types() {
     assert_eq!(feat.start.get(), 0);
     assert_eq!(feat.end, None);
 }
+
+#[test]
+fn plot_sized_and_button_active_authoring() {
+    let state = StateHandle::<AuthoringDoc>::new("doc");
+    let surface = ProviderSurface::<()>::build(
+        ProviderId::new("example.authoring"),
+        seg("sized-plot-active-btn"),
+        ver(1),
+        "SizedPlotActiveBtn",
+        |ui| {
+            ui.plot_sized(state.field(AuthoringDoc::SERIES), PlotMark::Line, Some(pct(100.0)), Some(px(120.0)));
+            ui.plot_bounds_sized(
+                state.field(AuthoringDoc::SERIES),
+                PlotMark::Bar,
+                Some(0.0),
+                Some(10.0),
+                Some(-5.0),
+                Some(5.0),
+                Some(px(640.0)),
+                None,
+            );
+            ui.button_with(
+                ButtonOptions::new("Live").active(state.field(AuthoringDoc::ENABLED)),
+                (),
+                |_, ()| Reply::ok(),
+            );
+            ui.button_with(ButtonOptions::new("StaticActive").active(true), (), |_, ()| Reply::ok());
+        },
+    );
+    let Node::Box(root) = &surface.document().root else { panic!("expected box") };
+    let Node::Plot(p1) = &root.children[0] else { panic!("expected plot 1") };
+    assert_eq!(p1.width, Some(pct(100.0)));
+    assert_eq!(p1.height, Some(px(120.0)));
+    let Node::Plot(p2) = &root.children[1] else { panic!("expected plot 2") };
+    assert_eq!(p2.width, Some(px(640.0)));
+    assert_eq!(p2.height, None);
+    let Node::Button(b1) = &root.children[2] else { panic!("expected button 1") };
+    assert!(matches!(b1.active, Some(thing_contract::BoolSource::Bound(_))));
+    let Node::Button(b2) = &root.children[3] else { panic!("expected button 2") };
+    assert_eq!(
+        b2.active,
+        Some(thing_contract::BoolSource::Literal(thing_contract::BoolLiteral { value: true }))
+    );
+}
 }

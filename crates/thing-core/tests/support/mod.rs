@@ -41,7 +41,7 @@ pub fn fixed(id: &str, w: f64, h: f64) -> Node {
 }
 
 pub fn button(id: &str, cmd: &str, w: f64, h: f64) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![fixed(&format!("{id}-body"), w, h)], on_activate: command(cmd), enabled: lit_bool(true) })
+    Node::Button(ButtonNode { common: common(id), content: vec![fixed(&format!("{id}-body"), w, h)], on_activate: command(cmd), enabled: lit_bool(true), active: None })
 }
 
 pub fn overlay(id: &str, modal: bool, children: Vec<Node>) -> Node {

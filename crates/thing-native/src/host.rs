@@ -529,6 +529,7 @@ mod tests {
             content: vec![build::text("go-label", "Go")],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
+            active: None,
         });
         SurfaceDocument {
             provider_id: ProviderId::new(provider),
@@ -915,6 +916,7 @@ mod tests {
                         content: vec![build::text("go-label", "Go")],
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
+                        active: None,
                     }),
                 ],
             }),

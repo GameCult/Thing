@@ -1366,3 +1366,50 @@ test("authoring PathNode, Gradient Paint, and TextNode overrides round-trip via 
   assert.equal(richText.features.length, 1);
   assert.equal(richText.palette, 0);
 });
+
+test("PlotNode optional dimensions and ButtonNode optional active authoring", () => {
+  const plotBtnCodec = cc.slots<{ series: number[]; active: boolean }>(
+    {
+      0: ["series", cc.list(cc.float64)],
+      1: ["active", cc.boolean],
+    },
+    "Game.PlotBtn",
+  );
+  const plotBtnDesc = defineDocumentType({
+    type: "game.plotbtn.v1",
+    schemaName: "game.plotbtn.v1",
+    schemaId: "game.plotbtn.v1",
+    schema: { parse: (v: unknown) => v as { series: number[]; active: boolean } },
+    codec: plotBtnCodec,
+  });
+
+  const surface = ProviderSurface.defineStateless(
+    { providerId: "example.p", label: "plot-btn", version: 1, title: "PlotBtn" },
+    (ui) => {
+      const s = ui.state(plotBtnDesc, "s");
+      ui.column((col) => {
+        col.plot(s.bind("series"), { id: "p-sized", mark: "Line", width: pct(100), height: px(120) });
+        col.button("Live", () => Reply.ok(), { id: "b-active", active: s.bind("active") });
+        col.button("StaticFalse", () => Reply.ok(), { id: "b-false", active: false });
+        col.button("Default", () => Reply.ok(), { id: "b-default" });
+      });
+    },
+  );
+
+  const encoded = surface.encodeSurface();
+  const decoded = ThingWire.decodeSurface(encoded.bytes);
+  assert.deepStrictEqual(decoded, surface.document);
+
+  const pSized = findNode(decoded.root, "p-sized", "Plot");
+  assert.deepEqual(pSized.width, pct(100));
+  assert.deepEqual(pSized.height, px(120));
+
+  const bActive = findNode(decoded.root, "b-active", "Button");
+  assert.equal(bActive.active?.kind, "Bound");
+
+  const bFalse = findNode(decoded.root, "b-false", "Button");
+  assert.deepEqual(bFalse.active, { kind: "Literal", value: false });
+
+  const bDefault = findNode(decoded.root, "b-default", "Button");
+  assert.equal(bDefault.active, null);
+});

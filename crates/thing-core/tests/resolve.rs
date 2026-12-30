@@ -87,7 +87,7 @@ fn param_text(id: &str, name: &str) -> Node {
 }
 
 fn button(id: &str, on_activate: CommandRef) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true) })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true), active: None })
 }
 
 fn slot(name: &str) -> Node {
@@ -726,6 +726,7 @@ fn a_param_left_in_any_position_outside_a_composition_refuses() {
         content: vec![],
         on_activate: command("real"),
         enabled: BoolSource::Param(param("on")),
+        active: None,
     });
     let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
     rows.collection = CollectionSource::Param(param("rows"));
@@ -773,6 +774,8 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
         x_max: None,
         y_min: None,
         y_max: None,
+        width: None,
+        height: None,
     });
     let resolution = run(&surface(boxed("root", vec![select, plot]), &["real"]), &MemState::new());
     assert_eq!(resolution.diagnostics, vec![]);
@@ -798,6 +801,7 @@ fn duplicate_ids_are_found_under_every_container_and_on_a_placeholder() {
         content: vec![text("d", "x")],
         on_activate: command("real"),
         enabled: lit_bool(true),
+        active: None,
     });
     let cases = [
         ("repeat template", repeat("rows", text("d", "x"))),
@@ -1007,6 +1011,136 @@ fn a_slot_naming_a_param_of_another_kind_is_invalid() {
     let document = surface(boxed("root", vec![use_of("u", "c", vec![text_arg("x", "t")])]), &[]);
     let resolution = run(&document, &state_with(&[body]));
     only(&resolution, Code::CompositionInvalid, Some("u"), "used as a slot");
+}
+
+#[test]
+fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
+    let body_btn = Node::Button(ButtonNode {
+        common: common("act-btn"),
+        content: vec![text("act-lbl", "Filter")],
+        on_activate: CommandRef::Param(param("act")),
+        enabled: lit_bool(true),
+        active: Some(BoolSource::Param(param("selected"))),
+    });
+    let body_plot = Node::Plot(PlotNode {
+        common: common("sized-plot"),
+        series: Bind {
+            source: StateSource::Record(StateRef {
+                provider: None,
+                schema: SchemaId::new("gamecult.thing.test.row.v1"),
+                key: RecordKey::new("p"),
+            }),
+            member: path(&["v"]),
+            format: None,
+        },
+        mark: PlotMark::Line,
+        x_min: None,
+        x_max: None,
+        y_min: None,
+        y_max: None,
+        width: Some(Dimension::Percent(Scalar { value: 100.0 })),
+        height: Some(px(120.0)),
+    });
+    let comp = composition(
+        "filter-card",
+        &[("act", ParamKind::Command), ("selected", ParamKind::Bool)],
+        boxed("card-root", vec![body_btn, body_plot]),
+    );
+    let doc = surface(
+        boxed(
+            "root",
+            vec![use_of(
+                "u",
+                "filter-card",
+                vec![
+                    command_arg("act", "go"),
+                    Arg { name: "selected".into(), value: ArgValue::Bool(BoolArg { value: true }) },
+                ],
+            )],
+        ),
+        &["go"],
+    );
+    let resolution = run(&doc, &state_with(&[comp]));
+    assert!(resolution.diagnostics.is_empty(), "{:?}", resolution.diagnostics);
+    let expanded = resolution.tree.expect("resolved tree");
+    let Node::Box(root) = &expanded.document().root else { unreachable!() };
+    let Node::Box(u_box) = &root.children[0] else { unreachable!() };
+    let Node::Button(btn) = &u_box.children[0] else { unreachable!() };
+    assert_eq!(btn.active, Some(lit_bool(true)));
+    let Node::Plot(plot) = &u_box.children[1] else { unreachable!() };
+    assert_eq!(plot.width, Some(Dimension::Percent(Scalar { value: 100.0 })));
+    assert_eq!(plot.height, Some(px(120.0)));
+
+    // ParamKind::Bind also expands cleanly into ButtonNode.active, qualifying absent provider.
+    let comp_bind = composition(
+        "bind-card",
+        &[("act", ParamKind::Command), ("selected", ParamKind::Bind)],
+        boxed(
+            "card-root",
+            vec![Node::Button(ButtonNode {
+                common: common("act-btn"),
+                content: vec![text("act-lbl", "Filter")],
+                on_activate: CommandRef::Param(param("act")),
+                enabled: lit_bool(true),
+                active: Some(BoolSource::Param(param("selected"))),
+            })],
+        ),
+    );
+    let active_bind_arg = Bind {
+        source: StateSource::Record(StateRef {
+            provider: None,
+            schema: SchemaId::new("gamecult.thing.test.row.v1"),
+            key: RecordKey::new("flag"),
+        }),
+        member: path(&["Active"]),
+        format: None,
+    };
+    let doc_bind = surface(
+        boxed(
+            "root",
+            vec![use_of(
+                "u",
+                "bind-card",
+                vec![
+                    command_arg("act", "go"),
+                    Arg { name: "selected".into(), value: ArgValue::Bind(active_bind_arg) },
+                ],
+            )],
+        ),
+        &["go"],
+    );
+    let res_bind = run(&doc_bind, &state_with(&[comp_bind]));
+    assert!(res_bind.diagnostics.is_empty(), "{:?}", res_bind.diagnostics);
+    let expanded_bind = res_bind.tree.expect("resolved bind tree");
+    let Node::Box(root_b) = &expanded_bind.document().root else { unreachable!() };
+    let Node::Box(u_box_b) = &root_b.children[0] else { unreachable!() };
+    let Node::Button(btn_b) = &u_box_b.children[0] else { unreachable!() };
+    assert_eq!(
+        btn_b.active,
+        Some(BoolSource::Bound(Bind {
+            source: StateSource::Record(StateRef {
+                provider: Some(ProviderId::new("provider.t")),
+                schema: SchemaId::new("gamecult.thing.test.row.v1"),
+                key: RecordKey::new("flag"),
+            }),
+            member: path(&["Active"]),
+            format: None,
+        }))
+    );
+
+    // Unbound Param in ButtonNode.active outside a composition refuses with UnboundParam.
+    let unbound_btn = Node::Button(ButtonNode {
+        common: common("unbound-active"),
+        content: vec![],
+        on_activate: command("go"),
+        enabled: lit_bool(true),
+        active: Some(BoolSource::Param(param("selected"))),
+    });
+    let bad_doc = surface(boxed("root", vec![unbound_btn]), &["go"]);
+    let bad_res = run(&bad_doc, &MemState::new());
+    assert!(bad_res.tree.is_none());
+    assert_eq!(bad_res.diagnostics.len(), 1);
+    assert_eq!(bad_res.diagnostics[0].code, Code::UnboundParam);
 }
 
 

@@ -573,12 +573,14 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 content: vec![text("btn-ok-txt", "OK")],
                 on_activate: command("go"),
                 enabled: lit_bool(true),
+                active: None,
             }),
             Node::Button(ButtonNode {
                 common: common("btn-dis"),
                 content: vec![text("btn-dis-txt", "NO")],
                 on_activate: command("go"),
                 enabled: lit_bool(false),
+                active: None,
             }),
             Node::TextInput(TextInputNode {
                 common: common("ti"),
@@ -675,6 +677,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                     content: vec![text("modal-btn-txt", "Close")],
                     on_activate: command("go"),
                     enabled: lit_bool(true),
+                    active: None,
                 })],
             }),
         ],
@@ -1083,6 +1086,8 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 x_max: None,
                 y_min: None,
                 y_max: None,
+                width: None,
+                height: None,
             }),
             Node::Use(UseNode {
                 common: common("missing-use"),
@@ -1318,6 +1323,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
         content: vec![text("btn-txt", "OK")],
         on_activate: command("go"),
         enabled: lit_bool(true),
+        active: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: common("modal"),
@@ -1459,6 +1465,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                             content: vec![text("under-btn-txt", "Under")],
                             on_activate: command("under"),
                             enabled: lit_bool(true),
+                            active: None,
                         }),
                         sized_box("under-spacer", 160.0, 120.0, plain_paint(), Overflow::Visible, vec![]),
                     ],
@@ -1484,6 +1491,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     content: vec![text("opener-txt", "Open")],
                     on_activate: command("open"),
                     enabled: lit_bool(true),
+                    active: None,
                 }),
                 Node::Overlay(OverlayNode {
                     common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
@@ -1495,6 +1503,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                         content: vec![text("modal-btn-txt", "ModalBtn")],
                         on_activate: command("modal_cmd"),
                         enabled: lit_bool(true),
+                        active: None,
                     })],
                 }),
             ],
@@ -1779,6 +1788,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         content: vec![text("check-txt", "Check")],
                         on_activate: command("check"),
                         enabled: lit_bool(true),
+                        active: None,
                     }),
                 ],
             }),
@@ -1989,6 +1999,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     content: vec![text("check-txt", "Check")],
                     on_activate: command("check"),
                     enabled: lit_bool(true),
+                    active: None,
                 }),
             ],
         }),
@@ -2124,6 +2135,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
                 content: vec![text("btn-txt", "Press")],
                 on_activate: command("go"),
                 enabled: lit_bool(true),
+                active: None,
             })],
         ),
         commands: vec![CommandDecl {

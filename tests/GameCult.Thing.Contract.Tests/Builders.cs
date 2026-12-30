@@ -232,7 +232,7 @@ internal static class Builders
                 null,
                 null),
             new ImageNode(Common("img"), "icons", "gear", new ImageFitCover(), LitText("a gear")),
-            new ButtonNode(Common("go"), new List<Node> { Text("go-label", "Go") }, Command("go"), boundBool),
+            new ButtonNode(Common("go"), new List<Node> { Text("go-label", "Go") }, Command("go"), boundBool, new BoolSourceParam("active")),
             new ToggleNode(Common("flag"), boundBool, new CommandRefParam("toggle")),
             new SliderNode(Common("level"), 0.0, 1.0, 0.25, boundNumber, Command("set-level")),
             new TextInputNode(Common("name-input"), true, new InputKindNumber(), LitText("name"), new TextSourceParam("initial"), Command("rename")),
@@ -250,7 +250,7 @@ internal static class Builders
             repeat,
             new OverlayNode(Common("menu"), new AnchorNode("go"), false, Command("close"), new List<Node> { Text("menu-item", "one") }),
             new OverlayNode(Common("dialog"), new AnchorViewport(), true, Command("close"), new List<Node>()),
-            new PlotNode(Common("trend"), binds[1].ToBind(), new PlotMarkArea(), 0.0, null, null, 100.0),
+            new PlotNode(Common("trend"), binds[1].ToBind(), new PlotMarkArea(), 0.0, null, null, 100.0, new DimensionPercent(100.0), Px(120.0)),
             new EmbedNode(Common("viewport"), "world.scene", "main", 640.0, 480.0),
             new UseNode(
                 Common("kv"),

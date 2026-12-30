@@ -350,8 +350,9 @@ impl<'a> Expander<'a> {
                 let common = self.common(&b.common, scope, root)?;
                 let on_activate = self.command(&b.on_activate, scope)?;
                 let enabled = self.boolean(&b.enabled, scope)?;
+                let active = b.active.as_ref().map(|a| self.boolean(a, scope)).transpose()?;
                 let content = self.children(&b.content, scope, depth + 1)?;
-                Node::Button(ButtonNode { common, content, on_activate, enabled })
+                Node::Button(ButtonNode { common, content, on_activate, enabled, active })
             }
             Node::Toggle(t) => {
                 let common = self.common(&t.common, scope, root)?;
@@ -563,6 +564,7 @@ fn clone_deep(node: &Node) -> Node {
             content: b.content.iter().map(clone_deep).collect(),
             on_activate: b.on_activate.clone(),
             enabled: b.enabled.clone(),
+            active: b.active.clone(),
         }),
         Node::Overlay(o) => Node::Overlay(OverlayNode {
             common: o.common.clone(),

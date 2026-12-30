@@ -308,13 +308,15 @@ public sealed class ButtonNode : Node
     [Key(1)] public ImmutableArray<Node> Content { get; }
     [Key(2)] public CommandRef OnActivate { get; }
     [Key(3)] public BoolSource Enabled { get; }
+    [Key(4)] public BoolSource? Active { get; }
 
-    public ButtonNode(NodeCommon common, IReadOnlyList<Node> content, CommandRef onActivate, BoolSource enabled)
+    public ButtonNode(NodeCommon common, IReadOnlyList<Node> content, CommandRef onActivate, BoolSource enabled, BoolSource? active = null)
     {
         Common = ThingDomain.Present(common, "Common");
         Content = ThingDomain.Items(content, "Content");
         OnActivate = ThingDomain.Present(onActivate, "OnActivate");
         Enabled = ThingDomain.Present(enabled, "Enabled");
+        Active = active;
     }
 }
 
@@ -438,8 +440,10 @@ public sealed class PlotNode : Node
     [Key(4)] public double? XMax { get; }
     [Key(5)] public double? YMin { get; }
     [Key(6)] public double? YMax { get; }
+    [Key(7)] public Dimension? Width { get; }
+    [Key(8)] public Dimension? Height { get; }
 
-    public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax)
+    public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, Dimension? width = null, Dimension? height = null)
     {
         Common = ThingDomain.Present(common, "Common");
         Series = ThingDomain.Present(series, "Series");
@@ -448,6 +452,8 @@ public sealed class PlotNode : Node
         XMax = xMax;
         YMin = yMin;
         YMax = yMax;
+        Width = width;
+        Height = height;
     }
 }
 

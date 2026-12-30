@@ -237,6 +237,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         content: vec![text("restart-label", "Restart")],
         on_activate: command("restart"),
         enabled: lit_bool(true),
+        active: None,
     });
     let mut grid = style();
     grid.display = Display::Grid;
@@ -359,6 +360,7 @@ fn stack_card() -> CompositionDocument {
         content: vec![text("card-act-label", "Open")],
         on_activate: CommandRef::Param(param("act")),
         enabled: BoolSource::Param(param("on")),
+        active: None,
     });
     CompositionDocument {
         publisher: STACK.into(),
@@ -410,6 +412,7 @@ fn hostile() -> Vec<SurfaceDocument> {
         content: vec![text("go-label", "Go")],
         on_activate: command("missing"),
         enabled: lit_bool(true),
+        active: None,
     });
     let mismatched = Node::Text(TextNode {
         common: common("mismatch"),
@@ -531,6 +534,7 @@ fn button(id: &str, label: &str, on_activate: CommandRef) -> Node {
         content: vec![text(&format!("{id}-label"), label)],
         on_activate,
         enabled: lit_bool(true),
+        active: None,
     })
 }
 
@@ -767,6 +771,8 @@ fn plot() -> SurfaceDocument {
             x_max: x.1,
             y_min: y.0,
             y_max: y.1,
+            width: None,
+            height: None,
         })
     };
     let root = boxed(

@@ -168,13 +168,44 @@ impl<'a> Painter<'a> {
         let id = &n.common.id;
         let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
         let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
+        let active = self.flag(id, Field::Active) == Some(true);
         let radii = if self.input.metrics == Metrics::Pixels { CornerRadii::uniform(4.0) } else { CornerRadii::ZERO };
-        self.fill_with_radii(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" }, radii);
         let border_rect = match control.form {
             ControlForm::Bordered => rect,
             ControlForm::Compact => Rect { h: rect.h.min(1.0), ..rect },
         };
-        self.stroke_with_radii(id, border_rect, radii);
+        if enabled && active {
+            let accent = self.named(id, "thing.control.accent");
+            let fill = self.input.theme.color("thing.control.active").unwrap_or_else(|| {
+                let base = self.named(id, "thing.control.fill");
+                let w = (22u32 * u32::from(accent.a) + 127) / 255;
+                let inv = 100 - w;
+                let blend = |f: u8, a: u8| ((u32::from(f) * inv + u32::from(a) * w + 50) / 100) as u8;
+                thing_contract::Rgba {
+                    r: blend(base.r, accent.r),
+                    g: blend(base.g, accent.g),
+                    b: blend(base.b, accent.b),
+                    a: base.a.max(accent.a),
+                }
+            });
+            self.out.ir.push_op(RenderOp::FillRect {
+                rect,
+                radii,
+                fill: FillPaint::Solid(fill),
+                shadow: None,
+            });
+            let width = if self.input.metrics == Metrics::Pixels { 1.5 } else { 1.0 };
+            self.out.ir.push_op(RenderOp::StrokeRect {
+                rect: border_rect,
+                radii,
+                width,
+                fill: FillPaint::Solid(accent),
+                shadow: None,
+            });
+        } else {
+            self.fill_with_radii(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" }, radii);
+            self.stroke_with_radii(id, border_rect, radii);
+        }
     }
 
     pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect, control: LaidControl) {

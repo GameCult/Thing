@@ -311,6 +311,7 @@ export function fullSurface(): SurfaceDocument {
       content: [text("go-label", "Go")],
       onActivate: command("go"),
       enabled: boundBool,
+      active: { kind: "Param", name: "active" },
     },
     { kind: "Toggle", common: common("flag"), checked: boundBool, onChange: param("toggle") },
     {
@@ -385,6 +386,8 @@ export function fullSurface(): SurfaceDocument {
       xMax: null,
       yMin: null,
       yMax: 100,
+      width: { kind: "Percent", value: 100 },
+      height: { kind: "Px", value: 120 },
     },
     { kind: "Embed", common: common("viewport"), slotKind: "world.scene", slotId: "main", width: 640, height: 480 },
     {
@@ -411,6 +414,8 @@ export function fullSurface(): SurfaceDocument {
       xMax: null,
       yMin: null,
       yMax: null,
+      width: null,
+      height: null,
     });
   }
   (["Contain", "Fill", "Unscaled"] as const).forEach((fit, index) => {

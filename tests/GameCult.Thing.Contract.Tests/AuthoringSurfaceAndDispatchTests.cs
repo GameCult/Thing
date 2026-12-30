@@ -1850,4 +1850,42 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(rich.Features[0].Tag, Is.EqualTo("tnum"));
         Assert.That(rich.Palette, Is.EqualTo(0));
     }
+
+    [Test]
+    public void PlotDimensions_And_ButtonActive_AuthoringOnBothBuilders()
+    {
+        var typedSurface = ProviderSurface<Dictionary<string, string>>.Define("game.ui", "plot-btn", 1, "PlotBtn", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("form");
+            ui.Column(col =>
+            {
+                col.Plot(s.Bind(x => x.History), new PlotMarkArea(), width: Dim.Percent(100), height: Dim.Px(120), id: "p-typed");
+                col.Button("Toggle", (_, _) => Reply.Complete(), active: s.Bind(x => x.Enabled), id: "b-typed");
+            });
+        });
+
+        var rootTyped = (BoxNode)typedSurface.Document.Root;
+        var pTyped = (PlotNode)rootTyped.Children[0];
+        Assert.That(((DimensionPercent)pTyped.Width!).Value, Is.EqualTo(100.0));
+        Assert.That(((DimensionPx)pTyped.Height!).Value, Is.EqualTo(120.0));
+        var bTyped = (ButtonNode)rootTyped.Children[1];
+        Assert.That(bTyped.Active, Is.TypeOf<BoolSourceBound>());
+
+        var zeroSurface = ProviderSurface.Define("game.ui", "plot-btn-zero", 1, "PlotBtnZero", ui =>
+        {
+            var s = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("form");
+            ui.Column(col =>
+            {
+                col.Plot(s.Bind(x => x.History), width: Dim.Px(640), id: "p-zero");
+                col.Button("ActiveLit", _ => Reply.Complete(), active: true, id: "b-zero");
+            });
+        });
+
+        var rootZero = (BoxNode)zeroSurface.Document.Root;
+        var pZero = (PlotNode)rootZero.Children[0];
+        Assert.That(((DimensionPx)pZero.Width!).Value, Is.EqualTo(640.0));
+        Assert.That(pZero.Height, Is.Null);
+        var bZero = (ButtonNode)rootZero.Children[1];
+        Assert.That(((BoolLiteral)bZero.Active!).Value, Is.True);
+    }
 }

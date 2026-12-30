@@ -250,16 +250,18 @@ internal sealed class ButtonSpec : NodeSpec
 {
     private readonly List<NodeSpec> _content;
 
-    public ButtonSpec(List<NodeSpec> content, CommandSpec command, BoolSource enabled, string? explicitId)
+    public ButtonSpec(List<NodeSpec> content, CommandSpec command, BoolSource enabled, BoolSource? active, string? explicitId)
         : base("button", explicitId)
     {
         _content = content;
         Command = command;
         Enabled = enabled;
+        Active = active;
     }
 
     public CommandSpec Command { get; }
     public BoolSource Enabled { get; }
+    public BoolSource? Active { get; }
 
     public override IEnumerable<NodeSpec> Children() => _content;
 
@@ -271,7 +273,7 @@ internal sealed class ButtonSpec : NodeSpec
             built[i] = _content[i].BuildNode();
         }
 
-        return new ButtonNode(BuildCommon(), built, new CommandIdRef(Command.ResolvedId!), Enabled);
+        return new ButtonNode(BuildCommon(), built, new CommandIdRef(Command.ResolvedId!), Enabled, Active);
     }
 }
 
@@ -407,7 +409,7 @@ internal sealed class OverlaySpec : NodeSpec
 
 internal sealed class PlotSpec : NodeSpec
 {
-    public PlotSpec(Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, string? explicitId)
+    public PlotSpec(Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, Dimension? width, Dimension? height, string? explicitId)
         : base("plot", explicitId)
     {
         Series = series;
@@ -416,6 +418,8 @@ internal sealed class PlotSpec : NodeSpec
         XMax = xMax;
         YMin = yMin;
         YMax = yMax;
+        Width = width;
+        Height = height;
     }
 
     public Bind Series { get; }
@@ -424,8 +428,10 @@ internal sealed class PlotSpec : NodeSpec
     public double? XMax { get; }
     public double? YMin { get; }
     public double? YMax { get; }
+    public Dimension? Width { get; }
+    public Dimension? Height { get; }
 
-    public override Node BuildNode() => new PlotNode(BuildCommon(), Series, Mark, XMin, XMax, YMin, YMax);
+    public override Node BuildNode() => new PlotNode(BuildCommon(), Series, Mark, XMin, XMax, YMin, YMax, Width, Height);
 }
 
 internal sealed class EmbedSpec : NodeSpec
@@ -1189,10 +1195,10 @@ public sealed class UiBuilder<TContext>
         return AddNode(new ImageSpec(catalog, asset, fit ?? new ImageFitContain(), (alt ?? (UiText)string.Empty).ToTextSource(), id));
     }
 
-    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null)
+    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null, Dimension? width = null, Dimension? height = null)
     {
         if (series is null) throw new ArgumentNullException(nameof(series));
-        return AddNode(new PlotSpec(series.ToBind(), mark ?? new PlotMarkLine(), xMin, xMax, yMin, yMax, id));
+        return AddNode(new PlotSpec(series.ToBind(), mark ?? new PlotMarkLine(), xMin, xMax, yMin, yMax, width, height, id));
     }
 
     public NodeHandle Embed(string slotKind, string slotId, double width, double height, string? id = null)
@@ -1256,10 +1262,11 @@ public sealed class UiBuilder<TContext>
         UiBool? enabled = null,
         string? confirm = null,
         string? id = null,
-        IReadOnlyList<NodeHandle>? captures = null)
+        IReadOnlyList<NodeHandle>? captures = null,
+        UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return ButtonWithContent(TextContent(label), ExtractCaptureSpecs(captures), WrapHandler(onActivate), enabled, confirm, id);
+        return ButtonWithContent(TextContent(label), ExtractCaptureSpecs(captures), WrapHandler(onActivate), enabled, active, confirm, id);
     }
 
     public NodeHandle Button<T1>(
@@ -1268,7 +1275,8 @@ public sealed class UiBuilder<TContext>
         Func<TContext, CommandCall<TContext>, T1, CommandReply> onActivate,
         UiBool? enabled = null,
         string? confirm = null,
-        string? id = null)
+        string? id = null,
+        UiBool? active = null)
     {
         if (capture1 is null) throw new ArgumentNullException(nameof(capture1));
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
@@ -1281,6 +1289,7 @@ public sealed class UiBuilder<TContext>
                 return onActivate((TContext)ctx!, call, call.Get(capture1)).ToResult(inv, seq);
             },
             enabled,
+            active,
             confirm,
             id);
     }
@@ -1292,7 +1301,8 @@ public sealed class UiBuilder<TContext>
         Func<TContext, CommandCall<TContext>, T1, T2, CommandReply> onActivate,
         UiBool? enabled = null,
         string? confirm = null,
-        string? id = null)
+        string? id = null,
+        UiBool? active = null)
     {
         if (capture1 is null) throw new ArgumentNullException(nameof(capture1));
         if (capture2 is null) throw new ArgumentNullException(nameof(capture2));
@@ -1306,6 +1316,7 @@ public sealed class UiBuilder<TContext>
                 return onActivate((TContext)ctx!, call, call.Get(capture1), call.Get(capture2)).ToResult(inv, seq);
             },
             enabled,
+            active,
             confirm,
             id);
     }
@@ -1318,7 +1329,8 @@ public sealed class UiBuilder<TContext>
         Func<TContext, CommandCall<TContext>, T1, T2, T3, CommandReply> onActivate,
         UiBool? enabled = null,
         string? confirm = null,
-        string? id = null)
+        string? id = null,
+        UiBool? active = null)
     {
         if (capture1 is null) throw new ArgumentNullException(nameof(capture1));
         if (capture2 is null) throw new ArgumentNullException(nameof(capture2));
@@ -1333,6 +1345,7 @@ public sealed class UiBuilder<TContext>
                 return onActivate((TContext)ctx!, call, call.Get(capture1), call.Get(capture2), call.Get(capture3)).ToResult(inv, seq);
             },
             enabled,
+            active,
             confirm,
             id);
     }
@@ -1346,7 +1359,8 @@ public sealed class UiBuilder<TContext>
         Func<TContext, CommandCall<TContext>, T1, T2, T3, T4, CommandReply> onActivate,
         UiBool? enabled = null,
         string? confirm = null,
-        string? id = null)
+        string? id = null,
+        UiBool? active = null)
     {
         if (capture1 is null) throw new ArgumentNullException(nameof(capture1));
         if (capture2 is null) throw new ArgumentNullException(nameof(capture2));
@@ -1362,6 +1376,7 @@ public sealed class UiBuilder<TContext>
                 return onActivate((TContext)ctx!, call, call.Get(capture1), call.Get(capture2), call.Get(capture3), call.Get(capture4)).ToResult(inv, seq);
             },
             enabled,
+            active,
             confirm,
             id);
     }
@@ -1372,16 +1387,17 @@ public sealed class UiBuilder<TContext>
         UiBool? enabled = null,
         string? confirm = null,
         string? id = null,
-        IReadOnlyList<NodeHandle>? captures = null)
+        IReadOnlyList<NodeHandle>? captures = null,
+        UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return ButtonWithContent(BuildChildren(content), ExtractCaptureSpecs(captures), WrapHandler(onActivate), enabled, confirm, id);
+        return ButtonWithContent(BuildChildren(content), ExtractCaptureSpecs(captures), WrapHandler(onActivate), enabled, active, confirm, id);
     }
 
-    public NodeHandle Button(UiText label, CommandHandle command, UiBool? enabled = null, string? id = null)
+    public NodeHandle Button(UiText label, CommandHandle command, UiBool? enabled = null, string? id = null, UiBool? active = null)
     {
         if (command is null) throw new ArgumentNullException(nameof(command));
-        return AddNode(new ButtonSpec(TextContent(label), command.Spec, enabled?.ToBoolSource() ?? new BoolLiteral(true), id));
+        return AddNode(new ButtonSpec(TextContent(label), command.Spec, enabled?.ToBoolSource() ?? new BoolLiteral(true), active?.ToBoolSource(), id));
     }
 
     private NodeHandle ButtonWithContent(
@@ -1389,12 +1405,14 @@ public sealed class UiBuilder<TContext>
         IReadOnlyList<NodeSpec> captureSpecs,
         Func<object?, CommandInvocation, int, CommandResult> handler,
         UiBool? enabled,
+        UiBool? active,
         string? confirm,
         string? id)
     {
         var enabledSource = enabled?.ToBoolSource() ?? new BoolLiteral(true);
+        var activeSource = active?.ToBoolSource();
         var cmd = _context.AddCommand(null, "activate", null, confirm, captureSpecs, _repeatDepth, handler);
-        var spec = new ButtonSpec(content, cmd, enabledSource, id);
+        var spec = new ButtonSpec(content, cmd, enabledSource, activeSource, id);
         cmd.OwnerNode = spec;
         return AddNode(spec);
     }
@@ -2124,8 +2142,8 @@ public sealed class UiBuilder
     public NodeHandle Image(string catalog, string asset, UiText? alt = null, ImageFit? fit = null, string? id = null) =>
         _inner.Image(catalog, asset, alt, fit, id);
 
-    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null) =>
-        _inner.Plot(series, mark, xMin, xMax, yMin, yMax, id);
+    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null, Dimension? width = null, Dimension? height = null) =>
+        _inner.Plot(series, mark, xMin, xMax, yMin, yMax, id, width, height);
 
     public NodeHandle Embed(string slotKind, string slotId, double width, double height, string? id = null) =>
         _inner.Embed(slotKind, slotId, width, height, id);
@@ -2142,44 +2160,44 @@ public sealed class UiBuilder
     public NodeHandle StdCard(UiText title, Action<UiBuilder> body, string? id = null) =>
         _inner.StdCard(title, Wrap(body), id);
 
-    public NodeHandle Button(UiText label, Func<CommandCall, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, IReadOnlyList<NodeHandle>? captures = null)
+    public NodeHandle Button(UiText label, Func<CommandCall, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, IReadOnlyList<NodeHandle>? captures = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(label, (_, call) => onActivate(call), enabled, confirm, id, captures);
+        return _inner.Button(label, (_, call) => onActivate(call), enabled, confirm, id, captures, active);
     }
 
-    public NodeHandle Button<T1>(UiText label, InputHandle<T1> capture1, Func<CommandCall, T1, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null)
+    public NodeHandle Button<T1>(UiText label, InputHandle<T1> capture1, Func<CommandCall, T1, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(label, capture1, (_, call, v1) => onActivate(call, v1), enabled, confirm, id);
+        return _inner.Button(label, capture1, (_, call, v1) => onActivate(call, v1), enabled, confirm, id, active);
     }
 
-    public NodeHandle Button<T1, T2>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, Func<CommandCall, T1, T2, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null)
+    public NodeHandle Button<T1, T2>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, Func<CommandCall, T1, T2, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(label, capture1, capture2, (_, call, v1, v2) => onActivate(call, v1, v2), enabled, confirm, id);
+        return _inner.Button(label, capture1, capture2, (_, call, v1, v2) => onActivate(call, v1, v2), enabled, confirm, id, active);
     }
 
-    public NodeHandle Button<T1, T2, T3>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, InputHandle<T3> capture3, Func<CommandCall, T1, T2, T3, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null)
+    public NodeHandle Button<T1, T2, T3>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, InputHandle<T3> capture3, Func<CommandCall, T1, T2, T3, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(label, capture1, capture2, capture3, (_, call, v1, v2, v3) => onActivate(call, v1, v2, v3), enabled, confirm, id);
+        return _inner.Button(label, capture1, capture2, capture3, (_, call, v1, v2, v3) => onActivate(call, v1, v2, v3), enabled, confirm, id, active);
     }
 
-    public NodeHandle Button<T1, T2, T3, T4>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, InputHandle<T3> capture3, InputHandle<T4> capture4, Func<CommandCall, T1, T2, T3, T4, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null)
+    public NodeHandle Button<T1, T2, T3, T4>(UiText label, InputHandle<T1> capture1, InputHandle<T2> capture2, InputHandle<T3> capture3, InputHandle<T4> capture4, Func<CommandCall, T1, T2, T3, T4, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(label, capture1, capture2, capture3, capture4, (_, call, v1, v2, v3, v4) => onActivate(call, v1, v2, v3, v4), enabled, confirm, id);
+        return _inner.Button(label, capture1, capture2, capture3, capture4, (_, call, v1, v2, v3, v4) => onActivate(call, v1, v2, v3, v4), enabled, confirm, id, active);
     }
 
-    public NodeHandle Button(Action<UiBuilder> content, Func<CommandCall, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, IReadOnlyList<NodeHandle>? captures = null)
+    public NodeHandle Button(Action<UiBuilder> content, Func<CommandCall, CommandReply> onActivate, UiBool? enabled = null, string? confirm = null, string? id = null, IReadOnlyList<NodeHandle>? captures = null, UiBool? active = null)
     {
         if (onActivate is null) throw new ArgumentNullException(nameof(onActivate));
-        return _inner.Button(Wrap(content), (_, call) => onActivate(call), enabled, confirm, id, captures);
+        return _inner.Button(Wrap(content), (_, call) => onActivate(call), enabled, confirm, id, captures, active);
     }
 
-    public NodeHandle Button(UiText label, CommandHandle command, UiBool? enabled = null, string? id = null) =>
-        _inner.Button(label, command, enabled, id);
+    public NodeHandle Button(UiText label, CommandHandle command, UiBool? enabled = null, string? id = null, UiBool? active = null) =>
+        _inner.Button(label, command, enabled, id, active);
 
     public InputHandle<string> TextInput(UiText initial, out InputHandle<string> handle, UiText? placeholder = null, bool multiline = false, InputKind? inputKind = null, string? id = null) =>
         _inner.TextInput(initial, out handle, placeholder, multiline, inputKind, id);

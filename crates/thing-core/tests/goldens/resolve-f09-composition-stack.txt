@@ -620,6 +620,7 @@ SurfaceDocument {
                                             value: true,
                                         },
                                     ),
+                                    active: None,
                                 },
                             ),
                             Box(
@@ -898,6 +899,7 @@ SurfaceDocument {
                                                         value: true,
                                                     },
                                                 ),
+                                                active: None,
                                             },
                                         ),
                                         Text(
