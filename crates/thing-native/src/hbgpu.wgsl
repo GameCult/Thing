@@ -288,25 +288,6 @@ fn _hb_gpu_solve_horiz_poly(a: vec2<f32>, b: vec2<f32>, p1: vec2<f32>) -> vec2<f
     );
 }
 
-fn _hb_gpu_solve_vert_poly(a: vec2<f32>, b: vec2<f32>, p1: vec2<f32>) -> vec2<f32> {
-    let ra = 1.0 / a.x;
-    let rb = 0.5 / b.x;
-
-    let d = sqrt(max(b.x * b.x - a.x * p1.x, 0.0));
-    var t1 = (b.x - d) * ra;
-    var t2 = (b.x + d) * ra;
-
-    if (a.x == 0.0) {
-        t1 = p1.x * rb;
-        t2 = t1;
-    }
-
-    return vec2<f32>(
-        (a.y * t1 - b.y * 2.0) * t1 + p1.y,
-        (a.y * t2 - b.y * 2.0) * t2 + p1.y,
-    );
-}
-
 fn _hb_gpu_calc_coverage(xcov: f32, ycov: f32, xwgt: f32, ywgt: f32) -> f32 {
     let coverage = max(
         abs(xcov * xwgt + ycov * ywgt) / max(xwgt + ywgt, 1.0 / 65536.0),
@@ -364,133 +345,83 @@ fn _hb_gpu_slug_single(
 
     var xcov: f32 = 0.0;
     var xwgt: f32 = 0.0;
-
-    let hbandData = hb_gpu_fetch(bandBase + gi.bandIndex.y);
-    let hCurveCount = hbandData.r;
-    let hSplit = f32(hbandData.a) * HB_GPU_INV_UNITS;
-    let hLeftRay = (renderCoord.x < hSplit);
-    var hDataOffset: i32;
-    if (hLeftRay) { hDataOffset = hbandData.b + 32768; }
-    else          { hDataOffset = hbandData.g + 32768; }
-
-    for (var ci: i32 = 0; ci < hCurveCount; ci++) {
-        let curveOffset = hb_gpu_fetch(glyphLoc + hDataOffset + ci).r + 32768;
-
-        let raw12 = hb_gpu_fetch(glyphLoc + curveOffset);
-        let raw3 = hb_gpu_fetch(glyphLoc + curveOffset + 1);
-
-        let q12 = vec4<f32>(raw12) * HB_GPU_INV_UNITS;
-        let q3 = vec2<f32>(vec2<i32>(raw3.r, raw3.g)) * HB_GPU_INV_UNITS;
-
-        let p12 = q12 - vec4<f32>(renderCoord, renderCoord);
-        let p3 = q3 - renderCoord;
-
-        if (hLeftRay) {
-            if (min(min(p12.x, p12.z), p3.x) * pixelsPerEm.x > 0.5) { break; }
-        } else {
-            if (max(max(p12.x, p12.z), p3.x) * pixelsPerEm.x < -0.5) { break; }
-        }
-
-        let code = _hb_gpu_calc_root_code(p12.y, p12.w, p3.y);
-        if (code != 0u) {
-            let a = q12.xy - q12.zw * 2.0 + q3;
-            let b = q12.xy - q12.zw;
-            let r = _hb_gpu_solve_horiz_poly(a, b, p12.xy) * pixelsPerEm.x;
-            var cov: vec2<f32>;
-            if (hLeftRay) { cov = clamp(vec2<f32>(0.5) - r, vec2<f32>(0.0), vec2<f32>(1.0)); }
-            else          { cov = clamp(r + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0)); }
-
-            if ((code & 1u) != 0u) {
-                xcov += cov.x;
-                xwgt = max(xwgt, clamp(1.0 - abs(r.x) * 2.0, 0.0, 1.0));
-            }
-            if (code > 1u) {
-                xcov -= cov.y;
-                xwgt = max(xwgt, clamp(1.0 - abs(r.y) * 2.0, 0.0, 1.0));
-            }
-        }
-    }
-
-    if (hLeftRay) { xcov = -xcov; }
-
     var ycov: f32 = 0.0;
     var ywgt: f32 = 0.0;
 
-    let vbandData = hb_gpu_fetch(bandBase + numHBands + gi.bandIndex.x);
-    let vCurveCount = vbandData.r;
-    let vSplit = f32(vbandData.a) * HB_GPU_INV_UNITS;
-    let vLeftRay = (renderCoord.y < vSplit);
-    var vDataOffset: i32;
-    if (vLeftRay) { vDataOffset = vbandData.b + 32768; }
-    else          { vDataOffset = vbandData.g + 32768; }
+    let axis_count: i32 = select(1, 2, pixelsPerEm.x > 0.0);
+    for (var axis: i32 = 0; axis < axis_count; axis = axis + 1) {
+        let is_v = axis != 0;
+        let bandIdx = select(gi.bandIndex.y, numHBands + gi.bandIndex.x, is_v);
+        let bandData = hb_gpu_fetch(bandBase + bandIdx);
+        let curveCount = bandData.r;
+        let split = f32(bandData.a) * HB_GPU_INV_UNITS;
+        let rc = select(renderCoord, renderCoord.yx, is_v);
+        let ppe = select(pixelsPerEm.x, pixelsPerEm.y, is_v);
+        let leftRay = (rc.x < split);
+        let dataOffset = select(bandData.g, bandData.b, leftRay) + 32768;
 
-    for (var ci: i32 = 0; ci < vCurveCount; ci++) {
-        let curveOffset = hb_gpu_fetch(glyphLoc + vDataOffset + ci).r + 32768;
+        var acov: f32 = 0.0;
+        var awgt: f32 = 0.0;
+        for (var ci: i32 = 0; ci < curveCount; ci++) {
+            let curveOffset = hb_gpu_fetch(glyphLoc + dataOffset + ci).r + 32768;
+            let raw12 = hb_gpu_fetch(glyphLoc + curveOffset);
+            let raw3 = hb_gpu_fetch(glyphLoc + curveOffset + 1);
 
-        let raw12 = hb_gpu_fetch(glyphLoc + curveOffset);
-        let raw3 = hb_gpu_fetch(glyphLoc + curveOffset + 1);
+            let q12_raw = vec4<f32>(raw12) * HB_GPU_INV_UNITS;
+            let q3_raw = vec2<f32>(vec2<i32>(raw3.r, raw3.g)) * HB_GPU_INV_UNITS;
+            let q12 = select(q12_raw, q12_raw.yxwz, is_v);
+            let q3 = select(q3_raw, q3_raw.yx, is_v);
 
-        let q12 = vec4<f32>(raw12) * HB_GPU_INV_UNITS;
-        let q3 = vec2<f32>(vec2<i32>(raw3.r, raw3.g)) * HB_GPU_INV_UNITS;
+            let p12 = q12 - vec4<f32>(rc, rc);
+            let p3 = q3 - rc;
 
-        let p12 = q12 - vec4<f32>(renderCoord, renderCoord);
-        let p3 = q3 - renderCoord;
+            if (leftRay) {
+                if (min(min(p12.x, p12.z), p3.x) * ppe > 0.5) { break; }
+            } else {
+                if (max(max(p12.x, p12.z), p3.x) * ppe < -0.5) { break; }
+            }
 
-        if (vLeftRay) {
-            if (min(min(p12.y, p12.w), p3.y) * pixelsPerEm.y > 0.5) { break; }
-        } else {
-            if (max(max(p12.y, p12.w), p3.y) * pixelsPerEm.y < -0.5) { break; }
+            let code = _hb_gpu_calc_root_code(p12.y, p12.w, p3.y);
+            if (code != 0u) {
+                let a = q12.xy - q12.zw * 2.0 + q3;
+                let b = q12.xy - q12.zw;
+                let r = _hb_gpu_solve_horiz_poly(a, b, p12.xy) * ppe;
+                var cov: vec2<f32>;
+                if (leftRay) { cov = clamp(vec2<f32>(0.5) - r, vec2<f32>(0.0), vec2<f32>(1.0)); }
+                else         { cov = clamp(r + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0)); }
+
+                let sgn = select(1.0, -1.0, is_v);
+                if ((code & 1u) != 0u) {
+                    acov += cov.x * sgn;
+                    awgt = max(awgt, clamp(1.0 - abs(r.x) * 2.0, 0.0, 1.0));
+                }
+                if (code > 1u) {
+                    acov -= cov.y * sgn;
+                    awgt = max(awgt, clamp(1.0 - abs(r.y) * 2.0, 0.0, 1.0));
+                }
+            }
         }
 
-        let code = _hb_gpu_calc_root_code(p12.x, p12.z, p3.x);
-        if (code != 0u) {
-            let a = q12.xy - q12.zw * 2.0 + q3;
-            let b = q12.xy - q12.zw;
-            let r = _hb_gpu_solve_vert_poly(a, b, p12.xy) * pixelsPerEm.y;
-            var cov: vec2<f32>;
-            if (vLeftRay) { cov = clamp(vec2<f32>(0.5) - r, vec2<f32>(0.0), vec2<f32>(1.0)); }
-            else          { cov = clamp(r + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0)); }
-
-            if ((code & 1u) != 0u) {
-                ycov -= cov.x;
-                ywgt = max(ywgt, clamp(1.0 - abs(r.x) * 2.0, 0.0, 1.0));
-            }
-            if (code > 1u) {
-                ycov += cov.y;
-                ywgt = max(ywgt, clamp(1.0 - abs(r.y) * 2.0, 0.0, 1.0));
-            }
+        if (leftRay) { acov = -acov; }
+        if (is_v) {
+            ycov = acov;
+            ywgt = awgt;
+        } else {
+            xcov = acov;
+            xwgt = awgt;
         }
     }
-
-    if (vLeftRay) { ycov = -ycov; }
 
     return _hb_gpu_calc_coverage(xcov, ycov, xwgt, ywgt);
 }
 
-fn _hb_gpu_slug(
-    renderCoord: vec2<f32>,
-    pixelsPerEm: vec2<f32>,
-    glyphLoc_: u32,
-) -> f32 {
-    var c = _hb_gpu_slug_single(renderCoord, pixelsPerEm, glyphLoc_);
-
-    let gi_pp = _hb_gpu_decode_glyph(renderCoord, glyphLoc_);
-    let ppem = min(gi_pp.scale.x, gi_pp.scale.y) * min(pixelsPerEm.x, pixelsPerEm.y);
-
-    if (ppem < 16.0) {
-        let emsPerPixel = 1.0 / pixelsPerEm;
-        let d = emsPerPixel * (1.0 / 3.0);
-        let msaa = 0.25 * (
-            _hb_gpu_slug_single(renderCoord + vec2<f32>(-d.x, -d.y), pixelsPerEm, glyphLoc_) +
-            _hb_gpu_slug_single(renderCoord + vec2<f32>( d.x, -d.y), pixelsPerEm, glyphLoc_) +
-            _hb_gpu_slug_single(renderCoord + vec2<f32>(-d.x,  d.y), pixelsPerEm, glyphLoc_) +
-            _hb_gpu_slug_single(renderCoord + vec2<f32>( d.x,  d.y), pixelsPerEm, glyphLoc_)
-        );
-        c = mix(c, msaa, smoothstep(16.0, 8.0, ppem));
-    }
-
-    return c;
-}
+const HB_SLUG_OFFSETS: array<vec2<f32>, 5> = array<vec2<f32>, 5>(
+    vec2<f32>( 0.0,        0.0),
+    vec2<f32>(-1.0 / 3.0, -1.0 / 3.0),
+    vec2<f32>( 1.0 / 3.0, -1.0 / 3.0),
+    vec2<f32>(-1.0 / 3.0,  1.0 / 3.0),
+    vec2<f32>( 1.0 / 3.0,  1.0 / 3.0),
+);
 
 fn _hb_gpu_stop_color(
     stops_base: i32,
@@ -525,24 +456,28 @@ fn _hb_gpu_eval_stops(
 ) -> vec4<f32> {
     var off_prev: f32;
     var col_prev = _hb_gpu_stop_color(stops_base, 0, foreground, &off_prev);
-    if (t <= off_prev) { return col_prev; }
-    for (var i: i32 = 1; i < stop_count; i = i + 1) {
-        var off: f32;
-        let col = _hb_gpu_stop_color(stops_base, i, foreground, &off);
-        if (t <= off) {
-            let span = off - off_prev;
-            var f: f32 = 0.0;
-            if (span > 1e-6) { f = (t - off_prev) / span; }
-            let p0 = vec4<f32>(col_prev.rgb * col_prev.a, col_prev.a);
-            let p1 = vec4<f32>(col.rgb * col.a, col.a);
-            let pm = mix(p0, p1, f);
-            if (pm.a > 1e-6) { return vec4<f32>(pm.rgb / pm.a, pm.a); }
-            return vec4<f32>(0.0);
+    var res = col_prev;
+    if (t > off_prev) {
+        for (var i: i32 = 1; i < stop_count; i = i + 1) {
+            var off: f32;
+            let col = _hb_gpu_stop_color(stops_base, i, foreground, &off);
+            if (t <= off) {
+                let span = off - off_prev;
+                var f: f32 = 0.0;
+                if (span > 1e-6) { f = (t - off_prev) / span; }
+                let p0 = vec4<f32>(col_prev.rgb * col_prev.a, col_prev.a);
+                let p1 = vec4<f32>(col.rgb * col.a, col.a);
+                let pm = mix(p0, p1, f);
+                if (pm.a > 1e-6) { res = vec4<f32>(pm.rgb / pm.a, pm.a); }
+                else             { res = vec4<f32>(0.0); }
+                break;
+            }
+            col_prev = col;
+            off_prev = off;
+            res = col_prev;
         }
-        col_prev = col;
-        off_prev = off;
     }
-    return col_prev;
+    return res;
 }
 
 fn _hb_gpu_apply_minv(m: vec4<i32>, v: vec2<f32>) -> vec2<f32> {
@@ -550,84 +485,82 @@ fn _hb_gpu_apply_minv(m: vec4<i32>, v: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(mf.x * v.x + mf.y * v.y, mf.z * v.x + mf.w * v.y);
 }
 
-fn _hb_gpu_sample_linear(
+fn _hb_gpu_sample_gradient(
+    subtype: i32,
     renderCoord: vec2<f32>,
     grad_base: i32,
     stop_count: i32,
     extend: i32,
     foreground: vec4<f32>,
 ) -> vec4<f32> {
-    let t0 = hb_gpu_fetch(grad_base);
-    let m = hb_gpu_fetch(grad_base + 1);
-    let p0_r = vec2<f32>(f32(t0.r), f32(t0.g));
-    let d = vec2<f32>(f32(t0.b), f32(t0.a));
-    let denom = dot(d, d);
-    if (denom < 1e-6) { return vec4<f32>(0.0); }
-    let p = _hb_gpu_apply_minv(m, renderCoord - p0_r);
-    var t = dot(p, d) / denom;
-    t = _hb_gpu_extend_t(t, extend);
-    return _hb_gpu_eval_stops(grad_base + 2, stop_count, t, foreground);
-}
+    var t: f32 = 0.0;
+    var stops_offset: i32 = 2;
+    var valid: bool = true;
 
-fn _hb_gpu_sample_radial(
-    renderCoord: vec2<f32>,
-    grad_base: i32,
-    stop_count: i32,
-    extend: i32,
-    foreground: vec4<f32>,
-) -> vec4<f32> {
-    let t0 = hb_gpu_fetch(grad_base);
-    let t1 = hb_gpu_fetch(grad_base + 1);
-    let m = hb_gpu_fetch(grad_base + 2);
-    let c0_r = vec2<f32>(f32(t0.r), f32(t0.g));
-    let cd = vec2<f32>(f32(t0.b), f32(t0.a));
-    let r0 = f32(t1.r);
-    let r1 = f32(t1.g);
-
-    let dr = r1 - r0;
-    let p = _hb_gpu_apply_minv(m, renderCoord - c0_r);
-
-    let A = dot(cd, cd) - dr * dr;
-    let B = -2.0 * (dot(p, cd) + r0 * dr);
-    let C = dot(p, p) - r0 * r0;
-
-    var t: f32;
-    if (abs(A) > 1e-6) {
-        let disc = B * B - 4.0 * A * C;
-        if (disc < 0.0) { return vec4<f32>(0.0); }
-        let sq = sqrt(disc);
-        let t1r = (-B + sq) / (2.0 * A);
-        let t2r = (-B - sq) / (2.0 * A);
-        if (r0 + t1r * dr >= 0.0) { t = t1r; } else { t = t2r; }
+    if (subtype == 0) {
+        let t0 = hb_gpu_fetch(grad_base);
+        let m = hb_gpu_fetch(grad_base + 1);
+        let p0_r = vec2<f32>(f32(t0.r), f32(t0.g));
+        let d = vec2<f32>(f32(t0.b), f32(t0.a));
+        let denom = dot(d, d);
+        if (denom < 1e-6) {
+            valid = false;
+        } else {
+            let p = _hb_gpu_apply_minv(m, renderCoord - p0_r);
+            t = dot(p, d) / denom;
+        }
+    } else if (subtype == 1) {
+        stops_offset = 3;
+        let t0 = hb_gpu_fetch(grad_base);
+        let t1 = hb_gpu_fetch(grad_base + 1);
+        let m = hb_gpu_fetch(grad_base + 2);
+        let c0_r = vec2<f32>(f32(t0.r), f32(t0.g));
+        let cd = vec2<f32>(f32(t0.b), f32(t0.a));
+        let r0 = f32(t1.r);
+        let r1 = f32(t1.g);
+        let dr = r1 - r0;
+        let p = _hb_gpu_apply_minv(m, renderCoord - c0_r);
+        let A = dot(cd, cd) - dr * dr;
+        let B = -2.0 * (dot(p, cd) + r0 * dr);
+        let C = dot(p, p) - r0 * r0;
+        if (abs(A) > 1e-6) {
+            let disc = B * B - 4.0 * A * C;
+            if (disc < 0.0) {
+                valid = false;
+            } else {
+                let sq = sqrt(disc);
+                let t1r = (-B + sq) / (2.0 * A);
+                let t2r = (-B - sq) / (2.0 * A);
+                if (r0 + t1r * dr >= 0.0) { t = t1r; } else { t = t2r; }
+            }
+        } else if (abs(B) < 1e-6) {
+            valid = false;
+        } else {
+            t = -C / B;
+        }
+    } else if (subtype == 2) {
+        let t0 = hb_gpu_fetch(grad_base);
+        let m = hb_gpu_fetch(grad_base + 1);
+        let c_r = vec2<f32>(f32(t0.r), f32(t0.g));
+        let a0 = f32(t0.b) / 16384.0;
+        let a1 = f32(t0.a) / 16384.0;
+        let span = a1 - a0;
+        if (abs(span) < 1e-6) {
+            valid = false;
+        } else {
+            let p = _hb_gpu_apply_minv(m, renderCoord - c_r);
+            var ang = atan2(p.y, p.x) / 3.14159265358979;
+            if (ang < 0.0) { ang = ang + 2.0; }
+            t = (ang - a0) / span;
+        }
     } else {
-        if (abs(B) < 1e-6) { return vec4<f32>(0.0); }
-        t = -C / B;
+        valid = false;
     }
-    t = _hb_gpu_extend_t(t, extend);
-    return _hb_gpu_eval_stops(grad_base + 3, stop_count, t, foreground);
-}
 
-fn _hb_gpu_sample_sweep(
-    renderCoord: vec2<f32>,
-    grad_base: i32,
-    stop_count: i32,
-    extend: i32,
-    foreground: vec4<f32>,
-) -> vec4<f32> {
-    let t0 = hb_gpu_fetch(grad_base);
-    let m = hb_gpu_fetch(grad_base + 1);
-    let c_r = vec2<f32>(f32(t0.r), f32(t0.g));
-    let a0 = f32(t0.b) / 16384.0;
-    let a1 = f32(t0.a) / 16384.0;
-    let span = a1 - a0;
-    if (abs(span) < 1e-6) { return vec4<f32>(0.0); }
-
-    let p = _hb_gpu_apply_minv(m, renderCoord - c_r);
-    var ang = atan2(p.y, p.x) / 3.14159265358979;
-    if (ang < 0.0) { ang = ang + 2.0; }
-    var t = (ang - a0) / span;
-    t = _hb_gpu_extend_t(t, extend);
-    return _hb_gpu_eval_stops(grad_base + 2, stop_count, t, foreground);
+    if (!valid) {
+        return vec4<f32>(0.0);
+    }
+    return _hb_gpu_eval_stops(grad_base + stops_offset, stop_count, _hb_gpu_extend_t(t, extend), foreground);
 }
 
 fn _hb_gpu_composite(src: vec4<f32>, dst: vec4<f32>, mode_in: i32) -> vec4<f32> {
@@ -686,7 +619,7 @@ fn _hb_gpu_slug_clipped(
     if (any(renderCoord < ext.xy - margin) || any(renderCoord > ext.zw + margin)) {
         return 0.0;
     }
-    return _hb_gpu_slug(renderCoord, pixelsPerEm, glyphLoc_);
+    return _hb_gpu_slug_single(renderCoord, pixelsPerEm, glyphLoc_);
 }
 
 fn _hb_gpu_layer_coverage(
@@ -698,12 +631,17 @@ fn _hb_gpu_layer_coverage(
     clip2_payload: i32,
     clip3_payload: i32,
 ) -> f32 {
-    var cov = _hb_gpu_slug_clipped(renderCoord, pixelsPerEm, u32(base + clip1_payload));
+    var clip_count: i32 = 1;
     if ((flags & 0x100) != 0) {
-        cov = cov * _hb_gpu_slug_clipped(renderCoord, pixelsPerEm, u32(base + clip2_payload));
+        clip_count = 2;
         if ((flags & 0x200) != 0) {
-            cov = cov * _hb_gpu_slug_clipped(renderCoord, pixelsPerEm, u32(base + clip3_payload));
+            clip_count = 3;
         }
+    }
+    var cov: f32 = 1.0;
+    for (var ci: i32 = 0; ci < clip_count; ci = ci + 1) {
+        let cp = select(clip1_payload, select(clip2_payload, clip3_payload, ci == 2), ci > 0);
+        cov = cov * _hb_gpu_slug_clipped(renderCoord, pixelsPerEm, u32(base + cp));
     }
     return cov;
 }
@@ -722,7 +660,10 @@ fn hb_gpu_paint_ppe(
     var cursor = base + h2.r;
 
     var acc = vec4<f32>(0.0);
-    var group_stack: array<vec4<f32>, HB_GPU_PAINT_GROUP_DEPTH>;
+    var gs0 = vec4<f32>(0.0);
+    var gs1 = vec4<f32>(0.0);
+    var gs2 = vec4<f32>(0.0);
+    var gs3 = vec4<f32>(0.0);
     var sp: i32 = 0;
     *coverage = 0.0;
 
@@ -732,49 +673,33 @@ fn hb_gpu_paint_ppe(
         let aux = op.g;
         let payload = (op.b << 16) | (op.a & 0xffff);
 
-        if (op_type == 0) {
+        if (op_type == 0 || op_type == 1) {
             let op2 = hb_gpu_fetch(cursor + 1);
             let clip2_payload = (op2.r << 16) | (op2.g & 0xffff);
             let clip3_payload = (op2.b << 16) | (op2.a & 0xffff);
-            let ct = hb_gpu_fetch(cursor + 2);
-            var col: vec4<f32>;
-            if ((aux & 1) != 0) {
-                col = vec4<f32>(foreground.rgb, foreground.a * (f32(ct.a) / 32767.0));
-            } else {
-                col = convert_color(vec4<f32>(ct) / 32767.0);
-            }
-
-            let cov = _hb_gpu_layer_coverage(
-                renderCoord,
-                pixelsPerEm,
-                base,
-                aux,
-                payload,
-                clip2_payload,
-                clip3_payload,
-            );
-            *coverage = max(*coverage, cov);
-            let src = vec4<f32>(col.rgb * col.a, col.a) * cov;
-            acc = src + acc * (1.0 - src.a);
-
-            cursor = cursor + 3;
-        } else if (op_type == 1) {
-            let op2 = hb_gpu_fetch(cursor + 1);
-            let clip2_payload = (op2.r << 16) | (op2.g & 0xffff);
-            let clip3_payload = (op2.b << 16) | (op2.a & 0xffff);
-            let op3 = hb_gpu_fetch(cursor + 2);
-            let grad_payload = (op3.r << 16) | (op3.g & 0xffff);
-            let extend = op3.b;
-            let stop_count = op3.a;
-            let subtype = aux & 0xff;
-
             var col = vec4<f32>(0.0);
-            if (subtype == 0) {
-                col = _hb_gpu_sample_linear(renderCoord, base + grad_payload, stop_count, extend, foreground);
-            } else if (subtype == 1) {
-                col = _hb_gpu_sample_radial(renderCoord, base + grad_payload, stop_count, extend, foreground);
-            } else if (subtype == 2) {
-                col = _hb_gpu_sample_sweep(renderCoord, base + grad_payload, stop_count, extend, foreground);
+
+            if (op_type == 0) {
+                let ct = hb_gpu_fetch(cursor + 2);
+                if ((aux & 1) != 0) {
+                    col = vec4<f32>(foreground.rgb, foreground.a * (f32(ct.a) / 32767.0));
+                } else {
+                    col = convert_color(vec4<f32>(ct) / 32767.0);
+                }
+            } else {
+                let op3 = hb_gpu_fetch(cursor + 2);
+                let grad_payload = (op3.r << 16) | (op3.g & 0xffff);
+                let extend = op3.b;
+                let stop_count = op3.a;
+                let subtype = aux & 0xff;
+                col = _hb_gpu_sample_gradient(
+                    subtype,
+                    renderCoord,
+                    base + grad_payload,
+                    stop_count,
+                    extend,
+                    foreground,
+                );
             }
 
             let cov = _hb_gpu_layer_coverage(
@@ -792,8 +717,11 @@ fn hb_gpu_paint_ppe(
 
             cursor = cursor + 3;
         } else if (op_type == 2) {
+            if (sp == 0) { gs0 = acc; }
+            else if (sp == 1) { gs1 = acc; }
+            else if (sp == 2) { gs2 = acc; }
+            else if (sp == 3) { gs3 = acc; }
             if (sp < HB_GPU_PAINT_GROUP_DEPTH) {
-                group_stack[sp] = acc;
                 sp = sp + 1;
             }
             acc = vec4<f32>(0.0);
@@ -802,7 +730,10 @@ fn hb_gpu_paint_ppe(
             if (sp > 0) {
                 sp = sp - 1;
                 let src = acc;
-                let dst = group_stack[sp];
+                var dst = gs0;
+                if (sp == 1) { dst = gs1; }
+                else if (sp == 2) { dst = gs2; }
+                else if (sp == 3) { dst = gs3; }
                 acc = _hb_gpu_composite(src, dst, aux);
             }
             cursor = cursor + 1;
@@ -1023,6 +954,39 @@ fn vs_hbgpu(
     return out;
 }
 
+// 13-tap isotropic 2D Gaussian kernel (in sigma units):
+// 1 center + 4 inner ring taps (r = 0.85*sigma, 45 deg staggered) + 8 outer ring taps (r = 1.75*sigma),
+// weighted by normalized exp(-0.5 * r^2 / sigma^2).
+const SHADOW_TAPS_13: array<vec3<f32>, 13> = array<vec3<f32>, 13>(
+    vec3<f32>( 0.0,         0.0,         0.18124675),
+    vec3<f32>( 0.60104076,  0.60104076,  0.12629360),
+    vec3<f32>(-0.60104076,  0.60104076,  0.12629360),
+    vec3<f32>(-0.60104076, -0.60104076,  0.12629360),
+    vec3<f32>( 0.60104076, -0.60104076,  0.12629360),
+    vec3<f32>( 1.75,        0.0,         0.03919736),
+    vec3<f32>( 1.23743687,  1.23743687,  0.03919736),
+    vec3<f32>( 0.0,         1.75,        0.03919736),
+    vec3<f32>(-1.23743687,  1.23743687,  0.03919736),
+    vec3<f32>(-1.75,        0.0,         0.03919736),
+    vec3<f32>(-1.23743687, -1.23743687,  0.03919736),
+    vec3<f32>( 0.0,        -1.75,        0.03919736),
+    vec3<f32>( 1.23743687, -1.23743687,  0.03919736),
+);
+
+// 9-tap isotropic 2D Gaussian kernel (in sigma units):
+// 1 center + 8 ring taps (r = 1.25*sigma), weighted by normalized exp(-0.5 * r^2 / sigma^2).
+const SHADOW_TAPS_9: array<vec3<f32>, 9> = array<vec3<f32>, 9>(
+    vec3<f32>( 0.0,         0.0,         0.21446953),
+    vec3<f32>( 1.25,        0.0,         0.09819131),
+    vec3<f32>( 0.88388348,  0.88388348,  0.09819131),
+    vec3<f32>( 0.0,         1.25,        0.09819131),
+    vec3<f32>(-0.88388348,  0.88388348,  0.09819131),
+    vec3<f32>(-1.25,        0.0,         0.09819131),
+    vec3<f32>(-0.88388348, -0.88388348,  0.09819131),
+    vec3<f32>( 0.0,        -1.25,        0.09819131),
+    vec3<f32>( 0.88388348, -0.88388348,  0.09819131),
+);
+
 @fragment
 fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
     let dpdx_rc = dpdx(in.render_coord);
@@ -1033,30 +997,35 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
     let inst = instances[in.inst_idx];
     let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
 
+    let do_shadow_blur = is_shadow && inst.shadow_blur_px > 0.0;
+    let gi_pp = _hb_gpu_decode_glyph(in.render_coord, inst.atlas_offset);
+    let ppem = min(gi_pp.scale.x, gi_pp.scale.y) * min(pixels_per_em.x, pixels_per_em.y);
+    let do_msaa = !do_shadow_blur && (ppem < 16.0);
+    let tap_count = select(select(1, 5, do_msaa), 13, do_shadow_blur);
+    let eval_pixels_per_em = select(
+        pixels_per_em,
+        pixels_per_em / (1.0 + 0.35 * inst.shadow_blur_px * globals.dpr),
+        do_shadow_blur,
+    );
+    let sigma_phys = max(inst.shadow_blur_px * 0.5, 0.25) * globals.dpr;
+    let ems_per_px_msaa = 1.0 / pixels_per_em;
+    let msaa_t = select(0.0, smoothstep(16.0, 8.0, ppem), do_msaa);
+
     var cov: f32 = 0.0;
-    if (is_shadow && inst.shadow_blur_px > 0.0) {
-        let sigma = max(inst.shadow_blur_px * 0.5, 0.25);
-        let max_r = 2.4 * sigma;
-        let inv_two_sigma2 = 0.5 / (sigma * sigma);
-        let golden_angle: f32 = 2.39996323;
-        let tap_count: i32 = 25;
-        var w_sum: f32 = 0.0;
-        var cov_sum: f32 = 0.0;
-        for (var i: i32 = 0; i < tap_count; i = i + 1) {
-            let fi = f32(i);
-            let r_px = max_r * sqrt((fi + 0.5) / f32(tap_count));
-            let theta = fi * golden_angle;
-            let dx_px = r_px * cos(theta);
-            let dy_px = r_px * sin(theta);
-            let offset_em = dpdx_rc * (dx_px * globals.dpr) + dpdy_rc * (dy_px * globals.dpr);
-            let w = exp(-(r_px * r_px) * inv_two_sigma2);
-            let tap_cov = _hb_gpu_slug(in.render_coord + offset_em, pixels_per_em, inst.atlas_offset);
-            cov_sum = cov_sum + tap_cov * w;
-            w_sum = w_sum + w;
+    for (var i: i32 = 0; i < tap_count; i = i + 1) {
+        var offset_em = vec2<f32>(0.0);
+        var tap_w: f32 = 1.0;
+        if (do_shadow_blur) {
+            let tap = SHADOW_TAPS_13[i];
+            offset_em = dpdx_rc * (tap.x * sigma_phys) + dpdy_rc * (tap.y * sigma_phys);
+            tap_w = tap.z;
+        } else {
+            let msaa_idx = min(i, 4);
+            offset_em = ems_per_px_msaa * HB_SLUG_OFFSETS[msaa_idx];
+            tap_w = select(0.25 * msaa_t, 1.0 - msaa_t, i == 0);
         }
-        cov = cov_sum / max(w_sum, 1e-6);
-    } else {
-        cov = _hb_gpu_slug(in.render_coord, pixels_per_em, inst.atlas_offset);
+        let tap_cov = _hb_gpu_slug_single(in.render_coord + offset_em, eval_pixels_per_em, inst.atlas_offset);
+        cov = cov + tap_cov * tap_w;
     }
 
     let p_logical = in.frag_pos.xy / globals.dpr;
@@ -1091,46 +1060,37 @@ fn fs_hbgpu_paint(in: HbGpuOut) -> @location(0) vec4<f32> {
     let p_logical = in.frag_pos.xy / globals.dpr;
     let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
 
+    let do_shadow_blur = is_shadow && inst.shadow_blur_px > 0.0;
+    let tap_count = select(1, 9, do_shadow_blur);
+    let sigma_phys = max(inst.shadow_blur_px * 0.5, 0.25) * globals.dpr;
+
+    var acc = vec4<f32>(0.0);
+    var alpha_sum: f32 = 0.0;
+    for (var i: i32 = 0; i < tap_count; i = i + 1) {
+        let tap = SHADOW_TAPS_9[i];
+        let offset_em = dpdx_rc * (tap.x * sigma_phys) + dpdy_rc * (tap.y * sigma_phys);
+        let tap_coord = select(in.render_coord, in.render_coord + offset_em, do_shadow_blur);
+        var layer_cov: f32 = 0.0;
+        let tap_acc = hb_gpu_paint_ppe(
+            tap_coord,
+            pixels_per_em,
+            inst.atlas_offset,
+            paint_fg,
+            &layer_cov,
+        );
+        acc = tap_acc;
+        alpha_sum = alpha_sum + tap_acc.a * tap.z;
+    }
+
     var out_col: vec4<f32>;
-    if (is_shadow && inst.shadow_blur_px > 0.0) {
-        let sigma = max(inst.shadow_blur_px * 0.5, 0.25);
-        let max_r = 2.4 * sigma;
-        let inv_two_sigma2 = 0.5 / (sigma * sigma);
-        let golden_angle: f32 = 2.39996323;
-        let tap_count: i32 = 25;
-        var w_sum: f32 = 0.0;
-        var alpha_sum: f32 = 0.0;
-        for (var i: i32 = 0; i < tap_count; i = i + 1) {
-            let fi = f32(i);
-            let r_px = max_r * sqrt((fi + 0.5) / f32(tap_count));
-            let theta = fi * golden_angle;
-            let dx_px = r_px * cos(theta);
-            let dy_px = r_px * sin(theta);
-            let offset_em = dpdx_rc * (dx_px * globals.dpr) + dpdy_rc * (dy_px * globals.dpr);
-            let w = exp(-(r_px * r_px) * inv_two_sigma2);
-            var layer_cov: f32 = 0.0;
-            let tap_acc = hb_gpu_paint_ppe(
-                in.render_coord + offset_em,
-                pixels_per_em,
-                inst.atlas_offset,
-                paint_fg,
-                &layer_cov,
-            );
-            alpha_sum = alpha_sum + tap_acc.a * w;
-            w_sum = w_sum + w;
-        }
-        let blurred_a = alpha_sum / max(w_sum, 1e-6);
-        let a = fg.a * blurred_a * clip_cov * inst.opacity;
+    if (do_shadow_blur) {
+        let a = fg.a * alpha_sum * clip_cov * inst.opacity;
+        out_col = vec4<f32>(fg.rgb * a, a);
+    } else if (is_shadow) {
+        let a = fg.a * acc.a * clip_cov * inst.opacity;
         out_col = vec4<f32>(fg.rgb * a, a);
     } else {
-        var layer_cov: f32 = 0.0;
-        let acc = hb_gpu_paint_ppe(in.render_coord, pixels_per_em, inst.atlas_offset, paint_fg, &layer_cov);
-        if (is_shadow) {
-            let a = fg.a * acc.a * clip_cov * inst.opacity;
-            out_col = vec4<f32>(fg.rgb * a, a);
-        } else {
-            out_col = acc * (clip_cov * inst.opacity);
-        }
+        out_col = acc * (clip_cov * inst.opacity);
     }
     if (out_col.a <= 0.0) {
         discard;
