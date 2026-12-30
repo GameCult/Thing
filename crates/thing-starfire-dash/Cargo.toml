@@ -1,0 +1,44 @@
+[package]
+name = "thing-starfire-dash"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "thing_starfire_dash"
+path = "src/lib.rs"
+
+[[bin]]
+name = "starfire-dash"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = "0.4"
+cultcache-rs = { workspace = true, features = ["store"] }
+rmp-serde = { workspace = true }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = "1"
+thing-contract = { path = "../thing-contract" }
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+thing-core = { path = "../thing-core" }
+thing-hbgpu = { path = "../thing-hbgpu" }
+thing-state = { path = "../thing-state" }
+thing-testkit = { path = "../thing-testkit" }
