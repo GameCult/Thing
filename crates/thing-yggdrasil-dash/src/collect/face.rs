@@ -321,7 +321,11 @@ impl FaceActivityTracker {
 }
 
 fn is_cursor_seek_error(err: &str) -> bool {
-    err.contains("exited ")
+    let lower = err.to_ascii_lowercase();
+    lower.contains("seek to cursor")
+        || lower.contains("invalid cursor")
+        || lower.contains("invalid argument")
+        || lower.contains("failed to seek")
 }
 
 fn ingest_unit_stdout(
@@ -550,7 +554,13 @@ fn sanitize_error_reason(raw: &str) -> String {
     }
     let compacted = if let Some(rest) = trimmed.strip_prefix("agy exited (Some(") {
         if let Some(end) = rest.find("))") {
-            format!("agy exited ({})", rest[..end].trim())
+            let code = rest[..end].trim();
+            let suffix = rest[end + 2..].trim();
+            if suffix.is_empty() || suffix == "before result" {
+                format!("agy exited ({code})")
+            } else {
+                format!("agy exited ({code}) {suffix}")
+            }
         } else {
             trimmed.to_string()
         }
@@ -667,11 +677,10 @@ impl FaceActivityData {
             let mut idle_streak: Option<u32> = None;
             let mut next_cooldown_s: Option<u32> = None;
             let mut daily_cap: Option<(i64, u32)> = None;
-            let mut last_ok: Option<(i64, u64, i64)> = None;
-            let mut last_error: Option<(i64, u64, i64, String)> = None;
+            let mut last_ok_at_s: Option<i64> = None;
+            let mut last_error: Option<(i64, String)> = None;
 
-            for &(ev_seq, ev) in &evs {
-                let order_seq = ev.seq.max(ev_seq as u64);
+            for &(idx, ev) in &evs {
                 match &ev.kind {
                     FaceEventKind::TurnOk {
                         context_tokens,
@@ -681,7 +690,7 @@ impl FaceActivityData {
                         last_turn_at_s = Some(ev.ts_s);
                         last_context_tokens = Some(*context_tokens);
                         last_tools = Some(*tools);
-                        last_ok = Some((ev.ts_us, order_seq, ev.ts_s));
+                        last_ok_at_s = Some(ev.ts_s);
                         last_error = None;
 
                         if *tools > 0 {
@@ -697,8 +706,8 @@ impl FaceActivityData {
                         }
                         all_recent_turns.push((
                             ev.ts_us,
-                            order_seq,
-                            ev_seq,
+                            ev.seq,
+                            idx,
                             RecentFaceTurn {
                                 slug: slug.clone(),
                                 ts_s: ev.ts_s,
@@ -722,11 +731,11 @@ impl FaceActivityData {
                         daily_cap = Some((ev.ts_s, *cap));
                     }
                     FaceEventKind::TurnFailed { reason } => {
-                        last_error = Some((ev.ts_us, order_seq, ev.ts_s, reason.clone()));
+                        last_error = Some((ev.ts_s, reason.clone()));
                         all_recent_turns.push((
                             ev.ts_us,
-                            order_seq,
-                            ev_seq,
+                            ev.seq,
+                            idx,
                             RecentFaceTurn {
                                 slug: slug.clone(),
                                 ts_s: ev.ts_s,
@@ -739,23 +748,12 @@ impl FaceActivityData {
                 }
             }
 
-            // Last error is only active if strictly newer in (ts_us, seq) than the last TurnOk.
-            let final_error = match (last_error, last_ok) {
-                (Some((err_us, err_seq, err_s, reason)), Some((ok_us, ok_seq, _)))
-                    if (err_us, err_seq) > (ok_us, ok_seq) =>
-                {
-                    Some((err_s, reason))
-                }
-                (Some((_, _, err_s, reason)), None) => Some((err_s, reason)),
-                _ => None,
-            };
-
             // Daily cap persists for the UTC day it fired and clears on any later UTC day.
             let daily_cap_hit = match (daily_cap, now_date) {
                 (Some((cap_ts, cap)), Some(cur_day)) => {
                     let cap_day = utc_date(cap_ts);
-                    let turn_on_later_day = last_ok
-                        .and_then(|(_, _, ok_s)| utc_date(ok_s))
+                    let turn_on_later_day = last_ok_at_s
+                        .and_then(utc_date)
                         .is_some_and(|ok_day| cap_day.is_some_and(|cd| ok_day > cd));
                     if cap_day == Some(cur_day) && !turn_on_later_day {
                         Some(cap)
@@ -789,7 +787,7 @@ impl FaceActivityData {
                     idle_streak,
                     next_cooldown_s,
                     daily_cap_hit,
-                    last_error: final_error,
+                    last_error,
                 },
             );
         }
@@ -933,6 +931,19 @@ mod tests {
             parse_journal_json_line(&line_fail2).unwrap().event,
             Some(FaceEventKind::TurnFailed {
                 reason: "agy exited (2)".to_string()
+            })
+        );
+
+        let line_fail_oom = mk_json_line(
+            "mind-face@nibu.service",
+            now_s,
+            "c5b",
+            "mind-face: turn failed (agy exited (Some(1)) OOM)",
+        );
+        assert_eq!(
+            parse_journal_json_line(&line_fail_oom).unwrap().event,
+            Some(FaceEventKind::TurnFailed {
+                reason: "agy exited (1) OOM".to_string()
             })
         );
 
@@ -1200,8 +1211,12 @@ mod tests {
         assert_eq!(tracker.cursor_for(unit), Some("c1"));
         assert!(tracker.is_seeded(unit));
 
-        // 1) Transient timeout / spawn failure must NOT wipe cursor, seeded, or 24h events!
-        for transient in ["journalctl timed out", "journalctl spawn failed: EAGAIN"] {
+        // 1) Transient timeout / spawn failure / permission-denied exit must NOT wipe cursor, seeded, or 24h events!
+        for transient in [
+            "journalctl timed out",
+            "journalctl spawn failed: EAGAIN",
+            "journalctl exited exit status: 1: Permission denied",
+        ] {
             let _ = tracker.apply_unit_poll_result(unit, true, Err(transient.to_string()), now_s);
             assert_eq!(tracker.cursor_for(unit), Some("c1"));
             assert!(tracker.is_seeded(unit));
@@ -1209,12 +1224,11 @@ mod tests {
             assert_eq!(snap.minds["nibu"].turns_in_window, 1);
         }
 
-        // 2) Cursor seek failure (non-zero exit with cursor active) clears cursor & seeded
-        //    so next poll re-seeds, while keeping existing 24h events intact.
+        // 2) Cursor seek failure clears cursor & seeded so next poll re-seeds, while keeping existing 24h events intact.
         let _ = tracker.apply_unit_poll_result(
             unit,
             true,
-            Err("journalctl exited exit status: 1: Failed to seek to cursor: Invalid argument"
+            Err("journalctl exited exit status: 1 (Failed to seek to cursor: Invalid argument)"
                 .to_string()),
             now_s,
         );

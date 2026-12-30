@@ -134,7 +134,9 @@ fn drain_pipe_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
             Ok(n) => {
                 if buf.len() < cap {
                     let take = (cap - buf.len()).min(n);
@@ -188,7 +190,7 @@ pub(crate) fn run_bounded_with_cap(
             format!("{program} stdout reader spawn failed: {e}")
         })?;
 
-    let err_handle = std::thread::Builder::new()
+    let err_handle = match std::thread::Builder::new()
         .name("ygg-run-bounded-err".to_string())
         .spawn(move || {
             let buf = stderr_pipe
@@ -196,14 +198,17 @@ pub(crate) fn run_bounded_with_cap(
                 .unwrap_or_default();
             let _ = tx_err.send(buf);
         })
-        .map_err(|e| {
+    {
+        Ok(h) => h,
+        Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
             if rx_out.recv_timeout(Duration::from_millis(100)).is_ok() {
                 let _ = out_handle.join();
             }
-            format!("{program} stderr reader spawn failed: {e}")
-        })?;
+            return Err(format!("{program} stderr reader spawn failed: {e}"));
+        }
+    };
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
