@@ -1805,6 +1805,8 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     x_max: None,
                     y_min: None,
                     y_max: None,
+                    width: None,
+                    height: None,
                 }),
                 Node::Plot(PlotNode {
                     common: common("area_plot"),
@@ -1814,6 +1816,8 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     x_max: None,
                     y_min: None,
                     y_max: None,
+                    width: None,
+                    height: None,
                 }),
                 Node::Image(ImageNode {
                     common: common("img"),

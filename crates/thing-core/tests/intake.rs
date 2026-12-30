@@ -18,7 +18,7 @@ struct Rig {
 }
 
 fn command_button(id: &str, command_id: &str) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(command_id), enabled: lit_bool(true) })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(command_id), enabled: lit_bool(true), active: None })
 }
 
 fn surface(label: &str, version: i64, children: Vec<Node>) -> SurfaceDocument {

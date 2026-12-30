@@ -344,6 +344,38 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device, main: Ax
     (style, auto_fill_min, slots.invalid)
 }
 
+/// A Plot's style: explicit `width`/`height` when authored (falling back to `dev.plot()`
+/// `300x150` logical px when `None` or invalid), capped at 100% of its parent so default plots
+/// shrink cleanly inside narrower 1x1 bento cards. Explicit valid `height` sets `flex_shrink: 0.0`
+/// so stacked timelines in a scrollable column keep their height instead of squashing.
+pub(super) fn plot_style(
+    width: Option<&c::Dimension>,
+    height: Option<&c::Dimension>,
+    dev: Device,
+) -> (Style, Invalid) {
+    let mut slots = Slots { dev, invalid: Vec::new() };
+    let (def_w, def_h) = dev.plot();
+    let w = match width {
+        None => Dimension::length(def_w),
+        Some(dim) => slots.take("width", size_dim(dim, dev, Axis::X), Dimension::length(def_w)),
+    };
+    let valid_h = height.and_then(|dim| size_dim(dim, dev, Axis::Y));
+    let h = match height {
+        None => Dimension::length(def_h),
+        Some(_) => slots.take("height", valid_h, Dimension::length(def_h)),
+    };
+    let style = Style {
+        size: Size { width: w, height: h },
+        max_size: Size {
+            width: LengthPercentageAuto::percent(1.0),
+            height: LengthPercentageAuto::percent(1.0),
+        },
+        flex_shrink: if valid_h.is_some() { 0.0 } else { 1.0 },
+        ..Style::default()
+    };
+    (style, slots.invalid)
+}
+
 /// An Embed's style: exactly its declared size, never shrunk.
 pub(super) fn embed_style(width: f64, height: f64, dev: Device) -> (Style, Invalid) {
     let mut slots = Slots { dev, invalid: Vec::new() };

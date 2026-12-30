@@ -1319,7 +1319,7 @@ fn a_px_length_in_cells_is_cells_at_the_cell_metric_per_axis() {
 /// `frame` with the engine the frame names.
 fn laid_button(labels: &[(&str, &str)], size: Option<(f64, f64)>, frame: &LayoutFrame) -> LaidTree {
     let content = labels.iter().map(|(id, content)| text(id, content)).collect();
-    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
     let style = size.map_or_else(plain, |(w, h)| sized(w, h));
     let tree = bind(&mut MemState::new(), &surface_of(bx("root", style, vec![button]))).expect("resolves");
     let mut measure: Box<dyn Measure> = match frame.metrics {
@@ -1347,7 +1347,7 @@ fn a_buttons_content_runs_in_a_row_in_both_metrics_and_is_centred_by_alignment()
 /// One bordered control of each kind, by name.
 fn bordered(kind: &str) -> Node {
     match kind {
-        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true) }),
+        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None }),
         "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss") }),
         "input" => Node::TextInput(TextInputNode {
             common: common(kind),
@@ -1459,7 +1459,7 @@ fn column_of(rows: f64, children: Vec<(f64, Node)>) -> Node {
 }
 
 fn a_button(id: &str, label: &str) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![text(&format!("{id}-label"), label)], on_activate: command("dismiss"), enabled: lit_bool(true) })
+    Node::Button(ButtonNode { common: common(id), content: vec![text(&format!("{id}-label"), label)], on_activate: command("dismiss"), enabled: lit_bool(true), active: None })
 }
 
 #[test]
@@ -1486,7 +1486,7 @@ fn the_form_is_read_off_the_final_height_whatever_a_sibling_does() {
 
 #[test]
 fn an_empty_content_sized_button_is_three_bordered_rows() {
-    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
     let laid = lay_in_cells(bx("root", plain(), vec![button]), 40.0, 10.0);
     let (x, y, w, h) = rect(&laid, "btn");
     assert_eq!(h, 3.0, "a border row above and below one content row");
@@ -1516,7 +1516,7 @@ fn a_content_sized_control_shrinks_to_one_compact_row_in_a_short_column() {
 /// row that stretches it to the root's height.
 fn button_of_lines_in(rows: f64, column: bool, lines: f64) -> LaidTree {
     let content = vec![bx("blk", sized(64.0, lines * ROW), vec![])];
-    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true) });
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
     let direction = if column { Direction::Column } else { Direction::Row };
     lay_in_cells(bx("root", BoxStyle { direction, size: size2(px(80.0), px(rows * ROW)), ..plain() }, vec![button]), 40.0, 20.0)
 }
@@ -1800,6 +1800,8 @@ fn dense_tetris_responsive_viewports() {
         x_max: None,
         y_min: None,
         y_max: None,
+        width: None,
+        height: None,
     });
     let plot_laid = lay_with(&mut state, bx("root", narrow_grid, vec![bx("card", card_style, vec![plot_node])]), &pixels(220.0, 140.0, 1.0));
     let card_r = rect(&plot_laid, "card");
@@ -2169,4 +2171,98 @@ fn scroll_display_block_preserves_child_heights_without_flex_shrink() {
     let expected_total_h = row0.rect.h * 10.0;
     assert_eq!(list.content, Some((200.0, expected_total_h)));
     assert_eq!(list.max_scroll, Some((0.0, (expected_total_h - 80.0).max(0.0))));
+}
+
+#[test]
+fn plot_explicit_dimensions_and_fallback_diagnostics() {
+    let provider = ProviderId::new("provider.layout");
+    let mut state = MemState::new();
+    state.put_state(&provider, "p", &state::Series { values: vec![1.0, 2.0, 3.0] });
+    let make_plot = |id: &str, width: Option<Dimension>, height: Option<Dimension>| {
+        Node::Plot(PlotNode {
+            common: common(id),
+            series: Bind {
+                source: StateSource::Record(StateRef {
+                    provider: Some(provider.clone()),
+                    schema: SchemaId::new("gamecult.thing.test.series.v1"),
+                    key: RecordKey::new("p"),
+                }),
+                member: path(&["Values"]),
+                format: None,
+            },
+            mark: PlotMark::Line,
+            x_min: None,
+            x_max: None,
+            y_min: None,
+            y_max: None,
+            width,
+            height,
+        })
+    };
+
+    // 1. width: Percent(100) inside 900px parent -> 900px wide, default 150px tall.
+    let col_900 = BoxStyle {
+        direction: Direction::Column,
+        size: size2(px(900.0), Dimension::Auto),
+        ..plain()
+    };
+    let laid_pct = lay_with(
+        &mut state,
+        bx("root", col_900.clone(), vec![make_plot("p", Some(Dimension::Percent(Scalar { value: 100.0 })), None)]),
+        &pixels(1000.0, 600.0, 1.0),
+    );
+    assert!(laid_pct.diagnostics.is_empty());
+    assert_eq!(rect(&laid_pct, "p"), (0.0, 0.0, 900.0, 150.0));
+
+    // 2. Explicit Px(640) x Px(120) -> 640x120.
+    let laid_px = lay_with(
+        &mut state,
+        bx("root", col_900.clone(), vec![make_plot("p", Some(px(640.0)), Some(px(120.0)))]),
+        &pixels(1000.0, 600.0, 1.0),
+    );
+    assert!(laid_px.diagnostics.is_empty());
+    assert_eq!(rect(&laid_px, "p"), (0.0, 0.0, 640.0, 120.0));
+
+    // 3. 5 stacked Percent(100) x Px(120) timelines in an auto-height 900px column -> each 900x120.
+    let timelines: Vec<Node> = (0..5)
+        .map(|i| make_plot(&format!("t{i}"), Some(Dimension::Percent(Scalar { value: 100.0 })), Some(px(120.0))))
+        .collect();
+    let laid_auto = lay_with(&mut state, bx("root", col_900, timelines.clone()), &pixels(1000.0, 600.0, 1.0));
+    assert!(laid_auto.diagnostics.is_empty());
+    for i in 0..5 {
+        assert_eq!(rect(&laid_auto, &format!("t{i}")), (0.0, (i as f32) * 120.0, 900.0, 120.0));
+    }
+
+    // 4. 5 stacked Percent(100) x Px(120) timelines inside a fixed-height 400px Overflow::Scroll column
+    //    must keep 900x120 each (total 600px) rather than shrinking to 80px.
+    let scroll_col = BoxStyle {
+        direction: Direction::Column,
+        overflow: Overflow::Scroll,
+        size: size2(px(900.0), px(400.0)),
+        ..plain()
+    };
+    let laid_scroll = lay_with(&mut state, bx("root", scroll_col, timelines), &pixels(1000.0, 600.0, 1.0));
+    assert!(laid_scroll.diagnostics.is_empty());
+    for i in 0..5 {
+        assert_eq!(rect(&laid_scroll, &format!("t{i}")), (0.0, (i as f32) * 120.0, 900.0, 120.0));
+    }
+    let root_node = laid_scroll.nodes.iter().find(|n| n.id.as_str() == "root").unwrap();
+    assert_eq!(root_node.content, Some((900.0, 600.0)));
+    assert_eq!(root_node.max_scroll, Some((0.0, 200.0)));
+
+    // 5. Invalid Dimension::Fr emits StyleValueInvalid "width"/"height" and falls back to 300x150.
+    let invalid_plot = make_plot(
+        "bad",
+        Some(Dimension::Fr(Scalar { value: 1.0 })),
+        Some(Dimension::Fr(Scalar { value: 2.0 })),
+    );
+    let laid_bad = lay_with(&mut state, bx("root", plain(), vec![invalid_plot]), &pixels(900.0, 600.0, 1.0));
+    assert_eq!(rect(&laid_bad, "bad"), (0.0, 0.0, 300.0, 150.0));
+    let details: Vec<(&str, &str)> = laid_bad
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Code::StyleValueInvalid)
+        .map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str()))
+        .collect();
+    assert_eq!(details, [("bad", "width"), ("bad", "height")]);
 }

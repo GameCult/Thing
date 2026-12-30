@@ -167,7 +167,12 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
             found.push((Field::Alt, Site::Text(&n.alt)));
             found.push((Field::Asset, Site::Asset(n)));
         }
-        Node::Button(n) => found.push((Field::Enabled, Site::Bool(&n.enabled))),
+        Node::Button(n) => {
+            found.push((Field::Enabled, Site::Bool(&n.enabled)));
+            if let Some(active) = &n.active {
+                found.push((Field::Active, Site::Bool(active)));
+            }
+        }
         Node::Toggle(n) => found.push((Field::Checked, Site::Bool(&n.checked))),
         Node::Slider(n) => found.push((Field::Value, Site::Number(&n.value))),
         Node::TextInput(n) => {

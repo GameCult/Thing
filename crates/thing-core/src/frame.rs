@@ -658,6 +658,7 @@ mod tests {
             content: vec![text(&format!("{id}-txt"), id)],
             on_activate: command(cmd),
             enabled: lit_bool(true),
+            active: None,
         })
     }
 

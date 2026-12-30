@@ -871,6 +871,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                             })],
                             on_activate: command("go"),
                             enabled: lit_bool(true),
+                            active: None,
                         }),
                         Node::Button(ButtonNode {
                             common: common("btn-max1"),
@@ -887,6 +888,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                             })],
                             on_activate: command("go"),
                             enabled: lit_bool(true),
+                            active: None,
                         }),
                     ],
                 }),

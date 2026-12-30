@@ -5,7 +5,7 @@ use thing_contract::{Direction, Node, NodeId, Overflow, OverlayNode};
 
 use super::ControlForm;
 use super::measure::{Axis, Device, Leaf, MAX_DEVICE, intrinsic_ratio};
-use super::style::{Invalid, box_style, embed_style};
+use super::style::{Invalid, box_style, embed_style, plot_style};
 use crate::bind::{Bound, BoundTree, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::resolve::grow;
@@ -441,17 +441,8 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Plot(n) => {
                 if !self.hidden(&n.common.id) {
-                    // A plot declares no size: layout gives it the default object size, capped at
-                    // 100% of its parent so it shrinks cleanly inside narrower 1x1 bento cards.
-                    let (width, height) = self.dev.plot();
-                    let style = Style {
-                        size: taffy::Size { width: taffy::Dimension::length(width), height: taffy::Dimension::length(height) },
-                        max_size: taffy::Size {
-                            width: taffy::LengthPercentageAuto::percent(1.0),
-                            height: taffy::LengthPercentageAuto::percent(1.0),
-                        },
-                        ..Style::default()
-                    };
+                    let (style, invalid) = plot_style(n.width.as_ref(), n.height.as_ref(), self.dev);
+                    self.report(&n.common.id, invalid);
                     let index = self.entry(&n.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");
                     self.entries[index].node = id;

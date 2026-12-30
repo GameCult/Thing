@@ -675,7 +675,7 @@ fn site_of(kind: &str, bind: Bind) -> Node {
         "text" => bound_text(kind, bind),
         "number" => Node::Slider(SliderNode { common: common(kind), min: 0.0, max: 1.0, step: 0.1, value: NumberSource::Bound(bind), commit: command("x") }),
         "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: BoolSource::Bound(bind), on_change: command("x") }),
-        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None }),
+        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None }),
         _ => unreachable!(),
     }
 }
@@ -1185,4 +1185,27 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
     assert!(bound_after_rebind.text_overrides(&nid("top-a")).is_none());
     assert!(bound_after_rebind.text_overrides(&inst_ids[0]).is_none());
     assert!(bound_after_rebind.text_overrides(&nid("top-b")).is_some());
+}
+
+#[test]
+fn button_active_site_rebinds_dynamically_on_state_update() {
+    let mut rig = Rig::new(mixed_state(&[("m1", mixed("m1", 1, None))]));
+    let active_bind = mixed_bind("m1", vec![name("Flag")], None);
+    let btn = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![text("btn-lbl", "Filter")],
+        on_activate: command("x"),
+        enabled: lit_bool(true),
+        active: Some(BoolSource::Bound(active_bind)),
+    });
+    let doc = with_x(page("active-btn", vec![btn]));
+    rig.bind(&doc);
+    assert_eq!(value(rig.tree(&doc), "btn", Field::Active), &Bound::Bool(true));
+
+    // Flip Flag from true -> false without rebuilding SurfaceDocument.
+    let mut off_record = mixed("m1", 1, None);
+    off_record.flag = false;
+    rig.state.put_state(&ProviderId::new(SWARM), "m1", &off_record);
+    rig.settle();
+    assert_eq!(value(rig.tree(&doc), "btn", Field::Active), &Bound::Bool(false));
 }

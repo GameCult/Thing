@@ -1771,6 +1771,7 @@ mod tests {
                         content: vec![build::text("go-label", "Go")],
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
+                        active: None,
                     }),
                 ],
             }),

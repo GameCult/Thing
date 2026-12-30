@@ -1715,6 +1715,7 @@ mod tests {
             content: vec![build::text("go-label", "Go")],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
+            active: None,
         });
         SurfaceDocument {
             provider_id: ProviderId::new(provider),
@@ -1963,6 +1964,7 @@ mod tests {
             content: vec![build::text("go-label", "Go")],
             on_activate: build::command("ask"),
             enabled: build::lit_bool(true),
+            active: None,
         });
         let input = Node::TextInput(thing_contract::TextInputNode {
             common: NodeCommon {
@@ -2439,6 +2441,7 @@ mod tests {
             })],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
+            active: None,
         });
         let img = Node::Image(thing_contract::ImageNode {
             common: NodeCommon {
