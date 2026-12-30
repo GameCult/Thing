@@ -104,6 +104,7 @@ pub struct FaceMindState {
     pub idle_streak: Option<u32>,
     pub next_cooldown_s: Option<u32>,
     pub daily_cap_hit: Option<u32>,
+    /// Most recent `TurnFailed` as `(ts_us, reason)` in Unix microseconds.
     pub last_error: Option<(i64, String)>,
 }
 
@@ -731,7 +732,7 @@ impl FaceActivityData {
                         daily_cap = Some((ev.ts_s, *cap));
                     }
                     FaceEventKind::TurnFailed { reason } => {
-                        last_error = Some((ev.ts_s, reason.clone()));
+                        last_error = Some((ev.ts_us, reason.clone()));
                         all_recent_turns.push((
                             ev.ts_us,
                             ev.seq,
@@ -1073,7 +1074,7 @@ mod tests {
         assert_eq!(e1.next_cooldown_s, Some(300));
         assert_eq!(
             e1.last_error,
-            Some((now_s - 120, "turn idle timed out".to_string()))
+            Some(((now_s - 120) * 1_000_000 + 123_456, "turn idle timed out".to_string()))
         );
 
         // Subsequent TurnOk with tools=4 clears BOTH last_error and idle_streak!
@@ -1290,7 +1291,7 @@ mod tests {
         let snap = tracker.data().project_window(TimeWindow::M5, now_s, &units, &[]);
         assert_eq!(
             snap.minds["eureka"].last_error,
-            Some((now_s - 10, "turn idle timed out".to_string()))
+            Some(((now_s - 10) * 1_000_000 + 100_000, "turn idle timed out".to_string()))
         );
     }
 }

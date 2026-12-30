@@ -427,14 +427,22 @@ fn read_http_request_with_timeout(
     })
 }
 
-fn is_widget_mode_target(target: &str) -> bool {
+fn parse_ws_mode(target: &str) -> WsMode {
     let Some((_, query)) = target.split_once('?') else {
-        return false;
+        return WsMode::Standard;
     };
-    query.split('&').any(|pair| {
+    let mut mode = WsMode::Standard;
+    for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        k == "mode" && v == "widgets"
-    })
+        if k == "mode" {
+            mode = if v == "widgets" {
+                WsMode::Widgets
+            } else {
+                WsMode::Standard
+            };
+        }
+    }
+    mode
 }
 
 fn handle_ws_upgrade(
@@ -485,11 +493,7 @@ fn handle_ws_upgrade(
         }
     };
 
-    let mode = if is_widget_mode_target(&req.target) {
-        WsMode::Widgets
-    } else {
-        WsMode::Standard
-    };
+    let mode = parse_ws_mode(&req.target);
 
     let Some((client_id, rx)) = hub.register_mode(mode) else {
         let _ = write_http_text(&mut stream, 503, "Service Unavailable", "max websocket clients reached\n");
@@ -581,7 +585,25 @@ fn handle_ws_upgrade(
                 };
                 match outcome {
                     Ok(disp) => {
-                        // Reply CommandResult to calling client FIRST.
+                        if mode == WsMode::Widgets && !disp.broadcasts.is_empty() {
+                            // Flush updated inspector/card contracts & state to the calling
+                            // widget host before CommandResult(OpenSurface) arrives.
+                            loop {
+                                match rx.try_recv() {
+                                    Ok(frame) => {
+                                        if socket.send(Message::Binary(frame.into())).is_err() {
+                                            break 'ws_loop;
+                                        }
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        let _ = socket.close(None);
+                                        let _ = socket.flush();
+                                        break 'ws_loop;
+                                    }
+                                }
+                            }
+                        }
                         if socket.send(Message::Binary(disp.reply.into())).is_err() {
                             break 'ws_loop;
                         }
@@ -1058,5 +1080,144 @@ mod tests {
         let wid_ping = encode_masked_ws_frame(true, 0x09, b"chk-wid");
         wid_ws.get_mut().write_all(&wid_ping).unwrap();
         assert_eq!(wid_ws.read().unwrap(), Message::Pong(b"chk-wid".to_vec().into()));
+    }
+
+    #[test]
+    fn parse_ws_mode_uses_last_wins_for_duplicate_params() {
+        assert_eq!(parse_ws_mode("/ws"), WsMode::Standard);
+        assert_eq!(parse_ws_mode("/ws?mode=widgets"), WsMode::Widgets);
+        assert_eq!(
+            parse_ws_mode("/ws?mode=widgets&mode=standard"),
+            WsMode::Standard
+        );
+        assert_eq!(
+            parse_ws_mode("/ws?mode=standard&mode=widgets"),
+            WsMode::Widgets
+        );
+    }
+
+    #[test]
+    fn ws_widget_open_surface_delivers_updated_inspector_state_before_reply() {
+        use cultcache_rs::DatabaseEntry;
+        use thing_contract::{
+            CommandId, CommandInvocation, CommandRef, CommandResult, Node, NodeId, Outcome,
+            RecordPayload, SchemaId, SurfaceDocument, TextSource, wire,
+        };
+        use crate::PROVIDER_ID;
+        use crate::model::{InspectorState, KEY_INSPECTOR};
+
+        fn find_cmd(node: &Node, label: &str) -> Option<CommandId> {
+            match node {
+                Node::Button(b) => {
+                    let has_label = b.content.iter().any(|c| {
+                        matches!(c, Node::Text(t) if matches!(&t.content, TextSource::Literal(l) if l.value == label))
+                    });
+                    if has_label {
+                        if let CommandRef::Id(id_ref) = &b.on_activate {
+                            return Some(id_ref.id.clone());
+                        }
+                    }
+                    None
+                }
+                Node::Box(b) => b.children.iter().find_map(|c| find_cmd(c, label)),
+                Node::Repeat(r) => find_cmd(&r.template, label),
+                _ => None,
+            }
+        }
+
+        let srv = TestServer::start();
+        let wid_sock = ws_upgrade_path_raw(srv.addr, "/ws?mode=widgets", &[]);
+        let mut wid_ws = WebSocket::from_raw_socket(wid_sock, Role::Client, None);
+
+        let mut games_doc: Option<SurfaceDocument> = None;
+        for _ in 0..25 {
+            let Message::Binary(bytes) = wid_ws.read().unwrap() else {
+                panic!("expected binary frame");
+            };
+            if let ws::Frame::AdmitContract {
+                schema_name,
+                record_key,
+                payload,
+                ..
+            } = ws::decode(&bytes).unwrap()
+            {
+                if schema_name == SurfaceDocument::SCHEMA_NAME
+                    && record_key == "thing:surface:yggdrasil.dash.games"
+                {
+                    games_doc = Some(cultcache_rs::decode_payload::<SurfaceDocument>(&payload).unwrap());
+                }
+            }
+        }
+        let games_doc = games_doc.expect("games SurfaceDocument");
+        let cmd_inc = find_cmd(&games_doc.root, "2 INCIDENTS \u{203A}").unwrap();
+
+        let inv = CommandInvocation {
+            invocation_id: "00000000-0000-4000-8000-000000000901".to_string(),
+            surface_key: games_doc.record_key(),
+            surface_version: games_doc.version,
+            command: cmd_inc,
+            payload: RecordPayload {
+                schema: SchemaId::new("gamecult.thing.empty.v1"),
+                bytes: vec![0x90],
+            },
+            captured: Vec::new(),
+            client: "test.widgets".to_string(),
+            issued_at: "2026-12-30T18:00:00Z".to_string(),
+            delegation: None,
+            source: NodeId::new("src"),
+            items: Vec::new(),
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let ws_inv = ws::encode(&ws::Frame::CommandInvocation {
+            provider_id: PROVIDER_ID.to_string(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        wid_ws.send(Message::Binary(ws_inv.into())).unwrap();
+
+        let mut seen_inspector_state = false;
+        let mut seen_inspector_contract = false;
+        let mut saw_open_surface_reply = false;
+        for _ in 0..8 {
+            let Message::Binary(bytes) = wid_ws.read().unwrap() else {
+                panic!("expected binary reply/broadcast");
+            };
+            match ws::decode(&bytes).unwrap() {
+                ws::Frame::AdmitContract {
+                    schema_name,
+                    record_key,
+                    ..
+                } if schema_name == SurfaceDocument::SCHEMA_NAME
+                    && record_key == "thing:surface:yggdrasil.dash.inspector" =>
+                {
+                    assert!(!saw_open_surface_reply, "inspector contract arrived AFTER OpenSurface reply");
+                    seen_inspector_contract = true;
+                }
+                ws::Frame::AdmitState {
+                    schema_name,
+                    record_key,
+                    ..
+                } if schema_name == <InspectorState as cultcache_rs::DatabaseEntry>::SCHEMA_NAME
+                    && record_key == KEY_INSPECTOR =>
+                {
+                    assert!(!saw_open_surface_reply, "inspector state arrived AFTER OpenSurface reply");
+                    seen_inspector_state = true;
+                }
+                ws::Frame::AdmitContract {
+                    schema_name,
+                    payload,
+                    ..
+                } if schema_name == CommandResult::SCHEMA_NAME => {
+                    let res = wire::decode_result(&payload).unwrap();
+                    assert!(matches!(res.outcome(), Outcome::Completed(_)));
+                    saw_open_surface_reply = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen_inspector_contract, "missing inspector AdmitContract before OpenSurface reply");
+        assert!(seen_inspector_state, "missing inspector AdmitState before OpenSurface reply");
+        assert!(saw_open_surface_reply, "missing OpenSurface CommandResult");
     }
 }

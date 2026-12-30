@@ -5,8 +5,8 @@
 //! staleness guards, and degrades gracefully per instance without panicking.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -130,7 +130,7 @@ pub fn read_mind_telemetry_dir(dir: &Path, now_s: i64) -> MindTelemetryReadout {
         }
 
         let status_path = dir_entry.path().join("status.json");
-        let file = match File::open(&status_path) {
+        let file = match open_regular_status_file(&status_path) {
             Ok(f) => f,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
             Err(err) => {
@@ -226,6 +226,34 @@ pub fn read_mind_telemetry_dir(dir: &Path, now_s: i64) -> MindTelemetryReadout {
         status,
         detail,
     }
+}
+
+fn open_regular_status_file(path: &Path) -> io::Result<File> {
+    #[cfg(not(unix))]
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "refusing symlink status.json",
+        ));
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "status.json is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -418,5 +446,42 @@ mod tests {
         assert!(readout.entries["nibu"].is_stale);
         assert!(!readout.entries.contains_key("weksa"));
         assert!(!readout.entries.contains_key("aqua"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_status_json_is_rejected() {
+        let dir = TempTelemetryDir::new("symlink");
+        let now_s = DateTime::parse_from_rfc3339("2026-12-30T18:00:00Z")
+            .unwrap()
+            .timestamp();
+        let target = dir.path.join("real.json");
+        fs::write(
+            &target,
+            serde_json::json!({
+                "instance": "nibu",
+                "updated_at_unix_ms": (now_s - 5) * 1000,
+                "utc_day": "2026-12-30",
+                "daily_turns": 10,
+                "daily_turn_cap": 3000,
+                "context_tokens": 50000,
+                "flush_ceiling": 155000,
+                "idle_streak": 0,
+                "spin_streak": 0,
+                "spin_paused": false,
+                "last_turn_tools": 1
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let inst_dir = dir.path.join("nibu");
+        fs::create_dir_all(&inst_dir).unwrap();
+        std::os::unix::fs::symlink(&target, inst_dir.join("status.json")).unwrap();
+
+        let readout = read_mind_telemetry_dir(&dir.path, now_s);
+        assert_eq!(readout.status, "degraded");
+        assert!(readout.entries.is_empty());
+        assert!(readout.detail.contains("1 err"), "got {}", readout.detail);
     }
 }
