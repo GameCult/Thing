@@ -209,18 +209,20 @@ mod win {
     use windows::System::{DispatcherQueue, DispatcherQueueController};
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
     use windows::UI::Composition::{
-        CompositionEffectBrush, CompositionEffectSourceParameter, Compositor, ContainerVisual,
-        SpriteVisual,
+        CompositionEffectBrush, CompositionEffectSourceParameter, CompositionStretch,
+        CompositionSurfaceBrush, Compositor, ContainerVisual, ICompositionSurface, SpriteVisual,
     };
-    use windows::Win32::Foundation::{E_INVALIDARG, HWND};
+    use windows::Win32::Foundation::{CloseHandle, E_INVALIDARG, HANDLE, HWND};
     use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
         D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
         D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
     };
-    use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
-    use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+    use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
+    use windows::Win32::System::WinRT::Composition::{
+        ICompositorDesktopInterop, ICompositorInterop,
+    };
     use windows::Win32::System::WinRT::Graphics::Direct2D::{
         GRAPHICS_EFFECT_PROPERTY_MAPPING, GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
         IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
@@ -235,6 +237,19 @@ mod win {
     use super::BackdropPanel;
 
     const GAUSSIAN_BLUR_STDDEV: f32 = 18.0;
+    const COMPOSITIONOBJECT_ALL_ACCESS: u32 = 0x0003;
+
+    struct OwnedSurfaceHandle(HANDLE);
+
+    impl Drop for OwnedSurfaceHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct QuantizedPanel {
@@ -353,16 +368,22 @@ mod win {
     }
 
     pub struct BackdropCompositor {
-        _dispatcher_queue: Option<DispatcherQueueController>,
-        compositor: Compositor,
-        _target: DesktopWindowTarget,
-        _root: ContainerVisual,
-        backdrop_layer: ContainerVisual,
-        _content_visual: SpriteVisual,
-        content_dcomp: IDCompositionVisual,
-        dcomp_device: Option<IDCompositionDevice>,
-        blur_brush: CompositionEffectBrush,
+        // Drop order is load-bearing: child visuals, brushes, composition surface,
+        // and window target drop before `compositor`; `surface_handle` closes after
+        // `compositor` (and after `gpu::wgpu::Surface` in `NativeApp`);
+        // `_dispatcher_queue` drops last.
         last_panels: Vec<QuantizedPanel>,
+        logged_first_panels: bool,
+        blur_brush: CompositionEffectBrush,
+        _surface_brush: CompositionSurfaceBrush,
+        _composition_surface: ICompositionSurface,
+        _content_visual: SpriteVisual,
+        backdrop_layer: ContainerVisual,
+        _root: ContainerVisual,
+        _target: DesktopWindowTarget,
+        compositor: Compositor,
+        surface_handle: OwnedSurfaceHandle,
+        _dispatcher_queue: Option<DispatcherQueueController>,
     }
 
     impl BackdropCompositor {
@@ -387,9 +408,9 @@ mod win {
             };
 
             let compositor = Compositor::new().context("Compositor::new")?;
-            let interop: ICompositorDesktopInterop =
+            let desktop_interop: ICompositorDesktopInterop =
                 compositor.cast().context("cast ICompositorDesktopInterop")?;
-            let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false) }
+            let target = unsafe { desktop_interop.CreateDesktopWindowTarget(hwnd, false) }
                 .context("CreateDesktopWindowTarget")?;
 
             let root = compositor
@@ -406,12 +427,43 @@ mod win {
                 .SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })
                 .context("backdrop_layer SetRelativeSizeAdjustment")?;
 
+            let raw_handle = unsafe {
+                DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS, None)
+            }
+            .context("DCompositionCreateSurfaceHandle")?;
+            if raw_handle.is_invalid() {
+                anyhow::bail!("DCompositionCreateSurfaceHandle returned invalid handle");
+            }
+            let surface_handle = OwnedSurfaceHandle(raw_handle);
+
+            let compositor_interop: ICompositorInterop =
+                compositor.cast().context("cast ICompositorInterop")?;
+            let composition_surface = unsafe {
+                compositor_interop.CreateCompositionSurfaceForHandle(surface_handle.0)
+            }
+            .context("CreateCompositionSurfaceForHandle")?;
+            let surface_brush = compositor
+                .CreateSurfaceBrushWithSurface(&composition_surface)
+                .context("CreateSurfaceBrushWithSurface")?;
+            surface_brush
+                .SetStretch(CompositionStretch::None)
+                .context("surface_brush SetStretch")?;
+            surface_brush
+                .SetHorizontalAlignmentRatio(0.0)
+                .context("surface_brush SetHorizontalAlignmentRatio")?;
+            surface_brush
+                .SetVerticalAlignmentRatio(0.0)
+                .context("surface_brush SetVerticalAlignmentRatio")?;
+
             let content_visual = compositor
                 .CreateSpriteVisual()
                 .context("CreateSpriteVisual(content_visual)")?;
             content_visual
                 .SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })
                 .context("content_visual SetRelativeSizeAdjustment")?;
+            content_visual
+                .SetBrush(&surface_brush)
+                .context("content_visual SetBrush")?;
 
             let root_children = root.Children().context("root.Children")?;
             root_children
@@ -420,11 +472,6 @@ mod win {
             root_children
                 .InsertAtTop(&content_visual)
                 .context("InsertAtTop(content_visual)")?;
-
-            let content_dcomp: IDCompositionVisual = content_visual
-                .cast()
-                .context("cast content_visual to IDCompositionVisual")?;
-            let dcomp_device: Option<IDCompositionDevice> = compositor.cast().ok();
 
             let host_backdrop = compositor
                 .CreateHostBackdropBrush()
@@ -448,30 +495,28 @@ mod win {
                 .SetSourceParameter(&source_name, &host_backdrop)
                 .context("SetSourceParameter")?;
 
-            let compositor_obj = Self {
-                _dispatcher_queue: dispatcher_queue,
-                compositor,
-                _target: target,
-                _root: root,
-                backdrop_layer,
-                _content_visual: content_visual,
-                content_dcomp,
-                dcomp_device,
-                blur_brush,
+            log::info!(
+                "BackdropCompositor initialized cleanly (blur_std_dev: {GAUSSIAN_BLUR_STDDEV:.1}, path: DCompositionCreateSurfaceHandle)"
+            );
+
+            Ok(Self {
                 last_panels: Vec::new(),
-            };
-            compositor_obj.commit();
-            Ok(compositor_obj)
+                logged_first_panels: false,
+                blur_brush,
+                _surface_brush: surface_brush,
+                _composition_surface: composition_surface,
+                _content_visual: content_visual,
+                backdrop_layer,
+                _root: root,
+                _target: target,
+                compositor,
+                surface_handle,
+                _dispatcher_queue: dispatcher_queue,
+            })
         }
 
-        pub fn content_visual_ptr(&self) -> *mut c_void {
-            self.content_dcomp.as_raw()
-        }
-
-        pub fn commit(&self) {
-            if let Some(dev) = &self.dcomp_device {
-                let _ = unsafe { dev.Commit() };
-            }
+        pub fn surface_handle(&self) -> *mut c_void {
+            self.surface_handle.0.0
         }
 
         pub fn sync_panels(&mut self, panels: &[BackdropPanel]) {
@@ -483,26 +528,34 @@ mod win {
             self.last_panels = quantized;
 
             let Ok(children) = self.backdrop_layer.Children() else {
+                log::warn!("BackdropCompositor sync_panels: backdrop_layer.Children() failed");
                 return;
             };
             let _ = children.RemoveAll();
 
+            let mut added = 0usize;
             for p in panels {
                 let w = p.w.max(1.0);
                 let h = p.h.max(1.0);
-                let Ok(visual) = self.compositor.CreateSpriteVisual() else {
-                    continue;
+                let visual = match self.compositor.CreateSpriteVisual() {
+                    Ok(v) => v,
+                    Err(err) => {
+                        log::warn!("BackdropCompositor CreateSpriteVisual failed: {err}");
+                        continue;
+                    }
                 };
-                if visual.SetBrush(&self.blur_brush).is_err()
-                    || visual
-                        .SetOffset(Vector3 {
+                if let Err(err) = visual
+                    .SetBrush(&self.blur_brush)
+                    .and_then(|()| {
+                        visual.SetOffset(Vector3 {
                             X: p.x,
                             Y: p.y,
                             Z: 0.0,
                         })
-                        .is_err()
-                    || visual.SetSize(Vector2 { X: w, Y: h }).is_err()
+                    })
+                    .and_then(|()| visual.SetSize(Vector2 { X: w, Y: h }))
                 {
+                    log::warn!("BackdropCompositor panel visual setup failed: {err}");
                     continue;
                 }
                 if p.radius > 0.0 {
@@ -519,9 +572,19 @@ mod win {
                         }
                     }
                 }
-                let _ = children.InsertAtTop(&visual);
+                match children.InsertAtTop(&visual) {
+                    Ok(()) => added += 1,
+                    Err(err) => {
+                        log::warn!("BackdropCompositor InsertAtTop failed: {err}");
+                    }
+                }
             }
-            self.commit();
+            if added > 0 && !self.logged_first_panels {
+                self.logged_first_panels = true;
+                log::info!("BackdropCompositor sync_panels applied {added} glass panel(s)");
+            } else if panels.is_empty() {
+                log::debug!("BackdropCompositor sync_panels: 0 glass panels extracted");
+            }
         }
     }
 }
@@ -620,5 +683,130 @@ mod tests {
                 radius: 21.0,
             }
         );
+    }
+
+    #[test]
+    fn collect_backdrop_panels_extracts_exact_7_ansuz_bento_panels_without_wells_or_chrome() {
+        use crate::commands::{WidgetChromeState, widget_chrome_ops};
+        use crate::host::NativeHost;
+        use thing_core::theme::Theme;
+
+        let mut ir = RenderIr::default();
+
+        let glass_stops = ir.push_stops(&[
+            GradientStop { offset: 0.0, color: Rgba { r: 14, g: 20, b: 38, a: 184 } },
+            GradientStop { offset: 1.0, color: Rgba { r: 8, g: 11, b: 22, a: 204 } },
+        ]);
+        let header_grad = ir.push_gradient(Gradient {
+            kind: GradientKind::Linear { start: (0.0, 0.0), end: (0.0, 60.0) },
+            stops: glass_stops,
+        });
+        let card_grad = ir.push_gradient(Gradient {
+            kind: GradientKind::Linear { start: (0.0, 0.0), end: (0.0, 1080.0) },
+            stops: glass_stops,
+        });
+
+        // 1. Header bar (full width, 48px high)
+        ir.push_op(RenderOp::FillRect {
+            rect: Rect { x: 12.0, y: 12.0, w: 1256.0, h: 48.0 },
+            radii: CornerRadii::uniform(14.0),
+            fill: FillPaint::Gradient(header_grad),
+            shadow: None,
+        });
+
+        // 2-7. 6 canonical bento cards in the 5x3 grid, each with a 2px accent bar,
+        // nested KPI wells (>= 60x32), a plot well, and service chips.
+        let canonical_cards = [
+            Rect { x: 12.0, y: 70.0, w: 496.0, h: 438.0 },   // Traffic (2x2)
+            Rect { x: 518.0, y: 70.0, w: 243.0, h: 438.0 },  // Mind (1x2)
+            Rect { x: 771.0, y: 70.0, w: 497.0, h: 214.0 },  // Origins (2x1)
+            Rect { x: 771.0, y: 294.0, w: 497.0, h: 214.0 }, // Forge (2x1)
+            Rect { x: 12.0, y: 518.0, w: 496.0, h: 214.0 },  // Games (2x1)
+            Rect { x: 518.0, y: 518.0, w: 750.0, h: 214.0 }, // Host (3x1)
+        ];
+
+        for card in canonical_cards {
+            ir.push_op(RenderOp::FillRect {
+                rect: card,
+                radii: CornerRadii::uniform(14.0),
+                fill: FillPaint::Gradient(card_grad),
+                shadow: None,
+            });
+            // 2px opaque top semantic accent bar -> filtered by alpha >= 0.96 & height < 32
+            ir.push_op(RenderOp::FillRect {
+                rect: Rect { x: card.x, y: card.y, w: card.w, h: 2.0 },
+                radii: CornerRadii::ZERO,
+                fill: FillPaint::Solid(Rgba { r: 56, g: 189, b: 248, a: 255 }),
+                shadow: None,
+            });
+            // Nested KPI wells (large enough to pass size filter on their own, must be deduplicated)
+            ir.push_op(RenderOp::FillRect {
+                rect: Rect { x: card.x + 10.0, y: card.y + 38.0, w: 108.0, h: 44.0 },
+                radii: CornerRadii::uniform(8.0),
+                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 185 }),
+                shadow: None,
+            });
+            ir.push_op(RenderOp::FillRect {
+                rect: Rect { x: card.x + 124.0, y: card.y + 38.0, w: 108.0, h: 44.0 },
+                radii: CornerRadii::uniform(8.0),
+                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 185 }),
+                shadow: None,
+            });
+            // Nested plot well
+            ir.push_op(RenderOp::FillRect {
+                rect: Rect {
+                    x: card.x + 10.0,
+                    y: card.y + 90.0,
+                    w: card.w - 20.0,
+                    h: (card.h - 102.0).max(40.0),
+                },
+                radii: CornerRadii::uniform(8.0),
+                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 195 }),
+                shadow: None,
+            });
+        }
+
+        // Overlay real widget chrome pills ([Pin] [-] [Max] [Close]) on top-right.
+        let mut host = NativeHost::new("renderer.native", 15_000);
+        let theme = Theme::std();
+        widget_chrome_ops(
+            &mut ir,
+            1280.0,
+            744.0,
+            WidgetChromeState::default(),
+            &theme,
+            |req, w| host.measure_text(req, w),
+        );
+
+        let expected_logical = [
+            Rect { x: 12.0, y: 12.0, w: 1256.0, h: 48.0 },
+            canonical_cards[0],
+            canonical_cards[1],
+            canonical_cards[2],
+            canonical_cards[3],
+            canonical_cards[4],
+            canonical_cards[5],
+        ];
+
+        for dpr in [1.0_f32, 1.5_f32] {
+            let panels = collect_backdrop_panels(&ir, dpr);
+            assert_eq!(
+                panels.len(),
+                7,
+                "expected exact 7 panels (1 header + 6 cards) at dpr={dpr}, got {panels:?}"
+            );
+            for (panel, expected) in panels.iter().zip(expected_logical.iter()) {
+                assert_eq!(
+                    *panel,
+                    BackdropPanel {
+                        x: expected.x * dpr,
+                        y: expected.y * dpr,
+                        w: expected.w * dpr,
+                        h: expected.h * dpr,
+                        radius: 14.0 * dpr,
+                    }
+                );
+            }
+        }
     }
 }

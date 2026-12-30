@@ -138,7 +138,6 @@ pub struct GpuWindowState {
     pub config: wgpu::SurfaceConfiguration,
     pub renderer: HbGpuWgpuRenderer,
     pub transparent: bool,
-    pub uses_composition_visual: bool,
     pub needs_configure: bool,
     pub consecutive_reconfigures: u8,
     pub device_lost: Arc<AtomicBool>,
@@ -177,9 +176,9 @@ fn request_adapter_and_device(
 }
 
 #[cfg(target_os = "windows")]
-fn create_composition_visual_surface_adapter_and_device(
+fn create_composition_surface_adapter_and_device(
     window: Arc<Window>,
-    visual_ptr: *mut std::ffi::c_void,
+    surface_handle: *mut std::ffi::c_void,
 ) -> Result<(wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let dx12_desc = wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
@@ -190,12 +189,12 @@ fn create_composition_visual_surface_adapter_and_device(
         ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window))
     };
     let instance = wgpu::Instance::new(dx12_desc);
-    // Safety: caller guarantees `visual_ptr` is a valid `IDCompositionVisual` pointer that
-    // outlives this call (`create_surface_unsafe` increments COM refcount internally).
+    // Safety: caller guarantees `surface_handle` is a valid `DirectComposition` handle that
+    // outlives the returned `wgpu::Surface` (`BackdropCompositor` drops after `GpuWindowState`).
     let surface = unsafe {
         instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CompositionVisual(visual_ptr))
-            .context("create wgpu CompositionVisual surface")?
+            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::SurfaceHandle(surface_handle))
+            .context("create wgpu SurfaceHandle surface")?
     };
     request_adapter_and_device(&instance, surface)
 }
@@ -206,34 +205,16 @@ impl GpuWindowState {
         window: Arc<Window>,
         transparent: bool,
         asset_dir: Option<PathBuf>,
-        composition_visual: Option<*mut std::ffi::c_void>,
-        on_commit: Option<&dyn Fn()>,
+        surface_handle: Option<*mut std::ffi::c_void>,
     ) -> Result<Self> {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        let ((surface, adapter, device, queue), uses_composition_visual) = {
+        let (surface, adapter, device, queue) = {
             #[cfg(target_os = "windows")]
-            if let Some(visual_ptr) = composition_visual {
-                match create_composition_visual_surface_adapter_and_device(
-                    window.clone(),
-                    visual_ptr,
-                ) {
-                    Ok(quad) => (quad, true),
-                    Err(err) => {
-                        log::warn!(
-                            "CompositionVisual surface/adapter/device failed ({err}); falling back to default wgpu surface"
-                        );
-                        (
-                            create_surface_adapter_and_device(
-                                window.clone(),
-                                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                            )?,
-                            false,
-                        )
-                    }
-                }
+            if let Some(handle) = surface_handle {
+                create_composition_surface_adapter_and_device(window.clone(), handle)?
             } else if transparent {
                 let dx12_desc = wgpu::InstanceDescriptor {
                     backends: wgpu::Backends::DX12,
@@ -247,39 +228,30 @@ impl GpuWindowState {
                     ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
                 };
                 match create_surface_adapter_and_device(window.clone(), dx12_desc) {
-                    Ok(quad) => (quad, false),
+                    Ok(quad) => quad,
                     Err(err) => {
                         log::warn!(
                             "DX12 DxgiFromVisual surface/adapter/device failed ({err}); falling back to default wgpu instance"
                         );
-                        (
-                            create_surface_adapter_and_device(
-                                window.clone(),
-                                wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                            )?,
-                            false,
-                        )
+                        create_surface_adapter_and_device(
+                            window.clone(),
+                            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                        )?
                     }
                 }
             } else {
-                (
-                    create_surface_adapter_and_device(
-                        window.clone(),
-                        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                    )?,
-                    false,
-                )
+                create_surface_adapter_and_device(
+                    window.clone(),
+                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                )?
             }
 
             #[cfg(not(target_os = "windows"))]
             {
-                (
-                    create_surface_adapter_and_device(
-                        window.clone(),
-                        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
-                    )?,
-                    false,
-                )
+                create_surface_adapter_and_device(
+                    window.clone(),
+                    wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window)),
+                )?
             }
         };
 
@@ -342,11 +314,6 @@ impl GpuWindowState {
         };
         configure_surface_checked(&device, &surface, &config, &device_lost)
             .map_err(|err| anyhow::anyhow!(err))?;
-        if uses_composition_visual {
-            if let Some(commit) = on_commit {
-                commit();
-            }
-        }
 
         let mut renderer = HbGpuWgpuRenderer::new(&device, &queue, format);
         renderer.set_device_lost(Arc::clone(&device_lost));
@@ -361,7 +328,6 @@ impl GpuWindowState {
             config,
             renderer,
             transparent: surface_transparent,
-            uses_composition_visual,
             needs_configure: false,
             consecutive_reconfigures: 0,
             device_lost,
@@ -390,7 +356,6 @@ impl GpuWindowState {
         ir: &RenderIr,
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
-        on_commit: Option<&dyn Fn()>,
     ) -> SurfaceFrameOutcome {
         if self.device_lost.load(Ordering::Acquire) {
             return SurfaceFrameOutcome::RecreateDevice("GPU device lost".into());
@@ -403,11 +368,6 @@ impl GpuWindowState {
                 &self.device_lost,
             ) {
                 return SurfaceFrameOutcome::RecreateDevice(err);
-            }
-            if self.uses_composition_visual {
-                if let Some(commit) = on_commit {
-                    commit();
-                }
             }
             self.needs_configure = false;
         }
