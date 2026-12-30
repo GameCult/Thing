@@ -26,6 +26,7 @@ mod node;
 mod result;
 mod source;
 mod style;
+pub mod widget;
 pub mod wire;
 
 pub use asset::*;
@@ -36,6 +37,7 @@ pub use node::*;
 pub use result::*;
 pub use source::*;
 pub use style::*;
+pub use widget::*;
 /// Derive typed [`authoring::FieldRef`] witnesses and [`authoring::ThingInspect`] metadata.
 ///
 /// Rejects degenerate `lo >= hi` ranges at compile time:

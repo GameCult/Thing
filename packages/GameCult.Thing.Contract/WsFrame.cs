@@ -589,6 +589,19 @@ public abstract class ThingWsFrame
 
     private static void CheckCatalogDepthAndSingleValue(ReadOnlySpan<byte> bytes)
     {
+        CheckMessagePackDepthAndSingleValue(
+            bytes,
+            "members payload",
+            message => new ThingWsFrameException(
+                ThingWsFrameErrorKind.MalformedCatalog,
+                $"malformed schema catalog: {message}"));
+    }
+
+    internal static void CheckMessagePackDepthAndSingleValue(
+        ReadOnlySpan<byte> bytes,
+        string payloadName,
+        Func<string, Exception> createException)
+    {
         Span<long> remaining = stackalloc long[MaximumCatalogDepth];
         var depth = 0;
         long position = 0;
@@ -602,9 +615,7 @@ public abstract class ThingWsFrame
             switch (code)
             {
                 case 0xc1:
-                    throw new ThingWsFrameException(
-                        ThingWsFrameErrorKind.MalformedCatalog,
-                        "malformed schema catalog: invalid MessagePack opcode 0xc1");
+                    throw createException("invalid MessagePack opcode 0xc1");
                 case <= 0x7f or >= 0xe0 or 0xc0 or 0xc2 or 0xc3:
                     skip = 1;
                     break;
@@ -699,9 +710,8 @@ public abstract class ThingWsFrame
             {
                 if (depth == MaximumCatalogDepth)
                 {
-                    throw new ThingWsFrameException(
-                        ThingWsFrameErrorKind.MalformedCatalog,
-                        $"malformed schema catalog: depth refused: payload nests {MaximumCatalogDepth + 1} MessagePack containers deep; limit is {MaximumCatalogDepth}");
+                    throw createException(
+                        $"depth refused: payload nests {MaximumCatalogDepth + 1} MessagePack containers deep; limit is {MaximumCatalogDepth}");
                 }
 
                 position += header;
@@ -721,9 +731,8 @@ public abstract class ThingWsFrame
             {
                 if (position < bytes.Length)
                 {
-                    throw new ThingWsFrameException(
-                        ThingWsFrameErrorKind.MalformedCatalog,
-                        $"malformed schema catalog: {bytes.Length - position} trailing bytes in members payload");
+                    throw createException(
+                        $"{bytes.Length - position} trailing bytes in {payloadName}");
                 }
 
                 return;
