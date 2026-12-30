@@ -33,6 +33,8 @@ use crate::model::{
 };
 use crate::{PROVIDER_ID, SURFACE_LABEL};
 
+pub const WIDGET_INSPECTOR_SURFACE_KEY: &str = "thing:surface:yggdrasil.dash.inspector";
+
 // Deterministic static cache keys (disjoint namespaces; live sparklines/bars use `None`).
 const CACHE_ANSUZ_BASE: i64 = 0x414E_5355_5A00_0001_u64 as i64;
 const CACHE_ANSUZ_BG: i64 = 0x414E_5355_5A00_0010_u64 as i64;
@@ -80,6 +82,38 @@ impl SurfaceVectorState {
             host_disk_pct: parse_pct_u8(&snap.host.disk_bar),
             host_degraded: snap.host.has_failed_units,
         }
+    }
+
+    pub fn card_surface_equal(&self, id: WidgetId, other: &Self) -> bool {
+        match id {
+            WidgetId::Traffic => {
+                self.active_window == other.active_window
+                    && self.traffic_rpm == other.traffic_rpm
+                    && self.traffic_human_pct == other.traffic_human_pct
+            }
+            WidgetId::Mind => self.alerts_count == other.alerts_count,
+            WidgetId::Origins => true,
+            WidgetId::Forge => {
+                self.active_forge_filter == other.active_forge_filter
+                    && self.forge_rpm == other.forge_rpm
+            }
+            WidgetId::Games => self.incidents_count == other.incidents_count,
+            WidgetId::Host => {
+                self.failed_count == other.failed_count
+                    && self.host_load == other.host_load
+                    && self.host_ram_pct == other.host_ram_pct
+                    && self.host_disk_pct == other.host_disk_pct
+                    && self.host_degraded == other.host_degraded
+            }
+        }
+    }
+
+    pub fn inspector_surface_equal(&self, other: &Self) -> bool {
+        self.active_inspector.unwrap_or(InspectorTab::Alerts)
+            == other.active_inspector.unwrap_or(InspectorTab::Alerts)
+            && self.alerts_count == other.alerts_count
+            && self.incidents_count == other.incidents_count
+            && self.failed_count == other.failed_count
     }
 }
 
@@ -235,6 +269,7 @@ pub struct DashCtx {
     pub forge_filter: ForgeFilterMode,
     pub layout: LayoutState,
     pub active_inspector: Option<InspectorTab>,
+    pub widget_mode: bool,
     pub window_changed: bool,
     pub forge_filter_changed: bool,
     pub inspector_changed: bool,
@@ -248,6 +283,21 @@ impl DashCtx {
             forge_filter: ForgeFilterMode::Filtered,
             layout,
             active_inspector: None,
+            widget_mode: false,
+            window_changed: false,
+            forge_filter_changed: false,
+            inspector_changed: false,
+            needs_rebuild: false,
+        }
+    }
+
+    pub fn new_widget_mode(window: TimeWindow) -> Self {
+        Self {
+            window,
+            forge_filter: ForgeFilterMode::Filtered,
+            layout: LayoutState::default(),
+            active_inspector: None,
+            widget_mode: true,
             window_changed: false,
             forge_filter_changed: false,
             inspector_changed: false,
@@ -272,12 +322,6 @@ pub fn build_surface(
     let label = Segment::new(SURFACE_LABEL).expect("valid surface label");
 
     let meta = StateHandle::<DashboardMeta>::new(KEY_META);
-    let traffic = StateHandle::<TrafficWidget>::new(KEY_TRAFFIC);
-    let origins = StateHandle::<OriginsWidget>::new(KEY_ORIGINS);
-    let forge = StateHandle::<ForgeWidget>::new(KEY_FORGE);
-    let games = StateHandle::<GamesWidget>::new(KEY_GAMES);
-    let mind = StateHandle::<MindWidget>::new(KEY_MIND);
-    let host = StateHandle::<HostWidget>::new(KEY_HOST);
     let inspector = StateHandle::<InspectorState>::new(KEY_INSPECTOR);
 
     ProviderSurface::build(provider_id, label, version, "Ansuz — Yggdrasil Live Dashboard", |ui| {
@@ -309,118 +353,7 @@ pub fn build_surface(
                             if !layout.is_visible(widget_id) {
                                 continue;
                             }
-                            let span = widget_id.canonical_span();
-                            let (c0, c1) = widget_accent_colors(widget_id, vec_state.host_degraded);
-                            match widget_id {
-                                WidgetId::Traffic => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |ui| {
-                                        conditional_badge(
-                                            ui,
-                                            &traffic,
-                                            TrafficWidget::SPIKE_BADGES,
-                                            amber(),
-                                        );
-                                    },
-                                    |_| {},
-                                    |ui| build_traffic_body(ui, &traffic, vec_state),
-                                ),
-                                WidgetId::Mind => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |ui| {
-                                        if vec_state.alerts_count > 0 {
-                                            let label = if vec_state.alerts_count == 1 {
-                                                "1 ALERT \u{203A}".to_string()
-                                            } else {
-                                                format!("{} ALERTS \u{203A}", vec_state.alerts_count)
-                                            };
-                                            inspector_pill_button(
-                                                ui,
-                                                label,
-                                                InspectorTab::Alerts,
-                                                crimson(),
-                                                rgba(251, 113, 133, 210),
-                                            );
-                                        }
-                                    },
-                                    |_| {},
-                                    |ui| build_mind_body(ui, &mind),
-                                ),
-                                WidgetId::Origins => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |_| {},
-                                    |_| {},
-                                    |ui| build_origins_body(ui, &origins),
-                                ),
-                                WidgetId::Forge => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |_| {},
-                                    |ui| {
-                                        forge_filter_button(
-                                            ui,
-                                            "Filtered",
-                                            ForgeFilterMode::Filtered,
-                                            vec_state.active_forge_filter
-                                                == ForgeFilterMode::Filtered,
-                                        );
-                                        forge_filter_button(
-                                            ui,
-                                            "Raw",
-                                            ForgeFilterMode::Raw,
-                                            vec_state.active_forge_filter == ForgeFilterMode::Raw,
-                                        );
-                                    },
-                                    |ui| build_forge_body(ui, &forge, vec_state),
-                                ),
-                                WidgetId::Games => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |ui| {
-                                        if vec_state.incidents_count > 0 {
-                                            let label = if vec_state.incidents_count == 1 {
-                                                "1 INCIDENT \u{203A}".to_string()
-                                            } else {
-                                                format!(
-                                                    "{} INCIDENTS \u{203A}",
-                                                    vec_state.incidents_count
-                                                )
-                                            };
-                                            inspector_pill_button(
-                                                ui,
-                                                label,
-                                                InspectorTab::Incidents,
-                                                amber(),
-                                                rgba(251, 191, 36, 210),
-                                            );
-                                        }
-                                    },
-                                    |_| {},
-                                    |ui| build_games_body(ui, &games),
-                                ),
-                                WidgetId::Host => build_glass_card(
-                                    ui,
-                                    widget_id,
-                                    span,
-                                    (c0, c1),
-                                    |_| {},
-                                    |_| {},
-                                    |ui| build_host_body(ui, &host, vec_state),
-                                ),
-                            }
+                            build_card_by_id(ui, widget_id, vec_state, true, true, false);
                         }
                     },
                 );
@@ -433,23 +366,237 @@ pub fn build_surface(
     })
 }
 
+pub fn build_widget_card_surface(
+    widget_id: WidgetId,
+    version: Version,
+    vec_state: &SurfaceVectorState,
+) -> ProviderSurface<DashCtx> {
+    let provider_id = ProviderId::new(PROVIDER_ID);
+    let label = Segment::new(widget_id.key()).expect("valid widget surface segment");
+
+    ProviderSurface::build(provider_id, label, version, widget_id.title(), |ui| {
+        build_card_by_id(ui, widget_id, vec_state, false, false, true);
+    })
+}
+
+pub fn build_widget_inspector_surface(
+    version: Version,
+    active_tab: InspectorTab,
+    vec_state: &SurfaceVectorState,
+) -> ProviderSurface<DashCtx> {
+    let provider_id = ProviderId::new(PROVIDER_ID);
+    let label = Segment::new("inspector").expect("valid inspector segment");
+    let inspector = StateHandle::<InspectorState>::new(KEY_INSPECTOR);
+
+    ProviderSurface::build(provider_id, label, version, "System Inspector", |ui| {
+        build_inspector_panel_card(
+            ui,
+            &inspector,
+            active_tab,
+            vec_state,
+            BoxStyle {
+                size: size2(pct(100.0), pct(100.0)),
+                padding: edges(px(0.0)),
+                gap: size2(px(0.0), px(0.0)),
+                overflow: Overflow::Clip,
+                ..BoxStyle::default()
+            },
+            false,
+        );
+    })
+}
+
+fn build_card_by_id(
+    ui: &mut Ui<'_, DashCtx>,
+    widget_id: WidgetId,
+    vec_state: &SurfaceVectorState,
+    apply_grid_span: bool,
+    show_hide_button: bool,
+    widget_mode: bool,
+) {
+    let span = widget_id.canonical_span();
+    let (c0, c1) = widget_accent_colors(widget_id, vec_state.host_degraded);
+    match widget_id {
+        WidgetId::Traffic => {
+            let traffic = StateHandle::<TrafficWidget>::new(KEY_TRAFFIC);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |ui| {
+                    conditional_badge(ui, &traffic, TrafficWidget::SPIKE_BADGES, amber());
+                },
+                |ui| {
+                    if widget_mode {
+                        window_button(
+                            ui,
+                            "5m",
+                            TimeWindow::M5,
+                            vec_state.active_window == TimeWindow::M5,
+                        );
+                        window_button(
+                            ui,
+                            "1h",
+                            TimeWindow::H1,
+                            vec_state.active_window == TimeWindow::H1,
+                        );
+                        window_button(
+                            ui,
+                            "24h",
+                            TimeWindow::H24,
+                            vec_state.active_window == TimeWindow::H24,
+                        );
+                    }
+                },
+                |ui| build_traffic_body(ui, &traffic, vec_state),
+            );
+        }
+        WidgetId::Mind => {
+            let mind = StateHandle::<MindWidget>::new(KEY_MIND);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |ui| {
+                    if vec_state.alerts_count > 0 {
+                        let label = if vec_state.alerts_count == 1 {
+                            "1 ALERT \u{203A}".to_string()
+                        } else {
+                            format!("{} ALERTS \u{203A}", vec_state.alerts_count)
+                        };
+                        inspector_pill_button(
+                            ui,
+                            label,
+                            InspectorTab::Alerts,
+                            crimson(),
+                            rgba(251, 113, 133, 210),
+                        );
+                    }
+                },
+                |_| {},
+                |ui| build_mind_body(ui, &mind),
+            );
+        }
+        WidgetId::Origins => {
+            let origins = StateHandle::<OriginsWidget>::new(KEY_ORIGINS);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |_| {},
+                |_| {},
+                |ui| build_origins_body(ui, &origins),
+            );
+        }
+        WidgetId::Forge => {
+            let forge = StateHandle::<ForgeWidget>::new(KEY_FORGE);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |_| {},
+                |ui| {
+                    forge_filter_button(
+                        ui,
+                        "Filtered",
+                        ForgeFilterMode::Filtered,
+                        vec_state.active_forge_filter == ForgeFilterMode::Filtered,
+                    );
+                    forge_filter_button(
+                        ui,
+                        "Raw",
+                        ForgeFilterMode::Raw,
+                        vec_state.active_forge_filter == ForgeFilterMode::Raw,
+                    );
+                },
+                |ui| build_forge_body(ui, &forge, vec_state),
+            );
+        }
+        WidgetId::Games => {
+            let games = StateHandle::<GamesWidget>::new(KEY_GAMES);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |ui| {
+                    if vec_state.incidents_count > 0 {
+                        let label = if vec_state.incidents_count == 1 {
+                            "1 INCIDENT \u{203A}".to_string()
+                        } else {
+                            format!("{} INCIDENTS \u{203A}", vec_state.incidents_count)
+                        };
+                        inspector_pill_button(
+                            ui,
+                            label,
+                            InspectorTab::Incidents,
+                            amber(),
+                            rgba(251, 191, 36, 210),
+                        );
+                    }
+                },
+                |_| {},
+                |ui| build_games_body(ui, &games),
+            );
+        }
+        WidgetId::Host => {
+            let host = StateHandle::<HostWidget>::new(KEY_HOST);
+            build_glass_card(
+                ui,
+                widget_id,
+                span,
+                (c0, c1),
+                apply_grid_span,
+                show_hide_button,
+                |_| {},
+                |_| {},
+                |ui| build_host_body(ui, &host, vec_state),
+            );
+        }
+    }
+}
+
 fn build_glass_card(
     ui: &mut Ui<'_, DashCtx>,
     widget_id: WidgetId,
     span: CardSpan,
     accent: (ColorRef, ColorRef),
+    apply_grid_span: bool,
+    show_hide_button: bool,
     header_pill: impl FnOnce(&mut Ui<'_, DashCtx>),
     header_actions: impl FnOnce(&mut Ui<'_, DashCtx>),
     body: impl FnOnce(&mut Ui<'_, DashCtx>),
 ) {
-    ui.column_styled(
+    let base_style = BoxStyle {
+        padding: edges(px(0.0)),
+        gap: size2(px(0.0), px(0.0)),
+        overflow: Overflow::Clip,
+        ..BoxStyle::default()
+    };
+    let card_style = if apply_grid_span {
+        base_style.span(span.cols(), span.rows())
+    } else {
         BoxStyle {
-            padding: edges(px(0.0)),
-            gap: size2(px(0.0), px(0.0)),
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
+            size: size2(pct(100.0), pct(100.0)),
+            ..base_style
         }
-        .span(span.cols(), span.rows()),
+    };
+    ui.column_styled(
+        card_style,
         card_glass_paint(),
         |ui| {
             // 2px luminous top semantic accent bar clipped cleanly to the 14px card radii.
@@ -474,7 +621,14 @@ fn build_glass_card(
                 },
                 Paint::default(),
                 |ui| {
-                    build_card_header(ui, widget_id, span, header_pill, header_actions);
+                    build_card_header(
+                        ui,
+                        widget_id,
+                        span,
+                        show_hide_button,
+                        header_pill,
+                        header_actions,
+                    );
                     ui.column_styled(
                         BoxStyle {
                             overflow: Overflow::Clip,
@@ -951,6 +1105,7 @@ fn build_card_header(
     ui: &mut Ui<'_, DashCtx>,
     id: WidgetId,
     span: CardSpan,
+    show_hide_button: bool,
     header_pill: impl FnOnce(&mut Ui<'_, DashCtx>),
     header_actions: impl FnOnce(&mut Ui<'_, DashCtx>),
 ) {
@@ -997,12 +1152,14 @@ fn build_card_header(
                 Paint::default(),
                 |ui| {
                     header_actions(ui);
-                    ui.button("Hide", move |ctx| {
-                        if ctx.layout.hide(id) {
-                            ctx.needs_rebuild = true;
-                        }
-                        Reply::ok()
-                    });
+                    if show_hide_button {
+                        ui.button("Hide", move |ctx| {
+                            if ctx.layout.hide(id) {
+                                ctx.needs_rebuild = true;
+                            }
+                            Reply::ok()
+                        });
+                    }
                 },
             );
         },
@@ -2081,15 +2238,23 @@ fn inspector_pill_button(
         },
         |ui| {
             ui.button(label, move |ctx| {
-                let was_open = ctx.active_inspector.is_some();
-                if ctx.active_inspector != Some(tab) {
-                    ctx.active_inspector = Some(tab);
-                    ctx.inspector_changed = true;
+                if ctx.widget_mode {
+                    if ctx.active_inspector != Some(tab) {
+                        ctx.active_inspector = Some(tab);
+                        ctx.inspector_changed = true;
+                    }
+                    Reply::open_surface(WIDGET_INSPECTOR_SURFACE_KEY)
+                } else {
+                    let was_open = ctx.active_inspector.is_some();
+                    if ctx.active_inspector != Some(tab) {
+                        ctx.active_inspector = Some(tab);
+                        ctx.inspector_changed = true;
+                    }
+                    if !was_open {
+                        ctx.needs_rebuild = true;
+                    }
+                    Reply::ok()
                 }
-                if !was_open {
-                    ctx.needs_rebuild = true;
-                }
-                Reply::ok()
             });
         },
     );
@@ -2156,6 +2321,35 @@ fn build_inspector_overlay(
         Reply::ok()
     });
 
+    ui.overlay(Anchor::Viewport, true, &dismiss_cmd, |ui| {
+        build_inspector_panel_card(
+            ui,
+            inspector,
+            active_tab,
+            vec_state,
+            BoxStyle {
+                size: size2(px(820.0), Dimension::Content),
+                min_size: size2(px(540.0), px(280.0)),
+                max_size: size2(pct(90.0), pct(82.0)),
+                margin: edges(Dimension::Auto),
+                padding: edges(px(0.0)),
+                gap: size2(px(0.0), px(0.0)),
+                overflow: Overflow::Clip,
+                ..BoxStyle::default()
+            },
+            true,
+        );
+    });
+}
+
+fn build_inspector_panel_card(
+    ui: &mut Ui<'_, DashCtx>,
+    inspector: &StateHandle<InspectorState>,
+    active_tab: InspectorTab,
+    vec_state: &SurfaceVectorState,
+    outer_style: BoxStyle,
+    show_close_button: bool,
+) {
     let active_tab_has_rows = match active_tab {
         InspectorTab::Alerts => vec_state.alerts_count > 0,
         InspectorTab::Incidents => vec_state.incidents_count > 0,
@@ -2196,116 +2390,107 @@ fn build_inspector_overlay(
         shadow: Some(drop_shadow(0.0, 12.0, 28.0, rgba(0, 0, 0, 200))),
     };
 
-    ui.overlay(Anchor::Viewport, true, &dismiss_cmd, |ui| {
-        ui.column_styled(
-            BoxStyle {
-                size: size2(px(820.0), Dimension::Content),
-                min_size: size2(px(540.0), px(280.0)),
-                max_size: size2(pct(90.0), pct(82.0)),
-                margin: edges(Dimension::Auto),
-                padding: edges(px(0.0)),
-                gap: size2(px(0.0), px(0.0)),
-                overflow: Overflow::Clip,
-                ..BoxStyle::default()
-            },
-            overlay_paint,
-            |ui| {
-                ui.column_styled(
-                    BoxStyle {
-                        size: size2(pct(100.0), px(2.0)),
-                        shrink: 0.0,
-                        overflow: Overflow::Clip,
-                        ..BoxStyle::default()
-                    },
-                    accent_bar_paint(rgba(56, 189, 248, 255), rgba(59, 130, 246, 255)),
-                    |_| {},
-                );
+    ui.column_styled(
+        outer_style,
+        overlay_paint,
+        |ui| {
+            ui.column_styled(
+                BoxStyle {
+                    size: size2(pct(100.0), px(2.0)),
+                    shrink: 0.0,
+                    overflow: Overflow::Clip,
+                    ..BoxStyle::default()
+                },
+                accent_bar_paint(rgba(56, 189, 248, 255), rgba(59, 130, 246, 255)),
+                |_| {},
+            );
 
-                ui.column_styled(
-                    BoxStyle {
-                        padding: edges_xy(px(16.0), px(12.0)),
-                        gap: size2(px(0.0), px(8.0)),
-                        grow: 1.0,
-                        shrink: 1.0,
-                        overflow: Overflow::Clip,
-                        ..BoxStyle::default()
-                    },
-                    Paint::default(),
-                    |ui| {
-                        ui.row_styled(
-                            BoxStyle {
-                                gap: size2(px(10.0), px(0.0)),
-                                align_items: ItemAlign::Center,
-                                justify_content: ContentAlign::SpaceBetween,
-                                shrink: 0.0,
-                                overflow: Overflow::Clip,
-                                ..BoxStyle::default()
-                            },
-                            Paint::default(),
-                            |ui| {
-                                ui.row_styled(
-                                    BoxStyle {
-                                        gap: size2(px(8.0), px(0.0)),
-                                        align_items: ItemAlign::Center,
-                                        grow: 1.0,
-                                        basis: px(0.0),
-                                        shrink: 1.0,
-                                        overflow: Overflow::Clip,
-                                        ..BoxStyle::default()
-                                    },
-                                    Paint::default(),
-                                    |ui| {
-                                        single_line_rich(
-                                            ui,
-                                            "System Inspector",
-                                            TextToken::Title,
-                                            wght_axis(700.0),
-                                            Vec::new(),
-                                        );
-                                        single_line_rich(
-                                            ui,
-                                            "\u{00B7}",
-                                            TextToken::Placeholder,
-                                            wght_axis(500.0),
-                                            Vec::new(),
-                                        );
-                                        flex_line_rich(
-                                            ui,
-                                            inspector.field(InspectorState::TITLE),
-                                            TextToken::Body,
-                                            wght_axis(600.0),
-                                            Vec::new(),
-                                        );
-                                    },
-                                );
-                                ui.row_styled(
-                                    BoxStyle {
-                                        gap: size2(px(6.0), px(0.0)),
-                                        align_items: ItemAlign::Center,
-                                        shrink: 0.0,
-                                        overflow: Overflow::Clip,
-                                        ..BoxStyle::default()
-                                    },
-                                    Paint::default(),
-                                    |ui| {
-                                        inspector_tab_button(
-                                            ui,
-                                            format!("Alerts ({})", vec_state.alerts_count),
-                                            InspectorTab::Alerts,
-                                            active_tab == InspectorTab::Alerts,
-                                        );
-                                        inspector_tab_button(
-                                            ui,
-                                            format!("Incidents ({})", vec_state.incidents_count),
-                                            InspectorTab::Incidents,
-                                            active_tab == InspectorTab::Incidents,
-                                        );
-                                        inspector_tab_button(
-                                            ui,
-                                            format!("Failed ({})", vec_state.failed_count),
-                                            InspectorTab::Failed,
-                                            active_tab == InspectorTab::Failed,
-                                        );
+            ui.column_styled(
+                BoxStyle {
+                    padding: edges_xy(px(16.0), px(12.0)),
+                    gap: size2(px(0.0), px(8.0)),
+                    grow: 1.0,
+                    shrink: 1.0,
+                    overflow: Overflow::Clip,
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    ui.row_styled(
+                        BoxStyle {
+                            gap: size2(px(10.0), px(0.0)),
+                            align_items: ItemAlign::Center,
+                            justify_content: ContentAlign::SpaceBetween,
+                            shrink: 0.0,
+                            overflow: Overflow::Clip,
+                            ..BoxStyle::default()
+                        },
+                        Paint::default(),
+                        |ui| {
+                            ui.row_styled(
+                                BoxStyle {
+                                    gap: size2(px(8.0), px(0.0)),
+                                    align_items: ItemAlign::Center,
+                                    grow: 1.0,
+                                    basis: px(0.0),
+                                    shrink: 1.0,
+                                    overflow: Overflow::Clip,
+                                    ..BoxStyle::default()
+                                },
+                                Paint::default(),
+                                |ui| {
+                                    single_line_rich(
+                                        ui,
+                                        "System Inspector",
+                                        TextToken::Title,
+                                        wght_axis(700.0),
+                                        Vec::new(),
+                                    );
+                                    single_line_rich(
+                                        ui,
+                                        "\u{00B7}",
+                                        TextToken::Placeholder,
+                                        wght_axis(500.0),
+                                        Vec::new(),
+                                    );
+                                    flex_line_rich(
+                                        ui,
+                                        inspector.field(InspectorState::TITLE),
+                                        TextToken::Body,
+                                        wght_axis(600.0),
+                                        Vec::new(),
+                                    );
+                                },
+                            );
+                            ui.row_styled(
+                                BoxStyle {
+                                    gap: size2(px(6.0), px(0.0)),
+                                    align_items: ItemAlign::Center,
+                                    shrink: 0.0,
+                                    overflow: Overflow::Clip,
+                                    ..BoxStyle::default()
+                                },
+                                Paint::default(),
+                                |ui| {
+                                    inspector_tab_button(
+                                        ui,
+                                        format!("Alerts ({})", vec_state.alerts_count),
+                                        InspectorTab::Alerts,
+                                        active_tab == InspectorTab::Alerts,
+                                    );
+                                    inspector_tab_button(
+                                        ui,
+                                        format!("Incidents ({})", vec_state.incidents_count),
+                                        InspectorTab::Incidents,
+                                        active_tab == InspectorTab::Incidents,
+                                    );
+                                    inspector_tab_button(
+                                        ui,
+                                        format!("Failed ({})", vec_state.failed_count),
+                                        InspectorTab::Failed,
+                                        active_tab == InspectorTab::Failed,
+                                    );
+                                    if show_close_button {
                                         ui.button("Close", |ctx| {
                                             if ctx.active_inspector.is_some() {
                                                 ctx.active_inspector = None;
@@ -2314,157 +2499,156 @@ fn build_inspector_overlay(
                                             }
                                             Reply::ok()
                                         });
-                                    },
-                                );
-                            },
-                        );
+                                    }
+                                },
+                            );
+                        },
+                    );
 
-                        single_line_rich(
-                            ui,
-                            inspector.field(InspectorState::SUBTITLE),
-                            TextToken::Placeholder,
-                            wght_axis(500.0),
-                            Vec::new(),
-                        );
+                    single_line_rich(
+                        ui,
+                        inspector.field(InspectorState::SUBTITLE),
+                        TextToken::Placeholder,
+                        wght_axis(500.0),
+                        Vec::new(),
+                    );
 
-                        if active_tab_has_rows {
-                            ui.scroll(|ui| {
-                                ui.column_styled(
-                                    BoxStyle {
-                                        gap: size2(px(0.0), px(6.0)),
-                                        padding: edges_xy(px(0.0), px(2.0)),
-                                        ..BoxStyle::default()
-                                    },
-                                    Paint::default(),
-                                    |ui| {
-                                        ui.repeat(
-                                            inspector.collection(InspectorState::ROWS),
-                                            InspectorItemRow::KEY,
-                                            |ui, item| {
-                                                ui.column_styled(
-                                                    BoxStyle {
-                                                        padding: edges_xy(px(10.0), px(8.0)),
-                                                        gap: size2(px(0.0), px(4.0)),
-                                                        shrink: 0.0,
-                                                        overflow: Overflow::Clip,
-                                                        ..BoxStyle::default()
-                                                    },
-                                                    kpi_well_paint(),
-                                                    |ui| {
-                                                        ui.row_styled(
-                                                            BoxStyle {
-                                                                gap: size2(px(8.0), px(0.0)),
-                                                                align_items: ItemAlign::Center,
-                                                                justify_content:
-                                                                    ContentAlign::SpaceBetween,
-                                                                shrink: 0.0,
-                                                                overflow: Overflow::Clip,
-                                                                ..BoxStyle::default()
-                                                            },
-                                                            Paint::default(),
-                                                            |ui| {
-                                                                ui.row_styled(
-                                                                    BoxStyle {
-                                                                        gap: size2(px(8.0), px(0.0)),
-                                                                        align_items:
-                                                                            ItemAlign::Center,
-                                                                        grow: 1.0,
-                                                                        basis: px(0.0),
-                                                                        shrink: 1.0,
-                                                                        overflow: Overflow::Clip,
-                                                                        ..BoxStyle::default()
-                                                                    },
-                                                                    Paint::default(),
-                                                                    |ui| {
-                                                                        tight_badge(
-                                                                            ui,
-                                                                            item.field(
-                                                                                InspectorItemRow::BADGE,
-                                                                            ),
-                                                                            row_badge_bg.clone(),
-                                                                        );
-                                                                        ui.column_styled(
-                                                                            BoxStyle {
-                                                                                grow: 1.0,
-                                                                                basis: px(0.0),
-                                                                                shrink: 1.0,
-                                                                                overflow:
-                                                                                    Overflow::Clip,
-                                                                                ..BoxStyle::default()
-                                                                            },
-                                                                            Paint::default(),
-                                                                            |ui| {
-                                                                                ui.text_rich(
-                                                                                    item.field(
-                                                                                        InspectorItemRow::SUBJECT,
-                                                                                    ),
-                                                                                    TextToken::Text,
-                                                                                    true,
-                                                                                    None,
-                                                                                    false,
-                                                                                    wght_axis(650.0),
-                                                                                    Vec::new(),
-                                                                                    None,
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                    },
-                                                                );
-                                                                single_line_rich(
-                                                                    ui,
-                                                                    item.field(
-                                                                        InspectorItemRow::AGE,
-                                                                    ),
-                                                                    TextToken::Placeholder,
-                                                                    wght_axis(600.0),
-                                                                    tnum_features(),
-                                                                );
-                                                            },
-                                                        );
-                                                        ui.text_rich(
-                                                            item.field(InspectorItemRow::DETAIL),
-                                                            TextToken::Placeholder,
-                                                            true,
-                                                            None,
-                                                            false,
-                                                            wght_axis(500.0),
-                                                            tnum_features(),
-                                                            None,
-                                                        );
-                                                    },
-                                                );
-                                            },
-                                        );
-                                    },
-                                );
-                            });
-                        } else {
+                    if active_tab_has_rows {
+                        ui.scroll(|ui| {
                             ui.column_styled(
                                 BoxStyle {
-                                    padding: edges_xy(px(16.0), px(28.0)),
-                                    align_items: ItemAlign::Center,
-                                    justify_content: ContentAlign::Center,
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
+                                    gap: size2(px(0.0), px(6.0)),
+                                    padding: edges_xy(px(0.0), px(2.0)),
                                     ..BoxStyle::default()
                                 },
-                                kpi_well_paint(),
+                                Paint::default(),
                                 |ui| {
-                                    single_line_rich(
-                                        ui,
-                                        inspector.field(InspectorState::EMPTY_MESSAGE),
-                                        TextToken::Body,
-                                        wght_axis(600.0),
-                                        Vec::new(),
+                                    ui.repeat(
+                                        inspector.collection(InspectorState::ROWS),
+                                        InspectorItemRow::KEY,
+                                        |ui, item| {
+                                            ui.column_styled(
+                                                BoxStyle {
+                                                    padding: edges_xy(px(10.0), px(8.0)),
+                                                    gap: size2(px(0.0), px(4.0)),
+                                                    shrink: 0.0,
+                                                    overflow: Overflow::Clip,
+                                                    ..BoxStyle::default()
+                                                },
+                                                kpi_well_paint(),
+                                                |ui| {
+                                                    ui.row_styled(
+                                                        BoxStyle {
+                                                            gap: size2(px(8.0), px(0.0)),
+                                                            align_items: ItemAlign::Center,
+                                                            justify_content:
+                                                                ContentAlign::SpaceBetween,
+                                                            shrink: 0.0,
+                                                            overflow: Overflow::Clip,
+                                                            ..BoxStyle::default()
+                                                        },
+                                                        Paint::default(),
+                                                        |ui| {
+                                                            ui.row_styled(
+                                                                BoxStyle {
+                                                                    gap: size2(px(8.0), px(0.0)),
+                                                                    align_items: ItemAlign::Center,
+                                                                    grow: 1.0,
+                                                                    basis: px(0.0),
+                                                                    shrink: 1.0,
+                                                                    overflow: Overflow::Clip,
+                                                                    ..BoxStyle::default()
+                                                                },
+                                                                Paint::default(),
+                                                                |ui| {
+                                                                    tight_badge(
+                                                                        ui,
+                                                                        item.field(
+                                                                            InspectorItemRow::BADGE,
+                                                                        ),
+                                                                        row_badge_bg.clone(),
+                                                                    );
+                                                                    ui.column_styled(
+                                                                        BoxStyle {
+                                                                            grow: 1.0,
+                                                                            basis: px(0.0),
+                                                                            shrink: 1.0,
+                                                                            overflow:
+                                                                                Overflow::Clip,
+                                                                            ..BoxStyle::default()
+                                                                        },
+                                                                        Paint::default(),
+                                                                        |ui| {
+                                                                            ui.text_rich(
+                                                                                item.field(
+                                                                                    InspectorItemRow::SUBJECT,
+                                                                                ),
+                                                                                TextToken::Text,
+                                                                                true,
+                                                                                None,
+                                                                                false,
+                                                                                wght_axis(650.0),
+                                                                                Vec::new(),
+                                                                                None,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                },
+                                                            );
+                                                            single_line_rich(
+                                                                ui,
+                                                                item.field(
+                                                                    InspectorItemRow::AGE,
+                                                                ),
+                                                                TextToken::Placeholder,
+                                                                wght_axis(600.0),
+                                                                tnum_features(),
+                                                            );
+                                                        },
+                                                    );
+                                                    ui.text_rich(
+                                                        item.field(InspectorItemRow::DETAIL),
+                                                        TextToken::Placeholder,
+                                                        true,
+                                                        None,
+                                                        false,
+                                                        wght_axis(500.0),
+                                                        tnum_features(),
+                                                        None,
+                                                    );
+                                                },
+                                            );
+                                        },
                                     );
                                 },
                             );
-                        }
-                    },
-                );
-            },
-        );
-    });
+                        });
+                    } else {
+                        ui.column_styled(
+                            BoxStyle {
+                                padding: edges_xy(px(16.0), px(28.0)),
+                                align_items: ItemAlign::Center,
+                                justify_content: ContentAlign::Center,
+                                shrink: 0.0,
+                                overflow: Overflow::Clip,
+                                ..BoxStyle::default()
+                            },
+                            kpi_well_paint(),
+                            |ui| {
+                                single_line_rich(
+                                    ui,
+                                    inspector.field(InspectorState::EMPTY_MESSAGE),
+                                    TextToken::Body,
+                                    wght_axis(600.0),
+                                    Vec::new(),
+                                );
+                            },
+                        );
+                    }
+                },
+            );
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------

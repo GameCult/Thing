@@ -19,7 +19,7 @@ use tungstenite::WebSocket;
 use tungstenite::handshake::server::create_response;
 use tungstenite::protocol::{Role, WebSocketConfig};
 
-use crate::provider::DashboardProvider;
+use crate::provider::{DashboardProvider, WidgetModeProvider};
 
 const MAX_CLIENTS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
@@ -29,10 +29,23 @@ const CLIENT_QUEUE_CAP: usize = 64;
 
 static EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsMode {
+    Standard,
+    Widgets,
+}
+
+#[derive(Clone)]
+pub struct DashProviders {
+    pub standard: Arc<Mutex<DashboardProvider>>,
+    pub widgets: Arc<Mutex<WidgetModeProvider>>,
+}
+
 #[derive(Default)]
 pub struct ClientHub {
     next_id: AtomicU64,
-    clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
+    standard_clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
+    widget_clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
 }
 
 impl ClientHub {
@@ -40,15 +53,33 @@ impl ClientHub {
         Self::default()
     }
 
+    fn clients_for(&self, mode: WsMode) -> &Mutex<HashMap<u64, SyncSender<Vec<u8>>>> {
+        match mode {
+            WsMode::Standard => &self.standard_clients,
+            WsMode::Widgets => &self.widget_clients,
+        }
+    }
+
     pub fn client_count(&self) -> usize {
-        self.clients
+        self.client_count_mode(WsMode::Standard)
+    }
+
+    pub fn client_count_mode(&self, mode: WsMode) -> usize {
+        self.clients_for(mode)
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len()
     }
 
     pub fn register(&self) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
-        let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        self.register_mode(WsMode::Standard)
+    }
+
+    pub fn register_mode(&self, mode: WsMode) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
+        let mut guard = self
+            .clients_for(mode)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_CLIENTS {
             return None;
         }
@@ -59,16 +90,30 @@ impl ClientHub {
     }
 
     pub fn unregister(&self, id: u64) {
-        let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        self.unregister_mode(WsMode::Standard, id);
+    }
+
+    pub fn unregister_mode(&self, mode: WsMode, id: u64) {
+        let mut guard = self
+            .clients_for(mode)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         guard.remove(&id);
     }
 
     pub fn broadcast(&self, frames: &[Vec<u8>]) {
+        self.broadcast_mode(WsMode::Standard, frames);
+    }
+
+    pub fn broadcast_mode(&self, mode: WsMode, frames: &[Vec<u8>]) {
         if frames.is_empty() {
             return;
         }
         let mut drop_ids = Vec::new();
-        let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .clients_for(mode)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for (&id, tx) in guard.iter() {
             for frame in frames {
                 match tx.try_send(frame.clone()) {
@@ -89,18 +134,18 @@ impl ClientHub {
 pub fn serve(
     bind_addr: SocketAddr,
     web_root: PathBuf,
-    provider: Arc<Mutex<DashboardProvider>>,
+    providers: DashProviders,
     hub: Arc<ClientHub>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
-    serve_listener(listener, web_root, provider, hub, shutdown)
+    serve_listener(listener, web_root, providers, hub, shutdown)
 }
 
 pub fn serve_listener(
     listener: TcpListener,
     web_root: PathBuf,
-    provider: Arc<Mutex<DashboardProvider>>,
+    providers: DashProviders,
     hub: Arc<ClientHub>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
@@ -117,11 +162,11 @@ pub fn serve_listener(
                     continue;
                 };
                 let web_root = web_root.clone();
-                let provider = Arc::clone(&provider);
+                let providers = providers.clone();
                 let hub = Arc::clone(&hub);
                 let shutdown = Arc::clone(&shutdown);
                 let _ = spawn_conn(guard, move || {
-                    handle_connection(stream, &web_root, &provider, &hub, &shutdown);
+                    handle_connection(stream, &web_root, &providers, &hub, &shutdown);
                 });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -178,7 +223,7 @@ fn spawn_conn(
 fn handle_connection(
     mut stream: TcpStream,
     web_root: &Path,
-    provider: &Arc<Mutex<DashboardProvider>>,
+    providers: &DashProviders,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
 ) {
@@ -216,7 +261,7 @@ fn handle_connection(
     }
 
     if path_only == "/ws" {
-        handle_ws_upgrade(stream, req, provider, hub, shutdown);
+        handle_ws_upgrade(stream, req, providers, hub, shutdown);
         return;
     }
 
@@ -382,10 +427,28 @@ fn read_http_request_with_timeout(
     })
 }
 
+fn parse_ws_mode(target: &str) -> WsMode {
+    let Some((_, query)) = target.split_once('?') else {
+        return WsMode::Standard;
+    };
+    let mut mode = WsMode::Standard;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == "mode" {
+            mode = if v == "widgets" {
+                WsMode::Widgets
+            } else {
+                WsMode::Standard
+            };
+        }
+    }
+    mode
+}
+
 fn handle_ws_upgrade(
     mut stream: TcpStream,
     req: ParsedHttpRequest,
-    provider: &Arc<Mutex<DashboardProvider>>,
+    providers: &DashProviders,
     hub: &Arc<ClientHub>,
     shutdown: &AtomicBool,
 ) {
@@ -430,13 +493,15 @@ fn handle_ws_upgrade(
         }
     };
 
-    let Some((client_id, rx)) = hub.register() else {
+    let mode = parse_ws_mode(&req.target);
+
+    let Some((client_id, rx)) = hub.register_mode(mode) else {
         let _ = write_http_text(&mut stream, 503, "Service Unavailable", "max websocket clients reached\n");
         return;
     };
 
     if write_ws_handshake_response(&mut stream, &response).is_err() {
-        hub.unregister(client_id);
+        hub.unregister_mode(mode, client_id);
         return;
     }
 
@@ -452,22 +517,29 @@ fn handle_ws_upgrade(
 
     // Send full initial snapshot frames while holding provider lock and draining any
     // pre-snapshot diffs so initial state and subsequent broadcasts never reorder.
-    let initial = {
-        let guard = provider.lock().unwrap_or_else(|e| e.into_inner());
-        while rx.try_recv().is_ok() {}
-        guard.snapshot_frames()
+    let initial = match mode {
+        WsMode::Standard => {
+            let guard = providers.standard.lock().unwrap_or_else(|e| e.into_inner());
+            while rx.try_recv().is_ok() {}
+            guard.snapshot_frames()
+        }
+        WsMode::Widgets => {
+            let guard = providers.widgets.lock().unwrap_or_else(|e| e.into_inner());
+            while rx.try_recv().is_ok() {}
+            guard.snapshot_frames()
+        }
     };
     match initial {
         Ok(frames) => {
             for frame in frames {
                 if socket.send(Message::Binary(frame.into())).is_err() {
-                    hub.unregister(client_id);
+                    hub.unregister_mode(mode, client_id);
                     return;
                 }
             }
         }
         Err(_) => {
-            hub.unregister(client_id);
+            hub.unregister_mode(mode, client_id);
             return;
         }
     }
@@ -492,18 +564,46 @@ fn handle_ws_upgrade(
 
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
-                // Hold provider lock across hub.broadcast() so commit and fan-out order match.
-                let outcome = {
-                    let mut guard = provider.lock().unwrap_or_else(|e| e.into_inner());
-                    let outcome = guard.handle_invocation_frame(&bytes);
-                    if let Ok(ref disp) = outcome {
-                        hub.broadcast(&disp.broadcasts);
+                // Hold provider lock across hub.broadcast_mode() so commit and fan-out order match.
+                let outcome = match mode {
+                    WsMode::Standard => {
+                        let mut guard = providers.standard.lock().unwrap_or_else(|e| e.into_inner());
+                        let outcome = guard.handle_invocation_frame(&bytes);
+                        if let Ok(ref disp) = outcome {
+                            hub.broadcast_mode(WsMode::Standard, &disp.broadcasts);
+                        }
+                        outcome
                     }
-                    outcome
+                    WsMode::Widgets => {
+                        let mut guard = providers.widgets.lock().unwrap_or_else(|e| e.into_inner());
+                        let outcome = guard.handle_invocation_frame(&bytes);
+                        if let Ok(ref disp) = outcome {
+                            hub.broadcast_mode(WsMode::Widgets, &disp.broadcasts);
+                        }
+                        outcome
+                    }
                 };
                 match outcome {
                     Ok(disp) => {
-                        // Reply CommandResult to calling client FIRST.
+                        if mode == WsMode::Widgets && !disp.broadcasts.is_empty() {
+                            // Flush updated inspector/card contracts & state to the calling
+                            // widget host before CommandResult(OpenSurface) arrives.
+                            loop {
+                                match rx.try_recv() {
+                                    Ok(frame) => {
+                                        if socket.send(Message::Binary(frame.into())).is_err() {
+                                            break 'ws_loop;
+                                        }
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        let _ = socket.close(None);
+                                        let _ = socket.flush();
+                                        break 'ws_loop;
+                                    }
+                                }
+                            }
+                        }
                         if socket.send(Message::Binary(disp.reply.into())).is_err() {
                             break 'ws_loop;
                         }
@@ -536,7 +636,7 @@ fn handle_ws_upgrade(
         }
     }
 
-    hub.unregister(client_id);
+    hub.unregister_mode(mode, client_id);
 }
 
 fn write_ws_handshake_response(
@@ -669,7 +769,10 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let source = DemoGenerator::new().next_source(1_735_416_000);
-            let provider = Arc::new(Mutex::new(DashboardProvider::new(source).unwrap()));
+            let providers = DashProviders {
+                standard: Arc::new(Mutex::new(DashboardProvider::new(source.clone()).unwrap())),
+                widgets: Arc::new(Mutex::new(WidgetModeProvider::new(source).unwrap())),
+            };
             let hub = Arc::new(ClientHub::new());
             let shutdown = Arc::new(AtomicBool::new(false));
             let web_root = std::env::temp_dir();
@@ -677,7 +780,7 @@ mod tests {
             let hub_c = Arc::clone(&hub);
             let shutdown_c = Arc::clone(&shutdown);
             let handle = thread::spawn(move || {
-                let _ = serve_listener(listener, web_root, provider, hub_c, shutdown_c);
+                let _ = serve_listener(listener, web_root, providers, hub_c, shutdown_c);
             });
             Self {
                 addr,
@@ -698,11 +801,15 @@ mod tests {
     }
 
     fn ws_upgrade_raw(addr: SocketAddr, trailing: &[u8]) -> TcpStream {
+        ws_upgrade_path_raw(addr, "/ws", trailing)
+    }
+
+    fn ws_upgrade_path_raw(addr: SocketAddr, path: &str, trailing: &[u8]) -> TcpStream {
         let mut sock = TcpStream::connect(addr).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         sock.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
         let req = format!(
-            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         let mut wire = req.into_bytes();
         wire.extend_from_slice(trailing);
@@ -893,5 +1000,224 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 1);
         drop(g2);
         assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn ws_standard_and_widgets_modes_are_strictly_isolated() {
+        use thing_contract::widget::{WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA};
+        use thing_contract::wire::ws::Frame;
+
+        let srv = TestServer::start();
+
+        let std_sock = ws_upgrade_path_raw(srv.addr, "/ws", &[]);
+        let mut std_ws = WebSocket::from_raw_socket(std_sock, Role::Client, None);
+        let mut std_frames = Vec::with_capacity(18);
+        for _ in 0..18 {
+            let Message::Binary(bytes) = std_ws.read().unwrap() else {
+                panic!("expected binary frame on /ws");
+            };
+            std_frames.push(ws::decode(&bytes).unwrap());
+        }
+        assert!(
+            std_frames.iter().any(|f| matches!(
+                f,
+                Frame::MountSurface { surface_key, .. } if surface_key == "thing:surface:yggdrasil.dash.main"
+            )),
+            "/ws must mount main surface"
+        );
+        assert!(
+            std_frames.iter().all(|f| !matches!(
+                f,
+                Frame::AdmitState { record_key, .. } if record_key == WIDGET_MANIFEST_KEY
+            )),
+            "/ws must NEVER emit widget manifest"
+        );
+
+        let wid_sock = ws_upgrade_path_raw(srv.addr, "/ws?mode=widgets", &[]);
+        let mut wid_ws = WebSocket::from_raw_socket(wid_sock, Role::Client, None);
+        let mut wid_frames = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let Message::Binary(bytes) = wid_ws.read().unwrap() else {
+                panic!("expected binary frame on /ws?mode=widgets");
+            };
+            wid_frames.push(ws::decode(&bytes).unwrap());
+        }
+        assert!(matches!(
+            &wid_frames[0],
+            Frame::SchemaCatalog { schema_name, .. } if schema_name == WIDGET_MANIFEST_SCHEMA
+        ));
+        assert!(matches!(
+            &wid_frames[1],
+            Frame::AdmitState { record_key, .. } if record_key == WIDGET_MANIFEST_KEY
+        ));
+        assert!(
+            wid_frames.iter().all(|f| !matches!(
+                f,
+                Frame::MountSurface { .. }
+            )),
+            "/ws?mode=widgets must not emit MountSurface"
+        );
+        assert!(
+            wid_frames.iter().all(|f| !matches!(
+                f,
+                Frame::AdmitContract { record_key, .. } if record_key == "thing:surface:yggdrasil.dash.main"
+            )),
+            "/ws?mode=widgets must NEVER emit main surface"
+        );
+
+        assert_eq!(srv.hub.client_count_mode(WsMode::Standard), 1);
+        assert_eq!(srv.hub.client_count_mode(WsMode::Widgets), 1);
+
+        // Broadcast on Widgets must only reach wid_ws, never std_ws (and vice versa).
+        srv.hub.broadcast_mode(WsMode::Widgets, &[vec![0xAA, 0xBB]]);
+        assert_eq!(wid_ws.read().unwrap(), Message::Binary(vec![0xAA, 0xBB].into()));
+        let std_ping = encode_masked_ws_frame(true, 0x09, b"chk-std");
+        std_ws.get_mut().write_all(&std_ping).unwrap();
+        assert_eq!(std_ws.read().unwrap(), Message::Pong(b"chk-std".to_vec().into()));
+
+        srv.hub.broadcast_mode(WsMode::Standard, &[vec![0xCC, 0xDD]]);
+        assert_eq!(std_ws.read().unwrap(), Message::Binary(vec![0xCC, 0xDD].into()));
+        let wid_ping = encode_masked_ws_frame(true, 0x09, b"chk-wid");
+        wid_ws.get_mut().write_all(&wid_ping).unwrap();
+        assert_eq!(wid_ws.read().unwrap(), Message::Pong(b"chk-wid".to_vec().into()));
+    }
+
+    #[test]
+    fn parse_ws_mode_uses_last_wins_for_duplicate_params() {
+        assert_eq!(parse_ws_mode("/ws"), WsMode::Standard);
+        assert_eq!(parse_ws_mode("/ws?mode=widgets"), WsMode::Widgets);
+        assert_eq!(
+            parse_ws_mode("/ws?mode=widgets&mode=standard"),
+            WsMode::Standard
+        );
+        assert_eq!(
+            parse_ws_mode("/ws?mode=standard&mode=widgets"),
+            WsMode::Widgets
+        );
+    }
+
+    #[test]
+    fn ws_widget_open_surface_delivers_updated_inspector_state_before_reply() {
+        use cultcache_rs::DatabaseEntry;
+        use thing_contract::{
+            CommandId, CommandInvocation, CommandRef, CommandResult, Node, NodeId, Outcome,
+            RecordPayload, SchemaId, SurfaceDocument, TextSource, wire,
+        };
+        use crate::PROVIDER_ID;
+        use crate::model::{InspectorState, KEY_INSPECTOR};
+
+        fn find_cmd(node: &Node, label: &str) -> Option<CommandId> {
+            match node {
+                Node::Button(b) => {
+                    let has_label = b.content.iter().any(|c| {
+                        matches!(c, Node::Text(t) if matches!(&t.content, TextSource::Literal(l) if l.value == label))
+                    });
+                    if has_label {
+                        if let CommandRef::Id(id_ref) = &b.on_activate {
+                            return Some(id_ref.id.clone());
+                        }
+                    }
+                    None
+                }
+                Node::Box(b) => b.children.iter().find_map(|c| find_cmd(c, label)),
+                Node::Repeat(r) => find_cmd(&r.template, label),
+                _ => None,
+            }
+        }
+
+        let srv = TestServer::start();
+        let wid_sock = ws_upgrade_path_raw(srv.addr, "/ws?mode=widgets", &[]);
+        let mut wid_ws = WebSocket::from_raw_socket(wid_sock, Role::Client, None);
+
+        let mut games_doc: Option<SurfaceDocument> = None;
+        for _ in 0..25 {
+            let Message::Binary(bytes) = wid_ws.read().unwrap() else {
+                panic!("expected binary frame");
+            };
+            if let ws::Frame::AdmitContract {
+                schema_name,
+                record_key,
+                payload,
+                ..
+            } = ws::decode(&bytes).unwrap()
+            {
+                if schema_name == SurfaceDocument::SCHEMA_NAME
+                    && record_key == "thing:surface:yggdrasil.dash.games"
+                {
+                    games_doc = Some(cultcache_rs::decode_payload::<SurfaceDocument>(&payload).unwrap());
+                }
+            }
+        }
+        let games_doc = games_doc.expect("games SurfaceDocument");
+        let cmd_inc = find_cmd(&games_doc.root, "2 INCIDENTS \u{203A}").unwrap();
+
+        let inv = CommandInvocation {
+            invocation_id: "00000000-0000-4000-8000-000000000901".to_string(),
+            surface_key: games_doc.record_key(),
+            surface_version: games_doc.version,
+            command: cmd_inc,
+            payload: RecordPayload {
+                schema: SchemaId::new("gamecult.thing.empty.v1"),
+                bytes: vec![0x90],
+            },
+            captured: Vec::new(),
+            client: "test.widgets".to_string(),
+            issued_at: "2026-12-30T18:00:00Z".to_string(),
+            delegation: None,
+            source: NodeId::new("src"),
+            items: Vec::new(),
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let ws_inv = ws::encode(&ws::Frame::CommandInvocation {
+            provider_id: PROVIDER_ID.to_string(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        wid_ws.send(Message::Binary(ws_inv.into())).unwrap();
+
+        let mut seen_inspector_state = false;
+        let mut seen_inspector_contract = false;
+        let mut saw_open_surface_reply = false;
+        for _ in 0..8 {
+            let Message::Binary(bytes) = wid_ws.read().unwrap() else {
+                panic!("expected binary reply/broadcast");
+            };
+            match ws::decode(&bytes).unwrap() {
+                ws::Frame::AdmitContract {
+                    schema_name,
+                    record_key,
+                    ..
+                } if schema_name == SurfaceDocument::SCHEMA_NAME
+                    && record_key == "thing:surface:yggdrasil.dash.inspector" =>
+                {
+                    assert!(!saw_open_surface_reply, "inspector contract arrived AFTER OpenSurface reply");
+                    seen_inspector_contract = true;
+                }
+                ws::Frame::AdmitState {
+                    schema_name,
+                    record_key,
+                    ..
+                } if schema_name == <InspectorState as cultcache_rs::DatabaseEntry>::SCHEMA_NAME
+                    && record_key == KEY_INSPECTOR =>
+                {
+                    assert!(!saw_open_surface_reply, "inspector state arrived AFTER OpenSurface reply");
+                    seen_inspector_state = true;
+                }
+                ws::Frame::AdmitContract {
+                    schema_name,
+                    payload,
+                    ..
+                } if schema_name == CommandResult::SCHEMA_NAME => {
+                    let res = wire::decode_result(&payload).unwrap();
+                    assert!(matches!(res.outcome(), Outcome::Completed(_)));
+                    saw_open_surface_reply = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen_inspector_contract, "missing inspector AdmitContract before OpenSurface reply");
+        assert!(seen_inspector_state, "missing inspector AdmitState before OpenSurface reply");
+        assert!(saw_open_surface_reply, "missing OpenSurface CommandResult");
     }
 }
