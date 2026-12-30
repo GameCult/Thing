@@ -47,6 +47,7 @@ pub struct MindTraceEntry {
 pub struct CultCacheReadout {
     pub heartbeat_summary: String,
     pub heartbeat_status: String,
+    pub heartbeat_observed_at_s: Option<i64>,
     pub traces: Vec<MindTraceEntry>,
     pub launches: Vec<String>,
     pub busy_count: usize,
@@ -63,6 +64,7 @@ impl Default for CultCacheReadout {
         Self {
             heartbeat_summary: "pending".to_string(),
             heartbeat_status: "init".to_string(),
+            heartbeat_observed_at_s: None,
             traces: Vec::new(),
             launches: Vec::new(),
             busy_count: 0,
@@ -85,12 +87,13 @@ pub fn read_cultcache_snapshots_at(
     incidents_cc: &Path,
     now_s: i64,
 ) -> CultCacheReadout {
-    let hb = read_heartbeat_cc(heartbeat_cc);
+    let hb = read_heartbeat_cc_at(heartbeat_cc, now_s);
     let (incidents_summary, incidents_status, incidents_count, incidents) =
         read_incidents_cc_at(incidents_cc, now_s);
     CultCacheReadout {
         heartbeat_summary: hb.summary,
         heartbeat_status: hb.status,
+        heartbeat_observed_at_s: hb.observed_at_s,
         traces: hb.traces,
         launches: hb.launches,
         busy_count: hb.busy_count,
@@ -106,6 +109,7 @@ pub fn read_cultcache_snapshots_at(
 struct HeartbeatRead {
     summary: String,
     status: String,
+    observed_at_s: Option<i64>,
     traces: Vec<MindTraceEntry>,
     launches: Vec<String>,
     busy_count: usize,
@@ -118,6 +122,7 @@ impl HeartbeatRead {
         Self {
             summary,
             status: status.to_string(),
+            observed_at_s: None,
             traces: Vec::new(),
             launches: Vec::new(),
             busy_count: 0,
@@ -259,15 +264,46 @@ fn decode_msgval(payload: &[u8]) -> Result<MsgVal, String> {
         .map_err(|e| format!("malformed msgpack: {e}"))
 }
 
-fn read_heartbeat_cc(path: &Path) -> HeartbeatRead {
+fn read_heartbeat_cc_at(path: &Path, now_s: i64) -> HeartbeatRead {
     let store = SingleFileMessagePackBackingStore::new(path);
-    match store.with_read_only_shared_snapshot(|envelopes| Ok(summarize_heartbeat(&envelopes))) {
+    match store.with_read_only_shared_snapshot(|envelopes| {
+        Ok(summarize_heartbeat_at(&envelopes, now_s))
+    }) {
         Ok(read) => read,
         Err(err) => HeartbeatRead::err(format!("heartbeat.cc unreadable ({err})"), "unreadable"),
     }
 }
 
-fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> HeartbeatRead {
+fn parse_rfc3339_ts(raw: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+fn check_heartbeat_stale(
+    at_s: Option<i64>,
+    now_s: i64,
+    stale_limit_s: i64,
+) -> Option<HeartbeatRead> {
+    let at = at_s?;
+    let age_s = now_s.saturating_sub(at).max(0);
+    if age_s > stale_limit_s {
+        Some(HeartbeatRead {
+            summary: format!("heartbeat.cc stale ({})", format_relative_age(at, now_s)),
+            status: "stale".to_string(),
+            observed_at_s: Some(at),
+            traces: Vec::new(),
+            launches: Vec::new(),
+            busy_count: 0,
+            released_count: 0,
+            total_instances: 0,
+        })
+    } else {
+        None
+    }
+}
+
+fn summarize_heartbeat_at(envelopes: &[CultCacheEnvelope], now_s: i64) -> HeartbeatRead {
     let mut poll_traces: Vec<&CultCacheEnvelope> = envelopes
         .iter()
         .filter(|e| {
@@ -293,13 +329,13 @@ fn summarize_heartbeat(envelopes: &[CultCacheEnvelope]) -> HeartbeatRead {
         // Live 4-slot poll_trace.v1:
         // 0: at (RFC3339), 1: tempo_s (u32), 2: instances ([9-slot InstanceTrace]), 3: launches ([String])
         if slots.len() == 4 {
-            return decode_live_poll_trace(slots);
+            return decode_live_poll_trace(slots, now_s);
         }
 
         // Legacy 5-slot poll_trace.v1:
         // 0: at, 1: instances [InstanceTrace], 2: launches [run label], 3: burns, 4: classifier
         if slots.len() >= 5 && slots[1].as_array().is_some() {
-            return decode_legacy_poll_trace(slots);
+            return decode_legacy_poll_trace(slots, now_s);
         }
 
         return HeartbeatRead::err(
@@ -352,13 +388,18 @@ fn parse_positive_score(raw: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
-fn decode_live_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
+fn decode_live_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
+    let at_s = slots[0].as_str().and_then(parse_rfc3339_ts);
     let Some(tempo_s) = slots[1].as_i64().filter(|&t| t >= 0) else {
         return HeartbeatRead::err(
             "heartbeat.cc: schema-mismatch (tempo_s not int)".to_string(),
             "schema-mismatch",
         );
     };
+    let stale_limit_s = (tempo_s.max(60) * 3).max(900);
+    if let Some(stale) = check_heartbeat_stale(at_s, now_s, stale_limit_s) {
+        return stale;
+    }
     let Some(instances) = slots[2].as_array() else {
         return HeartbeatRead::err(
             "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
@@ -489,6 +530,7 @@ fn decode_live_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
             launches.len()
         ),
         status: "live".to_string(),
+        observed_at_s: at_s,
         traces,
         launches,
         busy_count,
@@ -497,7 +539,11 @@ fn decode_live_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
     }
 }
 
-fn decode_legacy_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
+fn decode_legacy_poll_trace(slots: &[MsgVal], now_s: i64) -> HeartbeatRead {
+    let at_s = slots[0].as_str().and_then(parse_rfc3339_ts);
+    if let Some(stale) = check_heartbeat_stale(at_s, now_s, 900) {
+        return stale;
+    }
     let Some(instances) = slots[1].as_array() else {
         return HeartbeatRead::err(
             "heartbeat.cc: schema-mismatch (instances not array)".to_string(),
@@ -589,6 +635,7 @@ fn decode_legacy_poll_trace(slots: &[MsgVal]) -> HeartbeatRead {
             launches.len()
         ),
         status: "live".to_string(),
+        observed_at_s: at_s,
         traces,
         launches,
         busy_count,
@@ -1014,8 +1061,13 @@ mod tests {
         let mut hb_store = SingleFileMessagePackBackingStore::new(&hb_path);
         hb_store.push(&env).unwrap();
 
-        let readout = read_cultcache_snapshots(&hb_path, &inc_path);
+        let trace_at_s = DateTime::parse_from_rfc3339("2026-12-02T13:44:56.051138079Z")
+            .unwrap()
+            .timestamp();
+        let fresh_now_s = trace_at_s + 30;
+        let readout = read_cultcache_snapshots_at(&hb_path, &inc_path, fresh_now_s);
         assert_eq!(readout.heartbeat_status, "live");
+        assert_eq!(readout.heartbeat_observed_at_s, Some(trace_at_s));
         assert_eq!(readout.busy_count, 1);
         assert_eq!(readout.released_count, 8);
         assert_eq!(readout.total_instances, 8);
@@ -1048,6 +1100,87 @@ mod tests {
         let void = &readout.traces[7];
         assert_eq!(void.fill_reason, "custom status note");
         assert_eq!(void.note, "custom status note");
+
+        // 28 days later: stale poll_trace.v1 must NOT project frozen BUSY rows as live!
+        let stale_now_s = trace_at_s + 28 * 86_400;
+        let stale_ro = read_cultcache_snapshots_at(&hb_path, &inc_path, stale_now_s);
+        assert_eq!(stale_ro.heartbeat_status, "stale");
+        assert_eq!(stale_ro.heartbeat_observed_at_s, Some(trace_at_s));
+        assert!(stale_ro.traces.is_empty());
+        assert!(stale_ro.launches.is_empty());
+        assert_eq!(stale_ro.busy_count, 0);
+        assert_eq!(stale_ro.released_count, 0);
+        assert_eq!(stale_ro.total_instances, 0);
+        assert!(
+            stale_ro.heartbeat_summary.contains("28d ago"),
+            "expected 28d ago in summary, got {:?}",
+            stale_ro.heartbeat_summary
+        );
+
+        // Future-skewed timestamp must not underflow and stays live.
+        let future_ro = read_cultcache_snapshots_at(&hb_path, &inc_path, trace_at_s - 600);
+        assert_eq!(future_ro.heartbeat_status, "live");
+        assert_eq!(future_ro.heartbeat_observed_at_s, Some(trace_at_s));
+        assert_eq!(future_ro.traces.len(), 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_5slot_poll_trace_stale_detection() {
+        let dir = temp_dir("legacy5stale");
+        let hb_path = dir.join("heartbeat.cc");
+        let inc_path = dir.join("incidents.cc");
+
+        let inst_a = (
+            "eureka",
+            0.0_f64,
+            0.0_f64,
+            0.9_f64,
+            10_i64,
+            true,
+            false,
+            0_i64,
+            5_i64,
+            0_i64,
+            "quota",
+            "ok",
+            "frozen task",
+        );
+        let poll_payload = rmp_serde::to_vec(&(
+            "2026-12-02T13:44:56Z",
+            vec![inst_a],
+            vec!["eureka:run:01"],
+            Vec::<String>::new(),
+            "ready",
+        ))
+        .unwrap();
+        let env = CultCacheEnvelope {
+            key: "0001796219096".to_string(),
+            r#type: "eureka.heartbeat.poll_trace.v1".to_string(),
+            payload: poll_payload,
+            stored_at: "2026-12-02T13:44:56Z".to_string(),
+            schema_id: Some("eureka.heartbeat.poll_trace.v1".to_string()),
+        };
+        let mut hb_store = SingleFileMessagePackBackingStore::new(&hb_path);
+        hb_store.push(&env).unwrap();
+
+        let at_s = DateTime::parse_from_rfc3339("2026-12-02T13:44:56Z")
+            .unwrap()
+            .timestamp();
+
+        let fresh = read_cultcache_snapshots_at(&hb_path, &inc_path, at_s + 100);
+        assert_eq!(fresh.heartbeat_status, "live");
+        assert_eq!(fresh.traces.len(), 1);
+        assert_eq!(fresh.busy_count, 1);
+
+        let stale = read_cultcache_snapshots_at(&hb_path, &inc_path, at_s + 1_000);
+        assert_eq!(stale.heartbeat_status, "stale");
+        assert_eq!(stale.heartbeat_observed_at_s, Some(at_s));
+        assert!(stale.traces.is_empty());
+        assert!(stale.launches.is_empty());
+        assert_eq!(stale.busy_count, 0);
+        assert!(stale.heartbeat_summary.contains("16m ago"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

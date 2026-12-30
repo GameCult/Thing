@@ -4,7 +4,8 @@
 
 use crate::model::StatusRow;
 
-pub const MIND_AND_FACE_UNITS: [&str; 14] = [
+pub const MIND_AND_FACE_UNITS: [&str; 15] = [
+    "mind-face@eureka",
     "mind-face@nibu",
     "mind-face@weksa",
     "mind-mod@void",
@@ -20,6 +21,14 @@ pub const MIND_AND_FACE_UNITS: [&str; 14] = [
     "huginn@nibu",
     "huginn@void",
 ];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedUnit {
+    pub id: String,
+    pub load: String,
+    pub active: String,
+    pub sub: String,
+}
 
 pub const FORGE_RUNNER_UNIT: &str = "forgejo-eureka-runner";
 pub const MAX_FAILED_UNITS_SHOW: usize = 24;
@@ -48,6 +57,7 @@ pub struct HostAndUnitsSnapshot {
     pub failed_units: Vec<StatusRow>,
     pub failed_unit_details: Vec<FailedUnitDetail>,
     pub mind_units: Vec<StatusRow>,
+    pub face_unit_ids: Vec<String>,
     pub forge_runner: StatusRow,
     pub active_mind_count: usize,
     pub systemctl_ok: bool,
@@ -93,6 +103,7 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
             failed_units: Vec::new(),
             failed_unit_details: Vec::new(),
             mind_units,
+            face_unit_ids: Vec::new(),
             forge_runner: StatusRow {
                 key: FORGE_RUNNER_UNIT.to_string(),
                 name: FORGE_RUNNER_UNIT.to_string(),
@@ -111,6 +122,16 @@ const MAX_SUBPROCESS_STDOUT_BYTES: u64 = 256 * 1024;
 
 #[cfg(target_os = "linux")]
 fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, String> {
+    run_bounded_with_cap(program, args, timeout_ms, MAX_SUBPROCESS_STDOUT_BYTES)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_bounded_with_cap(
+    program: &str,
+    args: &[&str],
+    timeout_ms: u64,
+    max_stdout_bytes: u64,
+) -> Result<String, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -133,7 +154,7 @@ fn run_bounded(program: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
         .spawn(move || {
             let mut buf = Vec::new();
             if let Some(out) = stdout_pipe {
-                let _ = out.take(MAX_SUBPROCESS_STDOUT_BYTES).read_to_end(&mut buf);
+                let _ = out.take(max_stdout_bytes).read_to_end(&mut buf);
             }
             let _ = tx.send(buf);
         })
@@ -244,14 +265,10 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         Err(err) => (std::collections::HashMap::new(), false, Some(err)),
     };
 
-    let mut active_mind_count = 0usize;
-    let mind_units: Vec<StatusRow> = MIND_AND_FACE_UNITS
+    let mut mind_units: Vec<StatusRow> = MIND_AND_FACE_UNITS
         .iter()
         .map(|&unit| {
             if let Some((active, sub)) = lookup_unit(&unit_states, unit) {
-                if active == "active" {
-                    active_mind_count += 1;
-                }
                 StatusRow {
                     key: unit.to_string(),
                     name: unit.to_string(),
@@ -274,6 +291,26 @@ fn collect_linux() -> HostAndUnitsSnapshot {
             }
         })
         .collect();
+
+    let listed_faces = run_bounded(
+        "systemctl",
+        &[
+            "list-units",
+            "--all",
+            "--no-legend",
+            "--no-pager",
+            "--plain",
+            "--full",
+            "mind-face@*.service",
+            "mind-mod@*.service",
+        ],
+        2000,
+    )
+    .map(|out| parse_listed_units(&out))
+    .unwrap_or_default();
+
+    let face_unit_ids = merge_discovered_face_units(&mut mind_units, &listed_faces);
+    let active_mind_count = mind_units.iter().filter(|u| u.status == "active").count();
 
     let forge_runner = if let Some((active, sub)) = lookup_unit(&unit_states, FORGE_RUNNER_UNIT) {
         StatusRow {
@@ -359,6 +396,7 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         failed_units,
         failed_unit_details,
         mind_units,
+        face_unit_ids,
         forge_runner,
         active_mind_count,
         systemctl_ok,
@@ -642,6 +680,115 @@ pub fn enrich_failed_units(
     details
 }
 
+/// Parses `systemctl list-units --all --no-legend --no-pager --plain --full mind-face@*.service mind-mod@*.service`
+/// output into `ListedUnit` records.
+pub fn parse_listed_units(stdout: &str) -> Vec<ListedUnit> {
+    let mut out = Vec::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(id_raw) = parts.next() else {
+            continue;
+        };
+        let Some(load) = parts.next() else {
+            continue;
+        };
+        let Some(active) = parts.next() else {
+            continue;
+        };
+        let Some(sub) = parts.next() else {
+            continue;
+        };
+        if !(id_raw.starts_with("mind-face@") || id_raw.starts_with("mind-mod@"))
+            || !id_raw.ends_with(".service")
+        {
+            continue;
+        }
+        out.push(ListedUnit {
+            id: id_raw.to_string(),
+            load: load.to_string(),
+            active: active.to_string(),
+            sub: sub.to_string(),
+        });
+    }
+    out
+}
+
+/// Merges dynamically discovered `mind-face@*` and `mind-mod@*` units into `mind_units`
+/// (deduplicating against static `MIND_AND_FACE_UNITS` with `.service` stripped, keeping
+/// `mind-face@*` / `mind-mod@*` rows first) and returns exact `.service` unit IDs for
+/// loaded/active/failed Face and Mod units.
+pub fn merge_discovered_face_units(
+    mind_units: &mut Vec<StatusRow>,
+    listed: &[ListedUnit],
+) -> Vec<String> {
+    use std::collections::HashSet;
+
+    let is_face_or_mod = |name: &str| {
+        name.starts_with("mind-face@") || name.starts_with("mind-mod@")
+    };
+
+    for item in listed {
+        if item.load == "not-found" && item.active == "inactive" {
+            continue;
+        }
+        let short = item.id.strip_suffix(".service").unwrap_or(&item.id);
+        if let Some(existing) = mind_units.iter_mut().find(|r| r.name == short) {
+            if matches!(existing.status.as_str(), "unknown" | "unreachable") {
+                existing.status = item.active.clone();
+                existing.detail = item.sub.clone();
+            }
+        } else {
+            let insert_idx = mind_units
+                .iter()
+                .rposition(|r| is_face_or_mod(&r.name))
+                .map_or(0, |idx| idx + 1);
+            mind_units.insert(
+                insert_idx,
+                StatusRow {
+                    key: short.to_string(),
+                    name: short.to_string(),
+                    status: item.active.clone(),
+                    detail: item.sub.clone(),
+                },
+            );
+        }
+    }
+
+    let loaded_set: HashSet<&str> = listed
+        .iter()
+        .filter(|u| u.load != "not-found")
+        .map(|u| u.id.strip_suffix(".service").unwrap_or(&u.id))
+        .collect();
+
+    let mut seen_ids = HashSet::new();
+    let mut face_unit_ids = Vec::new();
+    for row in mind_units.iter() {
+        if !is_face_or_mod(&row.name) {
+            continue;
+        }
+        let is_present = loaded_set.contains(row.name.as_str())
+            || matches!(
+                row.status.as_str(),
+                "active" | "failed" | "activating" | "reloading" | "deactivating"
+            );
+        if is_present {
+            let exact = if row.name.ends_with(".service") {
+                row.name.clone()
+            } else {
+                format!("{}.service", row.name)
+            };
+            if seen_ids.insert(exact.clone()) {
+                face_unit_ids.push(exact);
+            }
+        }
+    }
+    face_unit_ids
+}
+
 /// Parses `systemctl list-units --failed --no-legend --no-pager --plain` output.
 pub fn parse_failed_units(stdout: &str) -> Vec<StatusRow> {
     let mut out = Vec::new();
@@ -892,6 +1039,83 @@ StateChangeTimestamp=Tue 2026-12-29 22:05:44 UTC
             started.elapsed() < std::time::Duration::from_secs(1),
             "timeout wait hung for {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn parse_listed_units_and_dedup_merges_dynamic_faces_cleanly() {
+        assert!(MIND_AND_FACE_UNITS.contains(&"mind-face@eureka"));
+
+        let listed_out = "\
+mind-face@eureka.service loaded active running Mind Face (eureka)
+mind-face@libby.service  loaded active running Mind Face (libby)
+mind-face@nibu.service   loaded active running Mind Face (nibu)
+mind-face@ghost.service  not-found inactive dead mind-face@ghost.service
+mind-mod@void.service    loaded active running Mind Mod (void)
+some-unrelated.service   loaded active running Unrelated
+";
+        let listed = parse_listed_units(listed_out);
+        assert_eq!(listed.len(), 5);
+        assert_eq!(listed[0].id, "mind-face@eureka.service");
+        assert_eq!(listed[1].id, "mind-face@libby.service");
+        assert_eq!(listed[4].id, "mind-mod@void.service");
+
+        let mut mind_units = vec![
+            StatusRow {
+                key: "mind-face@eureka".to_string(),
+                name: "mind-face@eureka".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@nibu".to_string(),
+                name: "mind-face@nibu".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-face@weksa".to_string(),
+                name: "mind-face@weksa".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+            StatusRow {
+                key: "mind-mod@void".to_string(),
+                name: "mind-mod@void".to_string(),
+                status: "active".to_string(),
+                detail: "running".to_string(),
+            },
+            StatusRow {
+                key: "mind-heartbeat".to_string(),
+                name: "mind-heartbeat".to_string(),
+                status: "inactive".to_string(),
+                detail: "dead".to_string(),
+            },
+        ];
+
+        let face_unit_ids = merge_discovered_face_units(&mut mind_units, &listed);
+
+        // No duplicates for eureka/nibu/void; ghost (not-found inactive) ignored; libby inserted before heartbeat
+        let names: Vec<&str> = mind_units.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "mind-face@eureka",
+                "mind-face@nibu",
+                "mind-face@weksa",
+                "mind-mod@void",
+                "mind-face@libby",
+                "mind-heartbeat",
+            ]
+        );
+        assert_eq!(
+            face_unit_ids,
+            vec![
+                "mind-face@eureka.service",
+                "mind-face@nibu.service",
+                "mind-mod@void.service",
+                "mind-face@libby.service",
+            ]
         );
     }
 }
