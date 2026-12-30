@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "thing-native"
 path = "src/main.rs"
 
+[[bin]]
+name = "ansuz"
+path = "src/bin/ansuz.rs"
+
 [dependencies]
 thing-contract = { path = "../thing-contract" }
 thing-core = { path = "../thing-core" }
@@ -50,9 +54,17 @@ features = [
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectComposition",
     "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Composition",
     "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [target.'cfg(target_os = "windows")'.build-dependencies]

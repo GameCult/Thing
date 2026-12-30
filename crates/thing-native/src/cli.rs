@@ -19,6 +19,8 @@ pub struct CliOptions {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub title: String,
+    pub app_id: Option<String>,
+    pub use_ansuz_icon: bool,
     pub help: bool,
 }
 
@@ -40,9 +42,18 @@ impl Default for CliOptions {
             x: None,
             y: None,
             title: "Thing".to_owned(),
+            app_id: None,
+            use_ansuz_icon: false,
             help: false,
         }
     }
+}
+
+pub fn validate_ws_url(v: &str) -> Result<(), String> {
+    if !v.starts_with("ws://") || v.len() <= "ws://".len() {
+        return Err(format!("must be a ws:// endpoint (got {v:?})"));
+    }
+    Ok(())
 }
 
 pub const USAGE: &str = "\
@@ -64,6 +75,7 @@ Options:
   --x <px>             Initial window X position
   --y <px>             Initial window Y position
   --title <text>       Window title (default: Thing)
+  --app-id <id>        Windows AppUserModelID for taskbar grouping and pinning
   -h, --help           Show this help message
 ";
 
@@ -73,7 +85,17 @@ impl CliOptions {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut opts = Self::default();
+        Self::parse_with_defaults(Self::default(), args)
+    }
+
+    pub fn parse_with_defaults<I, S>(defaults: Self, args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut opts = defaults;
+        let mut saw_url = false;
+        let mut saw_demo = false;
         let raw: Vec<String> = args.into_iter().map(Into::into).collect();
         let mut i = 0usize;
         while i < raw.len() {
@@ -104,7 +126,9 @@ impl CliOptions {
                     if inline_val.is_some() {
                         return Err("--demo does not take a value".into());
                     }
+                    saw_demo = true;
                     opts.demo = true;
+                    opts.url = None;
                 }
                 "--widget" => {
                     if inline_val.is_some() {
@@ -138,10 +162,10 @@ impl CliOptions {
                 }
                 "--url" => {
                     let v = take_val(&mut i, inline_val, "--url")?;
-                    if !v.starts_with("ws://") || v.len() <= "ws://".len() {
-                        return Err(format!("--url must be a ws:// endpoint (got {v:?})"));
-                    }
+                    validate_ws_url(&v).map_err(|e| format!("--url {e}"))?;
+                    saw_url = true;
                     opts.url = Some(v);
+                    opts.demo = false;
                 }
                 "--font" => {
                     let v = take_val(&mut i, inline_val, "--font")?;
@@ -201,6 +225,13 @@ impl CliOptions {
                     let v = take_val(&mut i, inline_val, "--title")?;
                     opts.title = v;
                 }
+                "--app-id" => {
+                    let v = take_val(&mut i, inline_val, "--app-id")?;
+                    if v.is_empty() {
+                        return Err("--app-id cannot be empty".into());
+                    }
+                    opts.app_id = Some(v);
+                }
                 other => {
                     return Err(format!("unknown argument {other:?}"));
                 }
@@ -211,11 +242,14 @@ impl CliOptions {
         if opts.always_on_top && opts.always_on_bottom {
             return Err("--always-on-top and --always-on-bottom cannot both be set".into());
         }
-        if opts.url.is_some() && opts.demo {
+        if (saw_url && saw_demo) || (opts.url.is_some() && opts.demo) {
             return Err("--url and --demo cannot both be set".into());
         }
         if !opts.help && opts.url.is_none() {
             opts.demo = true;
+        }
+        if opts.app_id.as_deref() == Some("GameCult.Ansuz") {
+            opts.use_ansuz_icon = true;
         }
 
         Ok(opts)
@@ -237,6 +271,8 @@ mod tests {
         assert_eq!(opts.height, 640);
         assert_eq!(opts.opacity, 1.0);
         assert_eq!(opts.title, "Thing");
+        assert!(opts.app_id.is_none());
+        assert!(!opts.use_ansuz_icon);
         assert!(!opts.widget);
         assert!(!opts.acrylic);
         assert!(!opts.help);
@@ -305,5 +341,37 @@ mod tests {
         assert!(CliOptions::parse(["-h=1"]).is_err());
         assert!(CliOptions::parse(["foo=bar"]).is_err());
         assert!(CliOptions::parse(["--unknown"]).is_err());
+        assert!(CliOptions::parse(["--app-id", ""]).is_err());
+        assert!(CliOptions::parse(["--app-id"]).is_err());
+    }
+
+    #[test]
+    fn app_id_controls_ansuz_icon_and_demo_clears_default_url() {
+        let generic = CliOptions::parse(["--app-id", "GameCult.Custom"]).unwrap();
+        assert_eq!(generic.app_id.as_deref(), Some("GameCult.Custom"));
+        assert!(!generic.use_ansuz_icon);
+
+        let ansuz = CliOptions::parse(["--app-id=GameCult.Ansuz"]).unwrap();
+        assert_eq!(ansuz.app_id.as_deref(), Some("GameCult.Ansuz"));
+        assert!(ansuz.use_ansuz_icon);
+
+        let defaults = CliOptions {
+            url: Some("ws://10.77.0.1:18890/ws".into()),
+            widget: true,
+            acrylic: true,
+            width: 1280,
+            height: 760,
+            title: "Ansuz".into(),
+            app_id: Some("GameCult.Ansuz".into()),
+            use_ansuz_icon: true,
+            ..CliOptions::default()
+        };
+        let demo_override = CliOptions::parse_with_defaults(defaults.clone(), ["--demo"]).unwrap();
+        assert!(demo_override.demo);
+        assert!(demo_override.url.is_none());
+        assert!(demo_override.widget);
+        assert!(demo_override.acrylic);
+
+        assert!(CliOptions::parse_with_defaults(defaults, ["--demo", "--url", "ws://127.0.0.1:8080/ws"]).is_err());
     }
 }
