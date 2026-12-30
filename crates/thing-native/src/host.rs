@@ -207,19 +207,6 @@ pub struct WsEventEffect {
     pub closed_modal: bool,
 }
 
-fn node_has_scroll(node: &thing_contract::Node) -> bool {
-    use thing_contract::{Node, Overflow};
-    match node {
-        Node::Box(b) => {
-            b.style.overflow == Overflow::Scroll || b.children.iter().any(node_has_scroll)
-        }
-        Node::Button(b) => b.content.iter().any(node_has_scroll),
-        Node::Overlay(o) => o.children.iter().any(node_has_scroll),
-        Node::Repeat(r) => node_has_scroll(&r.template),
-        _ => false,
-    }
-}
-
 pub(crate) fn verify_contract_record(
     provider_id: &str,
     record_key: &str,
@@ -298,8 +285,12 @@ pub(crate) fn verify_contract_record(
 
 pub fn extract_result_invocation_id(key: &str) -> Option<&str> {
     let rest = key.strip_prefix("thing:result:")?;
-    let (inv_id, _seq) = rest.rsplit_once('.')?;
-    (!inv_id.is_empty()).then_some(inv_id)
+    let (inv_id, seq_str) = rest.rsplit_once('.')?;
+    if inv_id.is_empty() {
+        return None;
+    }
+    let seq: u64 = seq_str.parse().ok()?;
+    (seq >= 1).then_some(inv_id)
 }
 
 pub struct CardSlot {
@@ -791,6 +782,16 @@ impl ProviderConn {
             } => {
                 let is_manifest_target =
                     schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY;
+                if is_manifest_target {
+                    if let Some(existing) = &self.manifest {
+                        if existing.provider_id != provider_id {
+                            return Err(format!(
+                                "refused manifest update from {:?}: active manifest belongs to {:?}",
+                                provider_id, existing.provider_id
+                            ));
+                        }
+                    }
+                }
                 let address = Address {
                     provider: ProviderId::new(&provider_id),
                     schema: SchemaId::new(&schema_name),
@@ -897,6 +898,8 @@ impl ProviderConn {
                         self.manifest_error = None;
                         self.reconcile_fallback_card(window_focused);
                         teardown_modal = true;
+                    } else if self.manifest.is_none() {
+                        self.manifest_error = None;
                     }
                 } else if schema_name == SurfaceDocument::SCHEMA_NAME
                     && modal.as_ref().is_some_and(|m| {
@@ -1233,27 +1236,6 @@ impl AnsuzHost {
         let _ = self.next_conn_id;
     }
 
-    fn card_is_scrollable(&self, conn_id: u64, slot_id: u64) -> bool {
-        let Some(conn) = self.provider(conn_id) else {
-            return false;
-        };
-        let Some(card) = conn.cards.iter().find(|c| c.slot_id == slot_id) else {
-            return false;
-        };
-        let addr = Address {
-            provider: ProviderId::new(&card.provider_id),
-            schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-            key: RecordKey::new(&card.surface_key),
-        };
-        match conn.store.read(&addr) {
-            Lookup::Present(entry) => match &entry.record {
-                Record::Surface(doc) => node_has_scroll(&doc.root),
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
     fn slot_mut(&mut self, target: TileTarget) -> Option<&mut CardSlot> {
         match target {
             TileTarget::Modal => self.modal.as_mut().map(|m| &mut m.card),
@@ -1379,12 +1361,17 @@ impl AnsuzHost {
             }
             NativeEventKind::WsFrame(bytes) => {
                 let modal_before = self.modal.as_ref().map(|m| m.conn_id);
+                let focus_before = self.focused_tile;
                 match self.apply_ws_frame_for(conn_id, &bytes) {
                     Ok(outcome) => {
                         let closed_modal = modal_before == Some(conn_id) && self.modal.is_none();
+                        let cleared_ime = closed_modal
+                            || (focus_before.is_some()
+                                && self.focused_tile != focus_before
+                                && self.focused_tile.is_none());
                         WsEventEffect {
                             dirty: outcome.dirty,
-                            cleared_ime: closed_modal,
+                            cleared_ime,
                             closed_modal,
                         }
                     }
@@ -1400,9 +1387,13 @@ impl AnsuzHost {
                             }
                             let closed_modal =
                                 modal_before == Some(conn_id) && self.modal.is_none();
+                            let cleared_ime = closed_modal
+                                || (focus_before.is_some()
+                                    && self.focused_tile != focus_before
+                                    && self.focused_tile.is_none());
                             return WsEventEffect {
                                 dirty: true,
-                                cleared_ime: closed_modal,
+                                cleared_ime,
                                 closed_modal,
                             };
                         }
@@ -1446,6 +1437,7 @@ impl AnsuzHost {
                 {
                     self.close_modal();
                 }
+                self.reconcile_active_targets();
                 Err(err)
             }
         }
@@ -1602,6 +1594,7 @@ impl AnsuzHost {
             card,
             previous_focus: prev_focus,
         });
+        self.confirm_owner = None;
         self.focused_tile = Some(TileTarget::Modal);
         self.modal_close_hovered = false;
         self.modal_close_pressed = false;
@@ -2048,36 +2041,6 @@ impl AnsuzHost {
             return false;
         }
 
-        let hit = self
-            .last_layout
-            .iter()
-            .find(|e| rect_contains(e.rect, pos))
-            .and_then(|e| e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected)));
-        if let Some((conn_id, slot_id, rect, true)) = hit {
-            let local_ev = make_event((pos.0 - rect.x, pos.1 - rect.y));
-            if show_header
-                && self.last_max_scroll_y > 0.0
-                && !self.card_is_scrollable(conn_id, slot_id)
-            {
-                if let InputEvent::Wheel { delta, unit, .. } = local_ev {
-                    let step = match unit {
-                        thing_core::input::WheelUnit::Lines => delta.1 * 48.0,
-                        thing_core::input::WheelUnit::Units => delta.1,
-                    };
-                    let next = (self.mosaic_scroll_y + step).clamp(0.0, self.last_max_scroll_y);
-                    if (next - self.mosaic_scroll_y).abs() > f32::EPSILON {
-                        self.mosaic_scroll_y = next;
-                        return true;
-                    }
-                    return false;
-                }
-            }
-            if let Some(slot) = self.slot_mut(TileTarget::Card { conn_id, slot_id }) {
-                slot.push_event(local_ev);
-                return true;
-            }
-            return false;
-        }
         if show_header && self.last_max_scroll_y > 0.0 {
             if let InputEvent::Wheel { delta, unit, .. } = make_event((0.0, 0.0)) {
                 let step = match unit {
@@ -2089,6 +2052,19 @@ impl AnsuzHost {
                     self.mosaic_scroll_y = next;
                     return true;
                 }
+            }
+            return false;
+        }
+
+        let hit = self
+            .last_layout
+            .iter()
+            .find(|e| rect_contains(e.rect, pos))
+            .and_then(|e| e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected)));
+        if let Some((conn_id, slot_id, rect, true)) = hit {
+            if let Some(slot) = self.slot_mut(TileTarget::Card { conn_id, slot_id }) {
+                slot.push_event(make_event((pos.0 - rect.x, pos.1 - rect.y)));
+                return true;
             }
         }
         false
@@ -2539,7 +2515,9 @@ impl AnsuzHost {
             match self.focused_tile {
                 Some(TileTarget::Card { conn_id, slot_id }) => {
                     card_imes.into_iter().find_map(|(cid, sid, rect, mut i)| {
-                        (cid == conn_id && sid == slot_id).then(|| {
+                        let visible_in_mosaic = !show_header
+                            || (rect.y + rect.h > area.y && rect.y < area.y + area.h);
+                        (cid == conn_id && sid == slot_id && visible_in_mosaic).then(|| {
                             i.caret.x += rect.x;
                             i.caret.y += rect.y;
                             i
@@ -3852,6 +3830,220 @@ mod tests {
                 provider: ProviderId::new("prov.a"),
                 schema: SchemaId::new(WIDGET_MANIFEST_SCHEMA),
                 key: RecordKey::new(WIDGET_MANIFEST_KEY),
+            }),
+            Lookup::Absent
+        ));
+    }
+
+    #[test]
+    fn s2_mosaic_scroll_works_over_overflow_scroll_card_and_hides_offscreen_ime() {
+        let mut host = two_provider_host();
+        let mut man = WidgetManifest::new("prov.a", "Provider A");
+        for i in 0..8 {
+            let lbl = format!("w{i}");
+            let mut doc = if i == 0 {
+                SurfaceDocument {
+                    provider_id: ProviderId::new("prov.a"),
+                    label: Segment::new(&lbl).unwrap(),
+                    version: Version::new(1).unwrap(),
+                    title: "ScrollInput".into(),
+                    commands: vec![CommandDecl {
+                        id: CommandId::new("run"),
+                        payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                        captures: vec![],
+                        confirm: None,
+                    }],
+                    root: Node::Box(BoxNode {
+                        common: NodeCommon {
+                            id: NodeId::new("root"),
+                            visible: build::lit_bool(true),
+                            a11y_label: None,
+                        },
+                        style: thing_contract::BoxStyle {
+                            overflow: thing_contract::Overflow::Scroll,
+                            ..build::style()
+                        },
+                        paint: Paint::default(),
+                        role: Role::Region,
+                        children: vec![Node::TextInput(TextInputNode {
+                            common: NodeCommon {
+                                id: NodeId::new("ti"),
+                                visible: build::lit_bool(true),
+                                a11y_label: None,
+                            },
+                            multiline: false,
+                            input_kind: InputKind::Text,
+                            placeholder: build::lit_text("type"),
+                            initial: build::lit_text("hi"),
+                            submit: build::command("run"),
+                        })],
+                    }),
+                }
+            } else {
+                button_surface("prov.a", &lbl, &format!("Tile {i}"), None, None)
+            };
+            if let Node::Box(ref mut b) = doc.root {
+                b.style.overflow = thing_contract::Overflow::Scroll;
+            }
+            let sk = admit_surface(&mut host, 1, &doc);
+            man = man
+                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::S2X1, i)
+                .unwrap();
+        }
+        admit_manifest(&mut host, 1, &man);
+        host.on_window_focus(true);
+        let f0 = host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        assert!(host.max_scroll_y() > 210.0);
+        // Card 0 has TextInput and is focused & visible -> IME present.
+        let card0_rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+        assert!(host.on_pointer_down((card0_rect.x + 10.0, card0_rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((card0_rect.x + 10.0, card0_rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f1 = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f1.ime.is_some());
+        let _ = f0;
+
+        // Wheel over card 0 (which has Overflow::Scroll!) MUST still scroll the mosaic!
+        assert!(host.on_wheel((card0_rect.x + 10.0, card0_rect.y + 10.0), (1280.0, 760.0), |at| {
+            InputEvent::Wheel {
+                at,
+                delta: (0.0, 260.0),
+                unit: thing_core::input::WheelUnit::Units,
+                modifiers: mods,
+            }
+        }));
+        assert!(host.mosaic_scroll_y() >= 250.0);
+
+        // Card 0 (height 200) is now scrolled completely above `mosaic_area.y` -> IME must be suppressed!
+        let f2 = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f2.ime.is_none(), "expected offscreen card IME to be suppressed, got {:?}", f2.ime);
+    }
+
+    #[test]
+    fn s2_mismatched_provider_manifest_preserves_live_state_and_same_provider_error_clears_focus() {
+        let mut host = two_provider_host();
+        let card_doc = button_surface("prov.a", "a0", "A0", None, None);
+        let modal_doc = button_surface("prov.a", "modal", "Modal", None, None);
+        let sk_a = admit_surface(&mut host, 1, &card_doc);
+        let mk_a = admit_surface(&mut host, 1, &modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "Provider A")
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .unwrap()
+                .allow_modal(&mk_a)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        host.open_modal_surface(1, &mk_a).unwrap();
+
+        // Spoofed AdmitState for thing:widgets from wrong provider must NOT drop live manifest, cards, or modal.
+        let spoof_manifest = ws::encode(&ws::Frame::AdmitState {
+            provider_id: "spoof.prov".into(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            record_key: WIDGET_MANIFEST_KEY.into(),
+            payload: vec![0xFF, 0x00],
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame_for(1, &spoof_manifest).is_err());
+        let conn = host.provider(1).unwrap();
+        assert!(conn.manifest.is_some());
+        assert_eq!(conn.cards.len(), 1);
+        assert!(conn.manifest_error.is_none());
+        assert!(host.has_modal());
+
+        // Close modal, focus card 0, then send invalid manifest from SAME provider -> reconciles focus + cleared_ime!
+        host.close_modal();
+        let card0 = TileTarget::Card {
+            conn_id: 1,
+            slot_id: host.provider(1).unwrap().cards[0].slot_id,
+        };
+        host.switch_focus(Some(card0));
+        let bad_same = ws::encode(&ws::Frame::AdmitState {
+            provider_id: "prov.a".into(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            record_key: WIDGET_MANIFEST_KEY.into(),
+            payload: vec![0xFF, 0x00],
+        })
+        .unwrap();
+        let eff = host.on_ws_event(1, NativeEventKind::WsFrame(bad_same));
+        assert!(eff.cleared_ime);
+        assert!(host.focused_tile().is_none());
+        assert!(host.provider(1).unwrap().manifest_error.is_some());
+
+        // RemoveRecord on thing:widgets when manifest.is_none() clears manifest_error.
+        let rm_man = ws::encode(&ws::Frame::RemoveRecord {
+            provider_id: "prov.a".into(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.into(),
+            record_key: WIDGET_MANIFEST_KEY.into(),
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame_for(1, &rm_man).is_ok());
+        assert!(host.provider(1).unwrap().manifest_error.is_none());
+    }
+
+    #[test]
+    fn s2_seq_validation_and_open_modal_clears_confirm_owner() {
+        assert_eq!(extract_result_invocation_id("thing:result:abc.1"), Some("abc"));
+        assert_eq!(extract_result_invocation_id("thing:result:abc.0"), None);
+        assert_eq!(extract_result_invocation_id("thing:result:abc.bogus"), None);
+
+        let mut host = two_provider_host();
+        let card_doc = button_surface("prov.a", "a0", "Danger", None, Some("Confirm background?"));
+        let modal_doc = button_surface("prov.a", "modal", "Safe Modal", None, None);
+        let sk_a = admit_surface(&mut host, 1, &card_doc);
+        let mk_a = admit_surface(&mut host, 1, &modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "Provider A")
+                .add_widget("a0", "Danger", &sk_a, WidgetSpan::S2X1, 0)
+                .unwrap()
+                .allow_modal(&mk_a)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+
+        // Trigger confirming button -> arms confirm_owner.
+        let rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+        assert!(host.on_pointer_down((rect.x + 12.0, rect.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 12.0, rect.y + 12.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_bg = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_bg.confirming.is_some());
+        assert!(host.is_confirming());
+
+        // open_modal_surface MUST clear confirm_owner immediately even before next frame!
+        host.open_modal_surface(1, &mk_a).unwrap();
+        assert!(!host.is_confirming());
+        host.close_modal();
+        host.frame(112, 1280.0, 760.0, 1.0).unwrap();
+
+        // Accept confirmation to emit an active invocation, then verify malformed seq `.bogus`
+        // is rejected BEFORE RecordStore admission.
+        assert!(host.confirm(true, 115));
+        let f_inv = host.frame(120, 1280.0, 760.0, 1.0).unwrap();
+        assert_eq!(f_inv.outbound_frames.len(), 1);
+        let inv = match ws::decode(&f_inv.outbound_frames[0].1).unwrap() {
+            ws::Frame::CommandInvocation { payload, .. } => wire::decode_invocation(&payload).unwrap(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let bogus_key = format!("thing:result:{}.bogus", inv.invocation_id);
+        let bogus_res = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "prov.a".into(),
+            schema_name: CommandResult::SCHEMA_NAME.into(),
+            record_key: bogus_key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload: vec![0xc1],
+        })
+        .unwrap();
+        assert!(host.apply_ws_frame_for(1, &bogus_res).is_err());
+        assert!(matches!(
+            host.provider(1).unwrap().store.read(&Address {
+                provider: ProviderId::new("prov.a"),
+                schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+                key: RecordKey::new(&bogus_key),
             }),
             Lookup::Absent
         ));

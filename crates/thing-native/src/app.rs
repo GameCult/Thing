@@ -1112,6 +1112,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.modal_ime_composing = false;
+                }
                 apply_focus_change(
                     focused,
                     self.opts.widget,
@@ -1190,6 +1193,11 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                         }
                     },
                 }
+                if !self.host.has_modal() {
+                    self.last_modal_ime = None;
+                    self.modal_ime_composing = false;
+                }
+                self.is_confirming = self.host.is_confirming();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
@@ -1218,6 +1226,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     self.host.close_modal();
                     self.last_modal_ime = None;
                     self.modal_ime_composing = false;
+                    self.is_confirming = self.host.is_confirming();
                     self.dirty = true;
                     return;
                 }
@@ -1405,6 +1414,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 }
 
                 if self.host.handle_effects(&frame.effects) {
+                    self.is_confirming = self.host.is_confirming();
                     self.dirty = true;
                 }
 
