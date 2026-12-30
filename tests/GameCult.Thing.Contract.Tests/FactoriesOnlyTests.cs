@@ -38,11 +38,8 @@ public sealed class FactoriesOnlyTests
                 if (setter.IsPublic || init || setter.IsAssembly || setter.IsFamily) offenders.Add($"{type.Name}.{property.Name} setter{(init ? " (init)" : "")}");
             }
 
-            if (!type.IsEnum)
-            {
-                foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-                    offenders.Add($"{type.Name}.{field.Name} public field");
-            }
+            foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                offenders.Add($"{type.Name}.{field.Name} public field");
 
             if (type.GetMethod("<Clone>$", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) != null)
                 offenders.Add($"{type.Name} is a record (<Clone>$)");

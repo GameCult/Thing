@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using GameCult.Caching;
 using GameCult.Caching.MessagePack;
+using GameCult.Thing.Contract.Wire;
 
 namespace GameCult.Thing.Contract.Authoring;
 

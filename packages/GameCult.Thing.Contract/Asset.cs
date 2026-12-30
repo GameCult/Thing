@@ -24,10 +24,12 @@ public sealed class AssetEntry
     }
 }
 
-[CultDocument("gamecult.thing.asset_catalog", SchemaName)]
+[CultDocument(DocumentType, SchemaName)]
 [MessagePackObject]
 public sealed class AssetCatalog
 {
+    public const string DocumentType = "gamecult.thing.asset_catalog";
+    /// <summary>Versioned wire schema ID (<c>[CultDocument].SchemaVersion</c>, matching Rust <c>SCHEMA_NAME</c> and <c>ThingWire.StateSchemaOf&lt;T&gt;()</c>).</summary>
     public const string SchemaName = "gamecult.thing.asset_catalog.v1";
 
     [Key(0)] public string ProviderId { get; }

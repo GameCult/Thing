@@ -8,7 +8,7 @@ using System.Text;
 using GameCult.Caching;
 using MessagePack;
 
-namespace GameCult.Thing.Contract;
+namespace GameCult.Thing.Contract.Wire;
 
 /// <summary>Failure categories produced while encoding or decoding a <see cref="ThingWsFrame"/>.</summary>
 public enum ThingWsFrameErrorKind
@@ -47,9 +47,10 @@ public sealed class ThingWsSchemaMember : IEquatable<ThingWsSchemaMember>
         bool isName = false,
         string? indexAlias = null)
     {
+        if (slot < 0) throw new ArgumentOutOfRangeException(nameof(slot), "Slot must be non-negative.");
         Slot = slot;
-        MemberName = ThingDomain.Present(memberName, "MemberName");
-        TypeName = ThingDomain.Present(typeName, "TypeName");
+        MemberName = memberName ?? throw new ArgumentNullException(nameof(memberName));
+        TypeName = typeName ?? throw new ArgumentNullException(nameof(typeName));
         IsReference = isReference;
         IsMany = isMany;
         TargetSchemaName = targetSchemaName;
@@ -68,11 +69,21 @@ public sealed class ThingWsSchemaMember : IEquatable<ThingWsSchemaMember>
 
     public static ThingWsSchemaMember FromCatalogEntry(CultSchemaMemberCatalogEntry entry)
     {
-        ThingDomain.Present(entry, "Entry");
+        if (entry is null) throw new ArgumentNullException(nameof(entry));
+        if (string.IsNullOrEmpty(entry.MemberName))
+        {
+            throw new ArgumentException("Catalog entry MemberName must be non-empty.", nameof(entry));
+        }
+
+        if (string.IsNullOrEmpty(entry.TypeName))
+        {
+            throw new ArgumentException("Catalog entry TypeName must be non-empty.", nameof(entry));
+        }
+
         return new ThingWsSchemaMember(
             entry.Slot,
-            entry.MemberName ?? string.Empty,
-            entry.TypeName ?? string.Empty,
+            entry.MemberName,
+            entry.TypeName,
             entry.IsReference,
             entry.IsMany,
             entry.TargetSchemaName,
@@ -161,8 +172,16 @@ public abstract class ThingWsFrame
             switch (frame)
             {
                 case SchemaCatalogWsFrame catalog:
+                    var schemaHeaderLen = 1L + FieldLen(catalog.SchemaName) + 4L;
+                    if (schemaHeaderLen > MaxFrameBytes)
+                    {
+                        throw new ThingWsFrameException(
+                            ThingWsFrameErrorKind.FrameTooLarge,
+                            $"WS frame size {schemaHeaderLen} exceeds {MaxFrameBytes}");
+                    }
+
                     catalogBytes = EncodeSchemaCatalogMembers(catalog.Members);
-                    totalLen = 1L + FieldLen(catalog.SchemaName) + 4L + catalogBytes.Length;
+                    totalLen = schemaHeaderLen + catalogBytes.Length;
                     break;
                 case AdmitContractWsFrame contract:
                     totalLen = 1L + FieldLen(contract.ProviderId) + FieldLen(contract.SchemaName)
@@ -314,6 +333,23 @@ public abstract class ThingWsFrame
         return frame;
     }
 
+    internal static ImmutableArray<ThingWsSchemaMember> CopyMembers(IReadOnlyList<ThingWsSchemaMember> members)
+    {
+        if (members is null || members is ImmutableArray<ThingWsSchemaMember> { IsDefault: true })
+        {
+            throw new ArgumentNullException(nameof(members));
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ThingWsSchemaMember>(members.Count);
+        foreach (var member in members)
+        {
+            if (member is null) throw new ArgumentException("Collection cannot contain null entries.", nameof(members));
+            builder.Add(member);
+        }
+
+        return builder.MoveToImmutable();
+    }
+
     internal static bool MembersEqual(ImmutableArray<ThingWsSchemaMember> left, ImmutableArray<ThingWsSchemaMember> right)
     {
         if (left.Length != right.Length) return false;
@@ -403,17 +439,29 @@ public abstract class ThingWsFrame
         {
             writer.WriteArrayHeader(SchemaCatalogMemberFieldCount);
             writer.Write(member.Slot);
-            writer.Write(member.MemberName);
-            writer.Write(member.TypeName);
+            WriteStrictMsgPackString(ref writer, member.MemberName);
+            WriteStrictMsgPackString(ref writer, member.TypeName);
             writer.Write(member.IsReference);
             writer.Write(member.IsMany);
-            writer.Write(member.TargetSchemaName);
+            WriteStrictMsgPackString(ref writer, member.TargetSchemaName);
             writer.Write(member.IsName);
-            writer.Write(member.IndexAlias);
+            WriteStrictMsgPackString(ref writer, member.IndexAlias);
         }
 
         writer.Flush();
         return buffer.WrittenSpan.ToArray();
+    }
+
+    private static void WriteStrictMsgPackString(ref MessagePackWriter writer, string? value)
+    {
+        if (value is null)
+        {
+            writer.WriteNil();
+            return;
+        }
+
+        var utf8 = Utf8Strict.GetBytes(value);
+        writer.WriteString(utf8);
     }
 
     private static ImmutableArray<ThingWsSchemaMember> DecodeSchemaCatalogMembers(ReadOnlySpan<byte> membersBytes)
@@ -465,7 +513,15 @@ public abstract class ThingWsFrame
                         $"malformed schema catalog: expected {SchemaCatalogMemberFieldCount} member fields, got {fieldCount}");
                 }
 
-                var slot = reader.ReadInt32();
+                var rawSlot = reader.ReadUInt32();
+                if (rawSlot > int.MaxValue)
+                {
+                    throw new ThingWsFrameException(
+                        ThingWsFrameErrorKind.MalformedCatalog,
+                        $"malformed schema catalog: slot {rawSlot} exceeds Int32.MaxValue");
+                }
+
+                var slot = (int)rawSlot;
                 var memberName = ReadRequiredMsgPackString(ref reader, "member_name");
                 var typeName = ReadRequiredMsgPackString(ref reader, "type_name");
                 var isReference = reader.ReadBoolean();
@@ -499,7 +555,11 @@ public abstract class ThingWsFrame
         {
             throw;
         }
-        catch (Exception ex) when (ex is MessagePackSerializationException or EndOfStreamException or InvalidOperationException or DecoderFallbackException)
+        catch (Exception ex) when (ex is MessagePackSerializationException
+            or EndOfStreamException
+            or InvalidOperationException
+            or OverflowException
+            or DecoderFallbackException)
         {
             throw new ThingWsFrameException(
                 ThingWsFrameErrorKind.MalformedCatalog,
@@ -691,17 +751,22 @@ public sealed class SchemaCatalogWsFrame : ThingWsFrame, IEquatable<SchemaCatalo
 {
     public SchemaCatalogWsFrame(string schemaName, IReadOnlyList<ThingWsSchemaMember> members)
     {
-        SchemaName = ThingDomain.Present(schemaName, "SchemaName");
-        Members = ThingDomain.Items(members, "Members");
+        SchemaName = schemaName ?? throw new ArgumentNullException(nameof(schemaName));
+        Members = CopyMembers(members);
     }
 
     public SchemaCatalogWsFrame(string schemaName, IReadOnlyList<CultSchemaMemberCatalogEntry> members)
     {
-        SchemaName = ThingDomain.Present(schemaName, "SchemaName");
-        var validated = ThingDomain.Items(members, "Members");
-        var builder = ImmutableArray.CreateBuilder<ThingWsSchemaMember>(validated.Length);
-        foreach (var entry in validated)
+        SchemaName = schemaName ?? throw new ArgumentNullException(nameof(schemaName));
+        if (members is null || members is ImmutableArray<CultSchemaMemberCatalogEntry> { IsDefault: true })
         {
+            throw new ArgumentNullException(nameof(members));
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ThingWsSchemaMember>(members.Count);
+        foreach (var entry in members)
+        {
+            if (entry is null) throw new ArgumentException("Collection cannot contain null entries.", nameof(members));
             builder.Add(ThingWsSchemaMember.FromCatalogEntry(entry));
         }
 
@@ -742,10 +807,10 @@ public sealed class AdmitContractWsFrame : ThingWsFrame, IEquatable<AdmitContrac
         string storedAt,
         ReadOnlyMemory<byte> payload)
     {
-        ProviderId = ThingDomain.Present(providerId, "ProviderId");
-        SchemaName = ThingDomain.Present(schemaName, "SchemaName");
-        RecordKey = ThingDomain.Present(recordKey, "RecordKey");
-        StoredAt = ThingDomain.Present(storedAt, "StoredAt");
+        ProviderId = providerId ?? throw new ArgumentNullException(nameof(providerId));
+        SchemaName = schemaName ?? throw new ArgumentNullException(nameof(schemaName));
+        RecordKey = recordKey ?? throw new ArgumentNullException(nameof(recordKey));
+        StoredAt = storedAt ?? throw new ArgumentNullException(nameof(storedAt));
         Payload = payload.ToArray();
     }
 
@@ -791,9 +856,9 @@ public sealed class AdmitStateWsFrame : ThingWsFrame, IEquatable<AdmitStateWsFra
         string recordKey,
         ReadOnlyMemory<byte> payload)
     {
-        ProviderId = ThingDomain.Present(providerId, "ProviderId");
-        SchemaName = ThingDomain.Present(schemaName, "SchemaName");
-        RecordKey = ThingDomain.Present(recordKey, "RecordKey");
+        ProviderId = providerId ?? throw new ArgumentNullException(nameof(providerId));
+        SchemaName = schemaName ?? throw new ArgumentNullException(nameof(schemaName));
+        RecordKey = recordKey ?? throw new ArgumentNullException(nameof(recordKey));
         Payload = payload.ToArray();
     }
 
@@ -832,9 +897,9 @@ public sealed class RemoveRecordWsFrame : ThingWsFrame, IEquatable<RemoveRecordW
 {
     public RemoveRecordWsFrame(string providerId, string schemaName, string recordKey)
     {
-        ProviderId = ThingDomain.Present(providerId, "ProviderId");
-        SchemaName = ThingDomain.Present(schemaName, "SchemaName");
-        RecordKey = ThingDomain.Present(recordKey, "RecordKey");
+        ProviderId = providerId ?? throw new ArgumentNullException(nameof(providerId));
+        SchemaName = schemaName ?? throw new ArgumentNullException(nameof(schemaName));
+        RecordKey = recordKey ?? throw new ArgumentNullException(nameof(recordKey));
     }
 
     public override byte Tag => TagRemoveRecord;
@@ -869,8 +934,8 @@ public sealed class MountSurfaceWsFrame : ThingWsFrame, IEquatable<MountSurfaceW
 {
     public MountSurfaceWsFrame(string providerId, string surfaceKey)
     {
-        ProviderId = ThingDomain.Present(providerId, "ProviderId");
-        SurfaceKey = ThingDomain.Present(surfaceKey, "SurfaceKey");
+        ProviderId = providerId ?? throw new ArgumentNullException(nameof(providerId));
+        SurfaceKey = surfaceKey ?? throw new ArgumentNullException(nameof(surfaceKey));
     }
 
     public override byte Tag => TagMountSurface;
@@ -902,7 +967,7 @@ public sealed class CommandInvocationWsFrame : ThingWsFrame, IEquatable<CommandI
 {
     public CommandInvocationWsFrame(string providerId, ReadOnlyMemory<byte> payload)
     {
-        ProviderId = ThingDomain.Present(providerId, "ProviderId");
+        ProviderId = providerId ?? throw new ArgumentNullException(nameof(providerId));
         Payload = payload.ToArray();
     }
 
