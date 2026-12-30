@@ -33,6 +33,8 @@ use crate::{PROVIDER_ID, SURFACE_LABEL};
 
 // Deterministic static cache keys (disjoint namespaces; live sparklines/bars use `None`).
 const CACHE_ANSUZ_BASE: i64 = 0x414E_5355_5A00_0001_u64 as i64;
+const CACHE_ANSUZ_BG: i64 = 0x414E_5355_5A00_0010_u64 as i64;
+const CACHE_ANSUZ_RIM: i64 = 0x414E_5355_5A00_0011_u64 as i64;
 const CACHE_GAUGE_TRACK: i64 = 0x414E_5355_5A00_0100_u64 as i64;
 const CACHE_GAUGE_ARC_BASE: i64 = 0x414E_5355_5A00_0200_u64 as i64;
 
@@ -94,8 +96,8 @@ fn obsidian_glass_paint(grad_end_y: f64) -> Paint {
             linear_gradient(
                 0.0,
                 0.0,
-                1280.0,
-                760.0,
+                1920.0,
+                1080.0,
                 vec![
                     (0.0, rgba(125, 211, 252, 130)),
                     (0.5, rgba(59, 130, 246, 75)),
@@ -114,7 +116,7 @@ fn header_glass_paint() -> Paint {
 }
 
 fn card_glass_paint() -> Paint {
-    obsidian_glass_paint(760.0)
+    obsidian_glass_paint(1080.0)
 }
 
 fn kpi_well_paint() -> Paint {
@@ -144,37 +146,6 @@ fn service_chip_paint() -> Paint {
     }
 }
 
-fn ansuz_badge_paint() -> Paint {
-    Paint {
-        background: Some(linear_gradient(
-            0.0,
-            0.0,
-            28.0,
-            28.0,
-            vec![
-                (0.0, rgba(24, 34, 68, 245)),
-                (1.0, rgba(8, 11, 22, 250)),
-            ],
-        )),
-        border: Some(border_fill(
-            linear_gradient(
-                0.0,
-                0.0,
-                28.0,
-                28.0,
-                vec![
-                    (0.0, rgba(180, 212, 255, 160)),
-                    (0.5, rgba(94, 118, 184, 60)),
-                    (1.0, rgba(137, 173, 255, 110)),
-                ],
-            ),
-            1.0,
-        )),
-        radii: CornerRadii::uniform(8.0),
-        shadow: Some(drop_shadow(0.0, 2.0, 8.0, rgba(56, 189, 248, 72))),
-    }
-}
-
 fn widget_accent_colors(widget_id: WidgetId, host_degraded: bool) -> (ColorRef, ColorRef) {
     match widget_id {
         WidgetId::Traffic => (rgba(56, 189, 248, 255), rgba(2, 132, 199, 255)),
@@ -192,7 +163,7 @@ fn accent_bar_paint(c0: ColorRef, c1: ColorRef) -> Paint {
         background: Some(linear_gradient(
             0.0,
             0.0,
-            1280.0,
+            1920.0,
             0.0,
             vec![(0.0, c0.clone()), (0.5, c1), (1.0, c0)],
         )),
@@ -587,18 +558,96 @@ fn ansuz_rune_badge(ui: &mut Ui<'_, DashCtx>) {
         ),
     ];
 
+    const BADGE_PX: f64 = 28.0;
+    let bg_ops = vec![PathOp::RoundedRect(PathRoundedRect {
+        x: 0.0,
+        y: 0.0,
+        w: BADGE_PX,
+        h: BADGE_PX,
+        radii: CornerRadii::uniform(8.0),
+        stroke_width: None,
+    })];
+    let bg_fill = linear_gradient(
+        0.0,
+        0.0,
+        BADGE_PX,
+        BADGE_PX,
+        vec![
+            (0.0, rgba(30, 39, 71, 245)),
+            (0.5, rgba(16, 20, 37, 248)),
+            (1.0, rgba(8, 11, 21, 250)),
+        ],
+    );
+    let rim_ops = vec![PathOp::RoundedRect(PathRoundedRect {
+        x: 0.5,
+        y: 0.5,
+        w: BADGE_PX - 1.0,
+        h: BADGE_PX - 1.0,
+        radii: CornerRadii::uniform(7.5),
+        stroke_width: Some(1.0),
+    })];
+    let rim_fill = linear_gradient(
+        0.0,
+        0.0,
+        BADGE_PX,
+        BADGE_PX,
+        vec![
+            (0.0, rgba(180, 212, 255, 158)),
+            (0.45, rgba(94, 118, 184, 56)),
+            (1.0, rgba(137, 173, 255, 107)),
+        ],
+    );
+
     ui.column_styled(
         BoxStyle {
-            size: size2(px(28.0), px(28.0)),
-            padding: edges(px(2.0)),
+            size: size2(px(BADGE_PX), px(BADGE_PX)),
             align_items: ItemAlign::Center,
             justify_content: ContentAlign::Center,
             shrink: 0.0,
-            overflow: Overflow::Clip,
             ..BoxStyle::default()
         },
-        ansuz_badge_paint(),
+        Paint::default(),
         |ui| {
+            ui.column_styled(
+                BoxStyle {
+                    position: Position::Absolute,
+                    inset: edges(px(0.0)),
+                    size: size2(px(BADGE_PX), px(BADGE_PX)),
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    ui.path(
+                        BADGE_PX,
+                        BADGE_PX,
+                        bg_ops,
+                        Some(CACHE_ANSUZ_BG),
+                        Some(bg_fill),
+                        None,
+                        Some(drop_shadow(0.0, 2.0, 8.0, rgba(56, 189, 248, 72))),
+                    );
+                },
+            );
+            ui.column_styled(
+                BoxStyle {
+                    position: Position::Absolute,
+                    inset: edges(px(0.0)),
+                    size: size2(px(BADGE_PX), px(BADGE_PX)),
+                    ..BoxStyle::default()
+                },
+                Paint::default(),
+                |ui| {
+                    ui.path(
+                        BADGE_PX,
+                        BADGE_PX,
+                        rim_ops,
+                        Some(CACHE_ANSUZ_RIM),
+                        Some(rim_fill),
+                        None,
+                        None,
+                    );
+                },
+            );
             ui.column_styled(
                 BoxStyle {
                     size: size2(px(ICON_PX), px(ICON_PX)),
@@ -1132,9 +1181,9 @@ fn vector_sparkline(
         max_v - min_v
     };
 
-    let pad_x = 3.0;
+    let pad_x = 5.0;
     let pad_top = 5.0;
-    let pad_bot = 3.0;
+    let pad_bot = 5.0;
     let plot_w = (width - pad_x * 2.0).max(4.0);
     let plot_h = (height - pad_top - pad_bot).max(4.0);
     let base_y = pad_top + plot_h;
@@ -1223,8 +1272,9 @@ fn vector_sparkline(
 
     ui.column_styled(
         BoxStyle {
-            size: size2(pct(100.0), px(height + 6.0)),
+            size: size2(px(width + 8.0), px(height + 6.0)),
             padding: edges_xy(px(4.0), px(3.0)),
+            align_self: ItemAlign::Center,
             overflow: Overflow::Clip,
             shrink: 0.0,
             ..BoxStyle::default()
@@ -1297,6 +1347,7 @@ fn human_bot_bar(ui: &mut Ui<'_, DashCtx>, human_pct: u8, width: f64) {
     ui.column_styled(
         BoxStyle {
             size: size2(px(width), px(H)),
+            align_self: ItemAlign::Center,
             shrink: 0.0,
             overflow: Overflow::Clip,
             ..BoxStyle::default()
@@ -1597,11 +1648,11 @@ fn build_traffic_body(
         },
         Paint::default(),
         |ui| {
-            human_bot_bar(ui, vec_state.traffic_human_pct, 446.0);
+            human_bot_bar(ui, vec_state.traffic_human_pct, 358.0);
             vector_sparkline(
                 ui,
                 &vec_state.traffic_rpm,
-                446.0,
+                350.0,
                 62.0,
                 rgba(125, 211, 252, 255),
                 rgba(56, 189, 248, 140),
@@ -1804,7 +1855,7 @@ fn build_forge_body(
             vector_sparkline(
                 ui,
                 &vec_state.forge_rpm,
-                214.0,
+                160.0,
                 46.0,
                 rgba(96, 165, 250, 255),
                 rgba(59, 130, 246, 140),
@@ -2110,7 +2161,7 @@ fn build_host_body(
             vector_sparkline(
                 ui,
                 &vec_state.host_load,
-                204.0,
+                156.0,
                 28.0,
                 spark_crest,
                 spark_top,

@@ -29,6 +29,7 @@ pub struct InvocationDispatch {
 pub struct DashboardProvider {
     ctx: DashCtx,
     surface: thing_contract::authoring::ProviderSurface<DashCtx>,
+    layout_version: Version,
     source: TelemetrySource,
     last_vector_state: SurfaceVectorState,
     state_cache: HashMap<&'static str, Vec<u8>>,
@@ -42,9 +43,11 @@ impl DashboardProvider {
         let initial_snap = initial_source.project(TimeWindow::M5, &layout);
         let last_vector_state = SurfaceVectorState::from_snapshot(TimeWindow::M5, &initial_snap);
         let surface = build_surface(version, &layout, &last_vector_state);
+        let layout_version = surface.version();
         let mut provider = Self {
             ctx,
             surface,
+            layout_version,
             source: initial_source,
             last_vector_state,
             state_cache: HashMap::new(),
@@ -154,8 +157,21 @@ impl DashboardProvider {
             });
         }
 
+        let current_version = self.surface.version();
+        let forwarded_invocation = if invocation.surface_version >= self.layout_version
+            && invocation.surface_version <= current_version
+        {
+            let mut cloned = invocation.clone();
+            cloned.surface_version = current_version;
+            cloned
+        } else {
+            invocation
+        };
+
         self.ctx.clear_flags();
-        let result = self.surface.handle_invocation(&mut self.ctx, &invocation);
+        let result = self
+            .surface
+            .handle_invocation(&mut self.ctx, &forwarded_invocation);
         let reply = encode_result_contract_frame(&result)?;
 
         let mut broadcasts = Vec::new();
@@ -166,6 +182,9 @@ impl DashboardProvider {
                 self.last_vector_state = next_vec;
                 let next_ver = Version::new(self.surface.version().get() + 1)?;
                 self.surface = build_surface(next_ver, &self.ctx.layout, &self.last_vector_state);
+                if self.ctx.needs_rebuild {
+                    self.layout_version = next_ver;
+                }
                 broadcasts.push(encode_surface_contract_frame(self.surface.document())?);
             }
             broadcasts.extend(self.diff_snapshot_records(&snap)?);
@@ -458,5 +477,132 @@ mod tests {
         )));
         let unchanged = provider.apply_source(s1).unwrap();
         assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn telemetry_version_bump_does_not_reject_prior_layout_clicks() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+        let v1 = provider.version();
+        assert_eq!(v1.get(), 1);
+        assert_eq!(provider.layout_version.get(), 1);
+
+        // Mint clicks at v1 before background telemetry bumps SurfaceDocument.version.
+        let cmd_1h = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
+        let ws_1h_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_1h, vec![]);
+        let cmd_hide = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Traffic.title(),
+            "Hide",
+        )
+        .unwrap();
+        let ws_hide_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_hide, vec![]);
+
+        // Telemetry-only apply_source bumps SurfaceDocument.version (v1 -> v2) without touching layout_version.
+        let frames = provider.apply_source(demo.next_source(1_735_416_002)).unwrap();
+        assert!(!frames.is_empty());
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version.get(), 1);
+
+        // SwitchWindow minted at v1 still succeeds at v2 and bumps surface version (v2 -> v3), not layout_version.
+        let d_1h = provider.handle_invocation_frame(&ws_1h_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_1h.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.window(), TimeWindow::H1);
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.layout_version.get(), 1);
+
+        // Another telemetry apply_source bumps v3 -> v4; HideWidget minted at v1 still succeeds!
+        let _ = provider.apply_source(demo.next_source(1_735_416_004)).unwrap();
+        assert_eq!(provider.version().get(), 4);
+        assert_eq!(provider.layout_version.get(), 1);
+
+        let d_hide = provider.handle_invocation_frame(&ws_hide_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_hide.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert!(!provider.layout().is_visible(WidgetId::Traffic));
+        assert_eq!(provider.version().get(), 5);
+        assert_eq!(provider.layout_version.get(), 5);
+    }
+
+    #[test]
+    fn layout_version_bump_rejects_stale_clicks() {
+        let mut demo = DemoGenerator::new();
+        let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
+        let v1 = provider.version();
+
+        // Mint clicks at v1.
+        let cmd_24h = find_button_cmd(&provider.surface_document().root, "24h").unwrap();
+        let ws_24h_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_24h, vec![]);
+        let cmd_hide_host = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Host.title(),
+            "Hide",
+        )
+        .unwrap();
+        let ws_hide_host_v1 = make_ws_cmd(&provider.surface_key(), v1, cmd_hide_host, vec![]);
+
+        // Structural HideWidget bumps both surface.version() and layout_version (v1 -> v2).
+        let cmd_hide_traffic = find_card_button_cmd(
+            &provider.surface_document().root,
+            WidgetId::Traffic.title(),
+            "Hide",
+        )
+        .unwrap();
+        let ws_hide_traffic = make_ws_cmd(&provider.surface_key(), v1, cmd_hide_traffic, vec![]);
+        let d_hide = provider.handle_invocation_frame(&ws_hide_traffic).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_hide.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.version().get(), 2);
+        assert_eq!(provider.layout_version.get(), 2);
+
+        // Pre-Hide clicks minted at v1 must now fail as stale.
+        let d_stale_win = provider.handle_invocation_frame(&ws_24h_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_stale_win.reply).outcome(),
+            Outcome::Failed(_)
+        ));
+        assert!(d_stale_win.broadcasts.is_empty());
+
+        let d_stale_hide = provider.handle_invocation_frame(&ws_hide_host_v1).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_stale_hide.reply).outcome(),
+            Outcome::Failed(_)
+        ));
+        assert!(d_stale_hide.broadcasts.is_empty());
+        assert!(provider.layout().is_visible(WidgetId::Host));
+
+        // Mint a click at v2, then ShowWidget bumps layout_version (v2 -> v3); v2 click must fail as stale.
+        let v2 = provider.version();
+        let cmd_1h_v2 = find_button_cmd(&provider.surface_document().root, "1h").unwrap();
+        let ws_1h_v2 = make_ws_cmd(&provider.surface_key(), v2, cmd_1h_v2, vec![]);
+
+        let cmd_show = find_button_cmd(&provider.surface_document().root, "Show").unwrap();
+        let ws_show = make_ws_cmd(
+            &provider.surface_key(),
+            v2,
+            cmd_show,
+            vec!["traffic".to_string()],
+        );
+        let d_show = provider.handle_invocation_frame(&ws_show).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_show.reply).outcome(),
+            Outcome::Completed(_)
+        ));
+        assert_eq!(provider.version().get(), 3);
+        assert_eq!(provider.layout_version.get(), 3);
+
+        let d_stale_v2 = provider.handle_invocation_frame(&ws_1h_v2).unwrap();
+        assert!(matches!(
+            decode_result_frame(&d_stale_v2.reply).outcome(),
+            Outcome::Failed(_)
+        ));
+        assert!(d_stale_v2.broadcasts.is_empty());
     }
 }

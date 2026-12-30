@@ -17,7 +17,7 @@ use thing_contract::{
 };
 use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
-use thing_core::render::{RenderOp, TextRunRef, balanced, validate};
+use thing_core::render::{PathOp, RenderOp, TextRunRef, balanced, validate};
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, Ports};
 use thing_hbgpu::{
@@ -266,6 +266,121 @@ fn is_header_rect(rect: thing_core::layout::Rect, radii: thing_core::render::Cor
     rect.y <= 20.0 && rect.w >= vp_w * 0.5 && rect.h >= 24.0 && (radii.tl - 14.0).abs() < 0.1
 }
 
+fn push_clipped_rect(
+    clip_stack: &mut Vec<thing_core::layout::Rect>,
+    rect: thing_core::layout::Rect,
+) {
+    let clipped = if let Some(prev) = clip_stack.last() {
+        let x0 = prev.x.max(rect.x);
+        let y0 = prev.y.max(rect.y);
+        let x1 = (prev.x + prev.w).min(rect.x + rect.w);
+        let y1 = (prev.y + prev.h).min(rect.y + rect.h);
+        thing_core::layout::Rect {
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(0.0),
+            h: (y1 - y0).max(0.0),
+        }
+    } else {
+        rect
+    };
+    clip_stack.push(clipped);
+}
+
+fn path_world_bounds(origin: (f32, f32), ops: &[PathOp]) -> Option<(f32, f32, f32, f32)> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any = false;
+    let mut expand_rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        any = true;
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
+    };
+    for op in ops {
+        match *op {
+            PathOp::MoveTo { x, y } | PathOp::LineTo { x, y } => expand_rect(x, y, x, y),
+            PathOp::QuadTo { cx, cy, x, y } => {
+                expand_rect(cx, cy, cx, cy);
+                expand_rect(x, y, x, y);
+            }
+            PathOp::CubicTo {
+                c1x,
+                c1y,
+                c2x,
+                c2y,
+                x,
+                y,
+            } => {
+                expand_rect(c1x, c1y, c1x, c1y);
+                expand_rect(c2x, c2y, c2x, c2y);
+                expand_rect(x, y, x, y);
+            }
+            PathOp::Close => {}
+            PathOp::Line {
+                x0,
+                y0,
+                w0,
+                x1,
+                y1,
+                w1,
+                ..
+            } => {
+                let p0 = 0.5 * w0;
+                let p1 = 0.5 * w1;
+                expand_rect(x0 - p0, y0 - p0, x0 + p0, y0 + p0);
+                expand_rect(x1 - p1, y1 - p1, x1 + p1, y1 + p1);
+            }
+            PathOp::Rect {
+                x,
+                y,
+                w,
+                h,
+                stroke_width,
+            }
+            | PathOp::RoundedRect {
+                x,
+                y,
+                w,
+                h,
+                stroke_width,
+                ..
+            } => {
+                let pad = stroke_width.map_or(0.0, |sw| 0.5 * sw);
+                expand_rect(x - pad, y - pad, x + w + pad, y + h + pad);
+            }
+            PathOp::Circle {
+                cx,
+                cy,
+                r,
+                stroke_width,
+            } => {
+                let pad = r + stroke_width.map_or(0.0, |sw| 0.5 * sw);
+                expand_rect(cx - pad, cy - pad, cx + pad, cy + pad);
+            }
+            PathOp::Arc {
+                cx,
+                cy,
+                radius,
+                stroke_width,
+                ..
+            } => {
+                let pad = radius + 0.5 * stroke_width;
+                expand_rect(cx - pad, cy - pad, cx + pad, cy + pad);
+            }
+        }
+    }
+    any.then_some((
+        origin.0 + min_x,
+        origin.1 + min_y,
+        origin.0 + max_x,
+        origin.1 + max_y,
+    ))
+}
+
 fn assert_clean_frame(
     core: &mut Core,
     store: &mut RecordStore,
@@ -302,8 +417,13 @@ fn assert_clean_frame(
     );
 
     let mut card_rects = Vec::new();
+    let mut clip_stack: Vec<thing_core::layout::Rect> = Vec::new();
     for op in &out.ir.ops {
         match op {
+            RenderOp::ClipPush { rect, .. } => push_clipped_rect(&mut clip_stack, *rect),
+            RenderOp::ClipPop => {
+                clip_stack.pop();
+            }
             RenderOp::StrokeRect { rect, radii, .. } => {
                 assert!(
                     rect.x >= -0.5 && rect.x + rect.w <= viewport.0 + 0.5,
@@ -318,6 +438,28 @@ fn assert_clean_frame(
                     rect.x >= -0.5 && rect.x + rect.w <= viewport.0 + 0.5,
                     "{label} ({viewport:?}) FillRect horizontal overflow: {rect:?}"
                 );
+            }
+            RenderOp::Path { origin, ops, .. } => {
+                if let Some((min_x, min_y, max_x, max_y)) =
+                    path_world_bounds(*origin, out.ir.path_ops(*ops).unwrap_or(&[]))
+                {
+                    assert!(
+                        min_x >= -0.5
+                            && max_x <= viewport.0 + 0.5
+                            && min_y >= -0.5
+                            && max_y <= viewport.1 + 0.5,
+                        "{label} ({viewport:?}) Path bounds ({min_x:.1},{min_y:.1})..({max_x:.1},{max_y:.1}) overflow viewport"
+                    );
+                    if let Some(active_clip) = clip_stack.last() {
+                        assert!(
+                            min_x >= active_clip.x - 0.5
+                                && max_x <= active_clip.x + active_clip.w + 0.5
+                                && min_y >= active_clip.y - 0.5
+                                && max_y <= active_clip.y + active_clip.h + 0.5,
+                            "{label} ({viewport:?}) Path bounds ({min_x:.1},{min_y:.1})..({max_x:.1},{max_y:.1}) clipped by {active_clip:?}"
+                        );
+                    }
+                }
             }
             RenderOp::Polygon { points, .. } | RenderOp::Polyline { points, .. } => {
                 for &(px, _) in out.ir.points(*points).unwrap_or(&[]) {
@@ -382,25 +524,24 @@ fn assert_zero_text_overlap(
     let mut text_runs: Vec<(f32, f32, f32, f32)> = Vec::new();
     for op in &out.ir.ops {
         match op {
-            RenderOp::ClipPush { rect, .. } => {
-                let clipped = if let Some(prev) = clip_stack.last() {
-                    let x0 = prev.x.max(rect.x);
-                    let y0 = prev.y.max(rect.y);
-                    let x1 = (prev.x + prev.w).min(rect.x + rect.w);
-                    let y1 = (prev.y + prev.h).min(rect.y + rect.h);
-                    thing_core::layout::Rect {
-                        x: x0,
-                        y: y0,
-                        w: (x1 - x0).max(0.0),
-                        h: (y1 - y0).max(0.0),
-                    }
-                } else {
-                    *rect
-                };
-                clip_stack.push(clipped);
-            }
+            RenderOp::ClipPush { rect, .. } => push_clipped_rect(&mut clip_stack, *rect),
             RenderOp::ClipPop => {
                 clip_stack.pop();
+            }
+            RenderOp::Path { origin, ops, .. } if require_within_viewport_y => {
+                if let Some((min_x, min_y, max_x, max_y)) =
+                    path_world_bounds(*origin, out.ir.path_ops(*ops).unwrap_or(&[]))
+                {
+                    if let Some(active_clip) = clip_stack.last() {
+                        assert!(
+                            min_x >= active_clip.x - 0.5
+                                && max_x <= active_clip.x + active_clip.w + 0.5
+                                && min_y >= active_clip.y - 0.5
+                                && max_y <= active_clip.y + active_clip.h + 0.5,
+                            "{label} ({viewport:?}) Path bounds ({min_x:.1},{min_y:.1})..({max_x:.1},{max_y:.1}) clipped by {active_clip:?}"
+                        );
+                    }
+                }
             }
             RenderOp::StrokeRect { rect, radii, .. } => {
                 if is_bento_card_rect(*rect, *radii) {
@@ -976,9 +1117,24 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
                 .iter()
                 .filter(|op| matches!(op, RenderOp::Path { .. }))
                 .count()
-                >= 12,
-            "expected >= 12 RenderOp::Path in RenderIr at {vp:?}"
+                >= 14,
+            "expected >= 14 RenderOp::Path (squircle + rim + 5 facets + gauges + bar + sparklines) in RenderIr at {vp:?}"
         );
+        // Sparkline plot_well troughs must hug their Path width rather than stretching into a dead void.
+        for op in &out.ir.ops {
+            if let RenderOp::FillRect { rect, radii, .. } = op {
+                if (radii.tl - 8.0).abs() < 0.1
+                    && ((rect.h - 68.0).abs() < 0.5
+                        || (rect.h - 52.0).abs() < 0.5
+                        || (rect.h - 34.0).abs() < 0.5)
+                {
+                    assert!(
+                        rect.w <= 360.0,
+                        "sparkline plot_well trough {rect:?} stretched with dead void at {vp:?}"
+                    );
+                }
+            }
+        }
         assert!(
             !out.ir.axes.is_empty(),
             "expected FontAxis entries in RenderIr at {vp:?}"
