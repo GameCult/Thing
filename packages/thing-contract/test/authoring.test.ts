@@ -1368,14 +1368,33 @@ test("authoring PathNode, Gradient Paint, and TextNode overrides round-trip via 
 });
 
 test("PlotNode optional dimensions and ButtonNode optional active authoring", () => {
-  const surface = ProviderSurface.define("example.p", "plot-btn", 1, "PlotBtn", (ui) => {
-    const s = ui.state<{ series: number[]; active: boolean }>("s");
-    ui.column((col) => {
-      col.plot(s.bind("series"), { id: "p-sized", mark: "Line", width: pct(100), height: px(120) });
-      col.button("Live", () => Reply.complete(), { id: "b-active", active: s.bind("active") });
-      col.button("Default", () => Reply.complete(), { id: "b-default" });
-    });
+  const plotBtnCodec = cc.slots<{ series: number[]; active: boolean }>(
+    {
+      0: ["series", cc.list(cc.float64)],
+      1: ["active", cc.boolean],
+    },
+    "Game.PlotBtn",
+  );
+  const plotBtnDesc = defineDocumentType({
+    type: "game.plotbtn.v1",
+    schemaName: "game.plotbtn.v1",
+    schemaId: "game.plotbtn.v1",
+    schema: { parse: (v: unknown) => v as { series: number[]; active: boolean } },
+    codec: plotBtnCodec,
   });
+
+  const surface = ProviderSurface.defineStateless(
+    { providerId: "example.p", label: "plot-btn", version: 1, title: "PlotBtn" },
+    (ui) => {
+      const s = ui.state(plotBtnDesc, "s");
+      ui.column((col) => {
+        col.plot(s.bind("series"), { id: "p-sized", mark: "Line", width: pct(100), height: px(120) });
+        col.button("Live", () => Reply.ok(), { id: "b-active", active: s.bind("active") });
+        col.button("StaticFalse", () => Reply.ok(), { id: "b-false", active: false });
+        col.button("Default", () => Reply.ok(), { id: "b-default" });
+      });
+    },
+  );
 
   const encoded = surface.encodeSurface();
   const decoded = ThingWire.decodeSurface(encoded.bytes);
@@ -1387,6 +1406,9 @@ test("PlotNode optional dimensions and ButtonNode optional active authoring", ()
 
   const bActive = findNode(decoded.root, "b-active", "Button");
   assert.equal(bActive.active?.kind, "Bound");
+
+  const bFalse = findNode(decoded.root, "b-false", "Button");
+  assert.deepEqual(bFalse.active, { kind: "Literal", value: false });
 
   const bDefault = findNode(decoded.root, "b-default", "Button");
   assert.equal(bDefault.active, null);

@@ -5,6 +5,7 @@ import type {
   CommandDecl,
   CommandRef,
   CompositionRef,
+  Dimension,
   DropShadow,
   FillPaint,
   FontAxis,
