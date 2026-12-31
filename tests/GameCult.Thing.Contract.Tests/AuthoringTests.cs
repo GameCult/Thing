@@ -57,6 +57,22 @@ public sealed class AuthoringTests
         public int UnkeyedProp { get; set; }
     }
 
+    [MessagePackObject(keyAsPropertyName: true)]
+    public sealed class KeyAsPropertyTelemetry
+    {
+        public int Count { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class GenericCollectionTelemetry
+    {
+        [Key(0)]
+        public ImmutableArray<string> Tags { get; set; } = ImmutableArray<string>.Empty;
+
+        [Key(1)]
+        public int[] Counts { get; set; } = Array.Empty<int>();
+    }
+
     [Test]
     public void StateRefAndValConversionsRejectInvalidExpressionsAndHex()
     {
@@ -73,6 +89,8 @@ public sealed class AuthoringTests
         Assert.Throws<InvalidOperationException>(() => StateRef.Of<PlainTelemetry>("ygg.dash", "plain:main"));
         Assert.Throws<ArgumentException>(() => host.Bind(x => x.InternalOnly));
         Assert.Throws<ArgumentException>(() => plain.Bind(x => x.UnkeyedProp));
+        var propNamed = StateRef.Of<KeyAsPropertyTelemetry>("ygg.dash", "k:main", "ygg.k.v1");
+        Assert.Throws<ArgumentException>(() => propNamed.Bind(x => x.Count));
         Assert.Throws<ArgumentException>(() => host.Bind(_ => 42.0));
 
         var hex = Rgba.Hex("#38bdf8");
@@ -324,6 +342,104 @@ public sealed class AuthoringTests
         Assert.That(result.Outcome, Is.InstanceOf<CompletedOutcome>());
 
         await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderResilienceNewSchemaCatalogCanonicalTypesBadClientAndMismatchedProvider()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+        var genericRef = StateRef.Of<GenericCollectionTelemetry>("ygg.dash", "tags:main", "ygg.tags.v1");
+        var surface = Ui.Surface("ygg.dash", "host", 1, "Host", ui =>
+        {
+            ui.Command("ping");
+            ui.Col(c => c.Text(host.Bind(x => x.StatusLabel)));
+        });
+
+        var provider = new ThingProvider("ygg.dash", "Yggdrasil")
+            .AddSurface(surface)
+            .AddState(host, new HostTelemetry { CpuPct = 10, BarHex = "#38bdf8", StatusLabel = "ok", ArcEnd = 0, TopPx = 0 })
+            .OnCommand(inv => CommandResult.Completed(inv, 1, surface.Version, true, null));
+
+        var propNamedProvider = new ThingProvider("ygg.dash");
+        Assert.Throws<InvalidOperationException>(() =>
+            propNamedProvider.RegisterStateSchema<KeyAsPropertyTelemetry>("ygg.k.v1"));
+
+        var port = AllocateLoopbackPort();
+        var prefix = $"http://127.0.0.1:{port}/ws/";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync(prefix, cts.Token);
+
+        using var goodClient = new ClientWebSocket();
+        await goodClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 5; i++)
+        {
+            await ReceiveBinaryAsync(goodClient, cts.Token);
+        }
+
+        // Bad client sends malformed [0xff] ThingWsFrame -> closed cleanly with ProtocolError without faulting server
+        using var badClient = new ClientWebSocket();
+        await badClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 5; i++)
+        {
+            await ReceiveBinaryAsync(badClient, cts.Token);
+        }
+
+        await badClient.SendAsync(new ArraySegment<byte>(new byte[] { 0xff }), WebSocketMessageType.Binary, true, cts.Token);
+        var closeBuf = new byte[128];
+        var closeRes = await badClient.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+        Assert.That(closeRes.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+        Assert.That(closeRes.CloseStatus, Is.EqualTo(WebSocketCloseStatus.ProtocolError));
+
+        // Live new-schema emit sends 0x01 SchemaCatalog (canonical TypeName) BEFORE 0x03 AdmitState
+        var emittedNew = await provider.EmitAsync(
+            genericRef,
+            new GenericCollectionTelemetry
+            {
+                Tags = ImmutableArray.Create("alpha", "beta"),
+                Counts = new[] { 1, 2 },
+            },
+            cts.Token);
+        Assert.That(emittedNew, Is.True);
+
+        var newCat = (SchemaCatalogWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(goodClient, cts.Token));
+        Assert.That(newCat.SchemaName, Is.EqualTo("ygg.tags.v1"));
+        Assert.That(newCat.Members[0].TypeName, Is.EqualTo("System.Collections.Immutable.ImmutableArray<System.String>"));
+        Assert.That(newCat.Members[1].TypeName, Is.EqualTo("System.Int32[]"));
+
+        var newState = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(goodClient, cts.Token));
+        Assert.That(newState.SchemaName, Is.EqualTo("ygg.tags.v1"));
+        Assert.That(newState.RecordKey, Is.EqualTo("tags:main"));
+
+        // Mismatched providerId on 0x10 is ignored; valid 0x10 is dispatched
+        var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
+        var evilInv = new CommandInvocation(
+            "inv-evil", surface.RecordKey, surface.Version, "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+        var validInv = new CommandInvocation(
+            "inv-good", surface.RecordKey, surface.Version, "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+
+        await goodClient.SendAsync(
+            new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
+                "evil.other",
+                CultDocumentMessagePackSerialization.SerializeUntyped(evilInv, typeof(CommandInvocation), invReg)))),
+            WebSocketMessageType.Binary, true, cts.Token);
+        await goodClient.SendAsync(
+            new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
+                "ygg.dash",
+                CultDocumentMessagePackSerialization.SerializeUntyped(validInv, typeof(CommandInvocation), invReg)))),
+            WebSocketMessageType.Binary, true, cts.Token);
+
+        var reply = (AdmitContractWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(goodClient, cts.Token));
+        var decodedResult = (CommandResult)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(CommandResult), reply.Payload.ToArray(), invReg);
+        Assert.That(decodedResult.InvocationId, Is.EqualTo("inv-good"));
+
+        await goodClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
         cts.Cancel();
         await serverTask;
     }

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import net from "node:net";
+import crypto from "node:crypto";
 import {
   decodeDocumentPayload,
   documentPayloadBytes,
@@ -12,6 +14,7 @@ import {
   commandInvocationDocument,
   commandResultDocument,
   decodeWsFrame,
+  encodeSchemaCatalogMembers,
   encodeWsFrame,
   surfaceDocumentDocument,
   type CommandInvocation,
@@ -306,6 +309,247 @@ test("serveWidget loopback WebSocket serves once, byte-diffs emit, and routes 0x
     }
   } finally {
     ws.close();
+    await server.close();
+  }
+});
+
+function buildMaskedClientWsFrame(firstByte: number, payload: Uint8Array): Buffer {
+  const mask = crypto.randomBytes(4);
+  const len = payload.byteLength;
+  let header: Buffer;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2);
+    header[0] = firstByte;
+    header[1] = 0x80 | len;
+  } else {
+    header = Buffer.allocUnsafe(4);
+    header[0] = firstByte;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  }
+  const masked = Buffer.from(payload);
+  for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
+
+async function rawWsConnectExpectCloseCode(
+  port: number,
+  path: string,
+  frames: readonly Buffer[],
+): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let upgraded = false;
+    let rx = Buffer.alloc(0);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("Timed out waiting for raw WS close frame"));
+    }, 4000);
+
+    socket.on("connect", () => {
+      const key = crypto.randomBytes(16).toString("base64");
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+
+    socket.on("data", (chunk: Buffer) => {
+      rx = Buffer.concat([rx, chunk]);
+      if (!upgraded) {
+        const hdrEnd = rx.indexOf("\r\n\r\n");
+        if (hdrEnd < 0) return;
+        upgraded = true;
+        rx = rx.subarray(hdrEnd + 4);
+        for (const f of frames) socket.write(f);
+      }
+      while (rx.length >= 2) {
+        const op = rx[0] & 0x0f;
+        let len = rx[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (rx.length < 4) return;
+          len = rx.readUInt16BE(2);
+          off = 4;
+        } else if (len === 127) {
+          if (rx.length < 10) return;
+          len = Number(rx.readBigUInt64BE(2));
+          off = 10;
+        }
+        if (rx.length < off + len) return;
+        const payload = rx.subarray(off, off + len);
+        rx = rx.subarray(off + len);
+        if (op === 0x08) {
+          clearTimeout(timer);
+          socket.destroy();
+          resolve(payload.length >= 2 ? payload.readUInt16BE(0) : 1005);
+          return;
+        }
+      }
+    });
+
+    socket.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 6455, poll rejection, schema dedup", async () => {
+  const host1 = ui.state<HostTelemetry>("ygg.host.v1", "host:main", { provider: "ygg.dash" });
+  const host2 = ui.state<HostTelemetry>("ygg.host.v1", "host:secondary", { provider: "ygg.dash" });
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "host",
+    version: 1,
+    title: "Host",
+    commands: ["ping"],
+    root: ui.col([ui.text(bind(host1, "StatusLabel"))]),
+  });
+
+  // 1. Non-loopback host rejected by default
+  await assert.rejects(
+    () => serveWidget({ providerId: "ygg.dash", bind: { host: "0.0.0.0", port: 0 }, surface }),
+    /non-loopback/,
+  );
+  await assert.rejects(
+    () => serveWidget({ providerId: "ygg.dash", bind: { host: "example.com", port: 0 }, surface }),
+    /non-loopback/,
+  );
+
+  // 2. encodeSchemaCatalogMembers rejects out-of-range slots
+  for (const badSlot of [-1, 0x80000000, 1.5]) {
+    assert.throws(() =>
+      encodeSchemaCatalogMembers([
+        {
+          slot: badSlot,
+          memberName: "x",
+          typeName: "System.Int32",
+          isReference: false,
+          isMany: false,
+          targetSchemaName: null,
+          isName: false,
+          indexAlias: null,
+        },
+      ]),
+    );
+  }
+
+  // 3. Poll error does not crash process + exact /ws path rejects /ws-evil + bad client frames isolated
+  const pollErrors: unknown[] = [];
+  const server = await serveWidget({
+    providerId: "ygg.dash",
+    bind: { host: "127.0.0.1", port: 0 },
+    path: "/ws",
+    surface,
+    states: [
+      { ref: host1, initial: { CpuPct: 10, BarHex: "#38bdf8", StatusLabel: "ok", ArcEnd: 0, TopPx: 0 } },
+    ],
+    onCommand: (inv) => CommandResult.completed(inv, 1, surface.version, true, null),
+    poll: {
+      intervalMs: 15,
+      tick: async () => {
+        throw new Error("poll-boom");
+      },
+    },
+    onPollError: (err) => pollErrors.push(err),
+  });
+
+  try {
+    // Reject /ws-evil
+    await new Promise<void>((resolve, reject) => {
+      const evilWs = new WebSocket(`ws://127.0.0.1:${server.port}/ws-evil`);
+      evilWs.addEventListener("error", () => resolve(), { once: true });
+      evilWs.addEventListener("open", () => {
+        evilWs.close();
+        reject(new Error("/ws-evil should not have upgraded"));
+      }, { once: true });
+    });
+
+    // Good client stays healthy while bad clients trigger protocol failures
+    const goodWs = new WebSocket(server.url);
+    const nextGood = createFrameQueue(goodWs);
+    await new Promise<void>((resolve, reject) => {
+      goodWs.addEventListener("open", () => resolve(), { once: true });
+      goodWs.addEventListener("error", (e) => reject(e), { once: true });
+    });
+    for (let i = 0; i < 3; i++) await nextGood(); // 1x SchemaCatalog + 1x AdmitContract + 1x AdmitState
+
+    // Malformed [0xff] ThingWsFrame
+    const badWs = new WebSocket(server.url);
+    await new Promise<void>((resolve, reject) => {
+      badWs.addEventListener("open", () => resolve(), { once: true });
+      badWs.addEventListener("error", (e) => reject(e), { once: true });
+    });
+    const badClosed = new Promise<number>((resolve) => {
+      badWs.addEventListener("close", (ev) => resolve(ev.code), { once: true });
+    });
+    badWs.send(Uint8Array.of(0xff));
+    assert.equal(await badClosed, 1002);
+
+    // RFC 6455 strictness probes: RSV1 != 0, fragmented control, >125 control, new data mid-frag
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [buildMaskedClientWsFrame(0xc2, Uint8Array.of(0x01))]),
+      1002,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [buildMaskedClientWsFrame(0x09, Uint8Array.of(0x01))]),
+      1002,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [buildMaskedClientWsFrame(0x89, new Uint8Array(126))]),
+      1002,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [
+        buildMaskedClientWsFrame(0x02, Uint8Array.of(0x01)),
+        buildMaskedClientWsFrame(0x82, Uint8Array.of(0x02)),
+      ]),
+      1002,
+    );
+
+    // Second key under same schema emits ONLY 0x03 (NOT duplicate 0x01!)
+    assert.equal(
+      server.emit(host2, { CpuPct: 55, BarHex: "#38bdf8", StatusLabel: "two", ArcEnd: 1, TopPx: 0 }),
+      true,
+    );
+    const secondKeyFrame = await nextGood();
+    assert.equal(secondKeyFrame.kind, "AdmitState");
+    if (secondKeyFrame.kind === "AdmitState") {
+      assert.equal(secondKeyFrame.recordKey, "host:secondary");
+    }
+
+    // Mismatched providerId on 0x10 is ignored; valid providerId is dispatched
+    const mkInv = (id: string): Uint8Array =>
+      documentPayloadBytes(
+        encodeDocumentPayload(commandInvocationDocument, {
+          invocationId: id,
+          surfaceKey: "thing:surface:ygg.dash.host",
+          surfaceVersion: 1,
+          command: "ping",
+          payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+          captured: [],
+          client: "c",
+          issuedAt: "2026-12-31T19:30:00Z",
+          delegation: null,
+          source: "btn",
+          items: [],
+        }),
+      );
+    goodWs.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "evil.other", payload: mkInv("inv-evil") }));
+    goodWs.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "ygg.dash", payload: mkInv("inv-good") }));
+
+    const reply = await nextGood();
+    assert.equal(reply.kind, "AdmitContract");
+    if (reply.kind === "AdmitContract") {
+      const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(reply.payload));
+      assert.equal(res.invocationId, "inv-good");
+    }
+
+    // Wait briefly to ensure rejected poll.tick fired cleanly without crashing
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(pollErrors.length >= 1);
+    goodWs.close();
+  } finally {
     await server.close();
   }
 });

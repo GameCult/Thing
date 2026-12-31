@@ -225,15 +225,22 @@ namespace GameCult.Thing.Contract.Authoring
             Func<object, byte[]> encoder;
             lock (_gate)
             {
-                encoder = EnsureStateRegisteredLocked(typeof(TState), stateRef.SchemaName);
+                encoder = ResolveStateEncoderLocked(typeof(TState));
             }
 
             var bytes = encoder(value);
+            SchemaCatalogWsFrame? newCatalog = null;
             ThingProviderSession[] sessions;
             lock (_gate)
             {
+                if (!_stateSchemas.ContainsKey(stateRef.SchemaName))
+                {
+                    newCatalog = BuildSchemaCatalog(typeof(TState), stateRef.SchemaName);
+                    _stateSchemas[stateRef.SchemaName] = newCatalog;
+                }
+
                 var key = (stateRef.SchemaName, stateRef.RecordKey);
-                if (_statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
+                if (newCatalog is null && _statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
                 {
                     return false;
                 }
@@ -244,6 +251,15 @@ namespace GameCult.Thing.Contract.Authoring
 
             if (sessions.Length > 0)
             {
+                if (newCatalog is not null)
+                {
+                    var catalogBytes = ThingWsFrame.Encode(newCatalog);
+                    foreach (var session in sessions)
+                    {
+                        await session.SendEncodedAsync(catalogBytes, ct).ConfigureAwait(false);
+                    }
+                }
+
                 var encodedFrame = ThingWsFrame.Encode(
                     new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
                 foreach (var session in sessions)
@@ -323,7 +339,17 @@ namespace GameCult.Thing.Contract.Authoring
                         continue;
                     }
 
-                    var wsCtx = await ctx.AcceptWebSocketAsync(subProtocol: null).ConfigureAwait(false);
+                    HttpListenerWebSocketContext wsCtx;
+                    try
+                    {
+                        wsCtx = await ctx.AcceptWebSocketAsync(subProtocol: null).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is WebSocketException or HttpListenerException or ObjectDisposedException or InvalidOperationException)
+                    {
+                        try { ctx.Response.Abort(); } catch { }
+                        continue;
+                    }
+
                     clientTasks.Add(RunClientSessionAsync(wsCtx.WebSocket, ct));
                     clientTasks.RemoveAll(static t => t.IsCompleted);
                 }
@@ -344,10 +370,13 @@ namespace GameCult.Thing.Contract.Authoring
             {
                 await ServeAsync(ws, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (WebSocketException)
+            catch (Exception ex) when (
+                ex is OperationCanceledException
+                or WebSocketException
+                or IOException
+                or ThingWsFrameException
+                or MessagePackSerializationException
+                or InvalidDataException)
             {
             }
             finally
@@ -433,19 +462,27 @@ namespace GameCult.Thing.Contract.Authoring
 
         private Func<object, byte[]> EnsureStateRegisteredLocked(Type stateType, string schemaName)
         {
+            var encoder = ResolveStateEncoderLocked(stateType);
+            if (!_stateSchemas.ContainsKey(schemaName))
+            {
+                _stateSchemas[schemaName] = BuildSchemaCatalog(stateType, schemaName);
+            }
+
+            return encoder;
+        }
+
+        private Func<object, byte[]> ResolveStateEncoderLocked(Type stateType)
+        {
             if (!_stateEncoders.TryGetValue(stateType, out var encoder))
             {
                 if (stateType.GetCustomAttribute<CultDocumentAttribute>() is not null)
                 {
-                    var descriptor = _stateRegistry.GetRequired(stateType);
-                    var members = descriptor.ToCatalogEntry().Members;
-                    _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
+                    _stateRegistry.GetRequired(stateType);
                     encoder = value => CultDocumentMessagePackSerialization.SerializeUntyped(value, stateType, _stateRegistry);
                 }
                 else
                 {
-                    var members = ReflectSchemaMembers(stateType);
-                    _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
+                    ReflectSchemaMembers(stateType);
                     encoder = value =>
                     {
                         var bytes = MessagePackSerializer.Serialize(stateType, value, CultDocumentMessagePackSerialization.Options);
@@ -456,20 +493,30 @@ namespace GameCult.Thing.Contract.Authoring
 
                 _stateEncoders[stateType] = encoder;
             }
-            else if (!_stateSchemas.ContainsKey(schemaName))
-            {
-                var members = stateType.GetCustomAttribute<CultDocumentAttribute>() is not null
-                    ? (IReadOnlyList<ThingWsSchemaMember>)_stateRegistry.GetRequired(stateType).ToCatalogEntry().Members
-                        .Select(ThingWsSchemaMember.FromCatalogEntry).ToArray()
-                    : ReflectSchemaMembers(stateType);
-                _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
-            }
 
             return encoder;
         }
 
+        private SchemaCatalogWsFrame BuildSchemaCatalog(Type stateType, string schemaName)
+        {
+            if (stateType.GetCustomAttribute<CultDocumentAttribute>() is not null)
+            {
+                var members = _stateRegistry.GetRequired(stateType).ToCatalogEntry().Members;
+                return new SchemaCatalogWsFrame(schemaName, members);
+            }
+
+            return new SchemaCatalogWsFrame(schemaName, ReflectSchemaMembers(stateType));
+        }
+
         private static ImmutableArray<ThingWsSchemaMember> ReflectSchemaMembers(Type stateType)
         {
+            var msgPackObj = stateType.GetCustomAttribute<MessagePackObjectAttribute>();
+            if (msgPackObj is not null && msgPackObj.KeyAsPropertyName)
+            {
+                throw new InvalidOperationException(
+                    $"State type {stateType.FullName} uses KeyAsPropertyName=true, which is unsupported; use integer [Key(n)] properties.");
+            }
+
             var members = new List<ThingWsSchemaMember>();
             var usedSlots = new HashSet<int>();
             foreach (var prop in stateType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
@@ -485,8 +532,8 @@ namespace GameCult.Thing.Contract.Authoring
 
                 members.Add(new ThingWsSchemaMember(
                     slot,
-                    key.StringKey ?? prop.Name,
-                    prop.PropertyType.FullName ?? prop.PropertyType.Name));
+                    prop.Name,
+                    FormatSchemaTypeName(prop.PropertyType)));
             }
 
             if (members.Count == 0)
@@ -497,6 +544,30 @@ namespace GameCult.Thing.Contract.Authoring
 
             members.Sort(static (a, b) => a.Slot.CompareTo(b.Slot));
             return members.ToImmutableArray();
+        }
+
+        private static string FormatSchemaTypeName(Type type)
+        {
+            if (type.IsArray)
+            {
+                return FormatSchemaTypeName(type.GetElementType()!) + "[]";
+            }
+
+            if (type.IsGenericType)
+            {
+                var definition = type.GetGenericTypeDefinition();
+                var name = definition.FullName ?? definition.Name;
+                var tickIndex = name.IndexOf('`');
+                if (tickIndex >= 0)
+                {
+                    name = name.Substring(0, tickIndex);
+                }
+
+                var arguments = string.Join(", ", type.GetGenericArguments().Select(FormatSchemaTypeName));
+                return $"{name}<{arguments}>";
+            }
+
+            return type.FullName ?? type.Name;
         }
 
         private static void ValidateLoopbackPrefix(string httpPrefix)
@@ -641,9 +712,8 @@ namespace GameCult.Thing.Contract.Authoring
 
                     if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
                     {
-                        throw new ThingWsFrameException(
-                            ThingWsFrameErrorKind.FrameTooLarge,
-                            $"Incoming WS frame exceeds {ThingWsFrame.MaxFrameBytes} bytes.");
+                        await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                        return;
                     }
 
                     if (result.Count > 0)
@@ -655,26 +725,67 @@ namespace GameCult.Thing.Contract.Authoring
 
                 if (result.MessageType != WebSocketMessageType.Binary) continue;
 
-                var frame = ThingWsFrame.Decode(msg.ToArray());
-                if (frame is CommandInvocationWsFrame invFrame)
+                ThingWsFrame frame;
+                CommandInvocation invocation;
+                try
                 {
-                    var invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
+                    frame = ThingWsFrame.Decode(msg.ToArray());
+                    if (frame is not CommandInvocationWsFrame invFrame) continue;
+                    if (!string.Equals(invFrame.ProviderId, _provider.ProviderId, StringComparison.Ordinal)) continue;
+
+                    invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
                         typeof(CommandInvocation),
                         invFrame.Payload.ToArray(),
                         Ui.ContractRegistry);
-                    var cmdResult = await _provider.DispatchCommandAsync(invocation, ct).ConfigureAwait(false);
-                    var payload = CultDocumentMessagePackSerialization.SerializeUntyped(
-                        cmdResult,
-                        typeof(CommandResult),
-                        Ui.ContractRegistry);
-                    var reply = ThingWsFrame.Encode(new AdmitContractWsFrame(
-                        _provider.ProviderId,
-                        CommandResult.SchemaName,
-                        cmdResult.RecordKey,
-                        DateTimeOffset.UtcNow.ToString("O"),
-                        payload));
-                    await SendEncodedAsync(reply, ct).ConfigureAwait(false);
                 }
+                catch (Exception ex) when (
+                    ex is ThingWsFrameException
+                    or MessagePackSerializationException
+                    or InvalidDataException
+                    or ThingDomainException
+                    or ArgumentException)
+                {
+                    await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                    return;
+                }
+
+                var cmdResult = await _provider.DispatchCommandAsync(invocation, ct).ConfigureAwait(false);
+                var payload = CultDocumentMessagePackSerialization.SerializeUntyped(
+                    cmdResult,
+                    typeof(CommandResult),
+                    Ui.ContractRegistry);
+                var reply = ThingWsFrame.Encode(new AdmitContractWsFrame(
+                    _provider.ProviderId,
+                    CommandResult.SchemaName,
+                    cmdResult.RecordKey,
+                    DateTimeOffset.UtcNow.ToString("O"),
+                    payload));
+                await SendEncodedAsync(reply, ct).ConfigureAwait(false);
+            }
+        }
+
+        private async Task CloseProtocolErrorAsync(WebSocket ws)
+        {
+            await _sendLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived)
+                {
+                    await ws.CloseOutputAsync(
+                        WebSocketCloseStatus.ProtocolError,
+                        "Malformed Thing WS frame",
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (WebSocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _sendLock.Release();
             }
         }
     }

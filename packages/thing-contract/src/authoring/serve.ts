@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import http from "node:http";
+import net from "node:net";
 import type { Duplex } from "node:stream";
 import {
   decodeDocumentPayload,
@@ -46,6 +47,7 @@ export interface StateEntry<S extends object = Record<string, unknown>> {
 export interface ServeWidgetOptions {
   readonly providerId: string;
   readonly bind: ServeWidgetBind;
+  readonly allowNonLoopback?: boolean;
   readonly path?: string;
   readonly surface?: SurfaceDocument;
   readonly surfaces?: readonly SurfaceDocument[];
@@ -58,6 +60,7 @@ export interface ServeWidgetOptions {
     readonly intervalMs: number;
     readonly tick: (emit: <S extends object>(ref: TypedStateRef<S>, value: S) => boolean) => void | Promise<void>;
   };
+  readonly onPollError?: (error: unknown) => void;
 }
 
 export interface ServedWidget {
@@ -172,6 +175,23 @@ function sendBinaryWs(socket: Duplex, bytes: Uint8Array): void {
   socket.write(buildServerWsFrame(0x02, bytes));
 }
 
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (normalized.toLowerCase() === "localhost") return true;
+  const ipKind = net.isIP(normalized);
+  if (ipKind === 4) return normalized === "127.0.0.1" || normalized.startsWith("127.");
+  if (ipKind === 6) return normalized === "::1" || normalized.toLowerCase() === "0:0:0:0:0:0:0:1";
+  return false;
+}
+
+function buildCloseFrame(code: number, reason = ""): Buffer {
+  const reasonBytes = Buffer.from(reason, "utf8").subarray(0, 123);
+  const payload = Buffer.allocUnsafe(2 + reasonBytes.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBytes.copy(payload, 2);
+  return buildServerWsFrame(0x08, payload);
+}
+
 /**
  * Starts a Thing 3 WebSocket widget server using pure Node built-ins (`node:http` + `node:crypto`).
  * Sends `0x01` + `0x02` + `0x03` once on connect, byte-diffs `0x03` on `emit`, and routes `0x10` commands.
@@ -182,6 +202,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   }
   if (!options.bind || !options.bind.host || options.bind.host.trim().length === 0) {
     throw new Error("bind.host must be explicitly provided.");
+  }
+  if (!options.allowNonLoopback && !isLoopbackHost(options.bind.host)) {
+    throw new Error(
+      `serveWidget refuses non-loopback host '${options.bind.host}' without allowNonLoopback: true.`,
+    );
   }
   if (!Number.isInteger(options.bind.port) || options.bind.port < 0 || options.bind.port > 65535) {
     throw new Error("bind.port must be an integer in 0..=65535.");
@@ -331,85 +356,134 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       );
     }
 
-    let buf: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    const pending: Buffer[] = head.length > 0 ? [Buffer.from(head)] : [];
+    let pendingLen = head.length;
+    let buf: Buffer = Buffer.alloc(0);
     let fragOpcode: number | null = null;
     let fragChunks: Buffer[] = [];
     let fragBytes = 0;
 
+    const failSocket = (code: number, reason: string): void => {
+      clients.delete(socket);
+      try {
+        if (!socket.destroyed && socket.writable) {
+          socket.write(buildCloseFrame(code, reason));
+        }
+      } catch {
+        // ignore write errors while failing socket
+      }
+      socket.destroy();
+    };
+
+    const materializePending = (): Buffer => {
+      if (pending.length === 0) return buf;
+      if (buf.length > 0) pending.unshift(buf);
+      buf = pending.length === 1 ? pending[0] : Buffer.concat(pending);
+      pending.length = 0;
+      return buf;
+    };
+
     const handleChunk = (chunk: Buffer): void => {
       if (chunk.length > 0) {
-        buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+        pending.push(chunk);
+        pendingLen += chunk.length;
       }
 
-      while (buf.length >= 2) {
-        const b0 = buf[0];
-        const b1 = buf[1];
+      while (pendingLen >= 2) {
+        const viewBuf = materializePending();
+        const b0 = viewBuf[0];
+        const b1 = viewBuf[1];
         const fin = (b0 & 0x80) !== 0;
+        const rsv = b0 & 0x70;
         const opcode = b0 & 0x0f;
         const masked = (b1 & 0x80) !== 0;
         let len = b1 & 0x7f;
         let offset = 2;
 
+        if (rsv !== 0) {
+          failSocket(1002, "RFC 6455 violation: non-zero RSV bits");
+          return;
+        }
         if (!masked) {
-          socket.destroy(new Error("RFC 6455 violation: client frame must be masked"));
+          failSocket(1002, "RFC 6455 violation: client frame must be masked");
+          return;
+        }
+        const isControl = (opcode & 0x08) !== 0;
+        if (isControl && (!fin || len > 125)) {
+          failSocket(1002, "RFC 6455 violation: invalid control frame");
           return;
         }
         if (len === 126) {
-          if (buf.length < 4) return;
-          len = buf.readUInt16BE(2);
+          if (viewBuf.length < 4) return;
+          len = viewBuf.readUInt16BE(2);
           offset = 4;
         } else if (len === 127) {
-          if (buf.length < 10) return;
-          const bigLen = buf.readBigUInt64BE(2);
+          if (viewBuf.length < 10) return;
+          const bigLen = viewBuf.readBigUInt64BE(2);
           if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
-            socket.destroy(new Error(`WS frame exceeds ${MAX_WS_FRAME_BYTES} bytes`));
+            failSocket(1009, "WS frame too large");
             return;
           }
           len = Number(bigLen);
           offset = 10;
         }
 
-        if (len > MAX_WS_FRAME_BYTES || buf.length < offset + 4 + len) {
-          if (len > MAX_WS_FRAME_BYTES) {
-            socket.destroy(new Error(`WS frame exceeds ${MAX_WS_FRAME_BYTES} bytes`));
-          }
+        if (len > MAX_WS_FRAME_BYTES) {
+          failSocket(1009, "WS frame too large");
+          return;
+        }
+        if (viewBuf.length < offset + 4 + len) {
           return;
         }
 
-        const mask = buf.subarray(offset, offset + 4);
-        const payload = Buffer.from(buf.subarray(offset + 4, offset + 4 + len));
+        const mask = viewBuf.subarray(offset, offset + 4);
+        const payload = Buffer.from(viewBuf.subarray(offset + 4, offset + 4 + len));
         for (let i = 0; i < payload.length; i++) {
           payload[i] ^= mask[i & 3];
         }
-        buf = buf.subarray(offset + 4 + len);
+        const consumed = offset + 4 + len;
+        buf = viewBuf.subarray(consumed);
+        pendingLen -= consumed;
 
-        if (opcode === 0x08) {
-          if (!socket.destroyed && socket.writable) {
-            socket.write(buildServerWsFrame(0x08, new Uint8Array(0)));
+        if (isControl) {
+          if (opcode === 0x08) {
+            if (!socket.destroyed && socket.writable) {
+              socket.write(buildServerWsFrame(0x08, new Uint8Array(0)));
+            }
+            socket.end();
+            return;
           }
-          socket.end();
+          if (opcode === 0x09) {
+            if (!socket.destroyed && socket.writable) {
+              socket.write(buildServerWsFrame(0x0a, payload));
+            }
+            continue;
+          }
+          if (opcode === 0x0a) continue;
+          failSocket(1002, "RFC 6455 violation: unknown control opcode");
           return;
         }
-        if (opcode === 0x09) {
-          if (!socket.destroyed && socket.writable) {
-            socket.write(buildServerWsFrame(0x0a, payload));
-          }
-          continue;
-        }
-        if (opcode === 0x0a) continue;
 
         if (opcode !== 0x00) {
+          if (opcode !== 0x01 && opcode !== 0x02) {
+            failSocket(1002, "RFC 6455 violation: unknown data opcode");
+            return;
+          }
+          if (fragOpcode !== null) {
+            failSocket(1002, "RFC 6455 violation: new data frame during fragmentation");
+            return;
+          }
           fragOpcode = opcode;
           fragChunks = [payload];
           fragBytes = payload.length;
         } else {
           if (fragOpcode === null) {
-            socket.destroy(new Error("unexpected continuation frame"));
+            failSocket(1002, "RFC 6455 violation: unexpected continuation frame");
             return;
           }
           fragBytes += payload.length;
           if (fragBytes > MAX_WS_FRAME_BYTES) {
-            socket.destroy(new Error(`WS message exceeds ${MAX_WS_FRAME_BYTES} bytes`));
+            failSocket(1009, "WS message too large");
             return;
           }
           fragChunks.push(payload);
@@ -423,9 +497,18 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           fragBytes = 0;
 
           if (msgOpcode === 0x02) {
-            const frame = decodeWsFrame(new Uint8Array(full.buffer, full.byteOffset, full.byteLength));
+            let frame;
+            try {
+              frame = decodeWsFrame(new Uint8Array(full.buffer, full.byteOffset, full.byteLength));
+            } catch {
+              failSocket(1002, "Malformed Thing WS frame");
+              return;
+            }
             if (frame.kind === "CommandInvocation") {
-              void dispatchInvocation(socket, frame.payload).catch((err) => socket.destroy(err as Error));
+              if (frame.providerId !== options.providerId) {
+                continue;
+              }
+              void dispatchInvocation(socket, frame.payload).catch(() => failSocket(1002, "Invalid CommandInvocation"));
             }
           }
         }
@@ -435,7 +518,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     socket.on("data", handleChunk);
     socket.on("close", () => clients.delete(socket));
     socket.on("error", () => clients.delete(socket));
-    if (buf.length > 0) handleChunk(Buffer.alloc(0));
+    if (pendingLen > 0) handleChunk(Buffer.alloc(0));
   };
 
   const server = http.createServer((_req, res) => {
@@ -445,9 +528,17 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = req.url ?? "/";
+    let pathname: string;
+    try {
+      pathname = new URL(reqUrl, "http://localhost").pathname;
+    } catch {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const upgradeHeader = req.headers.upgrade?.toLowerCase();
     const wsKey = req.headers["sec-websocket-key"];
-    if (upgradeHeader !== "websocket" || typeof wsKey !== "string" || !reqUrl.startsWith(wsPath)) {
+    if (upgradeHeader !== "websocket" || typeof wsKey !== "string" || pathname !== wsPath) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
       socket.destroy();
       return;
@@ -481,14 +572,17 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     const existing = states.get(compositeKey);
     let nextBytes: Uint8Array;
     if (!existing) {
+      const isNewSchema = !stateSchemas.has(ref.schema);
       const reg = ensureStateEntry(ref, value);
       nextBytes = reg.payload;
-      const catBytes = encodeWsFrame({
-        kind: "SchemaCatalog",
-        schemaName: reg.schema,
-        members: reg.members,
-      });
-      for (const client of clients) sendBinaryWs(client, catBytes);
+      if (isNewSchema) {
+        const catBytes = encodeWsFrame({
+          kind: "SchemaCatalog",
+          schemaName: reg.schema,
+          members: reg.members,
+        });
+        for (const client of clients) sendBinaryWs(client, catBytes);
+      }
     } else {
       nextBytes = existing.encode(value);
       if (bytesEqual(existing.payload, nextBytes)) {
@@ -520,9 +614,20 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   };
 
   let pollTimer: NodeJS.Timeout | null = null;
+  let polling = false;
   if (options.poll) {
     pollTimer = setInterval(() => {
-      void options.poll!.tick(emit);
+      if (polling) return;
+      polling = true;
+      void (async () => {
+        try {
+          await options.poll!.tick(emit);
+        } catch (err) {
+          options.onPollError?.(err);
+        } finally {
+          polling = false;
+        }
+      })();
     }, options.poll.intervalMs);
     pollTimer.unref?.();
   }

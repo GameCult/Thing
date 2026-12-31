@@ -159,14 +159,14 @@ namespace GameCult.Thing.Contract.Authoring
 
             var keyAttr = member.GetCustomAttribute<KeyAttribute>();
             var msgPackObj = member.DeclaringType?.GetCustomAttribute<MessagePackObjectAttribute>();
-            if (msgPackObj is not null && !msgPackObj.KeyAsPropertyName && keyAttr is null)
+            if (msgPackObj is not null && (msgPackObj.KeyAsPropertyName || keyAttr?.IntKey is null))
             {
                 throw new ArgumentException(
-                    $"Member '{member.DeclaringType?.Name}.{member.Name}' on [MessagePackObject] lacks a [Key] attribute.",
+                    $"Member '{member.DeclaringType?.Name}.{member.Name}' on [MessagePackObject] must declare an integer [Key(n)] attribute.",
                     nameof(member));
             }
 
-            return keyAttr?.StringKey ?? member.Name;
+            return member.Name;
         }
 
         private static int ExtractConstantIndex(Expression indexExpr)

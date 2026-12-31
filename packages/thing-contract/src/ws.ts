@@ -202,7 +202,7 @@ export function encodeSchemaCatalogMembers(members: readonly CultCacheSchemaCata
   const out: number[] = [];
   writeMsgPackLength(out, members.length, 0x90, 15, [0, 0xdc, 0xdd]);
   for (const m of members) {
-    if (!Number.isInteger(m.slot) || m.slot < 0) {
+    if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot > 0x7fffffff) {
       throw new Error(`invalid schema catalog slot: ${m.slot}`);
     }
     out.push(0x98); // fixed 8-slot array
