@@ -431,9 +431,11 @@ impl SurfaceBuilder {
     }
     pub fn root(mut self, root: impl Into<Node>) -> Self { self.root = Some(root.into()); self }
     pub fn build(self) -> SurfaceDocument {
+        let mut root = self.root.unwrap_or_else(|| col().into());
+        resolve_auto_ids_pre_order(&mut root);
         SurfaceDocument {
             provider_id: self.provider_id, label: self.label, version: self.version, title: self.title,
-            root: self.root.unwrap_or_else(|| col().into()), commands: self.commands, shortcuts: self.shortcuts,
+            root, commands: self.commands, shortcuts: self.shortcuts,
         }
     }
     pub fn into_provider_surface(self) -> ProviderSurface { ProviderSurface::new(self.build()) }
@@ -451,8 +453,58 @@ impl CompositionBuilder {
     pub fn param(mut self, name: impl Into<String>, kind: ParamKind) -> Self { self.params.push(ParamDecl { name: name.into(), kind }); self }
     pub fn body(mut self, body: impl Into<Node>) -> Self { self.body = Some(body.into()); self }
     pub fn build(self) -> CompositionDocument {
-        CompositionDocument { publisher: self.publisher, name: self.name, version: self.version, params: self.params, body: self.body.unwrap_or_else(|| col().into()) }
+        let mut body = self.body.unwrap_or_else(|| col().into());
+        resolve_auto_ids_pre_order(&mut body);
+        CompositionDocument { publisher: self.publisher, name: self.name, version: self.version, params: self.params, body }
     }
+}
+
+fn resolve_auto_ids_pre_order(node: &mut Node) {
+    fn walk(node: &mut Node, counter: &mut u64) {
+        let mut assign = |common: &mut crate::NodeCommon| {
+            if common.id == AUTO_ID {
+                common.id = format!("n{counter}");
+                *counter += 1;
+            }
+        };
+        match node {
+            Node::Box(n) => {
+                assign(&mut n.common);
+                for c in &mut n.children {
+                    walk(c, counter);
+                }
+            }
+            Node::Button(n) => {
+                assign(&mut n.common);
+                for c in &mut n.content {
+                    walk(c, counter);
+                }
+            }
+            Node::Repeat(n) => {
+                assign(&mut n.common);
+                walk(&mut n.template, counter);
+            }
+            Node::Overlay(n) => {
+                assign(&mut n.common);
+                for c in &mut n.children {
+                    walk(c, counter);
+                }
+            }
+            Node::Text(n) => assign(&mut n.common),
+            Node::Image(n) => assign(&mut n.common),
+            Node::Toggle(n) => assign(&mut n.common),
+            Node::Slider(n) => assign(&mut n.common),
+            Node::TextInput(n) => assign(&mut n.common),
+            Node::Select(n) => assign(&mut n.common),
+            Node::Plot(n) => assign(&mut n.common),
+            Node::Path(n) => assign(&mut n.common),
+            Node::Embed(n) => assign(&mut n.common),
+            Node::Use(n) => assign(&mut n.common),
+            Node::Slot(_) => {}
+        }
+    }
+    let mut counter = 0u64;
+    walk(node, &mut counter);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -477,7 +529,7 @@ impl From<ProviderSurface> for SurfaceDocument { fn from(surface: ProviderSurfac
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DatabaseEntry, Fields};
+    use crate::{CursorIcon, DatabaseEntry, Fields};
 
     #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
     #[cultcache(type = "demo.default_schema.v1")]
@@ -502,5 +554,108 @@ mod tests {
     fn style_override_builder_default_builds_without_panicking() {
         let ov = StyleOverrideBuilder::default().bg(hex("#112233")).build();
         assert!(ov.background.is_some());
+    }
+
+    #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+    #[cultcache(type = "ygg.host.v1", schema = "ygg.host.v1")]
+    struct ParityHostTelemetry {
+        #[cultcache(key = 0)]
+        pub cpu_pct: f64,
+        #[cultcache(key = 1)]
+        pub bar_hex: String,
+        #[cultcache(key = 2)]
+        pub status_label: String,
+        #[cultcache(key = 3)]
+        pub arc_end: f64,
+        #[cultcache(key = 4)]
+        pub top_px: f64,
+    }
+
+    #[test]
+    fn cross_language_authoring_defaults_and_parity_bytes_match_cs_and_ts() {
+        let host = StateRef::<ParityHostTelemetry>::with_provider("ygg.dash", "host:main");
+        let surface = Ui::surface("ygg.dash", "parity", 1, "Parity Card")
+            .command("ping", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .shortcut(
+                ShortcutKey::Char(crate::ShortcutKeyChar {
+                    ch: crate::CharKey::try_new("p").unwrap(),
+                }),
+                KeyModifiers { shift: false, ctrl: true, alt: false, meta: false },
+                "ping",
+            )
+            .root(
+                col()
+                    .padding(12.0)
+                    .gap(8.0)
+                    .child(
+                        text(host.field(ParityHostTelemetry::STATUS_LABEL))
+                            .style_token("thing.heading")
+                            .tooltip("Service status")
+                            .cursor(CursorIcon::Pointer),
+                    )
+                    .child(
+                        box_()
+                            .width(pct(host.field(ParityHostTelemetry::CPU_PCT)))
+                            .height(12.0)
+                            .bg(hex("#38bdf8"))
+                            .inset(Some(px(4.0)), None, None, Some(pct(5.0)))
+                            .hit_mode(crate::HitMode::DropTarget)
+                            .hover(|s| s.bg(hex("#1e293b")).cursor(CursorIcon::Grabbing))
+                            .active(|s| s.opacity(0.75))
+                            .drag_over(|s| s.border(2.0, hex("#38bdf8"))),
+                    )
+                    .child(
+                        path(120.0, 120.0)
+                            .fill(hex("#0f172a"))
+                            .stroke_styled(
+                                crate::StrokeStyle {
+                                    width: NonNegF64::try_new(3.0).unwrap(),
+                                    cap: crate::StrokeCap::Round,
+                                    join: crate::StrokeJoin::Miter,
+                                    miter_limit: FiniteF64::try_new(4.0).unwrap(),
+                                },
+                                hex("#38bdf8"),
+                            )
+                            .arc(60.0, 60.0, 42.0, -1.5, host.field(ParityHostTelemetry::ARC_END), 6.0),
+                    ),
+            )
+            .into_provider_surface();
+
+        let (_, bytes) = crate::wire::encode_surface(surface.document()).expect("encode_surface");
+        let actual_hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let expected_parity_hex =
+            "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e30920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e31920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c3c0c29090c092009798a26e32920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920090920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
+        assert_eq!(actual_hex, expected_parity_hex);
+
+        let defaults_doc = Ui::surface("ygg.dash", "defaults", 1, "Defaults")
+            .command("dismiss", crate::EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(
+                col()
+                    .child(box_().child(grid().child(text("hello"))))
+                    .child(overlay(crate::Anchor::Viewport, "dismiss").child(text("modal"))),
+            )
+            .build();
+        let Node::Box(ref root) = defaults_doc.root else { panic!("root box") };
+        assert_eq!(root.common.id, "n0");
+        let Node::Box(ref bx) = root.children[0] else { panic!("box") };
+        assert_eq!(bx.common.id, "n1");
+        assert_eq!(bx.style.display, crate::Display::Flex);
+        assert_eq!(bx.style.direction, crate::Direction::Column);
+        assert_eq!(bx.style.align_content, crate::ContentAlign::Auto);
+        assert_eq!((bx.style.grid_column_span.get(), bx.style.grid_row_span.get()), (1, 1));
+        let Node::Box(ref gr) = bx.children[0] else { panic!("grid") };
+        assert_eq!(gr.common.id, "n2");
+        assert_eq!(gr.style.display, crate::Display::Grid);
+        assert_eq!(gr.style.direction, crate::Direction::Row);
+        assert_eq!(gr.style.align_content, crate::ContentAlign::Auto);
+        assert_eq!((gr.style.grid_column_span.get(), gr.style.grid_row_span.get()), (1, 1));
+        let Node::Text(ref tx) = gr.children[0] else { panic!("text") };
+        assert_eq!(tx.common.id, "n3");
+        assert!(tx.wrap);
+        let Node::Overlay(ref ov) = root.children[1] else { panic!("overlay") };
+        assert_eq!(ov.common.id, "n4");
+        assert!(ov.modal);
+        let Node::Text(ref ov_tx) = ov.children[0] else { panic!("ov text") };
+        assert_eq!(ov_tx.common.id, "n5");
     }
 }

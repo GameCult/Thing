@@ -441,7 +441,7 @@ function buildBox(
     overflow: { kind: props.overflow ?? "Visible" },
     alignItems: { kind: props.alignItems ?? "Stretch" },
     alignSelf: { kind: props.alignSelf ?? "Auto" },
-    alignContent: { kind: props.alignContent ?? "Start" },
+    alignContent: { kind: props.alignContent ?? "Auto" },
     justifyContent: { kind: props.justifyContent ?? "Start" },
     grow: assertNonNegF64(props.grow ?? 0.0),
     shrink: assertNonNegF64(props.shrink ?? 1.0),
@@ -500,32 +500,35 @@ function resolveShortcutKey(key: ShortcutKey | string): ShortcutKey {
   return { kind: "Char", ch: assertCharKey(key) };
 }
 
-function resolveAutoIdsPostOrder(node: Node, nextId: () => string): Node {
+function resolveAutoIdsPreOrder(node: Node, nextId: () => string): Node {
+  const resolveCommon = (common: NodeCommon): NodeCommon =>
+    common.id === AUTO_ID ? { ...common, id: nextId() } : common;
+
   switch (node.kind) {
     case "Box": {
-      const children = node.children.map((c) => resolveAutoIdsPostOrder(c, nextId));
-      const common = node.common.id === AUTO_ID ? { ...node.common, id: nextId() } : node.common;
+      const common = resolveCommon(node.common);
+      const children = node.children.map((c) => resolveAutoIdsPreOrder(c, nextId));
       return { ...node, common, children };
     }
     case "Button": {
-      const content = node.content.map((c) => resolveAutoIdsPostOrder(c, nextId));
-      const common = node.common.id === AUTO_ID ? { ...node.common, id: nextId() } : node.common;
+      const common = resolveCommon(node.common);
+      const content = node.content.map((c) => resolveAutoIdsPreOrder(c, nextId));
       return { ...node, common, content };
     }
     case "Repeat": {
-      const template = resolveAutoIdsPostOrder(node.template, nextId);
-      const common = node.common.id === AUTO_ID ? { ...node.common, id: nextId() } : node.common;
+      const common = resolveCommon(node.common);
+      const template = resolveAutoIdsPreOrder(node.template, nextId);
       return { ...node, common, template };
     }
     case "Overlay": {
-      const children = node.children.map((c) => resolveAutoIdsPostOrder(c, nextId));
-      const common = node.common.id === AUTO_ID ? { ...node.common, id: nextId() } : node.common;
+      const common = resolveCommon(node.common);
+      const children = node.children.map((c) => resolveAutoIdsPreOrder(c, nextId));
       return { ...node, common, children };
     }
     case "Slot":
       return node;
     default: {
-      const common = node.common.id === AUTO_ID ? { ...node.common, id: nextId() } : node.common;
+      const common = resolveCommon(node.common);
       return { ...node, common };
     }
   }
@@ -549,7 +552,7 @@ export const ui = {
 
   surface(input: SurfaceInput): SurfaceDocument {
     let counter = 0;
-    const root = resolveAutoIdsPostOrder(input.root, () => `n${counter++}`);
+    const root = resolveAutoIdsPreOrder(input.root, () => `n${counter++}`);
     const commands: CommandDecl[] = (input.commands ?? []).map((cmd) =>
       typeof cmd === "string"
         ? { id: cmd, payloadSchema: EMPTY_PAYLOAD_SCHEMA, captures: [], confirm: null }
@@ -589,7 +592,7 @@ export const ui = {
       name: input.name,
       version: input.version,
       params: input.params,
-      body: resolveAutoIdsPostOrder(input.body, () => `n${counter++}`),
+      body: resolveAutoIdsPreOrder(input.body, () => `n${counter++}`),
     };
   },
 
@@ -631,7 +634,7 @@ export const ui = {
   col: makeContainer("Flex", "Column"),
   row: makeContainer("Flex", "Row"),
   grid: makeContainer("Grid", "Row"),
-  box: makeContainer("Block", "Column"),
+  box: makeContainer("Flex", "Column"),
 
   text(content: ValStringInput, opts: TextInput = {}): Node {
     return {
@@ -639,7 +642,7 @@ export const ui = {
       common: buildCommon(opts),
       content: toValString(content),
       styleToken: opts.styleToken ?? "body",
-      wrap: opts.wrap ?? false,
+      wrap: opts.wrap ?? true,
       maxLines: opts.maxLines ?? null,
       selectable: opts.selectable ?? false,
       axes: opts.axes ?? [],

@@ -187,11 +187,13 @@ fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
 fn find_card_box<'a>(node: &'a Node, card_title: &str) -> Option<&'a Node> {
     match node {
         Node::Box(b) => {
-            if b.style.grid_column_span.get() > 0
-                && b.style.grid_row_span.get() > 0
-                && contains_literal(node, card_title)
+            if b.style.display == thing_contract::Display::Grid
+                && b.style.grid_columns.len() == 5
             {
-                return Some(node);
+                return b
+                    .children
+                    .iter()
+                    .find(|c| contains_literal(c, card_title));
             }
             b.children
                 .iter()

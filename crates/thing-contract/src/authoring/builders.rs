@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super::{
     IntoColorVal, IntoCommandRef, IntoCornerRadii, IntoDimensionVal, IntoEdges, IntoFillPaint,
     IntoOptionList, IntoStaticCornerRadii, IntoStaticFillPaint, IntoValBool, IntoValF64,
@@ -17,9 +15,9 @@ use crate::{
     StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode, UseNode,
 };
 
-static NEXT_NODE_ID: AtomicU64 = AtomicU64::new(1);
+pub(crate) const AUTO_ID: &str = "__thing_auto_id__";
 
-fn next_id() -> String { format!("__n{}", NEXT_NODE_ID.fetch_add(1, Ordering::Relaxed)) }
+fn next_id() -> String { AUTO_ID.to_owned() }
 fn fin(v: f64) -> FiniteF64 { FiniteF64::try_new(v).expect("expected finite f64") }
 fn nn(v: f64) -> NonNegF64 { NonNegF64::try_new(v).expect("expected non-negative finite f64") }
 
@@ -57,7 +55,7 @@ fn default_box_style(display: Display, direction: Direction) -> BoxStyle {
         grow: nn(0.0), shrink: nn(1.0), basis: auto(),
         grid_columns: Vec::new(), grid_rows: Vec::new(),
         grid_auto_flow: GridAutoFlow::Row, grid_auto_rows: auto(), grid_auto_fill_min: auto(),
-        grid_column_span: Count::try_new(0).expect("0"), grid_row_span: Count::try_new(0).expect("0"),
+        grid_column_span: Count::try_new(1).expect("1"), grid_row_span: Count::try_new(1).expect("1"),
     }
 }
 
@@ -147,7 +145,7 @@ pub struct BoxBuilder {
 
 pub fn col() -> BoxBuilder { BoxBuilder::new(Display::Flex, Direction::Column) }
 pub fn row() -> BoxBuilder { BoxBuilder::new(Display::Flex, Direction::Row) }
-pub fn grid() -> BoxBuilder { BoxBuilder::new(Display::Grid, Direction::Column) }
+pub fn grid() -> BoxBuilder { BoxBuilder::new(Display::Grid, Direction::Row) }
 pub fn box_() -> BoxBuilder { BoxBuilder::new(Display::Flex, Direction::Column) }
 
 impl BoxBuilder {
@@ -440,7 +438,7 @@ impl From<RepeatBuilder> for Node {
 
 pub struct OverlayBuilder { common: NodeCommon, anchor: Anchor, modal: bool, dismiss: crate::CommandRef, children: Vec<Node> }
 pub fn overlay(anchor: Anchor, dismiss: impl IntoCommandRef) -> OverlayBuilder {
-    OverlayBuilder { common: default_common(), anchor, modal: false, dismiss: dismiss.into_command_ref(), children: Vec::new() }
+    OverlayBuilder { common: default_common(), anchor, modal: true, dismiss: dismiss.into_command_ref(), children: Vec::new() }
 }
 impl OverlayBuilder {
     pub fn modal(mut self, modal: bool) -> Self { self.modal = modal; self }

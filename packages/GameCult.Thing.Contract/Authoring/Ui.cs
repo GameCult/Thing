@@ -141,11 +141,16 @@ namespace GameCult.Thing.Contract.Authoring
         public string ResolveId(string? explicitId) => explicitId ?? $"n{_nextId++}";
     }
 
+    internal interface INodeBuilder
+    {
+        Node Build();
+    }
+
     /// <summary>Scoped tree builder for Thing 3 containers, leaves, commands, and shortcuts.</summary>
     public sealed class UiScope
     {
         private readonly AuthoringContext _ctx;
-        internal List<NodeBuilder> Children { get; } = new();
+        internal List<INodeBuilder> Children { get; } = new();
 
         internal UiScope(AuthoringContext ctx)
         {
@@ -189,12 +194,12 @@ namespace GameCult.Thing.Contract.Authoring
             AddContainer(Display.Grid, Direction.Row, children, id);
 
         public NodeBuilder Box(Action<UiScope>? children = null, string? id = null) =>
-            AddContainer(Display.Block, Direction.Column, children, id);
+            AddContainer(Display.Flex, Direction.Column, children, id);
 
         public NodeBuilder Text(
             ValString content,
             string styleToken = "body",
-            bool wrap = false,
+            bool wrap = true,
             int? maxLines = null,
             bool selectable = false,
             string? id = null)
@@ -228,9 +233,10 @@ namespace GameCult.Thing.Contract.Authoring
             string? id = null)
         {
             if (content is null) throw new ArgumentNullException(nameof(content));
+            var resolvedId = _ctx.ResolveId(id);
             var childScope = new UiScope(_ctx);
             content(childScope);
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Button)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Button)
             {
                 ChildBuilders = childScope.Children,
                 CommandPrimary = onActivate ?? throw new ArgumentNullException(nameof(onActivate)),
@@ -336,6 +342,7 @@ namespace GameCult.Thing.Contract.Authoring
             string? id = null)
         {
             if (template is null) throw new ArgumentNullException(nameof(template));
+            var resolvedId = _ctx.ResolveId(id);
             var tmplScope = new UiScope(_ctx);
             template(tmplScope);
             if (tmplScope.Children.Count != 1)
@@ -344,7 +351,7 @@ namespace GameCult.Thing.Contract.Authoring
                     $"Repeat template must author exactly one node (found {tmplScope.Children.Count}).");
             }
 
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Repeat)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Repeat)
             {
                 Collection = collection ?? throw new ArgumentNullException(nameof(collection)),
                 KeyMember = keyMember ?? throw new ArgumentNullException(nameof(keyMember)),
@@ -380,9 +387,10 @@ namespace GameCult.Thing.Contract.Authoring
             string? id = null)
         {
             if (children is null) throw new ArgumentNullException(nameof(children));
+            var resolvedId = _ctx.ResolveId(id);
             var childScope = new UiScope(_ctx);
             children(childScope);
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Overlay)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Overlay)
             {
                 AnchorVal = anchor ?? throw new ArgumentNullException(nameof(anchor)),
                 CommandPrimary = dismiss ?? throw new ArgumentNullException(nameof(dismiss)),
@@ -465,9 +473,10 @@ namespace GameCult.Thing.Contract.Authoring
 
         private NodeBuilder AddContainer(Display display, Direction direction, Action<UiScope>? children, string? id)
         {
+            var resolvedId = _ctx.ResolveId(id);
             var childScope = new UiScope(_ctx);
             children?.Invoke(childScope);
-            var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.Box)
+            var builder = new NodeBuilder(resolvedId, NodeKind.Box)
             {
                 BoxDisplay = display,
                 BoxDirection = direction,
@@ -484,10 +493,10 @@ namespace GameCult.Thing.Contract.Authoring
     }
 
     /// <summary>Fluent builder for Thing 3 node layout, paint, reactive slots, and 0ms interaction states.</summary>
-    public class NodeBuilder
+    public class NodeBuilder : INodeBuilder
     {
-        private protected readonly string Id;
-        private protected readonly NodeKind Kind;
+        private readonly string Id;
+        private readonly NodeKind Kind;
 
         private ValBool _visible = true;
         private ValOpacity _opacity = 1.0;
@@ -516,7 +525,7 @@ namespace GameCult.Thing.Contract.Authoring
         private Overflow _overflow = GameCult.Thing.Contract.Overflow.Visible;
         private ItemAlign _alignItems = ItemAlign.Stretch;
         private ItemAlign _alignSelf = ItemAlign.Auto;
-        private ContentAlign _alignContent = ContentAlign.Start;
+        private ContentAlign _alignContent = ContentAlign.Auto;
         private ContentAlign _justifyContent = ContentAlign.Start;
         private double _grow;
         private double _shrink = 1.0;
@@ -534,12 +543,12 @@ namespace GameCult.Thing.Contract.Authoring
         private FillPaint? _bg;
         private Border? _border;
         private CornerRadii _radii = new(0.0, 0.0, 0.0, 0.0);
-        private protected DropShadow? ShadowVal;
-        private protected CommandRef? PointerCmd;
-        private protected CommandRef? WheelCmd;
+        internal DropShadow? ShadowVal;
+        internal CommandRef? PointerCmd;
+        internal CommandRef? WheelCmd;
 
         // Node-specific payloads
-        internal List<NodeBuilder> ChildBuilders = new();
+        internal List<INodeBuilder> ChildBuilders = new();
         internal ValString TextContent = "";
         internal ValString TextSecondary = "";
         internal string TextStyleToken = "body";
@@ -678,13 +687,15 @@ namespace GameCult.Thing.Contract.Authoring
             return b.Build();
         }
 
-        private protected NodeCommon BuildCommon()
+        internal NodeCommon BuildCommon()
         {
             InteractionStyles? states = _hover is null && _active is null && _focus is null && _disabled is null && _dragOver is null
                 ? null
                 : new InteractionStyles(_hover, _active, _focus, _disabled, _dragOver);
             return new NodeCommon(Id, _visible, _opacity, _a11yLabel, _tooltip, _hitMode, _cursor, states);
         }
+
+        Node INodeBuilder.Build() => Build();
 
         internal virtual Node Build()
         {
@@ -734,8 +745,9 @@ namespace GameCult.Thing.Contract.Authoring
     }
 
     /// <summary>Fluent builder for Thing 3 vector <see cref="PathNode"/>.</summary>
-    public sealed class PathBuilder : NodeBuilder
+    public sealed class PathBuilder : INodeBuilder
     {
+        private readonly NodeBuilder _inner;
         private readonly double _width;
         private readonly double _height;
         private readonly List<PathOp> _ops = new();
@@ -744,8 +756,9 @@ namespace GameCult.Thing.Contract.Authoring
         private StrokeStyle? _stroke;
         private FillPaint? _strokePaint;
 
-        internal PathBuilder(string id, double width, double height) : base(id, NodeKind.Path)
+        internal PathBuilder(string id, double width, double height)
         {
+            _inner = new NodeBuilder(id, NodeKind.Path);
             _width = width;
             _height = height;
         }
@@ -788,24 +801,27 @@ namespace GameCult.Thing.Contract.Authoring
 
         public PathBuilder CacheKey(long? cacheKey) { _cacheKey = cacheKey; return this; }
 
-        public new PathBuilder Visible(ValBool visible) { base.Visible(visible); return this; }
-        public new PathBuilder Opacity(ValOpacity opacity) { base.Opacity(opacity); return this; }
-        public new PathBuilder A11yLabel(ValString label) { base.A11yLabel(label); return this; }
-        public new PathBuilder Tooltip(ValString tooltip) { base.Tooltip(tooltip); return this; }
-        public new PathBuilder HitMode(HitMode hitMode) { base.HitMode(hitMode); return this; }
-        public new PathBuilder Cursor(CursorIcon cursor) { base.Cursor(cursor); return this; }
-        public new PathBuilder Shadow(ValFiniteF64 offsetX, ValFiniteF64 offsetY, ValFiniteF64 blurPx, ColorVal color) { base.Shadow(offsetX, offsetY, blurPx, color); return this; }
-        public new PathBuilder OnPointer(CommandRef command) { base.OnPointer(command); return this; }
-        public new PathBuilder OnWheel(CommandRef command) { base.OnWheel(command); return this; }
-        public new PathBuilder Hover(Action<StyleOverrideBuilder> configure) { base.Hover(configure); return this; }
-        public new PathBuilder Active(Action<StyleOverrideBuilder> configure) { base.Active(configure); return this; }
-        public new PathBuilder Focus(Action<StyleOverrideBuilder> configure) { base.Focus(configure); return this; }
-        public new PathBuilder Disabled(Action<StyleOverrideBuilder> configure) { base.Disabled(configure); return this; }
-        public new PathBuilder DragOver(Action<StyleOverrideBuilder> configure) { base.DragOver(configure); return this; }
+        public PathBuilder Visible(ValBool visible) { _inner.Visible(visible); return this; }
+        public PathBuilder Opacity(ValOpacity opacity) { _inner.Opacity(opacity); return this; }
+        public PathBuilder A11yLabel(ValString label) { _inner.A11yLabel(label); return this; }
+        public PathBuilder Tooltip(ValString tooltip) { _inner.Tooltip(tooltip); return this; }
+        public PathBuilder HitMode(HitMode hitMode) { _inner.HitMode(hitMode); return this; }
+        public PathBuilder Cursor(CursorIcon cursor) { _inner.Cursor(cursor); return this; }
+        public PathBuilder Shadow(ValFiniteF64 offsetX, ValFiniteF64 offsetY, ValFiniteF64 blurPx, ColorVal color) { _inner.Shadow(offsetX, offsetY, blurPx, color); return this; }
+        public PathBuilder Shadow(DropShadow shadow) { _inner.Shadow(shadow); return this; }
+        public PathBuilder OnPointer(CommandRef command) { _inner.OnPointer(command); return this; }
+        public PathBuilder OnWheel(CommandRef command) { _inner.OnWheel(command); return this; }
+        public PathBuilder Hover(Action<StyleOverrideBuilder> configure) { _inner.Hover(configure); return this; }
+        public PathBuilder Active(Action<StyleOverrideBuilder> configure) { _inner.Active(configure); return this; }
+        public PathBuilder Focus(Action<StyleOverrideBuilder> configure) { _inner.Focus(configure); return this; }
+        public PathBuilder Disabled(Action<StyleOverrideBuilder> configure) { _inner.Disabled(configure); return this; }
+        public PathBuilder DragOver(Action<StyleOverrideBuilder> configure) { _inner.DragOver(configure); return this; }
 
-        internal override Node Build() =>
+        Node INodeBuilder.Build() => Build();
+
+        internal Node Build() =>
             new PathNode(
-                BuildCommon(),
+                _inner.BuildCommon(),
                 _width,
                 _height,
                 _ops.ToImmutableArray(),
@@ -813,9 +829,9 @@ namespace GameCult.Thing.Contract.Authoring
                 _fill,
                 _stroke,
                 _strokePaint,
-                ShadowVal,
-                PointerCmd,
-                WheelCmd);
+                _inner.ShadowVal,
+                _inner.PointerCmd,
+                _inner.WheelCmd);
     }
 
     /// <summary>Fluent builder for strictly static 0ms <see cref="StyleOverride"/> overrides.</summary>

@@ -236,8 +236,66 @@ public sealed class AuthoringTests
         var bytes = surface.EncodePayload();
         var hex = Convert.ToHexString(bytes).ToLowerInvariant();
         const string expectedParityHex =
-            "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920190920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e30920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c2c0c29090c092009798a26e31920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92029092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920190920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e32920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
+            "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e30920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e31920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c3c0c29090c092009798a26e32920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920090920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
         Assert.That(hex, Is.EqualTo(expectedParityHex));
+    }
+
+    [Test]
+    public void AuthoringDefaultsAndPathBuilderChainingMatchCrossLanguageSpec()
+    {
+        var surface = Ui.Surface("ygg.dash", "defaults", 1, "Defaults", ui =>
+        {
+            ui.Command("dismiss");
+            ui.Col(c =>
+            {
+                c.Box(b =>
+                {
+                    b.Grid(g =>
+                    {
+                        g.Text("hello");
+                    });
+                });
+                c.Overlay(Anchor.Viewport, "dismiss", o => o.Text("modal"));
+                c.Path(40, 40, p => p
+                    .Shadow(new DropShadow(1.0, 2.0, 3.0, Rgba.Hex("#000000")))
+                    .Visible(true)
+                    .Fill(Rgba.Hex("#38bdf8"))
+                    .Tooltip("tip")
+                    .Circle(20, 20, 10)
+                    .Cursor(CursorIcon.Pointer));
+            });
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        Assert.That(root.Common.Id, Is.EqualTo("n0"));
+        var box = (BoxNode)root.Children[0];
+        Assert.That(box.Common.Id, Is.EqualTo("n1"));
+        Assert.That(box.Style.Display, Is.EqualTo(Display.Flex));
+        Assert.That(box.Style.Direction, Is.EqualTo(Direction.Column));
+        Assert.That(box.Style.AlignContent, Is.EqualTo(ContentAlign.Auto));
+        Assert.That((box.Style.GridColumnSpan, box.Style.GridRowSpan), Is.EqualTo((1, 1)));
+
+        var grid = (BoxNode)box.Children[0];
+        Assert.That(grid.Common.Id, Is.EqualTo("n2"));
+        Assert.That(grid.Style.Display, Is.EqualTo(Display.Grid));
+        Assert.That(grid.Style.Direction, Is.EqualTo(Direction.Row));
+        Assert.That(grid.Style.AlignContent, Is.EqualTo(ContentAlign.Auto));
+        Assert.That((grid.Style.GridColumnSpan, grid.Style.GridRowSpan), Is.EqualTo((1, 1)));
+
+        var text = (TextNode)grid.Children[0];
+        Assert.That(text.Common.Id, Is.EqualTo("n3"));
+        Assert.That(text.Wrap, Is.True);
+
+        var overlay = (OverlayNode)root.Children[1];
+        Assert.That(overlay.Common.Id, Is.EqualTo("n4"));
+        Assert.That(overlay.Modal, Is.True);
+        Assert.That(((TextNode)overlay.Children[0]).Common.Id, Is.EqualTo("n5"));
+
+        var path = (PathNode)root.Children[2];
+        Assert.That(path.Common.Id, Is.EqualTo("n6"));
+        Assert.That(path.Common.Cursor, Is.EqualTo(CursorIcon.Pointer));
+        Assert.That(path.Shadow, Is.Not.Null);
+        Assert.That(path.Fill, Is.Not.Null);
     }
 
     [Test]
@@ -462,6 +520,64 @@ public sealed class AuthoringTests
         Assert.That(decodedResult.InvocationId, Is.EqualTo("inv-good"));
 
         await goodClient.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderDeniesForeignOrUnpublishedSurfaceAndNormalizesPrefixWithoutTrailingSlash()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+        var surface = Ui.Surface("ygg.dash", "host", 1, "Host", ui =>
+        {
+            ui.Command("ping");
+            ui.Col(c => c.Text(host.Bind(x => x.StatusLabel)));
+        });
+
+        var provider = new ThingProvider("ygg.dash", "Yggdrasil")
+            .AddSurface(surface)
+            .AddState(host, new HostTelemetry { CpuPct = 10, BarHex = "#38bdf8", StatusLabel = "ok", ArcEnd = 0, TopPx = 0 })
+            .OnCommand(inv => CommandResult.Completed(inv, 1, surface.Version, true, null));
+
+        var port = AllocateLoopbackPort();
+        // Prefix WITHOUT trailing '/' must normalize automatically rather than throwing.
+        var prefixNoSlash = $"http://127.0.0.1:{port}/ws";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync(prefixNoSlash, cts.Token);
+
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 5; i++)
+        {
+            await ReceiveBinaryAsync(client, cts.Token);
+        }
+
+        var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
+        var foreignInv = new CommandInvocation(
+            "inv-foreign", "thing:surface:other.host", surface.Version, "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+        var unpubInv = new CommandInvocation(
+            "inv-unpub", "thing:surface:ygg.dash.unpublished", surface.Version, "ping",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+
+        foreach (var inv in new[] { foreignInv, unpubInv })
+        {
+            await client.SendAsync(
+                new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
+                    "ygg.dash",
+                    CultDocumentMessagePackSerialization.SerializeUntyped(inv, typeof(CommandInvocation), invReg)))),
+                WebSocketMessageType.Binary, true, cts.Token);
+
+            var reply = (AdmitContractWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+            var decodedResult = (CommandResult)CultDocumentMessagePackSerialization.DeserializeUntyped(
+                typeof(CommandResult), reply.Payload.ToArray(), invReg);
+            Assert.That(decodedResult.InvocationId, Is.EqualTo(inv.InvocationId));
+            Assert.That(decodedResult.Outcome, Is.InstanceOf<DeniedOutcome>());
+        }
+
+        await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
         cts.Cancel();
         await serverTask;
     }

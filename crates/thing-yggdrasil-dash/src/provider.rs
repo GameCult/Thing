@@ -678,11 +678,14 @@ mod tests {
     fn find_card_button_cmd(node: &Node, card_title: &str, wanted_label: &str) -> Option<String> {
         match node {
             Node::Box(b) => {
-                if b.style.grid_column_span.get() > 0
-                    && b.style.grid_row_span.get() > 0
-                    && contains_literal(node, card_title)
+                if b.style.display == thing_contract::Display::Grid
+                    && b.style.grid_columns.len() == 5
                 {
-                    return find_button_cmd(node, wanted_label);
+                    return b
+                        .children
+                        .iter()
+                        .find(|c| contains_literal(c, card_title))
+                        .and_then(|card| find_button_cmd(card, wanted_label));
                 }
                 b.children
                     .iter()

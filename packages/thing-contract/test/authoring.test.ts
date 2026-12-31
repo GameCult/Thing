@@ -205,8 +205,65 @@ test("cross-runtime authoring parity: TS surface matches C# encoded bytes identi
 
   const actualHex = Buffer.from(documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, surface))).toString("hex");
   const expectedCSharpHex =
-    "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920190920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e30920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c2c0c29090c092009798a26e31920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92029092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920190920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e32920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
+    "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e30920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e31920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c3c0c29090c092009798a26e32920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920090920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
   assert.equal(actualHex, expectedCSharpHex);
+});
+
+test("cross-language authoring defaults and deterministic pre-order IDs match Rust and C#", () => {
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "defaults",
+    version: 1,
+    title: "Defaults",
+    commands: ["dismiss"],
+    root: ui.col([
+      ui.box([ui.grid([ui.text("hello")])]),
+      ui.overlay({ anchor: { kind: "Viewport" }, dismiss: "dismiss", children: [ui.text("modal")] }),
+    ]),
+  });
+
+  assert.equal(surface.root.kind, "Box");
+  if (surface.root.kind === "Box") {
+    assert.equal(surface.root.common.id, "n0");
+    const box = surface.root.children[0];
+    assert.equal(box.kind, "Box");
+    if (box.kind === "Box") {
+      assert.equal(box.common.id, "n1");
+      assert.equal(box.style.display.kind, "Flex");
+      assert.equal(box.style.direction.kind, "Column");
+      assert.equal(box.style.alignContent.kind, "Auto");
+      assert.equal(box.style.gridColumnSpan, 1);
+      assert.equal(box.style.gridRowSpan, 1);
+
+      const grid = box.children[0];
+      assert.equal(grid.kind, "Box");
+      if (grid.kind === "Box") {
+        assert.equal(grid.common.id, "n2");
+        assert.equal(grid.style.display.kind, "Grid");
+        assert.equal(grid.style.direction.kind, "Row");
+        assert.equal(grid.style.alignContent.kind, "Auto");
+        assert.equal(grid.style.gridColumnSpan, 1);
+        assert.equal(grid.style.gridRowSpan, 1);
+
+        const text = grid.children[0];
+        assert.equal(text.kind, "Text");
+        if (text.kind === "Text") {
+          assert.equal(text.common.id, "n3");
+          assert.equal(text.wrap, true);
+        }
+      }
+    }
+
+    const overlay = surface.root.children[1];
+    assert.equal(overlay.kind, "Overlay");
+    if (overlay.kind === "Overlay") {
+      assert.equal(overlay.common.id, "n4");
+      assert.equal(overlay.modal, true);
+      if (overlay.children[0].kind === "Text") {
+        assert.equal(overlay.children[0].common.id, "n5");
+      }
+    }
+  }
 });
 
 test("serveWidget loopback WebSocket serves once, byte-diffs emit, and routes 0x10 commands", async () => {
@@ -618,12 +675,12 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
       assert.equal(secondKeyFrame.recordKey, "host:secondary");
     }
 
-    // Mismatched providerId on 0x10 is ignored; valid providerId is dispatched
-    const mkInv = (id: string): Uint8Array =>
+    // Mismatched providerId, non-0x10 binary frame, and text frame each close with 1002
+    const mkInv = (id: string, surfaceKey = "thing:surface:ygg.dash.host"): Uint8Array =>
       documentPayloadBytes(
         encodeDocumentPayload(commandInvocationDocument, {
           invocationId: id,
-          surfaceKey: "thing:surface:ygg.dash.host",
+          surfaceKey,
           surfaceVersion: 1,
           command: "ping",
           payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
@@ -635,7 +692,63 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
           items: [],
         }),
       );
-    goodWs.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "evil.other", payload: mkInv("inv-evil") }));
+
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [
+        buildMaskedClientWsFrame(
+          0x82,
+          encodeWsFrame({ kind: "CommandInvocation", providerId: "evil.other", payload: mkInv("inv-evil") }),
+        ),
+      ]),
+      1002,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [
+        buildMaskedClientWsFrame(
+          0x82,
+          encodeWsFrame({ kind: "MountSurface", providerId: "ygg.dash", surfaceKey: "thing:surface:ygg.dash.host" }),
+        ),
+      ]),
+      1002,
+    );
+    assert.equal(
+      await rawWsConnectExpectCloseCode(server.port, "/ws", [
+        buildMaskedClientWsFrame(0x81, Buffer.from("hello text frame", "utf8")),
+      ]),
+      1002,
+    );
+
+    // Foreign or unpublished surface_key on 0x10 is denied with CommandResult.Denied
+    goodWs.send(
+      encodeWsFrame({
+        kind: "CommandInvocation",
+        providerId: "ygg.dash",
+        payload: mkInv("inv-foreign-surface", "thing:surface:other.host"),
+      }),
+    );
+    const foreignReply = await nextGood();
+    assert.equal(foreignReply.kind, "AdmitContract");
+    if (foreignReply.kind === "AdmitContract") {
+      const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(foreignReply.payload));
+      assert.equal(res.invocationId, "inv-foreign-surface");
+      assert.equal(res.outcome.kind, "Denied");
+    }
+
+    goodWs.send(
+      encodeWsFrame({
+        kind: "CommandInvocation",
+        providerId: "ygg.dash",
+        payload: mkInv("inv-unpublished-surface", "thing:surface:ygg.dash.unpublished"),
+      }),
+    );
+    const unpubReply = await nextGood();
+    assert.equal(unpubReply.kind, "AdmitContract");
+    if (unpubReply.kind === "AdmitContract") {
+      const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(unpubReply.payload));
+      assert.equal(res.invocationId, "inv-unpublished-surface");
+      assert.equal(res.outcome.kind, "Denied");
+    }
+
     goodWs.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "ygg.dash", payload: mkInv("inv-good") }));
 
     const reply = await nextGood();
@@ -643,6 +756,7 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
     if (reply.kind === "AdmitContract") {
       const res = decodeDocumentPayload(commandResultDocument, documentPayloadFromBytes(reply.payload));
       assert.equal(res.invocationId, "inv-good");
+      assert.equal(res.outcome.kind, "Completed");
     }
 
     // Wait briefly to ensure rejected poll.tick fired cleanly without crashing
@@ -651,5 +765,107 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
     goodWs.close();
   } finally {
     await server.close();
+  }
+});
+
+function rawHttpUpgradeStatus(port: number, headers: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const s = net.connect(port, "127.0.0.1");
+    const key = crypto.randomBytes(16).toString("base64");
+    s.on("connect", () => {
+      s.write(
+        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n`,
+      );
+    });
+    s.once("data", (d) => {
+      s.destroy();
+      resolve(d.toString("utf8").split("\r\n")[0]);
+    });
+    s.on("error", reject);
+  });
+}
+
+test("serveWidget hardens maxClients (503), Origin CSWSH (403), and default poll error logging", async () => {
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "hardened",
+    version: 1,
+    title: "Hardened",
+    root: ui.col([ui.text("ok")]),
+  });
+
+  const loggedErrors: unknown[] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    loggedErrors.push(args);
+  };
+
+  const server = await serveWidget({
+    providerId: "ygg.dash",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 2,
+    surface,
+    poll: {
+      intervalMs: 15,
+      tick: () => {
+        throw new Error("unhandled-poll-err");
+      },
+    },
+  });
+
+  const customOriginServer = await serveWidget({
+    providerId: "ygg.dash",
+    bind: { host: "127.0.0.1", port: 0 },
+    allowedOrigins: ["https://trusted.example"],
+    surface,
+  });
+
+  const capServer = await serveWidget({
+    providerId: "ygg.dash",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 2,
+    surface,
+  });
+
+  let ws1: WebSocket | null = null;
+  let ws2: WebSocket | null = null;
+  try {
+    // 1. CSWSH Origin checks on default server
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: https://evil.example\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: null\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://localhost:5173\r\n"), /101 Switching Protocols/);
+    assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
+
+    // 2. allowedOrigins override checks
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: http://localhost:5173\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: https://trusted.example\r\n"), /101 Switching Protocols/);
+
+    // 3. maxClients cap (2) -> 3rd client rejected with 503 Service Unavailable
+    ws1 = new WebSocket(capServer.url);
+    ws2 = new WebSocket(capServer.url);
+    const open1 = ws1;
+    const open2 = ws2;
+    await Promise.all([
+      new Promise<void>((res, rej) => {
+        open1.addEventListener("open", () => res(), { once: true });
+        open1.addEventListener("error", rej, { once: true });
+      }),
+      new Promise<void>((res, rej) => {
+        open2.addEventListener("open", () => res(), { once: true });
+        open2.addEventListener("error", rej, { once: true });
+      }),
+    ]);
+    assert.match(await rawHttpUpgradeStatus(capServer.port, ""), /503 Service Unavailable/);
+
+    // 4. Default poll error logging when onPollError is omitted
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(loggedErrors.length >= 1);
+  } finally {
+    console.error = origConsoleError;
+    ws1?.close();
+    ws2?.close();
+    await server.close();
+    await customOriginServer.close();
+    await capServer.close();
   }
 });
