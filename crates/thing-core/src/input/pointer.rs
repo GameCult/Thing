@@ -3,7 +3,7 @@
 //! event reaches and nothing about what a command does: every commit ends in `Commands::activate`.
 
 use thing_contract::{
-    BoolValue, ChoiceValue, CommandRef, InputValue, KeyModifiers, Node, NumberValue,
+    BoolValue, ChoiceValue, CommandRef, HitMode, InputValue, KeyModifiers, Node, NumberValue,
     PointerEventPayload, PointerPhase, SliderNode,
 };
 
@@ -15,7 +15,7 @@ use super::focus::Focus;
 use super::hit::{self, Control, DownHit, HostHints, Reach, Target, placed_rect, reach, resolve_down_hit, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
-use crate::bind::{Bound, BoundTree, Field};
+use crate::bind::{Bound, BoundTree, Field, common};
 use crate::command::{
     Activation, ActivationKind, Commands, QueuedCancel, compute_local_coords, fin, node_on_pointer, node_on_wheel,
     sanitize_surface_coords,
@@ -127,14 +127,25 @@ impl Pointer {
     }
 }
 
+pub const TOOLTIP_DELAY_MS: u64 = 450;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TooltipState {
+    pub(crate) node: String,
+    pub(crate) hover_since: Timestamp,
+}
+
 /// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer`, `Focus`,
-/// and any open core-owned `SessionOverlay`.
+/// ephemeral hover/drag-over/tooltip state, and any open core-owned `SessionOverlay`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Input {
     pointer: Pointer,
     pointer_at: Option<(f32, f32)>,
     focus: Focus,
     session: Option<SessionOverlay>,
+    hovered: Vec<String>,
+    drag_over: Vec<String>,
+    tooltip: Option<TooltipState>,
 }
 
 /// Snap `raw` to `slider.step` from `slider.min`, held in `[min, max]`.
@@ -182,6 +193,63 @@ impl Input {
         self.pointer_at
     }
 
+    pub(crate) fn hovered_nodes(&self) -> &[String] {
+        &self.hovered
+    }
+
+    pub(crate) fn drag_over_nodes(&self) -> &[String] {
+        &self.drag_over
+    }
+
+    pub(crate) fn pressed_node(&self) -> Option<&str> {
+        match self.pointer.press.as_ref()? {
+            Press::Target(t) => Some(t.node.as_str()),
+            Press::Drag { node, .. } | Press::Select { node, .. } | Press::Pointer { node, .. } => Some(node.as_str()),
+            Press::SessionRow(row) => Some(row.as_str()),
+        }
+    }
+
+    pub(crate) fn clear_visual_state(&mut self) {
+        self.hovered.clear();
+        self.drag_over.clear();
+        self.tooltip = None;
+    }
+
+    pub(crate) fn needs_reconcile(&self) -> bool {
+        self.focus.needs_reveal() || self.session.as_ref().is_some_and(|s| s.reveal)
+    }
+
+    pub(crate) fn active_tooltip<'a>(&mut self, tree: &'a BoundTree, now: Timestamp) -> Option<(&'a str, &'a str)> {
+        let st = self.tooltip.as_mut()?;
+        if now < st.hover_since {
+            st.hover_since = now;
+        }
+        let index = tree.index();
+        let valid = index.get(&st.node).copied().and_then(|node| {
+            let c = common(node)?;
+            c.tooltip.as_ref()?;
+            match tree.value(&st.node, Field::Tooltip) {
+                Some(Bound::Text(s)) if !s.is_empty() => Some((c.id.as_str(), s.as_str())),
+                _ => None,
+            }
+        });
+        let Some((node_id, tip_text)) = valid else {
+            self.tooltip = None;
+            return None;
+        };
+        let deadline = st.hover_since.plus_ms(TOOLTIP_DELAY_MS as u32);
+        (now >= deadline).then_some((node_id, tip_text))
+    }
+
+    pub(crate) fn tooltip_wake(&mut self, now: Timestamp) -> Option<Timestamp> {
+        let st = self.tooltip.as_mut()?;
+        if now < st.hover_since {
+            st.hover_since = now;
+        }
+        let deadline = st.hover_since.plus_ms(TOOLTIP_DELAY_MS as u32);
+        (now < deadline).then_some(deadline)
+    }
+
     pub(crate) fn has_active_press(&self) -> bool {
         self.pointer.press.is_some()
     }
@@ -221,8 +289,23 @@ impl Input {
         point: Option<(f32, f32)>,
         surface: &str,
         commands: &Commands,
+        hover_probe: bool,
     ) -> HostHints {
-        hit::hints(rendered, laid, tree, k, point, self.pointer.press.as_ref(), self.session.as_ref(), self.focus.view(), surface, commands)
+        hit::hints(
+            rendered,
+            laid,
+            tree,
+            k,
+            point,
+            self.pointer.press.as_ref(),
+            self.session.as_ref(),
+            self.focus.view(),
+            surface,
+            commands,
+            &self.hovered,
+            &self.drag_over,
+            hover_probe,
+        )
     }
 
     pub(crate) fn clear_focus(&mut self, surface: &str, drafts: &mut Drafts) {
@@ -244,6 +327,7 @@ impl Input {
         }
         self.focus.set(None, false);
         self.session = None;
+        self.clear_visual_state();
     }
 
     pub(crate) fn drop_draft_state(&mut self, surface: Option<&str>, close_session: bool, commands: &mut Commands) {
@@ -316,8 +400,31 @@ impl Input {
             }
         }
         self.drop_stale_select(tree);
+        let floor = hit::modal_floor(laid, &index);
+        let is_reachable = |id: &str| {
+            laid.nodes
+                .iter()
+                .position(|n| n.id == id)
+                .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
+        };
+        self.hovered.retain(|id| is_reachable(id));
+        if !matches!(self.pointer.press, None | Some(Press::Pointer { .. })) {
+            self.drag_over.clear();
+        } else {
+            self.drag_over.retain(|id| {
+                is_reachable(id)
+                    && index.get(id).copied().and_then(common).is_some_and(|c| c.hit_mode == HitMode::DropTarget)
+            });
+        }
+        if let Some(st) = &self.tooltip {
+            let valid = is_reachable(&st.node)
+                && index.get(&st.node).copied().and_then(common).is_some_and(|c| c.tooltip.is_some())
+                && matches!(tree.value(&st.node, Field::Tooltip), Some(Bound::Text(s)) if !s.is_empty());
+            if !valid {
+                self.tooltip = None;
+            }
+        }
         if let Some(Press::Pointer { node, command, .. }) = &self.pointer.press {
-            let floor = hit::modal_floor(laid, &index);
             let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
             let still_valid = laid_pos.is_some_and(|pos| !hit::in_ignored_subtree(laid, &index, pos))
                 && index
@@ -406,21 +513,73 @@ impl Input {
         }
     }
 
+    fn update_hover(&mut self, at: (f32, f32), buttons: u32, seen: &Seen<'_>, now: Timestamp) {
+        let want_drag_over =
+            (buttons & 1 != 0) && matches!(self.pointer.press, None | Some(Press::Pointer { .. }));
+        let (hovered, drag_over, tooltip_node) = hit::hover_state_at(
+            seen.rendered,
+            seen.laid,
+            seen.tree,
+            seen.k(),
+            at,
+            self.session.as_ref(),
+            want_drag_over,
+        );
+        self.hovered = hovered;
+        self.drag_over = drag_over;
+        match tooltip_node {
+            Some(node) => match &mut self.tooltip {
+                Some(st) if st.node == node => {
+                    if now < st.hover_since {
+                        st.hover_since = now;
+                    }
+                }
+                _ => {
+                    self.tooltip = Some(TooltipState { node, hover_since: now });
+                }
+            },
+            None => self.tooltip = None,
+        }
+    }
+
     /// Route one event: pointer, wheel, key, window-focus, committed text and IME composition.
     /// The diagnostics are the activations' refusals or blocks.
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         self.record_pointer(event);
         let surface = seen.tree.resolved().document().record_key();
         match event {
-            InputEvent::PointerDown { at, button, modifiers } => return self.down(*at, *button, *modifiers, seen, owners, now, &surface),
-            InputEvent::PointerMove { at, buttons: _, modifiers } => return self.drag(*at, *modifiers, seen, owners, now, &surface),
-            InputEvent::PointerUp { at, button, modifiers } => return self.up(*at, *button, *modifiers, seen, owners, now, &surface),
-            InputEvent::CursorLeft => return Vec::new(),
-            InputEvent::PointerCancel => return self.cancel_emitting(seen, owners, now),
+            InputEvent::PointerDown { at, button, modifiers } => {
+                self.tooltip = None;
+                let said = self.down(*at, *button, *modifiers, seen, owners, now, &surface);
+                if !matches!(self.pointer.press, None | Some(Press::Pointer { .. })) {
+                    self.drag_over.clear();
+                }
+                return said;
+            }
+            InputEvent::PointerMove { at, buttons, modifiers } => {
+                self.update_hover(*at, *buttons, seen, now);
+                return self.drag(*at, *modifiers, seen, owners, now, &surface);
+            }
+            InputEvent::PointerUp { at, button, modifiers } => {
+                if *button == PointerButton::Primary {
+                    self.drag_over.clear();
+                }
+                return self.up(*at, *button, *modifiers, seen, owners, now, &surface);
+            }
+            InputEvent::CursorLeft => {
+                self.clear_visual_state();
+                return Vec::new();
+            }
+            InputEvent::PointerCancel => {
+                self.drag_over.clear();
+                self.tooltip = None;
+                return self.cancel_emitting(seen, owners, now);
+            }
             InputEvent::Wheel { at, delta, unit, modifiers } => {
                 return wheel(*at, *delta, *unit, *modifiers, self.session.as_ref(), seen, owners, now, &surface);
             }
             InputEvent::Key { key, modifiers, repeat } => {
+                self.tooltip = None;
                 let said = keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now);
                 self.drop_stale_select(seen.tree);
                 return said;
@@ -428,6 +587,7 @@ impl Input {
             InputEvent::Focus(window) => {
                 self.focus.set_window(*window);
                 if !window {
+                    self.clear_visual_state();
                     let said = self.cancel_emitting(seen, owners, now);
                     if let Some(focused) = self.focus.node() {
                         owners.drafts.end_compose(&surface, focused);

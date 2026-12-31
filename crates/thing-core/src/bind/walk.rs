@@ -181,7 +181,8 @@ fn terminal(value: &StateValue, want: Want, format: Option<&Format>) -> Result<B
     }
     match want {
         Want::Number => match number_of(value) {
-            Some(n) => Ok(Bound::Number(n)),
+            Some(n) if n.is_finite() => Ok(Bound::Number(n)),
+            Some(_) => Err(fault(Code::BindTypeMismatch, "a number site requires a finite number")),
             None => mismatch("a number site"),
         },
         Want::Bool => match value {

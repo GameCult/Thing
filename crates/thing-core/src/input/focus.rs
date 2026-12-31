@@ -61,6 +61,10 @@ impl Focus {
         self.visible
     }
 
+    pub(crate) fn needs_reveal(&self) -> bool {
+        self.reveal
+    }
+
     #[cfg(test)]
     pub(super) fn order(&self) -> &[String] {
         &self.order

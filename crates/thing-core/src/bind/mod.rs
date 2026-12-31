@@ -132,6 +132,13 @@ pub struct BoundTree {
     session_overlay: Option<thing_contract::Node>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedColor {
+    Rgba(Rgba),
+    Absent,
+    Error,
+}
+
 impl BoundTree {
     pub fn resolved(&self) -> &ResolvedTree {
         &self.tree
@@ -167,15 +174,16 @@ impl BoundTree {
         }
     }
 
-    pub(crate) fn resolve_color<'a>(&self, node: &str, color: &'a ColorVal) -> Result<Option<Rgba>, &'a str> {
+    pub(crate) fn resolve_color<'a>(&self, node: &str, color: &'a ColorVal) -> Result<ResolvedColor, &'a str> {
         match color {
             ColorVal::Token(token) => Err(&token.name),
-            ColorVal::Rgba(rgba) => Ok(Some(*rgba)),
+            ColorVal::Rgba(rgba) => Ok(ResolvedColor::Rgba(*rgba)),
             ColorVal::Bind(bind) => Ok(match self.reactive(node, Want::Color, bind) {
-                Some(Bound::Color(rgba)) => Some(*rgba),
-                _ => None,
+                Some(Bound::Color(rgba)) => ResolvedColor::Rgba(*rgba),
+                Some(Bound::Absent) | None => ResolvedColor::Absent,
+                Some(_) => ResolvedColor::Error,
             }),
-            ColorVal::Param(_) => Ok(None),
+            ColorVal::Param(_) => Ok(ResolvedColor::Error),
         }
     }
 

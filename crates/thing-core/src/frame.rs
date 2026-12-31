@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, edit, hit};
-pub use crate::input::{CursorShape, HostHints};
+use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, SessionOverlay, edit, hit};
+pub use crate::input::{CursorShape, HostHints, TOOLTIP_DELAY_MS};
 use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
@@ -104,7 +104,11 @@ pub struct Core {
     /// The last good frame: what the user saw, which hit-test reads. Holds a spliced `BoundTree`
     /// only while a session overlay was drawn, so the common case clones nothing.
     last: Option<(Option<BoundTree>, LaidTree, Rendered)>,
+    last_viewport: Option<(f32, f32)>,
     last_scale: f32,
+    last_session: Option<SessionOverlay>,
+    layout_dirty: bool,
+    layout_count: u64,
     /// Whether the most recent `draw` actually rendered commands (false on `LayoutError::Frame`,
     /// where `last` is still kept as fallback for a subsequent `LayoutError::OutOfRange`).
     last_drawn: bool,
@@ -129,9 +133,18 @@ impl Core {
             wanted: None,
             shown: None,
             last: None,
+            last_viewport: None,
             last_scale: 1.0,
+            last_session: None,
+            layout_dirty: true,
+            layout_count: 0,
             last_drawn: false,
         }
+    }
+
+    /// Number of Taffy layout passes executed across the lifetime of this `Core`.
+    pub fn layout_count(&self) -> u64 {
+        self.layout_count
     }
 
     /// Replace the active theme and forward it to the text measure so render colours and text
@@ -139,6 +152,7 @@ impl Core {
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.measure.set_theme(&self.theme);
+        self.layout_dirty = true;
     }
 
     /// Name the one surface displayed. It takes effect at the next frame.
@@ -277,8 +291,9 @@ impl Core {
             return HostHints::default();
         };
         let k = device_scale(self.last_scale);
+        let hover_probe = pointer_at.is_some() && pointer_at != self.input.pointer_at();
         let point = pointer_at.or_else(|| self.input.pointer_at());
-        self.input.hints(rendered, laid, tree, k, point, shown.key.as_str(), &self.commands)
+        self.input.hints(rendered, laid, tree, k, point, shown.key.as_str(), &self.commands, hover_probe)
     }
 
     pub fn frame(&mut self, input: FrameInput, ports: Ports<'_>) -> FrameOutput {
@@ -306,6 +321,9 @@ impl Core {
                     if let Some(tree) = self.resolver.tree(&key).cloned() {
                         let bound = self.binder.bind(tree, port, &mut self.ledger);
                         rebound |= !bound.dirty.is_empty();
+                        if self.shown.as_ref().is_some_and(|s| s.key.as_str() == key) {
+                            self.layout_dirty = true;
+                        }
                         diagnostics.extend(bound.diagnostics);
                     }
                 } else {
@@ -315,13 +333,20 @@ impl Core {
                         self.input.drop_press_silently(Some(&key), &mut self.drafts, &mut self.commands);
                         self.input.clear_focus(&key, &mut self.drafts);
                         self.input.clear_session();
+                        self.input.clear_visual_state();
                         self.scroll = ScrollOffsets::default();
+                        self.layout_dirty = true;
                     }
                     self.drafts.retain(&key, &HashSet::new());
                 }
             }
             let applied = self.binder.apply(change, port, &mut self.ledger);
             rebound |= !applied.dirty.is_empty();
+            if let Some(shown) = &self.shown
+                && applied.dirty.contains_key(shown.key.as_str())
+            {
+                self.layout_dirty = true;
+            }
             diagnostics.extend(applied.diagnostics);
             let binder = &self.binder;
             let answered = self.commands.apply(change, now, &|key| binder.tree(key), &mut self.drafts, port, &mut self.ledger);
@@ -344,7 +369,7 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let (ir, ime, drawn_fresh) = self.draw(viewport, scale, &mut diagnostics);
+        let (ir, ime, drawn_fresh) = self.draw(viewport, scale, now, &mut diagnostics);
         if drawn_fresh
             && let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last)
             && let Some(shown_tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str()))
@@ -368,10 +393,14 @@ impl Core {
             );
             diagnostics.extend(flushed);
         }
+        let next_wake = match (self.commands.next_deadline(), self.input.tooltip_wake(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         FrameOutput {
             ir,
             diagnostics,
-            next_wake: self.commands.next_deadline(),
+            next_wake,
             outbound: self.commands.take_outbound(),
             effects,
             ime,
@@ -474,12 +503,16 @@ impl Core {
             self.input.drop_press_silently(Some(old.key.as_str()), &mut self.drafts, &mut self.commands);
             self.input.clear_focus(old.key.as_str(), &mut self.drafts);
             self.input.clear_session();
+            self.input.clear_visual_state();
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
             self.binder.forget(old.key.as_str(), port, &mut self.ledger);
             self.commands.forget(old.key.as_str(), port, &mut self.ledger);
             self.ledger.release(port, &Interest::Record(old));
             self.scroll = ScrollOffsets::default();
             self.last = None;
+            self.last_viewport = None;
+            self.last_session = None;
+            self.layout_dirty = true;
             self.last_drawn = false;
         }
         if let Some(new) = self.wanted.clone() {
@@ -491,24 +524,38 @@ impl Core {
             }
         }
         self.shown = self.wanted.clone();
+        self.layout_dirty = true;
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>, bool) {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, now: Timestamp, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>, bool) {
         let Some(address) = &self.shown else {
             self.last = None;
             self.last_drawn = false;
+            self.layout_dirty = true;
             return (RenderIr::default(), None, false);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             self.last_drawn = false;
+            self.layout_dirty = true;
             return (RenderIr::default(), None, false);
         };
-        let mut spliced = None;
-        if let Some(session) = self.input.session() {
-            if bound.locate(&session.owner).is_none() {
-                self.input.clear_session();
-            } else {
+        if let Some(session) = self.input.session()
+            && bound.locate(&session.owner).is_none()
+        {
+            self.input.clear_session();
+        }
+        let session_changed = self.input.session() != self.last_session.as_ref();
+        let need_layout = self.layout_dirty
+            || !self.last_drawn
+            || self.last.is_none()
+            || self.last_viewport != Some(viewport)
+            || self.last_scale != scale
+            || session_changed;
+
+        let (drawn_tree, laid) = if need_layout {
+            let mut spliced = None;
+            if let Some(session) = self.input.session() {
                 let room_below = self.last.as_ref().and_then(|(_, _, rendered)| {
                     rendered.placed.iter().find(|p| p.id == session.owner).map(|p| {
                         (viewport.1 - p.rect.y.max(0.0)).max(0.0)
@@ -528,34 +575,51 @@ impl Core {
                     }
                 }
             }
-        }
-        let frame = LayoutFrame { viewport, scale };
-        let (drawn_tree, laid) = loop {
-            let candidate = spliced.as_ref().unwrap_or(bound);
-            match layout(candidate, &frame, self.measure.as_mut()) {
-                Ok(laid) => {
-                    self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
-                    if spliced.is_some() && self.input.session().is_none() {
-                        spliced = None;
-                        continue;
+            let frame = LayoutFrame { viewport, scale };
+            loop {
+                let candidate = spliced.as_ref().unwrap_or(bound);
+                self.layout_count += 1;
+                match layout(candidate, &frame, self.measure.as_mut()) {
+                    Ok(laid) => {
+                        self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
+                        if spliced.is_some() && self.input.session().is_none() {
+                            spliced = None;
+                            continue;
+                        }
+                        break (spliced, laid);
                     }
-                    break (spliced, laid);
-                }
-                Err(LayoutError::OutOfRange(diagnostic)) => {
-                    diagnostics.push(diagnostic);
-                    self.last_drawn = self.last.is_some();
-                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None, false);
-                }
-                // The host's room, not a document fault: nothing is drawn and the last good frame stays.
-                Err(LayoutError::Frame(_)) => {
-                    self.last_drawn = false;
-                    return (RenderIr::default(), None, false);
+                    Err(LayoutError::OutOfRange(diagnostic)) => {
+                        diagnostics.push(diagnostic);
+                        self.layout_dirty = true;
+                        self.last_drawn = self.last.is_some();
+                        return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None, false);
+                    }
+                    // The host's room, not a document fault: nothing is drawn and the last good frame stays.
+                    Err(LayoutError::Frame(_)) => {
+                        self.layout_dirty = true;
+                        self.last_drawn = false;
+                        return (RenderIr::default(), None, false);
+                    }
                 }
             }
+        } else {
+            let (drawn_tree, laid, _) = self.last.take().expect("last is Some when !need_layout");
+            if self.input.needs_reconcile() {
+                let candidate = drawn_tree.as_ref().unwrap_or(bound);
+                self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
+            }
+            (drawn_tree, laid)
         };
+
         let active = drawn_tree.as_ref().unwrap_or(bound);
         let states = self.commands.view(address.key.as_str());
-        let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
+        let tooltip = self.input.active_tooltip(active, now);
+        let session = Session::new(&self.drafts, &states)
+            .with_focus(self.input.focus_view())
+            .with_hovered(self.input.hovered_nodes())
+            .with_drag_over(self.input.drag_over_nodes())
+            .with_pressed(self.input.pressed_node())
+            .with_tooltip(tooltip);
         let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
         let (changed, ime) = edit::reconcile_views(
@@ -567,14 +631,22 @@ impl Core {
             self.measure.as_mut(),
         );
         if changed {
-            let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
+            let session = Session::new(&self.drafts, &states)
+                .with_focus(self.input.focus_view())
+                .with_hovered(self.input.hovered_nodes())
+                .with_drag_over(self.input.drag_over_nodes())
+                .with_pressed(self.input.pressed_node())
+                .with_tooltip(tooltip);
             let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
         diagnostics.extend(rendered.diagnostics.iter().cloned());
         let ir = rendered.ir.clone();
         self.last = Some((drawn_tree, laid, rendered));
+        self.last_viewport = Some(viewport);
         self.last_scale = scale;
+        self.last_session = self.input.session().cloned();
+        self.layout_dirty = false;
         self.last_drawn = true;
         (ir, ime, true)
     }

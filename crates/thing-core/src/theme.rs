@@ -67,6 +67,8 @@ impl Theme {
             ("thing.selection", 0x3b4261ff),
             ("thing.caret", 0xeeeef4cc),
             ("thing.composition", 0x7c9cff55),
+            ("thing.tooltip.bg", 0x11131aff),
+            ("thing.tooltip.border", 0x3b4261ff),
         ]
         .into_iter()
         .map(|(name, hex)| (name.to_string(), rgba(hex)))
@@ -85,6 +87,7 @@ impl Theme {
             ("body", style(0xeeeef4ff, 16.0)),
             ("thing.text", style(0xeeeef4ff, 16.0)),
             ("thing.text.placeholder", style(0x6e6e80ff, 16.0)),
+            ("thing.tooltip.text", style(0xeeeef4ff, 12.0)),
         ]
         .into_iter()
         .map(|(name, style)| (name.to_string(), style))
