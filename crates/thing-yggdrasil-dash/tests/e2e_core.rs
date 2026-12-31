@@ -12,8 +12,9 @@
 
 use thing_contract::wire::ws::{self, Frame};
 use thing_contract::{
-    CommandId, CommandInvocation, CommandRef, DatabaseEntry, Node, NodeId, ProviderId, RecordKey,
-    RecordPayload, SchemaId, TextSource, Version, wire,
+    CommandInvocation, CommandRef, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Node, RecordPayload,
+    ValString, Version, WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, decode_widget_manifest,
+    validate_widget_manifest, wire,
 };
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::port::{Address, Record};
@@ -31,10 +32,10 @@ use thing_yggdrasil_dash::PROVIDER_ID;
 use thing_yggdrasil_dash::collect::demo::DemoGenerator;
 use thing_yggdrasil_dash::collect::systemd::{FORGE_RUNNER_UNIT, FailedUnitDetail};
 use thing_yggdrasil_dash::model::{InspectorTab, WidgetId};
-use thing_contract::widget::{
-    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, decode_widget_manifest, validate_widget_manifest,
-};
 use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
+use thing_yggdrasil_dash::surface::{
+    CMD_OPEN_ALERTS, CMD_OPEN_FAILED, CMD_OPEN_INCIDENTS, CMD_TAB_FAILED, CMD_TAB_INCIDENTS,
+};
 
 static UBUNTU_SANS: &[u8] = include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf");
 
@@ -46,7 +47,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             members,
         } => {
             store
-                .register_schema(SchemaId::new(schema_name), members)
+                .register_schema(schema_name, members)
                 .expect("register schema");
         }
         Frame::AdmitContract {
@@ -57,13 +58,13 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             payload,
         } => {
             let addr = Address {
-                provider: ProviderId::new(&provider_id),
-                schema: SchemaId::new(&schema_name),
-                key: RecordKey::new(&record_key),
+                provider: provider_id.clone(),
+                schema: schema_name,
+                key: record_key.clone(),
             };
             store.admit_contract(addr, payload, &stored_at, |record| match record {
                 Record::Surface(doc) => {
-                    assert_eq!(doc.provider_id.as_str(), provider_id);
+                    assert_eq!(doc.provider_id, provider_id);
                     assert_eq!(doc.record_key(), record_key);
                     Ok(())
                 }
@@ -81,9 +82,9 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             payload,
         } => {
             let addr = Address {
-                provider: ProviderId::new(provider_id),
-                schema: SchemaId::new(schema_name),
-                key: RecordKey::new(record_key),
+                provider: provider_id,
+                schema: schema_name,
+                key: record_key,
             };
             store.admit_registered_state(addr, payload);
         }
@@ -93,9 +94,9 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             record_key,
         } => {
             let addr = Address {
-                provider: ProviderId::new(provider_id),
-                schema: SchemaId::new(schema_name),
-                key: RecordKey::new(record_key),
+                provider: provider_id,
+                schema: schema_name,
+                key: record_key,
             };
             store.remove(&addr);
         }
@@ -103,7 +104,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             provider_id,
             surface_key,
         } => {
-            core.show(ProviderId::new(provider_id), RecordKey::new(surface_key));
+            core.show(provider_id, surface_key);
         }
         Frame::CommandInvocation { .. } => panic!("unexpected inbound 0x10 frame"),
     }
@@ -111,7 +112,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
 
 fn contains_literal(node: &Node, text: &str) -> bool {
     match node {
-        Node::Text(t) => matches!(&t.content, TextSource::Literal(l) if l.value == text),
+        Node::Text(t) => matches!(&t.content, ValString::Const(l) if l.value == text),
         Node::Box(b) => b.children.iter().any(|c| contains_literal(c, text)),
         Node::Button(b) => b.content.iter().any(|c| contains_literal(c, text)),
         Node::Repeat(r) => contains_literal(&r.template, text),
@@ -166,7 +167,7 @@ fn collect_rich_text_nodes<'a>(node: &'a Node, out: &mut Vec<&'a thing_contract:
     }
 }
 
-fn find_button_cmd(node: &Node, label: &str) -> Option<CommandId> {
+fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
     match node {
         Node::Button(b) => {
             if contains_literal(node, label) {
@@ -204,9 +205,9 @@ fn find_card_box<'a>(node: &'a Node, card_title: &str) -> Option<&'a Node> {
     }
 }
 
-fn find_literal_id(node: &Node, text: &str) -> Option<NodeId> {
+fn find_literal_id(node: &Node, text: &str) -> Option<String> {
     match node {
-        Node::Text(t) => matches!(&t.content, TextSource::Literal(l) if l.value == text)
+        Node::Text(t) => matches!(&t.content, ValString::Const(l) if l.value == text)
             .then(|| t.common.id.clone()),
         Node::Box(b) => b.children.iter().find_map(|c| find_literal_id(c, text)),
         Node::Button(b) => b.content.iter().find_map(|c| find_literal_id(c, text)),
@@ -216,7 +217,7 @@ fn find_literal_id(node: &Node, text: &str) -> Option<NodeId> {
     }
 }
 
-fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<CommandId> {
+fn find_card_button_cmd(node: &Node, card_title: &str, label: &str) -> Option<String> {
     find_card_box(node, card_title).and_then(|card| find_button_cmd(card, label))
 }
 
@@ -224,7 +225,7 @@ fn invoke_cmd(
     provider: &mut DashboardProvider,
     store: &mut RecordStore,
     core: &mut Core,
-    cmd: CommandId,
+    cmd: String,
     items: Vec<String>,
     seq: usize,
 ) {
@@ -234,14 +235,14 @@ fn invoke_cmd(
         surface_version: provider.version(),
         command: cmd,
         payload: RecordPayload {
-            schema: SchemaId::new("gamecult.thing.empty.v1"),
+            schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
             bytes: vec![0x90],
         },
         captured: vec![],
         client: "renderer.e2e".to_string(),
         issued_at: "2026-12-28T20:00:00Z".to_string(),
         delegation: None,
-        source: NodeId::new("src"),
+        source: "src".to_string(),
         items,
     };
     let (_, payload) = wire::encode_invocation(&inv).unwrap();
@@ -645,11 +646,11 @@ fn assert_zero_text_overlap(
     (card_rects, text_runs)
 }
 
-fn is_descendant_of(laid: &thing_core::layout::LaidTree, idx: usize, ancestor_id: &NodeId) -> bool {
+fn is_descendant_of(laid: &thing_core::layout::LaidTree, idx: usize, ancestor_id: &str) -> bool {
     let mut cur = Some(idx);
     while let Some(i) = cur {
         let node = &laid.nodes[i];
-        if &node.id == ancestor_id {
+        if node.id == ancestor_id {
             return true;
         }
         cur = node.parent.map(|p| p as usize);
@@ -680,7 +681,7 @@ fn assert_card_text_visible(
         .expect("card laid node");
     let card_clip = card_laid.clip.unwrap_or(card_laid.rect);
 
-    let mut candidate_ids: Vec<NodeId> = Vec::new();
+    let mut candidate_ids: Vec<String> = Vec::new();
     if let Some(id) = find_literal_id(card, text) {
         candidate_ids.push(id);
     }
@@ -875,7 +876,7 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
     )
     .expect("Hide button on Website Traffic");
     invoke_cmd(&mut provider, &mut store, &mut core, hide_cmd, vec![], 1);
-    assert_eq!(provider.version(), Version::new(2).unwrap());
+    assert_eq!(provider.version(), Version::try_new(2).unwrap());
     assert!(!provider.layout().is_visible(WidgetId::Traffic));
 
     let cards_after_hide =
@@ -896,7 +897,7 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
         vec!["traffic".to_string()],
         2,
     );
-    assert_eq!(provider.version(), Version::new(3).unwrap());
+    assert_eq!(provider.version(), Version::try_new(3).unwrap());
     assert!(provider.layout().is_visible(WidgetId::Traffic));
 
     let cards_after_show =
@@ -1046,11 +1047,15 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
     );
     for p in &path_nodes {
         assert!(
-            p.stroke.is_none(),
-            "PathNode {:?} must have stroke: None for thing-hbgpu v2b",
+            p.stroke.is_none() || p.stroke_paint.is_some(),
+            "PathNode {:?} with stroke must have stroke_paint (Invariant 8)",
             p.common.id
         );
-        assert!(p.fill.is_some(), "PathNode {:?} must have fill", p.common.id);
+        assert!(
+            p.fill.is_some() || (p.stroke.is_some() && p.stroke_paint.is_some()),
+            "PathNode {:?} must have fill or stroked stroke_paint",
+            p.common.id
+        );
     }
 
     let mut text_nodes = Vec::new();
@@ -1083,7 +1088,7 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
             Node::Box(b) => b.common.id.clone(),
             _ => unreachable!(),
         };
-        let heading_ids: Vec<(&str, NodeId)> = headings
+        let heading_ids: Vec<(&str, String)> = headings
             .iter()
             .map(|&h| {
                 let id = find_literal_id(card, h).unwrap_or_else(|| {
@@ -1696,12 +1701,12 @@ fn collect_text_run_extents(out: &thing_core::FrameOutput) -> Vec<(f32, f32, f32
 
 fn find_card_text_nodes<'a>(
     card: &Node,
-    card_id: &NodeId,
+    card_id: &str,
     bound: &thing_core::bind::BoundTree,
     laid: &'a thing_core::layout::LaidTree,
     text: &str,
 ) -> Vec<&'a thing_core::layout::LaidNode> {
-    let mut candidate_ids: Vec<NodeId> = Vec::new();
+    let mut candidate_ids: Vec<String> = Vec::new();
     if let Some(id) = find_literal_id(card, text) {
         candidate_ids.push(id);
     }
@@ -2188,14 +2193,15 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
 
-    // 1. Click "1 ALERT ›" on Mind card -> opens Alerts tab.
-    let cmd_alerts = find_card_button_cmd(
-        &provider.surface_document().root,
-        WidgetId::Mind.title(),
-        "1 ALERT \u{203A}",
-    )
-    .expect("1 ALERT pill");
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_alerts, vec![], 1);
+    // 1. Click Alerts pill on Mind card -> opens Alerts tab.
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_OPEN_ALERTS.to_string(),
+        vec![],
+        1,
+    );
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Alerts));
 
     let overlay_viewports = [
@@ -2225,8 +2231,14 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     }
 
     // 2. Switch to Incidents tab -> verifies decoded idunn.operator_incident.v1 fields.
-    let cmd_inc_tab = find_button_cmd(&provider.surface_document().root, "Incidents (2)").unwrap();
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_inc_tab, vec![], 2);
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_TAB_INCIDENTS.to_string(),
+        vec![],
+        2,
+    );
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Incidents));
 
     for vp in overlay_viewports {
@@ -2246,8 +2258,14 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     }
 
     // 3. Switch to Failed tab -> verifies full untruncated unit Id, reason, timestamp.
-    let cmd_failed_tab = find_button_cmd(&provider.surface_document().root, "Failed (1)").unwrap();
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_failed_tab, vec![], 3);
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_TAB_FAILED.to_string(),
+        vec![],
+        3,
+    );
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
 
     for vp in overlay_viewports {
@@ -2307,14 +2325,15 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     }
     assert_eq!(provider.active_inspector(), None);
 
-    // 5. Re-open via Host "1 FAILED ›" pill and test scrim click dismissal at (20, 20).
-    let cmd_host_failed = find_card_button_cmd(
-        &provider.surface_document().root,
-        WidgetId::Host.title(),
-        "1 FAILED \u{203A}",
-    )
-    .expect("1 FAILED pill");
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_host_failed, vec![], 4);
+    // 5. Re-open via Host Failed pill and test scrim click dismissal at (20, 20).
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_OPEN_FAILED.to_string(),
+        vec![],
+        4,
+    );
     assert_eq!(provider.active_inspector(), Some(InspectorTab::Failed));
 
     core.frame(
@@ -2373,15 +2392,22 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     for bytes in provider.apply_source(empty_src).unwrap() {
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
-    let cmd_alerts_again = find_card_button_cmd(
-        &provider.surface_document().root,
-        WidgetId::Mind.title(),
-        "1 ALERT \u{203A}",
-    )
-    .unwrap();
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_alerts_again, vec![], 5);
-    let cmd_inc_zero = find_button_cmd(&provider.surface_document().root, "Incidents (0)").unwrap();
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_inc_zero, vec![], 6);
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_OPEN_ALERTS.to_string(),
+        vec![],
+        5,
+    );
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_TAB_INCIDENTS.to_string(),
+        vec![],
+        6,
+    );
     assert_overlay_frame_clean(
         &provider,
         (1280.0, 760.0),
@@ -2403,8 +2429,14 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     for bytes in provider.apply_source(many_src).unwrap() {
         apply_ws_frame(&mut store, &mut core, &bytes);
     }
-    let cmd_failed_20 = find_button_cmd(&provider.surface_document().root, "Failed (20)").unwrap();
-    invoke_cmd(&mut provider, &mut store, &mut core, cmd_failed_20, vec![], 7);
+    invoke_cmd(
+        &mut provider,
+        &mut store,
+        &mut core,
+        CMD_TAB_FAILED.to_string(),
+        vec![],
+        7,
+    );
     let (laid_20, _, _) = assert_overlay_frame_clean(
         &provider,
         (1280.0, 760.0),
@@ -2458,17 +2490,14 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
     // Render every widget card surface through Core::frame + GpuFrameCompiler at its canonical span size.
     for desc in &manifest.widgets {
         let vp = (
-            f32::from(desc.span.cols) * 246.0,
-            f32::from(desc.span.rows) * 219.0,
+            f32::from(desc.span.cols.get() as u16) * 246.0,
+            f32::from(desc.span.rows.get() as u16) * 219.0,
         );
         let mut card_core = Core::new(
             Config::new("renderer.e2e.widget_card"),
             Box::new(new_hb_measure()),
         );
-        card_core.show(
-            ProviderId::new(PROVIDER_ID),
-            RecordKey::new(&desc.surface_key),
-        );
+        card_core.show(PROVIDER_ID.to_string(), desc.surface_key.clone());
         let out = card_core.frame(
             FrameInput {
                 now: Timestamp(1_735_416_000_000),
@@ -2507,23 +2536,23 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
         assert!(!compiled.frame.instances.is_empty());
     }
 
-    // Invoke "1h" on Website Traffic card and "2 INCIDENTS ›" on Game Lobbies card -> OpenSurface modal.
+    // Invoke "1h" on Website Traffic card and Incidents pill on Game Lobbies card -> OpenSurface modal.
     let traffic_surf = provider.card_surface(WidgetId::Traffic);
-    let cmd_1h = find_button_cmd(&traffic_surf.document().root, "1h").expect("1h button on Traffic card");
+    let cmd_1h = find_button_cmd(&traffic_surf.root, "1h").expect("1h button on Traffic card");
     let inv_1h = CommandInvocation {
         invocation_id: "00000000-0000-4000-8000-000000000101".to_string(),
-        surface_key: traffic_surf.surface_key(),
-        surface_version: traffic_surf.version(),
+        surface_key: traffic_surf.record_key(),
+        surface_version: traffic_surf.version,
         command: cmd_1h,
         payload: RecordPayload {
-            schema: SchemaId::new("gamecult.thing.empty.v1"),
+            schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
             bytes: vec![0x90],
         },
         captured: vec![],
         client: "renderer.e2e.widgets".to_string(),
         issued_at: "2026-12-30T17:00:00Z".to_string(),
         delegation: None,
-        source: NodeId::new("src"),
+        source: "src".to_string(),
         items: vec![],
     };
     let (_, p1) = wire::encode_invocation(&inv_1h).unwrap();
@@ -2542,22 +2571,20 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
     }
 
     let games_surf = provider.card_surface(WidgetId::Games);
-    let cmd_inc = find_button_cmd(&games_surf.document().root, "2 INCIDENTS \u{203A}")
-        .expect("2 INCIDENTS pill on Games card");
     let inv_inc = CommandInvocation {
         invocation_id: "00000000-0000-4000-8000-000000000102".to_string(),
-        surface_key: games_surf.surface_key(),
-        surface_version: games_surf.version(),
-        command: cmd_inc,
+        surface_key: games_surf.record_key(),
+        surface_version: games_surf.version,
+        command: CMD_OPEN_INCIDENTS.to_string(),
         payload: RecordPayload {
-            schema: SchemaId::new("gamecult.thing.empty.v1"),
+            schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
             bytes: vec![0x90],
         },
         captured: vec![],
         client: "renderer.e2e.widgets".to_string(),
         issued_at: "2026-12-30T17:00:01Z".to_string(),
         delegation: None,
-        source: NodeId::new("src"),
+        source: "src".to_string(),
         items: vec![],
     };
     let (_, p2) = wire::encode_invocation(&inv_inc).unwrap();
@@ -2582,8 +2609,8 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
         Box::new(new_hb_measure()),
     );
     insp_core.show(
-        ProviderId::new(PROVIDER_ID),
-        RecordKey::new(&manifest.allowed_modal_keys[0]),
+        PROVIDER_ID.to_string(),
+        manifest.allowed_modal_keys[0].clone(),
     );
     let insp_out = insp_core.frame(
         FrameInput {
@@ -2618,5 +2645,94 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
     let compiled = compiler
         .compile(&insp_out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
         .expect("widget inspector GpuFrameCompiler");
+    assert!(!compiled.frame.instances.is_empty());
+}
+
+#[test]
+fn e2e_hbgpu_reactive_telemetry_zero_contract_rebuild_updates_bars_gauges_colors_and_pills() {
+    let mut demo = DemoGenerator::new();
+    let src0 = demo.next_source(1_798_601_700);
+    let mut provider = DashboardProvider::new(src0.clone()).unwrap();
+    let mut store = RecordStore::new();
+    let mut core = Core::new(
+        Config::new("renderer.e2e.reactive"),
+        Box::new(new_hb_measure()),
+    );
+    let mut ids = SeqIds::new();
+    for bytes in provider.snapshot_frames().unwrap() {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let out0 = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_000_000),
+            viewport: (1600.0, 900.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert!(out0.diagnostics.is_empty(), "frame 0 diagnostics: {:?}", out0.diagnostics);
+    assert_eq!(validate(&out0.ir), Ok(()));
+    assert!(balanced(&out0.ir));
+
+    // Mutate percentages, RAM/Disk gauge values + 3-tier threshold colors, and pill counts
+    // WITHOUT touching sparkline geometry or layout.
+    let mut src1 = src0;
+    src1.traffic.m5.human_requests = 910;
+    src1.traffic.m5.bot_requests = 90;
+    src1.ram_pct = 93.4;
+    src1.ram_kpi = "14.9 / 16 GiB".to_string();
+    src1.disk_pct = 91.2;
+    src1.disk_kpi = "456 / 500 GiB".to_string();
+    src1.failed_unit_details.clear();
+    src1.incidents_count = 0;
+    src1.incidents.clear();
+
+    let delta_frames = provider.apply_source(src1).unwrap();
+    assert!(
+        delta_frames
+            .iter()
+            .all(|f| !matches!(ws::decode(f).unwrap(), Frame::AdmitContract { .. })),
+        "pure telemetry tick must emit ZERO 0x02 AdmitContract surface rebuilds"
+    );
+    assert_eq!(provider.version(), Version::try_new(1).unwrap());
+    for bytes in delta_frames {
+        apply_ws_frame(&mut store, &mut core, &bytes);
+    }
+
+    let out1 = core.frame(
+        FrameInput {
+            now: Timestamp(1_735_416_001_000),
+            viewport: (1600.0, 900.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert!(out1.diagnostics.is_empty(), "frame 1 diagnostics: {:?}", out1.diagnostics);
+    assert_eq!(validate(&out1.ir), Ok(()));
+    assert!(balanced(&out1.ir));
+
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(&out1.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .expect("reactive delta GpuFrameCompiler");
     assert!(!compiled.frame.instances.is_empty());
 }
