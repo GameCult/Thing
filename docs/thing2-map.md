@@ -1,5 +1,7 @@
 # Thing 2.0 map
 
+> **Superseded:** Replaced by [`docs/thing3-map.md`](thing3-map.md) and [`docs/thing3-target.md`](thing3-target.md) (Thing 3 Loud Rebuild). Retained for historical reference only.
+
 Campaign `thing2` in the eureka mind. Target `thing2:target:r1` (`docs/thing2-target.md`).
 Updated against landed `GameCult/Thing` `main` at
 `f9319fe13dadadcbccb39c5c76c3fd55c67c32fc` (Cuts 0, 1a/1b/1x, 2–8b, 9a,
