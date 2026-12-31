@@ -75,23 +75,13 @@ public sealed class GoldenTests
     [TestCase("surface-all-arms", typeof(SurfaceDocument))]
     [TestCase("composition-all-params", typeof(CompositionDocument))]
     [TestCase("surface-v2-all-arms", typeof(SurfaceDocument))]
+    [TestCase("composition-v2-all-params", typeof(CompositionDocument))]
     [TestCase("node-unknown-arm", typeof(SurfaceDocument))]
     [TestCase("surface-version-negative", typeof(SurfaceDocument))]
     [TestCase("surface-label-dotted", typeof(SurfaceDocument))]
     public void HistoricalV1AndV2SurfaceAndCompositionGoldensAreRefusedWithoutCanary(string golden, Type type)
     {
         Refused(type, golden);
-    }
-
-    [Test]
-    public void HistoricalV2CompositionRawPayloadHasMissingTrailingOptionalSlotsFilledNullWhileVersionGateRefusesV2Stores()
-    {
-        // CompositionDocument kept 5 top-level slots in v3; BoxNode added two trailing nullable slots
-        // (OnPointer/OnWheel). MessagePack-CSharp defaults missing trailing optional slots to null on raw
-        // decode (upgrading to exact v3 bytes on re-encode), while ThingVersionGate refuses v2 stores.
-        var v2Bytes = Wire.Golden("composition-v2-all-params.bin");
-        var decoded = (CompositionDocument)Wire.Read(typeof(CompositionDocument), v2Bytes);
-        Assert.That(Convert.ToHexString(Wire.Write(decoded)), Is.EqualTo(Convert.ToHexString(Wire.Golden("composition-v3-all-params.bin"))));
     }
 
     [TestCase("result-seq-zero", typeof(CommandResult), "Seq")]

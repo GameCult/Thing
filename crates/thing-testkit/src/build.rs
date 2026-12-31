@@ -64,7 +64,7 @@ pub fn command(id: &str) -> CommandRef {
 }
 
 pub fn common(id: &str) -> NodeCommon {
-    NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None }
+    NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None, hit_mode: HitMode::Auto }
 }
 
 pub fn px(value: f64) -> Dimension {

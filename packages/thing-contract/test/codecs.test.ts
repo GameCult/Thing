@@ -15,8 +15,8 @@ const entries = Object.entries(codecs).filter(
 const rustName = (key: string) => key[0].toUpperCase() + key.slice(1);
 const names = new Set(nonEmptyLines(join(parityDir, "type-names.txt")));
 
-test("the package exports one hundred and thirty-nine codecs", () => {
-  assert.equal(entries.length, 139);
+test("the package exports one hundred and forty-one codecs", () => {
+  assert.equal(entries.length, 141);
 });
 
 test("every codec's type name is a type of the C# package", () => {
@@ -41,7 +41,7 @@ test("every union refuses an unknown arm by its own name, and the thirty unions 
     unions.push(key);
     assert.equal(named[1], rustName(key), key);
   }
-  assert.equal(unions.length, 39);
+  assert.equal(unions.length, 40);
 });
 
 test("slot: a Slot is arm 13 holding a nested ParamName, and the composition golden places it last in the body root's children", () => {

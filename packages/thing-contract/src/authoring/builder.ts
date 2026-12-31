@@ -10,6 +10,7 @@ import type {
   FillPaint,
   FontAxis,
   FontFeature,
+  HitMode,
   ImageFit,
   MemberPath,
   Node,
@@ -88,6 +89,7 @@ export interface NodeOptions {
   readonly idHint?: string;
   readonly visible?: UiBool;
   readonly a11y?: UiText | null;
+  readonly hitMode?: HitMode | HitMode["kind"];
 }
 
 export interface ContainerOptions extends LayoutStyle, NodeOptions {}
@@ -278,6 +280,7 @@ function freezeCommon(draft: NodeCommonDraft): NodeCommon {
     id: draft.id,
     visible: draft.visible,
     a11yLabel: draft.a11yLabel,
+    hitMode: draft.hitMode,
   });
 }
 
@@ -333,6 +336,12 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     }
     const visible = opts?.visible !== undefined ? lowerUiBool(opts.visible) : ({ kind: "Literal", value: true } as const);
     const a11yLabel = opts?.a11y !== undefined && opts.a11y !== null ? lowerUiText(opts.a11y) : null;
+    const hitMode: HitMode =
+      opts?.hitMode === undefined
+        ? { kind: "Auto" }
+        : typeof opts.hitMode === "string"
+          ? { kind: opts.hitMode }
+          : opts.hitMode;
 
     if (opts?.id !== undefined) {
       if (typeof opts.id !== "string" || opts.id.length === 0) {
@@ -348,7 +357,7 @@ export class SurfaceBuildRegistry implements IdCoordinator {
         this.rehomeAutoHandle(existingAuto, opts.id);
       }
       return {
-        draft: { id: opts.id, visible, a11yLabel },
+        draft: { id: opts.id, visible, a11yLabel, hitMode },
         explicit: true,
       };
     }
@@ -357,7 +366,7 @@ export class SurfaceBuildRegistry implements IdCoordinator {
     const allocated = this.nextAutoId(hint);
     this.#allIds.add(allocated);
     return {
-      draft: { id: allocated, visible, a11yLabel },
+      draft: { id: allocated, visible, a11yLabel, hitMode },
       explicit: false,
     };
   }

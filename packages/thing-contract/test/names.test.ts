@@ -48,7 +48,7 @@ test("a list slot is named ImmutableArray, never List, and the element is a type
       assert.ok(element[1] === "System.String" || names.has(element[1]), `${key}: ${member.typeName}`);
     }
   }
-  assert.equal(lists, 20);
+  assert.equal(lists, 21);
 });
 
 test("TextInputNode's slot 2 is inputKind, and the name set holds no Kind-only spelling", () => {

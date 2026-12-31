@@ -38,6 +38,7 @@ public class NodeHandle
     internal void SetExplicitId(string id) => _spec.SetExplicitId(id);
     internal void SetVisible(UiBool visible) => _spec.SetVisible(visible);
     internal void SetA11y(UiText label) => _spec.SetA11y(label);
+    internal void SetHitMode(HitMode hitMode) => _spec.SetHitMode(hitMode);
 }
 
 /// <summary>Typed handle to an input control capable of being captured and unpacked as <typeparamref name="T"/>.</summary>
@@ -84,6 +85,14 @@ public static class NodeHandleExtensions
         if (handle is null) throw new ArgumentNullException(nameof(handle));
         if (label is null) throw new ArgumentNullException(nameof(label));
         handle.SetA11y(label);
+        return handle;
+    }
+
+    public static THandle HitMode<THandle>(this THandle handle, HitMode hitMode) where THandle : NodeHandle
+    {
+        if (handle is null) throw new ArgumentNullException(nameof(handle));
+        if (hitMode is null) throw new ArgumentNullException(nameof(hitMode));
+        handle.SetHitMode(hitMode);
         return handle;
     }
 }

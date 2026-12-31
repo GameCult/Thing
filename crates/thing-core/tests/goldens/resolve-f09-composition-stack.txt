@@ -21,6 +21,7 @@ SurfaceDocument {
                     },
                 ),
                 a11y_label: None,
+                hit_mode: Auto,
             },
             style: BoxStyle {
                 display: Flex,
@@ -142,6 +143,7 @@ SurfaceDocument {
                                 },
                             ),
                             a11y_label: None,
+                            hit_mode: Auto,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -275,6 +277,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     content: Literal(
                                         TextLiteral {
@@ -302,6 +305,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     content: Bound(
                                         Bind {
@@ -358,6 +362,7 @@ SurfaceDocument {
                                 },
                             ),
                             a11y_label: None,
+                            hit_mode: Auto,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -479,6 +484,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     content: Literal(
                                         TextLiteral {
@@ -506,6 +512,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     collection: Records(
                                         RecordsSource {
@@ -541,6 +548,7 @@ SurfaceDocument {
                                                     },
                                                 ),
                                                 a11y_label: None,
+                                                hit_mode: Auto,
                                             },
                                             content: Bound(
                                                 Bind {
@@ -580,6 +588,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     content: [
                                         Text(
@@ -594,6 +603,7 @@ SurfaceDocument {
                                                         },
                                                     ),
                                                     a11y_label: None,
+                                                    hit_mode: Auto,
                                                 },
                                                 content: Literal(
                                                     TextLiteral {
@@ -637,6 +647,7 @@ SurfaceDocument {
                                             },
                                         ),
                                         a11y_label: None,
+                                        hit_mode: Auto,
                                     },
                                     style: BoxStyle {
                                         display: Flex,
@@ -758,6 +769,7 @@ SurfaceDocument {
                                                         },
                                                     ),
                                                     a11y_label: None,
+                                                    hit_mode: Auto,
                                                 },
                                                 content: Literal(
                                                     TextLiteral {
@@ -785,6 +797,7 @@ SurfaceDocument {
                                                         },
                                                     ),
                                                     a11y_label: None,
+                                                    hit_mode: Auto,
                                                 },
                                                 collection: Records(
                                                     RecordsSource {
@@ -820,6 +833,7 @@ SurfaceDocument {
                                                                 },
                                                             ),
                                                             a11y_label: None,
+                                                            hit_mode: Auto,
                                                         },
                                                         content: Bound(
                                                             Bind {
@@ -859,6 +873,7 @@ SurfaceDocument {
                                                         },
                                                     ),
                                                     a11y_label: None,
+                                                    hit_mode: Auto,
                                                 },
                                                 content: [
                                                     Text(
@@ -873,6 +888,7 @@ SurfaceDocument {
                                                                     },
                                                                 ),
                                                                 a11y_label: None,
+                                                                hit_mode: Auto,
                                                             },
                                                             content: Literal(
                                                                 TextLiteral {
@@ -916,6 +932,7 @@ SurfaceDocument {
                                                         },
                                                     ),
                                                     a11y_label: None,
+                                                    hit_mode: Auto,
                                                 },
                                                 content: Literal(
                                                     TextLiteral {

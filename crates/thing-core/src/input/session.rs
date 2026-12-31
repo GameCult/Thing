@@ -48,7 +48,7 @@ fn edges(all: Dimension) -> Edges {
 }
 
 fn common(id: NodeId) -> NodeCommon {
-    NodeCommon { id, visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None }
+    NodeCommon { id, visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None, hit_mode: thing_contract::HitMode::Auto }
 }
 
 fn column_style(size: Size2, min_size: Size2, position: Position, inset: Edges, overflow: Overflow) -> BoxStyle {

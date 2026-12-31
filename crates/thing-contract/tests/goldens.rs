@@ -66,6 +66,7 @@ fn full_surface() -> SurfaceDocument {
             id: nid("painted"),
             visible: BoolSource::Param(param("show")),
             a11y_label: Some(TextSource::Param(param("label"))),
+            hit_mode: HitMode::DropTarget,
         },
         style: style(),
         paint: Paint {
@@ -417,7 +418,7 @@ fn full_surface() -> SurfaceDocument {
         palette: None,
     }));
     children.push(Node::Toggle(ToggleNode {
-        common: NodeCommon { id: nid("literal-number"), visible: BoolSource::Param(param("v")), a11y_label: None },
+        common: NodeCommon { id: nid("literal-number"), visible: BoolSource::Param(param("v")), a11y_label: None, hit_mode: HitMode::Ignore },
         checked: lit_bool(false),
         on_change: command("toggle"),
     }));
@@ -768,7 +769,7 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
     let invalid_font_tag_text = (
         1i32,
         (
-            ("root", (0i32, (true,)), ()),
+            ("root", (0i32, (true,)), (), (0i32, unit)),
             (0i32, ("x",)),
             "body",
             true,
@@ -781,16 +782,16 @@ fn refusal_payloads() -> Vec<(&'static str, Vec<u8>)> {
     );
     vec![
         ("result-thing1-flat", rmp_serde::to_vec_named(&flat).unwrap()),
-        // A v2 surface whose root is an arm key the v2 Node union does not declare: 15 is the
+        // A surface whose root is an arm key the Node union does not declare: 15 is the
         // first key Node does not declare (Path is 14).
         (
             "node-v2-unknown-arm",
-            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (15i32, (CANARY,)), unit)).unwrap(),
+            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, (15i32, (CANARY,)), unit, unit)).unwrap(),
         ),
-        // A v2 surface whose TextNode carries an invalid FontTag (not 4 printable ASCII bytes).
+        // A surface whose TextNode carries an invalid FontTag (not 4 printable ASCII bytes).
         (
             "font-tag-invalid",
-            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, invalid_font_tag_text, unit)).unwrap(),
+            rmp_serde::to_vec(&("provider.a", "main", 1i64, CANARY, invalid_font_tag_text, unit, unit)).unwrap(),
         ),
         // A result whose outcome is an arm key the Outcome union does not declare.
         ("outcome-unknown-arm", rmp_serde::to_vec(&("inv-1", 1i32, (4i32, (CANARY,)))).unwrap()),

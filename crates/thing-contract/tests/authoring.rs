@@ -1759,6 +1759,7 @@ fn wire_helpers_and_type_invariant() {
                 id: thing_contract::NodeId::new("b"),
                 visible: thing_contract::BoolSource::Literal(thing_contract::BoolLiteral { value: true }),
                 a11y_label: None,
+                hit_mode: thing_contract::HitMode::Auto,
             },
             style: BoxStyle::default(),
             paint: Default::default(),
@@ -2311,6 +2312,10 @@ fn pointer_wheel_events_across_all_three_scopes_and_all_event_builders() {
             200.0,
             80.0,
             KeyModifiers::NONE,
+            12.0,
+            34.0,
+            true,
+            None,
         )
         .unwrap(),
     )
@@ -2415,5 +2420,37 @@ fn pointer_handle_cannot_be_attached_at_mismatched_repeat_depth() {
             });
         });
     });
+}
+
+#[test]
+fn authoring_hit_mode_helpers_set_node_common_hit_mode() {
+    let surface = ProviderSurface::<()>::build(provider(), seg("hit-modes"), ver(1), "HitModes", |ui| {
+        ui.column(|col| {
+            col.text("auto");
+            col.text("ghost");
+            col.hit_mode(thing_contract::HitMode::Ignore);
+            col.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::none(), |drop| {
+                drop.text("drop-label");
+            });
+            col.hit_mode(thing_contract::HitMode::DropTarget);
+            col.button_with(
+                ButtonOptions::new("DropBtn").hit_mode(thing_contract::HitMode::DropTarget),
+                (),
+                |_, ()| Reply::ok(),
+            );
+        });
+    });
+
+    let Node::Box(root) = &surface.document().root else { panic!("expected root box") };
+    assert_eq!(root.common.hit_mode, thing_contract::HitMode::Auto);
+    assert_eq!(root.children.len(), 4);
+    let Node::Text(auto_t) = &root.children[0] else { panic!("expected text") };
+    assert_eq!(auto_t.common.hit_mode, thing_contract::HitMode::Auto);
+    let Node::Text(ghost_t) = &root.children[1] else { panic!("expected text") };
+    assert_eq!(ghost_t.common.hit_mode, thing_contract::HitMode::Ignore);
+    let Node::Box(drop_b) = &root.children[2] else { panic!("expected box") };
+    assert_eq!(drop_b.common.hit_mode, thing_contract::HitMode::DropTarget);
+    let Node::Button(btn) = &root.children[3] else { panic!("expected button") };
+    assert_eq!(btn.common.hit_mode, thing_contract::HitMode::DropTarget);
 }
 }

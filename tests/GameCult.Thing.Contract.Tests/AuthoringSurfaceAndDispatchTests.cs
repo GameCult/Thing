@@ -2109,7 +2109,7 @@ public sealed class AuthoringInteractiveTests
 
         var ctx = new TimelineContext();
         var ptrPayload = surface.Wire.EncodePointerEvent(new PointerEventPayload(
-            new PointerPhaseDown(), new PointerButtonPrimary(), 100, 50, 25, 10, 400, 80, KeyModifiers.None));
+            new PointerPhaseDown(), new PointerButtonPrimary(), 100, 50, 25, 10, 400, 80, KeyModifiers.None, 100, 50, true, null));
         var whlPayload = surface.Wire.EncodeWheelEvent(new WheelEventPayload(
             100, 50, 25, 10, 400, 80, 0, -3.5, new WheelUnitLines(), KeyModifiers.None));
 
@@ -2178,7 +2178,7 @@ public sealed class AuthoringInteractiveTests
 
         // 4. Non-finite float (NaN) in wire bytes
         var validPtr = surface.Wire.EncodePointerEvent(new PointerEventPayload(
-            new PointerPhaseMove(), new PointerButtonPrimary(), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, KeyModifiers.None));
+            new PointerPhaseMove(), new PointerButtonPrimary(), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, KeyModifiers.None, 1.0, 2.0, true, null));
         var nanBytes = validPtr.Bytes.ToArray();
         // Replace the IEEE-754 double 1.0 (0xcb 3f f0 00 00 00 00 00 00) with NaN (0xcb 7f f8 00 00 00 00 00 00)
         var oneTag = new byte[] { 0xcb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
@@ -2268,10 +2268,30 @@ public sealed class AuthoringInteractiveTests
         // Dispatch via wire on zero-context surface
         var ptrBytes = surface.Wire.EncodeInvocation(MakeInteractiveInvocation(
             doc, "zero.ptr",
-            surface.Wire.EncodePointerEvent(new PointerEventPayload(new PointerPhaseUp(), new PointerButtonPrimary(), 1, 2, 7, 8, 100, 40, KeyModifiers.None)),
+            surface.Wire.EncodePointerEvent(new PointerEventPayload(new PointerPhaseUp(), new PointerButtonPrimary(), 1, 2, 7, 8, 100, 40, KeyModifiers.None, 1, 2, true, null)),
             "b1"));
         var (_, resBytes) = surface.HandleInvocationWire(ptrBytes);
         Assert.That(surface.Wire.DecodeResult(resBytes).Outcome, Is.TypeOf<CompletedOutcome>());
         Assert.That(log, Is.EqualTo(new[] { "p:b1:7" }));
+    }
+
+    [Test]
+    public void NodeHandleHitModeExtensionSetsAutoIgnoreAndDropTarget()
+    {
+        var surface = ProviderSurface.Define("game.daw", "hit-modes", 1, "HitModes", ui =>
+        {
+            ui.Column(col =>
+            {
+                col.Text("auto", id: "auto");
+                col.Text("ghost", id: "ghost").HitMode(HitModes.Ignore);
+                col.Box(b => b.Text("drop-inner"), id: "drop").HitMode(HitModes.DropTarget);
+            }, id: "root-col");
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        Assert.That(root.Common.HitMode, Is.TypeOf<HitModeAuto>());
+        Assert.That(((TextNode)root.Children[0]).Common.HitMode, Is.TypeOf<HitModeAuto>());
+        Assert.That(((TextNode)root.Children[1]).Common.HitMode, Is.TypeOf<HitModeIgnore>());
+        Assert.That(((BoxNode)root.Children[2]).Common.HitMode, Is.TypeOf<HitModeDropTarget>());
     }
 }

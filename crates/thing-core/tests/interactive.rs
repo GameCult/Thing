@@ -986,7 +986,7 @@ fn session_overlay_blocks_middle_and_secondary_without_leaking_behind_chooser() 
 #[test]
 fn option_c_shortcuts_all_nine_precedence_tiers() {
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None },
+        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),
@@ -1248,7 +1248,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
     );
 
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None },
+        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),
@@ -1543,7 +1543,7 @@ fn modal_trapped_pointer_cancel_populates_declared_captures() {
 
     let canvas = sized_box("canvas", 160.0, 60.0, Some("thing.surface"), Overflow::Visible, Some("ptr"), None, vec![]);
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None },
+        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),

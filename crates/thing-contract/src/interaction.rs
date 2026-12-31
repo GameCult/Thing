@@ -9,7 +9,7 @@ use cultcache_rs::{CultSlots, CultTypeName, CultUnion};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::domain::{Count, DomainError};
-use crate::keys::CommandId;
+use crate::keys::{CommandId, NodeId};
 
 /// Keyboard modifier flags shared by pointer events, wheel events, and keyboard shortcuts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, CultSlots)]
@@ -55,6 +55,24 @@ pub enum PointerButton {
     Middle,
 }
 
+/// Hit-test participation mode for a node during pointer dispatch and drop-target queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.HitMode")]
+pub enum HitMode {
+    #[cultcache(key = 0)]
+    Auto,
+    #[cultcache(key = 1)]
+    Ignore,
+    #[cultcache(key = 2)]
+    DropTarget,
+}
+
+impl Default for HitMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
 /// Scroll delta unit reported by a wheel event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CultUnion)]
 #[cultcache(type_name = "GameCult.Thing.Contract.WheelUnit")]
@@ -98,16 +116,122 @@ impl<'de> Deserialize<'de> for FiniteF64 {
     }
 }
 
+/// Target node under the pointer during drag/drop hit queries (`PointerEventPayload` slot 12).
+/// `new` and deserialization are the only doors; non-finite coordinates are refused on both:
+///
+/// ```
+/// use thing_contract::{NodeId, PointerHitTarget};
+/// assert!(PointerHitTarget::new(
+///     NodeId::new("slot"), vec![], 0.5, 0.5, 10.0, 20.0, 100.0, 40.0
+/// ).is_ok());
+/// assert!(PointerHitTarget::new(
+///     NodeId::new("slot"), vec![], f64::NAN, 0.5, 10.0, 20.0, 100.0, 40.0
+/// ).is_err());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use thing_contract::{NodeId, PointerHitTarget};
+/// let _ = PointerHitTarget {
+///     node: NodeId::new("slot"),
+///     items: vec![],
+///     x: 0.0,
+///     y: 0.0,
+///     local_x: 0.0,
+///     local_y: 0.0,
+///     width: 1.0,
+///     height: 1.0,
+/// };
+/// ```
+#[derive(Clone, Debug, PartialEq, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.PointerHitTarget")]
+pub struct PointerHitTarget {
+    #[cultcache(key = 0)]
+    node: NodeId,
+    #[cultcache(key = 1)]
+    items: Vec<String>,
+    #[cultcache(key = 2)]
+    x: FiniteF64,
+    #[cultcache(key = 3)]
+    y: FiniteF64,
+    #[cultcache(key = 4)]
+    local_x: FiniteF64,
+    #[cultcache(key = 5)]
+    local_y: FiniteF64,
+    #[cultcache(key = 6)]
+    width: FiniteF64,
+    #[cultcache(key = 7)]
+    height: FiniteF64,
+}
+
+impl PointerHitTarget {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        node: NodeId,
+        items: Vec<String>,
+        x: f64,
+        y: f64,
+        local_x: f64,
+        local_y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Self, DomainError> {
+        Ok(Self {
+            node,
+            items,
+            x: FiniteF64::new(x, "X")?,
+            y: FiniteF64::new(y, "Y")?,
+            local_x: FiniteF64::new(local_x, "LocalX")?,
+            local_y: FiniteF64::new(local_y, "LocalY")?,
+            width: FiniteF64::new(width, "Width")?,
+            height: FiniteF64::new(height, "Height")?,
+        })
+    }
+
+    pub fn node(&self) -> &NodeId {
+        &self.node
+    }
+
+    pub fn items(&self) -> &[String] {
+        &self.items
+    }
+
+    pub fn x(&self) -> f64 {
+        self.x.0
+    }
+
+    pub fn y(&self) -> f64 {
+        self.y.0
+    }
+
+    pub fn local_x(&self) -> f64 {
+        self.local_x.0
+    }
+
+    pub fn local_y(&self) -> f64 {
+        self.local_y.0
+    }
+
+    pub fn width(&self) -> f64 {
+        self.width.0
+    }
+
+    pub fn height(&self) -> f64 {
+        self.height.0
+    }
+}
+
 /// Raw `RecordPayload` body for `on_pointer` command invocations (`gamecult.thing.pointer_event.v1`).
 /// `new` and deserialization are the only doors; non-finite coordinates are refused on both:
 ///
 /// ```
 /// use thing_contract::{KeyModifiers, PointerButton, PointerEventPayload, PointerPhase};
 /// assert!(PointerEventPayload::new(
-///     PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE
+///     PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE,
+///     0.0, 0.0, true, None
 /// ).is_ok());
 /// assert!(PointerEventPayload::new(
-///     PointerPhase::Down, PointerButton::Primary, f64::NAN, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE
+///     PointerPhase::Down, PointerButton::Primary, f64::NAN, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE,
+///     0.0, 0.0, true, None
 /// ).is_err());
 /// ```
 ///
@@ -123,9 +247,13 @@ impl<'de> Deserialize<'de> for FiniteF64 {
 ///     width: 1.0,
 ///     height: 1.0,
 ///     modifiers: KeyModifiers::NONE,
+///     surface_x: 0.0,
+///     surface_y: 0.0,
+///     over_surface: true,
+///     target: None,
 /// };
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+#[derive(Clone, Debug, PartialEq, CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.PointerEventPayload")]
 pub struct PointerEventPayload {
     #[cultcache(key = 0)]
@@ -146,6 +274,14 @@ pub struct PointerEventPayload {
     height: FiniteF64,
     #[cultcache(key = 8)]
     modifiers: KeyModifiers,
+    #[cultcache(key = 9)]
+    surface_x: FiniteF64,
+    #[cultcache(key = 10)]
+    surface_y: FiniteF64,
+    #[cultcache(key = 11)]
+    over_surface: bool,
+    #[cultcache(key = 12)]
+    target: Option<PointerHitTarget>,
 }
 
 impl PointerEventPayload {
@@ -162,6 +298,10 @@ impl PointerEventPayload {
         width: f64,
         height: f64,
         modifiers: KeyModifiers,
+        surface_x: f64,
+        surface_y: f64,
+        over_surface: bool,
+        target: Option<PointerHitTarget>,
     ) -> Result<Self, DomainError> {
         Ok(Self {
             phase,
@@ -173,6 +313,10 @@ impl PointerEventPayload {
             width: FiniteF64::new(width, "Width")?,
             height: FiniteF64::new(height, "Height")?,
             modifiers,
+            surface_x: FiniteF64::new(surface_x, "SurfaceX")?,
+            surface_y: FiniteF64::new(surface_y, "SurfaceY")?,
+            over_surface,
+            target,
         })
     }
 
@@ -210,6 +354,22 @@ impl PointerEventPayload {
 
     pub fn modifiers(&self) -> KeyModifiers {
         self.modifiers
+    }
+
+    pub fn surface_x(&self) -> f64 {
+        self.surface_x.0
+    }
+
+    pub fn surface_y(&self) -> f64 {
+        self.surface_y.0
+    }
+
+    pub fn over_surface(&self) -> bool {
+        self.over_surface
+    }
+
+    pub fn target(&self) -> Option<&PointerHitTarget> {
+        self.target.as_ref()
     }
 }
 

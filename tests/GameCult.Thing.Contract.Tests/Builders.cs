@@ -143,7 +143,7 @@ internal static class Builders
         var boundNumber = binds[0].Number();
 
         var painted = new BoxNode(
-            new NodeCommon("painted", new BoolSourceParam("show"), new TextSourceParam("label")),
+            new NodeCommon("painted", new BoolSourceParam("show"), new TextSourceParam("label"), new HitModeDropTarget()),
             Style(
                 display: new DisplayGrid(),
                 direction: new DirectionRowReverse(),
@@ -298,7 +298,7 @@ internal static class Builders
             new RoleGroup(),
             new List<Node>()));
         children.Add(new TextNode(Common("t-param"), new TextSourceParam("title"), "title", true, null, false, Array.Empty<FontAxis>(), Array.Empty<FontFeature>(), null));
-        children.Add(new ToggleNode(new NodeCommon("literal-number", new BoolSourceParam("v"), null), LitBool(false), Command("toggle")));
+        children.Add(new ToggleNode(new NodeCommon("literal-number", new BoolSourceParam("v"), null, new HitModeIgnore()), LitBool(false), Command("toggle")));
         children.Add(new SliderNode(Common("slider-literal"), -1.0, 1.0, 0.5, LitNumber(0.5), Command("set-level")));
         children.Add(new SliderNode(Common("slider-param"), 0.0, 10.0, 1.0, new NumberSourceParam("n"), Command("set-level")));
         children.Add(new RepeatNode(Common("rows-param"), new CollectionSourceParam("rows"), Names("id"), Text("row-param", "r")));

@@ -691,6 +691,7 @@ fn expand_thing_choice(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
                         id: node_id,
                         visible: ::thing_contract::BoolSource::Literal(::thing_contract::BoolLiteral { value: true }),
                         a11y_label: ::core::option::Option::None,
+                        hit_mode: ::thing_contract::HitMode::Auto,
                     },
                     options: ::thing_contract::OptionList::Literal(::thing_contract::LiteralOptions {
                         options: <Self as ::thing_contract::authoring::ThingChoice>::options(),

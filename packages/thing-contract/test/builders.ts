@@ -76,7 +76,7 @@ export function recordBind(member: MemberPath, format: Format | null): Bind {
 }
 export const itemBind = (member: MemberPath): Bind => ({ source: { kind: "Item" }, member, format: null });
 
-export const common = (id: string): NodeCommon => ({ id, visible: litBool(true), a11yLabel: null });
+export const common = (id: string): NodeCommon => ({ id, visible: litBool(true), a11yLabel: null, hitMode: { kind: "Auto" } });
 export const px = (value: number): Dimension => ({ kind: "Px", value });
 export const size2 = (width: Dimension, height: Dimension): Size2 => ({ width, height });
 export const edges = (all: Dimension): Edges => ({ top: all, right: all, bottom: all, left: all });
@@ -174,7 +174,7 @@ export function fullSurface(): SurfaceDocument {
 
   const painted: Node = {
     kind: "Box",
-    common: { id: "painted", visible: param("show"), a11yLabel: param("label") },
+    common: { id: "painted", visible: param("show"), a11yLabel: param("label"), hitMode: { kind: "DropTarget" } },
     style: {
       ...style(),
       display: { kind: "Grid" },
@@ -497,7 +497,7 @@ export function fullSurface(): SurfaceDocument {
   });
   children.push({
     kind: "Toggle",
-    common: { id: "literal-number", visible: param("v"), a11yLabel: null },
+    common: { id: "literal-number", visible: param("v"), a11yLabel: null, hitMode: { kind: "Ignore" } },
     checked: litBool(false),
     onChange: command("toggle"),
   });

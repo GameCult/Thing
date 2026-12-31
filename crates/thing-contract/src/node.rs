@@ -7,7 +7,7 @@ use cultcache_rs::{CultSlots, CultUnion, DatabaseEntry};
 
 use crate::domain::{Count, Segment, Version};
 use crate::command::{CommandDecl, CommandRef};
-use crate::interaction::ShortcutDecl;
+use crate::interaction::{HitMode, ShortcutDecl};
 use crate::keys::{NodeId, ProviderId, composition_key, surface_key};
 use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, ParamName, TextSource};
 use crate::style::{
@@ -24,6 +24,8 @@ pub struct NodeCommon {
     pub visible: BoolSource,
     #[cultcache(key = 2)]
     pub a11y_label: Option<TextSource>,
+    #[cultcache(key = 3)]
+    pub hit_mode: HitMode,
 }
 
 #[derive(Clone, Debug, PartialEq, CultUnion)]

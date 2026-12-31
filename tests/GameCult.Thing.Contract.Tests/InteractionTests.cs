@@ -8,6 +8,11 @@ public sealed class InteractionTests
     [Test]
     public void PointerEventPayloadRoundTripsAndRejectsBadSchemaTrailingDepthAndNonFinite()
     {
+        var items = new List<string> { "track-1", "clip-4" };
+        var target = new PointerHitTarget("drop-slot", items, 0.25, 0.75, 30.0, 45.0, 120.0, 60.0);
+        items.Add("mutated");
+        Assert.That(target.Items.ToArray(), Is.EqualTo(new[] { "track-1", "clip-4" }));
+
         var payload = new PointerEventPayload(
             new PointerPhaseDown(),
             new PointerButtonSecondary(),
@@ -17,7 +22,11 @@ public sealed class InteractionTests
             4.25,
             240.0,
             160.0,
-            new KeyModifiers(true, false, true, false));
+            new KeyModifiers(true, false, true, false),
+            310.5,
+            192.25,
+            true,
+            target);
 
         var record = ThingWire.Default.EncodePointerEvent(payload);
         Assert.That(record.Schema, Is.EqualTo(PointerEventPayload.SchemaName));
@@ -29,7 +38,23 @@ public sealed class InteractionTests
             Is.EqualTo((120.5, 84.25, 12.5, 4.25, 240.0, 160.0)));
         Assert.That((decoded.Modifiers.Shift, decoded.Modifiers.Ctrl, decoded.Modifiers.Alt, decoded.Modifiers.Meta),
             Is.EqualTo((true, false, true, false)));
+        Assert.That((decoded.SurfaceX, decoded.SurfaceY, decoded.OverSurface), Is.EqualTo((310.5, 192.25, true)));
+        Assert.That(decoded.Target, Is.Not.Null);
+        Assert.That(decoded.Target!.Node, Is.EqualTo("drop-slot"));
+        Assert.That(decoded.Target.Items.ToArray(), Is.EqualTo(new[] { "track-1", "clip-4" }));
+        Assert.That((decoded.Target.X, decoded.Target.Y, decoded.Target.LocalX, decoded.Target.LocalY, decoded.Target.Width, decoded.Target.Height),
+            Is.EqualTo((0.25, 0.75, 30.0, 45.0, 120.0, 60.0)));
         Assert.That(ThingWire.Default.EncodePointerEvent(decoded).Bytes.ToArray(), Is.EqualTo(record.Bytes.ToArray()));
+
+        var nullTarget = new PointerEventPayload(
+            new PointerPhaseMove(),
+            new PointerButtonPrimary(),
+            0, 0, 0, 0, 10, 10,
+            KeyModifiers.None,
+            -5.0, -10.0, false, null);
+        var decodedNull = ThingWire.Default.DecodePointerEvent(ThingWire.Default.EncodePointerEvent(nullTarget));
+        Assert.That(decodedNull.OverSurface, Is.False);
+        Assert.That(decodedNull.Target, Is.Null);
 
         // Wrong schema refused.
         Assert.Throws<InvalidOperationException>(() =>
@@ -50,19 +75,36 @@ public sealed class InteractionTests
         Assert.Throws<MessagePackSerializationException>(() =>
             ThingWire.Default.DecodePointerEvent(new RecordPayload(PointerEventPayload.SchemaName, deep)));
 
-        // Non-finite doubles refused on ctor and raw decode.
+        // Non-finite doubles refused on ctor and raw decode (including surfaceX/surfaceY and PointerHitTarget).
         foreach (var bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
         {
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), bad, 0, 0, 0, 1, 1, KeyModifiers.None));
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, bad, 0, 0, 1, 1, KeyModifiers.None));
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, bad, 0, 1, 1, KeyModifiers.None));
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, bad, 1, 1, KeyModifiers.None));
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, bad, 1, KeyModifiers.None));
-            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, 1, bad, KeyModifiers.None));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), bad, 0, 0, 0, 1, 1, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, bad, 0, 0, 1, 1, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, bad, 0, 1, 1, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, bad, 1, 1, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, bad, 1, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, 1, bad, KeyModifiers.None, 0, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, 1, 1, KeyModifiers.None, bad, 0, true, null));
+            Assert.Throws<ThingDomainException>(() => new PointerEventPayload(new PointerPhaseDown(), new PointerButtonPrimary(), 0, 0, 0, 0, 1, 1, KeyModifiers.None, 0, bad, true, null));
 
-            var rawBad = RawPointerBytes(bad);
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), bad, 0, 0, 0, 1, 1));
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), 0, bad, 0, 0, 1, 1));
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), 0, 0, bad, 0, 1, 1));
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), 0, 0, 0, bad, 1, 1));
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), 0, 0, 0, 0, bad, 1));
+            Assert.Throws<ThingDomainException>(() => new PointerHitTarget("t", Array.Empty<string>(), 0, 0, 0, 0, 1, bad));
+
+            var rawBad = RawPointerBytes(badX: bad);
             Assert.Throws<MessagePackSerializationException>(() =>
                 ThingWire.Default.DecodePointerEvent(new RecordPayload(PointerEventPayload.SchemaName, rawBad)));
+
+            var rawBadSurfaceX = RawPointerBytes(badSurfaceX: bad);
+            Assert.Throws<MessagePackSerializationException>(() =>
+                ThingWire.Default.DecodePointerEvent(new RecordPayload(PointerEventPayload.SchemaName, rawBadSurfaceX)));
+
+            var rawBadTargetX = RawPointerBytes(badTargetX: bad);
+            Assert.Throws<MessagePackSerializationException>(() =>
+                ThingWire.Default.DecodePointerEvent(new RecordPayload(PointerEventPayload.SchemaName, rawBadTargetX)));
         }
     }
 
@@ -178,11 +220,11 @@ public sealed class InteractionTests
         Assert.That(doc.Shortcuts, Is.Empty);
     }
 
-    private static byte[] RawPointerBytes(double badX)
+    private static byte[] RawPointerBytes(double badX = 0.0, double badSurfaceX = 0.0, double? badTargetX = null)
     {
         var buf = new System.Buffers.ArrayBufferWriter<byte>();
         var w = new MessagePackWriter(buf);
-        w.WriteArrayHeader(9);
+        w.WriteArrayHeader(13);
         w.WriteArrayHeader(2); w.Write(0); w.WriteArrayHeader(0);
         w.WriteArrayHeader(2); w.Write(0); w.WriteArrayHeader(0);
         w.Write(badX);
@@ -192,6 +234,25 @@ public sealed class InteractionTests
         w.Write(1.0);
         w.Write(1.0);
         w.WriteArrayHeader(4); w.Write(false); w.Write(false); w.Write(false); w.Write(false);
+        w.Write(badSurfaceX);
+        w.Write(0.0);
+        w.Write(true);
+        if (badTargetX.HasValue)
+        {
+            w.WriteArrayHeader(8);
+            w.Write("drop");
+            w.WriteArrayHeader(0);
+            w.Write(badTargetX.Value);
+            w.Write(0.0);
+            w.Write(0.0);
+            w.Write(0.0);
+            w.Write(1.0);
+            w.Write(1.0);
+        }
+        else
+        {
+            w.WriteNil();
+        }
         w.Flush();
         return buf.WrittenSpan.ToArray();
     }

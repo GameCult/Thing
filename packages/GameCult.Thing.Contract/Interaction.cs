@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using MessagePack;
 
 namespace GameCult.Thing.Contract;
@@ -80,6 +82,32 @@ public sealed class PointerButtonMiddle : PointerButton
     public PointerButtonMiddle() { }
 }
 
+[Union(0, typeof(HitModeAuto))]
+[Union(1, typeof(HitModeIgnore))]
+[Union(2, typeof(HitModeDropTarget))]
+public abstract class HitMode
+{
+    internal HitMode() { }
+}
+
+[MessagePackObject]
+public sealed class HitModeAuto : HitMode
+{
+    public HitModeAuto() { }
+}
+
+[MessagePackObject]
+public sealed class HitModeIgnore : HitMode
+{
+    public HitModeIgnore() { }
+}
+
+[MessagePackObject]
+public sealed class HitModeDropTarget : HitMode
+{
+    public HitModeDropTarget() { }
+}
+
 [Union(0, typeof(WheelUnitUnits))]
 [Union(1, typeof(WheelUnitLines))]
 public abstract class WheelUnit
@@ -100,6 +128,39 @@ public sealed class WheelUnitLines : WheelUnit
 }
 
 [MessagePackObject]
+public sealed class PointerHitTarget
+{
+    [Key(0)] public string Node { get; }
+    [Key(1)] public ImmutableArray<string> Items { get; }
+    [Key(2)] public double X { get; }
+    [Key(3)] public double Y { get; }
+    [Key(4)] public double LocalX { get; }
+    [Key(5)] public double LocalY { get; }
+    [Key(6)] public double Width { get; }
+    [Key(7)] public double Height { get; }
+
+    public PointerHitTarget(
+        string node,
+        IReadOnlyList<string> items,
+        double x,
+        double y,
+        double localX,
+        double localY,
+        double width,
+        double height)
+    {
+        Node = ThingDomain.Present(node, "Node");
+        Items = ThingDomain.Items(items, "Items");
+        X = ThingDomain.Finite(x, "X");
+        Y = ThingDomain.Finite(y, "Y");
+        LocalX = ThingDomain.Finite(localX, "LocalX");
+        LocalY = ThingDomain.Finite(localY, "LocalY");
+        Width = ThingDomain.Finite(width, "Width");
+        Height = ThingDomain.Finite(height, "Height");
+    }
+}
+
+[MessagePackObject]
 public sealed class PointerEventPayload
 {
     public const string SchemaName = "gamecult.thing.pointer_event.v1";
@@ -113,6 +174,10 @@ public sealed class PointerEventPayload
     [Key(6)] public double Width { get; }
     [Key(7)] public double Height { get; }
     [Key(8)] public KeyModifiers Modifiers { get; }
+    [Key(9)] public double SurfaceX { get; }
+    [Key(10)] public double SurfaceY { get; }
+    [Key(11)] public bool OverSurface { get; }
+    [Key(12)] public PointerHitTarget? Target { get; }
 
     public PointerEventPayload(
         PointerPhase phase,
@@ -123,7 +188,11 @@ public sealed class PointerEventPayload
         double localY,
         double width,
         double height,
-        KeyModifiers modifiers)
+        KeyModifiers modifiers,
+        double surfaceX,
+        double surfaceY,
+        bool overSurface,
+        PointerHitTarget? target)
     {
         Phase = ThingDomain.Present(phase, "Phase");
         Button = ThingDomain.Present(button, "Button");
@@ -134,6 +203,10 @@ public sealed class PointerEventPayload
         Width = ThingDomain.Finite(width, "Width");
         Height = ThingDomain.Finite(height, "Height");
         Modifiers = ThingDomain.Present(modifiers, "Modifiers");
+        SurfaceX = ThingDomain.Finite(surfaceX, "SurfaceX");
+        SurfaceY = ThingDomain.Finite(surfaceY, "SurfaceY");
+        OverSurface = overSurface;
+        Target = target;
     }
 }
 

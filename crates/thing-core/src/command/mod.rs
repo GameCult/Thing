@@ -721,6 +721,10 @@ impl Commands {
             width,
             height,
             modifiers,
+            0.0,
+            0.0,
+            false,
+            None,
         )
         .expect("compute_local_coords guarantees finite coordinates");
         let encoded = match wire::encode_pointer_event(&payload) {
@@ -1021,6 +1025,10 @@ impl Commands {
                         width,
                         height,
                         modifiers,
+                        0.0,
+                        0.0,
+                        false,
+                        None,
                     )
                     .expect("compute_local_coords guarantees finite coordinates");
                     let Ok(encoded) = wire::encode_pointer_event(&payload) else {

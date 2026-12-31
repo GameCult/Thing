@@ -677,7 +677,7 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
     };
     let used = |visible: BoolSource, label: Option<TextSource>, args: Vec<Arg>| {
         Node::Use(UseNode {
-            common: NodeCommon { id: nid("u"), visible, a11y_label: label },
+            common: NodeCommon { id: nid("u"), visible, a11y_label: label, hit_mode: thing_contract::HitMode::Auto },
             composition: reference("c"),
             args,
         })

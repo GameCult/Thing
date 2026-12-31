@@ -709,7 +709,7 @@ mod tests {
 
     fn select_node(id: &str, visible: BoolSource) -> Node {
         Node::Select(SelectNode {
-            common: NodeCommon { id: nid(id), visible, a11y_label: None },
+            common: NodeCommon { id: nid(id), visible, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
             options: OptionList::Literal(LiteralOptions {
                 options: vec![
                     SelectOption { value: "a".into(), label: "Alpha".into() },
@@ -856,7 +856,7 @@ mod tests {
     #[test]
     fn session_overlay_closes_cleanly_on_modal_trap_owner_hide_and_owner_leave() {
         let modal = Node::Overlay(OverlayNode {
-            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None },
+            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
             anchor: Anchor::Viewport,
             modal: true,
             dismiss: command("dismiss"),
@@ -918,7 +918,7 @@ mod tests {
     #[test]
     fn clear_focus_preserves_traps_and_reset_drafts_purges_before_frame() {
         let modal = Node::Overlay(OverlayNode {
-            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None },
+            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
             anchor: Anchor::Viewport,
             modal: true,
             dismiss: command("dismiss"),
@@ -1039,6 +1039,10 @@ mod tests {
                 20.0,
                 20.0,
                 KeyModifiers::NONE,
+                0.0,
+                0.0,
+                false,
+                None,
             )
             .unwrap(),
         };

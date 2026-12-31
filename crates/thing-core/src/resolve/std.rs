@@ -20,7 +20,7 @@ fn segment(name: &str) -> Segment {
 }
 
 fn common(id: &str) -> NodeCommon {
-    NodeCommon { id: NodeId::new(id), visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None }
+    NodeCommon { id: NodeId::new(id), visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None, hit_mode: thing_contract::HitMode::Auto }
 }
 
 fn text(id: &str, content: TextSource, style_token: &str) -> Node {

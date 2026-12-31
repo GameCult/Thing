@@ -288,12 +288,16 @@ fn pointer_discrete_never_sets_busy_or_marks_and_up_cancel_bypass_confirming() {
         100.0,
         100.0,
         KeyModifiers::NONE,
+        0.0,
+        0.0,
+        false,
+        None,
     )
     .unwrap();
     let said = rig.commands.activate_pointer_discrete(
         &canvas,
         &CommandId::new("ptr"),
-        down,
+        down.clone(),
         &tree,
         &rig.drafts,
         at(10),
@@ -339,7 +343,7 @@ fn pointer_discrete_never_sets_busy_or_marks_and_up_cancel_bypass_confirming() {
 
     // Up and Cancel bypass confirming so cleanup never deadlocks!
     for phase in [PointerPhase::Up, PointerPhase::Cancel] {
-        let p = PointerEventPayload::new(phase, PointerButton::Primary, 0.5, 0.5, 50.0, 50.0, 100.0, 100.0, KeyModifiers::NONE).unwrap();
+        let p = PointerEventPayload::new(phase, PointerButton::Primary, 0.5, 0.5, 50.0, 50.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
         let said = rig.commands.activate_pointer_discrete(
             &canvas,
             &CommandId::new("ptr"),
@@ -471,7 +475,7 @@ fn drop_pending_move_clears_both_pending_and_ready_so_up_and_cancel_never_flush_
     assert!(rig.commands.ready_streams.contains(&(rig.surface.clone(), canvas.clone(), StreamKind::Move)));
 
     // Up arrives before flush_pending -> drops pending + ready Move, mints Up.
-    let up = PointerEventPayload::new(PointerPhase::Up, PointerButton::Primary, 0.2, 0.2, 20.0, 20.0, 100.0, 100.0, KeyModifiers::NONE).unwrap();
+    let up = PointerEventPayload::new(PointerPhase::Up, PointerButton::Primary, 0.2, 0.2, 20.0, 20.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
     rig.commands.activate_pointer_discrete(
         &canvas,
         &CommandId::new("ptr"),
@@ -525,7 +529,7 @@ fn drop_pending_move_clears_both_pending_and_ready_so_up_and_cancel_never_flush_
     );
     rig.complete(&m2, 1, at(30));
 
-    let cancel_payload = PointerEventPayload::new(PointerPhase::Cancel, PointerButton::Primary, 0.4, 0.4, 40.0, 40.0, 100.0, 100.0, KeyModifiers::NONE).unwrap();
+    let cancel_payload = PointerEventPayload::new(PointerPhase::Cancel, PointerButton::Primary, 0.4, 0.4, 40.0, 40.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
     rig.commands.queue_cancel(QueuedCancel {
         surface_key: rig.surface.clone(),
         surface_version: ver(1),
@@ -533,7 +537,7 @@ fn drop_pending_move_clears_both_pending_and_ready_so_up_and_cancel_never_flush_
         declared_source: canvas.clone(),
         items: vec![],
         command_id: CommandId::new("ptr"),
-        payload: cancel_payload,
+        payload: cancel_payload.clone(),
     });
     assert!(rig.commands.pending_streams.is_empty());
     assert!(rig.commands.ready_streams.is_empty());
@@ -918,7 +922,7 @@ fn denied_failed_malformed_on_pointer_wheel_emit_diag_node_and_write_no_marks_wh
     let rendered = rendered_with(vec![(canvas.clone(), rect)]);
 
     // 1. Denied on PointerDiscrete -> ActivationRefused naming canvas, NO mark.
-    let down = PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.1, 0.1, 10.0, 10.0, 100.0, 100.0, KeyModifiers::NONE).unwrap();
+    let down = PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.1, 0.1, 10.0, 10.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
     rig.commands.activate_pointer_discrete(&canvas, &CommandId::new("ptr"), down, &tree, &rig.drafts, at(0), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     let inv_down = rig.commands.take_outbound().pop().unwrap();
     let denied = CommandResult::denied(&inv_down, Seq::new(1).unwrap(), "locked", None);
@@ -1026,7 +1030,7 @@ fn forget_clears_pending_streams_ready_streams_and_queued_cancels() {
     rig.commands.activate_wheel(&canvas, &CommandId::new("whl"), (10.0, 10.0), rect, 0.0, -2.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(7), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     rig.complete(&w1, 1, at(8));
 
-    let cancel_payload = PointerEventPayload::new(PointerPhase::Cancel, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0, KeyModifiers::NONE).unwrap();
+    let cancel_payload = PointerEventPayload::new(PointerPhase::Cancel, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
     rig.commands.queue_cancel(QueuedCancel {
         surface_key: rig.surface.clone(),
         surface_version: ver(1),

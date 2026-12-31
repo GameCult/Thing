@@ -75,6 +75,7 @@ internal abstract class NodeSpec
     public string? ExplicitId { get; private set; }
     public BoolSource Visible { get; private set; } = new BoolLiteral(true);
     public TextSource? A11yLabel { get; private set; }
+    public HitMode HitMode { get; private set; } = new HitModeAuto();
     public string? BindingKey { get; set; }
     public MemberPath? BindingPath { get; set; }
     public string? ExplicitRepeatKey { get; set; }
@@ -101,7 +102,13 @@ internal abstract class NodeSpec
         A11yLabel = label.ToTextSource();
     }
 
-    protected NodeCommon BuildCommon() => new(ResolvedId!, Visible, A11yLabel);
+    public void SetHitMode(HitMode hitMode)
+    {
+        if (IsBuilt) throw new InvalidOperationException("Cannot modify hit mode after the surface has been built.");
+        HitMode = ThingDomain.Present(hitMode, nameof(hitMode));
+    }
+
+    protected NodeCommon BuildCommon() => new(ResolvedId!, Visible, A11yLabel, HitMode);
 
     public virtual IEnumerable<NodeSpec> Children() => Array.Empty<NodeSpec>();
     public abstract Node BuildNode();

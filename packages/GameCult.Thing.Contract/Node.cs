@@ -808,12 +808,20 @@ public sealed class NodeCommon
     [Key(0)] public string Id { get; }
     [Key(1)] public BoolSource Visible { get; }
     [Key(2)] public TextSource? A11yLabel { get; }
+    [Key(3)] public HitMode HitMode { get; }
 
     public NodeCommon(string id, BoolSource visible, TextSource? a11yLabel)
+        : this(id, visible, a11yLabel, new HitModeAuto())
+    {
+    }
+
+    [SerializationConstructor]
+    public NodeCommon(string id, BoolSource visible, TextSource? a11yLabel, HitMode hitMode)
     {
         Id = ThingDomain.Present(id, "Id");
         Visible = ThingDomain.Present(visible, "Visible");
         A11yLabel = a11yLabel;
+        HitMode = ThingDomain.Present(hitMode, "HitMode");
     }
 }
 

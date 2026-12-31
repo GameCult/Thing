@@ -7,6 +7,7 @@ import type {
   CapturedInput,
   CommandInvocation,
   Effect,
+  HitMode,
   NodeId,
   NumberSource,
   TextSource,
@@ -32,6 +33,7 @@ export interface NodeCommonDraft {
   id: string;
   visible: BoolSource;
   a11yLabel: TextSource | null;
+  hitMode: HitMode;
 }
 
 export function lowerUiText(value: UiText): TextSource {
@@ -116,6 +118,14 @@ export class NodeHandle {
       throw new Error("Cannot mutate NodeHandle after surface build is finalized");
     }
     this[nodeDraftSymbol].a11yLabel = label === null ? null : lowerUiText(label);
+    return this;
+  }
+
+  hitMode(mode: HitMode | HitMode["kind"]): this {
+    if (this.#coordinator.isFinalized()) {
+      throw new Error("Cannot mutate NodeHandle after surface build is finalized");
+    }
+    this[nodeDraftSymbol].hitMode = typeof mode === "string" ? { kind: mode } : mode;
     return this;
   }
 }

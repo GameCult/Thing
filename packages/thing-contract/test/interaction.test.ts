@@ -5,18 +5,30 @@ import { CultCachePayloadDepthError, MAX_PAYLOAD_DEPTH } from "@gamecult/cultcac
 import {
   POINTER_EVENT_SCHEMA,
   WHEEL_EVENT_SCHEMA,
+  codecs,
   decodePointerEvent,
   decodeWheelEvent,
   domain,
   encodePointerEvent,
   encodeWheelEvent,
   type PointerEventPayload,
+  type PointerHitTarget,
   type WheelEventPayload,
 } from "@gamecult/thing-contract";
 
 import { CANARY } from "./builders.js";
 
 test("pointer event payload round-trips and enforces schema, finite floats, trailing bytes, and depth", () => {
+  const hitTarget: PointerHitTarget = {
+    node: "drop-slot",
+    items: ["track-1", "clip-4"],
+    x: 0.25,
+    y: 0.75,
+    localX: 30,
+    localY: 45,
+    width: 120,
+    height: 60,
+  };
   const payload: PointerEventPayload = {
     phase: { kind: "Down" },
     button: { kind: "Secondary" },
@@ -27,10 +39,21 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
     width: 240,
     height: 160,
     modifiers: { shift: true, ctrl: false, alt: true, meta: false },
+    surfaceX: 310.5,
+    surfaceY: 192.25,
+    overSurface: true,
+    target: hitTarget,
   };
   const encoded = encodePointerEvent(payload);
   assert.equal(encoded.schema, POINTER_EVENT_SCHEMA);
   assert.deepStrictEqual(decodePointerEvent(encoded), payload);
+
+  const nullTargetPayload: PointerEventPayload = {
+    ...payload,
+    overSurface: false,
+    target: null,
+  };
+  assert.deepStrictEqual(decodePointerEvent(encodePointerEvent(nullTargetPayload)), nullTargetPayload);
 
   // Wrong schema refused.
   assert.throws(() => decodePointerEvent({ schema: WHEEL_EVENT_SCHEMA, bytes: encoded.bytes }), /schema mismatch/);
@@ -42,7 +65,7 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
   const trailing = new Uint8Array([...encoded.bytes, 0x00]);
   assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: trailing }), /bytes after its first MessagePack value/);
 
-  // Depth 256 passes depth gate (fails schema decode as non-9-slot array, not depth error); depth 257 throws depth error.
+  // Depth 256 passes depth gate (fails schema decode as non-13-slot array, not depth error); depth 257 throws depth error.
   const depth256 = new Uint8Array([...new Array<number>(MAX_PAYLOAD_DEPTH).fill(0x91), 0xc0]);
   assert.throws(
     () => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: depth256 }),
@@ -55,12 +78,13 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
   );
 
   // -0.0 preserved across encode/decode.
-  const negZero = encodePointerEvent({ ...payload, x: -0.0, localX: -0.0 });
+  const negZero = encodePointerEvent({ ...payload, x: -0.0, localX: -0.0, surfaceX: -0.0 });
   const negZeroDecoded = decodePointerEvent(negZero);
   assert.ok(Object.is(negZeroDecoded.x, -0.0));
   assert.ok(Object.is(negZeroDecoded.localX, -0.0));
+  assert.ok(Object.is(negZeroDecoded.surfaceX, -0.0));
 
-  // Non-finite floats refused on encode and decode.
+  // Non-finite floats refused on encode and decode (including surfaceX, surfaceY, and PointerHitTarget).
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
     assert.throws(() => encodePointerEvent({ ...payload, x: bad }), /Float must be finite/);
     assert.throws(() => encodePointerEvent({ ...payload, y: bad }), /Float must be finite/);
@@ -68,12 +92,21 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
     assert.throws(() => encodePointerEvent({ ...payload, localY: bad }), /Float must be finite/);
     assert.throws(() => encodePointerEvent({ ...payload, width: bad }), /Float must be finite/);
     assert.throws(() => encodePointerEvent({ ...payload, height: bad }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, surfaceX: bad }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, surfaceY: bad }), /Float must be finite/);
 
-    // Raw float64 NaN/Inf bytes refused on decode.
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, x: bad } }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, y: bad } }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, localX: bad } }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, localY: bad } }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, width: bad } }), /Float must be finite/);
+    assert.throws(() => encodePointerEvent({ ...payload, target: { ...hitTarget, height: bad } }), /Float must be finite/);
+
+    // Raw float64 NaN/Inf bytes refused on decode (0x9d = 13-slot fixarray).
     const f64Buf = new ArrayBuffer(8);
     new DataView(f64Buf).setFloat64(0, bad);
     const rawF64 = new Uint8Array([
-      0x99,
+      0x9d,
       0x92, 0x00, 0x90,
       0x92, 0x00, 0x90,
       0xcb, ...new Uint8Array(f64Buf),
@@ -83,14 +116,37 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
       0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
       0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
       0x94, 0xc2, 0xc2, 0xc2, 0xc2,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xc3,
+      0xc0,
     ]);
     assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: rawF64 }), /Float must be finite/);
+
+    // Raw float64 NaN/Inf in slot 9 (surfaceX) refused on decode.
+    const rawSurfaceXF64 = new Uint8Array([
+      0x9d,
+      0x92, 0x00, 0x90,
+      0x92, 0x00, 0x90,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
+      0x94, 0xc2, 0xc2, 0xc2, 0xc2,
+      0xcb, ...new Uint8Array(f64Buf),
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xc3,
+      0xc0,
+    ]);
+    assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: rawSurfaceXF64 }), /Float must be finite/);
 
     // Raw float32 NaN/Inf bytes refused on decode.
     const f32Buf = new ArrayBuffer(4);
     new DataView(f32Buf).setFloat32(0, bad);
     const rawF32 = new Uint8Array([
-      0x99,
+      0x9d,
       0x92, 0x00, 0x90,
       0x92, 0x00, 0x90,
       0xca, ...new Uint8Array(f32Buf),
@@ -100,9 +156,19 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
       0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
       0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0,
       0x94, 0xc2, 0xc2, 0xc2, 0xc2,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xcb, 0, 0, 0, 0, 0, 0, 0, 0,
+      0xc3,
+      0xc0,
     ]);
     assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: rawF32 }), /Float must be finite/);
   }
+
+  // HitMode union arms round-trip cleanly and refuse arm 3.
+  assert.deepStrictEqual(codecs.hitMode.decode(codecs.hitMode.encode({ kind: "Auto" })), { kind: "Auto" });
+  assert.deepStrictEqual(codecs.hitMode.decode(codecs.hitMode.encode({ kind: "Ignore" })), { kind: "Ignore" });
+  assert.deepStrictEqual(codecs.hitMode.decode(codecs.hitMode.encode({ kind: "DropTarget" })), { kind: "DropTarget" });
+  assert.throws(() => codecs.hitMode.decode([3, []]), /Union HitMode/);
 });
 
 test("wheel event payload round-trips and enforces schema, finite floats, trailing bytes, and depth", () => {

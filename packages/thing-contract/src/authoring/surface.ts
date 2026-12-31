@@ -106,7 +106,7 @@ export class ProviderSurface<TContext = void> {
       const { draft } = registry.allocateDraft(undefined, "root");
       root = {
         kind: "Box",
-        common: { id: draft.id, visible: draft.visible, a11yLabel: draft.a11yLabel },
+        common: { id: draft.id, visible: draft.visible, a11yLabel: draft.a11yLabel, hitMode: draft.hitMode },
         style: defaultBoxStyle(),
         paint: defaultPaint(),
         role: { kind: "Group" },

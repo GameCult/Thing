@@ -53,6 +53,10 @@ fn cancel_payload_of(last: &PointerEventPayload) -> PointerEventPayload {
         last.width(),
         last.height(),
         last.modifiers(),
+        0.0,
+        0.0,
+        false,
+        None,
     )
     .expect("last_payload is already finite")
 }
@@ -537,12 +541,16 @@ impl Input {
                     width,
                     height,
                     to_contract_modifiers(modifiers),
+                    0.0,
+                    0.0,
+                    false,
+                    None,
                 )
                 .expect("compute_local_coords guarantees finite coordinates");
                 let down_said = owners.commands.activate_pointer_discrete(
                     &node,
                     &command,
-                    payload,
+                    payload.clone(),
                     seen.tree,
                     owners.drafts,
                     now,
@@ -647,6 +655,10 @@ impl Input {
                     width,
                     height,
                     c_mods,
+                    0.0,
+                    0.0,
+                    false,
+                    None,
                 )
                 .expect("compute_local_coords guarantees finite coordinates");
                 *last_at = at;
@@ -727,6 +739,10 @@ impl Input {
                         width,
                         height,
                         c_mods,
+                        0.0,
+                        0.0,
+                        false,
+                        None,
                     )
                     .expect("compute_local_coords guarantees finite coordinates")
                 }
@@ -740,6 +756,10 @@ impl Input {
                     last_payload.width(),
                     last_payload.height(),
                     c_mods,
+                    0.0,
+                    0.0,
+                    false,
+                    None,
                 )
                 .expect("last_payload is already finite"),
             };

@@ -263,7 +263,18 @@ export interface KeyModifiers {
 }
 export type PointerPhase = Arm<"Down"> | Arm<"Move"> | Arm<"Up"> | Arm<"Cancel">;
 export type PointerButton = Arm<"Primary"> | Arm<"Secondary"> | Arm<"Middle">;
+export type HitMode = Arm<"Auto"> | Arm<"Ignore"> | Arm<"DropTarget">;
 export type WheelUnit = Arm<"Units"> | Arm<"Lines">;
+export interface PointerHitTarget {
+  readonly node: NodeId;
+  readonly items: readonly string[];
+  readonly x: number;
+  readonly y: number;
+  readonly localX: number;
+  readonly localY: number;
+  readonly width: number;
+  readonly height: number;
+}
 export interface PointerEventPayload {
   readonly phase: PointerPhase;
   readonly button: PointerButton;
@@ -274,6 +285,10 @@ export interface PointerEventPayload {
   readonly width: number;
   readonly height: number;
   readonly modifiers: KeyModifiers;
+  readonly surfaceX: number;
+  readonly surfaceY: number;
+  readonly overSurface: boolean;
+  readonly target: PointerHitTarget | null;
 }
 export interface WheelEventPayload {
   readonly x: number;
@@ -323,6 +338,7 @@ export interface NodeCommon {
   readonly id: NodeId;
   readonly visible: BoolSource;
   readonly a11yLabel: TextSource | null;
+  readonly hitMode: HitMode;
 }
 export type Node =
   | Arm<"Box", BoxNode>

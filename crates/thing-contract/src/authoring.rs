@@ -87,7 +87,7 @@ use crate::{
     CharKey, CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef,
     CommandInvocation, CommandRef, CommandResult, CompositionRef, ContentAlign, CornerRadii, Count, Dimension,
     Direction, Display, DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, FontTag, Format,
-    Gradient, GradientKind, GradientStop, GridAutoFlow, ImageFit, ImageNode, InputKind, InputValue, ItemAlign,
+    Gradient, GradientKind, GradientStop, GridAutoFlow, HitMode, ImageFit, ImageNode, InputKind, InputValue, ItemAlign,
     KeyModifiers, LinearGradient, MemberIndex, MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg,
     NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PathNode, PathOp,
     PlotMark, PlotNode, PointerEventPayload, Position, ProviderId, RadialGradient, RecordKey, RecordsSource,
@@ -852,7 +852,27 @@ fn text_lit(value: impl Into<String>) -> TextSource {
 }
 
 fn default_common(id: NodeId) -> NodeCommon {
-    NodeCommon { id, visible: bool_lit(true), a11y_label: None }
+    NodeCommon { id, visible: bool_lit(true), a11y_label: None, hit_mode: HitMode::Auto }
+}
+
+fn node_common_mut(node: &mut Node) -> Option<&mut NodeCommon> {
+    match node {
+        Node::Box(n) => Some(&mut n.common),
+        Node::Text(n) => Some(&mut n.common),
+        Node::Image(n) => Some(&mut n.common),
+        Node::Button(n) => Some(&mut n.common),
+        Node::Toggle(n) => Some(&mut n.common),
+        Node::Slider(n) => Some(&mut n.common),
+        Node::TextInput(n) => Some(&mut n.common),
+        Node::Select(n) => Some(&mut n.common),
+        Node::Repeat(n) => Some(&mut n.common),
+        Node::Overlay(n) => Some(&mut n.common),
+        Node::Plot(n) => Some(&mut n.common),
+        Node::Embed(n) => Some(&mut n.common),
+        Node::Use(n) => Some(&mut n.common),
+        Node::Slot(_) => None,
+        Node::Path(n) => Some(&mut n.common),
+    }
 }
 
 fn text_input_node(
@@ -1304,6 +1324,7 @@ pub struct ButtonOptions {
     pub active: Option<BoolSource>,
     pub visible: BoolSource,
     pub a11y_label: Option<TextSource>,
+    pub hit_mode: HitMode,
     pub style_token: TextToken,
 }
 
@@ -1316,6 +1337,7 @@ impl ButtonOptions {
             active: None,
             visible: bool_lit(true),
             a11y_label: None,
+            hit_mode: HitMode::Auto,
             style_token: TextToken::Text,
         }
     }
@@ -1324,6 +1346,7 @@ impl ButtonOptions {
     pub fn active(mut self, active: impl IntoBoolSource) -> Self { self.active = Some(active.into_bool_source()); self }
     pub fn visible(mut self, visible: impl IntoBoolSource) -> Self { self.visible = visible.into_bool_source(); self }
     pub fn a11y_label(mut self, label: impl IntoTextSource) -> Self { self.a11y_label = Some(label.into_text_source()); self }
+    pub fn hit_mode(mut self, hit_mode: HitMode) -> Self { self.hit_mode = hit_mode; self }
     pub fn style_token(mut self, token: TextToken) -> Self { self.style_token = token; self }
 }
 
@@ -1694,6 +1717,17 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     pub fn slot_nodes(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) -> Vec<Node> {
         let depth = self.repeat_depth;
         self.collect_sub::<S>("slot", depth, build).2
+    }
+
+    /// Set [`HitMode`] on the most recently emitted child node in this scope.
+    pub fn hit_mode(&mut self, hit_mode: HitMode) {
+        let last = self
+            .children
+            .last_mut()
+            .expect("Ui::hit_mode requires at least one emitted child node in this scope");
+        node_common_mut(last)
+            .expect("Ui::hit_mode cannot target a Slot node")
+            .hit_mode = hit_mode;
     }
 
     // --- Layout & Containers ---
@@ -2134,7 +2168,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         let btn_id = self.next_node_id(&format!("btn_{}", opts.label));
         let txt_id = self.next_node_id(&format!("btn_label_{}", opts.label));
         self.children.push(Node::Button(ButtonNode {
-            common: NodeCommon { id: btn_id, visible: opts.visible, a11y_label: opts.a11y_label },
+            common: NodeCommon { id: btn_id, visible: opts.visible, a11y_label: opts.a11y_label, hit_mode: opts.hit_mode },
             content: vec![Node::Text(TextNode {
                 common: default_common(txt_id),
                 content: text_lit(opts.label),

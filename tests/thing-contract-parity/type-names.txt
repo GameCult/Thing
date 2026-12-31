@@ -83,6 +83,10 @@ GameCult.Thing.Contract.GridAutoFlowColumn
 GameCult.Thing.Contract.GridAutoFlowColumnDense
 GameCult.Thing.Contract.GridAutoFlowRow
 GameCult.Thing.Contract.GridAutoFlowRowDense
+GameCult.Thing.Contract.HitMode
+GameCult.Thing.Contract.HitModeAuto
+GameCult.Thing.Contract.HitModeDropTarget
+GameCult.Thing.Contract.HitModeIgnore
 GameCult.Thing.Contract.ImageFit
 GameCult.Thing.Contract.ImageFitContain
 GameCult.Thing.Contract.ImageFitCover
@@ -159,6 +163,7 @@ GameCult.Thing.Contract.PointerButtonMiddle
 GameCult.Thing.Contract.PointerButtonPrimary
 GameCult.Thing.Contract.PointerButtonSecondary
 GameCult.Thing.Contract.PointerEventPayload
+GameCult.Thing.Contract.PointerHitTarget
 GameCult.Thing.Contract.PointerPhase
 GameCult.Thing.Contract.PointerPhaseCancel
 GameCult.Thing.Contract.PointerPhaseDown

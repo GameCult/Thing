@@ -1413,3 +1413,22 @@ test("PlotNode optional dimensions and ButtonNode optional active authoring", ()
   const bDefault = findNode(decoded.root, "b-default", "Button");
   assert.equal(bDefault.active, null);
 });
+
+test("NodeOptions and NodeHandle hitMode authoring sets Auto, Ignore, and DropTarget", () => {
+  const surface = ProviderSurface.defineStateless(
+    { providerId: "example.p", label: "hit-modes", version: 1, title: "HitModes" },
+    (ui) => {
+      ui.column({ id: "root-col" }, (col) => {
+        col.text("auto", { id: "auto" });
+        col.text("ghost", { id: "ghost", hitMode: "Ignore" });
+        col.box({ id: "drop" }, (b) => b.text("inner")).hitMode("DropTarget");
+      });
+    },
+  );
+
+  const decoded = ThingWire.decodeSurface(surface.encodeSurface().bytes);
+  assert.deepStrictEqual(decoded, surface.document);
+  assert.deepEqual(findNode(decoded.root, "auto", "Text").common.hitMode, { kind: "Auto" });
+  assert.deepEqual(findNode(decoded.root, "ghost", "Text").common.hitMode, { kind: "Ignore" });
+  assert.deepEqual(findNode(decoded.root, "drop", "Box").common.hitMode, { kind: "DropTarget" });
+});

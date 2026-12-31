@@ -419,9 +419,30 @@ export const pointerButton = present(
     named("PointerButton"),
   ),
 );
+export const hitMode = present(
+  codecs.union<T.HitMode>(
+    "HitMode",
+    { 0: ["Auto", unit], 1: ["Ignore", unit], 2: ["DropTarget", unit] },
+    named("HitMode"),
+  ),
+);
 export const wheelUnit = present(
   codecs.union<T.WheelUnit>("WheelUnit", { 0: ["Units", unit], 1: ["Lines", unit] }, named("WheelUnit")),
 );
+const pointerHitTargetRaw = codecs.slots<T.PointerHitTarget>(
+  {
+    0: ["node", text],
+    1: ["items", readOnlyList(string)],
+    2: ["x", finiteFloat64],
+    3: ["y", finiteFloat64],
+    4: ["localX", finiteFloat64],
+    5: ["localY", finiteFloat64],
+    6: ["width", finiteFloat64],
+    7: ["height", finiteFloat64],
+  },
+  named("PointerHitTarget"),
+);
+export const pointerHitTarget = present(pointerHitTargetRaw);
 export const pointerEventPayload = present(codecs.slots<T.PointerEventPayload>(
   {
     0: ["phase", pointerPhase],
@@ -433,6 +454,10 @@ export const pointerEventPayload = present(codecs.slots<T.PointerEventPayload>(
     6: ["width", finiteFloat64],
     7: ["height", finiteFloat64],
     8: ["modifiers", keyModifiers],
+    9: ["surfaceX", finiteFloat64],
+    10: ["surfaceY", finiteFloat64],
+    11: ["overSurface", boolean],
+    12: ["target", nullable(pointerHitTargetRaw)],
   },
   named("PointerEventPayload"),
 ));
@@ -544,7 +569,7 @@ export function decodeWheelEvent(payload: T.RecordPayload): T.WheelEventPayload 
 
 // node.rs
 export const nodeCommon = present(codecs.slots<T.NodeCommon>(
-  { 0: ["id", text], 1: ["visible", boolSource], 2: ["a11yLabel", nullable(textSourceRaw)] },
+  { 0: ["id", text], 1: ["visible", boolSource], 2: ["a11yLabel", nullable(textSourceRaw)], 3: ["hitMode", hitMode] },
   named("NodeCommon"),
 ));
 

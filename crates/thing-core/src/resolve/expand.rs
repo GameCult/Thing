@@ -266,12 +266,12 @@ impl<'a> Expander<'a> {
                     (None, Some(label)) => Some(self.text(label, Some(scope))?),
                     (None, None) => None,
                 };
-                Ok(NodeCommon { id, visible: scope.use_visible.clone(), a11y_label })
+                Ok(NodeCommon { id, visible: scope.use_visible.clone(), a11y_label, hit_mode: common.hit_mode })
             }
             _ => {
                 let visible = self.boolean(&common.visible, scope)?;
                 let a11y_label = common.a11y_label.as_ref().map(|label| self.text(label, scope)).transpose()?;
-                Ok(NodeCommon { id, visible, a11y_label })
+                Ok(NodeCommon { id, visible, a11y_label, hit_mode: common.hit_mode })
             }
         }
     }

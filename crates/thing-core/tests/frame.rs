@@ -671,7 +671,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 height: 20.0,
             }),
             Node::Overlay(OverlayNode {
-                common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
+                common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
                 anchor: Anchor::Viewport,
                 modal: true,
                 dismiss: command("dismiss"),
@@ -1506,7 +1506,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     active: None,
                 }),
                 Node::Overlay(OverlayNode {
-                    common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None },
+                    common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
                     anchor: Anchor::Viewport,
                     modal: true,
                     dismiss: command("dismiss"),

@@ -4,14 +4,35 @@
 //! `FunctionKey`, `ShortcutKey`, `ShortcutDecl`, `KeyModifiers`).
 
 use thing_contract::{
-    CharKey, CommandId, Count, FunctionKey, KeyModifiers, PointerButton, PointerEventPayload, PointerPhase,
-    RecordPayload, SchemaId, ShortcutDecl, ShortcutKey, WheelEventPayload, WheelUnit, wire,
+    CharKey, CommandId, Count, FunctionKey, HitMode, KeyModifiers, NodeId, PointerButton, PointerEventPayload,
+    PointerHitTarget, PointerPhase, RecordPayload, SchemaId, ShortcutDecl, ShortcutKey, WheelEventPayload, WheelUnit,
+    wire,
 };
 
 const CANARY: &str = "CANARY-7f3a91c2";
 
 #[test]
 fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
+    let hit_target = PointerHitTarget::new(
+        NodeId::new("drop-slot"),
+        vec!["track-1".into(), "clip-4".into()],
+        0.25,
+        0.75,
+        30.0,
+        45.0,
+        120.0,
+        60.0,
+    )
+    .unwrap();
+    assert_eq!(hit_target.node().as_str(), "drop-slot");
+    assert_eq!(hit_target.items(), &["track-1", "clip-4"]);
+    assert_eq!(hit_target.x(), 0.25);
+    assert_eq!(hit_target.y(), 0.75);
+    assert_eq!(hit_target.local_x(), 30.0);
+    assert_eq!(hit_target.local_y(), 45.0);
+    assert_eq!(hit_target.width(), 120.0);
+    assert_eq!(hit_target.height(), 60.0);
+
     let payload = PointerEventPayload::new(
         PointerPhase::Down,
         PointerButton::Secondary,
@@ -22,19 +43,46 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
         240.0,
         160.0,
         KeyModifiers { shift: true, ctrl: false, alt: true, meta: false },
+        310.5,
+        192.25,
+        true,
+        Some(hit_target.clone()),
     )
     .unwrap();
 
     let encoded = wire::encode_pointer_event(&payload).unwrap();
     assert_eq!(encoded.schema.as_str(), PointerEventPayload::SCHEMA_NAME);
-    assert_eq!(wire::decode_pointer_event(&encoded).unwrap(), payload);
+    let decoded = wire::decode_pointer_event(&encoded).unwrap();
+    assert_eq!(decoded, payload);
+    assert_eq!(decoded.surface_x(), 310.5);
+    assert_eq!(decoded.surface_y(), 192.25);
+    assert!(decoded.over_surface());
+    assert_eq!(decoded.target(), Some(&hit_target));
 
-    // Every phase and button arm round-trips cleanly.
+    // Every phase and button arm round-trips cleanly with target = None and over_surface = false.
     for phase in [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up, PointerPhase::Cancel] {
         for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
-            let p = PointerEventPayload::new(phase, button, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE).unwrap();
+            let p = PointerEventPayload::new(
+                phase,
+                button,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                KeyModifiers::NONE,
+                -10.0,
+                -20.0,
+                false,
+                None,
+            )
+            .unwrap();
             let rp = wire::encode_pointer_event(&p).unwrap();
-            assert_eq!(wire::decode_pointer_event(&rp).unwrap(), p);
+            let d = wire::decode_pointer_event(&rp).unwrap();
+            assert_eq!(d, p);
+            assert!(!d.over_surface());
+            assert_eq!(d.target(), None);
         }
     }
 
@@ -64,14 +112,23 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
 
     // Non-finite floats refused on constructor, wire::decode_pointer_event, and direct rmp_serde::from_slice.
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, bad, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE).is_err());
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, bad, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE).is_err());
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, bad, 0.0, 1.0, 1.0, KeyModifiers::NONE).is_err());
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, bad, 1.0, 1.0, KeyModifiers::NONE).is_err());
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, bad, 1.0, KeyModifiers::NONE).is_err());
-        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, bad, KeyModifiers::NONE).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, bad, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, bad, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, bad, 0.0, 1.0, 1.0, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, bad, 1.0, 1.0, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, bad, 1.0, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, bad, KeyModifiers::NONE, 0.0, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE, bad, 0.0, true, None).is_err());
+        assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE, 0.0, bad, true, None).is_err());
 
-        // Construct raw MessagePack bytes for a 9-slot PointerEventPayload carrying a non-finite float64 in slot 2 (`x`).
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], bad, 0.0, 0.0, 0.0, 1.0, 1.0).is_err());
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], 0.0, bad, 0.0, 0.0, 1.0, 1.0).is_err());
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], 0.0, 0.0, bad, 0.0, 1.0, 1.0).is_err());
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], 0.0, 0.0, 0.0, bad, 1.0, 1.0).is_err());
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], 0.0, 0.0, 0.0, 0.0, bad, 1.0).is_err());
+        assert!(PointerHitTarget::new(NodeId::new("t"), vec![], 0.0, 0.0, 0.0, 0.0, 1.0, bad).is_err());
+
+        // Construct raw MessagePack bytes for a 13-slot PointerEventPayload carrying a non-finite float64 in slot 2 (`x`).
         let raw_bad_f64 = rmp_serde::to_vec(&(
             PointerPhase::Down,
             PointerButton::Primary,
@@ -82,11 +139,53 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
             1.0_f64,
             1.0_f64,
             KeyModifiers::NONE,
+            0.0_f64,
+            0.0_f64,
+            true,
+            Option::<PointerHitTarget>::None,
         ))
         .unwrap();
         assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_f64).is_err());
         let bad_rp = RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: raw_bad_f64 };
         assert!(wire::decode_pointer_event(&bad_rp).is_err());
+
+        // Non-finite surface_x in slot 9 refused on raw decode.
+        let raw_bad_surface_x = rmp_serde::to_vec(&(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            KeyModifiers::NONE,
+            bad,
+            0.0_f64,
+            true,
+            Option::<PointerHitTarget>::None,
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_surface_x).is_err());
+
+        // Non-finite target coordinate in slot 12 refused on raw decode.
+        let raw_bad_target = rmp_serde::to_vec(&(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            KeyModifiers::NONE,
+            0.0_f64,
+            0.0_f64,
+            true,
+            Some(("drop", Vec::<String>::new(), bad, 0.0_f64, 0.0_f64, 0.0_f64, 1.0_f64, 1.0_f64)),
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_target).is_err());
 
         // Also reject MessagePack float32 NaN/Inf directly on rmp_serde::from_slice.
         let raw_bad_f32 = rmp_serde::to_vec(&(
@@ -99,6 +198,10 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
             1.0_f64,
             1.0_f64,
             KeyModifiers::NONE,
+            0.0_f64,
+            0.0_f64,
+            true,
+            Option::<PointerHitTarget>::None,
         ))
         .unwrap();
         assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_f32).is_err());
@@ -115,6 +218,10 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
         10.0,
         20.0,
         KeyModifiers::NONE,
+        -0.0,
+        0.0,
+        true,
+        None,
     )
     .unwrap();
     let neg_rp = wire::encode_pointer_event(&neg_zero).unwrap();
@@ -123,9 +230,23 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
     assert_eq!(neg_decoded.button(), PointerButton::Middle);
     assert_eq!(neg_decoded.x().to_bits(), (-0.0_f64).to_bits());
     assert_eq!(neg_decoded.local_x().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(neg_decoded.surface_x().to_bits(), (-0.0_f64).to_bits());
     assert_eq!(neg_decoded.width(), 10.0);
     assert_eq!(neg_decoded.height(), 20.0);
     assert_eq!(neg_decoded.modifiers(), KeyModifiers::NONE);
+    assert!(neg_decoded.over_surface());
+    assert_eq!(neg_decoded.target(), None);
+}
+
+#[test]
+fn hit_mode_all_arms_round_trip_and_default_is_auto() {
+    assert_eq!(HitMode::default(), HitMode::Auto);
+    for (idx, mode) in [HitMode::Auto, HitMode::Ignore, HitMode::DropTarget].into_iter().enumerate() {
+        let bytes = rmp_serde::to_vec(&mode).unwrap();
+        assert_eq!(bytes, [0x92, idx as u8, 0x90]);
+        assert_eq!(rmp_serde::from_slice::<HitMode>(&bytes).unwrap(), mode);
+    }
+    assert!(rmp_serde::from_slice::<HitMode>(&[0x92, 0x03, 0x90]).is_err());
 }
 
 #[test]

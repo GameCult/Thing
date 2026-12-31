@@ -908,7 +908,7 @@ mod tests {
         }
 
         let nid = NodeId::new("field");
-        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None };
+        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None, hit_mode: thing_contract::HitMode::Auto };
         let doc = SurfaceDocument {
             provider_id: ProviderId::new("p.disp"),
             label: seg("s"),
@@ -1146,7 +1146,7 @@ mod tests {
         }
 
         let nid = NodeId::new("field");
-        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None };
+        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None, hit_mode: thing_contract::HitMode::Auto };
         let doc = SurfaceDocument {
             provider_id: ProviderId::new("p.hist"),
             label: seg("s"),
