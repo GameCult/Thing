@@ -32,25 +32,20 @@ pub fn clear_color_for_theme(theme: &Theme, transparent: bool, format_is_srgb: b
     }
     let bg = theme
         .color("thing.surface")
-        .unwrap_or(thing_contract::Rgba {
-            r: 0x1e,
-            g: 0x1e,
-            b: 0x2e,
-            a: 0xff,
-        });
+        .unwrap_or(crate::commands::rgba_u8(0x1e, 0x1e, 0x2e, 0xff));
     if format_is_srgb {
         wgpu::Color {
-            r: srgb_to_linear(bg.r),
-            g: srgb_to_linear(bg.g),
-            b: srgb_to_linear(bg.b),
-            a: f64::from(bg.a) / 255.0,
+            r: srgb_to_linear(bg.r.get()),
+            g: srgb_to_linear(bg.g.get()),
+            b: srgb_to_linear(bg.b.get()),
+            a: f64::from(bg.a.get()) / 255.0,
         }
     } else {
         wgpu::Color {
-            r: f64::from(bg.r) / 255.0,
-            g: f64::from(bg.g) / 255.0,
-            b: f64::from(bg.b) / 255.0,
-            a: f64::from(bg.a) / 255.0,
+            r: f64::from(bg.r.get()) / 255.0,
+            g: f64::from(bg.g.get()) / 255.0,
+            b: f64::from(bg.b.get()) / 255.0,
+            a: f64::from(bg.a.get()) / 255.0,
         }
     }
 }
@@ -592,7 +587,6 @@ mod tests {
 
     #[test]
     fn offscreen_clip_depth_40_and_degenerate_sdfs_when_adapter_present() {
-        use thing_contract::Rgba;
         use thing_core::layout::Rect;
         use thing_core::render::{CornerRadii, FillPaint, RenderOp, StrokeCap, StrokeJoin};
 
@@ -612,7 +606,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
             radii: CornerRadii::ZERO,
-            fill: FillPaint::Solid(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+            fill: FillPaint::Solid(crate::commands::rgba_u8(255, 255, 255, 255 )),
             shadow: None,
         });
         for _ in 0..40 {
@@ -623,7 +617,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 150.0, y: 20.0, w: 0.0, h: 0.0 },
             radii: CornerRadii::ZERO,
-            fill: FillPaint::Solid(Rgba { r: 255, g: 0, b: 0, a: 255 }),
+            fill: FillPaint::Solid(crate::commands::rgba_u8(255, 0, 0, 255 )),
             shadow: None,
         });
         let poly_pts = ir.push_points(&[(120.0, 90.0), (120.0, 90.0)]);
@@ -632,7 +626,7 @@ mod tests {
             width: 2.0,
             cap: StrokeCap::Butt,
             join: StrokeJoin::Miter,
-            color: Rgba { r: 255, g: 255, b: 0, a: 255 },
+            color: crate::commands::rgba_u8(255, 255, 0, 255 ),
         });
 
         if let Some(rgba) =
@@ -654,7 +648,6 @@ mod tests {
 
     #[test]
     fn offscreen_renders_rounded_gradient_rects_and_drop_shadows_when_adapter_present() {
-        use thing_contract::Rgba;
         use thing_core::layout::Rect;
         use thing_core::render::{
             CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, RenderOp,
@@ -668,20 +661,20 @@ mod tests {
         let shadow = ir.push_shadow(DropShadow {
             offset: (6.0, 6.0),
             blur_px: 4.0,
-            color: Rgba { r: 0, g: 0, b: 0, a: 220 },
+            color: crate::commands::rgba_u8(0, 0, 0, 220 ),
         });
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 20.0, y: 20.0, w: 60.0, h: 60.0 },
             radii: CornerRadii { tl: 24.0, tr: 2.0, br: 12.0, bl: 2.0 },
-            fill: FillPaint::Solid(Rgba { r: 40, g: 180, b: 255, a: 255 }),
+            fill: FillPaint::Solid(crate::commands::rgba_u8(40, 180, 255, 255 )),
             shadow: Some(shadow),
         });
 
         // 2. Linear gradient rect (red -> green -> blue)
         let lin_stops = ir.push_stops(&[
-            GradientStop { offset: 0.0, color: Rgba { r: 255, g: 0, b: 0, a: 255 } },
-            GradientStop { offset: 0.5, color: Rgba { r: 0, g: 255, b: 0, a: 255 } },
-            GradientStop { offset: 1.0, color: Rgba { r: 0, g: 0, b: 255, a: 255 } },
+            GradientStop { offset: 0.0, color: crate::commands::rgba_u8(255, 0, 0, 255 ) },
+            GradientStop { offset: 0.5, color: crate::commands::rgba_u8(0, 255, 0, 255 ) },
+            GradientStop { offset: 1.0, color: crate::commands::rgba_u8(0, 0, 255, 255 ) },
         ]);
         let lin_grad = ir.push_gradient(Gradient {
             kind: GradientKind::Linear { start: (100.0, 20.0), end: (220.0, 20.0) },
@@ -696,8 +689,8 @@ mod tests {
 
         // 3. Radial gradient rect (white center -> orange edge)
         let rad_stops = ir.push_stops(&[
-            GradientStop { offset: 0.0, color: Rgba { r: 255, g: 255, b: 255, a: 255 } },
-            GradientStop { offset: 1.0, color: Rgba { r: 255, g: 100, b: 20, a: 255 } },
+            GradientStop { offset: 0.0, color: crate::commands::rgba_u8(255, 255, 255, 255 ) },
+            GradientStop { offset: 1.0, color: crate::commands::rgba_u8(255, 100, 20, 255 ) },
         ]);
         let rad_grad = ir.push_gradient(Gradient {
             kind: GradientKind::Radial { center: (160.0, 140.0), radius: 40.0 },
@@ -745,7 +738,6 @@ mod tests {
     #[test]
     fn offscreen_renders_path_arc_and_polygon_via_hbgpu_draw_when_adapter_present() {
         use std::f32::consts::PI;
-        use thing_contract::Rgba;
         use thing_core::render::{CornerRadii, FillPaint, PathOp, RenderOp};
 
         let mut measure = HbGpuMeasure::new();
@@ -764,15 +756,16 @@ mod tests {
             origin: (0.0, 0.0),
             ops: arc_ops,
             cache_key: Some(0xABCD_1234),
-            fill: Some(FillPaint::Solid(Rgba { r: 80, g: 240, b: 140, a: 255 })),
+            fill: Some(FillPaint::Solid(crate::commands::rgba_u8(80, 240, 140, 255 ))),
             stroke: None,
+            stroke_paint: None,
             shadow: None,
         });
 
         let tri_pts = ir.push_points(&[(140.0, 20.0), (200.0, 100.0), (120.0, 100.0)]);
         ir.push_op(RenderOp::Polygon {
             points: tri_pts,
-            fill: FillPaint::Solid(Rgba { r: 240, g: 120, b: 255, a: 255 }),
+            fill: FillPaint::Solid(crate::commands::rgba_u8(240, 120, 255, 255 )),
         });
         let _ = CornerRadii::ZERO;
 
@@ -796,7 +789,6 @@ mod tests {
 
     #[test]
     fn offscreen_renders_text_glyphs_via_hbgpu_draw_when_adapter_present() {
-        use thing_contract::{NodeId, Rgba};
         use thing_core::layout::{Measure, Run, TextRequest};
         use thing_core::render::{IrSpan, RenderOp, TextRunRef};
 
@@ -812,7 +804,7 @@ mod tests {
             )
             .unwrap();
 
-        let node = NodeId::new("gpu-text-probe");
+        let node = String::from("gpu-text-probe");
         let layout = measure.text(
             &TextRequest {
                 node: &node,
@@ -839,7 +831,7 @@ mod tests {
                 axes: IrSpan::EMPTY,
                 palette: None,
             },
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: crate::commands::rgba_u8(255, 255, 255, 255 ),
             shadow: None,
         });
 
@@ -867,7 +859,6 @@ mod tests {
 
     #[test]
     fn offscreen_renders_isotropic_gaussian_shadow_on_rounded_rect_path_and_rect() {
-        use thing_contract::Rgba;
         use thing_core::layout::Rect;
         use thing_core::render::{CornerRadii, DropShadow, FillPaint, PathOp, RenderOp};
 
@@ -878,7 +869,7 @@ mod tests {
         let shadow = ir.push_shadow(DropShadow {
             offset: (0.0, 0.0),
             blur_px: 10.0,
-            color: Rgba { r: 56, g: 189, b: 248, a: 230 },
+            color: crate::commands::rgba_u8(56, 189, 248, 230 ),
         });
 
         // 1. Shadowed PathOp::RoundedRect (same path primitive used for Ansuz badge).
@@ -894,8 +885,9 @@ mod tests {
             origin: (0.0, 0.0),
             ops: badge_ops,
             cache_key: Some(0xBAD6_E001),
-            fill: Some(FillPaint::Solid(Rgba { r: 16, g: 24, b: 48, a: 255 })),
+            fill: Some(FillPaint::Solid(crate::commands::rgba_u8(16, 24, 48, 255 ))),
             stroke: None,
+            stroke_paint: None,
             shadow: Some(shadow),
         });
 
@@ -903,7 +895,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 160.0, y: 32.0, w: 48.0, h: 48.0 },
             radii: CornerRadii::uniform(10.0),
-            fill: FillPaint::Solid(Rgba { r: 16, g: 24, b: 48, a: 255 }),
+            fill: FillPaint::Solid(crate::commands::rgba_u8(16, 24, 48, 255 )),
             shadow: Some(shadow),
         });
 

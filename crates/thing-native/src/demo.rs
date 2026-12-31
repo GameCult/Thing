@@ -5,18 +5,19 @@ use std::path::PathBuf;
 
 use cultcache_rs::DatabaseEntry;
 use thing_contract::authoring::{
-    ButtonOptions, ColorToken, ProviderSurface, Reply, StateHandle, TextToken, auto, edges, px,
-    size2,
+    BoxBuilder, ProviderSurface, StateRef, Ui, auto, button, col, grid, image, pct, plot, px,
+    text, text_input, toggle, embed,
 };
 use thing_contract::wire::{
     self, encode_asset_catalog, encode_result, encode_state, encode_surface, schema_members, ws,
 };
 use thing_contract::{
-    AssetCatalog, AssetEntry, BoxStyle, ColorRef, CornerRadii, Count, FillPaint, ImageFit, Paint,
-    PlotMark, ProviderId, Rgba, Segment, SolidFill, ThingFields, Version,
+    AssetCatalog, AssetEntry, CommandResult, Count, Display, EMPTY_PAYLOAD_SCHEMA, Fields,
+    ImageFit, Overflow, PlotMark, Segment, Seq, Version,
 };
 use thing_core::theme::Theme;
 
+use crate::commands::rgba_u8;
 use crate::host::AnsuzHost;
 
 const DEMO_STORED_AT: &str = "2026-12-28T00:00:00Z";
@@ -26,8 +27,8 @@ static EMBEDDED_UI_FONT: &[u8] =
 static EMBEDDED_MONO_FONT: &[u8] =
     include_bytes!("../../../Resources/Fonts/UbuntuSansMono.ttf");
 
-#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
-#[cultcache(type = "gamecult.thing.demo.telemetry.v1", schema = "gamecult.thing.demo.telemetry.v1")]
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+#[cultcache(type = "gamecult.thing3.demo.telemetry.v1", schema = "gamecult.thing3.demo.telemetry.v1")]
 pub struct DemoTelemetry {
     #[cultcache(key = 0)]
     pub headline: String,
@@ -49,7 +50,7 @@ pub struct DemoTelemetry {
 }
 
 pub struct DemoState {
-    pub surface: ProviderSurface<DemoTelemetry>,
+    pub surface: ProviderSurface,
     pub telemetry: DemoTelemetry,
 }
 
@@ -107,10 +108,9 @@ pub fn register_fonts(host: &mut AnsuzHost, font_paths: &[PathBuf]) -> Result<()
     if let Some(title) = theme.text.get_mut("title") {
         title.font = Some(thing_core::layout::FontId(title_font_id));
     }
-    theme.colors.insert(
-        "thing.surface".into(),
-        Rgba { r: 0x16, g: 0x18, b: 0x24, a: 0xd8 },
-    );
+    theme
+        .colors
+        .insert("thing.surface".into(), rgba_u8(0x16, 0x18, 0x24, 0xd8));
     host.set_theme(theme);
     Ok(())
 }
@@ -120,10 +120,19 @@ pub fn install_demo(host: &mut AnsuzHost, font_paths: &[PathBuf]) -> Result<Demo
     install_demo_surfaces(host)
 }
 
-pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> {
+fn demo_card(cols: i32, rows: i32) -> BoxBuilder {
+    col()
+        .grid_span(cols, rows)
+        .padding(10.0)
+        .gap(6.0)
+        .bg(thing_contract::authoring::token("thing.control.fill"))
+        .border(1.0, thing_contract::authoring::token("thing.control.border"))
+        .radius(6.0)
+}
 
-    let provider = ProviderId::new("ygg.demo");
-    let state_handle = StateHandle::<DemoTelemetry>::new("live");
+pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> {
+    let provider = "ygg.demo";
+    let state_ref = StateRef::<DemoTelemetry>::new("live");
     let telemetry = DemoTelemetry {
         headline: "Yggdrasil WireGuard Telemetry".into(),
         status: "10.77.0.1 nominal • 42.1k req/min".into(),
@@ -134,125 +143,97 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
         lobby_series: vec![14.0, 28.0, 33.0, 45.0, 52.0, 61.0, 58.0, 64.0],
     };
 
-    let surface = ProviderSurface::<DemoTelemetry>::build(
-        provider.clone(),
-        Segment::new("bento").unwrap(),
-        Version::new(1).unwrap(),
-        "Thing Native Bento Showcase",
-        |ui| {
-            let mut bento_style = BoxStyle::default();
-            bento_style.size = size2(
-                thing_contract::Dimension::Percent(thing_contract::Scalar { value: 100.0 }),
-                thing_contract::Dimension::Percent(thing_contract::Scalar { value: 100.0 }),
-            );
-            bento_style.padding = edges(px(12.0));
-            bento_style.gap = size2(px(10.0), px(10.0));
-            bento_style.grid_auto_fill_min = px(185.0);
-            bento_style.grid_auto_rows = px(136.0);
-            bento_style.overflow = thing_contract::Overflow::Scroll;
+    let root = grid()
+        .display(Display::Grid)
+        .size(pct(100.0), pct(100.0))
+        .padding(12.0)
+        .gap(10.0)
+        .grid_auto_fill_min(px(185.0))
+        .grid_auto_rows(px(136.0))
+        .overflow(Overflow::Scroll)
+        .bg(thing_contract::authoring::token("thing.surface"))
+        .radius(6.0)
+        // 2x1 hero status + deploy confirm action
+        .child(
+            demo_card(2, 1)
+                .child(text(state_ref.field(DemoTelemetry::HEADLINE)).style_token("title"))
+                .child(text(state_ref.field(DemoTelemetry::STATUS)))
+                .child(button("deploy", text("Deploy Snapshot"))),
+        )
+        // 2x2 dense traffic plot
+        .child(
+            demo_card(2, 2)
+                .child(
+                    text("Website Traffic (req/s)")
+                        .style_token("title")
+                        .wrap(false)
+                        .max_lines(1),
+                )
+                .child(
+                    plot(state_ref.field(DemoTelemetry::TRAFFIC_SERIES), PlotMark::Area)
+                        .y_range(0.0, 100.0),
+                ),
+        )
+        // 1x2 tall Forgejo bar chart
+        .child(
+            demo_card(1, 2)
+                .child(text("Forgejo Push/Pull"))
+                .child(
+                    plot(state_ref.field(DemoTelemetry::FORGE_SERIES), PlotMark::Bar)
+                        .y_range(0.0, 60.0),
+                ),
+        )
+        // 1x1 live toggle + filter input
+        .child(
+            demo_card(1, 1)
+                .child(text("Controls"))
+                .child(toggle(state_ref.field(DemoTelemetry::LIVE_MODE), "toggle_live"))
+                .child(
+                    text_input(state_ref.field(DemoTelemetry::SEARCH), "set_search")
+                        .id("search-input")
+                        .placeholder("Filter..."),
+                ),
+        )
+        // 1x1 game lobby line sparkline
+        .child(
+            demo_card(1, 1)
+                .child(text("Game Lobby Players"))
+                .child(
+                    plot(state_ref.field(DemoTelemetry::LOBBY_SERIES), PlotMark::Line)
+                        .y_range(0.0, 80.0),
+                ),
+        )
+        // 1x1 PNG data-URI image tile
+        .child(
+            demo_card(1, 1)
+                .child(text("Node Tile"))
+                .child(image("demo", "badge").fit(ImageFit::Contain).alt("Node badge")),
+        )
+        // 1x1 Embed placeholder tile
+        .child(
+            demo_card(1, 1)
+                .child(text("Viewport Slot"))
+                .child(embed("gl.viewport", "lobby", 140.0, 64.0)),
+        )
+        // 1x1 ASN summary tile
+        .child(
+            demo_card(1, 1)
+                .child(text("Origin ASN"))
+                .child(text("NL • AS13335 • AS24940"))
+                .child(text("WG 10.77.0.1:17873")),
+        );
 
-            let bento_paint = Paint {
-                background: Some(FillPaint::Solid(SolidFill {
-                    color: ColorToken::Surface.into_color_ref(),
-                })),
-                border: None,
-                radii: CornerRadii::uniform(6.0),
-                shadow: None,
-            };
-            ui.bento_styled(bento_style, bento_paint, |ui| {
-                // 2x1 hero status + deploy confirm action
-                ui.card_span(2, 1, |ui| {
-                    ui.title(state_handle.field(DemoTelemetry::HEADLINE));
-                    ui.text(state_handle.field(DemoTelemetry::STATUS));
-                    ui.button_with(
-                        ButtonOptions::new("Deploy Snapshot")
-                            .confirm("Apply demo configuration snapshot?"),
-                        (),
-                        |ctx, ()| {
-                            ctx.status = "Snapshot deployed (confirmed)".into();
-                            Reply::ok()
-                        },
-                    );
-                });
-
-                // 2x2 dense traffic plot
-                ui.card_span(2, 2, |ui| {
-                    ui.text_styled("Website Traffic (req/s)", TextToken::Title, false, Some(Count::new(1).unwrap()), false);
-                    ui.plot_bounds(
-                        state_handle.field(DemoTelemetry::TRAFFIC_SERIES),
-                        PlotMark::Area,
-                        None,
-                        None,
-                        Some(0.0),
-                        Some(100.0),
-                    );
-                });
-
-                // 1x2 tall Forgejo bar chart
-                ui.card_span(1, 2, |ui| {
-                    ui.text("Forgejo Push/Pull");
-                    ui.plot_bounds(
-                        state_handle.field(DemoTelemetry::FORGE_SERIES),
-                        PlotMark::Bar,
-                        None,
-                        None,
-                        Some(0.0),
-                        Some(60.0),
-                    );
-                });
-
-                // 1x1 live toggle + filter input
-                ui.card(|ui| {
-                    ui.text("Controls");
-                    ui.field_on_change(state_handle.field(DemoTelemetry::LIVE_MODE), |ctx, val| {
-                        ctx.live_mode = val;
-                        ctx.status = if val {
-                            "Live stream active".into()
-                        } else {
-                            "Stream paused".into()
-                        };
-                        Reply::ok()
-                    });
-                    ui.field_on_change(state_handle.field(DemoTelemetry::SEARCH), |ctx, val| {
-                        ctx.search = val;
-                        Reply::ok()
-                    });
-                });
-
-                // 1x1 game lobby line sparkline
-                ui.card(|ui| {
-                    ui.text("Game Lobby Players");
-                    ui.plot_bounds(
-                        state_handle.field(DemoTelemetry::LOBBY_SERIES),
-                        PlotMark::Line,
-                        None,
-                        None,
-                        Some(0.0),
-                        Some(80.0),
-                    );
-                });
-
-                // 1x1 PNG data-URI image tile
-                ui.card(|ui| {
-                    ui.text("Node Tile");
-                    ui.image("demo", "badge", ImageFit::Contain, "Node badge");
-                });
-
-                // 1x1 Embed placeholder tile
-                ui.card(|ui| {
-                    ui.text("Viewport Slot");
-                    ui.embed("gl.viewport", "lobby", 140.0, 64.0);
-                });
-
-                // 1x1 ASN summary tile
-                ui.card(|ui| {
-                    ui.text("Origin ASN");
-                    ui.text("NL • AS13335 • AS24940");
-                    ui.text("WG 10.77.0.1:17873");
-                });
-            });
-        },
-    );
+    let surface = Ui::surface(provider, "bento", 1, "Thing Native Bento Showcase")
+        .command_confirm(
+            "deploy",
+            EMPTY_PAYLOAD_SCHEMA,
+            Vec::<String>::new(),
+            "Apply demo configuration snapshot?",
+        )
+        .command("toggle_live", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("set_search", EMPTY_PAYLOAD_SCHEMA, ["search-input"])
+        .root(root)
+        .into_provider_surface();
 
     let mut frames = Vec::new();
     frames.push(
@@ -267,7 +248,7 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
         encode_state("live", &telemetry).map_err(|e| e.to_string())?;
     frames.push(
         ws::encode(&ws::Frame::AdmitState {
-            provider_id: provider.as_str().into(),
+            provider_id: provider.into(),
             schema_name: DemoTelemetry::SCHEMA_NAME.into(),
             record_key: state_key,
             payload: state_payload,
@@ -276,21 +257,21 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
     );
 
     let catalog = AssetCatalog {
-        provider_id: provider.clone(),
-        catalog_id: Segment::new("demo").unwrap(),
-        version: Version::new(1).unwrap(),
+        provider_id: provider.into(),
+        catalog_id: Segment::try_new("demo").unwrap(),
+        version: Version::try_new(1).unwrap(),
         assets: vec![AssetEntry {
             id: "badge".into(),
             media_type: "image/png".into(),
             uri: demo_tile_data_uri(),
-            width: Count::new(48).unwrap(),
-            height: Count::new(48).unwrap(),
+            width: Count::try_new(48).unwrap(),
+            height: Count::try_new(48).unwrap(),
         }],
     };
     let (cat_key, cat_payload) = encode_asset_catalog(&catalog).map_err(|e| e.to_string())?;
     frames.push(
         ws::encode(&ws::Frame::AdmitContract {
-            provider_id: provider.as_str().into(),
+            provider_id: provider.into(),
             schema_name: AssetCatalog::SCHEMA_NAME.into(),
             record_key: cat_key,
             stored_at: DEMO_STORED_AT.into(),
@@ -303,7 +284,7 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
         encode_surface(surface.document()).map_err(|e| e.to_string())?;
     frames.push(
         ws::encode(&ws::Frame::AdmitContract {
-            provider_id: provider.as_str().into(),
+            provider_id: provider.into(),
             schema_name: thing_contract::SurfaceDocument::SCHEMA_NAME.into(),
             record_key: surf_key.clone(),
             stored_at: DEMO_STORED_AT.into(),
@@ -313,7 +294,7 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
     );
     frames.push(
         ws::encode(&ws::Frame::MountSurface {
-            provider_id: provider.as_str().into(),
+            provider_id: provider.into(),
             surface_key: surf_key,
         })
         .map_err(|e| e.to_string())?,
@@ -323,7 +304,6 @@ pub fn install_demo_surfaces(host: &mut AnsuzHost) -> Result<DemoState, String> 
         host.apply_ws_frame(&f)?;
     }
 
-    let _ = ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 });
     let _ = auto();
     Ok(DemoState { surface, telemetry })
 }
@@ -339,11 +319,32 @@ impl DemoState {
             let Ok(inv) = wire::decode_invocation(&payload) else {
                 continue;
             };
-            let result = self.surface.handle_invocation(&mut self.telemetry, &inv);
+            match inv.command.as_str() {
+                "deploy" => {
+                    self.telemetry.status = "Snapshot deployed (confirmed)".into();
+                }
+                "toggle_live" => {
+                    self.telemetry.live_mode = !self.telemetry.live_mode;
+                    self.telemetry.status = if self.telemetry.live_mode {
+                        "Live stream active".into()
+                    } else {
+                        "Stream paused".into()
+                    };
+                }
+                "set_search" => {
+                    if let Some(cap) = inv.captured.iter().find(|c| c.node == "search-input") {
+                        if let thing_contract::InputValue::Text(t) = &cap.value {
+                            self.telemetry.search = t.value.clone();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let result = CommandResult::completed(&inv, Seq::first(), None, false, None);
             if let Ok((res_key, res_payload)) = encode_result(&result) {
                 if let Ok(frame) = ws::encode(&ws::Frame::AdmitContract {
                     provider_id: provider_id.clone(),
-                    schema_name: thing_contract::CommandResult::SCHEMA_NAME.into(),
+                    schema_name: CommandResult::SCHEMA_NAME.into(),
                     record_key: res_key,
                     stored_at: DEMO_STORED_AT.into(),
                     payload: res_payload,
@@ -398,7 +399,7 @@ mod tests {
             Some(thing_core::layout::FontId(0))
         );
         assert_eq!(
-            host.theme().colors.get("thing.surface").map(|c| c.a),
+            host.theme().colors.get("thing.surface").map(|c| c.a.get()),
             Some(0xd8)
         );
         let _ = std::fs::remove_dir_all(&dir);

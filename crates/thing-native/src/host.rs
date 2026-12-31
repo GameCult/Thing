@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use cultcache_rs::check_payload_depth;
-use thing_contract::widget::{
-    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetManifest, WidgetSpan,
-    decode_widget_manifest, validate_widget_manifest,
-};
 use thing_contract::wire::{self, ws};
-use thing_contract::{CommandResult, DatabaseEntry, ProviderId, RecordKey, SchemaId, SurfaceDocument, provider_of_surface_key};
+use thing_contract::{
+    CommandResult, DatabaseEntry, SurfaceDocument, WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA,
+    WidgetManifest, WidgetSpan, decode_widget_manifest, provider_of_surface_key,
+    validate_widget_manifest,
+};
 use thing_core::command::{Confirming, HostEffect};
 use thing_core::diagnostic::Diagnostic;
 use thing_core::input::{CursorShape, HostHints, ImeRequest, InputEvent, Modifiers, PointerButton};
@@ -336,10 +336,7 @@ impl CardSlot {
         }
         let mut core = Core::new(config, Box::new(measure));
         core.set_theme(theme.clone());
-        core.show(
-            ProviderId::new(provider_id.clone()),
-            RecordKey::new(surface_key.clone()),
-        );
+        core.show(provider_id.clone(), surface_key.clone());
         Self {
             slot_id,
             widget_id,
@@ -744,7 +741,7 @@ impl ProviderConn {
             } => {
                 let evicted = self
                     .store
-                    .register_schema(SchemaId::new(&schema_name), members)
+                    .register_schema(schema_name.clone(), members)
                     .map_err(|e| e.to_string())?;
                 let delivered = self.fanout_store_changes(modal.as_deref_mut());
                 let mut teardown_modal = false;
@@ -785,9 +782,9 @@ impl ProviderConn {
                     }
                 }
                 let address = Address {
-                    provider: ProviderId::new(&provider_id),
-                    schema: SchemaId::new(&schema_name),
-                    key: RecordKey::new(&record_key),
+                    provider: provider_id.clone(),
+                    schema: schema_name.clone(),
+                    key: record_key.clone(),
                 };
                 let issued = &self.issued_invocations;
                 self.store
@@ -836,9 +833,9 @@ impl ProviderConn {
                     }
                 }
                 let address = Address {
-                    provider: ProviderId::new(&provider_id),
-                    schema: SchemaId::new(&schema_name),
-                    key: RecordKey::new(&record_key),
+                    provider: provider_id.clone(),
+                    schema: schema_name.clone(),
+                    key: record_key.clone(),
                 };
                 if let Err(e) = check_payload_depth(&payload) {
                     let err = format!("depth refused: {e}");
@@ -924,9 +921,9 @@ impl ProviderConn {
                 record_key,
             } => {
                 let address = Address {
-                    provider: ProviderId::new(&provider_id),
-                    schema: SchemaId::new(&schema_name),
-                    key: RecordKey::new(&record_key),
+                    provider: provider_id.clone(),
+                    schema: schema_name.clone(),
+                    key: record_key.clone(),
                 };
                 self.store.remove(&address);
                 let delivered = self.fanout_store_changes(modal.as_deref_mut());
@@ -1009,6 +1006,7 @@ pub struct AnsuzHost {
     theme: Theme,
     next_conn_id: u64,
     pointer_capture: Option<(TileTarget, PointerButton)>,
+    hovered_target: Option<TileTarget>,
     focused_tile: Option<TileTarget>,
     confirm_owner: Option<TileTarget>,
     window_focused: bool,
@@ -1035,7 +1033,7 @@ impl AnsuzHost {
             url: "ws://127.0.0.1:0/demo".to_owned(),
             order: 0,
             enabled: true,
-            default_span: WidgetSpan::S2X2,
+            default_span: WidgetSpan::s2x2(),
         };
         let conn = ProviderConn::new(
             1,
@@ -1056,6 +1054,7 @@ impl AnsuzHost {
             theme,
             next_conn_id: 2,
             pointer_capture: None,
+            hovered_target: None,
             focused_tile: None,
             confirm_owner: None,
             window_focused: true,
@@ -1105,6 +1104,7 @@ impl AnsuzHost {
             theme,
             next_conn_id,
             pointer_capture: None,
+            hovered_target: None,
             focused_tile: None,
             confirm_owner: None,
             window_focused: true,
@@ -1293,6 +1293,7 @@ impl AnsuzHost {
         }
         self.modal = None;
         self.pointer_capture = None;
+        self.hovered_target = None;
         self.focused_tile = None;
         self.confirm_owner = None;
         self.mosaic_scroll_y = 0.0;
@@ -1351,6 +1352,55 @@ impl AnsuzHost {
         }
     }
 
+    fn target_at(&self, pos: (f32, f32), over_chrome: bool) -> Option<TileTarget> {
+        if over_chrome {
+            return None;
+        }
+        if self.modal.is_some() {
+            let m_rect = modal_rect(self.last_viewport.0, self.last_viewport.1);
+            if rect_contains(modal_close_button_rect(m_rect), pos) {
+                return None;
+            }
+            if rect_contains(m_rect, pos) {
+                return Some(TileTarget::Modal);
+            }
+            return None;
+        }
+        let show_header = self.show_host_header();
+        if show_header
+            && !rect_contains(
+                mosaic_area(self.last_viewport.0, self.last_viewport.1, true),
+                pos,
+            )
+        {
+            return None;
+        }
+        for entry in &self.last_layout {
+            if rect_contains(entry.rect, pos) {
+                if entry.connected {
+                    if let Some(slot_id) = entry.slot_id {
+                        return Some(TileTarget::Card {
+                            conn_id: entry.conn_id,
+                            slot_id,
+                        });
+                    }
+                }
+                return None;
+            }
+        }
+        None
+    }
+
+    fn emit_cursor_left_to_hovered(&mut self) -> bool {
+        let Some(prev) = self.hovered_target.take() else {
+            return false;
+        };
+        if let Some(slot) = self.slot_mut(prev) {
+            slot.push_event(InputEvent::CursorLeft);
+        }
+        true
+    }
+
     fn clear_targets_for_conn(&mut self, conn_id: u64, send_pointer_cancel: bool) -> WsEventEffect {
         let mut effect = WsEventEffect::default();
         if send_pointer_cancel {
@@ -1363,6 +1413,16 @@ impl AnsuzHost {
                 if m.conn_id == conn_id {
                     m.card.clear_pending();
                 }
+            }
+        }
+        if matches!(self.hovered_target, Some(TileTarget::Card { conn_id: c, .. }) if c == conn_id)
+            || (matches!(self.hovered_target, Some(TileTarget::Modal))
+                && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id))
+        {
+            if send_pointer_cancel {
+                self.emit_cursor_left_to_hovered();
+            } else {
+                self.hovered_target = None;
             }
         }
         if let Some((
@@ -1526,6 +1586,11 @@ impl AnsuzHost {
                 self.pointer_capture = None;
             }
         }
+        if let Some(target) = self.hovered_target {
+            if self.slot_ref(target).is_none() {
+                self.hovered_target = None;
+            }
+        }
         if let Some(target) = self.confirm_owner {
             if self.slot_ref(target).is_none() {
                 self.confirm_owner = None;
@@ -1628,6 +1693,7 @@ impl AnsuzHost {
                 slot.push_event(InputEvent::PointerCancel);
             }
         }
+        self.emit_cursor_left_to_hovered();
         let prev_focus = match self.focused_tile {
             Some(TileTarget::Card { conn_id, slot_id }) => {
                 Some(TileTarget::Card { conn_id, slot_id })
@@ -1652,7 +1718,7 @@ impl AnsuzHost {
             "Modal".to_owned(),
             key.to_owned(),
             provider_id,
-            WidgetSpan::S2X2,
+            WidgetSpan::s2x2(),
             0,
             &client,
             timeout_ms,
@@ -1682,6 +1748,9 @@ impl AnsuzHost {
         }
         if matches!(self.pointer_capture, Some((TileTarget::Modal, _))) {
             self.pointer_capture = None;
+        }
+        if self.hovered_target == Some(TileTarget::Modal) {
+            self.hovered_target = None;
         }
         if self.confirm_owner == Some(TileTarget::Modal) {
             self.confirm_owner = None;
@@ -1864,6 +1933,7 @@ impl AnsuzHost {
         &mut self,
         pos: (f32, f32),
         viewport: (f32, f32),
+        buttons: u32,
         modifiers: Modifiers,
         over_chrome: bool,
     ) -> (HostHints, bool) {
@@ -1873,9 +1943,19 @@ impl AnsuzHost {
         if let Some((target, _)) = self.pointer_capture {
             if let Some((rect, connected)) = self.target_rect(target) {
                 if connected {
+                    if self.hovered_target != Some(target) {
+                        if self.emit_cursor_left_to_hovered() {
+                            dirty = true;
+                        }
+                        self.hovered_target = Some(target);
+                    }
                     let at = (pos.0 - rect.x, pos.1 - rect.y);
                     if let Some(slot) = self.slot_mut(target) {
-                        slot.push_event(InputEvent::PointerMove { at, modifiers });
+                        slot.push_event(InputEvent::PointerMove {
+                            at,
+                            buttons,
+                            modifiers,
+                        });
                         dirty = true;
                     }
                 } else {
@@ -1883,6 +1963,29 @@ impl AnsuzHost {
                 }
             } else {
                 self.pointer_capture = None;
+            }
+        }
+
+        if self.pointer_capture.is_none() {
+            let next_hover = self.target_at(pos, over_chrome);
+            if self.hovered_target != next_hover {
+                if self.emit_cursor_left_to_hovered() {
+                    dirty = true;
+                }
+                self.hovered_target = next_hover;
+            }
+            if let Some(target) = next_hover {
+                if let Some((rect, true)) = self.target_rect(target) {
+                    let at = (pos.0 - rect.x, pos.1 - rect.y);
+                    if let Some(slot) = self.slot_mut(target) {
+                        slot.push_event(InputEvent::PointerMove {
+                            at,
+                            buttons,
+                            modifiers,
+                        });
+                        dirty = true;
+                    }
+                }
             }
         }
 
@@ -2214,11 +2317,15 @@ impl AnsuzHost {
     }
 
     pub fn on_cursor_left(&mut self) -> bool {
+        let mut dirty = false;
         if self.modal_close_hovered {
             self.modal_close_hovered = false;
-            return true;
+            dirty = true;
         }
-        false
+        if self.emit_cursor_left_to_hovered() {
+            dirty = true;
+        }
+        dirty
     }
 
     pub fn cycle_focus(&mut self, backward: bool) -> bool {
@@ -2384,8 +2491,8 @@ impl AnsuzHost {
                     payload: s.payload,
                     col: 0,
                     row: 0,
-                    cols: s.span.cols,
-                    rows: s.span.rows,
+                    cols: u16::try_from(s.span.cols.get()).unwrap_or(1),
+                    rows: u16::try_from(s.span.rows.get()).unwrap_or(1),
                     rect: area,
                 })
                 .collect()
@@ -2554,6 +2661,15 @@ impl AnsuzHost {
             }
         }
         self.last_layout = layout_entries;
+        if let Some(TileTarget::Card { conn_id, slot_id }) = self.hovered_target {
+            let visible_and_connected = self
+                .last_layout
+                .iter()
+                .any(|e| e.conn_id == conn_id && e.slot_id == Some(slot_id) && e.connected);
+            if !visible_and_connected {
+                self.emit_cursor_left_to_hovered();
+            }
+        }
 
         let mut modal_ime: Option<ImeRequest> = None;
         let mut modal_confirming: Option<NativeConfirming> = None;
@@ -2845,16 +2961,26 @@ impl AnsuzHost {
         for (conn_id, effect) in effects {
             if let HostEffect::OpenSurface { key } = effect {
                 if !show_header {
+                    let hovered_before = self.hovered_target;
+                    let mut cleared_hover = false;
                     if let Some(conn) = self.provider_mut(*conn_id) {
                         if let Some(card) = conn.cards.first_mut() {
                             if provider_of_surface_key(key) == Some(card.provider_id.as_str()) {
-                                card.core.show(
-                                    ProviderId::new(card.provider_id.clone()),
-                                    RecordKey::new(key.clone()),
-                                );
+                                let target = TileTarget::Card {
+                                    conn_id: *conn_id,
+                                    slot_id: card.slot_id,
+                                };
+                                if hovered_before == Some(target) {
+                                    card.push_event(InputEvent::CursorLeft);
+                                    cleared_hover = true;
+                                }
+                                card.core.show(card.provider_id.clone(), key.clone());
                                 mutated = true;
                             }
                         }
+                    }
+                    if cleared_hover {
+                        self.hovered_target = None;
                     }
                 } else if self.open_modal_surface(*conn_id, key).is_ok() {
                     mutated = true;
@@ -2869,11 +2995,11 @@ impl AnsuzHost {
 mod tests {
     use super::*;
     use cultcache_rs::{SchemaCatalogMember, check_payload_depth};
-    use thing_contract::widget::{WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetManifest, WidgetSpan};
+    use thing_contract::{EMPTY_PAYLOAD_SCHEMA, WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WidgetManifest, WidgetSpan};
     use thing_contract::{
-        Bind, BoxNode, ButtonNode, CommandDecl, CommandId, CommandResult, Count, Format,
-        InputKind, Node, NodeCommon, NodeId, NumberFormat, Paint, Role, Segment, StateRef,
-        StateSource, SurfaceDocument, TextInputNode, TextNode, TextSource, Version,
+        Bind, BoxNode, ButtonNode, CommandDecl, CommandResult, Count, Format, InputKind, Node,
+        NumberFormat, Role, Segment, Seq, StateRef, StateSource, SurfaceDocument, TextInputNode,
+        TextNode, ValString, Version,
     };
     use thing_core::diagnostic::Code;
     use thing_core::input::Key as ThingKey;
@@ -2898,7 +3024,7 @@ mod tests {
                     url: "ws://10.0.0.1:8080/ws".into(),
                     order: 0,
                     enabled: true,
-                    default_span: WidgetSpan::S2X1,
+                    default_span: WidgetSpan::s2x1(),
                 },
                 ProviderConfig {
                     id: "prov-b".into(),
@@ -2906,7 +3032,7 @@ mod tests {
                     url: "ws://10.0.0.2:8080/ws".into(),
                     order: 1,
                     enabled: true,
-                    default_span: WidgetSpan::S2X1,
+                    default_span: WidgetSpan::s2x1(),
                 },
             ],
         };
@@ -2927,17 +3053,12 @@ mod tests {
         let mut children = Vec::new();
         if let Some((schema, key, field, format)) = state_schema {
             children.push(Node::Text(TextNode {
-                common: NodeCommon {
-                    id: NodeId::new("lbl"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
-                content: TextSource::Bound(Bind {
+                common: build::common(&build::nid("lbl")),
+                content: ValString::Bind(Bind {
                     source: StateSource::Record(StateRef {
-                        provider: Some(ProviderId::new(provider)),
-                        schema: SchemaId::new(schema),
-                        key: RecordKey::new(key),
+                        provider: Some(String::from(provider)),
+                        schema: String::from(schema),
+                        key: String::from(key),
                     }),
                     member: build::path(&[field]),
                     format,
@@ -2952,37 +3073,27 @@ mod tests {
             }));
         }
         children.push(Node::Button(ButtonNode {
-            common: NodeCommon {
-                id: NodeId::new("go"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common(&build::nid("go")),
             content: vec![build::text("go-label", title)],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
         }));
         SurfaceDocument {
-            provider_id: ProviderId::new(provider),
-            label: Segment::new(label).unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from(provider),
+            label: Segment::try_new(label).unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: title.into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("run"),
-                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                id: String::from("run"),
+                payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
                 captures: vec![],
                 confirm: confirm.map(str::to_owned),
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("root")),
                 style: build::style(),
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children,
                 on_pointer: None,
@@ -2995,7 +3106,7 @@ mod tests {
     fn admit_surface(host: &mut AnsuzHost, conn_id: u64, doc: &SurfaceDocument) -> String {
         let (key, payload) = wire::encode_surface(doc).unwrap();
         let frame = ws::encode(&ws::Frame::AdmitContract {
-            provider_id: doc.provider_id.as_str().into(),
+            provider_id: doc.provider_id.clone(),
             schema_name: SurfaceDocument::SCHEMA_NAME.into(),
             record_key: key.clone(),
             stored_at: store::PINNED_CLOCK.into(),
@@ -3028,7 +3139,7 @@ mod tests {
             "C".into(),
             "thing:surface:ygg.demo.bento".into(),
             "ygg.demo".into(),
-            WidgetSpan::S1X1,
+            WidgetSpan::s1x1(),
             0,
             "renderer.native",
             15_000,
@@ -3038,7 +3149,7 @@ mod tests {
         );
         drop(card);
 
-        let node = NodeId::new("measure");
+        let node = build::nid("measure");
         let layout = host.measure_text(
             &TextRequest {
                 node: &node,
@@ -3095,7 +3206,7 @@ mod tests {
         let doc_a1 = button_surface("prov.a", "card1", "Card1", Some(("shared.state.v1", "s1", "alpha", None)), None);
         let doc_a2 = button_surface("prov.a", "card2", "Card2", Some(("shared.state.v1", "s2", "alpha", None)), None);
         let int_fmt = Some(Format::Number(NumberFormat {
-            precision: Count::new(0).unwrap(),
+            precision: Count::try_new(0).unwrap(),
             percent: false,
             unit: None,
         }));
@@ -3105,12 +3216,12 @@ mod tests {
         let k_b1 = admit_surface(&mut host, 2, &doc_b1);
 
         let man_a = WidgetManifest::new("prov.a", "A")
-            .add_widget("c1", "C1", &k_a1, WidgetSpan::S2X1, 0)
+            .add_widget("c1", "C1", &k_a1, WidgetSpan::s2x1(), 0)
             .unwrap()
-            .add_widget("c2", "C2", &k_a2, WidgetSpan::S2X1, 1)
+            .add_widget("c2", "C2", &k_a2, WidgetSpan::s2x1(), 1)
             .unwrap();
         let man_b = WidgetManifest::new("prov.b", "B")
-            .add_widget("cb", "CB", &k_b1, WidgetSpan::S2X1, 0)
+            .add_widget("cb", "CB", &k_b1, WidgetSpan::s2x1(), 0)
             .unwrap();
         admit_manifest(&mut host, 1, &man_a);
         admit_manifest(&mut host, 2, &man_b);
@@ -3229,14 +3340,14 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "Alpha", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "Alpha", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         admit_manifest(
             &mut host,
             2,
             &WidgetManifest::new("prov.b", "B")
-                .add_widget("b", "Beta", &k_b, WidgetSpan::S2X1, 0)
+                .add_widget("b", "Beta", &k_b, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
@@ -3258,7 +3369,7 @@ mod tests {
                 assert_eq!(provider_id, "prov.b");
                 let inv = wire::decode_invocation(&payload).unwrap();
                 assert_eq!(inv.surface_key, k_b);
-                assert_eq!(inv.surface_version, Version::new(1).unwrap());
+                assert_eq!(inv.surface_version, Version::try_new(1).unwrap());
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -3270,34 +3381,24 @@ mod tests {
 
         // Provider 1 has a TextInput card + a modal button card + an allowed modal with confirm.
         let ti_surface = SurfaceDocument {
-            provider_id: ProviderId::new("prov.a"),
-            label: Segment::new("ti").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("prov.a"),
+            label: Segment::try_new("ti").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "TI".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("run"),
-                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                id: String::from("run"),
+                payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
                 captures: vec![],
                 confirm: None,
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("root")),
                 style: build::style(),
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![
                     Node::TextInput(TextInputNode {
-                        common: NodeCommon {
-                            id: NodeId::new("ti"),
-                            visible: build::lit_bool(true),
-                            a11y_label: None,
-                            hit_mode: thing_contract::HitMode::Auto,
-                        },
+                        common: build::common(&build::nid("ti")),
                         multiline: false,
                         input_kind: InputKind::Text,
                         placeholder: build::lit_text("type"),
@@ -3305,12 +3406,7 @@ mod tests {
                         submit: build::command("run"),
                     }),
                     Node::Button(ButtonNode {
-                        common: NodeCommon {
-                            id: NodeId::new("go"),
-                            visible: build::lit_bool(true),
-                            a11y_label: None,
-                            hit_mode: thing_contract::HitMode::Auto,
-                        },
+                        common: build::common(&build::nid("go")),
                         content: vec![build::text("gl", "Go")],
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
@@ -3333,7 +3429,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("ti", "TI", &k_ti, WidgetSpan::S2X1, 0)
+                .add_widget("ti", "TI", &k_ti, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&k_modal)
                 .unwrap(),
@@ -3342,7 +3438,7 @@ mod tests {
             &mut host,
             2,
             &WidgetManifest::new("prov.b", "B")
-                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
 
@@ -3355,7 +3451,7 @@ mod tests {
         let mods = Modifiers::default();
         assert!(host.on_pointer_down((rect_a.x + 10.0, rect_a.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
         assert!(matches!(host.pointer_capture(), Some(TileTarget::Card { conn_id: 1, .. })));
-        let (_, dirty_move) = host.on_pointer_move((rect_b.x + 20.0, rect_b.y + 20.0), (1280.0, 760.0), mods, false);
+        let (_, dirty_move) = host.on_pointer_move((rect_b.x + 20.0, rect_b.y + 20.0), (1280.0, 760.0), 1, mods, false);
         assert!(dirty_move);
         assert_eq!(host.provider(2).unwrap().cards[0].pending_events().len(), 0);
 
@@ -3382,7 +3478,7 @@ mod tests {
         host.confirm(false, 125);
         host.frame(130, 1280.0, 760.0, 1.0).unwrap();
         let fake_composing_ime = ImeRequest {
-            node: NodeId::new("ti"),
+            node: build::nid("ti"),
             multiline: false,
             caret: Rect { x: 0.0, y: 0.0, w: 1.0, h: 16.0 },
             window: thing_core::input::ImeWindow {
@@ -3447,14 +3543,14 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         admit_manifest(
             &mut host,
             2,
             &WidgetManifest::new("prov.b", "B")
-                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
@@ -3481,7 +3577,7 @@ mod tests {
 
         // 1. Refused AdmitState (no SchemaCatalog registered yet) -> fail closed, NOT decoded as manifest!
         let manifest = WidgetManifest::new("prov.a", "A")
-            .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+            .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
             .unwrap()
             .allow_modal(&k_m)
             .unwrap();
@@ -3525,7 +3621,7 @@ mod tests {
         host.open_modal_surface(1, &k_m).unwrap();
         let surviving_slot = host.provider(1).unwrap().cards[0].slot_id;
         let updated_manifest = WidgetManifest::new("prov.a", "A")
-            .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+            .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
             .unwrap();
         admit_manifest(&mut host, 1, &updated_manifest);
         assert!(host.modal().is_none(), "manifest removing allowed_modal_key must close modal");
@@ -3599,7 +3695,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&k_m)
                 .unwrap(),
@@ -3614,7 +3710,7 @@ mod tests {
                     rect,
                     fill: FillPaint::Solid(c),
                     ..
-                } if *rect == Rect { x: 0.0, y: 0.0, w: 1280.0, h: 760.0 } && c.a == 160
+                } if *rect == Rect { x: 0.0, y: 0.0, w: 1280.0, h: 760.0 } && c.a.get() == 160
             )),
             "modal scrim FillRect must be emitted in final IR"
         );
@@ -3632,12 +3728,7 @@ mod tests {
         let mut doc = button_surface(provider, label, title, None, None);
         if let Node::Box(ref mut b) = doc.root {
             b.paint.background = Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
-                color: thing_contract::ColorRef::Rgba(thing_contract::Rgba {
-                    r: 50,
-                    g: 64,
-                    b: 90,
-                    a: 140,
-                }),
+                color: thing_contract::ColorVal::Rgba(build::rgba_u8(50, 64, 90, 140)),
             }));
         }
         doc
@@ -3652,7 +3743,7 @@ mod tests {
             let doc = glass_button_surface("prov.a", &lbl, &format!("Tile {i}"));
             let sk = admit_surface(&mut host, 1, &doc);
             man = man
-                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::S2X1, i)
+                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::s2x1(), i)
                 .unwrap();
         }
         admit_manifest(&mut host, 1, &man);
@@ -3726,7 +3817,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "A0", &sk, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
@@ -3765,7 +3856,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "A0", &sk, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         host.frame(100, 1280.0, 760.0, 1.0).unwrap();
@@ -3782,9 +3873,9 @@ mod tests {
         .unwrap();
         assert!(host.apply_ws_frame_for(1, &bad_frame).is_err());
         let bad_addr = Address {
-            provider: ProviderId::new("prov.a"),
-            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
-            key: RecordKey::new(&bad_key),
+            provider: String::from("prov.a"),
+            schema: String::from(CommandResult::SCHEMA_NAME),
+            key: String::from(&bad_key),
         };
         assert!(matches!(host.provider(1).unwrap().store.read(&bad_addr), Lookup::Absent));
         assert!(host.provider_mut(1).unwrap().store.drain().is_empty());
@@ -3800,7 +3891,7 @@ mod tests {
             ws::Frame::CommandInvocation { payload, .. } => wire::decode_invocation(&payload).unwrap(),
             other => panic!("unexpected {other:?}"),
         };
-        let res = CommandResult::completed(&inv, thing_contract::Seq::new(1).unwrap(), None, false, None);
+        let res = CommandResult::completed(&inv, Seq::first(), None, false, None);
         let (res_key, res_payload) = wire::encode_result(&res).unwrap();
         let wrong_prov_frame = ws::encode(&ws::Frame::AdmitContract {
             provider_id: "spoof.prov".into(),
@@ -3812,9 +3903,9 @@ mod tests {
         .unwrap();
         assert!(host.apply_ws_frame_for(1, &wrong_prov_frame).is_err());
         let addr = Address {
-            provider: ProviderId::new("spoof.prov"),
-            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
-            key: RecordKey::new(&res_key),
+            provider: String::from("spoof.prov"),
+            schema: String::from(CommandResult::SCHEMA_NAME),
+            key: String::from(&res_key),
         };
         assert!(matches!(host.provider(1).unwrap().store.read(&addr), Lookup::Absent));
         assert!(host.provider_mut(1).unwrap().store.drain().is_empty());
@@ -3831,7 +3922,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -3879,7 +3970,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "Danger", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "Danger", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -3915,7 +4006,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -3961,9 +4052,9 @@ mod tests {
         assert!(conn.manifest_error.is_some());
         assert!(matches!(
             conn.store.read(&Address {
-                provider: ProviderId::new("prov.a"),
-                schema: SchemaId::new(WIDGET_MANIFEST_SCHEMA),
-                key: RecordKey::new(WIDGET_MANIFEST_KEY),
+                provider: String::from("prov.a"),
+                schema: String::from(WIDGET_MANIFEST_SCHEMA),
+                key: String::from(WIDGET_MANIFEST_KEY),
             }),
             Lookup::Absent
         ));
@@ -3977,36 +4068,26 @@ mod tests {
             let lbl = format!("w{i}");
             let mut doc = if i == 0 {
                 SurfaceDocument {
-                    provider_id: ProviderId::new("prov.a"),
-                    label: Segment::new(&lbl).unwrap(),
-                    version: Version::new(1).unwrap(),
+                    provider_id: String::from("prov.a"),
+                    label: Segment::try_new(&lbl).unwrap(),
+                    version: Version::try_new(1).unwrap(),
                     title: "ScrollInput".into(),
                     commands: vec![CommandDecl {
-                        id: CommandId::new("run"),
-                        payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                        id: String::from("run"),
+                        payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
                         captures: vec![],
                         confirm: None,
                     }],
                     root: Node::Box(BoxNode {
-                        common: NodeCommon {
-                            id: NodeId::new("root"),
-                            visible: build::lit_bool(true),
-                            a11y_label: None,
-                            hit_mode: thing_contract::HitMode::Auto,
-                        },
+                        common: build::common(&build::nid("root")),
                         style: thing_contract::BoxStyle {
                             overflow: thing_contract::Overflow::Scroll,
                             ..build::style()
                         },
-                        paint: Paint::default(),
+                        paint: build::plain_paint(),
                         role: Role::Region,
                         children: vec![Node::TextInput(TextInputNode {
-                            common: NodeCommon {
-                                id: NodeId::new("ti"),
-                                visible: build::lit_bool(true),
-                                a11y_label: None,
-                                hit_mode: thing_contract::HitMode::Auto,
-                            },
+                            common: build::common(&build::nid("ti")),
                             multiline: false,
                             input_kind: InputKind::Text,
                             placeholder: build::lit_text("type"),
@@ -4026,7 +4107,7 @@ mod tests {
             }
             let sk = admit_surface(&mut host, 1, &doc);
             man = man
-                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::S2X1, i)
+                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::s2x1(), i)
                 .unwrap();
         }
         admit_manifest(&mut host, 1, &man);
@@ -4069,7 +4150,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -4137,7 +4218,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "Provider A")
-                .add_widget("a0", "Danger", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "Danger", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -4180,9 +4261,9 @@ mod tests {
         assert!(host.apply_ws_frame_for(1, &bogus_res).is_err());
         assert!(matches!(
             host.provider(1).unwrap().store.read(&Address {
-                provider: ProviderId::new("prov.a"),
-                schema: SchemaId::new(CommandResult::SCHEMA_NAME),
-                key: RecordKey::new(&bogus_key),
+                provider: String::from("prov.a"),
+                schema: String::from(CommandResult::SCHEMA_NAME),
+                key: String::from(&bogus_key),
             }),
             Lookup::Absent
         ));
@@ -4197,53 +4278,34 @@ mod tests {
         let mut commands = Vec::new();
         if with_pointer {
             commands.push(CommandDecl {
-                id: CommandId::new("ptr"),
-                payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                id: String::from("ptr"),
+                payload_schema: String::from(thing_contract::PointerEventPayload::SCHEMA_NAME),
                 captures: vec![],
                 confirm: None,
             });
         }
         if with_wheel {
             commands.push(CommandDecl {
-                id: CommandId::new("whl"),
-                payload_schema: SchemaId::new(thing_contract::WheelEventPayload::SCHEMA_NAME),
+                id: String::from("whl"),
+                payload_schema: String::from(thing_contract::WheelEventPayload::SCHEMA_NAME),
                 captures: vec![],
                 confirm: None,
             });
         }
         SurfaceDocument {
-            provider_id: ProviderId::new(provider),
-            label: Segment::new(label).unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from(provider),
+            label: Segment::try_new(label).unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: label.into(),
             commands,
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("canvas"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("canvas")),
                 style: thing_contract::BoxStyle {
-                    margin: thing_contract::Edges {
-                        top: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                        right: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                        bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
-                            value: 0.0,
-                        }),
-                        left: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                    },
-                    size: thing_contract::Size2 {
-                        width: thing_contract::Dimension::Percent(thing_contract::Scalar {
-                            value: 100.0,
-                        }),
-                        height: thing_contract::Dimension::Percent(thing_contract::Scalar {
-                            value: 100.0,
-                        }),
-                    },
+                    margin: build::edges(build::px(0.0)),
+                    size: build::size2(build::pct(100.0), build::pct(100.0)),
                     ..build::style()
                 },
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![],
                 on_pointer: with_pointer.then(|| build::command("ptr")),
@@ -4280,14 +4342,14 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         admit_manifest(
             &mut host,
             2,
             &WidgetManifest::new("prov.b", "B")
-                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         let viewport = (1280.0, 760.0);
@@ -4314,20 +4376,20 @@ mod tests {
         let f_down = host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
         let p_down = decode_pointer_payloads(&f_down);
         assert_eq!(p_down.len(), 1);
-        assert_eq!(p_down[0].phase(), PointerPhase::Down);
-        assert_eq!(p_down[0].button(), WireBtn::Middle);
+        assert_eq!(p_down[0].phase, PointerPhase::Down);
+        assert_eq!(p_down[0].button, WireBtn::Middle);
 
         let outside_pos = (rect_b.x + 50.0, rect_b.y + 40.0);
-        let (_, dirty_move) = host.on_pointer_move(outside_pos, viewport, mods, true);
+        let (_, dirty_move) = host.on_pointer_move(outside_pos, viewport, 4, mods, true);
         assert!(dirty_move);
         assert!(host.provider(2).unwrap().cards[0].pending_events().is_empty());
         let f_move = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
         let p_move = decode_pointer_payloads(&f_move);
         assert_eq!(p_move.len(), 1);
-        assert_eq!(p_move[0].phase(), PointerPhase::Move);
-        assert_eq!(p_move[0].button(), WireBtn::Middle);
-        assert!((p_move[0].local_x() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
-        assert!((p_move[0].local_y() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
+        assert_eq!(p_move[0].phase, PointerPhase::Move);
+        assert_eq!(p_move[0].button, WireBtn::Middle);
+        assert!((p_move[0].local_x.get() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
+        assert!((p_move[0].local_y.get() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
 
         // Release Middle over overlay: MUST still deliver real tile-local coords, never (-1, -1).
         assert!(host.on_pointer_up(outside_pos, viewport, PointerButton::Middle, mods, true));
@@ -4336,10 +4398,10 @@ mod tests {
         let f_up = host.frame(130, viewport.0, viewport.1, 1.0).unwrap();
         let p_up = decode_pointer_payloads(&f_up);
         assert_eq!(p_up.len(), 1);
-        assert_eq!(p_up[0].phase(), PointerPhase::Up);
-        assert_eq!(p_up[0].button(), WireBtn::Middle);
-        assert!((p_up[0].local_x() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
-        assert!((p_up[0].local_y() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
+        assert_eq!(p_up[0].phase, PointerPhase::Up);
+        assert_eq!(p_up[0].button, WireBtn::Middle);
+        assert!((p_up[0].local_x.get() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
+        assert!((p_up[0].local_y.get() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
 
         // 2. Same-frame Secondary Down + Move + Up across tile edge & overlay -> real coords!
         let drag_start_local = (15.0, 25.0);
@@ -4351,7 +4413,7 @@ mod tests {
             PointerButton::Secondary,
             mods,
         ));
-        let _ = host.on_pointer_move(drag_end, viewport, mods, true);
+        let _ = host.on_pointer_move(drag_end, viewport, 2, mods, true);
         assert!(host.on_pointer_up(drag_end, viewport, PointerButton::Secondary, mods, true));
         assert_eq!(
             host.provider(1).unwrap().cards[0].pending_events(),
@@ -4363,6 +4425,7 @@ mod tests {
                 },
                 InputEvent::PointerMove {
                     at: drag_end_local,
+                    buttons: 2,
                     modifiers: mods,
                 },
                 InputEvent::PointerUp {
@@ -4375,12 +4438,12 @@ mod tests {
         let f_same = host.frame(140, viewport.0, viewport.1, 1.0).unwrap();
         let p_same = decode_pointer_payloads(&f_same);
         assert_eq!(p_same.len(), 2);
-        assert_eq!(p_same[0].phase(), PointerPhase::Down);
-        assert_eq!(p_same[0].button(), WireBtn::Secondary);
-        assert_eq!(p_same[1].phase(), PointerPhase::Up);
-        assert_eq!(p_same[1].button(), WireBtn::Secondary);
-        assert!((p_same[1].local_x() - drag_end_local.0 as f64).abs() < 0.01);
-        assert!((p_same[1].local_y() - drag_end_local.1 as f64).abs() < 0.01);
+        assert_eq!(p_same[0].phase, PointerPhase::Down);
+        assert_eq!(p_same[0].button, WireBtn::Secondary);
+        assert_eq!(p_same[1].phase, PointerPhase::Up);
+        assert_eq!(p_same[1].button, WireBtn::Secondary);
+        assert!((p_same[1].local_x.get() - drag_end_local.0 as f64).abs() < 0.01);
+        assert!((p_same[1].local_y.get() - drag_end_local.1 as f64).abs() < 0.01);
     }
 
     #[test]
@@ -4394,14 +4457,14 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         admit_manifest(
             &mut host,
             2,
             &WidgetManifest::new("prov.b", "B")
-                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         let viewport = (1280.0, 760.0);
@@ -4488,7 +4551,7 @@ mod tests {
             };
             let sk = admit_surface(&mut host, 1, &doc);
             man = man
-                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::S2X1, i)
+                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::s2x1(), i)
                 .unwrap();
         }
         admit_manifest(&mut host, 1, &man);
@@ -4542,7 +4605,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         let viewport = (1280.0, 760.0);
@@ -4569,65 +4632,41 @@ mod tests {
         let f_cancel = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
         let payloads = decode_pointer_payloads(&f_cancel);
         assert_eq!(payloads.len(), 1, "expected exactly one Cancel invocation");
-        assert_eq!(payloads[0].phase(), PointerPhase::Cancel);
-        assert_eq!(payloads[0].button(), WireBtn::Middle);
+        assert_eq!(payloads[0].phase, PointerPhase::Cancel);
+        assert_eq!(payloads[0].button, WireBtn::Middle);
     }
 
     fn pointer_canvas_with_button_surface(provider: &str, label: &str) -> SurfaceDocument {
         SurfaceDocument {
-            provider_id: ProviderId::new(provider),
-            label: Segment::new(label).unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from(provider),
+            label: Segment::try_new(label).unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: label.into(),
             commands: vec![
                 CommandDecl {
-                    id: CommandId::new("ptr"),
-                    payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                    id: String::from("ptr"),
+                    payload_schema: String::from(thing_contract::PointerEventPayload::SCHEMA_NAME),
                     captures: vec![],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("btn_cmd"),
-                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    id: String::from("btn_cmd"),
+                    payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
                     captures: vec![],
                     confirm: None,
                 },
             ],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("canvas"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("canvas")),
                 style: thing_contract::BoxStyle {
-                    margin: thing_contract::Edges {
-                        top: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                        right: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                        bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
-                            value: 0.0,
-                        }),
-                        left: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
-                    },
-                    size: thing_contract::Size2 {
-                        width: thing_contract::Dimension::Percent(thing_contract::Scalar {
-                            value: 100.0,
-                        }),
-                        height: thing_contract::Dimension::Percent(thing_contract::Scalar {
-                            value: 100.0,
-                        }),
-                    },
+                    margin: build::edges(build::px(0.0)),
+                    size: build::size2(build::pct(100.0), build::pct(100.0)),
                     ..build::style()
                 },
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![Node::Button(ButtonNode {
-                    common: NodeCommon {
-                        id: NodeId::new("inner_btn"),
-                        visible: build::lit_bool(true),
-                        a11y_label: None,
-                        hit_mode: thing_contract::HitMode::Auto,
-                    },
+                    common: build::common(&build::nid("inner_btn")),
                     content: vec![build::text("btn_lbl", "Click")],
                     on_activate: build::command("btn_cmd"),
                     enabled: build::lit_bool(true),
@@ -4653,7 +4692,7 @@ mod tests {
                 &mut host,
                 1,
                 &WidgetManifest::new("prov.a", "A")
-                    .add_widget("a", "A", &sk, WidgetSpan::S2X1, 0)
+                    .add_widget("a", "A", &sk, WidgetSpan::s2x1(), 0)
                     .unwrap(),
             );
             host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
@@ -4735,7 +4774,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a", "A", &sk, WidgetSpan::S2X1, 0)
+                .add_widget("a", "A", &sk, WidgetSpan::s2x1(), 0)
                 .unwrap(),
         );
         host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
@@ -4774,14 +4813,14 @@ mod tests {
         let f2 = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
         let payloads = decode_pointer_payloads(&f2);
         assert_eq!(payloads.len(), 3);
-        assert_eq!(payloads[0].phase(), PointerPhase::Up);
-        assert_eq!(payloads[0].button(), WireBtn::Middle);
-        assert_eq!(payloads[1].phase(), PointerPhase::Down);
-        assert_eq!(payloads[1].button(), WireBtn::Primary);
-        assert_eq!(payloads[2].phase(), PointerPhase::Up);
-        assert_eq!(payloads[2].button(), WireBtn::Primary);
-        assert!((payloads[2].local_x() - overlay_local.0 as f64).abs() < 0.01);
-        assert!((payloads[2].local_y() - overlay_local.1 as f64).abs() < 0.01);
+        assert_eq!(payloads[0].phase, PointerPhase::Up);
+        assert_eq!(payloads[0].button, WireBtn::Middle);
+        assert_eq!(payloads[1].phase, PointerPhase::Down);
+        assert_eq!(payloads[1].button, WireBtn::Primary);
+        assert_eq!(payloads[2].phase, PointerPhase::Up);
+        assert_eq!(payloads[2].button, WireBtn::Primary);
+        assert!((payloads[2].local_x.get() - overlay_local.0 as f64).abs() < 0.01);
+        assert!((payloads[2].local_y.get() - overlay_local.1 as f64).abs() < 0.01);
     }
 
     #[test]
@@ -4797,7 +4836,7 @@ mod tests {
             &mut host,
             1,
             &WidgetManifest::new("prov.a", "A")
-                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::s2x1(), 0)
                 .unwrap()
                 .allow_modal(&mk_a)
                 .unwrap(),
@@ -4830,5 +4869,178 @@ mod tests {
         assert!(!host.modal_close_pressed);
         assert!(!host.scrim_pressed);
         assert_eq!(host.captured_button(), None);
+    }
+
+    #[test]
+    fn cut4a_uncaptured_hover_cursor_shape_and_cursor_left_across_cards_modal_and_disconnect() {
+        use thing_contract::{
+            ColorRef, ColorVal, CursorIcon, FillPaint as ContractFill, InteractionStyles,
+            Paint, SolidFill, StaticFillPaint, StaticSolidFill, StyleOverride,
+        };
+
+        let hover_card = |provider: &str, label: &str| -> SurfaceDocument {
+            let mut common = build::common(&build::nid("hover-box"));
+            common.cursor = CursorIcon::Grab;
+            common.states = Some(InteractionStyles {
+                hover: Some(StyleOverride {
+                    background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                        color: ColorRef::Rgba(build::rgba_u8(200, 50, 50, 255)),
+                    })),
+                    border: None,
+                    radii: None,
+                    shadow: None,
+                    opacity: None,
+                    text_color: None,
+                    path_fill: None,
+                    path_stroke_paint: None,
+                    cursor: None,
+                }),
+                active: None,
+                focus: None,
+                disabled: None,
+                drag_over: None,
+            });
+            SurfaceDocument {
+                provider_id: String::from(provider),
+                label: Segment::try_new(label).unwrap(),
+                version: Version::try_new(1).unwrap(),
+                title: label.into(),
+                commands: vec![],
+                root: Node::Box(BoxNode {
+                    common,
+                    style: thing_contract::BoxStyle {
+                        margin: build::edges(build::px(0.0)),
+                        size: build::size2(build::pct(100.0), build::pct(100.0)),
+                        ..build::style()
+                    },
+                    paint: Paint {
+                        background: Some(ContractFill::Solid(SolidFill {
+                            color: ColorVal::Rgba(build::rgba_u8(20, 20, 20, 255)),
+                        })),
+                        ..build::plain_paint()
+                    },
+                    role: Role::Region,
+                    children: vec![],
+                    on_pointer: None,
+                    on_wheel: None,
+                }),
+                shortcuts: vec![],
+            }
+        };
+
+        let viewport = (1280.0, 760.0);
+        let mods = Modifiers::default();
+        let mut host = two_provider_host();
+        let doc_a = hover_card("prov.a", "a");
+        let doc_b = hover_card("prov.b", "b");
+        let modal_doc = interactive_surface("prov.a", "modal", true, false);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        let k_m = admit_surface(&mut host, 1, &modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
+                .unwrap()
+                .allow_modal(&k_m)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+
+        let has_hover_fill = |host: &AnsuzHost, conn_id: u64| -> bool {
+            let hover_rgb = build::rgba_u8(200, 50, 50, 255);
+            host.provider(conn_id).unwrap().cards[0]
+                .last_ir
+                .ops
+                .iter()
+                .any(|op| {
+                    matches!(
+                        op,
+                        RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if c == &hover_rgb
+                    )
+                })
+        };
+
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        let rect_a = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+        assert!(!has_hover_fill(&host, 1));
+        assert!(!has_hover_fill(&host, 2));
+
+        // 1. Uncaptured move over card A updates CursorShape + :hover fill.
+        let pos_a = (rect_a.x + 15.0, rect_a.y + 15.0);
+        let (hints_a, dirty_a) = host.on_pointer_move(pos_a, viewport, 0, mods, false);
+        assert!(dirty_a);
+        assert_eq!(hints_a.cursor_shape, CursorShape::Grab);
+        assert_eq!(
+            host.provider(1).unwrap().cards[0].pending_events(),
+            &[InputEvent::PointerMove {
+                at: (15.0, 15.0),
+                buttons: 0,
+                modifiers: mods,
+            }]
+        );
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(has_hover_fill(&host, 1));
+        assert!(!has_hover_fill(&host, 2));
+
+        // 2. Moving card A -> card B emits CursorLeft to card A and activates :hover on card B.
+        let pos_b = (rect_b.x + 15.0, rect_b.y + 15.0);
+        let (hints_b, dirty_b) = host.on_pointer_move(pos_b, viewport, 0, mods, false);
+        assert!(dirty_b);
+        assert_eq!(hints_b.cursor_shape, CursorShape::Grab);
+        assert_eq!(
+            host.provider(1).unwrap().cards[0].pending_events(),
+            &[InputEvent::CursorLeft]
+        );
+        assert_eq!(
+            host.provider(2).unwrap().cards[0].pending_events(),
+            &[InputEvent::PointerMove {
+                at: (15.0, 15.0),
+                buttons: 0,
+                modifiers: mods,
+            }]
+        );
+        host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(!has_hover_fill(&host, 1));
+        assert!(has_hover_fill(&host, 2));
+
+        // 3. on_cursor_left clears card B hover and hovered_target.
+        assert!(host.on_cursor_left());
+        assert!(!host.on_cursor_left());
+        assert_eq!(
+            host.provider(2).unwrap().cards[0].pending_events(),
+            &[InputEvent::CursorLeft]
+        );
+        host.frame(130, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(!has_hover_fill(&host, 2));
+
+        // 4. Hover card A then open modal -> CursorLeft emitted to card A & hovered_target cleared.
+        let _ = host.on_pointer_move(pos_a, viewport, 0, mods, false);
+        host.frame(140, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.hovered_target.is_some());
+        host.open_modal_surface(1, &k_m).unwrap();
+        assert!(host.hovered_target.is_none());
+        assert!(
+            host.provider(1).unwrap().cards[0]
+                .pending_events()
+                .iter()
+                .any(|e| matches!(e, InputEvent::CursorLeft))
+        );
+        host.close_modal();
+        host.frame(150, viewport.0, viewport.1, 1.0).unwrap();
+
+        // 5. Hover card A then disconnect provider 1 -> hovered_target cleared.
+        let _ = host.on_pointer_move(pos_a, viewport, 0, mods, false);
+        assert!(host.hovered_target.is_some());
+        host.on_ws_event(1, NativeEventKind::WsDisconnected("lost".into()));
+        assert!(host.hovered_target.is_none());
     }
 }

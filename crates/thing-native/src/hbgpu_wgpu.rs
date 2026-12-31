@@ -1294,7 +1294,7 @@ fn pack_instance(inst: GpuInstance, clip_id: i32) -> GpuInstanceData {
 mod tests {
     use super::*;
     use std::f32::consts::PI;
-    use thing_contract::Rgba;
+    use crate::commands::rgba_u8;
     use thing_core::render::{CornerRadii, FillPaint, PathOp, RenderOp};
 
     fn create_headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -1329,13 +1329,9 @@ mod tests {
             origin: (0.0, 0.0),
             ops,
             cache_key,
-            fill: Some(FillPaint::Solid(Rgba {
-                r: 80,
-                g: 240,
-                b: 140,
-                a: 255,
-            })),
+            fill: Some(FillPaint::Solid(rgba_u8(80, 240, 140, 255))),
             stroke: None,
+            stroke_paint: None,
             shadow: None,
         });
         ir
@@ -1450,12 +1446,7 @@ mod tests {
                 h: 10.0,
             },
             radii: CornerRadii::ZERO,
-            fill: FillPaint::Solid(Rgba {
-                r: 255,
-                g: 255,
-                b: 255,
-                a: 255,
-            }),
+            fill: FillPaint::Solid(rgba_u8(255, 255, 255, 255)),
             shadow: None,
         });
         let k2 = ir.push_str("terminal");
@@ -1721,7 +1712,7 @@ mod tests {
 
         // Build a dense frame with many uncached cubic stroked paths exceeding 65_536 dynamic texels.
         let mut ir = RenderIr::default();
-        let paint = FillPaint::Solid(Rgba { r: 220, g: 230, b: 255, a: 255 });
+        let paint = FillPaint::Solid(rgba_u8(220, 230, 255, 255 ));
         let mut ops_vec = Vec::new();
         for i in 0..8 {
             let y = 10.0 + (i as f32) * 18.0;
@@ -1756,6 +1747,7 @@ mod tests {
                     join: thing_core::render::StrokeJoin::Round,
                     miter_limit: 4.0,
                 }),
+                stroke_paint: Some(paint),
                 shadow: None,
             });
         }
@@ -1816,7 +1808,7 @@ mod tests {
         .unwrap();
 
         let mut ir = RenderIr::default();
-        let paint = FillPaint::Solid(Rgba { r: 200, g: 240, b: 180, a: 255 });
+        let paint = FillPaint::Solid(rgba_u8(200, 240, 180, 255 ));
         let span = ir.push_path_ops(&[
             PathOp::MoveTo { x: 10.0, y: 10.0 },
             PathOp::CubicTo {
@@ -1841,13 +1833,14 @@ mod tests {
                 origin: (0.0, 0.0),
                 ops: span,
                 cache_key: None,
-                fill: Some(paint),
+                fill: None,
                 stroke: Some(thing_core::render::StrokeStyle {
                     width: 2.0,
                     cap: thing_core::render::StrokeCap::Round,
                     join: thing_core::render::StrokeJoin::Round,
                     miter_limit: 4.0,
                 }),
+                stroke_paint: Some(paint),
                 shadow: None,
             });
         }
@@ -1923,7 +1916,7 @@ mod tests {
         .unwrap();
 
         let mut dense_ir = RenderIr::default();
-        let paint = FillPaint::Solid(Rgba { r: 200, g: 240, b: 180, a: 255 });
+        let paint = FillPaint::Solid(rgba_u8(200, 240, 180, 255 ));
         let span = dense_ir.push_path_ops(&[
             PathOp::MoveTo { x: 10.0, y: 10.0 },
             PathOp::CubicTo {
@@ -1955,6 +1948,7 @@ mod tests {
                     join: thing_core::render::StrokeJoin::Round,
                     miter_limit: 4.0,
                 }),
+                stroke_paint: Some(paint),
                 shadow: None,
             });
         }

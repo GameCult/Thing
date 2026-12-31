@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use thing_contract::Rgba;
-use thing_contract::widget::WidgetSpan;
+use thing_contract::{Rgba, WidgetSpan};
+use crate::commands::rgba_u8;
 use thing_core::layout::{Rect, TextLayout, TextRequest};
 use thing_core::port::{
     Address, Change, Interest, Lookup, Prefix, StatePort, SubscriptionId,
@@ -104,7 +104,7 @@ impl ProvidersConfig {
                 url: trimmed,
                 order: 0,
                 enabled: true,
-                default_span: WidgetSpan::S2X2,
+                default_span: WidgetSpan::s2x2(),
             }],
         })
     }
@@ -156,7 +156,7 @@ impl ProvidersConfig {
             let url = p.url.trim().to_owned();
             validate_ws_url(&url).map_err(|e| format!("provider {id:?} url {e}"))?;
             let span_arr = p.default_span.unwrap_or([2, 2]);
-            let default_span = WidgetSpan::new(span_arr[0], span_arr[1])
+            let default_span = WidgetSpan::new(i32::from(span_arr[0]), i32::from(span_arr[1]))
                 .map_err(|e| format!("provider {id:?} default_span: {e}"))?;
             let order = p.order.unwrap_or(idx as i32);
             let enabled = p.enabled.unwrap_or(true);
@@ -369,8 +369,8 @@ pub fn layout_bento<T>(
     let mut placed = Vec::with_capacity(tiles.len());
 
     for tile in tiles {
-        let w_cols = tile.span.cols.max(1).min(total_cols);
-        let h_rows = tile.span.rows.clamp(1, 6);
+        let w_cols = (tile.span.cols.get() as u16).max(1).min(total_cols);
+        let h_rows = (tile.span.rows.get() as u16).clamp(1, 6);
         let w_u = usize::from(w_cols);
         let h_u = usize::from(h_rows);
 
@@ -448,7 +448,7 @@ pub fn mosaic_scrollbar_ops(ir: &mut RenderIr, area: Rect, content_h: f32, scrol
     ir.push_op(RenderOp::FillRect {
         rect: thumb_rect,
         radii: CornerRadii::uniform(2.0),
-        fill: FillPaint::Solid(Rgba { r: 168, g: 188, b: 238, a: 130 }),
+        fill: FillPaint::Solid(rgba_u8(168, 188, 238, 130 )),
         shadow: None,
     });
 }
@@ -595,6 +595,7 @@ pub fn merge_render_ir(
                 cache_key,
                 fill,
                 stroke,
+                stroke_paint,
                 shadow,
             } => RenderOp::Path {
                 origin,
@@ -602,6 +603,7 @@ pub fn merge_render_ir(
                 cache_key: cache_key.map(|k| mix_path_cache_key(provider_id, surface_key, k)),
                 fill: fill.map(|f| shift_fill(f, grad_base)),
                 stroke,
+                stroke_paint: stroke_paint.map(|f| shift_fill(f, grad_base)),
                 shadow: shift_shadow(shadow, shadow_base),
             },
             RenderOp::Text {
@@ -741,7 +743,7 @@ fn draw_text_line(
     theme: &Theme,
     mut measure_text: impl FnMut(&TextRequest, f32) -> TextLayout,
 ) -> f32 {
-    let node = thing_contract::NodeId::new("__ansuz_mosaic_label");
+    let node = String::from("__ansuz_mosaic_label");
     let req = TextRequest {
         node: &node,
         text,
@@ -778,11 +780,11 @@ pub fn host_header_ops(
     let stops = ir.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba { r: 14, g: 20, b: 38, a: 184 },
+            color: rgba_u8(14, 20, 38, 184 ),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba { r: 8, g: 11, b: 22, a: 204 },
+            color: rgba_u8(8, 11, 22, 204 ),
         },
     ]);
     let grad = ir.push_gradient(Gradient {
@@ -794,7 +796,7 @@ pub fn host_header_ops(
     });
     let border = theme
         .color("thing.control.border")
-        .unwrap_or(Rgba { r: 96, g: 116, b: 164, a: 90 });
+        .unwrap_or(rgba_u8(96, 116, 164, 90 ));
 
     ir.push_op(RenderOp::ClipPush { rect, radii });
     ir.push_op(RenderOp::FillRect {
@@ -811,7 +813,7 @@ pub fn host_header_ops(
         shadow: None,
     });
 
-    let title_color = Rgba { r: 238, g: 242, b: 255, a: 255 };
+    let title_color = rgba_u8(238, 242, 255, 255 );
     let max_right = (rect.x + rect.w - HOST_HEADER_RIGHT_RESERVE).max(rect.x + 80.0);
     let title_w = draw_text_line(
         ir,
@@ -830,11 +832,11 @@ pub fn host_header_ops(
             break;
         }
         let dot_color = match pill.status {
-            ProviderPillStatus::Live => Rgba { r: 52, g: 211, b: 153, a: 255 },
+            ProviderPillStatus::Live => rgba_u8(52, 211, 153, 255 ),
             ProviderPillStatus::Connecting | ProviderPillStatus::Reconnecting => {
-                Rgba { r: 251, g: 191, b: 36, a: 255 }
+                rgba_u8(251, 191, 36, 255 )
             }
-            ProviderPillStatus::Error => Rgba { r: 248, g: 113, b: 113, a: 255 },
+            ProviderPillStatus::Error => rgba_u8(248, 113, 113, 255 ),
         };
         let avail_w = (max_right - x - 26.0).max(24.0);
         let text_w = (pill.label.len() as f32 * 7.2).clamp(28.0, avail_w.min(150.0));
@@ -852,14 +854,14 @@ pub fn host_header_ops(
         ir.push_op(RenderOp::FillRect {
             rect: pill_rect,
             radii: pill_radii,
-            fill: FillPaint::Solid(Rgba { r: 22, g: 28, b: 48, a: 205 }),
+            fill: FillPaint::Solid(rgba_u8(22, 28, 48, 205 )),
             shadow: None,
         });
         ir.push_op(RenderOp::StrokeRect {
             rect: pill_rect,
             radii: pill_radii,
             width: 1.0,
-            fill: FillPaint::Solid(Rgba { r: 90, g: 110, b: 155, a: 80 }),
+            fill: FillPaint::Solid(rgba_u8(90, 110, 155, 80 )),
             shadow: None,
         });
         ir.push_op(RenderOp::FillRect {
@@ -878,7 +880,7 @@ pub fn host_header_ops(
             (pill_rect.x + 22.0, pill_rect.y + 5.0),
             &pill.label,
             "thing.text",
-            Rgba { r: 215, g: 224, b: 245, a: 245 },
+            rgba_u8(215, 224, 245, 245 ),
             pill_w - 28.0,
             theme,
             &mut measure_text,
@@ -900,17 +902,17 @@ pub fn offline_tile_ops(
 ) {
     let radii = CornerRadii::uniform(14.0);
     let border = if is_error {
-        Rgba { r: 248, g: 113, b: 113, a: 180 }
+        rgba_u8(248, 113, 113, 180 )
     } else {
         theme
             .color("thing.control.border")
-            .unwrap_or(Rgba { r: 96, g: 116, b: 164, a: 90 })
+            .unwrap_or(rgba_u8(96, 116, 164, 90 ))
     };
     ir.push_op(RenderOp::ClipPush { rect, radii });
     ir.push_op(RenderOp::FillRect {
         rect,
         radii,
-        fill: FillPaint::Solid(Rgba { r: 12, g: 16, b: 30, a: 192 }),
+        fill: FillPaint::Solid(rgba_u8(12, 16, 30, 192 )),
         shadow: None,
     });
     ir.push_op(RenderOp::StrokeRect {
@@ -932,9 +934,9 @@ pub fn offline_tile_ops(
         &mut measure_text,
     );
     let sub_fg = if is_error {
-        Rgba { r: 248, g: 150, b: 150, a: 245 }
+        rgba_u8(248, 150, 150, 245 )
     } else {
-        Rgba { r: 251, g: 191, b: 36, a: 240 }
+        rgba_u8(251, 191, 36, 240 )
     };
     let _ = draw_text_line(
         ir,
@@ -966,14 +968,14 @@ pub fn reconnecting_badge_ops(
     ir.push_op(RenderOp::FillRect {
         rect: badge,
         radii,
-        fill: FillPaint::Solid(Rgba { r: 42, g: 28, b: 10, a: 235 }),
+        fill: FillPaint::Solid(rgba_u8(42, 28, 10, 235 )),
         shadow: None,
     });
     ir.push_op(RenderOp::StrokeRect {
         rect: badge,
         radii,
         width: 1.0,
-        fill: FillPaint::Solid(Rgba { r: 251, g: 191, b: 36, a: 230 }),
+        fill: FillPaint::Solid(rgba_u8(251, 191, 36, 230 )),
         shadow: None,
     });
     let _ = draw_text_line(
@@ -981,7 +983,7 @@ pub fn reconnecting_badge_ops(
         (badge.x + 8.0, badge.y + 4.0),
         "RECONNECTING",
         "thing.text",
-        Rgba { r: 253, g: 224, b: 130, a: 255 },
+        rgba_u8(253, 224, 130, 255 ),
         (badge.w - 12.0).max(1.0),
         theme,
         &mut measure_text,
@@ -1013,7 +1015,7 @@ pub fn modal_scrim_ops(ir: &mut RenderIr, vw: f32, vh: f32) {
             h: vh.max(1.0),
         },
         radii: CornerRadii::ZERO,
-        fill: FillPaint::Solid(Rgba { r: 4, g: 6, b: 14, a: 160 }),
+        fill: FillPaint::Solid(rgba_u8(4, 6, 14, 160 )),
         shadow: None,
     });
 }
@@ -1036,7 +1038,7 @@ pub fn modal_surface_ops(
     let radii = CornerRadii::uniform(14.0);
     let border = theme
         .color("thing.focus")
-        .unwrap_or(Rgba { r: 120, g: 158, b: 255, a: 180 });
+        .unwrap_or(rgba_u8(120, 158, 255, 180 ));
 
     modal_ir.push_op(RenderOp::TransformPush {
         matrix: Affine2D::translate(modal_rect_screen.x, modal_rect_screen.y),
@@ -1048,7 +1050,7 @@ pub fn modal_surface_ops(
     modal_ir.push_op(RenderOp::FillRect {
         rect: local_rect,
         radii,
-        fill: FillPaint::Solid(Rgba { r: 14, g: 18, b: 34, a: 215 }),
+        fill: FillPaint::Solid(rgba_u8(14, 18, 34, 215 )),
         shadow: None,
     });
     modal_ir.push_op(RenderOp::ClipPop);
@@ -1073,11 +1075,11 @@ pub fn modal_surface_ops(
     };
     let close_radii = CornerRadii::uniform(6.0);
     let close_fill = if close_hovered {
-        Rgba { r: 196, g: 58, b: 68, a: 245 }
+        rgba_u8(196, 58, 68, 245 )
     } else {
-        Rgba { r: 24, g: 28, b: 48, a: 230 }
+        rgba_u8(24, 28, 48, 230 )
     };
-    let fg = Rgba { r: 245, g: 247, b: 255, a: 255 };
+    let fg = rgba_u8(245, 247, 255, 255 );
 
     modal_ir.push_op(RenderOp::TransformPush {
         matrix: Affine2D::translate(modal_rect_screen.x, modal_rect_screen.y),
@@ -1126,8 +1128,7 @@ pub fn modal_surface_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use thing_contract::NodeId;
-    use thing_core::layout::{FontAxis, FontTag, Glyph};
+        use thing_core::layout::{FontAxis, FontTag, Glyph};
     use thing_core::render::{DropShadow, PathOp, StrokeStyle, validate};
 
     #[test]
@@ -1163,9 +1164,9 @@ enabled = false
         assert_eq!(cfg.grid.gap_px, 0.0);
         assert_eq!(cfg.providers.len(), 2);
         assert_eq!(cfg.providers[0].id, "beta");
-        assert_eq!(cfg.providers[0].default_span, WidgetSpan::S2X2);
+        assert_eq!(cfg.providers[0].default_span, WidgetSpan::s2x2());
         assert_eq!(cfg.providers[1].id, "alpha");
-        assert_eq!(cfg.providers[1].default_span, WidgetSpan::S3X2);
+        assert_eq!(cfg.providers[1].default_span, WidgetSpan::s3x2());
 
         // Duplicate id
         assert!(
@@ -1475,7 +1476,7 @@ url = "ws://10.77.0.12:18890/ws"
         let _ = dst.push_path_ops(&[PathOp::Close]);
         let dst_stops = dst.push_stops(&[GradientStop {
             offset: 0.0,
-            color: Rgba { r: 1, g: 2, b: 3, a: 255 },
+            color: rgba_u8(1, 2, 3, 255 ),
         }]);
         let _ = dst.push_gradient(Gradient {
             kind: GradientKind::Linear { start: (0.0, 0.0), end: (1.0, 0.0) },
@@ -1484,7 +1485,7 @@ url = "ws://10.77.0.12:18890/ws"
         let _ = dst.push_shadow(DropShadow {
             offset: (1.0, 1.0),
             blur_px: 2.0,
-            color: Rgba { r: 0, g: 0, b: 0, a: 128 },
+            color: rgba_u8(0, 0, 0, 128 ),
         });
         let _ = dst.push_axes(&[FontAxis { tag: FontTag::WGHT, value: 400.0 }]);
         let _ = dst.push_str("base_str");
@@ -1498,8 +1499,8 @@ url = "ws://10.77.0.12:18890/ws"
             PathOp::Close,
         ]);
         let src_stops = src.push_stops(&[
-            GradientStop { offset: 0.0, color: Rgba { r: 10, g: 20, b: 30, a: 255 } },
-            GradientStop { offset: 1.0, color: Rgba { r: 40, g: 50, b: 60, a: 255 } },
+            GradientStop { offset: 0.0, color: rgba_u8(10, 20, 30, 255 ) },
+            GradientStop { offset: 1.0, color: rgba_u8(40, 50, 60, 255 ) },
         ]);
         let src_grad = src.push_gradient(Gradient {
             kind: GradientKind::Linear { start: (0.0, 0.0), end: (10.0, 10.0) },
@@ -1508,7 +1509,7 @@ url = "ws://10.77.0.12:18890/ws"
         let src_shadow = src.push_shadow(DropShadow {
             offset: (2.0, 3.0),
             blur_px: 4.0,
-            color: Rgba { r: 9, g: 9, b: 9, a: 200 },
+            color: rgba_u8(9, 9, 9, 200 ),
         });
         let src_axes = src.push_axes(&[FontAxis { tag: FontTag::WDTH, value: 87.5 }]);
         let src_uri = src.push_str("data:image/png;base64,AA==");
@@ -1526,8 +1527,9 @@ url = "ws://10.77.0.12:18890/ws"
             origin: (1.0, 2.0),
             ops: src_paths,
             cache_key: Some(0x1234_5678),
-            fill: Some(FillPaint::Solid(Rgba { r: 255, g: 0, b: 0, a: 255 })),
+            fill: Some(FillPaint::Solid(rgba_u8(255, 0, 0, 255 ))),
             stroke: None::<StrokeStyle>,
+            stroke_paint: None,
             shadow: Some(src_shadow),
         });
         src.push_op(RenderOp::Polygon {
@@ -1543,7 +1545,7 @@ url = "ws://10.77.0.12:18890/ws"
                 axes: src_axes,
                 palette: None,
             },
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             shadow: Some(src_shadow),
         });
         src.push_op(RenderOp::Image {
@@ -1574,7 +1576,7 @@ url = "ws://10.77.0.12:18890/ws"
         assert_eq!(shifted_grad.stops, IrSpan::new(1, 2));
         assert_eq!(
             dst.stops(shifted_grad.stops).unwrap()[0].color,
-            Rgba { r: 10, g: 20, b: 30, a: 255 }
+            rgba_u8(10, 20, 30, 255 )
         );
 
         // Verify deterministic cache_key mixing (same regardless of conn_id, distinct per surface/provider).
@@ -1595,6 +1597,6 @@ url = "ws://10.77.0.12:18890/ws"
             mix_path_cache_key("ygg.dash", "thing:surface:ygg.dash.host", 0x1234_5678)
         );
 
-        let _ = NodeId::new("ok");
+        
     }
 }

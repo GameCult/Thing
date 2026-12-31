@@ -20,14 +20,14 @@ const MAX_GLASS_ALPHA: f32 = 0.96;
 
 fn fill_max_alpha(ir: &RenderIr, fill: FillPaint) -> f32 {
     match fill {
-        FillPaint::Solid(c) => f32::from(c.a) / 255.0,
+        FillPaint::Solid(c) => f32::from(c.a.get()) / 255.0,
         FillPaint::Gradient(g_idx) => ir
             .gradient(g_idx)
             .and_then(|g| ir.stops(g.stops))
             .map(|stops| {
                 stops
                     .iter()
-                    .map(|s| f32::from(s.color.a) / 255.0)
+                    .map(|s| f32::from(s.color.a.get()) / 255.0)
                     .fold(0.0_f32, f32::max)
             })
             .unwrap_or(0.0),
@@ -595,7 +595,7 @@ pub use win::BackdropCompositor;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use thing_contract::Rgba;
+    use crate::commands::rgba_u8;
     use thing_core::render::{CornerRadii, Gradient, GradientKind, GradientStop};
 
     #[test]
@@ -606,7 +606,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 0.0, y: 0.0, w: 300.0, h: 100.0 },
             radii: CornerRadii::uniform(12.0),
-            fill: FillPaint::Solid(Rgba { r: 10, g: 14, b: 28, a: 255 }),
+            fill: FillPaint::Solid(rgba_u8(10, 14, 28, 255 )),
             shadow: None,
         });
 
@@ -614,14 +614,14 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 10.0, y: 10.0, w: 48.0, h: 24.0 },
             radii: CornerRadii::uniform(6.0),
-            fill: FillPaint::Solid(Rgba { r: 20, g: 30, b: 50, a: 180 }),
+            fill: FillPaint::Solid(rgba_u8(20, 30, 50, 180 )),
             shadow: None,
         });
 
         // 3. Header bar gradient (alpha 184..204) -> kept!
         let header_stops = ir.push_stops(&[
-            GradientStop { offset: 0.0, color: Rgba { r: 14, g: 20, b: 38, a: 184 } },
-            GradientStop { offset: 1.0, color: Rgba { r: 8, g: 11, b: 22, a: 204 } },
+            GradientStop { offset: 0.0, color: rgba_u8(14, 20, 38, 184 ) },
+            GradientStop { offset: 1.0, color: rgba_u8(8, 11, 22, 204 ) },
         ]);
         let header_grad = ir.push_gradient(Gradient {
             kind: GradientKind::Linear { start: (0.0, 0.0), end: (0.0, 60.0) },
@@ -644,7 +644,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 24.0, y: 110.0, w: 110.0, h: 44.0 },
             radii: CornerRadii::uniform(8.0),
-            fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 185 }),
+            fill: FillPaint::Solid(rgba_u8(6, 9, 19, 185 )),
             shadow: None,
         });
 
@@ -656,7 +656,7 @@ mod tests {
         ir.push_op(RenderOp::FillRect {
             rect: Rect { x: 12.0, y: 600.0, w: 300.0, h: 120.0 },
             radii: CornerRadii::uniform(14.0),
-            fill: FillPaint::Solid(Rgba { r: 10, g: 14, b: 28, a: 190 }),
+            fill: FillPaint::Solid(rgba_u8(10, 14, 28, 190 )),
             shadow: None,
         });
         ir.push_op(RenderOp::ClipPop);
@@ -695,8 +695,8 @@ mod tests {
         let mut ir = RenderIr::default();
 
         let glass_stops = ir.push_stops(&[
-            GradientStop { offset: 0.0, color: Rgba { r: 14, g: 20, b: 38, a: 184 } },
-            GradientStop { offset: 1.0, color: Rgba { r: 8, g: 11, b: 22, a: 204 } },
+            GradientStop { offset: 0.0, color: rgba_u8(14, 20, 38, 184 ) },
+            GradientStop { offset: 1.0, color: rgba_u8(8, 11, 22, 204 ) },
         ]);
         let header_grad = ir.push_gradient(Gradient {
             kind: GradientKind::Linear { start: (0.0, 0.0), end: (0.0, 60.0) },
@@ -737,20 +737,20 @@ mod tests {
             ir.push_op(RenderOp::FillRect {
                 rect: Rect { x: card.x, y: card.y, w: card.w, h: 2.0 },
                 radii: CornerRadii::ZERO,
-                fill: FillPaint::Solid(Rgba { r: 56, g: 189, b: 248, a: 255 }),
+                fill: FillPaint::Solid(rgba_u8(56, 189, 248, 255 )),
                 shadow: None,
             });
             // Nested KPI wells (large enough to pass size filter on their own, must be deduplicated)
             ir.push_op(RenderOp::FillRect {
                 rect: Rect { x: card.x + 10.0, y: card.y + 38.0, w: 108.0, h: 44.0 },
                 radii: CornerRadii::uniform(8.0),
-                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 185 }),
+                fill: FillPaint::Solid(rgba_u8(6, 9, 19, 185 )),
                 shadow: None,
             });
             ir.push_op(RenderOp::FillRect {
                 rect: Rect { x: card.x + 124.0, y: card.y + 38.0, w: 108.0, h: 44.0 },
                 radii: CornerRadii::uniform(8.0),
-                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 185 }),
+                fill: FillPaint::Solid(rgba_u8(6, 9, 19, 185 )),
                 shadow: None,
             });
             // Nested plot well
@@ -762,7 +762,7 @@ mod tests {
                     h: (card.h - 102.0).max(40.0),
                 },
                 radii: CornerRadii::uniform(8.0),
-                fill: FillPaint::Solid(Rgba { r: 6, g: 9, b: 19, a: 195 }),
+                fill: FillPaint::Solid(rgba_u8(6, 9, 19, 195 )),
                 shadow: None,
             });
         }

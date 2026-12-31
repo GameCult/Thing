@@ -193,6 +193,7 @@ fn merge_demo_followup(first: NativeFrame, updated: NativeFrame) -> NativeFrame 
 fn apply_cursor_left(
     widget_mode: bool,
     widget_chrome: &mut WidgetChromeInteraction,
+    host: &mut AnsuzHost,
     dirty: &mut bool,
 ) {
     if widget_mode {
@@ -201,6 +202,9 @@ fn apply_cursor_left(
         if had_hover || had_press {
             *dirty = true;
         }
+    }
+    if host.on_cursor_left() {
+        *dirty = true;
     }
 }
 
@@ -221,11 +225,29 @@ fn apply_focus_change(
     *dirty = true;
 }
 
+fn mouse_button_mask(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
+        _ => 0,
+    }
+}
+
+fn update_mouse_buttons(mouse_buttons: &mut u32, state: ElementState, button: MouseButton) {
+    let mask = mouse_button_mask(button);
+    match state {
+        ElementState::Pressed => *mouse_buttons |= mask,
+        ElementState::Released => *mouse_buttons &= !mask,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_cursor_move(
     logical: (f32, f32),
     viewport: (f32, f32),
     widget_mode: bool,
+    buttons: u32,
     modifiers: thing_core::input::Modifiers,
     cursor_logical: &mut Option<(f32, f32)>,
     widget_chrome: &mut WidgetChromeInteraction,
@@ -243,7 +265,7 @@ fn apply_cursor_move(
     } else {
         false
     };
-    let (hints, host_dirty) = host.on_pointer_move(logical, viewport, modifiers, over_chrome);
+    let (hints, host_dirty) = host.on_pointer_move(logical, viewport, buttons, modifiers, over_chrome);
     if host_dirty {
         *dirty = true;
     }
@@ -716,6 +738,7 @@ struct NativeApp {
     demo: Option<DemoState>,
     clipboard: Option<arboard::Clipboard>,
     modifiers: thing_core::input::Modifiers,
+    mouse_buttons: u32,
     cursor_logical: Option<(f32, f32)>,
     scale_factor: f64,
     decorated: bool,
@@ -749,6 +772,7 @@ impl NativeApp {
             demo: None,
             clipboard: arboard::Clipboard::new().ok(),
             modifiers: Default::default(),
+            mouse_buttons: 0,
             cursor_logical: None,
             scale_factor: 1.0,
             decorated,
@@ -776,6 +800,7 @@ impl NativeApp {
         self.is_confirming = self.host.is_confirming();
         self.next_wake = None;
         self.last_hints = HostHints::default();
+        self.mouse_buttons = 0;
         self.widget_chrome.pressed = None;
         if !self.host.has_modal() {
             self.last_modal_ime = None;
@@ -848,7 +873,11 @@ impl NativeApp {
         if self.opts.opacity < 1.0 {
             let mut theme = self.host.theme().clone();
             if let Some(bg) = theme.colors.get_mut("thing.surface") {
-                bg.a = ((f32::from(bg.a)) * self.opts.opacity).round().clamp(0.0, 255.0) as u8;
+                bg.a = crate::commands::ch(
+                    ((f32::from(bg.a.get())) * self.opts.opacity)
+                        .round()
+                        .clamp(0.0, 255.0) as u8,
+                );
             }
             self.host.set_theme(theme);
         }
@@ -1123,6 +1152,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     self.modal_ime_composing = false;
+                    self.mouse_buttons = 0;
                 }
                 apply_focus_change(
                     focused,
@@ -1136,10 +1166,13 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.modifiers = translate_modifiers(mods.state());
             }
             WindowEvent::CursorLeft { .. } => {
-                apply_cursor_left(self.opts.widget, &mut self.widget_chrome, &mut self.dirty);
-                if self.host.on_cursor_left() {
-                    self.dirty = true;
-                }
+                self.mouse_buttons = 0;
+                apply_cursor_left(
+                    self.opts.widget,
+                    &mut self.widget_chrome,
+                    &mut self.host,
+                    &mut self.dirty,
+                );
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = physical_to_logical(position, self.scale_factor);
@@ -1148,6 +1181,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                     logical,
                     size,
                     self.opts.widget,
+                    self.mouse_buttons,
                     self.modifiers,
                     &mut self.cursor_logical,
                     &mut self.widget_chrome,
@@ -1158,6 +1192,7 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.update_cursor(&window, hints);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                update_mouse_buttons(&mut self.mouse_buttons, state, button);
                 let pos = self.cursor_logical.unwrap_or((0.0, 0.0));
                 let size = self.logical_size(&window);
                 match apply_mouse_input(
@@ -1798,8 +1833,8 @@ mod tests {
 
     fn mount_slider_and_button_host() -> AnsuzHost {
         use thing_contract::{
-            BoxNode, ButtonNode, CommandDecl, CommandId, DatabaseEntry, Node, NodeCommon, NodeId,
-            Paint, ProviderId, Role, SchemaId, Segment, SliderNode, SurfaceDocument, Version, wire,
+            BoxNode, ButtonNode, CommandDecl, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Node, Role,
+            Segment, SliderNode, SurfaceDocument, Version, wire,
         };
         use thing_testkit::{build, store};
 
@@ -1816,55 +1851,40 @@ mod tests {
         host.on_ws_event(1, NativeEventKind::WsConnected);
 
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("test").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("test").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Test".into(),
             commands: vec![
                 CommandDecl {
-                    id: CommandId::new("set"),
-                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    id: String::from("set"),
+                    payload_schema: String::from(EMPTY_PAYLOAD_SCHEMA),
                     captures: vec![],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("run"),
-                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    id: String::from("run"),
+                    payload_schema: String::from(EMPTY_PAYLOAD_SCHEMA),
                     captures: vec![],
                     confirm: Some("Confirm?".into()),
                 },
             ],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("root")),
                 style: build::style(),
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![
                     Node::Slider(SliderNode {
-                        common: NodeCommon {
-                            id: NodeId::new("sl"),
-                            visible: build::lit_bool(true),
-                            a11y_label: None,
-                            hit_mode: thing_contract::HitMode::Auto,
-                        },
-                        value: build::lit_number(0.0),
-                        min: 0.0,
-                        max: 100.0,
-                        step: 1.0,
+                        common: build::common(&build::nid("sl")),
+                        value: build::val_f64(0.0),
+                        min: build::fin(0.0),
+                        max: build::fin(100.0),
+                        step: build::non_neg(1.0),
                         commit: build::command("set"),
                     }),
                     Node::Button(ButtonNode {
-                        common: NodeCommon {
-                            id: NodeId::new("go"),
-                            visible: build::lit_bool(true),
-                            a11y_label: None,
-                            hit_mode: thing_contract::HitMode::Auto,
-                        },
+                        common: build::common(&build::nid("go")),
                         content: vec![build::text("go-label", "Go")],
                         on_activate: build::command("run"),
                         enabled: build::lit_bool(true),
@@ -1918,11 +1938,12 @@ mod tests {
         let mut dirty = false;
         let mods = thing_core::input::Modifiers::default();
 
-        // Idle move outside chrome: updates cursor_logical, does NOT mark dirty or queue PointerMove.
+        // Uncaptured move over card: updates cursor_logical, marks dirty, and queues PointerMove.
         apply_cursor_move(
             (300.0, 300.0),
             (1280.0, 760.0),
             true,
+            0,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -1931,66 +1952,24 @@ mod tests {
             &mut dirty,
         );
         assert_eq!(cursor_logical, Some((300.0, 300.0)));
-        assert!(!dirty);
-        assert!(host.providers()[0].cards[0].pending_events().is_empty());
+        assert!(dirty);
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events(),
+            &[InputEvent::PointerMove {
+                at: (300.0, 300.0),
+                buttons: 0,
+                modifiers: mods,
+            }]
+        );
+        host.frame(105, 1280.0, 760.0, 1.0).unwrap();
 
-        // Idle move into widget chrome button: hover transition marks dirty, no PointerMove queued.
+        // Idle move into widget chrome button: hover transition marks dirty and emits CursorLeft to card.
+        dirty = false;
         apply_cursor_move(
             pin_center,
             (1280.0, 760.0),
             true,
-            mods,
-            &mut cursor_logical,
-            &mut chrome,
-            &mut last_hints,
-            &mut host,
-            &mut dirty,
-        );
-        assert!(dirty);
-        assert!(host.providers()[0].cards[0].pending_events().is_empty());
-
-        // Idle move within the SAME chrome button: hover unchanged, does NOT mark dirty.
-        dirty = false;
-        apply_cursor_move(
-            pin_edge,
-            (1280.0, 760.0),
-            true,
-            mods,
-            &mut cursor_logical,
-            &mut chrome,
-            &mut last_hints,
-            &mut host,
-            &mut dirty,
-        );
-        assert!(!dirty);
-        assert!(host.providers()[0].cards[0].pending_events().is_empty());
-
-        // Leaving chrome button: hover transition marks dirty.
-        apply_cursor_move(
-            (400.0, 400.0),
-            (1280.0, 760.0),
-            true,
-            mods,
-            &mut cursor_logical,
-            &mut chrome,
-            &mut last_hints,
-            &mut host,
-            &mut dirty,
-        );
-        assert!(dirty);
-        assert!(host.providers()[0].cards[0].pending_events().is_empty());
-
-        // Start a real Core press on the slider at (40, 10) and drain it into Core.
-        assert!(host.on_pointer_down((40.0, 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
-        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
-        assert!(host.has_active_press());
-
-        // Active primary-button drag: marks dirty and pushes PointerMove.
-        dirty = false;
-        apply_cursor_move(
-            (410.0, 410.0),
-            (1280.0, 760.0),
-            true,
+            0,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -2001,7 +1980,74 @@ mod tests {
         assert!(dirty);
         assert_eq!(
             host.providers()[0].cards[0].pending_events(),
-            &[InputEvent::PointerMove { at: (410.0, 410.0), modifiers: mods }]
+            &[InputEvent::CursorLeft]
+        );
+        host.frame(106, 1280.0, 760.0, 1.0).unwrap();
+
+        // Idle move within the SAME chrome button: hover unchanged, does NOT mark dirty.
+        dirty = false;
+        apply_cursor_move(
+            pin_edge,
+            (1280.0, 760.0),
+            true,
+            0,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(!dirty);
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
+
+        // Leaving chrome button back onto card: hover transition marks dirty and emits PointerMove.
+        apply_cursor_move(
+            (400.0, 400.0),
+            (1280.0, 760.0),
+            true,
+            0,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events(),
+            &[InputEvent::PointerMove {
+                at: (400.0, 400.0),
+                buttons: 0,
+                modifiers: mods,
+            }]
+        );
+        host.frame(107, 1280.0, 760.0, 1.0).unwrap();
+
+        // Start a real Core press on the slider at (40, 10) and drain it into Core.
+        assert!(host.on_pointer_down((40.0, 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(host.has_active_press());
+
+        // Active primary-button drag: marks dirty and pushes PointerMove with buttons=1.
+        dirty = false;
+        apply_cursor_move(
+            (410.0, 410.0),
+            (1280.0, 760.0),
+            true,
+            1,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(dirty);
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events(),
+            &[InputEvent::PointerMove { at: (410.0, 410.0), buttons: 1, modifiers: mods }]
         );
 
         // Active drag crossing over chrome still forwards real coordinates (never rewritten to (-1, -1)).
@@ -2010,6 +2056,7 @@ mod tests {
             pin_center,
             (1280.0, 760.0),
             true,
+            1,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -2020,7 +2067,7 @@ mod tests {
         assert!(dirty);
         assert_eq!(
             host.providers()[0].cards[0].pending_events(),
-            &[InputEvent::PointerMove { at: pin_center, modifiers: mods }]
+            &[InputEvent::PointerMove { at: pin_center, buttons: 1, modifiers: mods }]
         );
     }
 
@@ -2149,6 +2196,7 @@ mod tests {
             close_center,
             viewport,
             true,
+            0,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -2175,7 +2223,7 @@ mod tests {
         assert_eq!(chrome.pressed, Some(WidgetControl::Close));
 
         dirty = false;
-        apply_cursor_left(true, &mut chrome, &mut dirty);
+        apply_cursor_left(true, &mut chrome, &mut host, &mut dirty);
         assert!(dirty);
         assert_eq!(chrome.hovered, None);
         assert_eq!(chrome.pressed, None);
@@ -2185,6 +2233,7 @@ mod tests {
             close_center,
             viewport,
             true,
+            0,
             mods,
             &mut cursor_logical,
             &mut chrome,
@@ -2381,7 +2430,7 @@ mod tests {
     #[test]
     fn header_drag_works_at_y36_when_host_header_is_shown() {
         use crate::mosaic::{GridConfig, ProviderConfig, ProvidersConfig};
-        use thing_contract::widget::WidgetSpan;
+        use thing_contract::WidgetSpan;
 
         let mut single = mount_slider_and_button_host();
         let mut chrome = WidgetChromeInteraction::default();
@@ -2416,7 +2465,7 @@ mod tests {
                     url: "ws://10.0.0.1/ws".into(),
                     order: 0,
                     enabled: true,
-                    default_span: WidgetSpan::S2X1,
+                    default_span: WidgetSpan::s2x1(),
                 },
                 ProviderConfig {
                     id: "b".into(),
@@ -2424,7 +2473,7 @@ mod tests {
                     url: "ws://10.0.0.2/ws".into(),
                     order: 1,
                     enabled: true,
-                    default_span: WidgetSpan::S2X1,
+                    default_span: WidgetSpan::s2x1(),
                 },
             ],
         };
@@ -2529,9 +2578,8 @@ mod tests {
     fn non_primary_capture_and_pointer_handler_release_over_chrome_preserve_real_coords() {
         use crate::commands::widget_chrome_buttons;
         use thing_contract::{
-            BoxNode, CommandDecl, CommandId, DatabaseEntry, Node, NodeCommon, NodeId, Paint,
-            PointerEventPayload, ProviderId, Role, SchemaId, Segment, SurfaceDocument, Version,
-            wire,
+            BoxNode, CommandDecl, DatabaseEntry, Node, PointerEventPayload, Role, Segment,
+            SurfaceDocument, Version, wire,
         };
         use thing_core::input::PointerButton;
         use thing_testkit::{build, store};
@@ -2549,35 +2597,23 @@ mod tests {
         host.on_ws_event(1, NativeEventKind::WsConnected);
 
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("canvas").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("canvas").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Canvas".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("ptr"),
-                payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                id: String::from("ptr"),
+                payload_schema: String::from(PointerEventPayload::SCHEMA_NAME),
                 captures: vec![],
                 confirm: None,
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("canvas"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common(&build::nid("canvas")),
                 style: thing_contract::BoxStyle {
-                    size: thing_contract::Size2 {
-                        width: thing_contract::Dimension::Px(thing_contract::Scalar {
-                            value: 1280.0,
-                        }),
-                        height: thing_contract::Dimension::Px(thing_contract::Scalar {
-                            value: 760.0,
-                        }),
-                    },
+                    size: build::size2(build::px(1280.0), build::px(760.0)),
                     ..build::style()
                 },
-                paint: Paint::default(),
+                paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![],
                 on_pointer: Some(build::command("ptr")),
@@ -2634,7 +2670,7 @@ mod tests {
             &mut dirty,
         );
         assert_eq!(host.captured_button(), Some(PointerButton::Primary));
-        let (_, _) = host.on_pointer_move(pin_center, viewport, mods, true);
+        let (_, _) = host.on_pointer_move(pin_center, viewport, 1, mods, true);
         let _ = apply_mouse_input(
             pin_center,
             viewport,
@@ -2658,6 +2694,7 @@ mod tests {
                 },
                 InputEvent::PointerMove {
                     at: pin_center,
+                    buttons: 1,
                     modifiers: mods,
                 },
                 InputEvent::PointerUp {
@@ -2801,5 +2838,22 @@ mod tests {
         );
         assert_eq!(host.captured_button(), Some(PointerButton::Middle));
         assert!(host.providers()[0].cards[0].pending_events().is_empty());
+    }
+
+    #[test]
+    fn update_mouse_buttons_tracks_primary_secondary_middle_masks() {
+        let mut buttons = 0u32;
+        update_mouse_buttons(&mut buttons, ElementState::Pressed, MouseButton::Left);
+        assert_eq!(buttons, 1);
+        update_mouse_buttons(&mut buttons, ElementState::Pressed, MouseButton::Right);
+        assert_eq!(buttons, 1 | 2);
+        update_mouse_buttons(&mut buttons, ElementState::Pressed, MouseButton::Middle);
+        assert_eq!(buttons, 1 | 2 | 4);
+        update_mouse_buttons(&mut buttons, ElementState::Released, MouseButton::Right);
+        assert_eq!(buttons, 1 | 4);
+        update_mouse_buttons(&mut buttons, ElementState::Released, MouseButton::Left);
+        assert_eq!(buttons, 4);
+        update_mouse_buttons(&mut buttons, ElementState::Released, MouseButton::Middle);
+        assert_eq!(buttons, 0);
     }
 }

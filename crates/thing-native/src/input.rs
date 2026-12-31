@@ -126,6 +126,13 @@ pub fn cursor_shape_to_winit(shape: CursorShape) -> CursorIcon {
         CursorShape::Text => CursorIcon::Text,
         CursorShape::EwResize => CursorIcon::EwResize,
         CursorShape::NsResize => CursorIcon::NsResize,
+        CursorShape::Grab => CursorIcon::Grab,
+        CursorShape::Grabbing => CursorIcon::Grabbing,
+        CursorShape::Move => CursorIcon::Move,
+        CursorShape::NotAllowed => CursorIcon::NotAllowed,
+        CursorShape::Crosshair => CursorIcon::Crosshair,
+        CursorShape::NeswResize => CursorIcon::NeswResize,
+        CursorShape::NwseResize => CursorIcon::NwseResize,
     }
 }
 
@@ -835,5 +842,27 @@ mod tests {
             plain_hints,
             WIDGET_DRAG_TOP_PX,
         ));
+    }
+
+    #[test]
+    fn cursor_shape_to_winit_maps_all_12_variants() {
+        let pairs = [
+            (CursorShape::Default, CursorIcon::Default),
+            (CursorShape::Pointer, CursorIcon::Pointer),
+            (CursorShape::Text, CursorIcon::Text),
+            (CursorShape::EwResize, CursorIcon::EwResize),
+            (CursorShape::NsResize, CursorIcon::NsResize),
+            (CursorShape::Grab, CursorIcon::Grab),
+            (CursorShape::Grabbing, CursorIcon::Grabbing),
+            (CursorShape::Move, CursorIcon::Move),
+            (CursorShape::NotAllowed, CursorIcon::NotAllowed),
+            (CursorShape::Crosshair, CursorIcon::Crosshair),
+            (CursorShape::NeswResize, CursorIcon::NeswResize),
+            (CursorShape::NwseResize, CursorIcon::NwseResize),
+        ];
+        for (i, (shape, icon)) in pairs.iter().enumerate() {
+            assert_eq!(*shape as usize, i);
+            assert_eq!(cursor_shape_to_winit(*shape), *icon);
+        }
     }
 }

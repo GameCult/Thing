@@ -6,7 +6,7 @@ use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use thing_contract::{NodeId, Rgba};
+use thing_contract::{Channel, Rgba};
 use thing_core::layout::{FontAxis, Rect, Run, TextLayout, TextRequest};
 use thing_core::render::{
     CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, RenderIr, RenderOp, StrokeCap,
@@ -354,12 +354,20 @@ pub fn load_image_uri_with_asset_dir(uri: &str, asset_dir: Option<&Path>) -> Opt
     decode_png_rgba(&bytes)
 }
 
+pub(crate) fn ch(v: u8) -> Channel {
+    Channel::try_new(v).expect("u8 fits Channel")
+}
+
+pub(crate) fn rgba_u8(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r: ch(r), g: ch(g), b: ch(b), a: ch(a) }
+}
+
 pub fn rgba_to_f32(c: &Rgba) -> [f32; 4] {
     [
-        f32::from(c.r) / 255.0,
-        f32::from(c.g) / 255.0,
-        f32::from(c.b) / 255.0,
-        f32::from(c.a) / 255.0,
+        f32::from(c.r.get()) / 255.0,
+        f32::from(c.g.get()) / 255.0,
+        f32::from(c.b.get()) / 255.0,
+        f32::from(c.a.get()) / 255.0,
     ]
 }
 
@@ -480,7 +488,7 @@ pub fn confirm_bar_ops(
     });
 
     let label = format!("Confirm: {prompt}   [Enter] Accept   [Esc] Cancel");
-    let node = NodeId::new("__thing_native_confirm_bar");
+    let node = String::from("__thing_native_confirm_bar");
     let req = TextRequest {
         node: &node,
         text: &label,
@@ -627,33 +635,18 @@ pub fn widget_chrome_ops(
     let Some(buttons) = widget_chrome_buttons(viewport_w, viewport_h) else {
         return;
     };
-    let mut base_fill = theme.color("thing.control.fill").unwrap_or(Rgba {
-        r: 22,
-        g: 25,
-        b: 40,
-        a: 225,
-    });
-    base_fill.a = base_fill.a.min(225);
-    let hover_fill = Rgba {
-        r: base_fill.r.saturating_add(24),
-        g: base_fill.g.saturating_add(26),
-        b: base_fill.b.saturating_add(34),
-        a: 245,
-    };
-    let close_hover_fill = Rgba {
-        r: 196,
-        g: 58,
-        b: 68,
-        a: 245,
-    };
+    let mut base_fill = theme.color("thing.control.fill").unwrap_or_else(|| rgba_u8(22, 25, 40, 225));
+    base_fill.a = ch(base_fill.a.get().min(225));
+    let hover_fill = rgba_u8(
+        base_fill.r.get().saturating_add(24),
+        base_fill.g.get().saturating_add(26),
+        base_fill.b.get().saturating_add(34),
+        245,
+    );
+    let close_hover_fill = rgba_u8(196, 58, 68, 245);
     let accent_fill = theme
         .color("thing.control.accent")
-        .unwrap_or(Rgba {
-            r: 86,
-            g: 132,
-            b: 224,
-            a: 245,
-        });
+        .unwrap_or_else(|| rgba_u8(86, 132, 224, 245));
     let base_border = theme
         .color("thing.control.border")
         .unwrap_or_else(fallback_color);
@@ -662,12 +655,7 @@ pub fn widget_chrome_ops(
         Some(s) => (s.color, s.axes.as_slice(), s.palette),
         None => (fallback_color(), &[][..], None),
     };
-    let bright_fg = Rgba {
-        r: 245,
-        g: 247,
-        b: 255,
-        a: 255,
-    };
+    let bright_fg = rgba_u8(245, 247, 255, 255);
     let pill_radii = CornerRadii::uniform(WIDGET_CHROME_RADIUS);
 
     for btn in buttons {
@@ -712,7 +700,7 @@ pub fn widget_chrome_ops(
         let cy = btn.rect.y + btn.rect.h * 0.5;
         match btn.control {
             WidgetControl::Pin => {
-                let node = NodeId::new("__thing_native_widget_pin");
+                let node = String::from("__thing_native_widget_pin");
                 let req = TextRequest {
                     node: &node,
                     text: "Pin",
@@ -1013,7 +1001,7 @@ mod tests {
         let mut light_theme = Theme::std();
         light_theme.colors.insert(
             "thing.control.fill".to_string(),
-            Rgba { r: 240, g: 242, b: 248, a: 255 },
+            rgba_u8(240, 242, 248, 255),
         );
         let mut light_ir = RenderIr::default();
         widget_chrome_ops(
@@ -1027,7 +1015,7 @@ mod tests {
         assert!(light_ir.ops.iter().any(|op| matches!(
             op,
             RenderOp::FillRect { fill: FillPaint::Solid(color), .. }
-                if *color == Rgba { r: 240, g: 242, b: 248, a: 225 }
+                if *color == rgba_u8(240, 242, 248, 225)
         )));
     }
 
@@ -1058,7 +1046,7 @@ mod tests {
             runs,
             &primary_axes,
             None,
-            Rgba { r: 255, g: 255, b: 255, a: 255 },
+            rgba_u8(255, 255, 255, 255),
             None,
         );
         assert_eq!(ir.ops.len(), 2);
