@@ -1,0 +1,473 @@
+//! Slim Thing 3 Rust authoring layer: zero `*Const` noise, compile-time typed `StateRef<S>` +
+//! `FieldRef<S, T>`, fluent `Ui` / `BoxBuilder` / `StyleOverrideBuilder` / `PathBuilder`, and
+//! `ProviderSurface` / `WidgetManifest` sugar.
+
+mod builders;
+
+use std::marker::PhantomData;
+
+use cultcache_rs::DatabaseEntry;
+
+pub use builders::*;
+#[doc(hidden)]
+pub use cultcache_rs as __cultcache;
+
+use crate::{
+    AffixFormat, Bind, CollectionSource, ColorRef, ColorVal, CommandDecl, CommandRef,
+    CompositionDocument, CornerRadii, Count, DimensionVal, DimensionValFr, DimensionValPercent,
+    DimensionValPx, Edges, FillPaint, FiniteF64, Format, KeyModifiers, MemberPath, MemberStep,
+    Node, NonNegF64, NumberFormat, Opacity, OptionList, ParamDecl, ParamKind, ParamName,
+    RecordsSource, Rgba, SelectOption, Segment, ShortcutDecl, ShortcutKey, SolidFill, StateSource,
+    StaticCornerRadii, StaticFillPaint, StaticSolidFill, SurfaceDocument, ThemeToken,
+    ThingDomainError, ValBool, ValBoolConst, ValFiniteF64, ValFiniteF64Const, ValOpacity,
+    ValOpacityConst, ValString, ValStringConst, Version, wire::CatalogMember,
+};
+
+pub trait StateSchema {
+    fn schema_members() -> Vec<CatalogMember>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldStep {
+    Name(&'static str),
+    Index(u32),
+}
+
+impl FieldStep {
+    pub fn to_member_step(self) -> MemberStep {
+        match self {
+            Self::Name(name) => MemberStep::Name(crate::MemberName { name: name.to_string() }),
+            Self::Index(index) => MemberStep::Index(crate::MemberIndex {
+                index: Count::try_new(i32::try_from(index).expect("slot fits i32")).expect("slot >= 0"),
+            }),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FieldRef<S, T> {
+    pub step: FieldStep,
+    _marker: PhantomData<fn(S) -> T>,
+}
+
+impl<S, T> Clone for FieldRef<S, T> {
+    fn clone(&self) -> Self { *self }
+}
+impl<S, T> Copy for FieldRef<S, T> {}
+
+impl<S, T> FieldRef<S, T> {
+    pub const fn new(step: FieldStep) -> Self { Self { step, _marker: PhantomData } }
+    pub fn member_path(self) -> MemberPath { MemberPath { steps: vec![self.step.to_member_step()] } }
+}
+
+impl<S, T> From<FieldRef<S, T>> for MemberPath {
+    fn from(field: FieldRef<S, T>) -> Self { field.member_path() }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateRef<S> {
+    provider: Option<String>,
+    key: String,
+    _marker: PhantomData<fn() -> S>,
+}
+
+impl<S: DatabaseEntry> StateRef<S> {
+    pub fn new(key: impl Into<String>) -> Self {
+        Self { provider: None, key: key.into(), _marker: PhantomData }
+    }
+    pub fn with_provider(provider: impl Into<String>, key: impl Into<String>) -> Self {
+        Self { provider: Some(provider.into()), key: key.into(), _marker: PhantomData }
+    }
+    pub fn field<T>(&self, field: FieldRef<S, T>) -> FieldBind<T> {
+        FieldBind {
+            bind: Bind { source: StateSource::Record(self.wire_ref()), member: field.member_path(), format: None },
+            _marker: PhantomData,
+        }
+    }
+    pub fn wire_ref(&self) -> crate::StateRef {
+        crate::StateRef { provider: self.provider.clone(), schema: S::SCHEMA_NAME.to_string(), key: self.key.clone() }
+    }
+    pub fn schema(&self) -> &'static str { S::SCHEMA_NAME }
+    pub fn key(&self) -> &str { &self.key }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldBind<T> {
+    bind: Bind,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> FieldBind<T> {
+    pub fn nested<U>(mut self, field: FieldRef<T, U>) -> FieldBind<U> {
+        self.bind.member.steps.push(field.step.to_member_step());
+        FieldBind { bind: self.bind, _marker: PhantomData }
+    }
+    pub fn format(mut self, format: Format) -> FormattedBind {
+        self.bind.format = Some(format);
+        FormattedBind(self.bind)
+    }
+    pub fn number_format(self, precision: i32, percent: bool, unit: Option<&str>) -> FormattedBind {
+        self.format(Format::Number(NumberFormat {
+            precision: Count::try_new(precision).expect("precision >= 0"),
+            percent,
+            unit: unit.map(str::to_owned),
+        }))
+    }
+    pub fn duration(self) -> FormattedBind { self.format(Format::Duration) }
+    pub fn timestamp(self) -> FormattedBind { self.format(Format::Timestamp) }
+    pub fn affix(self, prefix: impl Into<String>, suffix: impl Into<String>) -> FormattedBind {
+        self.format(Format::Affix(AffixFormat { prefix: prefix.into(), suffix: suffix.into() }))
+    }
+    pub fn into_bind(self) -> Bind { self.bind }
+}
+
+impl<T> From<FieldBind<T>> for Bind {
+    fn from(value: FieldBind<T>) -> Self { value.bind }
+}
+impl<T> From<FieldBind<T>> for CollectionSource {
+    fn from(value: FieldBind<T>) -> Self { Self::Member(value.bind) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormattedBind(pub Bind);
+
+impl From<FormattedBind> for Bind {
+    fn from(value: FormattedBind) -> Self { value.0 }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamRef(pub String);
+
+impl ParamRef {
+    pub fn param_name(&self) -> ParamName { ParamName { name: self.0.clone() } }
+}
+impl From<ParamRef> for ParamName { fn from(p: ParamRef) -> Self { p.param_name() } }
+impl From<ParamRef> for CommandRef { fn from(p: ParamRef) -> Self { Self::Param(p.param_name()) } }
+impl From<ParamRef> for CollectionSource { fn from(p: ParamRef) -> Self { Self::Param(p.param_name()) } }
+
+pub fn param(name: impl Into<String>) -> ParamRef { ParamRef(name.into()) }
+pub fn bind<S: DatabaseEntry, T>(state: &StateRef<S>, field: FieldRef<S, T>) -> FieldBind<T> { state.field(field) }
+pub fn item<R, T>(field: FieldRef<R, T>) -> FieldBind<T> {
+    FieldBind { bind: Bind { source: StateSource::Item, member: field.member_path(), format: None }, _marker: PhantomData }
+}
+pub fn records<S: DatabaseEntry>(key_prefix: impl Into<String>) -> CollectionSource {
+    CollectionSource::Records(RecordsSource { provider: None, schema: S::SCHEMA_NAME.to_string(), key_prefix: key_prefix.into() })
+}
+pub fn command_ref(id: impl Into<String>) -> CommandRef { CommandRef::Id(crate::CommandIdRef { id: id.into() }) }
+
+// ---------------------------------------------------------------------------
+// Conversion Traits & Unit/Color Helpers
+// ---------------------------------------------------------------------------
+
+pub trait IntoValString { fn into_val_string(self) -> ValString; }
+impl IntoValString for ValString { fn into_val_string(self) -> ValString { self } }
+impl IntoValString for &str { fn into_val_string(self) -> ValString { ValString::Const(ValStringConst { value: self.to_owned() }) } }
+impl IntoValString for String { fn into_val_string(self) -> ValString { ValString::Const(ValStringConst { value: self }) } }
+impl IntoValString for &String { fn into_val_string(self) -> ValString { ValString::Const(ValStringConst { value: self.clone() }) } }
+impl IntoValString for ParamRef { fn into_val_string(self) -> ValString { ValString::Param(self.param_name()) } }
+impl IntoValString for FieldBind<String> { fn into_val_string(self) -> ValString { ValString::Bind(self.bind) } }
+impl IntoValString for FormattedBind { fn into_val_string(self) -> ValString { ValString::Bind(self.0) } }
+impl IntoValString for Bind { fn into_val_string(self) -> ValString { ValString::Bind(self) } }
+
+pub trait IntoValBool { fn into_val_bool(self) -> ValBool; }
+impl IntoValBool for ValBool { fn into_val_bool(self) -> ValBool { self } }
+impl IntoValBool for bool { fn into_val_bool(self) -> ValBool { ValBool::Const(ValBoolConst { value: self }) } }
+impl IntoValBool for ParamRef { fn into_val_bool(self) -> ValBool { ValBool::Param(self.param_name()) } }
+impl IntoValBool for FieldBind<bool> { fn into_val_bool(self) -> ValBool { ValBool::Bind(self.bind) } }
+impl IntoValBool for Bind { fn into_val_bool(self) -> ValBool { ValBool::Bind(self) } }
+
+pub trait IntoValF64 { fn into_val_f64(self) -> ValFiniteF64; }
+impl IntoValF64 for ValFiniteF64 { fn into_val_f64(self) -> ValFiniteF64 { self } }
+impl IntoValF64 for FiniteF64 { fn into_val_f64(self) -> ValFiniteF64 { ValFiniteF64::Const(ValFiniteF64Const { value: self }) } }
+impl IntoValF64 for f64 {
+    fn into_val_f64(self) -> ValFiniteF64 {
+        ValFiniteF64::Const(ValFiniteF64Const { value: FiniteF64::try_new(self).expect("ValFiniteF64 requires finite f64") })
+    }
+}
+impl IntoValF64 for ParamRef { fn into_val_f64(self) -> ValFiniteF64 { ValFiniteF64::Param(self.param_name()) } }
+impl IntoValF64 for Bind { fn into_val_f64(self) -> ValFiniteF64 { ValFiniteF64::Bind(self) } }
+macro_rules! impl_num_bind {
+    ($($t:ty),* $(,)?) => { $(impl IntoValF64 for FieldBind<$t> { fn into_val_f64(self) -> ValFiniteF64 { ValFiniteF64::Bind(self.bind) } })* };
+}
+impl_num_bind!(f64, f32, i64, i32, u64, u32, FiniteF64, NonNegF64);
+
+pub trait IntoValOpacity { fn into_val_opacity(self) -> ValOpacity; }
+impl IntoValOpacity for ValOpacity { fn into_val_opacity(self) -> ValOpacity { self } }
+impl IntoValOpacity for Opacity { fn into_val_opacity(self) -> ValOpacity { ValOpacity::Const(ValOpacityConst { value: self }) } }
+impl IntoValOpacity for f64 {
+    fn into_val_opacity(self) -> ValOpacity {
+        ValOpacity::Const(ValOpacityConst { value: Opacity::try_new(self).expect("ValOpacity requires 0.0..=1.0") })
+    }
+}
+impl IntoValOpacity for ParamRef { fn into_val_opacity(self) -> ValOpacity { ValOpacity::Param(self.param_name()) } }
+impl IntoValOpacity for FieldBind<f64> { fn into_val_opacity(self) -> ValOpacity { ValOpacity::Bind(self.bind) } }
+impl IntoValOpacity for FieldBind<Opacity> { fn into_val_opacity(self) -> ValOpacity { ValOpacity::Bind(self.bind) } }
+impl IntoValOpacity for Bind { fn into_val_opacity(self) -> ValOpacity { ValOpacity::Bind(self) } }
+
+pub trait IntoColorVal { fn into_color_val(self) -> ColorVal; }
+impl IntoColorVal for ColorVal { fn into_color_val(self) -> ColorVal { self } }
+impl IntoColorVal for ColorRef {
+    fn into_color_val(self) -> ColorVal {
+        match self { ColorRef::Token(t) => ColorVal::Token(t), ColorRef::Rgba(c) => ColorVal::Rgba(c) }
+    }
+}
+impl IntoColorVal for Rgba { fn into_color_val(self) -> ColorVal { ColorVal::Rgba(self) } }
+impl IntoColorVal for ThemeToken { fn into_color_val(self) -> ColorVal { ColorVal::Token(self) } }
+impl IntoColorVal for ParamRef { fn into_color_val(self) -> ColorVal { ColorVal::Param(self.param_name()) } }
+impl IntoColorVal for FieldBind<String> { fn into_color_val(self) -> ColorVal { ColorVal::Bind(self.bind) } }
+impl IntoColorVal for FieldBind<Rgba> { fn into_color_val(self) -> ColorVal { ColorVal::Bind(self.bind) } }
+impl IntoColorVal for FieldBind<ColorRef> { fn into_color_val(self) -> ColorVal { ColorVal::Bind(self.bind) } }
+impl IntoColorVal for Bind { fn into_color_val(self) -> ColorVal { ColorVal::Bind(self) } }
+
+pub trait IntoDimensionVal { fn into_dimension_val(self) -> DimensionVal; }
+impl IntoDimensionVal for DimensionVal { fn into_dimension_val(self) -> DimensionVal { self } }
+impl IntoDimensionVal for f64 { fn into_dimension_val(self) -> DimensionVal { px(self) } }
+
+pub trait IntoFillPaint { fn into_fill_paint(self) -> FillPaint; }
+impl IntoFillPaint for FillPaint { fn into_fill_paint(self) -> FillPaint { self } }
+impl<T: IntoColorVal> IntoFillPaint for T {
+    fn into_fill_paint(self) -> FillPaint { FillPaint::Solid(SolidFill { color: self.into_color_val() }) }
+}
+
+pub trait IntoStaticFillPaint { fn into_static_fill_paint(self) -> StaticFillPaint; }
+impl IntoStaticFillPaint for StaticFillPaint { fn into_static_fill_paint(self) -> StaticFillPaint { self } }
+impl IntoStaticFillPaint for ColorRef { fn into_static_fill_paint(self) -> StaticFillPaint { StaticFillPaint::Solid(StaticSolidFill { color: self }) } }
+impl IntoStaticFillPaint for Rgba { fn into_static_fill_paint(self) -> StaticFillPaint { StaticFillPaint::Solid(StaticSolidFill { color: ColorRef::Rgba(self) }) } }
+impl IntoStaticFillPaint for ThemeToken { fn into_static_fill_paint(self) -> StaticFillPaint { StaticFillPaint::Solid(StaticSolidFill { color: ColorRef::Token(self) }) } }
+
+pub trait IntoEdges { fn into_edges(self) -> Edges; }
+impl IntoEdges for Edges { fn into_edges(self) -> Edges { self } }
+impl<D: IntoDimensionVal> IntoEdges for D {
+    fn into_edges(self) -> Edges {
+        let d = self.into_dimension_val();
+        Edges { top: d.clone(), right: d.clone(), bottom: d.clone(), left: d }
+    }
+}
+impl<V: IntoDimensionVal, H: IntoDimensionVal> IntoEdges for (V, H) {
+    fn into_edges(self) -> Edges {
+        let (v, h) = (self.0.into_dimension_val(), self.1.into_dimension_val());
+        Edges { top: v.clone(), right: h.clone(), bottom: v, left: h }
+    }
+}
+impl<T: IntoDimensionVal, R: IntoDimensionVal, B: IntoDimensionVal, L: IntoDimensionVal> IntoEdges for (T, R, B, L) {
+    fn into_edges(self) -> Edges {
+        Edges { top: self.0.into_dimension_val(), right: self.1.into_dimension_val(), bottom: self.2.into_dimension_val(), left: self.3.into_dimension_val() }
+    }
+}
+
+pub trait IntoCornerRadii { fn into_corner_radii(self) -> CornerRadii; }
+impl IntoCornerRadii for CornerRadii { fn into_corner_radii(self) -> CornerRadii { self } }
+impl<V: IntoValF64> IntoCornerRadii for V {
+    fn into_corner_radii(self) -> CornerRadii {
+        let r = self.into_val_f64();
+        CornerRadii { tl: r.clone(), tr: r.clone(), br: r.clone(), bl: r }
+    }
+}
+impl IntoCornerRadii for (f64, f64, f64, f64) {
+    fn into_corner_radii(self) -> CornerRadii {
+        CornerRadii { tl: self.0.into_val_f64(), tr: self.1.into_val_f64(), br: self.2.into_val_f64(), bl: self.3.into_val_f64() }
+    }
+}
+
+pub trait IntoStaticCornerRadii { fn into_static_corner_radii(self) -> StaticCornerRadii; }
+impl IntoStaticCornerRadii for StaticCornerRadii { fn into_static_corner_radii(self) -> StaticCornerRadii { self } }
+impl IntoStaticCornerRadii for f64 {
+    fn into_static_corner_radii(self) -> StaticCornerRadii {
+        let n = NonNegF64::try_new(self).expect("radius >= 0");
+        StaticCornerRadii { tl: n, tr: n, br: n, bl: n }
+    }
+}
+impl IntoStaticCornerRadii for (f64, f64, f64, f64) {
+    fn into_static_corner_radii(self) -> StaticCornerRadii {
+        let nn = |v| NonNegF64::try_new(v).expect("radius >= 0");
+        StaticCornerRadii { tl: nn(self.0), tr: nn(self.1), br: nn(self.2), bl: nn(self.3) }
+    }
+}
+
+pub trait IntoCommandRef { fn into_command_ref(self) -> CommandRef; }
+impl IntoCommandRef for CommandRef { fn into_command_ref(self) -> CommandRef { self } }
+impl IntoCommandRef for &str { fn into_command_ref(self) -> CommandRef { command_ref(self) } }
+impl IntoCommandRef for String { fn into_command_ref(self) -> CommandRef { command_ref(self) } }
+impl IntoCommandRef for ParamRef { fn into_command_ref(self) -> CommandRef { CommandRef::Param(self.param_name()) } }
+
+pub trait IntoOptionList { fn into_option_list(self) -> OptionList; }
+impl IntoOptionList for OptionList { fn into_option_list(self) -> OptionList { self } }
+impl IntoOptionList for Vec<SelectOption> {
+    fn into_option_list(self) -> OptionList { OptionList::Literal(crate::LiteralOptions { options: self }) }
+}
+impl IntoOptionList for &[(&str, &str)] {
+    fn into_option_list(self) -> OptionList {
+        OptionList::Literal(crate::LiteralOptions {
+            options: self.iter().map(|(v, l)| SelectOption { value: (*v).into(), label: (*l).into() }).collect(),
+        })
+    }
+}
+impl<const N: usize> IntoOptionList for [(&str, &str); N] {
+    fn into_option_list(self) -> OptionList { self.as_slice().into_option_list() }
+}
+
+pub trait IntoVersion { fn into_version(self) -> Version; }
+impl IntoVersion for Version { fn into_version(self) -> Version { self } }
+impl IntoVersion for i64 { fn into_version(self) -> Version { Version::try_new(self).expect("Version >= 0") } }
+
+pub fn px(value: impl IntoValF64) -> DimensionVal { DimensionVal::Px(DimensionValPx { value: value.into_val_f64() }) }
+pub fn pct(value: impl IntoValF64) -> DimensionVal { DimensionVal::Percent(DimensionValPercent { value: value.into_val_f64() }) }
+pub fn fr(value: impl IntoValF64) -> DimensionVal { DimensionVal::Fr(DimensionValFr { value: value.into_val_f64() }) }
+pub fn auto() -> DimensionVal { DimensionVal::Auto }
+pub fn content() -> DimensionVal { DimensionVal::Content }
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> ColorRef {
+    ColorRef::Rgba(Rgba {
+        r: crate::Channel::try_new(r).expect("channel"),
+        g: crate::Channel::try_new(g).expect("channel"),
+        b: crate::Channel::try_new(b).expect("channel"),
+        a: crate::Channel::try_new(a).expect("channel"),
+    })
+}
+
+pub fn try_hex(value: &str) -> Result<ColorRef, ThingDomainError> {
+    let raw = value.strip_prefix('#').ok_or_else(|| ThingDomainError::new("Color", "hex", "hex color must start with '#'"))?;
+    if (raw.len() != 6 && raw.len() != 8) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ThingDomainError::new("Color", "hex", "expected #RRGGBB or #RRGGBBAA"));
+    }
+    let byte = |idx: usize| u8::from_str_radix(&raw[idx * 2..idx * 2 + 2], 16).expect("hex");
+    Ok(rgba(byte(0), byte(1), byte(2), if raw.len() == 8 { byte(3) } else { 255 }))
+}
+
+pub fn hex(value: &str) -> ColorRef { try_hex(value).unwrap_or_else(|e| panic!("{e}")) }
+pub fn token(name: impl Into<String>) -> ColorRef { ColorRef::Token(ThemeToken { name: name.into() }) }
+pub fn solid(color: impl IntoColorVal) -> FillPaint { FillPaint::Solid(SolidFill { color: color.into_color_val() }) }
+
+// ---------------------------------------------------------------------------
+// Ui, SurfaceBuilder, CompositionBuilder, ProviderSurface
+// ---------------------------------------------------------------------------
+
+pub struct Ui;
+
+impl Ui {
+    pub fn surface(
+        provider_id: impl Into<String>,
+        label: impl Into<String>,
+        version: impl IntoVersion,
+        title: impl Into<String>,
+    ) -> SurfaceBuilder {
+        SurfaceBuilder {
+            provider_id: provider_id.into(),
+            label: Segment::try_new(label).expect("valid surface label segment"),
+            version: version.into_version(),
+            title: title.into(),
+            root: None,
+            commands: Vec::new(),
+            shortcuts: Vec::new(),
+        }
+    }
+
+    pub fn composition(publisher: impl Into<String>, name: impl Into<String>, version: impl IntoVersion) -> CompositionBuilder {
+        CompositionBuilder {
+            publisher: publisher.into(),
+            name: Segment::try_new(name).expect("valid composition name segment"),
+            version: version.into_version(),
+            params: Vec::new(),
+            body: None,
+        }
+    }
+
+    pub fn col() -> BoxBuilder { col() }
+    pub fn row() -> BoxBuilder { row() }
+    pub fn grid() -> BoxBuilder { grid() }
+    pub fn box_() -> BoxBuilder { box_() }
+    pub fn text(content: impl IntoValString) -> TextBuilder { text(content) }
+    pub fn button(on_activate: impl IntoCommandRef, content: impl Into<Node>) -> ButtonBuilder { button(on_activate, content) }
+    pub fn toggle(checked: impl IntoValBool, on_change: impl IntoCommandRef) -> ToggleBuilder { toggle(checked, on_change) }
+    pub fn slider(min: f64, max: f64, step: f64, value: impl IntoValF64, commit: impl IntoCommandRef) -> SliderBuilder {
+        slider(min, max, step, value, commit)
+    }
+    pub fn text_input(initial: impl IntoValString, submit: impl IntoCommandRef) -> TextInputBuilder { text_input(initial, submit) }
+    pub fn select(options: impl IntoOptionList, value: impl Into<Bind>, on_change: impl IntoCommandRef) -> SelectBuilder {
+        select(options, value, on_change)
+    }
+    pub fn image(catalog: impl Into<String>, asset: impl Into<String>) -> ImageBuilder { image(catalog, asset) }
+    pub fn repeat(collection: impl Into<CollectionSource>, key_member: impl Into<MemberPath>, template: impl Into<Node>) -> RepeatBuilder {
+        repeat(collection, key_member, template)
+    }
+    pub fn overlay(anchor: crate::Anchor, dismiss: impl IntoCommandRef) -> OverlayBuilder { overlay(anchor, dismiss) }
+    pub fn plot(series: impl Into<Bind>, mark: crate::PlotMark) -> PlotBuilder { plot(series, mark) }
+    pub fn path(width: f64, height: f64) -> PathBuilder { path(width, height) }
+    pub fn embed(slot_kind: impl Into<String>, slot_id: impl Into<String>, width: f64, height: f64) -> EmbedBuilder {
+        embed(slot_kind, slot_id, width, height)
+    }
+    pub fn use_(composition: crate::CompositionRef, args: impl IntoIterator<Item = crate::Arg>) -> UseBuilder { use_(composition, args) }
+    pub fn slot(param_name: impl Into<String>) -> SlotBuilder { slot(param_name) }
+}
+
+pub struct SurfaceBuilder {
+    provider_id: String,
+    label: Segment,
+    version: Version,
+    title: String,
+    root: Option<Node>,
+    commands: Vec<CommandDecl>,
+    shortcuts: Vec<ShortcutDecl>,
+}
+
+impl SurfaceBuilder {
+    pub fn command(mut self, id: impl Into<String>, payload_schema: impl Into<String>, captures: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.commands.push(CommandDecl { id: id.into(), payload_schema: payload_schema.into(), captures: captures.into_iter().map(Into::into).collect(), confirm: None });
+        self
+    }
+    pub fn command_confirm(mut self, id: impl Into<String>, payload_schema: impl Into<String>, captures: impl IntoIterator<Item = impl Into<String>>, confirm: impl Into<String>) -> Self {
+        self.commands.push(CommandDecl { id: id.into(), payload_schema: payload_schema.into(), captures: captures.into_iter().map(Into::into).collect(), confirm: Some(confirm.into()) });
+        self
+    }
+    pub fn shortcut(mut self, key: ShortcutKey, modifiers: KeyModifiers, command: impl Into<String>) -> Self {
+        self.shortcuts.push(ShortcutDecl { key, modifiers, command: command.into(), allow_repeat: false });
+        self
+    }
+    pub fn shortcut_repeat(mut self, key: ShortcutKey, modifiers: KeyModifiers, command: impl Into<String>, allow_repeat: bool) -> Self {
+        self.shortcuts.push(ShortcutDecl { key, modifiers, command: command.into(), allow_repeat });
+        self
+    }
+    pub fn root(mut self, root: impl Into<Node>) -> Self { self.root = Some(root.into()); self }
+    pub fn build(self) -> SurfaceDocument {
+        SurfaceDocument {
+            provider_id: self.provider_id, label: self.label, version: self.version, title: self.title,
+            root: self.root.unwrap_or_else(|| col().into()), commands: self.commands, shortcuts: self.shortcuts,
+        }
+    }
+    pub fn into_provider_surface(self) -> ProviderSurface { ProviderSurface::new(self.build()) }
+}
+
+pub struct CompositionBuilder {
+    publisher: String,
+    name: Segment,
+    version: Version,
+    params: Vec<ParamDecl>,
+    body: Option<Node>,
+}
+
+impl CompositionBuilder {
+    pub fn param(mut self, name: impl Into<String>, kind: ParamKind) -> Self { self.params.push(ParamDecl { name: name.into(), kind }); self }
+    pub fn body(mut self, body: impl Into<Node>) -> Self { self.body = Some(body.into()); self }
+    pub fn build(self) -> CompositionDocument {
+        CompositionDocument { publisher: self.publisher, name: self.name, version: self.version, params: self.params, body: self.body.unwrap_or_else(|| col().into()) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderSurface {
+    document: SurfaceDocument,
+}
+
+impl ProviderSurface {
+    pub fn new(document: SurfaceDocument) -> Self { Self { document } }
+    pub fn document(&self) -> &SurfaceDocument { &self.document }
+    pub fn into_document(self) -> SurfaceDocument { self.document }
+    pub fn surface_key(&self) -> String { self.document.record_key() }
+    pub fn provider_id(&self) -> &str { &self.document.provider_id }
+    pub fn label(&self) -> &Segment { &self.document.label }
+    pub fn version(&self) -> Version { self.document.version }
+    pub fn title(&self) -> &str { &self.document.title }
+}
+
+impl From<SurfaceDocument> for ProviderSurface { fn from(document: SurfaceDocument) -> Self { Self::new(document) } }
+impl From<ProviderSurface> for SurfaceDocument { fn from(surface: ProviderSurface) -> Self { surface.document } }

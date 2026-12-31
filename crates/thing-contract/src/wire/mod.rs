@@ -12,12 +12,57 @@ use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, check_payload_
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
 use serde::Deserialize;
 
+use crate::authoring::ProviderSurface;
 use crate::keys::provider_of_surface_key;
 use crate::{
     AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, Count,
     PointerEventPayload, RecordPayload, SpanDim, SurfaceDocument, WheelEventPayload,
     WidgetDescriptor, WidgetManifest, WidgetSpan,
 };
+
+pub type CatalogMember = SchemaCatalogMember;
+
+pub trait IntoSurfaceKey {
+    fn into_surface_key(self) -> String;
+}
+
+impl IntoSurfaceKey for &str {
+    fn into_surface_key(self) -> String { self.to_owned() }
+}
+
+impl IntoSurfaceKey for String {
+    fn into_surface_key(self) -> String { self }
+}
+
+impl IntoSurfaceKey for &String {
+    fn into_surface_key(self) -> String { self.clone() }
+}
+
+impl IntoSurfaceKey for &SurfaceDocument {
+    fn into_surface_key(self) -> String { self.record_key() }
+}
+
+impl IntoSurfaceKey for &ProviderSurface {
+    fn into_surface_key(self) -> String { self.surface_key() }
+}
+
+pub trait AsSurfaceCard {
+    fn card_id(&self) -> &str;
+    fn card_title(&self) -> &str;
+    fn card_surface_key(&self) -> String;
+}
+
+impl AsSurfaceCard for &SurfaceDocument {
+    fn card_id(&self) -> &str { self.label.as_str() }
+    fn card_title(&self) -> &str { &self.title }
+    fn card_surface_key(&self) -> String { self.record_key() }
+}
+
+impl AsSurfaceCard for &ProviderSurface {
+    fn card_id(&self) -> &str { self.label().as_str() }
+    fn card_title(&self) -> &str { self.title() }
+    fn card_surface_key(&self) -> String { self.surface_key() }
+}
 
 pub const WIDGET_MANIFEST_SCHEMA: &str = WidgetManifest::SCHEMA_NAME;
 pub const WIDGET_MANIFEST_KEY: &str = "thing:widgets";
@@ -219,8 +264,12 @@ impl WidgetManifest {
         Ok(self)
     }
 
-    pub fn allow_modal(mut self, surface_key: impl Into<String>) -> Result<Self, String> {
-        let surface_key = surface_key.into();
+    pub fn add_card(self, surface: impl AsSurfaceCard, span: WidgetSpan) -> Result<Self, String> {
+        self.add_widget(surface.card_id(), surface.card_title(), surface.card_surface_key(), span, None)
+    }
+
+    pub fn allow_modal(mut self, target: impl IntoSurfaceKey) -> Result<Self, String> {
+        let surface_key = target.into_surface_key();
         check_surface_owner(&surface_key, &self.provider_id, "allowed modal")?;
         self.allowed_modal_keys.push(surface_key);
         Ok(self)

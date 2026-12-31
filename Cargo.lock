@@ -2388,6 +2388,7 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "thing-contract-derive",
 ]
 
 [[package]]

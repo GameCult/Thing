@@ -84,12 +84,13 @@
 //! let _ = CommandResult::from("completed");
 //! ```
 
-extern crate self as thing_contract;
+pub extern crate self as thing_contract;
 
 use std::fmt;
 
 use cultcache_rs::{CultCache, CultCacheRegistry};
 
+pub mod authoring;
 #[path = "gen/mod.rs"]
 pub mod generated;
 pub mod keys;
@@ -97,6 +98,7 @@ pub mod wire;
 
 pub use cultcache_rs::DatabaseEntry;
 pub use generated::*;
+pub use thing_contract_derive::{Fields, ThingFields};
 pub use keys::{
     asset_catalog_key, composition_key, invocation_key, provider_of_surface_key, result_key,
     surface_key,
