@@ -28,7 +28,7 @@ impl DemoGenerator {
             agents: vec![
                 CollectedAgent {
                     conversation_id: "c1000001-demo".to_string(),
-                    title: "Thing 2.1 Starfire Dash Provider".to_string(),
+                    title: "Thing 3 Starfire Dash Provider".to_string(),
                     badge: AgentBadge::Run,
                     is_running: true,
                     is_active: true,

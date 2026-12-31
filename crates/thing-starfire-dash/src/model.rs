@@ -1,8 +1,9 @@
 //! Typed provider state models, canonical widget spans, and CultCache schemas for Starfire Dash.
 
+use std::f64::consts::{FRAC_PI_2, TAU};
+
 use cultcache_rs::{CultSlots, DatabaseEntry};
-use thing_contract::ThingFields;
-use thing_contract::widget::WidgetSpan;
+use thing_contract::{ThingFields, WidgetSpan};
 
 pub const KEY_AGENTS: &str = "starfire:agents";
 pub const KEY_JOBS: &str = "starfire:jobs";
@@ -19,11 +20,11 @@ pub enum WidgetId {
 impl WidgetId {
     pub const ALL: [Self; 3] = [Self::Agents, Self::Jobs, Self::Host];
 
-    pub const fn canonical_span(self) -> WidgetSpan {
+    pub fn canonical_span(self) -> WidgetSpan {
         match self {
-            Self::Agents => WidgetSpan::S2X2,
-            Self::Jobs => WidgetSpan::S2X1,
-            Self::Host => WidgetSpan::S1X1,
+            Self::Agents => WidgetSpan::s2x2(),
+            Self::Jobs => WidgetSpan::s2x1(),
+            Self::Host => WidgetSpan::s1x1(),
         }
     }
 
@@ -77,6 +78,15 @@ impl AgentBadge {
             Self::Idle => "IDLE",
         }
     }
+
+    pub const fn color_hex(self) -> &'static str {
+        match self {
+            Self::Run => "#4f46e5d7",
+            Self::Wait => "#d97706eb",
+            Self::Sub => "#0284c7eb",
+            Self::Idle => "#2a365cdc",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +108,16 @@ impl JobState {
             Self::Done => "DONE",
             Self::Proc => "PROC",
             Self::Other => "INFO",
+        }
+    }
+
+    pub const fn color_hex(self) -> &'static str {
+        match self {
+            Self::Running => "#0284c7eb",
+            Self::Dead | Self::Failed => "#e11d48eb",
+            Self::Done => "#10b981e1",
+            Self::Proc => "#4f46e5d7",
+            Self::Other => "#2a365cdc",
         }
     }
 
@@ -268,10 +288,14 @@ pub struct AgentRow {
     #[cultcache(key = 1)]
     pub badge: String,
     #[cultcache(key = 2)]
-    pub title: String,
+    pub badge_color: String,
     #[cultcache(key = 3)]
-    pub meta: String,
+    pub title: String,
     #[cultcache(key = 4)]
+    pub meta: String,
+    #[cultcache(key = 5)]
+    pub has_meta: bool,
+    #[cultcache(key = 6)]
     pub age: String,
 }
 
@@ -283,10 +307,14 @@ pub struct JobRow {
     #[cultcache(key = 1)]
     pub badge: String,
     #[cultcache(key = 2)]
-    pub label: String,
+    pub badge_color: String,
     #[cultcache(key = 3)]
-    pub detail: String,
+    pub label: String,
     #[cultcache(key = 4)]
+    pub detail: String,
+    #[cultcache(key = 5)]
+    pub has_detail: bool,
+    #[cultcache(key = 6)]
     pub age: String,
 }
 
@@ -301,20 +329,22 @@ pub struct AgentsWidget {
     #[cultcache(key = 0)]
     pub status: String,
     #[cultcache(key = 1)]
-    pub filter_active: bool,
+    pub status_color: String,
     #[cultcache(key = 2)]
-    pub filter_all: bool,
+    pub filter_active: bool,
     #[cultcache(key = 3)]
-    pub running_kpi: String,
+    pub filter_all: bool,
     #[cultcache(key = 4)]
-    pub active_kpi: String,
+    pub running_kpi: String,
     #[cultcache(key = 5)]
-    pub subagents_kpi: String,
+    pub active_kpi: String,
     #[cultcache(key = 6)]
-    pub tasks_kpi: String,
+    pub subagents_kpi: String,
     #[cultcache(key = 7)]
-    pub summary: String,
+    pub tasks_kpi: String,
     #[cultcache(key = 8)]
+    pub summary: String,
+    #[cultcache(key = 9)]
     pub rows: Vec<AgentRow>,
 }
 
@@ -327,43 +357,93 @@ pub struct JobsWidget {
     #[cultcache(key = 1)]
     pub count_badge: String,
     #[cultcache(key = 2)]
-    pub hide_done: bool,
+    pub count_badge_color: String,
     #[cultcache(key = 3)]
-    pub summary: String,
+    pub hide_done: bool,
     #[cultcache(key = 4)]
+    pub summary: String,
+    #[cultcache(key = 5)]
+    pub show_summary: bool,
+    #[cultcache(key = 6)]
     pub rows: Vec<JobRow>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, DatabaseEntry, ThingFields)]
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
 #[cultcache(type = "starfire.dash.host.v1", schema = "starfire.dash.host.v1")]
 #[thing(no_inspect)]
 pub struct HostWidget {
     #[cultcache(key = 0)]
     pub status: String,
     #[cultcache(key = 1)]
-    pub ram_pct_text: String,
+    pub status_color: String,
     #[cultcache(key = 2)]
-    pub ram_detail: String,
+    pub ram_pct_text: String,
     #[cultcache(key = 3)]
-    pub second_pct_text: String,
+    pub ram_detail: String,
     #[cultcache(key = 4)]
-    pub second_detail: String,
+    pub ram_arc_visible: bool,
     #[cultcache(key = 5)]
-    pub cpu_disk_line: String,
+    pub ram_arc_end_rad: f64,
     #[cultcache(key = 6)]
-    pub gpu_line: String,
+    pub ram_color_start: String,
     #[cultcache(key = 7)]
+    pub ram_color_end: String,
+    #[cultcache(key = 8)]
+    pub ram_glow_color: String,
+    #[cultcache(key = 9)]
+    pub second_label: String,
+    #[cultcache(key = 10)]
+    pub second_pct_text: String,
+    #[cultcache(key = 11)]
+    pub second_detail: String,
+    #[cultcache(key = 12)]
+    pub second_arc_visible: bool,
+    #[cultcache(key = 13)]
+    pub second_arc_end_rad: f64,
+    #[cultcache(key = 14)]
+    pub second_color_start: String,
+    #[cultcache(key = 15)]
+    pub second_color_end: String,
+    #[cultcache(key = 16)]
+    pub second_glow_color: String,
+    #[cultcache(key = 17)]
+    pub cpu_arc_end_rad: f64,
+    #[cultcache(key = 18)]
+    pub cpu_color: String,
+    #[cultcache(key = 19)]
+    pub cpu_disk_line: String,
+    #[cultcache(key = 20)]
+    pub gpu_line: String,
+    #[cultcache(key = 21)]
     pub top_proc_line: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StarfireSnapshot {
     pub agents: AgentsWidget,
     pub jobs: JobsWidget,
     pub host: HostWidget,
-    pub host_ram_pct: u8,
-    pub host_second_pct: u8,
-    pub host_second_label: &'static str,
+}
+
+/// Clockwise-positive end angle (radians, starting at `-pi/2` top) for a 0..=100% radial gauge.
+pub fn gauge_arc_end_rad(pct: u8) -> f64 {
+    let clamped = pct.min(100);
+    -FRAC_PI_2 + (f64::from(clamped) / 100.0) * TAU
+}
+
+/// Three-tier threshold colors `(grad_start, grad_end, glow)` in `#RRGGBB` / `#RRGGBBAA` hex:
+/// `< 75%` nominal, `75..=89%` amber warning, `>= 90%` rose critical.
+pub fn threshold_tier_colors(
+    pct: u8,
+    nominal: (&'static str, &'static str, &'static str),
+) -> (&'static str, &'static str, &'static str) {
+    if pct >= 90 {
+        ("#fb7185", "#e11d48", "#fb71858c")
+    } else if pct >= 75 {
+        ("#fbbf24", "#f59e0b", "#fbbf248c")
+    } else {
+        nominal
+    }
 }
 
 pub fn format_age(now_s: i64, then_s: i64) -> String {
@@ -454,11 +534,15 @@ impl StarfireSource {
                 if a.active_tasks > 0 {
                     meta_parts.push(format!("{}t", a.active_tasks));
                 }
+                let meta = meta_parts.join(" · ");
+                let has_meta = !meta.is_empty();
                 AgentRow {
                     key: a.conversation_id.clone(),
                     badge: a.badge.as_str().to_string(),
+                    badge_color: a.badge.color_hex().to_string(),
                     title: a.title.clone(),
-                    meta: meta_parts.join(" · "),
+                    meta,
+                    has_meta,
                     age: format_age(self.observed_at_s, a.last_modified_s),
                 }
             })
@@ -480,8 +564,15 @@ impl StarfireSource {
             ),
         };
 
+        let agents_status_color = match self.agy.status {
+            CollectorStatus::Live | CollectorStatus::Demo => "#4f46e5d7",
+            CollectorStatus::Degraded => "#d97706eb",
+            CollectorStatus::Missing => "#2a365cdc",
+        };
+
         let agents = AgentsWidget {
             status: self.agy.status.as_str().to_string(),
+            status_color: agents_status_color.to_string(),
             filter_active: agent_filter == AgentFilterMode::Active,
             filter_all: agent_filter == AgentFilterMode::All,
             running_kpi: self.agy.running_count.to_string(),
@@ -533,11 +624,15 @@ impl StarfireSource {
                                 .unwrap_or_default()
                         }),
                 };
+                let detail = truncate_chars(&raw_detail, 22);
+                let has_detail = !detail.is_empty();
                 JobRow {
                     key: j.key.clone(),
                     badge: j.state.badge().to_string(),
+                    badge_color: j.state.color_hex().to_string(),
                     label: j.label.clone(),
-                    detail: truncate_chars(&raw_detail, 22),
+                    detail,
+                    has_detail,
                     age: format_age(self.observed_at_s, j.updated_s),
                 }
             })
@@ -559,11 +654,20 @@ impl StarfireSource {
             String::new()
         };
 
+        let show_summary = !jobs_summary.is_empty();
+        let count_badge_color = if active_jobs_count > 0 {
+            "#0284c7eb"
+        } else {
+            "#2a365cdc"
+        };
+
         let jobs = JobsWidget {
             status: self.jobs.status.as_str().to_string(),
             count_badge,
+            count_badge_color: count_badge_color.to_string(),
             hide_done,
             summary: jobs_summary,
+            show_summary,
             rows: job_rows,
         };
 
@@ -628,25 +732,50 @@ impl StarfireSource {
             _ => "—".to_string(),
         };
 
+        let ram_clamped = self.host.ram_pct.min(100);
+        let (ram_color_start, ram_color_end, ram_glow_color) =
+            threshold_tier_colors(ram_clamped, ("#38bdf8", "#3b82f6", "#38bdf88c"));
+
+        let second_clamped = second_pct.min(100);
+        let (second_color_start, second_color_end, second_glow_color) =
+            threshold_tier_colors(second_clamped, ("#34d399", "#10b981", "#34d3998c"));
+
+        let cpu_clamped = self.host.cpu_pct.min(100);
+        let (cpu_color, _, _) =
+            threshold_tier_colors(cpu_clamped, ("#38bdf8", "#3b82f6", "#38bdf88c"));
+
+        let host_status_color = match self.host.status {
+            CollectorStatus::Live | CollectorStatus::Demo => "#10b981e1",
+            CollectorStatus::Degraded => "#d97706eb",
+            CollectorStatus::Missing => "#2a365cdc",
+        };
+
         let host = HostWidget {
             status: self.host.status.as_str().to_string(),
+            status_color: host_status_color.to_string(),
             ram_pct_text: format!("{}%", self.host.ram_pct),
             ram_detail,
+            ram_arc_visible: ram_clamped > 0,
+            ram_arc_end_rad: gauge_arc_end_rad(ram_clamped),
+            ram_color_start: ram_color_start.to_string(),
+            ram_color_end: ram_color_end.to_string(),
+            ram_glow_color: ram_glow_color.to_string(),
+            second_label: second_label.to_string(),
             second_pct_text: format!("{second_pct}%"),
             second_detail,
+            second_arc_visible: second_clamped > 0,
+            second_arc_end_rad: gauge_arc_end_rad(second_clamped),
+            second_color_start: second_color_start.to_string(),
+            second_color_end: second_color_end.to_string(),
+            second_glow_color: second_glow_color.to_string(),
+            cpu_arc_end_rad: gauge_arc_end_rad(cpu_clamped),
+            cpu_color: cpu_color.to_string(),
             cpu_disk_line,
             gpu_line,
             top_proc_line,
         };
 
-        StarfireSnapshot {
-            agents,
-            jobs,
-            host,
-            host_ram_pct: self.host.ram_pct,
-            host_second_pct: second_pct,
-            host_second_label: second_label,
-        }
+        StarfireSnapshot { agents, jobs, host }
     }
 }
 
