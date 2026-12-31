@@ -2389,6 +2389,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "thing-contract-derive",
+ "tungstenite",
 ]
 
 [[package]]

@@ -94,6 +94,8 @@ pub mod authoring;
 #[path = "gen/mod.rs"]
 pub mod generated;
 pub mod keys;
+#[cfg(feature = "serve")]
+pub mod serve;
 pub mod wire;
 
 pub use cultcache_rs::DatabaseEntry;
