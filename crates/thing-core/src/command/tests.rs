@@ -248,7 +248,52 @@ impl Rig {
             &mut self.ids,
             &mut self.state,
             &mut self.ledger,
+            |_| (true, None),
             |at, _, _, _, id| wheel_still_hits(at, id),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pointer_move(
+        &mut self,
+        node: &NodeId,
+        cmd: &CommandId,
+        at_pt: (f32, f32),
+        rect: Rect,
+        button: PointerButton,
+        modifiers: KeyModifiers,
+        tree: &BoundTree,
+        now: Timestamp,
+    ) -> Vec<Diagnostic> {
+        let (x, y, local_x, local_y, width, height) = compute_local_coords(at_pt, rect);
+        let (sx, sy) = sanitize_surface_coords(at_pt);
+        let payload = PointerEventPayload::new(
+            PointerPhase::Move,
+            button,
+            x,
+            y,
+            local_x,
+            local_y,
+            width,
+            height,
+            modifiers,
+            sx,
+            sy,
+            true,
+            None,
+        )
+        .unwrap();
+        self.commands.activate_pointer_move(
+            node,
+            cmd,
+            at_pt,
+            payload,
+            tree,
+            &self.drafts,
+            now,
+            &mut self.ids,
+            &mut self.state,
+            &mut self.ledger,
         )
     }
 }
@@ -370,20 +415,7 @@ fn move_backpressure_latest_wins_and_recomputes_coords_and_version_on_flush() {
     let rect_v1 = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
 
     // Idle Move mints immediately.
-    let said = rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (25.0, 50.0),
-        rect_v1,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree_v1,
-        &rig.drafts,
-        at(0),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    let said = rig.pointer_move(&canvas, &CommandId::new("ptr"), (25.0, 50.0), rect_v1, PointerButton::Primary, KeyModifiers::NONE, &tree_v1, at(0));
     assert!(said.is_empty());
     let out1 = rig.commands.take_outbound();
     assert_eq!(out1.len(), 1);
@@ -393,7 +425,7 @@ fn move_backpressure_latest_wins_and_recomputes_coords_and_version_on_flush() {
 
     // Three more Moves while in-flight: 0 outbound; only latest wins.
     for (mx, my) in [(30.0, 30.0), (60.0, 40.0), (75.0, 50.0)] {
-        let said = rig.commands.activate_pointer_move(
+        let said = rig.pointer_move(
             &canvas,
             &CommandId::new("ptr"),
             (mx, my),
@@ -401,11 +433,7 @@ fn move_backpressure_latest_wins_and_recomputes_coords_and_version_on_flush() {
             PointerButton::Secondary,
             KeyModifiers { shift: true, ..KeyModifiers::NONE },
             &tree_v1,
-            &rig.drafts,
             at(10),
-            &mut rig.ids,
-            &mut rig.state,
-            &mut rig.ledger,
         );
         assert!(said.is_empty());
     }
@@ -442,35 +470,9 @@ fn drop_pending_move_clears_both_pending_and_ready_so_up_and_cancel_never_flush_
     let rendered = rendered_with(vec![(canvas.clone(), rect)]);
 
     // Move #1 in-flight, Move #2 pending, Move #1 completes -> key is in BOTH pending_streams and ready_streams.
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (10.0, 10.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(0),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(0));
     let m1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (20.0, 20.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(5),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (20.0, 20.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(5));
     rig.complete(&m1, 1, at(10));
     assert!(rig.commands.ready_streams.contains(&(rig.surface.clone(), canvas.clone(), StreamKind::Move)));
 
@@ -498,35 +500,9 @@ fn drop_pending_move_clears_both_pending_and_ready_so_up_and_cancel_never_flush_
     assert!(rig.commands.take_outbound().is_empty());
 
     // Same invariant for queue_cancel (modal-trap cancel).
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (30.0, 30.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(20),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (30.0, 30.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(20));
     let m2 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (40.0, 40.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(25),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (40.0, 40.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(25));
     rig.complete(&m2, 1, at(30));
 
     let cancel_payload = PointerEventPayload::new(PointerPhase::Cancel, PointerButton::Primary, 0.4, 0.4, 40.0, 40.0, 100.0, 100.0, KeyModifiers::NONE, 0.0, 0.0, false, None).unwrap();
@@ -771,34 +747,8 @@ fn repeat_instances_have_distinct_stream_keys_and_do_not_throttle_each_other() {
     let row2 = NodeId::new(format!("{}tile", Instance::scope_prefix("rows", "item-0002", false)));
     let rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
 
-    rig.commands.activate_pointer_move(
-        &row1,
-        &CommandId::new("ptr"),
-        (10.0, 10.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(0),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
-    rig.commands.activate_pointer_move(
-        &row2,
-        &CommandId::new("ptr"),
-        (20.0, 20.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(5),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&row1, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(0));
+    rig.pointer_move(&row2, &CommandId::new("ptr"), (20.0, 20.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(5));
     let out = rig.commands.take_outbound();
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].source, nid("tile"));
@@ -854,35 +804,9 @@ fn stream_timeout_500ms_unblocks_pending_while_expire_retains_on_invocation_time
     let rendered = rendered_with(vec![(canvas.clone(), rect)]);
 
     // Mint Move #1 at t=0, queue Move #2 at t=100.
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (10.0, 10.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(0),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(0));
     let m1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(
-        &canvas,
-        &CommandId::new("ptr"),
-        (80.0, 80.0),
-        rect,
-        PointerButton::Primary,
-        KeyModifiers::NONE,
-        &tree,
-        &rig.drafts,
-        at(100),
-        &mut rig.ids,
-        &mut rig.state,
-        &mut rig.ledger,
-    );
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (80.0, 80.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(100));
 
     assert_eq!(rig.commands.next_deadline(), Some(at(500)));
     assert!(rig.commands.tick(at(499), &mut rig.state, &mut rig.ledger).is_empty());
@@ -934,9 +858,9 @@ fn denied_failed_malformed_on_pointer_wheel_emit_diag_node_and_write_no_marks_wh
     assert_eq!(rig.commands.view(&rig.surface).get(&canvas).mark, None);
 
     // 2. Failed on PointerMove -> ActivationRefused naming canvas, NO mark, AND unblocks pending Move.
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(20), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(20));
     let inv_m1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (90.0, 90.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(25), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (90.0, 90.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(25));
     let failed = CommandResult::failed(&inv_m1, Seq::new(1).unwrap(), "boom");
     let ans = rig.deliver(&rig.result_change(failed), at(30));
     assert_eq!(ans.diagnostics.len(), 1);
@@ -1021,9 +945,9 @@ fn forget_clears_pending_streams_ready_streams_and_queued_cancels() {
     let rendered = rendered_with(vec![(canvas.clone(), rect)]);
 
     // Create in-flight + pending Move, ready Wheel, and a QueuedCancel.
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(0), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(0));
     let _m1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (20.0, 20.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(5), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (20.0, 20.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(5));
 
     rig.commands.activate_wheel(&canvas, &CommandId::new("whl"), (10.0, 10.0), rect, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE, &tree, &rig.drafts, at(6), &mut rig.ids, &mut rig.state, &mut rig.ledger);
     let w1 = rig.commands.take_outbound().pop().unwrap();
@@ -1112,9 +1036,9 @@ fn flush_pending_drops_stale_stream_when_node_removed_or_command_rebound() {
     let rect = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
     let rendered = rendered_with(vec![(canvas.clone(), rect)]);
 
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(0), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (10.0, 10.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(0));
     let m1 = rig.commands.take_outbound().pop().unwrap();
-    rig.commands.activate_pointer_move(&canvas, &CommandId::new("ptr"), (40.0, 40.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, &rig.drafts, at(5), &mut rig.ids, &mut rig.state, &mut rig.ledger);
+    rig.pointer_move(&canvas, &CommandId::new("ptr"), (40.0, 40.0), rect, PointerButton::Primary, KeyModifiers::NONE, &tree, at(5));
     rig.complete(&m1, 1, at(10));
 
     // Republish v2 where `canvas` binds a different pointer command (`ptr2`).

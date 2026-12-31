@@ -1839,6 +1839,7 @@ mod tests {
                     id: NodeId::new("root"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: build::style(),
                 paint: Paint::default(),
@@ -1849,6 +1850,7 @@ mod tests {
                             id: NodeId::new("sl"),
                             visible: build::lit_bool(true),
                             a11y_label: None,
+                            hit_mode: thing_contract::HitMode::Auto,
                         },
                         value: build::lit_number(0.0),
                         min: 0.0,
@@ -1861,6 +1863,7 @@ mod tests {
                             id: NodeId::new("go"),
                             visible: build::lit_bool(true),
                             a11y_label: None,
+                            hit_mode: thing_contract::HitMode::Auto,
                         },
                         content: vec![build::text("go-label", "Go")],
                         on_activate: build::command("run"),
@@ -2561,6 +2564,7 @@ mod tests {
                     id: NodeId::new("canvas"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: thing_contract::BoxStyle {
                     size: thing_contract::Size2 {

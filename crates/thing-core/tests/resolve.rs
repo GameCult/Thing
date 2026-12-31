@@ -1519,5 +1519,82 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
     assert!(res.tree.is_some());
 }
 
+#[test]
+fn modal_overlay_with_hit_mode_ignore_is_refused_while_non_modal_and_drop_target_are_allowed() {
+    let make_overlay = |id: &str, modal: bool, hit_mode: HitMode| {
+        Node::Overlay(OverlayNode {
+            common: NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None, hit_mode },
+            anchor: Anchor::Viewport,
+            modal,
+            dismiss: command("dismiss"),
+            children: vec![],
+        })
+    };
+
+    // Modal + HitMode::Ignore -> Code::InvalidInteraction.
+    let bad = surface(boxed("root", vec![make_overlay("ov", true, HitMode::Ignore)]), &["dismiss"]);
+    let res = run(&bad, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics.len(), 1, "{:?}", res.diagnostics);
+    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
+    assert_eq!(res.diagnostics[0].node.as_ref().map(NodeId::as_str), Some("ov"));
+
+    // Non-modal Ignore, modal Auto, and modal DropTarget are all allowed.
+    for (label, modal, hit_mode) in [
+        ("non-modal-ignore", false, HitMode::Ignore),
+        ("modal-auto", true, HitMode::Auto),
+        ("modal-drop-target", true, HitMode::DropTarget),
+    ] {
+        let ok = surface(boxed("root", vec![make_overlay("ov", modal, hit_mode)]), &["dismiss"]);
+        let res = run(&ok, &MemState::new());
+        assert!(res.diagnostics.is_empty(), "{label}: {:?}", res.diagnostics);
+        assert!(res.tree.is_some(), "{label}");
+    }
+}
+
+#[test]
+fn use_inherits_hit_mode_onto_body_root_and_refuses_non_auto_body_root() {
+    // Valid body: root has HitMode::Auto, non-root child may set HitMode::Ignore / DropTarget.
+    let mut child = text("label", "hi");
+    if let Node::Text(t) = &mut child {
+        t.common.hit_mode = HitMode::Ignore;
+    }
+    let good_comp = composition("card", &[], boxed("body-root", vec![child]));
+
+    // Nested Use propagates hit_mode through outer Use -> inner Use -> body root.
+    let wrapper_comp = composition("wrap", &[], use_of("inner", "card", vec![]));
+    let state = state_with(&[good_comp, wrapper_comp]);
+
+    for mode in [HitMode::Auto, HitMode::Ignore, HitMode::DropTarget] {
+        let mut u = use_of("u", "wrap", vec![]);
+        if let Node::Use(un) = &mut u {
+            un.common.hit_mode = mode;
+        }
+        let doc = surface(boxed("root", vec![u]), &[]);
+        let res = run(&doc, &state);
+        assert!(res.diagnostics.is_empty(), "mode={mode:?}: {:?}", res.diagnostics);
+        let root = &res.tree.as_ref().expect("resolved").document().root;
+        let Node::Box(root_box) = root else { panic!("root box") };
+        let Node::Box(expanded) = &root_box.children[0] else { panic!("expanded box") };
+        assert_eq!(expanded.common.id.as_str(), "u");
+        assert_eq!(expanded.common.hit_mode, mode, "Use hit_mode must propagate to expanded body root");
+        let Node::Text(inner_child) = &expanded.children[0] else { panic!("inner child") };
+        assert_eq!(inner_child.common.hit_mode, HitMode::Ignore, "non-root child preserves its own hit_mode");
+    }
+
+    // Body root with HitMode::Ignore or HitMode::DropTarget -> refused as CompositionInvalid.
+    for bad_mode in [HitMode::Ignore, HitMode::DropTarget] {
+        let mut body = boxed("body-root", vec![]);
+        if let Node::Box(b) = &mut body {
+            b.common.hit_mode = bad_mode;
+        }
+        let bad_comp = composition("bad", &[], body);
+        let doc = surface(boxed("root", vec![use_of("u", "bad", vec![])]), &[]);
+        let res = run(&doc, &state_with(&[bad_comp]));
+        only(&res, Code::CompositionInvalid, Some("u"), "hit_mode");
+    }
+}
+
+
 
 

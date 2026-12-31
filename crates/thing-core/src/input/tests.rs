@@ -352,14 +352,26 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
     for mode in MODES {
         for (document, state) in &documents {
             let rig = Rig::new(state.clone(), document, mode);
+            let index = index_of(&rig);
+            let mut checked_claimed = 0usize;
             for placed in &rig.rendered.placed {
                 let Some(seen) = placed.visible.filter(|r| r.w >= 1.0 && r.h >= 1.0) else { continue };
                 let at = inside(seen);
-                let hit = hit_node(&rig, at).expect("something is there");
-                let reached = rig.rendered.placed.iter().find(|p| p.id.as_str() == hit).unwrap();
-                let within = reached.visible.is_some_and(|r| at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h);
-                assert!(within, "{mode:?} {}: {hit} reached at {at:?} is not drawn there", document.label.as_str());
+                let hit = hit_node(&rig, at);
+                let over = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, device_k(&rig), at, None).0;
+                assert_eq!(hit.is_some(), over, "{mode:?} {}: hit_node and pointer_hit.over_surface disagree at {at:?}", document.label.as_str());
+                if let Some(hit) = hit {
+                    checked_claimed += 1;
+                    let reached = rig.rendered.placed.iter().find(|p| p.id.as_str() == hit).unwrap();
+                    let within = reached.visible.is_some_and(|r| at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h);
+                    assert!(within, "{mode:?} {}: {hit} reached at {at:?} is not drawn there", document.label.as_str());
+                } else {
+                    // Only unpainted transparent non-scrollable containers/text pass through.
+                    let is_transparent_box = matches!(index.get(&placed.id), Some(Node::Box(b)) if b.paint.background.is_none() && b.paint.border.is_none() && b.on_pointer.is_none() && b.on_wheel.is_none());
+                    assert!(is_transparent_box, "{mode:?} {}: non-transparent node {} was not hit at {at:?}", document.label.as_str(), placed.id.as_str());
+                }
             }
+            assert!(checked_claimed > 0, "{mode:?} {}: expected at least one claimed hit", document.label.as_str());
         }
     }
 }
@@ -385,7 +397,7 @@ fn a_node_outside_its_clip_is_not_hit_where_its_rect_reaches_past_the_clip() {
 /// Rows of odd widths and heights, so edges fall between whole logical px at a fractional scale.
 fn seam_surface() -> SurfaceDocument {
     let row = |id: &str, h: f64, widths: &[f64]| {
-        let mut row = column(id, None, Overflow::Visible, widths.iter().enumerate().map(|(i, w)| fixed(&format!("{id}-{i}"), *w, h)).collect());
+        let mut row = column(id, None, Overflow::Visible, widths.iter().enumerate().map(|(i, w)| painted(&format!("{id}-{i}"), *w, h)).collect());
         if let Node::Box(b) = &mut row {
             b.style.direction = Direction::Row;
             b.style.size = size2(Dimension::Percent(Scalar { value: 100.0 }), px(h));
@@ -1452,4 +1464,70 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
         &nid("outer"),
         None,
     ));
+}
+
+#[test]
+fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defense_in_depth() {
+    // 1. Open SessionOverlay covering a DropTarget Box underneath:
+    //    - with session Some(_): returns (true, None) over dropdown (never a drop target!), (false, None) over empty space;
+    //    - with session None (ghost overlay before redraw): sees through to underlying DropTarget!
+    let sel = Node::Select(SelectNode {
+        common: common("pick"),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![
+                SelectOption { value: "a".into(), label: "Alpha".into() },
+                SelectOption { value: "b".into(), label: "Beta".into() },
+            ],
+        }),
+        value: record_bind(path(&["Choice"]), None),
+        on_change: command("choose"),
+    });
+    let mut drop_box = painted("under-drop", 160.0, 80.0);
+    if let Node::Box(b) = &mut drop_box {
+        b.common.hit_mode = HitMode::DropTarget;
+    }
+    let d = surface(column("root", None, Overflow::Visible, vec![sel, drop_box]), vec![decl("choose", &[])]);
+    let mut rig = Rig::new(Port::new(), &d, MODES[0]);
+    let session = super::SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())]);
+    let (ov, texts) = session.build_overlay();
+    rig.tree = rig.tree.with_overlay(ov, texts).expect("splice session overlay");
+    rig.input.open_session(session.clone());
+    rig.draw();
+
+    let row1 = rig.rect("pick/session/4");
+    let under = rig.rect("under-drop");
+    // Pick a point inside both session row 1 and under-drop below the Select control.
+    let row_pt = (under.x + 4.0, under.y + 2.0);
+    assert!(
+        row_pt.0 >= row1.x && row_pt.0 < row1.x + row1.w && row_pt.1 >= row1.y && row_pt.1 < row1.y + row1.h,
+        "point {row_pt:?} must be inside session row 1 {row1:?}"
+    );
+    let empty_pt = (350.0, 280.0);
+
+    // Open session: dropdown reports (true, None) and never leaks under-drop!
+    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, row_pt, Some(&session)), (true, None));
+    assert_eq!(super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, empty_pt, Some(&session)), (false, None));
+
+    // Ghost session (session = None before redraw): ignores ghost overlay and hits under-drop!
+    let (over_ghost, target_ghost) = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, row_pt, None);
+    assert!(over_ghost);
+    assert_eq!(target_ghost.expect("under-drop visible when session closed").node(), &nid("under-drop"));
+
+    // 2. modal_floor skips Overlay { modal: true, hit_mode: Ignore } (defense-in-depth).
+    let mut modal_ign = overlay("modal-ign", true, vec![]);
+    if let Node::Overlay(o) = &mut modal_ign {
+        o.common.hit_mode = HitMode::Ignore;
+    }
+    let mut idx = HashMap::new();
+    let laid = LaidTree {
+        nodes: vec![
+            crate::layout::LaidNode { id: nid("root"), parent: None, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, content: None, clip: None, max_scroll: None, control: None },
+            crate::layout::LaidNode { id: nid("modal-ign"), parent: None, rect: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, content: None, clip: None, max_scroll: None, control: None },
+        ],
+        diagnostics: vec![],
+    };
+    let root_node = fixed("root", 100.0, 100.0);
+    idx.insert(&laid.nodes[0].id, &root_node);
+    idx.insert(&laid.nodes[1].id, &modal_ign);
+    assert_eq!(super::hit::modal_floor(&laid, &idx), 0, "modal Overlay with HitMode::Ignore must not establish modal_floor");
 }

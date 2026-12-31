@@ -1804,6 +1804,7 @@ impl AnsuzHost {
                     wants_pointer_handler: false,
                     wants_keyboard: false,
                     cursor_shape: CursorShape::Pointer,
+                    over_surface: true,
                 };
             }
             if rect_contains(m_rect, pos) {
@@ -2918,6 +2919,7 @@ mod tests {
                     id: NodeId::new("lbl"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 content: TextSource::Bound(Bind {
                     source: StateSource::Record(StateRef {
@@ -2942,6 +2944,7 @@ mod tests {
                 id: NodeId::new("go"),
                 visible: build::lit_bool(true),
                 a11y_label: None,
+                hit_mode: thing_contract::HitMode::Auto,
             },
             content: vec![build::text("go-label", title)],
             on_activate: build::command("run"),
@@ -2964,6 +2967,7 @@ mod tests {
                     id: NodeId::new("root"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: build::style(),
                 paint: Paint::default(),
@@ -3269,6 +3273,7 @@ mod tests {
                     id: NodeId::new("root"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: build::style(),
                 paint: Paint::default(),
@@ -3279,6 +3284,7 @@ mod tests {
                             id: NodeId::new("ti"),
                             visible: build::lit_bool(true),
                             a11y_label: None,
+                            hit_mode: thing_contract::HitMode::Auto,
                         },
                         multiline: false,
                         input_kind: InputKind::Text,
@@ -3291,6 +3297,7 @@ mod tests {
                             id: NodeId::new("go"),
                             visible: build::lit_bool(true),
                             a11y_label: None,
+                            hit_mode: thing_contract::HitMode::Auto,
                         },
                         content: vec![build::text("gl", "Go")],
                         on_activate: build::command("run"),
@@ -3973,6 +3980,7 @@ mod tests {
                             id: NodeId::new("root"),
                             visible: build::lit_bool(true),
                             a11y_label: None,
+                            hit_mode: thing_contract::HitMode::Auto,
                         },
                         style: thing_contract::BoxStyle {
                             overflow: thing_contract::Overflow::Scroll,
@@ -3985,6 +3993,7 @@ mod tests {
                                 id: NodeId::new("ti"),
                                 visible: build::lit_bool(true),
                                 a11y_label: None,
+                                hit_mode: thing_contract::HitMode::Auto,
                             },
                             multiline: false,
                             input_kind: InputKind::Text,
@@ -4201,6 +4210,7 @@ mod tests {
                     id: NodeId::new("canvas"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: thing_contract::BoxStyle {
                     margin: thing_contract::Edges {
@@ -4576,6 +4586,7 @@ mod tests {
                     id: NodeId::new("canvas"),
                     visible: build::lit_bool(true),
                     a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
                 },
                 style: thing_contract::BoxStyle {
                     margin: thing_contract::Edges {
@@ -4603,6 +4614,7 @@ mod tests {
                         id: NodeId::new("inner_btn"),
                         visible: build::lit_bool(true),
                         a11y_label: None,
+                        hit_mode: thing_contract::HitMode::Auto,
                     },
                     content: vec![build::text("btn_lbl", "Click")],
                     on_activate: build::command("btn_cmd"),

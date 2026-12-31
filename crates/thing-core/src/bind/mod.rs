@@ -12,6 +12,7 @@ mod scope;
 mod walk;
 
 pub use scope::Located;
+pub(crate) use walk::common;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

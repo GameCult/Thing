@@ -4,12 +4,12 @@
 //! post-`draw()` `flush_pending` (including `LayoutError::Frame` / `LayoutError::OutOfRange`).
 
 use thing_contract::{
-    Anchor, Bind, BoolSource, ButtonNode, CapturedInput, CharKey, ColorRef, CommandDecl, CommandId,
-    CommandInvocation, CommandResult, ContentAlign, DatabaseEntry, Direction, FunctionKey,
-    InputKind, InputValue, ItemAlign, KeyModifiers, LiteralOptions, Node, NodeCommon, OptionList,
-    Overflow, OverlayNode, PathLineTo, PathMoveTo, PathNode, PathOp, PointerEventPayload,
-    PointerPhase, ProviderId, RecordKey, SchemaId, SelectNode, SelectOption, Seq, ShortcutDecl,
-    ShortcutKey, SliderNode, StateRef, StateSource, SurfaceDocument, TextInputNode, TextValue,
+    Anchor, Bind, BoolSource, ButtonNode, CapturedInput, CharKey, CollectionSource, ColorRef, CommandDecl, CommandId,
+    CommandInvocation, CommandResult, ContentAlign, DatabaseEntry, Dimension, Direction, Edges, FunctionKey, HitMode,
+    ImageFit, ImageNode, InputKind, InputValue, ItemAlign, KeyModifiers, LiteralOptions, Node, NodeCommon,
+    OptionList, Overflow, OverlayNode, PathLineTo, PathMoveTo, PathNode, PathOp, PointerEventPayload,
+    PointerPhase, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, SchemaId, SelectNode, SelectOption, Seq,
+    ShortcutDecl, ShortcutKey, SliderNode, StateRef, StateSource, SurfaceDocument, TextInputNode, TextValue,
     ThemeToken, Version, WheelEventPayload, wire,
 };
 use thing_core::command::{Activation, ActivationKind};
@@ -1285,6 +1285,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
+            over_surface: true,
         },
         "transparent Box with on_pointer"
     );
@@ -1296,6 +1297,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         },
         "transparent Box with on_wheel"
     );
@@ -1307,6 +1309,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         },
         "plain Overflow::Scroll must have wants_wheel == false"
     );
@@ -1318,6 +1321,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
+            over_surface: true,
         },
         "transparent Path with on_pointer"
     );
@@ -1329,6 +1333,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         },
         "transparent Path with on_wheel"
     );
@@ -1349,6 +1354,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Text,
+            over_surface: true,
         },
         "TextInput inside on_pointer Box keeps Text cursor"
     );
@@ -1360,6 +1366,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         },
         "disabled Button inside on_pointer Box keeps Default cursor"
     );
@@ -1371,6 +1378,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
+            over_surface: true,
         },
         "on_pointer Box inside disabled Button gives Pointer cursor"
     );
@@ -1385,6 +1393,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
+            over_surface: false,
         },
         "active Press::Pointer over empty background"
     );
@@ -1401,6 +1410,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: false,
             wants_keyboard: true,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         },
         "modal floor blocks background wants_wheel/wants_pointer_handler"
     );
@@ -1428,6 +1438,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer_handler: false,
             wants_keyboard: true,
             cursor_shape: CursorShape::Default,
+            over_surface: false,
         },
         "document.shortcuts sets wants_keyboard = true"
     );
@@ -1617,3 +1628,616 @@ fn focused_text_input_empty_selection_swallows_ctrl_c_and_ctrl_x_over_shortcuts(
     assert!(out.outbound.is_empty(), "focused TextInput must swallow Ctrl+C/Ctrl+X even with empty selection");
     assert_eq!(out.clipboard, None);
 }
+
+// =================================================================================================
+// DnD Cut 2 integration tests: HitMode pass-through, over_surface, PointerHitTarget, reconcile,
+// post-draw flush_pending recomputation, and SessionOverlay consistency.
+// =================================================================================================
+
+fn set_hit_mode(node: &mut Node, mode: HitMode) {
+    match node {
+        Node::Box(n) => n.common.hit_mode = mode,
+        Node::Text(n) => n.common.hit_mode = mode,
+        Node::Image(n) => n.common.hit_mode = mode,
+        Node::Button(n) => n.common.hit_mode = mode,
+        Node::Toggle(n) => n.common.hit_mode = mode,
+        Node::Slider(n) => n.common.hit_mode = mode,
+        Node::TextInput(n) => n.common.hit_mode = mode,
+        Node::Select(n) => n.common.hit_mode = mode,
+        Node::Repeat(n) => n.common.hit_mode = mode,
+        Node::Overlay(n) => n.common.hit_mode = mode,
+        Node::Plot(n) => n.common.hit_mode = mode,
+        Node::Embed(n) => n.common.hit_mode = mode,
+        Node::Use(n) => n.common.hit_mode = mode,
+        Node::Path(n) => n.common.hit_mode = mode,
+        Node::Slot(_) => {}
+    }
+}
+
+fn abs_box(
+    id: &str,
+    left: f64,
+    top: f64,
+    w: f64,
+    h: f64,
+    bg: Option<&str>,
+    hit_mode: HitMode,
+    on_pointer: Option<&str>,
+    children: Vec<Node>,
+) -> Node {
+    let mut node = sized_box(id, w, h, bg, Overflow::Visible, on_pointer, None, children);
+    if let Node::Box(b) = &mut node {
+        b.common.hit_mode = hit_mode;
+        b.style.position = Position::Absolute;
+        b.style.inset = Edges {
+            top: px(top),
+            left: px(left),
+            right: Dimension::Auto,
+            bottom: Dimension::Auto,
+        };
+    }
+    node
+}
+
+fn put_record_item(state: &mut MemState, schema: &str, key: &str) {
+    state.put_value(
+        Address {
+            provider: ProviderId::new(PROVIDER),
+            schema: SchemaId::new(schema),
+            key: RecordKey::new(key),
+        },
+        StateValue::Record(vec![("Id".into(), StateValue::Text(key.into()))]),
+    );
+}
+
+#[test]
+fn dnd_drag_ghost_ignore_passes_through_to_drop_target_and_3d_scene_with_matching_host_hints() {
+    // Source panel at (0, 0, 80x80) with on_pointer.
+    let source = abs_box("src", 0.0, 0.0, 80.0, 80.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+    // Equipment grid drop target at (100, 0, 100x80) with HitMode::DropTarget and NO background.
+    let equip_grid = abs_box("equip-grid", 100.0, 0.0, 100.0, 80.0, None, HitMode::DropTarget, None, vec![]);
+    // Opaque DragGhost covering BOTH equip-grid (100..200) AND empty 3D scene (200..300) with Image + Text children!
+    let ghost_img = Node::Image(ImageNode {
+        common: common("ghost-img"),
+        catalog: "icons".into(),
+        asset: "icon-sword".into(),
+        alt: lit_text("Sword"),
+        fit: ImageFit::Contain,
+    });
+    let ghost_txt = text("ghost-txt", "Sword");
+    let drag_ghost = abs_box(
+        "drag-ghost",
+        100.0,
+        0.0,
+        200.0,
+        80.0,
+        Some("thing.accent"),
+        HitMode::Ignore,
+        None,
+        vec![ghost_img, ghost_txt],
+    );
+
+    let d = doc(1, root_col(vec![source, equip_grid, drag_ghost]), vec![ptr_decl("drag")], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    // Down on src -> starts active drag press.
+    let down_out = host.frame(vec![InputEvent::PointerDown {
+        at: (20.0, 20.0),
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    assert_eq!(down_out.outbound.len(), 1);
+    let p_down = decode_ptr(&down_out.outbound[0]);
+    assert_eq!(p_down.phase(), PointerPhase::Down);
+    assert_eq!((p_down.surface_x(), p_down.surface_y()), (20.0, 20.0));
+    assert!(p_down.over_surface());
+    assert_eq!(p_down.target().unwrap().node(), &nid("src"));
+
+    // Drag under opaque DragGhost over equip-grid (130, 30):
+    // DragGhost + Image + Text are skipped; equip-grid (DropTarget) IS hit!
+    let over_equip = (130.0, 30.0);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: over_equip, modifiers: mods() }]);
+    assert_eq!(m1.outbound.len(), 1);
+    let p1 = decode_ptr(&m1.outbound[0]);
+    assert_eq!(p1.phase(), PointerPhase::Move);
+    assert_eq!((p1.surface_x(), p1.surface_y()), (130.0, 30.0));
+    assert!(p1.over_surface());
+    let t1 = p1.target().expect("must hit equip-grid through DragGhost");
+    assert_eq!(t1.node(), &nid("equip-grid"));
+    assert!(t1.items().is_empty());
+    assert_eq!((t1.local_x(), t1.local_y(), t1.width(), t1.height()), (30.0, 30.0, 100.0, 80.0));
+    assert_eq!((t1.x(), t1.y()), (0.3, 0.375));
+
+    let hints_equip = host.core.host_hints(Some(over_equip));
+    assert!(hints_equip.wants_pointer);
+    assert!(hints_equip.wants_pointer_handler);
+    assert_eq!(hints_equip.over_surface, p1.over_surface());
+
+    complete(&mut host.state, &m1.outbound[0]);
+
+    // Drag under opaque DragGhost over empty 3D scene (250, 40):
+    // over_surface == false, target == None, while HostHints.wants_pointer stays true during active drag!
+    let over_3d = (250.0, 40.0);
+    let m2 = host.frame(vec![InputEvent::PointerMove { at: over_3d, modifiers: mods() }]);
+    assert_eq!(m2.outbound.len(), 1);
+    let p2 = decode_ptr(&m2.outbound[0]);
+    assert_eq!((p2.surface_x(), p2.surface_y()), (250.0, 40.0));
+    assert!(!p2.over_surface());
+    assert_eq!(p2.target(), None);
+
+    let hints_3d = host.core.host_hints(Some(over_3d));
+    assert!(hints_3d.wants_pointer, "active drag keeps wants_pointer=true");
+    assert!(hints_3d.wants_pointer_handler);
+    assert!(!hints_3d.over_surface, "HostHints.over_surface must match PointerEventPayload.over_surface");
+    assert_eq!(hints_3d.over_surface, p2.over_surface());
+
+    // Non-finite Move & Up coordinates never panic (sanitize_surface_coords -> 0.0, over_surface=false, target=None).
+    complete(&mut host.state, &m2.outbound[0]);
+    let m_nan = host.frame(vec![InputEvent::PointerMove { at: (f32::NAN, f32::INFINITY), modifiers: mods() }]);
+    assert_eq!(m_nan.outbound.len(), 1);
+    let p_nan = decode_ptr(&m_nan.outbound[0]);
+    assert_eq!((p_nan.surface_x(), p_nan.surface_y()), (0.0, 0.0));
+    assert!(!p_nan.over_surface());
+    assert_eq!(p_nan.target(), None);
+
+    let up_out = host.frame(vec![InputEvent::PointerUp {
+        at: over_equip,
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    assert_eq!(up_out.outbound.len(), 1);
+    let p_up = decode_ptr(&up_out.outbound[0]);
+    assert_eq!(p_up.phase(), PointerPhase::Up);
+    assert!(p_up.over_surface());
+    assert_eq!(p_up.target().unwrap().node(), &nid("equip-grid"));
+}
+
+#[test]
+fn dnd_ignore_cascade_is_non_overridable_and_transparent_sibling_does_not_occlude_drop_target() {
+    let source = abs_box("src", 0.0, 0.0, 60.0, 60.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+    let equip_grid = abs_box("equip-grid", 80.0, 0.0, 100.0, 80.0, Some("thing.surface"), HitMode::DropTarget, None, vec![]);
+
+    // Transparent unpainted sibling Box(Auto) painted AFTER equip-grid covering its left half (80..130):
+    // must NOT occlude equip-grid!
+    let transparent_sibling = abs_box(
+        "transparent-overlay",
+        80.0,
+        0.0,
+        50.0,
+        80.0,
+        None,
+        HitMode::Auto,
+        None,
+        vec![text("unselectable-lbl", "HUD")],
+    );
+
+    // HitMode::Ignore container painted AFTER equip-grid covering its right half (130..180)
+    // containing children with HitMode::Auto, HitMode::DropTarget, and an enabled Button!
+    // Cascade is non-overridable -> ALL children stay ignored, so hits pass through to equip-grid!
+    let mut inner_drop = sized_box("ignored-child-drop", 50.0, 40.0, Some("thing.accent"), Overflow::Visible, Some("drag"), None, vec![]);
+    set_hit_mode(&mut inner_drop, HitMode::DropTarget);
+    let mut inner_btn = btn("ignored-child-btn", "click", true);
+    set_hit_mode(&mut inner_btn, HitMode::Auto);
+    let ignored_container = abs_box(
+        "ignored-parent",
+        130.0,
+        0.0,
+        50.0,
+        80.0,
+        Some("thing.accent"),
+        HitMode::Ignore,
+        None,
+        vec![inner_drop, inner_btn],
+    );
+
+    let d = doc(
+        1,
+        root_col(vec![source, equip_grid, transparent_sibling, ignored_container]),
+        vec![ptr_decl("drag"), cmd_decl("click", None)],
+        vec![],
+    );
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    // Clicking inside ignored-parent must NOT click inner_btn or start drag on inner_drop.
+    let click_ignored = host.frame(vec![
+        InputEvent::PointerDown { at: (150.0, 20.0), button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: (150.0, 20.0), button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert!(click_ignored.outbound.is_empty(), "children inside HitMode::Ignore must not receive pointer clicks");
+
+    // Drag from src over transparent sibling (100, 30) -> sees right through to equip-grid!
+    host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
+    let m_trans = host.frame(vec![InputEvent::PointerMove { at: (100.0, 30.0), modifiers: mods() }]);
+    let p_trans = decode_ptr(&m_trans.outbound[0]);
+    assert!(p_trans.over_surface());
+    assert_eq!(p_trans.target().unwrap().node(), &nid("equip-grid"));
+    complete(&mut host.state, &m_trans.outbound[0]);
+
+    // Drag over ignored-parent (150, 20) -> non-overridable Ignore cascade passes right through to equip-grid!
+    let m_ign = host.frame(vec![InputEvent::PointerMove { at: (150.0, 20.0), modifiers: mods() }]);
+    let p_ign = decode_ptr(&m_ign.outbound[0]);
+    assert!(p_ign.over_surface());
+    assert_eq!(p_ign.target().unwrap().node(), &nid("equip-grid"));
+}
+
+#[test]
+fn dnd_passive_drop_target_never_steals_down_yet_reports_target_on_cross_panel_move_and_up() {
+    let source = abs_box("src", 0.0, 0.0, 80.0, 80.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+    // Passive Trash drop zone: NO on_pointer, NO background, HitMode::DropTarget.
+    let trash = abs_box("trash", 120.0, 0.0, 80.0, 80.0, None, HitMode::DropTarget, None, vec![]);
+
+    let d = doc(1, root_col(vec![source, trash]), vec![ptr_decl("drag")], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    let trash_pt = (150.0, 40.0);
+    assert!(!host.core.would_start_pointer_press(trash_pt, PointerButton::Primary));
+    assert_eq!(
+        host.core.host_hints(Some(trash_pt)),
+        HostHints {
+            wants_pointer: true,
+            wants_wheel: false,
+            wants_pointer_handler: false,
+            wants_keyboard: false,
+            cursor_shape: CursorShape::Default,
+            over_surface: true,
+        }
+    );
+
+    // Pressing directly on passive DropTarget does NOT steal Down or start Press::Pointer.
+    let down_trash = host.frame(vec![InputEvent::PointerDown {
+        at: trash_pt,
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    assert!(down_trash.outbound.is_empty());
+    assert!(!host.core.has_active_pointer_press());
+    assert!(!host.core.has_active_press());
+
+    // Dragging from src onto trash reports target=Some("trash") on Move AND Up!
+    host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
+    let mv_trash = host.frame(vec![InputEvent::PointerMove { at: trash_pt, modifiers: mods() }]);
+    let p_mv = decode_ptr(&mv_trash.outbound[0]);
+    assert!(p_mv.over_surface());
+    let t_mv = p_mv.target().expect("trash hit on Move");
+    assert_eq!(t_mv.node(), &nid("trash"));
+    assert_eq!((t_mv.local_x(), t_mv.local_y()), (30.0, 40.0));
+
+    let up_trash = host.frame(vec![InputEvent::PointerUp {
+        at: trash_pt,
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    let p_up = decode_ptr(&up_trash.outbound[0]);
+    assert_eq!(p_up.phase(), PointerPhase::Up);
+    assert!(p_up.over_surface());
+    assert_eq!(p_up.target().unwrap().node(), &nid("trash"));
+}
+
+#[test]
+fn dnd_full_aetheria_cross_panel_flow_repeat_items_disabled_button_fallthrough_and_cancel() {
+    // Cargo Repeat at (0, 0): 1 item ("sword"), 80x40 slot with on_pointer.
+    let cargo_repeat = Node::Repeat(RepeatNode {
+        common: common("cargo"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.cargo.v1"),
+            key_prefix: "".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(sized_box(
+            "cargo-slot",
+            80.0,
+            40.0,
+            Some("thing.surface"),
+            Overflow::Visible,
+            Some("drag"),
+            None,
+            vec![],
+        )),
+    });
+    let cargo_panel = abs_box("cargo-panel", 0.0, 0.0, 80.0, 80.0, None, HitMode::Auto, None, vec![cargo_repeat]);
+
+    // Equipment grid DropTarget at (100, 0, 100x80).
+    let equip_grid = abs_box("equip-grid", 100.0, 0.0, 100.0, 80.0, Some("thing.surface"), HitMode::DropTarget, None, vec![]);
+
+    // ActionBar Repeat at (0, 100): items ["slot_1", "slot_2", "slot_3"], each an enabled Button of width 60, height 30.
+    let mut action_btn = btn("action-slot", "use_action", true);
+    if let Node::Button(b) = &mut action_btn {
+        b.content = vec![sized_box("action-slot-body", 60.0, 30.0, None, Overflow::Visible, None, None, vec![])];
+    }
+    let action_repeat = Node::Repeat(RepeatNode {
+        common: common("actionbar"),
+        collection: CollectionSource::Records(RecordsSource {
+            provider: Some(ProviderId::new(PROVIDER)),
+            schema: SchemaId::new("gamecult.thing.test.action.v1"),
+            key_prefix: "".into(),
+        }),
+        key_member: path(&["Id"]),
+        template: std::boxed::Box::new(action_btn),
+    });
+    let mut action_panel = abs_box("action-panel", 0.0, 100.0, 240.0, 40.0, None, HitMode::Auto, None, vec![action_repeat]);
+    if let Node::Box(b) = &mut action_panel {
+        b.style.direction = Direction::Row;
+    }
+
+    // DropTarget Box at (100, 160, 160x60) holding:
+    //  - disabled Button (HitMode::Auto) -> must fall through to enclosing "drop-wrap"!
+    //  - disabled Button (HitMode::DropTarget) -> explicitly claims target itself!
+    let mut dis_auto = btn("dis-auto", "use_action", false);
+    if let Node::Button(b) = &mut dis_auto {
+        b.content = vec![sized_box("dis-auto-body", 70.0, 40.0, None, Overflow::Visible, None, None, vec![])];
+    }
+    let mut dis_drop = btn("dis-drop", "use_action", false);
+    if let Node::Button(b) = &mut dis_drop {
+        b.common.hit_mode = HitMode::DropTarget;
+        b.content = vec![sized_box("dis-drop-body", 70.0, 40.0, None, Overflow::Visible, None, None, vec![])];
+    }
+    let mut drop_wrap = abs_box(
+        "drop-wrap",
+        100.0,
+        160.0,
+        160.0,
+        60.0,
+        Some("thing.surface"),
+        HitMode::DropTarget,
+        None,
+        vec![dis_auto, dis_drop],
+    );
+    if let Node::Box(b) = &mut drop_wrap {
+        b.style.direction = Direction::Row;
+    }
+
+    let d = doc(
+        1,
+        root_col(vec![cargo_panel, equip_grid, action_panel, drop_wrap]),
+        vec![ptr_decl("drag"), cmd_decl("use_action", None)],
+        vec![],
+    );
+
+    let mut host = Host::new(&d, MODES[0]);
+    put_record_item(&mut host.state, "gamecult.thing.test.cargo.v1", "sword");
+    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_1");
+    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_2");
+    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_3");
+    let f0 = host.frame(vec![]);
+
+    // Locate actionbar buttons and disabled buttons from rendered FillRects (Button draws FillRect).
+    let rects = host.fill_rects(&f0);
+    // Find the 3 actionbar button rects (y near 100), sorted left-to-right.
+    let mut action_rects: Vec<Rect> = rects.iter().copied().filter(|r| (r.y - 100.0).abs() < 2.0).collect();
+    action_rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(action_rects.len(), 3, "expected 3 actionbar buttons, got {action_rects:?}");
+    let slot3_pt = mid(action_rects[2]);
+
+    let mut dis_rects: Vec<Rect> = rects.iter().copied().filter(|r| (r.y - 160.0).abs() < 2.0 && r.w < 100.0).collect();
+    dis_rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(dis_rects.len(), 2, "expected 2 disabled buttons inside drop-wrap, got {dis_rects:?}");
+    let dis_auto_pt = mid(dis_rects[0]);
+    let dis_drop_pt = mid(dis_rects[1]);
+
+    // 1. PointerDown on Cargo slot "sword" at (20, 20).
+    let down = host.frame(vec![InputEvent::PointerDown {
+        at: (20.0, 20.0),
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    assert_eq!(down.outbound.len(), 1);
+    assert_eq!(down.outbound[0].source, nid("cargo-slot"));
+    assert_eq!(down.outbound[0].items, vec!["sword"]);
+    let p_down = decode_ptr(&down.outbound[0]);
+    assert!(p_down.over_surface());
+    assert_eq!(p_down.target().unwrap().node(), &nid("cargo-slot"));
+    assert_eq!(p_down.target().unwrap().items(), &["sword".to_string()]);
+
+    // 2. Move over Equipment grid at (125, 40) -> local=(25, 40) relative to equip-grid.
+    let m_eq = host.frame(vec![InputEvent::PointerMove { at: (125.0, 40.0), modifiers: mods() }]);
+    let p_eq = decode_ptr(&m_eq.outbound[0]);
+    assert!(p_eq.over_surface());
+    let t_eq = p_eq.target().expect("equip-grid");
+    assert_eq!(t_eq.node(), &nid("equip-grid"));
+    assert!(t_eq.items().is_empty());
+    assert_eq!((t_eq.local_x(), t_eq.local_y(), t_eq.width(), t_eq.height()), (25.0, 40.0, 100.0, 80.0));
+    complete(&mut host.state, &m_eq.outbound[0]);
+
+    // 3. Move over ActionBar slot_3 Button inside Repeat -> target.node == "action-slot", target.items == ["slot_3"].
+    let m_act = host.frame(vec![InputEvent::PointerMove { at: slot3_pt, modifiers: mods() }]);
+    let p_act = decode_ptr(&m_act.outbound[0]);
+    assert!(p_act.over_surface());
+    let t_act = p_act.target().expect("action-slot");
+    assert_eq!(t_act.node(), &nid("action-slot"));
+    assert_eq!(t_act.items(), &["slot_3".to_string()]);
+    complete(&mut host.state, &m_act.outbound[0]);
+
+    // 4a. Move over disabled Button (HitMode::Auto) inside drop-wrap -> falls through to "drop-wrap"!
+    let m_dis_auto = host.frame(vec![InputEvent::PointerMove { at: dis_auto_pt, modifiers: mods() }]);
+    let p_dis_auto = decode_ptr(&m_dis_auto.outbound[0]);
+    assert!(p_dis_auto.over_surface());
+    assert_eq!(p_dis_auto.target().expect("enclosing drop-wrap").node(), &nid("drop-wrap"));
+    complete(&mut host.state, &m_dis_auto.outbound[0]);
+
+    // 4b. Move over disabled Button (HitMode::DropTarget) -> reports "dis-drop" itself!
+    let m_dis_drop = host.frame(vec![InputEvent::PointerMove { at: dis_drop_pt, modifiers: mods() }]);
+    let p_dis_drop = decode_ptr(&m_dis_drop.outbound[0]);
+    assert!(p_dis_drop.over_surface());
+    assert_eq!(p_dis_drop.target().expect("dis-drop button").node(), &nid("dis-drop"));
+    complete(&mut host.state, &m_dis_drop.outbound[0]);
+
+    // 5. Move over empty 3D scene at (350, 280) -> over_surface=false, target=None.
+    let m_3d = host.frame(vec![InputEvent::PointerMove { at: (350.0, 280.0), modifiers: mods() }]);
+    let p_3d = decode_ptr(&m_3d.outbound[0]);
+    assert_eq!((p_3d.surface_x(), p_3d.surface_y()), (350.0, 280.0));
+    assert!(!p_3d.over_surface());
+    assert_eq!(p_3d.target(), None);
+
+    // 6. PointerCancel -> preserves surface_x/y from last Move (350, 280), over_surface=false, target=None!
+    let cancel_out = host.frame(vec![InputEvent::PointerCancel]);
+    assert_eq!(cancel_out.outbound.len(), 1);
+    let p_cancel = decode_ptr(&cancel_out.outbound[0]);
+    assert_eq!(p_cancel.phase(), PointerPhase::Cancel);
+    assert_eq!((p_cancel.surface_x(), p_cancel.surface_y()), (350.0, 280.0));
+    assert!(!p_cancel.over_surface());
+    assert_eq!(p_cancel.target(), None);
+}
+
+#[test]
+fn dnd_reconcile_drops_press_and_pending_move_silently_when_node_or_ancestor_becomes_ignore() {
+    for ignore_ancestor in [false, true] {
+        let make_doc = |version: i64, ignored: bool, modal_open: bool| {
+            let child_mode = if ignored && !ignore_ancestor { HitMode::Ignore } else { HitMode::Auto };
+            let parent_mode = if ignored && ignore_ancestor { HitMode::Ignore } else { HitMode::Auto };
+            let mut canvas = sized_box("canvas", 120.0, 60.0, Some("thing.surface"), Overflow::Visible, Some("drag"), None, vec![]);
+            set_hit_mode(&mut canvas, child_mode);
+            let mut wrapper = sized_box("wrap", 140.0, 80.0, None, Overflow::Visible, None, None, vec![canvas]);
+            set_hit_mode(&mut wrapper, parent_mode);
+            let modal = Node::Overlay(OverlayNode {
+                common: NodeCommon { id: nid("modal"), visible: lit_bool(modal_open), a11y_label: None, hit_mode: HitMode::Auto },
+                anchor: Anchor::Viewport,
+                modal: true,
+                dismiss: command("dismiss"),
+                children: vec![],
+            });
+            doc(version, root_col(vec![wrapper, modal]), vec![ptr_decl("drag"), cmd_decl("dismiss", None)], vec![])
+        };
+
+        let mut host = Host::new(&make_doc(1, false, false), MODES[0]);
+        host.frame(vec![]);
+
+        // Start press + mint Move #1 (in-flight) + queue pending Move #2.
+        host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
+        let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), modifiers: mods() }]);
+        assert_eq!(m1.outbound.len(), 1);
+        let m2 = host.frame(vec![InputEvent::PointerMove { at: (40.0, 20.0), modifiers: mods() }]);
+        assert!(m2.outbound.is_empty(), "Move #2 queued pending");
+        assert!(host.core.has_active_pointer_press());
+
+        // Complete Move #1 AND republish with node/ancestor HitMode::Ignore AND modal=true on the same frame!
+        // reconcile checks in_ignored_subtree BEFORE modal_floor -> drops press silently & drops pending Move (0 outbound!).
+        complete(&mut host.state, &m1.outbound[0]);
+        host.publish(&make_doc(2, true, true));
+        let out = host.frame(vec![]);
+        assert!(
+            out.outbound.is_empty(),
+            "ignore_ancestor={ignore_ancestor}: must drop Press::Pointer silently and clear pending Move without emitting Cancel"
+        );
+        assert!(!host.core.has_active_pointer_press(), "ignore_ancestor={ignore_ancestor}");
+    }
+}
+
+#[test]
+fn dnd_flush_pending_recomputes_over_surface_and_target_after_layout_shift() {
+    let make_doc = |version: i64, equip_left: f64| {
+        let src = abs_box("src", 0.0, 0.0, 80.0, 80.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+        let equip = abs_box("equip-grid", equip_left, 0.0, 100.0, 80.0, Some("thing.surface"), HitMode::DropTarget, None, vec![]);
+        doc(version, root_col(vec![src, equip]), vec![ptr_decl("drag")], vec![])
+    };
+
+    // v1: equip-grid is at x=[240, 340); point (150, 40) is over empty 3D scene!
+    let mut host = Host::new(&make_doc(1, 240.0), MODES[0]);
+    host.frame(vec![]);
+
+    host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), modifiers: mods() }]);
+    assert_eq!(m1.outbound.len(), 1);
+
+    // Move #2 queued at (150, 40) while Move #1 is still in-flight (currently empty 3D scene in v1).
+    let m2 = host.frame(vec![InputEvent::PointerMove { at: (150.0, 40.0), modifiers: mods() }]);
+    assert!(m2.outbound.is_empty());
+
+    // Now v2 shifts equip-grid to x=[120, 220) covering (150, 40), and Move #1 completes!
+    complete(&mut host.state, &m1.outbound[0]);
+    host.publish(&make_doc(2, 120.0));
+    let flushed = host.frame(vec![]);
+    assert_eq!(flushed.outbound.len(), 1);
+    assert_eq!(flushed.outbound[0].surface_version, ver(2));
+    let p_flushed = decode_ptr(&flushed.outbound[0]);
+    assert_eq!(p_flushed.phase(), PointerPhase::Move);
+    assert_eq!((p_flushed.surface_x(), p_flushed.surface_y()), (150.0, 40.0));
+    assert!(p_flushed.over_surface(), "post-draw flush_pending must recompute over_surface against fresh layout");
+    let target = p_flushed.target().expect("post-draw flush_pending must hit shifted equip-grid");
+    assert_eq!(target.node(), &nid("equip-grid"));
+    assert_eq!((target.local_x(), target.local_y(), target.width(), target.height()), (30.0, 40.0, 100.0, 80.0));
+}
+
+#[test]
+fn dnd_open_session_overlay_reports_over_surface_true_target_none_consistently() {
+    let sel = select_node("pick", "choose");
+    // DropTarget directly underneath where the dropdown opens (y=24..100).
+    let under_drop = abs_box("under-drop", 0.0, 24.0, 160.0, 80.0, Some("thing.surface"), HitMode::DropTarget, None, vec![]);
+    // Drag source off to the right at (220, 0).
+    let src = abs_box("src", 220.0, 0.0, 80.0, 40.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+
+    let d = doc(
+        1,
+        root_col(vec![sel, under_drop, src]),
+        vec![cmd_decl("choose", None), ptr_decl("drag")],
+        vec![],
+    );
+    let mut host = Host::new(&d, MODES[0]);
+    let f0 = host.frame(vec![]);
+
+    // Open Select chooser dropdown.
+    let sel_pt = (20.0, 12.0);
+    let opened = host.frame(vec![
+        InputEvent::PointerDown { at: sel_pt, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: sel_pt, button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    let _ = f0;
+    let sel_color = thing_core::theme::Theme::std().color("thing.selection").unwrap();
+    let row0 = opened
+        .ir
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::FillRect { rect, fill: thing_core::render::FillPaint::Solid(color), .. } if *color == sel_color => Some(*rect),
+            _ => None,
+        })
+        .expect("session overlay row 0");
+    // Session overlay starts at Select's top (row0 overlaps Select at y=1..17); row1 sits at y=17..33
+    // overlapping under-drop (y=24..104). Use a point inside row1 that also sits over under-drop.
+    let row_pt = (row0.x + 4.0, 26.0);
+    let empty_3d_pt = (350.0, 260.0);
+
+    // HostHints over open SessionOverlay dropdown -> over_surface=true, wants_pointer=true.
+    let h_row = host.core.host_hints(Some(row_pt));
+    assert!(h_row.over_surface, "open SessionOverlay dropdown is drawn UI");
+    assert!(h_row.wants_pointer);
+
+    // HostHints outside dropdown over empty 3D scene -> over_surface=false, wants_pointer=true (dismisses dropdown).
+    let h_empty = host.core.host_hints(Some(empty_3d_pt));
+    assert!(!h_empty.over_surface, "empty 3D scene outside dropdown is not over_surface");
+    assert!(h_empty.wants_pointer);
+
+    // Also verify pointer_hit directly via clear_focus ghost-session protection:
+    // After clear_focus(), before next frame, row_pt sees through ghost dropdown to under-drop (CursorShape::Default, over_surface=true).
+    host.core.clear_focus();
+    let h_after_clear = host.core.host_hints(Some(row_pt));
+    assert!(h_after_clear.over_surface);
+    assert_eq!(h_after_clear.cursor_shape, CursorShape::Default);
+    assert!(!h_after_clear.wants_keyboard);
+
+    // Now test PointerEventPayload during a drag when a SessionOverlay is active:
+    // Wait: PointerDown while SessionOverlay is open dismisses the session overlay first,
+    // so verify open-session PointerEventPayload consistency via direct `host.core` state:
+    // Open session again, verify `host_hints(Some(row_pt))` reports over_surface=true and Pointer cursor,
+    // and verify a drag started after dismissing hits `under-drop` (proving `row_pt` actually sits over `under-drop`!).
+    host.frame(vec![
+        InputEvent::PointerDown { at: sel_pt, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: sel_pt, button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert_eq!(host.core.host_hints(Some(row_pt)).cursor_shape, CursorShape::Pointer);
+    assert!(host.core.host_hints(Some(row_pt)).over_surface);
+    // Dismiss dropdown by clicking empty area, then drag from src over row_pt -> now hits under-drop!
+    host.frame(vec![
+        InputEvent::PointerDown { at: empty_3d_pt, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: empty_3d_pt, button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    host.frame(vec![InputEvent::PointerDown { at: (240.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
+    let m_under = host.frame(vec![InputEvent::PointerMove { at: row_pt, modifiers: mods() }]);
+    let p_under = decode_ptr(&m_under.outbound[0]);
+    assert!(p_under.over_surface());
+    assert_eq!(p_under.target().unwrap().node(), &nid("under-drop"));
+}
+

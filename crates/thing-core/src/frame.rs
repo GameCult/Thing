@@ -367,6 +367,7 @@ impl Core {
                 ports.ids,
                 port,
                 &mut self.ledger,
+                |at| hit::pointer_hit(rendered, laid, shown_tree, k, at, session),
                 |at, dx, dy, unit, laid_id| {
                     hit::wheel_hits_node(rendered, laid, shown_tree, scroll, metrics, k, line, at, dx, dy, unit, laid_id, session)
                 },

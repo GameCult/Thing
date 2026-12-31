@@ -12,11 +12,14 @@ use super::drafts::{Drafts, current};
 use super::edit;
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
-use super::hit::{self, Control, DownHit, HostHints, Reach, Target, reach, resolve_down_hit, target};
+use super::hit::{self, Control, DownHit, HostHints, Reach, Target, placed_rect, reach, resolve_down_hit, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};
-use crate::command::{Activation, ActivationKind, Commands, QueuedCancel, compute_local_coords, node_on_pointer, node_on_wheel};
+use crate::command::{
+    Activation, ActivationKind, Commands, QueuedCancel, compute_local_coords, node_on_pointer, node_on_wheel,
+    sanitize_surface_coords,
+};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::{LaidNode, LaidTree, Measure, Metrics, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
@@ -53,8 +56,8 @@ fn cancel_payload_of(last: &PointerEventPayload) -> PointerEventPayload {
         last.width(),
         last.height(),
         last.modifiers(),
-        0.0,
-        0.0,
+        last.surface_x(),
+        last.surface_y(),
         false,
         None,
     )
@@ -165,10 +168,6 @@ pub(super) fn toggle_activation(tree: &BoundTree, drafts: &Drafts, node: NodeId)
     let shown = current(tree, Some(drafts), &node, Field::Checked);
     let checked = matches!(shown.as_deref(), Some(Bound::Bool(true)));
     Activation { node, kind: ActivationKind::Change(InputValue::Bool(BoolValue { value: !checked })) }
-}
-
-fn placed_rect(rendered: &Rendered, node: &NodeId) -> Option<Rect> {
-    rendered.placed.iter().find(|placed| &placed.id == node).map(|placed| placed.rect)
 }
 
 impl Input {
@@ -317,7 +316,7 @@ impl Input {
         if let Some(Press::Pointer { node, command, .. }) = &self.pointer.press {
             let floor = hit::modal_floor(laid, &index);
             let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
-            let still_valid = laid_pos.is_some()
+            let still_valid = laid_pos.is_some_and(|pos| !hit::in_ignored_subtree(laid, &index, pos))
                 && index
                     .get(node)
                     .copied()
@@ -531,6 +530,9 @@ impl Input {
                     return said;
                 };
                 let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                let (surface_x, surface_y) = sanitize_surface_coords(at);
+                let (over_surface, hit_target) =
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
                 let payload = PointerEventPayload::new(
                     PointerPhase::Down,
                     to_contract_button(button),
@@ -541,12 +543,12 @@ impl Input {
                     width,
                     height,
                     to_contract_modifiers(modifiers),
-                    0.0,
-                    0.0,
-                    false,
-                    None,
+                    surface_x,
+                    surface_y,
+                    over_surface,
+                    hit_target,
                 )
-                .expect("compute_local_coords guarantees finite coordinates");
+                .expect("compute_local_coords and sanitize_surface_coords guarantee finite coordinates");
                 let down_said = owners.commands.activate_pointer_discrete(
                     &node,
                     &command,
@@ -639,12 +641,23 @@ impl Input {
         let index = seen.tree.index();
         match &mut self.pointer.press {
             Some(Press::Pointer { node, button, command, last_at, last_modifiers, last_payload }) => {
-                let Some(rect) = placed_rect(seen.rendered, node) else {
-                    return Vec::new();
-                };
-                let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
                 let c_button = to_contract_button(*button);
                 let c_mods = to_contract_modifiers(modifiers);
+                let (surface_x, surface_y) = sanitize_surface_coords(at);
+                let (over_surface, hit_target) =
+                    hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+                let rect = placed_rect(seen.rendered, node);
+                let (x, y, local_x, local_y, width, height) = match rect {
+                    Some(r) => compute_local_coords(at, r),
+                    None => (
+                        last_payload.x(),
+                        last_payload.y(),
+                        last_payload.local_x(),
+                        last_payload.local_y(),
+                        last_payload.width(),
+                        last_payload.height(),
+                    ),
+                };
                 let payload = PointerEventPayload::new(
                     PointerPhase::Move,
                     c_button,
@@ -655,22 +668,23 @@ impl Input {
                     width,
                     height,
                     c_mods,
-                    0.0,
-                    0.0,
-                    false,
-                    None,
+                    surface_x,
+                    surface_y,
+                    over_surface,
+                    hit_target,
                 )
-                .expect("compute_local_coords guarantees finite coordinates");
+                .expect("compute_local_coords and sanitize_surface_coords guarantee finite coordinates");
                 *last_at = at;
                 *last_modifiers = modifiers;
-                *last_payload = payload;
+                *last_payload = payload.clone();
+                if rect.is_none() {
+                    return Vec::new();
+                }
                 return owners.commands.activate_pointer_move(
                     node,
                     command,
                     at,
-                    rect,
-                    c_button,
-                    c_mods,
+                    payload,
                     seen.tree,
                     owners.drafts,
                     now,
@@ -726,43 +740,36 @@ impl Input {
             };
             let c_button = to_contract_button(button);
             let c_mods = to_contract_modifiers(modifiers);
-            let payload = match placed_rect(seen.rendered, &node) {
-                Some(rect) => {
-                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
-                    PointerEventPayload::new(
-                        PointerPhase::Up,
-                        c_button,
-                        x,
-                        y,
-                        local_x,
-                        local_y,
-                        width,
-                        height,
-                        c_mods,
-                        0.0,
-                        0.0,
-                        false,
-                        None,
-                    )
-                    .expect("compute_local_coords guarantees finite coordinates")
-                }
-                None => PointerEventPayload::new(
-                    PointerPhase::Up,
-                    c_button,
+            let (surface_x, surface_y) = sanitize_surface_coords(at);
+            let (over_surface, hit_target) =
+                hit::pointer_hit(seen.rendered, seen.laid, seen.tree, seen.k(), at, self.session.as_ref());
+            let (x, y, local_x, local_y, width, height) = match placed_rect(seen.rendered, &node) {
+                Some(rect) => compute_local_coords(at, rect),
+                None => (
                     last_payload.x(),
                     last_payload.y(),
                     last_payload.local_x(),
                     last_payload.local_y(),
                     last_payload.width(),
                     last_payload.height(),
-                    c_mods,
-                    0.0,
-                    0.0,
-                    false,
-                    None,
-                )
-                .expect("last_payload is already finite"),
+                ),
             };
+            let payload = PointerEventPayload::new(
+                PointerPhase::Up,
+                c_button,
+                x,
+                y,
+                local_x,
+                local_y,
+                width,
+                height,
+                c_mods,
+                surface_x,
+                surface_y,
+                over_surface,
+                hit_target,
+            )
+            .expect("compute_local_coords and sanitize_surface_coords guarantee finite coordinates");
             return owners.commands.activate_pointer_discrete(
                 &node,
                 &command,

@@ -189,7 +189,7 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     found
 }
 
-pub(super) fn common(node: &Node) -> Option<&NodeCommon> {
+pub(crate) fn common(node: &Node) -> Option<&NodeCommon> {
     Some(match node {
         Node::Box(n) => &n.common,
         Node::Text(n) => &n.common,

@@ -16,8 +16,8 @@ use std::collections::HashMap;
 
 use thing_contract::{
     CapturedInput, CommandDecl, CommandId, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, InputValue,
-    KeyModifiers, Node, NodeId, PointerButton, PointerEventPayload, PointerPhase, ProviderId, RecordPayload, SchemaId,
-    Seq, Version, WheelEventPayload, WheelUnit, wire,
+    KeyModifiers, Node, NodeId, PointerButton, PointerEventPayload, PointerHitTarget, PointerPhase, ProviderId,
+    RecordPayload, SchemaId, Seq, Version, WheelEventPayload, WheelUnit, wire,
 };
 
 use crate::bind::{Bound, BoundTree, Field, Located};
@@ -84,6 +84,14 @@ pub(crate) struct QueuedCancel {
     pub items: Vec<String>,
     pub command_id: CommandId,
     pub payload: PointerEventPayload,
+}
+
+/// Sanitize raw logical surface coordinates `at` into finite `f64` values, falling back to `0.0`
+/// for non-finite components so direct Rust inputs can never panic `PointerEventPayload::new`.
+pub(crate) fn sanitize_surface_coords(at: (f32, f32)) -> (f64, f64) {
+    let sx = if at.0.is_finite() { f64::from(at.0) } else { 0.0 };
+    let sy = if at.1.is_finite() { f64::from(at.1) } else { 0.0 };
+    (sx, sy)
 }
 
 /// Compute `(x, y, local_x, local_y, width, height)` for a logical pointer position `at` against a
@@ -673,9 +681,7 @@ impl Commands {
         laid_node: &NodeId,
         command_id: &CommandId,
         at: (f32, f32),
-        rect: Rect,
-        button: PointerButton,
-        modifiers: KeyModifiers,
+        payload: PointerEventPayload,
         tree: &BoundTree,
         drafts: &Drafts,
         now: Timestamp,
@@ -685,6 +691,9 @@ impl Commands {
     ) -> Vec<Diagnostic> {
         let document = tree.resolved().document();
         let surface = document.record_key();
+        if !matches!(payload.phase(), PointerPhase::Move) {
+            return vec![refused(&surface, laid_node, "pointer move requires PointerPhase::Move")];
+        }
         let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Move);
         if self.has_in_flight(&key) {
             self.pending_streams.insert(
@@ -693,8 +702,8 @@ impl Commands {
                     laid_node: laid_node.clone(),
                     command_id: command_id.clone(),
                     at,
-                    button,
-                    modifiers,
+                    button: payload.button(),
+                    modifiers: payload.modifiers(),
                 },
             );
             return Vec::new();
@@ -710,23 +719,6 @@ impl Commands {
         if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
             return vec![refused(&surface, laid_node, "command is not a valid on_pointer handler")];
         }
-        let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
-        let payload = PointerEventPayload::new(
-            PointerPhase::Move,
-            button,
-            x,
-            y,
-            local_x,
-            local_y,
-            width,
-            height,
-            modifiers,
-            0.0,
-            0.0,
-            false,
-            None,
-        )
-        .expect("compute_local_coords guarantees finite coordinates");
         let encoded = match wire::encode_pointer_event(&payload) {
             Ok(encoded) => encoded,
             Err(_) => return vec![refused(&surface, laid_node, "failed to encode pointer event payload")],
@@ -905,8 +897,8 @@ impl Commands {
     }
 
     /// Post-draw flush: drains `queued_cancels` and `ready_streams` for the shown `BoundTree` +
-    /// `Rendered`, re-verifying node presence, command binding, wheel hit-test, and recomputing
-    /// coordinates against fresh `Placed::rect` with `shown_tree.resolved().document().version`.
+    /// `Rendered`, re-verifying node presence, command binding, pointer hit-test, wheel hit-test,
+    /// and recomputing coordinates against fresh `Placed::rect` with `shown_tree.resolved().document().version`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn flush_pending(
         &mut self,
@@ -917,6 +909,7 @@ impl Commands {
         ids: &mut dyn IdSource,
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
+        pointer_hit_at: impl Fn((f32, f32)) -> (bool, Option<PointerHitTarget>),
         wheel_still_hits: impl Fn((f32, f32), f64, f64, WheelUnit, &NodeId) -> bool,
     ) -> Vec<Diagnostic> {
         let document = shown_tree.resolved().document();
@@ -1015,6 +1008,8 @@ impl Commands {
                         continue;
                     }
                     let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    let (surface_x, surface_y) = sanitize_surface_coords(at);
+                    let (over_surface, target) = pointer_hit_at(at);
                     let payload = PointerEventPayload::new(
                         PointerPhase::Move,
                         button,
@@ -1025,12 +1020,12 @@ impl Commands {
                         width,
                         height,
                         modifiers,
-                        0.0,
-                        0.0,
-                        false,
-                        None,
+                        surface_x,
+                        surface_y,
+                        over_surface,
+                        target,
                     )
-                    .expect("compute_local_coords guarantees finite coordinates");
+                    .expect("compute_local_coords and sanitize_surface_coords guarantee finite coordinates");
                     let Ok(encoded) = wire::encode_pointer_event(&payload) else {
                         continue;
                     };

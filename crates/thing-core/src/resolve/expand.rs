@@ -42,6 +42,7 @@ struct Scope {
     root_id: NodeId,
     use_visible: BoolSource,
     use_a11y: Option<TextSource>,
+    use_hit_mode: HitMode,
     args: HashMap<String, ArgValue>,
 }
 
@@ -256,17 +257,20 @@ impl<'a> Expander<'a> {
         let id = self.id(&common.id, scope);
         self.current = Some(id.clone());
         match scope {
-            // A body root is the Use: its id, and its visibility and label unless the body labels it.
+            // A body root is the Use: its id, visibility, hit_mode, and label unless the body labels it.
             Some(scope) if root => {
                 if common.visible != BoolSource::Literal(BoolLiteral { value: true }) {
                     return invalid("the body root's visible is not the literal true; visibility is the Use's".into());
+                }
+                if common.hit_mode != HitMode::Auto {
+                    return invalid("the body root's hit_mode is not Auto; hit_mode is the Use's".into());
                 }
                 let a11y_label = match (&scope.use_a11y, &common.a11y_label) {
                     (Some(label), _) => Some(label.clone()),
                     (None, Some(label)) => Some(self.text(label, Some(scope))?),
                     (None, None) => None,
                 };
-                Ok(NodeCommon { id, visible: scope.use_visible.clone(), a11y_label, hit_mode: common.hit_mode })
+                Ok(NodeCommon { id, visible: scope.use_visible.clone(), a11y_label, hit_mode: scope.use_hit_mode })
             }
             _ => {
                 let visible = self.boolean(&common.visible, scope)?;
@@ -566,6 +570,7 @@ impl<'a> Expander<'a> {
             root_id: body_id(&composition.body),
             use_visible: common.visible.clone(),
             use_a11y: common.a11y_label.clone(),
+            use_hit_mode: common.hit_mode,
             args,
         };
         self.stack.push(reference.clone());

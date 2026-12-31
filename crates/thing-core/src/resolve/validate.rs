@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use thing_contract::{
-    CommandDecl, CommandId, CommandRef, KeyModifiers, Node, NodeId, PointerEventPayload, ShortcutDecl, ShortcutKey,
-    WheelEventPayload,
+    CommandDecl, CommandId, CommandRef, HitMode, KeyModifiers, Node, NodeId, PointerEventPayload, ShortcutDecl,
+    ShortcutKey, WheelEventPayload,
 };
 
 use super::{Limits, canonical_shortcut_key};
@@ -108,6 +108,16 @@ pub(super) fn check(
             if !seen.insert(id) {
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{}' occurs twice", id.as_str())));
             }
+        }
+        if let Node::Overlay(overlay) = node
+            && overlay.modal
+            && overlay.common.hit_mode == HitMode::Ignore
+        {
+            found.push(fault(
+                Code::InvalidInteraction,
+                node_id,
+                "modal overlay must not set hit_mode to Ignore".into(),
+            ));
         }
         let (on_pointer, on_wheel) = pointer_wheel_refs(node);
         if let Some(CommandRef::Id(cmd)) = on_pointer

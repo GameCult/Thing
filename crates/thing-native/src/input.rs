@@ -562,6 +562,7 @@ mod tests {
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         };
         let button_hints = HostHints {
             wants_pointer: true,
@@ -569,6 +570,7 @@ mod tests {
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
+            over_surface: true,
         };
         assert!(widget_should_drag_window((200.0, 12.0), Modifiers::default(), scroll_root_hints));
         assert!(!widget_should_drag_window((200.0, 12.0), Modifiers::default(), button_hints));
@@ -791,6 +793,7 @@ mod tests {
             wants_pointer_handler: true,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         };
         let plain_hints = HostHints {
             wants_pointer: true,
@@ -798,6 +801,7 @@ mod tests {
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
+            over_surface: true,
         };
         let alt = Modifiers {
             alt: true,
