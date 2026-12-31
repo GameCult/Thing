@@ -256,6 +256,7 @@ public sealed class ThingWire
             else
             {
                 position += skip;
+                if (position > bytes.Length) return;
             }
 
             while (depth > 0 && --remaining[depth - 1] == 0) depth--;

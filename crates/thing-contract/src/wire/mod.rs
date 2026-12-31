@@ -99,7 +99,6 @@ fn decode_raw_payload<T: for<'de> Deserialize<'de>>(bytes: &[u8], kind: &str) ->
 
 /// Encode a [`PointerEventPayload`] as a depth-checked raw [`RecordPayload`].
 pub fn encode_pointer_event(payload: &PointerEventPayload) -> Result<RecordPayload> {
-    payload.validate()?;
     let bytes = rmp_serde::to_vec(payload)?;
     check_payload_depth(&bytes)?;
     Ok(RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes })
@@ -114,14 +113,11 @@ pub fn decode_pointer_event(payload: &RecordPayload) -> Result<PointerEventPaylo
             PointerEventPayload::SCHEMA_NAME,
         );
     }
-    let decoded: PointerEventPayload = decode_raw_payload(&payload.bytes, "pointer event")?;
-    decoded.validate()?;
-    Ok(decoded)
+    decode_raw_payload(&payload.bytes, "pointer event")
 }
 
 /// Encode a [`WheelEventPayload`] as a depth-checked raw [`RecordPayload`].
 pub fn encode_wheel_event(payload: &WheelEventPayload) -> Result<RecordPayload> {
-    payload.validate()?;
     let bytes = rmp_serde::to_vec(payload)?;
     check_payload_depth(&bytes)?;
     Ok(RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes })
@@ -136,7 +132,5 @@ pub fn decode_wheel_event(payload: &RecordPayload) -> Result<WheelEventPayload> 
             WheelEventPayload::SCHEMA_NAME,
         );
     }
-    let decoded: WheelEventPayload = decode_raw_payload(&payload.bytes, "wheel event")?;
-    decoded.validate()?;
-    Ok(decoded)
+    decode_raw_payload(&payload.bytes, "wheel event")
 }

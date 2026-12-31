@@ -65,32 +65,87 @@ pub enum WheelUnit {
     Lines,
 }
 
-fn check_finite(value: f64, domain: &'static str) -> Result<f64, DomainError> {
-    if value.is_finite() { Ok(value) } else { Err(DomainError::new(domain, "finite")) }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FiniteF64(f64);
+
+impl CultTypeName for FiniteF64 {
+    fn cult_type_name() -> String {
+        f64::cult_type_name()
+    }
+    const VALUE_TYPE: bool = f64::VALUE_TYPE;
+}
+
+impl FiniteF64 {
+    fn new(value: f64, domain: &'static str) -> Result<Self, DomainError> {
+        if value.is_finite() { Ok(Self(value)) } else { Err(DomainError::new(domain, "finite")) }
+    }
+}
+
+impl Serialize for FiniteF64 {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FiniteF64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        if value.is_finite() {
+            Ok(Self(value))
+        } else {
+            Err(de::Error::custom(DomainError::new("Float", "finite")))
+        }
+    }
 }
 
 /// Raw `RecordPayload` body for `on_pointer` command invocations (`gamecult.thing.pointer_event.v1`).
+/// `new` and deserialization are the only doors; non-finite coordinates are refused on both:
+///
+/// ```
+/// use thing_contract::{KeyModifiers, PointerButton, PointerEventPayload, PointerPhase};
+/// assert!(PointerEventPayload::new(
+///     PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE
+/// ).is_ok());
+/// assert!(PointerEventPayload::new(
+///     PointerPhase::Down, PointerButton::Primary, f64::NAN, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE
+/// ).is_err());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use thing_contract::{KeyModifiers, PointerButton, PointerEventPayload, PointerPhase};
+/// let _ = PointerEventPayload {
+///     phase: PointerPhase::Down,
+///     button: PointerButton::Primary,
+///     x: 0.0,
+///     y: 0.0,
+///     local_x: 0.0,
+///     local_y: 0.0,
+///     width: 1.0,
+///     height: 1.0,
+///     modifiers: KeyModifiers::NONE,
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.PointerEventPayload")]
 pub struct PointerEventPayload {
     #[cultcache(key = 0)]
-    pub phase: PointerPhase,
+    phase: PointerPhase,
     #[cultcache(key = 1)]
-    pub button: PointerButton,
+    button: PointerButton,
     #[cultcache(key = 2)]
-    pub x: f64,
+    x: FiniteF64,
     #[cultcache(key = 3)]
-    pub y: f64,
+    y: FiniteF64,
     #[cultcache(key = 4)]
-    pub local_x: f64,
+    local_x: FiniteF64,
     #[cultcache(key = 5)]
-    pub local_y: f64,
+    local_y: FiniteF64,
     #[cultcache(key = 6)]
-    pub width: f64,
+    width: FiniteF64,
     #[cultcache(key = 7)]
-    pub height: f64,
+    height: FiniteF64,
     #[cultcache(key = 8)]
-    pub modifiers: KeyModifiers,
+    modifiers: KeyModifiers,
 }
 
 impl PointerEventPayload {
@@ -108,46 +163,107 @@ impl PointerEventPayload {
         height: f64,
         modifiers: KeyModifiers,
     ) -> Result<Self, DomainError> {
-        let payload = Self { phase, button, x, y, local_x, local_y, width, height, modifiers };
-        payload.validate()?;
-        Ok(payload)
+        Ok(Self {
+            phase,
+            button,
+            x: FiniteF64::new(x, "X")?,
+            y: FiniteF64::new(y, "Y")?,
+            local_x: FiniteF64::new(local_x, "LocalX")?,
+            local_y: FiniteF64::new(local_y, "LocalY")?,
+            width: FiniteF64::new(width, "Width")?,
+            height: FiniteF64::new(height, "Height")?,
+            modifiers,
+        })
     }
 
-    pub fn validate(&self) -> Result<(), DomainError> {
-        check_finite(self.x, "X")?;
-        check_finite(self.y, "Y")?;
-        check_finite(self.local_x, "LocalX")?;
-        check_finite(self.local_y, "LocalY")?;
-        check_finite(self.width, "Width")?;
-        check_finite(self.height, "Height")?;
-        Ok(())
+    pub fn phase(&self) -> PointerPhase {
+        self.phase
+    }
+
+    pub fn button(&self) -> PointerButton {
+        self.button
+    }
+
+    pub fn x(&self) -> f64 {
+        self.x.0
+    }
+
+    pub fn y(&self) -> f64 {
+        self.y.0
+    }
+
+    pub fn local_x(&self) -> f64 {
+        self.local_x.0
+    }
+
+    pub fn local_y(&self) -> f64 {
+        self.local_y.0
+    }
+
+    pub fn width(&self) -> f64 {
+        self.width.0
+    }
+
+    pub fn height(&self) -> f64 {
+        self.height.0
+    }
+
+    pub fn modifiers(&self) -> KeyModifiers {
+        self.modifiers
     }
 }
 
 /// Raw `RecordPayload` body for `on_wheel` command invocations (`gamecult.thing.wheel_event.v1`).
+/// `new` and deserialization are the only doors; non-finite coordinates and deltas are refused on both:
+///
+/// ```
+/// use thing_contract::{KeyModifiers, WheelEventPayload, WheelUnit};
+/// assert!(WheelEventPayload::new(
+///     0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, -1.0, WheelUnit::Units, KeyModifiers::NONE
+/// ).is_ok());
+/// assert!(WheelEventPayload::new(
+///     0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, f64::INFINITY, WheelUnit::Units, KeyModifiers::NONE
+/// ).is_err());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use thing_contract::{KeyModifiers, WheelEventPayload, WheelUnit};
+/// let _ = WheelEventPayload {
+///     x: 0.0,
+///     y: 0.0,
+///     local_x: 0.0,
+///     local_y: 0.0,
+///     width: 1.0,
+///     height: 1.0,
+///     delta_x: 0.0,
+///     delta_y: 0.0,
+///     unit: WheelUnit::Units,
+///     modifiers: KeyModifiers::NONE,
+/// };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
 #[cultcache(type_name = "GameCult.Thing.Contract.WheelEventPayload")]
 pub struct WheelEventPayload {
     #[cultcache(key = 0)]
-    pub x: f64,
+    x: FiniteF64,
     #[cultcache(key = 1)]
-    pub y: f64,
+    y: FiniteF64,
     #[cultcache(key = 2)]
-    pub local_x: f64,
+    local_x: FiniteF64,
     #[cultcache(key = 3)]
-    pub local_y: f64,
+    local_y: FiniteF64,
     #[cultcache(key = 4)]
-    pub width: f64,
+    width: FiniteF64,
     #[cultcache(key = 5)]
-    pub height: f64,
+    height: FiniteF64,
     #[cultcache(key = 6)]
-    pub delta_x: f64,
+    delta_x: FiniteF64,
     #[cultcache(key = 7)]
-    pub delta_y: f64,
+    delta_y: FiniteF64,
     #[cultcache(key = 8)]
-    pub unit: WheelUnit,
+    unit: WheelUnit,
     #[cultcache(key = 9)]
-    pub modifiers: KeyModifiers,
+    modifiers: KeyModifiers,
 }
 
 impl WheelEventPayload {
@@ -166,21 +282,58 @@ impl WheelEventPayload {
         unit: WheelUnit,
         modifiers: KeyModifiers,
     ) -> Result<Self, DomainError> {
-        let payload = Self { x, y, local_x, local_y, width, height, delta_x, delta_y, unit, modifiers };
-        payload.validate()?;
-        Ok(payload)
+        Ok(Self {
+            x: FiniteF64::new(x, "X")?,
+            y: FiniteF64::new(y, "Y")?,
+            local_x: FiniteF64::new(local_x, "LocalX")?,
+            local_y: FiniteF64::new(local_y, "LocalY")?,
+            width: FiniteF64::new(width, "Width")?,
+            height: FiniteF64::new(height, "Height")?,
+            delta_x: FiniteF64::new(delta_x, "DeltaX")?,
+            delta_y: FiniteF64::new(delta_y, "DeltaY")?,
+            unit,
+            modifiers,
+        })
     }
 
-    pub fn validate(&self) -> Result<(), DomainError> {
-        check_finite(self.x, "X")?;
-        check_finite(self.y, "Y")?;
-        check_finite(self.local_x, "LocalX")?;
-        check_finite(self.local_y, "LocalY")?;
-        check_finite(self.width, "Width")?;
-        check_finite(self.height, "Height")?;
-        check_finite(self.delta_x, "DeltaX")?;
-        check_finite(self.delta_y, "DeltaY")?;
-        Ok(())
+    pub fn x(&self) -> f64 {
+        self.x.0
+    }
+
+    pub fn y(&self) -> f64 {
+        self.y.0
+    }
+
+    pub fn local_x(&self) -> f64 {
+        self.local_x.0
+    }
+
+    pub fn local_y(&self) -> f64 {
+        self.local_y.0
+    }
+
+    pub fn width(&self) -> f64 {
+        self.width.0
+    }
+
+    pub fn height(&self) -> f64 {
+        self.height.0
+    }
+
+    pub fn delta_x(&self) -> f64 {
+        self.delta_x.0
+    }
+
+    pub fn delta_y(&self) -> f64 {
+        self.delta_y.0
+    }
+
+    pub fn unit(&self) -> WheelUnit {
+        self.unit
+    }
+
+    pub fn modifiers(&self) -> KeyModifiers {
+        self.modifiers
     }
 }
 

@@ -62,7 +62,7 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
     let deep_rp = RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: deep };
     assert!(wire::decode_pointer_event(&deep_rp).is_err());
 
-    // Non-finite floats refused on constructor, encode, and decode.
+    // Non-finite floats refused on constructor, wire::decode_pointer_event, and direct rmp_serde::from_slice.
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, bad, 0.0, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE).is_err());
         assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, bad, 0.0, 0.0, 1.0, 1.0, KeyModifiers::NONE).is_err());
@@ -71,12 +71,61 @@ fn pointer_event_round_trips_and_enforces_schema_finite_trailing_depth() {
         assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, bad, 1.0, KeyModifiers::NONE).is_err());
         assert!(PointerEventPayload::new(PointerPhase::Down, PointerButton::Primary, 0.0, 0.0, 0.0, 0.0, 1.0, bad, KeyModifiers::NONE).is_err());
 
-        let tampered = PointerEventPayload { x: bad, ..payload };
-        assert!(wire::encode_pointer_event(&tampered).is_err());
-        let raw_bad_bytes = rmp_serde::to_vec(&tampered).unwrap();
-        let bad_rp = RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: raw_bad_bytes };
+        // Construct raw MessagePack bytes for a 9-slot PointerEventPayload carrying a non-finite float64 in slot 2 (`x`).
+        let raw_bad_f64 = rmp_serde::to_vec(&(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            bad,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_f64).is_err());
+        let bad_rp = RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: raw_bad_f64 };
         assert!(wire::decode_pointer_event(&bad_rp).is_err());
+
+        // Also reject MessagePack float32 NaN/Inf directly on rmp_serde::from_slice.
+        let raw_bad_f32 = rmp_serde::to_vec(&(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            bad as f32,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<PointerEventPayload>(&raw_bad_f32).is_err());
     }
+
+    // -0.0 bit-pattern and getter round-trip preserved.
+    let neg_zero = PointerEventPayload::new(
+        PointerPhase::Move,
+        PointerButton::Middle,
+        -0.0,
+        0.0,
+        -0.0,
+        0.0,
+        10.0,
+        20.0,
+        KeyModifiers::NONE,
+    )
+    .unwrap();
+    let neg_rp = wire::encode_pointer_event(&neg_zero).unwrap();
+    let neg_decoded = wire::decode_pointer_event(&neg_rp).unwrap();
+    assert_eq!(neg_decoded.phase(), PointerPhase::Move);
+    assert_eq!(neg_decoded.button(), PointerButton::Middle);
+    assert_eq!(neg_decoded.x().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(neg_decoded.local_x().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(neg_decoded.width(), 10.0);
+    assert_eq!(neg_decoded.height(), 20.0);
+    assert_eq!(neg_decoded.modifiers(), KeyModifiers::NONE);
 }
 
 #[test]
@@ -124,16 +173,70 @@ fn wheel_event_round_trips_and_enforces_schema_finite_trailing_depth() {
     let deep_rp = RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes: deep };
     assert!(wire::decode_wheel_event(&deep_rp).is_err());
 
-    // Non-finite floats refused on constructor, encode, and decode.
+    // Non-finite floats refused on constructor, wire::decode_wheel_event, and direct rmp_serde::from_slice.
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(WheelEventPayload::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, bad, 0.0, WheelUnit::Units, KeyModifiers::NONE).is_err());
         assert!(WheelEventPayload::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, bad, WheelUnit::Units, KeyModifiers::NONE).is_err());
-        let tampered = WheelEventPayload { delta_y: bad, ..payload };
-        assert!(wire::encode_wheel_event(&tampered).is_err());
-        let raw_bad_bytes = rmp_serde::to_vec(&tampered).unwrap();
-        let bad_rp = RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes: raw_bad_bytes };
+
+        let raw_bad_f64 = rmp_serde::to_vec(&(
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            0.0_f64,
+            bad,
+            WheelUnit::Units,
+            KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<WheelEventPayload>(&raw_bad_f64).is_err());
+        let bad_rp = RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes: raw_bad_f64 };
         assert!(wire::decode_wheel_event(&bad_rp).is_err());
+
+        let raw_bad_f32 = rmp_serde::to_vec(&(
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            0.0_f64,
+            1.0_f64,
+            1.0_f64,
+            0.0_f64,
+            bad as f32,
+            WheelUnit::Units,
+            KeyModifiers::NONE,
+        ))
+        .unwrap();
+        assert!(rmp_serde::from_slice::<WheelEventPayload>(&raw_bad_f32).is_err());
     }
+
+    // -0.0 bit-pattern and getter round-trip preserved.
+    let neg_zero = WheelEventPayload::new(
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        10.0,
+        20.0,
+        -0.0,
+        -0.0,
+        WheelUnit::Units,
+        KeyModifiers::NONE,
+    )
+    .unwrap();
+    let neg_rp = wire::encode_wheel_event(&neg_zero).unwrap();
+    let neg_decoded = wire::decode_wheel_event(&neg_rp).unwrap();
+    assert_eq!(neg_decoded.delta_x().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(neg_decoded.delta_y().to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(neg_decoded.x(), 0.0);
+    assert_eq!(neg_decoded.y(), 0.0);
+    assert_eq!(neg_decoded.local_x(), 0.0);
+    assert_eq!(neg_decoded.local_y(), 0.0);
+    assert_eq!(neg_decoded.width(), 10.0);
+    assert_eq!(neg_decoded.height(), 20.0);
+    assert_eq!(neg_decoded.unit(), WheelUnit::Units);
+    assert_eq!(neg_decoded.modifiers(), KeyModifiers::NONE);
 }
 
 #[test]
