@@ -1,0 +1,349 @@
+using System.Collections.Immutable;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using GameCult.Caching;
+using GameCult.Caching.MessagePack;
+using GameCult.Thing.Contract.Authoring;
+using GameCult.Thing.Contract.Wire;
+using MessagePack;
+
+namespace GameCult.Thing.Contract.Tests;
+
+public sealed class AuthoringTests
+{
+    [CultDocument("ygg.host.v1", "ygg.host.v1")]
+    [MessagePackObject]
+    public sealed class HostTelemetry : IEquatable<HostTelemetry>
+    {
+        [Key(0)]
+        public double CpuPct { get; set; }
+
+        [Key(1)]
+        public string BarHex { get; set; } = "#38bdf8";
+
+        [Key(2)]
+        public string StatusLabel { get; set; } = "healthy";
+
+        [Key(3)]
+        public double ArcEnd { get; set; }
+
+        [Key(4)]
+        public double TopPx { get; set; }
+
+        [IgnoreMember]
+        public string InternalOnly { get; set; } = "ignored";
+
+        public bool Equals(HostTelemetry? other)
+        {
+            if (other is null) return false;
+            return CpuPct.Equals(other.CpuPct)
+                && string.Equals(BarHex, other.BarHex, StringComparison.Ordinal)
+                && string.Equals(StatusLabel, other.StatusLabel, StringComparison.Ordinal)
+                && ArcEnd.Equals(other.ArcEnd)
+                && TopPx.Equals(other.TopPx);
+        }
+
+        public override bool Equals(object? obj) => Equals(obj as HostTelemetry);
+        public override int GetHashCode() => HashCode.Combine(CpuPct, BarHex, StatusLabel, ArcEnd, TopPx);
+    }
+
+    [MessagePackObject]
+    public sealed class PlainTelemetry
+    {
+        [Key(0)]
+        public int ActiveWorkers { get; set; }
+
+        public int UnkeyedProp { get; set; }
+    }
+
+    [Test]
+    public void StateRefAndValConversionsRejectInvalidExpressionsAndHex()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+        Assert.That(host.SchemaName, Is.EqualTo("ygg.host.v1"));
+        Assert.That(host.RecordKey, Is.EqualTo("host:main"));
+
+        var bind = host.Bind(x => x.CpuPct);
+        Assert.That(bind.Member.Steps, Is.EqualTo(ImmutableArray.Create<MemberStep>(new MemberName("CpuPct"))));
+
+        var plain = StateRef.Of<PlainTelemetry>("ygg.dash", "plain:main", "ygg.plain.v1");
+        Assert.That(plain.Bind(x => x.ActiveWorkers).Member.Steps[0], Is.EqualTo(new MemberName("ActiveWorkers")));
+
+        Assert.Throws<InvalidOperationException>(() => StateRef.Of<PlainTelemetry>("ygg.dash", "plain:main"));
+        Assert.Throws<ArgumentException>(() => host.Bind(x => x.InternalOnly));
+        Assert.Throws<ArgumentException>(() => plain.Bind(x => x.UnkeyedProp));
+        Assert.Throws<ArgumentException>(() => host.Bind(_ => 42.0));
+
+        var hex = Rgba.Hex("#38bdf8");
+        Assert.That((hex.R, hex.G, hex.B, hex.A), Is.EqualTo((56, 189, 248, 255)));
+        var hexAlpha = Rgba.Hex("#38bdf880");
+        Assert.That(hexAlpha.A, Is.EqualTo(128));
+
+        Assert.Throws<ArgumentException>(() => Rgba.Hex("38bdf8"));
+        Assert.Throws<ArgumentException>(() => Rgba.Hex("#123"));
+        Assert.Throws<ArgumentException>(() => Rgba.Hex("#zzzzzz"));
+    }
+
+    [Test]
+    public void AuthoringSurfaceAndCompositionEncodeAndDecodeCleanly()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+
+        var surface = Ui.Surface("ygg.dash", "host", 1, "Host Monitor", ui =>
+        {
+            ui.Command("restart", confirm: "Restart host?")
+              .Shortcut("r", "restart", Ui.Modifiers(ctrl: true));
+
+            ui.Col(c =>
+            {
+                c.Row(r =>
+                {
+                    r.Text(host.Bind(x => x.StatusLabel), "thing.heading")
+                     .Tooltip("Current host status")
+                     .Opacity(0.95);
+
+                    r.Button("Restart", "restart")
+                     .Cursor(CursorIcon.Pointer)
+                     .Hover(s => s.Bg(Rgba.Hex("#1e293b")).Cursor(CursorIcon.Grabbing))
+                     .Active(s => s.Opacity(0.75).Cursor(CursorIcon.Pointer))
+                     .Focus(s => s.TextColor(Val.Token("thing.focus")))
+                     .Disabled(s => s.Opacity(0.4).Cursor(CursorIcon.NotAllowed))
+                     .DragOver(s => s.Border(2.0, Rgba.Hex("#38bdf8")).Cursor(CursorIcon.Move));
+                }).Gap(8);
+
+                c.Box(b =>
+                {
+                    b.Box()
+                     .Width(Val.Pct(host.Bind(x => x.CpuPct)))
+                     .Height(10)
+                     .Bg(Rgba.Hex("#38bdf8"))
+                     .Radius(4);
+                }).Width(Val.Pct(100))
+                  .Height(10)
+                  .Bg(Rgba.Hex("#0f172a"))
+                  .Inset(top: host.Bind(x => x.TopPx), left: Val.Pct(10))
+                  .HitMode(HitMode.DropTarget);
+
+                c.Path(120, 120, p => p
+                    .Fill(Rgba.Hex("#0f172a"))
+                    .Stroke(3.0, Rgba.Hex("#38bdf8"), StrokeCap.Round, StrokeJoin.Miter, 4.0)
+                    .Arc(60, 60, 42, -Math.PI / 2, host.Bind(x => x.ArcEnd), 6.0));
+            }).Padding(12).Gap(8);
+        });
+
+        var modalSurface = Ui.Surface("ygg.dash", "inspector", 1, "Inspector", ui =>
+        {
+            ui.Col(c => c.Text("Details"));
+        });
+
+        var manifest = WidgetManifest.Create("ygg.dash", "Yggdrasil Dashboard")
+            .AddCard(surface, WidgetSpan.S2X2)
+            .AllowModal(modalSurface);
+        manifest.ValidateOwnership("ygg.dash", WidgetManifest.CanonicalRecordKey);
+
+        var registry = CultDocumentRegistry.ForTypes(new[]
+        {
+            typeof(SurfaceDocument),
+            typeof(CompositionDocument),
+            typeof(CommandInvocation),
+            typeof(CommandResult),
+            typeof(AssetCatalog),
+            typeof(WidgetManifest),
+        });
+
+        var encoded = surface.EncodePayload();
+        var decoded = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(SurfaceDocument), encoded, registry);
+        Assert.That(decoded, Is.EqualTo(surface.Document));
+
+        var comp = Ui.Composition("ygg.dash", "card", 1, new[]
+        {
+            Ui.Param("title", ParamKind.Text),
+            Ui.Param("body", ParamKind.Slot),
+        }, ui =>
+        {
+            ui.Col(c =>
+            {
+                c.Text(Val.Param("title"));
+                c.Slot("body");
+            });
+        });
+        var compBytes = CultDocumentMessagePackSerialization.SerializeUntyped(comp, typeof(CompositionDocument), registry);
+        var compDecoded = CultDocumentMessagePackSerialization.DeserializeUntyped(typeof(CompositionDocument), compBytes, registry);
+        Assert.That(compDecoded, Is.EqualTo(comp));
+    }
+
+    [Test]
+    public void CrossRuntimeParitySurfaceMatchesDeterministicVectorBytes()
+    {
+        // Canonical shared surface also authored in packages/thing-contract/test/authoring.test.ts
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+
+        var surface = Ui.Surface("ygg.dash", "parity", 1, "Parity Card", ui =>
+        {
+            ui.Command("ping")
+              .Shortcut("p", "ping", Ui.Modifiers(ctrl: true));
+
+            ui.Col(c =>
+            {
+                c.Text(host.Bind(x => x.StatusLabel), "thing.heading")
+                 .Tooltip("Service status")
+                 .Cursor(CursorIcon.Pointer);
+
+                c.Box()
+                 .Width(Val.Pct(host.Bind(x => x.CpuPct)))
+                 .Height(12)
+                 .Bg(Rgba.Hex("#38bdf8"))
+                 .Inset(top: 4, left: Val.Pct(5))
+                 .HitMode(HitMode.DropTarget)
+                 .Hover(s => s.Bg(Rgba.Hex("#1e293b")).Cursor(CursorIcon.Grabbing))
+                 .Active(s => s.Opacity(0.75))
+                 .DragOver(s => s.Border(2.0, Rgba.Hex("#38bdf8")));
+
+                c.Path(120, 120, p => p
+                    .Fill(Rgba.Hex("#0f172a"))
+                    .Stroke(3.0, Rgba.Hex("#38bdf8"), StrokeCap.Round, StrokeJoin.Miter, 4.0)
+                    .Arc(60, 60, 42, -1.5, host.Bind(x => x.ArcEnd), 6.0));
+            }).Padding(12).Gap(8);
+        });
+
+        var bytes = surface.EncodePayload();
+        var hex = Convert.ToHexString(bytes).ToLowerInvariant();
+        const string expectedParityHex =
+            "97a87967672e64617368a670617269747901ab506172697479204361726492009798a26e33920091c3920091cb3ff0000000000000c0c0920090920090c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb4028000000000000920091920091cb402800000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920190920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c09200909392019998a26e30920091c3920091cb3ff0000000000000c0920091ae5365727669636520737461747573920090920190c0920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091ab5374617475734c6162656cc0ad7468696e672e68656164696e67c2c0c29090c092009798a26e31920091c3920091cb3ff0000000000000c0c092029092009095999200919201941e293bccffc0c0c0c0c0c0c092069099c0c0c0c0cb3fe8000000000000c0c0c0c0c0c099c09292009192019438ccbdccf8ccffcb4000000000000000c0c0c0c0c0c0c0dc001a92029092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920191920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6437075506374c0920091920091cb4028000000000000929203909203909292039092039092009094920091920091cb4010000000000000c0c0920191920091cb4014000000000000920090920490920090920190920190cb0000000000000000cb3ff0000000000000920390909092009092039092039001019492009192019438ccbdccf8ccffc094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c092009090c0c0920e9b98a26e32920091c3920091cb3ff0000000000000c0c0920090920090c0cb405e000000000000cb405e00000000000091920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff8000000000000920193920093a87967672e64617368ab7967672e686f73742e7631a9686f73743a6d61696e9191920091a6417263456e64c0920091cb4018000000000000c09200919201940f172accff94cb4008000000000000920290920090cb401000000000000092009192019438ccbdccf8ccffc0c0c0c0c09194a470696e67b867616d6563756c742e7468696e67332e656d7074792e763190c09194921091a17094c2c3c2c2a470696e67c2";
+        Assert.That(hex, Is.EqualTo(expectedParityHex));
+    }
+
+    [Test]
+    public async Task ThingProviderLiveLoopbackServesOnceByteDiffsAndRoutesCommands()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+        var surface = Ui.Surface("ygg.dash", "host", 1, "Host Monitor", ui =>
+        {
+            ui.Command("restart");
+            ui.Col(c =>
+            {
+                c.Text(host.Bind(x => x.StatusLabel), "thing.heading");
+                c.Button("Restart", "restart");
+            });
+        });
+
+        var provider = new ThingProvider("ygg.dash", "Yggdrasil")
+            .AddSurface(surface)
+            .AddCard(surface, WidgetSpan.S2X1)
+            .AddState(host, new HostTelemetry { CpuPct = 25.0, BarHex = "#38bdf8", StatusLabel = "ok", ArcEnd = 0.5, TopPx = 0.0 })
+            .OnCommand(inv => CommandResult.Completed(inv, 1, surface.Version, true, null));
+
+        // Refuse non-loopback or wildcard prefixes
+        Assert.ThrowsAsync<ArgumentException>(async () => await provider.ServeAsync("http://*:9999/ws/"));
+        Assert.ThrowsAsync<ArgumentException>(async () => await provider.ServeAsync("http://+:9999/ws/"));
+        Assert.ThrowsAsync<ArgumentException>(async () => await provider.ServeAsync("http://0.0.0.0:9999/ws/"));
+        Assert.ThrowsAsync<ArgumentException>(async () => await provider.ServeAsync("http://example.com:9999/ws/"));
+
+        var port = AllocateLoopbackPort();
+        var prefix = $"http://127.0.0.1:{port}/ws/";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync(prefix, cts.Token);
+
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+
+        // Initial burst: 0x01 WidgetManifest catalog + 0x01 HostTelemetry catalog + 0x02 SurfaceDocument + 0x03 WidgetManifest + 0x03 HostTelemetry = 5 frames
+        var initialFrames = new List<ThingWsFrame>();
+        for (var i = 0; i < 5; i++)
+        {
+            initialFrames.Add(ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token)));
+        }
+
+        Assert.That(initialFrames.OfType<SchemaCatalogWsFrame>().Count(), Is.EqualTo(2));
+        Assert.That(initialFrames.OfType<AdmitContractWsFrame>().Count(), Is.EqualTo(1));
+        Assert.That(initialFrames.OfType<AdmitStateWsFrame>().Count(), Is.EqualTo(2));
+
+        // Telemetry update -> emits ONLY 0x03 AdmitState (0x02 count == 0)
+        var emitted1 = await provider.EmitAsync(
+            host,
+            new HostTelemetry { CpuPct = 42.5, BarHex = "#38bdf8", StatusLabel = "busy", ArcEnd = 1.2, TopPx = 4.0 },
+            cts.Token);
+        Assert.That(emitted1, Is.True);
+
+        var tickFrame = ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(tickFrame, Is.InstanceOf<AdmitStateWsFrame>());
+        var stateTick = (AdmitStateWsFrame)tickFrame;
+        Assert.That(stateTick.SchemaName, Is.EqualTo("ygg.host.v1"));
+        Assert.That(stateTick.RecordKey, Is.EqualTo("host:main"));
+
+        // Identical telemetry -> emits 0 frames! Prove by emitting identical then a sentinel change:
+        // the very next frame received must be the sentinel (never the duplicate!).
+        var emittedSame = await provider.EmitAsync(
+            host,
+            new HostTelemetry { CpuPct = 42.5, BarHex = "#38bdf8", StatusLabel = "busy", ArcEnd = 1.2, TopPx = 4.0 },
+            cts.Token);
+        Assert.That(emittedSame, Is.False);
+
+        var emittedSentinel = await provider.EmitAsync(
+            host,
+            new HostTelemetry { CpuPct = 99.0, BarHex = "#f43f5e", StatusLabel = "hot", ArcEnd = 3.0, TopPx = 8.0 },
+            cts.Token);
+        Assert.That(emittedSentinel, Is.True);
+
+        var sentinelFrame = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        var sentinelDecoded = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(HostTelemetry),
+            sentinelFrame.Payload.ToArray(),
+            CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
+        Assert.That(sentinelDecoded.CpuPct, Is.EqualTo(99.0));
+
+        // Client sends 0x10 CommandInvocation -> receives 0x02 CommandResult
+        var invocation = new CommandInvocation(
+            "inv-cut3b-1",
+            surface.RecordKey,
+            surface.Version,
+            "restart",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty,
+            "test-client",
+            "2026-12-31T19:30:00Z",
+            null,
+            "btn",
+            ImmutableArray<string>.Empty);
+        var invBytes = CultDocumentMessagePackSerialization.SerializeUntyped(
+            invocation, typeof(CommandInvocation), CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation) }));
+        var wireInv = ThingWsFrame.Encode(new CommandInvocationWsFrame("ygg.dash", invBytes));
+        await client.SendAsync(new ArraySegment<byte>(wireInv), WebSocketMessageType.Binary, true, cts.Token);
+
+        var replyFrame = (AdmitContractWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(replyFrame.SchemaName, Is.EqualTo(CommandResult.SchemaName));
+        Assert.That(replyFrame.RecordKey, Is.EqualTo("thing:result:inv-cut3b-1.1"));
+
+        var result = (CommandResult)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(CommandResult),
+            replyFrame.Payload.ToArray(),
+            CultDocumentRegistry.ForTypes(new[] { typeof(CommandResult) }));
+        Assert.That(result.InvocationId, Is.EqualTo("inv-cut3b-1"));
+        Assert.That(result.Outcome, Is.InstanceOf<CompletedOutcome>());
+
+        await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    private static int AllocateLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        var buffer = new byte[16 * 1024];
+        using var ms = new MemoryStream();
+        while (true)
+        {
+            var res = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+            if (res.Count > 0) ms.Write(buffer, 0, res.Count);
+            if (res.EndOfMessage) return ms.ToArray();
+        }
+    }
+}

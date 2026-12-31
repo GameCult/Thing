@@ -1,0 +1,681 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.WebSockets;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using GameCult.Caching;
+using GameCult.Caching.MessagePack;
+using GameCult.Thing.Contract.Wire;
+using MessagePack;
+
+namespace GameCult.Thing.Contract.Authoring
+{
+    /// <summary>
+    /// Stateful Thing 3 WebSocket provider: emits schema catalogs, surfaces, and manifests once on connect,
+    /// byte-diffs state records on telemetry updates, and routes <c>0x10 CommandInvocation</c> frames.
+    /// </summary>
+    public sealed class ThingProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ThingProviderSession> _sessions = new();
+        private readonly Dictionary<string, byte[]> _surfacePayloads = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string SchemaName, string RecordKey, byte[] Payload)> _contracts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SchemaCatalogWsFrame> _stateSchemas = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string SchemaName, string RecordKey), byte[]> _statePayloads = new();
+        private readonly Dictionary<Type, Func<object, byte[]>> _stateEncoders = new();
+        private readonly CultDocumentRegistry _stateRegistry = CultDocumentRegistry.ForTypes(Array.Empty<Type>());
+
+        private WidgetManifest? _manifest;
+        private Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
+
+        public ThingProvider(string providerId, string? displayName = null)
+        {
+            if (string.IsNullOrWhiteSpace(providerId))
+            {
+                throw new ArgumentException("ProviderId must be non-empty.", nameof(providerId));
+            }
+
+            ProviderId = providerId;
+            if (displayName is not null)
+            {
+                _manifest = WidgetManifest.Create(providerId, displayName);
+            }
+        }
+
+        public string ProviderId { get; }
+
+        public ThingProvider AddSurface(ProviderSurface surface)
+        {
+            if (surface is null) throw new ArgumentNullException(nameof(surface));
+            return AddSurface(surface.Document);
+        }
+
+        public ThingProvider AddSurface(SurfaceDocument surface)
+        {
+            if (surface is null) throw new ArgumentNullException(nameof(surface));
+            if (!string.Equals(surface.ProviderId, ProviderId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Surface provider '{surface.ProviderId}' does not match ThingProvider '{ProviderId}'.",
+                    nameof(surface));
+            }
+
+            var bytes = CultDocumentMessagePackSerialization.SerializeUntyped(
+                surface, typeof(SurfaceDocument), Ui.ContractRegistry);
+            lock (_gate)
+            {
+                _surfacePayloads[surface.RecordKey] = bytes;
+                _contracts[surface.RecordKey] = (SurfaceDocument.SchemaName, surface.RecordKey, bytes);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AddComposition(CompositionDocument composition)
+        {
+            if (composition is null) throw new ArgumentNullException(nameof(composition));
+            var bytes = CultDocumentMessagePackSerialization.SerializeUntyped(
+                composition, typeof(CompositionDocument), Ui.ContractRegistry);
+            lock (_gate)
+            {
+                _contracts[composition.RecordKey] = (CompositionDocument.SchemaName, composition.RecordKey, bytes);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AddAssetCatalog(AssetCatalog catalog)
+        {
+            if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+            if (!string.Equals(catalog.ProviderId, ProviderId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"AssetCatalog provider '{catalog.ProviderId}' does not match ThingProvider '{ProviderId}'.",
+                    nameof(catalog));
+            }
+
+            var bytes = CultDocumentMessagePackSerialization.SerializeUntyped(
+                catalog, typeof(AssetCatalog), Ui.ContractRegistry);
+            lock (_gate)
+            {
+                _contracts[catalog.RecordKey] = (AssetCatalog.SchemaName, catalog.RecordKey, bytes);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AddCard(
+            ProviderSurface surface,
+            WidgetSpan span,
+            string? id = null,
+            string? title = null,
+            int? order = null)
+        {
+            if (surface is null) throw new ArgumentNullException(nameof(surface));
+            return AddCard(surface.Document, span, id, title, order);
+        }
+
+        public ThingProvider AddCard(
+            SurfaceDocument surface,
+            WidgetSpan span,
+            string? id = null,
+            string? title = null,
+            int? order = null)
+        {
+            if (surface is null) throw new ArgumentNullException(nameof(surface));
+            lock (_gate)
+            {
+                if (!_contracts.ContainsKey(surface.RecordKey))
+                {
+                    AddSurface(surface);
+                }
+
+                _manifest = (_manifest ?? WidgetManifest.Create(ProviderId, ProviderId))
+                    .AddCard(surface, span, id, title, order);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AllowModal(ProviderSurface surface)
+        {
+            if (surface is null) throw new ArgumentNullException(nameof(surface));
+            lock (_gate)
+            {
+                if (!_contracts.ContainsKey(surface.RecordKey))
+                {
+                    AddSurface(surface);
+                }
+
+                _manifest = (_manifest ?? WidgetManifest.Create(ProviderId, ProviderId)).AllowModal(surface);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AllowModal(string surfaceKey)
+        {
+            lock (_gate)
+            {
+                _manifest = (_manifest ?? WidgetManifest.Create(ProviderId, ProviderId)).AllowModal(surfaceKey);
+            }
+
+            return this;
+        }
+
+        public ThingProvider RegisterStateSchema<TState>(string? schemaName = null) where TState : class
+        {
+            var resolved = StateRef.ResolveSchemaName(typeof(TState), schemaName);
+            lock (_gate)
+            {
+                EnsureStateRegisteredLocked(typeof(TState), resolved);
+            }
+
+            return this;
+        }
+
+        public ThingProvider AddState<TState>(StateRef<TState> stateRef, TState initialValue) where TState : class
+        {
+            if (stateRef is null) throw new ArgumentNullException(nameof(stateRef));
+            if (initialValue is null) throw new ArgumentNullException(nameof(initialValue));
+            ValidateStateOwnership(stateRef);
+
+            Func<object, byte[]> encoder;
+            lock (_gate)
+            {
+                encoder = EnsureStateRegisteredLocked(typeof(TState), stateRef.SchemaName);
+            }
+
+            var bytes = encoder(initialValue);
+            lock (_gate)
+            {
+                _statePayloads[(stateRef.SchemaName, stateRef.RecordKey)] = bytes;
+            }
+
+            return this;
+        }
+
+        public ThingProvider OnCommand(Func<CommandInvocation, CancellationToken, Task<CommandResult>> handler)
+        {
+            _commandHandler = handler ?? throw new ArgumentNullException(nameof(handler));
+            return this;
+        }
+
+        public ThingProvider OnCommand(Func<CommandInvocation, CommandResult> handler)
+        {
+            if (handler is null) throw new ArgumentNullException(nameof(handler));
+            _commandHandler = (inv, _) => Task.FromResult(handler(inv));
+            return this;
+        }
+
+        public async Task<bool> EmitAsync<TState>(
+            StateRef<TState> stateRef,
+            TState value,
+            CancellationToken ct = default) where TState : class
+        {
+            if (stateRef is null) throw new ArgumentNullException(nameof(stateRef));
+            if (value is null) throw new ArgumentNullException(nameof(value));
+            ValidateStateOwnership(stateRef);
+
+            Func<object, byte[]> encoder;
+            lock (_gate)
+            {
+                encoder = EnsureStateRegisteredLocked(typeof(TState), stateRef.SchemaName);
+            }
+
+            var bytes = encoder(value);
+            ThingProviderSession[] sessions;
+            lock (_gate)
+            {
+                var key = (stateRef.SchemaName, stateRef.RecordKey);
+                if (_statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
+                {
+                    return false;
+                }
+
+                _statePayloads[key] = bytes;
+                sessions = _sessions.ToArray();
+            }
+
+            if (sessions.Length > 0)
+            {
+                var encodedFrame = ThingWsFrame.Encode(
+                    new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
+                foreach (var session in sessions)
+                {
+                    await session.SendEncodedAsync(encodedFrame, ct).ConfigureAwait(false);
+                }
+            }
+
+            return true;
+        }
+
+        public async Task RemoveStateAsync(string schemaName, string recordKey, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(schemaName)) throw new ArgumentException("SchemaName required.", nameof(schemaName));
+            if (string.IsNullOrWhiteSpace(recordKey)) throw new ArgumentException("RecordKey required.", nameof(recordKey));
+
+            ThingProviderSession[] sessions;
+            lock (_gate)
+            {
+                _statePayloads.Remove((schemaName, recordKey));
+                sessions = _sessions.ToArray();
+            }
+
+            if (sessions.Length > 0)
+            {
+                var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
+                foreach (var session in sessions)
+                {
+                    await session.SendEncodedAsync(encoded, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        public Task ServeAsync(WebSocket ws, CancellationToken ct = default) =>
+            new ThingProviderSession(this).ServeAsync(ws, ct);
+
+        /// <summary>
+        /// Serves Thing 3 WebSocket sessions over an explicit loopback <see cref="HttpListener"/> prefix
+        /// (for example <c>http://127.0.0.1:8080/ws/</c>). Non-loopback or wildcard prefixes are refused.
+        /// </summary>
+        public async Task ServeAsync(string httpPrefix, CancellationToken ct = default)
+        {
+            ValidateLoopbackPrefix(httpPrefix);
+
+            using var listener = new HttpListener();
+            listener.Prefixes.Add(httpPrefix);
+            listener.Start();
+
+            using var reg = ct.Register(() =>
+            {
+                try { listener.Stop(); } catch (ObjectDisposedException) { }
+            });
+
+            var clientTasks = new List<Task>();
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    HttpListenerContext ctx;
+                    try
+                    {
+                        ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                    }
+                    catch (HttpListenerException) when (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (ObjectDisposedException) when (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    if (!ctx.Request.IsWebSocketRequest)
+                    {
+                        ctx.Response.StatusCode = 400;
+                        ctx.Response.Close();
+                        continue;
+                    }
+
+                    var wsCtx = await ctx.AcceptWebSocketAsync(subProtocol: null).ConfigureAwait(false);
+                    clientTasks.Add(RunClientSessionAsync(wsCtx.WebSocket, ct));
+                    clientTasks.RemoveAll(static t => t.IsCompleted);
+                }
+            }
+            finally
+            {
+                try { listener.Stop(); } catch (ObjectDisposedException) { }
+                if (clientTasks.Count > 0)
+                {
+                    await Task.WhenAll(clientTasks).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private async Task RunClientSessionAsync(WebSocket ws, CancellationToken ct)
+        {
+            try
+            {
+                await ServeAsync(ws, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (WebSocketException)
+            {
+            }
+            finally
+            {
+                ws.Dispose();
+            }
+        }
+
+        internal (
+            List<SchemaCatalogWsFrame> Catalogs,
+            List<(string SchemaName, string RecordKey, byte[] Payload)> Contracts,
+            List<(string SchemaName, string RecordKey, byte[] Payload)> States)
+            AttachSessionSnapshot(ThingProviderSession session)
+        {
+            lock (_gate)
+            {
+                _sessions.Add(session);
+
+                var catalogs = new List<SchemaCatalogWsFrame>(_stateSchemas.Count + 1);
+                if (_manifest is not null)
+                {
+                    catalogs.Add(_manifest.SchemaCatalogFrame());
+                }
+
+                catalogs.AddRange(_stateSchemas.Values);
+
+                var contracts = _contracts.Values.ToList();
+                var states = new List<(string SchemaName, string RecordKey, byte[] Payload)>(_statePayloads.Count + 1);
+                if (_manifest is not null)
+                {
+                    states.Add((WidgetManifest.SchemaName, WidgetManifest.CanonicalRecordKey, _manifest.EncodePayload()));
+                }
+
+                foreach (var kv in _statePayloads)
+                {
+                    states.Add((kv.Key.SchemaName, kv.Key.RecordKey, kv.Value));
+                }
+
+                return (catalogs, contracts, states);
+            }
+        }
+
+        internal void DetachSession(ThingProviderSession session)
+        {
+            lock (_gate)
+            {
+                _sessions.Remove(session);
+            }
+        }
+
+        internal async Task<CommandResult> DispatchCommandAsync(CommandInvocation invocation, CancellationToken ct)
+        {
+            var handler = _commandHandler;
+            if (handler is null)
+            {
+                return CommandResult.Denied(invocation, 1, "No command handler registered.", null);
+            }
+
+            try
+            {
+                return await handler(invocation, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return CommandResult.Failed(invocation, 1, ex.Message);
+            }
+        }
+
+        private void ValidateStateOwnership<TState>(StateRef<TState> stateRef)
+        {
+            if (stateRef.ProviderId is not null &&
+                !string.Equals(stateRef.ProviderId, ProviderId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"StateRef provider '{stateRef.ProviderId}' does not match ThingProvider '{ProviderId}'.",
+                    nameof(stateRef));
+            }
+        }
+
+        private Func<object, byte[]> EnsureStateRegisteredLocked(Type stateType, string schemaName)
+        {
+            if (!_stateEncoders.TryGetValue(stateType, out var encoder))
+            {
+                if (stateType.GetCustomAttribute<CultDocumentAttribute>() is not null)
+                {
+                    var descriptor = _stateRegistry.GetRequired(stateType);
+                    var members = descriptor.ToCatalogEntry().Members;
+                    _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
+                    encoder = value => CultDocumentMessagePackSerialization.SerializeUntyped(value, stateType, _stateRegistry);
+                }
+                else
+                {
+                    var members = ReflectSchemaMembers(stateType);
+                    _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
+                    encoder = value =>
+                    {
+                        var bytes = MessagePackSerializer.Serialize(stateType, value, CultDocumentMessagePackSerialization.Options);
+                        CultPayloadDepth.Check(bytes, stateType, PayloadDirection.Write);
+                        return bytes;
+                    };
+                }
+
+                _stateEncoders[stateType] = encoder;
+            }
+            else if (!_stateSchemas.ContainsKey(schemaName))
+            {
+                var members = stateType.GetCustomAttribute<CultDocumentAttribute>() is not null
+                    ? (IReadOnlyList<ThingWsSchemaMember>)_stateRegistry.GetRequired(stateType).ToCatalogEntry().Members
+                        .Select(ThingWsSchemaMember.FromCatalogEntry).ToArray()
+                    : ReflectSchemaMembers(stateType);
+                _stateSchemas[schemaName] = new SchemaCatalogWsFrame(schemaName, members);
+            }
+
+            return encoder;
+        }
+
+        private static ImmutableArray<ThingWsSchemaMember> ReflectSchemaMembers(Type stateType)
+        {
+            var members = new List<ThingWsSchemaMember>();
+            var usedSlots = new HashSet<int>();
+            foreach (var prop in stateType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (prop.GetCustomAttribute<IgnoreMemberAttribute>() is not null) continue;
+                var key = prop.GetCustomAttribute<KeyAttribute>();
+                if (key?.IntKey is not int slot) continue;
+                if (!usedSlots.Add(slot))
+                {
+                    throw new InvalidOperationException(
+                        $"Duplicate MessagePack [Key({slot})] on {stateType.FullName}.");
+                }
+
+                members.Add(new ThingWsSchemaMember(
+                    slot,
+                    key.StringKey ?? prop.Name,
+                    prop.PropertyType.FullName ?? prop.PropertyType.Name));
+            }
+
+            if (members.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"State type {stateType.FullName} has no [Key(n)] properties.");
+            }
+
+            members.Sort(static (a, b) => a.Slot.CompareTo(b.Slot));
+            return members.ToImmutableArray();
+        }
+
+        private static void ValidateLoopbackPrefix(string httpPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(httpPrefix))
+            {
+                throw new ArgumentException("HTTP listener prefix must be non-empty.", nameof(httpPrefix));
+            }
+
+            if (!httpPrefix.EndsWith("/", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("HTTP listener prefix must end with '/'.", nameof(httpPrefix));
+            }
+
+            if (!Uri.TryCreate(httpPrefix, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new ArgumentException(
+                    $"HTTP listener prefix '{httpPrefix}' must be a valid http:// or https:// URI.",
+                    nameof(httpPrefix));
+            }
+
+            var host = uri.Host;
+            var isLoopback = string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+                || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
+            if (!isLoopback)
+            {
+                throw new ArgumentException(
+                    $"ThingProvider loopback ServeAsync refuses non-loopback or wildcard prefix '{httpPrefix}'.",
+                    nameof(httpPrefix));
+            }
+        }
+    }
+
+    /// <summary>One live WebSocket connection bound to a <see cref="ThingProvider"/>.</summary>
+    public sealed class ThingProviderSession
+    {
+        private readonly ThingProvider _provider;
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
+        private WebSocket? _ws;
+
+        public ThingProviderSession(ThingProvider provider)
+        {
+            _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+        }
+
+        public async Task ServeAsync(WebSocket ws, CancellationToken ct = default)
+        {
+            if (ws is null) throw new ArgumentNullException(nameof(ws));
+            _ws = ws;
+
+            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var (catalogs, contracts, states) = _provider.AttachSessionSnapshot(this);
+                var nowStamp = DateTimeOffset.UtcNow.ToString("O");
+
+                foreach (var catalog in catalogs)
+                {
+                    await SendRawLockedAsync(ThingWsFrame.Encode(catalog), ct).ConfigureAwait(false);
+                }
+
+                foreach (var (schemaName, recordKey, payload) in contracts)
+                {
+                    await SendRawLockedAsync(
+                        ThingWsFrame.Encode(new AdmitContractWsFrame(_provider.ProviderId, schemaName, recordKey, nowStamp, payload)),
+                        ct).ConfigureAwait(false);
+                }
+
+                foreach (var (schemaName, recordKey, payload) in states)
+                {
+                    await SendRawLockedAsync(
+                        ThingWsFrame.Encode(new AdmitStateWsFrame(_provider.ProviderId, schemaName, recordKey, payload)),
+                        ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+
+            try
+            {
+                await ReceiveLoopAsync(ws, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _provider.DetachSession(this);
+                _ws = null;
+            }
+        }
+
+        internal async Task SendEncodedAsync(byte[] frameBytes, CancellationToken ct)
+        {
+            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await SendRawLockedAsync(frameBytes, ct).ConfigureAwait(false);
+            }
+            catch (WebSocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
+        private async Task SendRawLockedAsync(byte[] frameBytes, CancellationToken ct)
+        {
+            var ws = _ws;
+            if (ws is null || ws.State != WebSocketState.Open) return;
+            await ws.SendAsync(new ArraySegment<byte>(frameBytes), WebSocketMessageType.Binary, endOfMessage: true, ct)
+                .ConfigureAwait(false);
+        }
+
+        private async Task ReceiveLoopAsync(WebSocket ws, CancellationToken ct)
+        {
+            var buffer = new byte[16 * 1024];
+            using var msg = new MemoryStream();
+
+            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            {
+                msg.SetLength(0);
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        if (ws.State == WebSocketState.CloseReceived)
+                        {
+                            await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
+                                .ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
+                    if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                    {
+                        throw new ThingWsFrameException(
+                            ThingWsFrameErrorKind.FrameTooLarge,
+                            $"Incoming WS frame exceeds {ThingWsFrame.MaxFrameBytes} bytes.");
+                    }
+
+                    if (result.Count > 0)
+                    {
+                        msg.Write(buffer, 0, result.Count);
+                    }
+                }
+                while (!result.EndOfMessage);
+
+                if (result.MessageType != WebSocketMessageType.Binary) continue;
+
+                var frame = ThingWsFrame.Decode(msg.ToArray());
+                if (frame is CommandInvocationWsFrame invFrame)
+                {
+                    var invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
+                        typeof(CommandInvocation),
+                        invFrame.Payload.ToArray(),
+                        Ui.ContractRegistry);
+                    var cmdResult = await _provider.DispatchCommandAsync(invocation, ct).ConfigureAwait(false);
+                    var payload = CultDocumentMessagePackSerialization.SerializeUntyped(
+                        cmdResult,
+                        typeof(CommandResult),
+                        Ui.ContractRegistry);
+                    var reply = ThingWsFrame.Encode(new AdmitContractWsFrame(
+                        _provider.ProviderId,
+                        CommandResult.SchemaName,
+                        cmdResult.RecordKey,
+                        DateTimeOffset.UtcNow.ToString("O"),
+                        payload));
+                    await SendEncodedAsync(reply, ct).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+}

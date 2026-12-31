@@ -511,7 +511,30 @@ public sealed class Thing3ParityTests
             "ThingWsSchemaMember",
         };
         Assert.That(nsWire, Is.EqualTo(expectedWireNs));
-        Assert.That(assemblyTypes.Length, Is.EqualTo(expectedContractNs.Length + expectedWireNs.Length));
+
+        var nsAuthoring = assemblyTypes
+            .Where(t => t.Namespace == "GameCult.Thing.Contract.Authoring")
+            .Select(t => t.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+        var expectedAuthoringNs = new[]
+        {
+            "NodeBuilder",
+            "PathBuilder",
+            "ProviderSurface",
+            "Rgba",
+            "StateRef`1",
+            "StyleOverrideBuilder",
+            "ThingProvider",
+            "ThingProviderSession",
+            "Ui",
+            "UiScope",
+            "Val",
+        };
+        Assert.That(nsAuthoring, Is.EqualTo(expectedAuthoringNs));
+        Assert.That(
+            assemblyTypes.Length,
+            Is.EqualTo(expectedContractNs.Length + expectedWireNs.Length + expectedAuthoringNs.Length));
     }
 
     [Test]
