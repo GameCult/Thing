@@ -1550,7 +1550,7 @@ fn human_bot_bar(traffic: &StateRef<TrafficWidget>, width: f64) -> Node {
         .align_self(ItemAlign::Center)
         .shrink(0.0)
         .overflow(Overflow::Clip)
-        .bg(rgba(245, 158, 11, 70))
+        .bg(traffic.field(TrafficWidget::BAR_TRACK_COLOR))
         .radius(3.0)
         .tooltip("Human (cyan-teal) vs Bot (amber) request share")
         .child(

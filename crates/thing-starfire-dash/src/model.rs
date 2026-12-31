@@ -407,14 +407,10 @@ pub struct HostWidget {
     #[cultcache(key = 16)]
     pub second_glow_color: String,
     #[cultcache(key = 17)]
-    pub cpu_arc_end_rad: f64,
-    #[cultcache(key = 18)]
-    pub cpu_color: String,
-    #[cultcache(key = 19)]
     pub cpu_disk_line: String,
-    #[cultcache(key = 20)]
+    #[cultcache(key = 18)]
     pub gpu_line: String,
-    #[cultcache(key = 21)]
+    #[cultcache(key = 19)]
     pub top_proc_line: String,
 }
 
@@ -740,10 +736,6 @@ impl StarfireSource {
         let (second_color_start, second_color_end, second_glow_color) =
             threshold_tier_colors(second_clamped, ("#34d399", "#10b981", "#34d3998c"));
 
-        let cpu_clamped = self.host.cpu_pct.min(100);
-        let (cpu_color, _, _) =
-            threshold_tier_colors(cpu_clamped, ("#38bdf8", "#3b82f6", "#38bdf88c"));
-
         let host_status_color = match self.host.status {
             CollectorStatus::Live | CollectorStatus::Demo => "#10b981e1",
             CollectorStatus::Degraded => "#d97706eb",
@@ -768,8 +760,6 @@ impl StarfireSource {
             second_color_start: second_color_start.to_string(),
             second_color_end: second_color_end.to_string(),
             second_glow_color: second_glow_color.to_string(),
-            cpu_arc_end_rad: gauge_arc_end_rad(cpu_clamped),
-            cpu_color: cpu_color.to_string(),
             cpu_disk_line,
             gpu_line,
             top_proc_line,

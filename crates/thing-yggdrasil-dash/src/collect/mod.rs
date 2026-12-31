@@ -135,6 +135,11 @@ impl TelemetrySource {
             (100.0 - human_pct).clamp(0.0, 100.0)
         };
         let has_human_traffic = human_pct > 0.0;
+        let bar_track_color = if sum.total_requests == 0 {
+            "#1E293B80".to_string()
+        } else {
+            "#F59E0B46".to_string()
+        };
         let err_count = sum.s4xx.saturating_add(sum.s5xx);
         let err_pct = pct_of(err_count, sum.total_requests);
         let mb = (sum.bytes as f64) / (1024.0 * 1024.0);
@@ -371,8 +376,16 @@ impl TelemetrySource {
         } else {
             String::new()
         };
-        let ram_pct = self.ram_pct.clamp(0.0, 100.0);
-        let disk_pct = self.disk_pct.clamp(0.0, 100.0);
+        let ram_pct = if self.ram_pct.is_finite() {
+            self.ram_pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let disk_pct = if self.disk_pct.is_finite() {
+            self.disk_pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         let (ram_color_hi, ram_color_lo, ram_glow_color) = three_tier_ram_colors(ram_pct);
         let (disk_color_hi, disk_color_lo, disk_glow_color) = three_tier_disk_colors(disk_pct);
         let geoip_compact = compact_status_token(&self.geoip_status);
@@ -454,7 +467,7 @@ impl TelemetrySource {
                 error_paths: sum.error_paths.clone(),
                 spike_badges,
                 human_pct,
-                bot_pct,
+                bar_track_color,
                 has_human_traffic,
             },
             origins: OriginsWidget {

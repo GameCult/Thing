@@ -1996,7 +1996,6 @@ fn build_shaped_line<B: FontBackend>(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use thing_contract::NodeId;
 
     use super::*;
 
@@ -2154,7 +2153,7 @@ mod tests {
             .unwrap();
         engine.set_fallback_chain(chain);
 
-        let node = NodeId::new("fb");
+        let node = "fb".to_string();
         // measure() must NOT intern fallback FontIds!
         let _ = engine.measure(
             &Leaf::Text {
@@ -2316,7 +2315,7 @@ mod tests {
         engine.set_theme(&theme);
 
         // Bidi mixed text coalesces into one Run::Glyphs when same face+axes.
-        let node = NodeId::new("bidi");
+        let node = "bidi".to_string();
         let laid = engine.text(
             &TextRequest {
                 node: &node,

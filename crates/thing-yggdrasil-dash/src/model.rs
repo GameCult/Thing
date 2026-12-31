@@ -438,7 +438,7 @@ pub struct TrafficWidget {
     #[cultcache(key = 23)]
     pub human_pct: f64,
     #[cultcache(key = 24)]
-    pub bot_pct: f64,
+    pub bar_track_color: String,
     #[cultcache(key = 25)]
     pub has_human_traffic: bool,
 }

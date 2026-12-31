@@ -1028,7 +1028,7 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
     );
     assert_eq!(snap.mind.minds.len(), 8);
 
-    // Confirm ZERO size buttons or span pills and ZERO stroked PathNodes in SurfaceDocument.
+    // Confirm ZERO size buttons or span pills and valid PathNode fill/stroke (Invariant 8) in SurfaceDocument.
     let doc_root = &provider.surface_document().root;
     for forbidden in ["W-", "W+", "H-", "H+", "Size", "2x2", "1x2", "2x1", "1x1"] {
         assert!(
@@ -1042,7 +1042,7 @@ fn e2e_hbgpu_canonical_5x3_vectors_gradients_shadows_and_zero_overlap() {
     collect_paths(doc_root, &mut path_nodes);
     assert!(
         path_nodes.len() >= 12,
-        "expected Ansuz rune (5 facets) + arc gauges + Human/Bot bar + sparklines (>=12 PathNodes), got {}",
+        "expected Ansuz rune (5 facets) + arc gauges + sparklines (>=12 PathNodes), got {}",
         path_nodes.len()
     );
     for p in &path_nodes {

@@ -285,7 +285,11 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         .and_then(|s| {
             let parts: Vec<&str> = s.split_whitespace().take(3).collect();
             if parts.len() == 3 {
-                let l1 = parts[0].parse::<f64>().unwrap_or(0.0);
+                let l1 = parts[0]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
                 Some((l1, format!("{} / {} / {}", parts[0], parts[1], parts[2])))
             } else {
                 None
