@@ -67,11 +67,11 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
     let mut root = BoxNode {
         common: common("root"),
         style: BoxStyle {
-            size: size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
+            size: size2(pct(100.0), DimensionVal::Content),
             overflow: Overflow::Visible,
             padding: edges(px(0.0)),
             gap: size2(px(0.0), px(0.0)),
-            grow: 0.0,
+            grow: non_neg(0.0),
             justify_content: ContentAlign::Start,
             ..style()
         },
@@ -83,13 +83,13 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
     };
     root.style.padding.left = px(16.0);
     let decl = CommandDecl {
-        id: CommandId::new("go"),
-        payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+        id: "go".into(),
+        payload_schema: "gamecult.thing3.test.go.v1".into(),
         captures: vec![nid(id)],
         confirm: None,
     };
     SurfaceDocument {
-        provider_id: ProviderId::new("provider.pointer"),
+        provider_id: "provider.pointer".into(),
         label: seg("pointer"),
         version: ver(1),
         title: "t".into(),
@@ -167,6 +167,7 @@ fn composition_fill_rects(output: &FrameOutput) -> Vec<Rect> {
 fn drag(at: (f32, f32)) -> InputEvent {
     InputEvent::PointerMove {
         at,
+        buttons: 1,
         modifiers: Modifiers::default(),
     }
 }
@@ -174,7 +175,7 @@ fn drag(at: (f32, f32)) -> InputEvent {
 fn sized_input_doc(id: &str, initial: &str, multiline: bool, box_w: f64) -> SurfaceDocument {
     let mut doc = single_input_doc(id, initial, multiline);
     if let Node::Box(root) = &mut doc.root {
-        root.style.size = size2(px(box_w), Dimension::Content);
+        root.style.size = size2(px(box_w), DimensionVal::Content);
     }
     doc
 }
@@ -196,7 +197,7 @@ impl Host {
     ) -> Self {
         state.put(&doc.provider_id, doc);
         let mut core = Core::new(Config::new("renderer.test"), measure);
-        core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+        core.show(doc.provider_id.clone(), doc.record_key());
         let mut host = Self {
             core,
             state,
@@ -236,7 +237,7 @@ fn press_places_caret_with_hbgpu_measure() {
 
         let mut stop_m = pixel_measure();
         stop_m.set_theme(&Theme::std());
-        let id = NodeId::new("field");
+        let id = nid("field");
         let tl = stop_m.text(
             &TextRequest {
                 node: &id,
@@ -286,7 +287,7 @@ fn multiline_press_selects_correct_line_hbgpu() {
     let content = placed_node(&placed, "field").content.expect("content");
     let mut m = pixel_measure();
     m.set_theme(&Theme::std());
-    let id = NodeId::new("field");
+    let id = nid("field");
     let tl = m.text(
         &TextRequest {
             node: &id,
@@ -325,7 +326,7 @@ fn pure_rtl_selection_and_caret_with_hbgpu_measure() {
 
     let mut m = pixel_measure();
     m.set_theme(&Theme::std());
-    let id = NodeId::new("field");
+    let id = nid("field");
     let tl = m.text(
         &TextRequest {
             node: &id,
@@ -400,7 +401,7 @@ fn mixed_bidi_discontinuous_selection_matches_x_origin_plus_run_offset() {
     let sline = &shaped.lines[0];
     assert_eq!(sline.runs.len(), 4);
 
-    let id = NodeId::new("field");
+    let id = nid("field");
     let tl = m.text(
         &TextRequest {
             node: &id,
@@ -472,7 +473,7 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
     // Verify disp.composition covers (0, 8) and cursor places disp.caret inside the preedit.
     let mut m = pixel_measure();
     m.set_theme(&Theme::std());
-    let id = NodeId::new("field");
+    let id = nid("field");
     let tl_single = m.text(
         &TextRequest {
             node: &id,
@@ -520,7 +521,7 @@ fn rtl_wrapped_preedit_highlight_and_cursor_caret() {
 fn rtl_trailing_whitespace_negative_x_min_span_and_single_line_rtl_scroll() {
     let mut m = pixel_measure();
     m.set_theme(&Theme::std());
-    let id = NodeId::new("field");
+    let id = nid("field");
 
     // 1. RTL wrapped line with trailing spaces hangs left of 0.0 -> negative x_min span.
     let text_ws = "שלום     שלום";

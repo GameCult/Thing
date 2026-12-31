@@ -6,14 +6,14 @@ use std::slice;
 
 use cultcache_rs::DatabaseEntry;
 use thing_contract::{
-    AssetCatalog, AssetEntry, Bind, Border, BoxNode, BoxStyle, ColorRef, CommandDecl,
-    CommandId, CommandIdRef, CommandInvocation, CommandRef, CommandResult, ContentAlign,
-    CornerRadii, DropShadow, Effect, EmbedNode, FillPaint, Gradient, GradientKind, GradientStop,
-    ImageFit, ImageNode, InputKind, ItemAlign, LinearGradient, LiteralOptions, Node,
-    OpenExternalEffect, OpenSurfaceEffect, OptionList, Overflow, Paint, PathCircle, PathNode,
-    PathOp, PlotMark, PlotNode, ProviderId, RecordKey, Rgba, Role, SchemaId, SelectNode,
-    SelectOption, Seq, Size2, StateRef, StateSource, StrokeCap, StrokeJoin, StrokeStyle,
-    SurfaceDocument, TextInputNode, TextNode, TextSource,
+    AssetCatalog, AssetEntry, Bind, Border, BoxNode, BoxStyle, ColorVal, CommandDecl,
+    CommandIdRef, CommandInvocation, CommandRef, CommandResult, ContentAlign, CornerRadii,
+    CursorIcon, DropShadow, Effect, EmbedNode, FillPaint, Gradient, GradientKind, GradientStop,
+    ImageFit, ImageNode, InputKind, InsetVal, InteractionStyles, ItemAlign, LinearGradient,
+    LiteralOptions, Node, OpenExternalEffect, OpenSurfaceEffect, OptionList, Overflow, Paint,
+    PathCircle, PathNode, PathOp, PlotMark, PlotNode, Rgba, Role, SelectNode, SelectOption, Seq,
+    Size2, StateRef, StateSource, StrokeCap, StrokeJoin, StrokeStyle, SurfaceDocument,
+    TextInputNode, TextNode,
 };
 use thing_ffi::*;
 use thing_testkit::build::*;
@@ -141,7 +141,7 @@ fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> Path
 
 #[test]
 fn abi_layout_and_c99_header_parity() {
-    assert_eq!(thing_ffi_abi_version(), 3);
+    assert_eq!(thing_ffi_abi_version(), 4);
     assert_eq!(THING_OK, 0);
     assert_eq!(THING_ERR_NULL, -1);
     assert_eq!(THING_ERR_INVALID_ARG, -2);
@@ -248,7 +248,25 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingConfirming, text_len), 48);
     assert_eq!(offset_of!(ThingConfirming, _pad), 52);
 
-    assert_eq!(size_of::<ThingInput>(), 72);
+    assert_eq!(THING_CURSOR_DEFAULT, 0);
+    assert_eq!(THING_CURSOR_POINTER, 1);
+    assert_eq!(THING_CURSOR_TEXT, 2);
+    assert_eq!(THING_CURSOR_EW_RESIZE, 3);
+    assert_eq!(THING_CURSOR_NS_RESIZE, 4);
+    assert_eq!(THING_CURSOR_GRAB, 5);
+    assert_eq!(THING_CURSOR_GRABBING, 6);
+    assert_eq!(THING_CURSOR_MOVE, 7);
+    assert_eq!(THING_CURSOR_NOT_ALLOWED, 8);
+    assert_eq!(THING_CURSOR_CROSSHAIR, 9);
+    assert_eq!(THING_CURSOR_NESW_RESIZE, 10);
+    assert_eq!(THING_CURSOR_NWSE_RESIZE, 11);
+
+    assert_eq!(THING_INPUT_CURSOR_LEFT, 9);
+    assert_eq!(THING_BUTTON_MASK_PRIMARY, 1);
+    assert_eq!(THING_BUTTON_MASK_SECONDARY, 2);
+    assert_eq!(THING_BUTTON_MASK_MIDDLE, 4);
+
+    assert_eq!(size_of::<ThingInput>(), 80);
     assert_eq!(align_of::<ThingInput>(), 8);
     assert_eq!(offset_of!(ThingInput, text_ptr), 0);
     assert_eq!(offset_of!(ThingInput, kind), 8);
@@ -257,6 +275,8 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingInput, modifiers), 32);
     assert_eq!(offset_of!(ThingInput, key_kind), 44);
     assert_eq!(offset_of!(ThingInput, cursor_end), 68);
+    assert_eq!(offset_of!(ThingInput, buttons), 72);
+    assert_eq!(offset_of!(ThingInput, _pad), 76);
 
     assert_eq!(size_of::<ThingThemeColor>(), 16);
     assert_eq!(align_of::<ThingThemeColor>(), 8);
@@ -514,7 +534,13 @@ fn abi_layout_and_c99_header_parity() {
 #define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
 #endif
 
-CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 3u);
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 4u);
+CHECK_ABI(cursor_consts, THING_CURSOR_DEFAULT == 0u && THING_CURSOR_POINTER == 1u && THING_CURSOR_TEXT == 2u &&
+      THING_CURSOR_EW_RESIZE == 3u && THING_CURSOR_NS_RESIZE == 4u && THING_CURSOR_GRAB == 5u &&
+      THING_CURSOR_GRABBING == 6u && THING_CURSOR_MOVE == 7u && THING_CURSOR_NOT_ALLOWED == 8u &&
+      THING_CURSOR_CROSSHAIR == 9u && THING_CURSOR_NESW_RESIZE == 10u && THING_CURSOR_NWSE_RESIZE == 11u);
+CHECK_ABI(input_consts, THING_INPUT_CURSOR_LEFT == 9u && THING_BUTTON_MASK_PRIMARY == 1u &&
+      THING_BUTTON_MASK_SECONDARY == 2u && THING_BUTTON_MASK_MIDDLE == 4u);
 CHECK_ABI(err_codes, THING_ERR_COMPILE == -8 && THING_ERR_NO_FRAME == -9);
 CHECK_ABI(compile_err_consts, THING_COMPILE_ERR_NONE == 0u && THING_COMPILE_ERR_ENCODE == 17u);
 CHECK_ABI(diag_consts, THING_DIAG_INVALID_INTERACTION == 27u && THING_DIAG_DUPLICATE_SHORTCUT == 28u);
@@ -531,9 +557,10 @@ CHECK_ABI(confirming, sizeof(ThingConfirming) == 56 && offsetof(ThingConfirming,
       offsetof(ThingConfirming, command_ptr) == 16 && offsetof(ThingConfirming, text_ptr) == 24 && offsetof(ThingConfirming, active) == 32 &&
       offsetof(ThingConfirming, surface_len) == 36 && offsetof(ThingConfirming, node_len) == 40 && offsetof(ThingConfirming, command_len) == 44 &&
       offsetof(ThingConfirming, text_len) == 48 && offsetof(ThingConfirming, _pad) == 52);
-CHECK_ABI(input, sizeof(ThingInput) == 72 && offsetof(ThingInput, text_ptr) == 0 && offsetof(ThingInput, kind) == 8 &&
+CHECK_ABI(input, sizeof(ThingInput) == 80 && offsetof(ThingInput, text_ptr) == 0 && offsetof(ThingInput, kind) == 8 &&
       offsetof(ThingInput, text_len) == 12 && offsetof(ThingInput, x) == 16 && offsetof(ThingInput, modifiers) == 32 &&
-      offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68);
+      offsetof(ThingInput, key_kind) == 44 && offsetof(ThingInput, cursor_end) == 68 &&
+      offsetof(ThingInput, buttons) == 72 && offsetof(ThingInput, _pad) == 76);
 CHECK_ABI(theme_color, sizeof(ThingThemeColor) == 16 && offsetof(ThingThemeColor, name_ptr) == 0 && offsetof(ThingThemeColor, name_len) == 8 && offsetof(ThingThemeColor, color) == 12);
 CHECK_ABI(font_axis, sizeof(ThingFontAxis) == 8 && offsetof(ThingFontAxis, tag) == 0 && offsetof(ThingFontAxis, value) == 4);
 CHECK_ABI(font_feature, sizeof(ThingFontFeature) == 16 && offsetof(ThingFontFeature, tag) == 0 && offsetof(ThingFontFeature, value) == 4 &&
@@ -1027,7 +1054,7 @@ fn multi_instance_send_isolation() {
             );
 
             let doc = SurfaceDocument {
-                provider_id: ProviderId::new(PROVIDER),
+                provider_id: String::from(PROVIDER),
                 label: seg(label),
                 version: ver(1),
                 title: label.into(),
@@ -1101,7 +1128,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let (mut f0, mut k0) = (0u32, 0u32);
         assert_eq!(thing_host_register_face(tex2d_host, mono.as_ptr(), mono.len() as u32, 0, &mut f0, &mut k0), THING_OK);
         let tex2d_doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("tex2d"),
             version: ver(1),
             title: "tex2d".into(),
@@ -1238,7 +1265,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         );
 
         let catalog = AssetCatalog {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             catalog_id: seg("icons"),
             version: ver(1),
             assets: vec![AssetEntry {
@@ -1268,20 +1295,20 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             THING_OK
         );
 
-        let bound_title = TextSource::Bound(Bind {
+        let bound_title = thing_contract::ValString::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new(STATE_SCHEMA),
-                key: RecordKey::new("state-1"),
+                provider: Some(String::from(PROVIDER)),
+                schema: String::from(STATE_SCHEMA),
+                key: String::from("state-1"),
             }),
             member: path(&["Title"]),
             format: None,
         });
         let series_bind = Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new(STATE_SCHEMA),
-                key: RecordKey::new("state-1"),
+                provider: Some(String::from(PROVIDER)),
+                schema: String::from(STATE_SCHEMA),
+                key: String::from("state-1"),
             }),
             member: path(&["Series"]),
             format: None,
@@ -1291,7 +1318,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         panel_style.margin = edges(px(0.0));
         panel_style.padding = edges(px(4.0));
         panel_style.gap = size2(px(0.0), px(0.0));
-        panel_style.grow = 0.0;
+        panel_style.grow = non_neg(0.0);
         panel_style.overflow = Overflow::Clip;
         let panel_box = Node::Box(BoxNode {
             common: common("panel"),
@@ -1299,26 +1326,26 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             paint: Paint {
                 background: Some(FillPaint::Gradient(Gradient {
                     gradient_kind: GradientKind::Linear(LinearGradient {
-                        start_x: 0.0,
-                        start_y: 0.0,
-                        end_x: 200.0,
-                        end_y: 0.0,
+                        start_x: fin(0.0),
+                        start_y: fin(0.0),
+                        end_x: fin(200.0),
+                        end_y: fin(0.0),
                     }),
                     stops: vec![
-                        GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 30, g: 40, b: 50, a: 255 }) },
-                        GradientStop { offset: 1.0, color: ColorRef::Rgba(Rgba { r: 60, g: 80, b: 100, a: 255 }) },
+                        GradientStop { offset: fin(0.0), color: ColorVal::Rgba(rgba_u8(30, 40, 50, 255)) },
+                        GradientStop { offset: fin(1.0), color: ColorVal::Rgba(rgba_u8(60, 80, 100, 255)) },
                     ],
                 })),
                 border: Some(Border {
-                    fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 100, b: 50, a: 255 })),
-                    width: 2.0,
+                    fill: solid(ColorVal::Rgba(rgba_u8(200, 100, 50, 255))),
+                    width: val_f64(2.0),
                 }),
-                radii: CornerRadii { tl: 6.0, tr: 10.0, br: 6.0, bl: 2.0 },
+                radii: CornerRadii { tl: val_f64(6.0), tr: val_f64(10.0), br: val_f64(6.0), bl: val_f64(2.0) },
                 shadow: Some(DropShadow {
-                    offset_x: 2.0,
-                    offset_y: 3.0,
-                    blur_px: 4.0,
-                    color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 120 }),
+                    offset_x: val_f64(2.0),
+                    offset_y: val_f64(3.0),
+                    blur_px: val_f64(4.0),
+                    color: ColorVal::Rgba(rgba_u8(0, 0, 0, 120)),
                 }),
             },
             role: Role::Group,
@@ -1338,12 +1365,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         });
         let filled_path = Node::Path(PathNode {
             common: common("badge-path"),
-            width: 24.0,
-            height: 24.0,
-            ops: vec![PathOp::Circle(PathCircle { cx: 12.0, cy: 12.0, r: 10.0, stroke_width: None })],
+            width: non_neg(24.0),
+            height: non_neg(24.0),
+            ops: vec![PathOp::Circle(PathCircle { cx: fin(12.0), cy: fin(12.0), r: non_neg(10.0), stroke_width: None })],
             cache_key: Some(777),
-            fill: Some(solid(ColorRef::Rgba(Rgba { r: 90, g: 180, b: 250, a: 255 }))),
+            fill: Some(solid(ColorVal::Rgba(rgba_u8(90, 180, 250, 255)))),
             stroke: None,
+            stroke_paint: None,
             shadow: None,
             on_pointer: None,
             on_wheel: None,
@@ -1356,7 +1384,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         root_style.align_items = ItemAlign::Start;
         root_style.justify_content = ContentAlign::Start;
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("main"),
             version: ver(1),
             title: "main".into(),
@@ -1397,9 +1425,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         }),
                         value: Bind {
                             source: StateSource::Record(StateRef {
-                                provider: Some(ProviderId::new(PROVIDER)),
-                                schema: SchemaId::new(STATE_SCHEMA),
-                                key: RecordKey::new("state-1"),
+                                provider: Some(String::from(PROVIDER)),
+                                schema: String::from(STATE_SCHEMA),
+                                key: String::from("state-1"),
                             }),
                             member: path(&["Choice"]),
                             format: None,
@@ -1424,8 +1452,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         common: common("emb"),
                         slot_kind: "canvas".into(),
                         slot_id: "c1".into(),
-                        width: 40.0,
-                        height: 20.0,
+                        width: non_neg(40.0),
+                        height: non_neg(20.0),
                     }),
                     Node::Image(ImageNode {
                         common: common("img"),
@@ -1467,7 +1495,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             margin: edges(px(0.0)),
                             padding: edges(px(0.0)),
                             gap: size2(px(0.0), px(0.0)),
-                            shrink: 0.0,
+                            shrink: non_neg(0.0),
                             overflow: Overflow::Scroll,
                             ..style()
                         },
@@ -1480,11 +1508,11 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                                 margin: edges(px(0.0)),
                                 padding: edges(px(0.0)),
                                 gap: size2(px(0.0), px(0.0)),
-                                shrink: 0.0,
+                                shrink: non_neg(0.0),
                                 ..style()
                             },
                             paint: Paint {
-                                background: Some(solid(ColorRef::Rgba(Rgba { r: 12, g: 34, b: 56, a: 255 }))),
+                                background: Some(solid(ColorVal::Rgba(rgba_u8(12, 34, 56, 255)))),
                                 border: None,
                                 radii: radii(0.0),
                                 shadow: None,
@@ -1503,26 +1531,26 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             }),
             commands: vec![
                 CommandDecl {
-                    id: CommandId::new("submit_text"),
-                    payload_schema: SchemaId::new("gamecult.thing.test.submit.v1"),
+                    id: String::from("submit_text"),
+                    payload_schema: String::from("gamecult.thing.test.submit.v1"),
                     captures: vec![nid("ti")],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("pick_opt"),
-                    payload_schema: SchemaId::new("gamecult.thing.test.pick.v1"),
+                    id: String::from("pick_opt"),
+                    payload_schema: String::from("gamecult.thing.test.pick.v1"),
                     captures: vec![],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("do_action"),
-                    payload_schema: SchemaId::new("gamecult.thing.test.action.v1"),
+                    id: String::from("do_action"),
+                    payload_schema: String::from("gamecult.thing.test.action.v1"),
                     captures: vec![nid("ti")],
                     confirm: Some("Proceed?".into()),
                 },
                 CommandDecl {
-                    id: CommandId::new("open_ext"),
-                    payload_schema: SchemaId::new("gamecult.thing.test.ext.v1"),
+                    id: String::from("open_ext"),
+                    payload_schema: String::from("gamecult.thing.test.ext.v1"),
                     captures: vec![],
                     confirm: None,
                 },
@@ -1698,7 +1726,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!((*fv).outbound_len, 1);
         let out_spans = slice::from_raw_parts((*fv).outbound_ptr, 1);
         let inv_pick: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, out_spans[0])).unwrap();
-        assert_eq!(inv_pick.command, CommandId::new("pick_opt"));
+        assert_eq!(inv_pick.command, String::from("pick_opt"));
 
         // Confirming button + OpenExternal + Resume roundtrip.
         let mut b_down = make_input(THING_INPUT_POINTER_DOWN);
@@ -1730,12 +1758,12 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         let inv_ext: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, *(*fv).outbound_ptr)).unwrap();
         let res_ext = CommandResult::completed(
             &inv_ext,
-            Seq::FIRST,
+            Seq::first(),
             None,
             false,
             Some(Effect::OpenExternal(OpenExternalEffect {
                 url: "https://example.invalid/auth".into(),
-                resume: CommandRef::Id(CommandIdRef { id: CommandId::new("pick_opt") }),
+                resume: CommandRef::Id(CommandIdRef { id: String::from("pick_opt") }),
             })),
         );
         let res_ext_bytes = payload(&res_ext);
@@ -1767,7 +1795,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         // OpenSurface effect check + clear_surface(purge_drafts=1).
         let res_surf = CommandResult::completed(
             &inv_ext,
-            Seq::new(2).unwrap(),
+            Seq::try_new(2).unwrap(),
             None,
             false,
             Some(Effect::OpenSurface(OpenSurfaceEffect { key: "thing:surface:provider.ffi.other".into() })),
@@ -1814,7 +1842,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(thing_host_register_face(tight_host, mono.as_ptr(), mono.len() as u32, 0, &mut tf, &mut tk), THING_OK);
 
         let small_doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("small"),
             version: ver(1),
             title: "small".into(),
@@ -1847,7 +1875,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
 
         // Next surface has many distinct glyphs + a button that produces outbound when clicked.
         let big_doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("big"),
             version: ver(1),
             title: "big".into(),
@@ -1865,8 +1893,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 ],
             ),
             commands: vec![CommandDecl {
-                id: CommandId::new("go"),
-                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                id: String::from("go"),
+                payload_schema: String::from("gamecult.thing.test.go.v1"),
                 captures: vec![],
                 confirm: None,
             }],
@@ -1919,7 +1947,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         // Now switch back to small_doc (fits in new epoch=2!) and click or check outbound preservation:
         // Switch back to small_doc? Actually test outbound preservation: step small_doc with a button!
         let small_btn_doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("small_btn"),
             version: ver(1),
             title: "small_btn".into(),
@@ -1991,9 +2019,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(cerr.kind, THING_COMPILE_ERR_COMPLETED_AHEAD);
         assert_eq!((cerr.frame_id, cerr.completed_frame_id), (6, 99));
 
-        // Stroked Circle { stroke_width: None } + stroke: Some(2.0) compiles Ok via expand_stroke.
+        // Stroked Circle { stroke_width: None } + stroke: Some(2.0) + stroke_paint compiles Ok via expand_stroke.
         let stroked_doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("stroked"),
             version: ver(1),
             title: "stroked".into(),
@@ -2001,17 +2029,18 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 "root",
                 vec![Node::Path(PathNode {
                     common: common("stroked-path"),
-                    width: 24.0,
-                    height: 24.0,
-                    ops: vec![PathOp::Circle(PathCircle { cx: 12.0, cy: 12.0, r: 8.0, stroke_width: None })],
+                    width: non_neg(24.0),
+                    height: non_neg(24.0),
+                    ops: vec![PathOp::Circle(PathCircle { cx: fin(12.0), cy: fin(12.0), r: non_neg(8.0), stroke_width: None })],
                     cache_key: None,
-                    fill: Some(solid(ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }))),
+                    fill: None,
                     stroke: Some(StrokeStyle {
-                        width: 2.0,
+                        width: non_neg(2.0),
                         cap: StrokeCap::Round,
                         join: StrokeJoin::Round,
-                        miter_limit: 4.0,
+                        miter_limit: fin(4.0),
                     }),
+                    stroke_paint: Some(solid(ColorVal::Rgba(rgba_u8(255, 255, 255, 255)))),
                     shadow: None,
                     on_pointer: None,
                     on_wheel: None,
@@ -2082,8 +2111,7 @@ fn resolve_on_path_in_handles_stray_quotes_and_trimmed_bare_cc() {
 #[test]
 fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
     use thing_contract::{
-        Dimension, Edges, HitMode, NodeCommon, NodeId, PointerEventPayload, Position,
-        WheelEventPayload,
+        HitMode, NodeCommon, PointerEventPayload, Position, WheelEventPayload,
     };
 
     let sentinel = ThingHostHints {
@@ -2142,24 +2170,22 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
                        on_wheel: Option<&str>| {
             Node::Box(BoxNode {
                 common: NodeCommon {
-                    id: NodeId::new(id),
-                    visible: lit_bool(true),
-                    a11y_label: None,
                     hit_mode,
+                    ..common(id)
                 },
                 style: BoxStyle {
                     position: Position::Absolute,
-                    inset: Edges {
-                        top: px(y),
-                        right: Dimension::Auto,
-                        bottom: Dimension::Auto,
-                        left: px(x),
+                    inset: InsetVal {
+                        top: Some(px(y)),
+                        right: None,
+                        bottom: None,
+                        left: Some(px(x)),
                     },
                     size: Size2 { width: px(w), height: px(h) },
                     ..style()
                 },
                 paint: Paint {
-                    background: bg.map(|c| solid(ColorRef::Rgba(c))),
+                    background: bg.map(|c| solid(ColorVal::Rgba(c))),
                     ..plain_paint()
                 },
                 role: Role::Region,
@@ -2169,20 +2195,15 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
             })
         };
 
-        let solid_bg = Some(Rgba { r: 64, g: 96, b: 140, a: 255 });
-        let ghost_bg = Some(Rgba { r: 200, g: 120, b: 40, a: 220 });
+        let solid_bg = Some(rgba_u8(64, 96, 140, 255));
+        let ghost_bg = Some(rgba_u8(200, 120, 40, 220));
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: String::from(PROVIDER),
             label: seg("dnd_hints"),
             version: ver(1),
             title: "dnd hints".into(),
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: HitMode::Auto,
-                },
+                common: common("root"),
                 style: BoxStyle {
                     size: Size2 { width: px(400.0), height: px(240.0) },
                     ..style()
@@ -2204,14 +2225,14 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
             }),
             commands: vec![
                 CommandDecl {
-                    id: CommandId::new("drag"),
-                    payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                    id: String::from("drag"),
+                    payload_schema: String::from(PointerEventPayload::SCHEMA_NAME),
                     captures: vec![],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("zoom"),
-                    payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+                    id: String::from("zoom"),
+                    payload_schema: String::from(WheelEventPayload::SCHEMA_NAME),
                     captures: vec![],
                     confirm: None,
                 },
@@ -2345,6 +2366,313 @@ fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
         assert_eq!((*fv).wants_pointer, 1);
         assert_eq!((*fv).wants_pointer_handler, 1);
         assert_eq!((*fv).over_surface, 1);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke() {
+    use thing_contract::{
+        ColorRef, HitMode, PathLineTo, PathMoveTo, Position, StaticSolidFill, StaticFillPaint,
+        StyleOverride,
+    };
+
+    unsafe {
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            thing_host_create(&host_cfg("renderer.abiv4", 5000, default_atlas_cfg()), &mut host),
+            THING_OK
+        );
+
+        let all_cursors = [
+            (CursorIcon::Default, THING_CURSOR_DEFAULT),
+            (CursorIcon::Pointer, THING_CURSOR_POINTER),
+            (CursorIcon::Text, THING_CURSOR_TEXT),
+            (CursorIcon::EwResize, THING_CURSOR_EW_RESIZE),
+            (CursorIcon::NsResize, THING_CURSOR_NS_RESIZE),
+            (CursorIcon::Grab, THING_CURSOR_GRAB),
+            (CursorIcon::Grabbing, THING_CURSOR_GRABBING),
+            (CursorIcon::Move, THING_CURSOR_MOVE),
+            (CursorIcon::NotAllowed, THING_CURSOR_NOT_ALLOWED),
+            (CursorIcon::Crosshair, THING_CURSOR_CROSSHAIR),
+            (CursorIcon::NeswResize, THING_CURSOR_NESW_RESIZE),
+            (CursorIcon::NwseResize, THING_CURSOR_NWSE_RESIZE),
+        ];
+
+        let gray = rgba_u8(40, 40, 50, 255);
+        let mut children = Vec::new();
+        for (idx, (icon, _)) in all_cursors.iter().enumerate() {
+            let x = (idx as f64) * 20.0;
+            children.push(Node::Box(BoxNode {
+                common: thing_contract::NodeCommon {
+                    cursor: *icon,
+                    ..common(&format!("cur-{idx}"))
+                },
+                style: BoxStyle {
+                    position: Position::Absolute,
+                    margin: edges(px(0.0)),
+                    inset: InsetVal {
+                        top: Some(px(0.0)),
+                        right: None,
+                        bottom: None,
+                        left: Some(px(x)),
+                    },
+                    size: Size2 { width: px(20.0), height: px(20.0) },
+                    ..style()
+                },
+                paint: Paint {
+                    background: Some(solid(ColorVal::Rgba(gray))),
+                    ..plain_paint()
+                },
+                role: Role::Region,
+                children: vec![],
+                on_pointer: None,
+                on_wheel: None,
+            }));
+        }
+
+        let blue = rgba_u8(10, 40, 230, 255);
+        let green = rgba_u8(10, 220, 40, 255);
+        let red = rgba_u8(230, 20, 20, 255);
+        let drop_zone = Node::Box(BoxNode {
+            common: thing_contract::NodeCommon {
+                hit_mode: HitMode::DropTarget,
+                states: Some(InteractionStyles {
+                    hover: Some(StyleOverride {
+                        background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                            color: ColorRef::Rgba(green),
+                        })),
+                        border: None,
+                        radii: None,
+                        shadow: None,
+                        opacity: None,
+                        text_color: None,
+                        path_fill: None,
+                        path_stroke_paint: None,
+                        cursor: None,
+                    }),
+                    drag_over: Some(StyleOverride {
+                        background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                            color: ColorRef::Rgba(red),
+                        })),
+                        border: None,
+                        radii: None,
+                        shadow: None,
+                        opacity: None,
+                        text_color: None,
+                        path_fill: None,
+                        path_stroke_paint: None,
+                        cursor: None,
+                    }),
+                    active: None,
+                    focus: None,
+                    disabled: None,
+                }),
+                ..common("drop-zone")
+            },
+            style: BoxStyle {
+                position: Position::Absolute,
+                margin: edges(px(0.0)),
+                inset: InsetVal {
+                    top: Some(px(30.0)),
+                    right: None,
+                    bottom: None,
+                    left: Some(px(0.0)),
+                },
+                size: Size2 { width: px(80.0), height: px(40.0) },
+                ..style()
+            },
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(blue))),
+                ..plain_paint()
+            },
+            role: Role::Region,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+        });
+        children.push(drop_zone);
+
+        let dual_path = Node::Path(PathNode {
+            common: common("dual-path"),
+            width: non_neg(40.0),
+            height: non_neg(40.0),
+            ops: vec![
+                PathOp::MoveTo(PathMoveTo { x: fin(4.0), y: fin(4.0) }),
+                PathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(4.0) }),
+                PathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(36.0) }),
+                PathOp::Close,
+            ],
+            cache_key: Some(0x55AA),
+            fill: Some(solid(ColorVal::Rgba(blue))),
+            stroke: Some(StrokeStyle {
+                width: non_neg(3.0),
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                miter_limit: fin(4.0),
+            }),
+            stroke_paint: Some(solid(ColorVal::Rgba(red))),
+            shadow: None,
+            on_pointer: None,
+            on_wheel: None,
+        });
+        let dual_path_box = Node::Box(BoxNode {
+            common: common("dual-path-wrap"),
+            style: BoxStyle {
+                position: Position::Absolute,
+                margin: edges(px(0.0)),
+                padding: edges(px(0.0)),
+                inset: InsetVal {
+                    top: Some(px(80.0)),
+                    right: None,
+                    bottom: None,
+                    left: Some(px(0.0)),
+                },
+                size: Size2 { width: px(40.0), height: px(40.0) },
+                ..style()
+            },
+            paint: plain_paint(),
+            role: Role::Region,
+            children: vec![dual_path],
+            on_pointer: None,
+            on_wheel: None,
+        });
+        children.push(dual_path_box);
+
+        let doc = SurfaceDocument {
+            provider_id: String::from(PROVIDER),
+            label: seg("abiv4"),
+            version: ver(1),
+            title: "abiv4".into(),
+            root: Node::Box(BoxNode {
+                common: common("root"),
+                style: BoxStyle {
+                    size: Size2 { width: px(320.0), height: px(160.0) },
+                    padding: edges(px(0.0)),
+                    ..style()
+                },
+                paint: plain_paint(),
+                role: Role::Region,
+                children,
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            commands: vec![],
+            shortcuts: vec![],
+        };
+        let doc_bytes = payload(&doc);
+        let doc_key = doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+            ),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        let mut gpu = ptr::null();
+        let mut cerr = ThingCompileError::default();
+        assert_eq!(thing_host_step(host, 1000, 320.0, 160.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, &mut cerr), THING_OK);
+
+        // Verify simultaneous PathNode fill+stroke emits 2 HbGpuDraw instances with distinct atlas offsets & blue/red colors.
+        let batches = slice::from_raw_parts((*gpu).batches_ptr, (*gpu).batches_len as usize);
+        let insts = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
+        let path_insts: Vec<_> = batches
+            .iter()
+            .filter(|b| b.kind == THING_BATCH_HBGPU_DRAW)
+            .flat_map(|b| &insts[b.start as usize..(b.start + b.count) as usize])
+            .collect();
+        assert_eq!(path_insts.len(), 2, "expected 2 HbGpuDraw instances for dual fill+stroke PathNode");
+        assert_ne!(path_insts[0].atlas_offset, path_insts[1].atlas_offset);
+        assert!(path_insts[0].color[2] > 0.8 && path_insts[0].color[0] < 0.2, "fill must be blue");
+        assert!(path_insts[1].color[0] > 0.8 && path_insts[1].color[2] < 0.2, "stroke must be red");
+
+        // Verify all 12 cursor shapes map 0..=11 via host_hints_at AND FrameView.cursor_shape.
+        let mut hints = ThingHostHints::default();
+        for (idx, (_, expected_cursor)) in all_cursors.iter().enumerate() {
+            let x = (idx as f32) * 20.0 + 10.0;
+            assert_eq!(thing_host_host_hints_at(host, x, 10.0, &mut hints), THING_OK);
+            assert_eq!(hints.cursor_shape, *expected_cursor, "cursor index {idx}");
+            let mut mv = make_input(THING_INPUT_POINTER_MOVE);
+            mv.x = x;
+            mv.y = 10.0;
+            assert_eq!(thing_host_push_input(host, &mv), THING_OK);
+            assert_eq!(thing_host_step(host, 1001 + idx as i64, 320.0, 160.0, 1.0, &mut fv), THING_OK);
+            assert_eq!((*fv).cursor_shape, *expected_cursor, "FrameView cursor index {idx}");
+        }
+
+        let solid_insts = |gpu_ptr: *const ThingGpuFrameView| -> Vec<ThingGpuInstance> {
+            let g = &*gpu_ptr;
+            let b = slice::from_raw_parts(g.batches_ptr, g.batches_len as usize);
+            let i = slice::from_raw_parts(g.instances_ptr, g.instances_len as usize);
+            b.iter()
+                .filter(|batch| batch.kind == THING_BATCH_SOLID_RECT)
+                .flat_map(|batch| &i[batch.start as usize..(batch.start + batch.count) as usize])
+                .copied()
+                .collect()
+        };
+
+        // Hover over drop-zone (buttons = 0) -> green (:hover).
+        let mut mv_hover = make_input(THING_INPUT_POINTER_MOVE);
+        mv_hover.x = 40.0;
+        mv_hover.y = 50.0;
+        mv_hover.buttons = 0;
+        assert_eq!(thing_host_push_input(host, &mv_hover), THING_OK);
+        assert_eq!(thing_host_step(host, 1020, 320.0, 160.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu, &mut cerr), THING_OK);
+        let insts_hover = solid_insts(gpu);
+        assert!(insts_hover.iter().any(|i| i.color[1] > 0.8 && i.color[0] < 0.2), "expected green :hover");
+
+        // Move with THING_BUTTON_MASK_PRIMARY over drop-zone -> red (:drag_over).
+        let mut mv_drag = make_input(THING_INPUT_POINTER_MOVE);
+        mv_drag.x = 40.0;
+        mv_drag.y = 50.0;
+        mv_drag.buttons = THING_BUTTON_MASK_PRIMARY;
+        assert_eq!(thing_host_push_input(host, &mv_drag), THING_OK);
+        assert_eq!(thing_host_step(host, 1021, 320.0, 160.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 3, 2, &mut gpu, &mut cerr), THING_OK);
+        let insts_drag = solid_insts(gpu);
+        assert!(
+            insts_drag.iter().any(|i| i.color[0] > 0.8 && i.color[2] < 0.2),
+            "expected red :drag_over rect"
+        );
+
+        // THING_INPUT_CURSOR_LEFT clears :drag_over and :hover back to base blue!
+        let left = make_input(THING_INPUT_CURSOR_LEFT);
+        assert_eq!(thing_host_push_input(host, &left), THING_OK);
+        assert_eq!(thing_host_step(host, 1022, 320.0, 160.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 4, 3, &mut gpu, &mut cerr), THING_OK);
+        let insts_left = solid_insts(gpu);
+        assert!(
+            insts_left.iter().any(|i| i.color[2] > 0.8 && i.color[0] < 0.2),
+            "expected base blue rect after CursorLeft"
+        );
+        assert!(
+            !insts_left.iter().any(|i| i.color[0] > 0.8 || i.color[1] > 0.8),
+            "neither :hover nor :drag_over may remain active after CursorLeft"
+        );
 
         thing_host_destroy(host);
     }

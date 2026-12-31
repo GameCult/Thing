@@ -8,7 +8,7 @@ use std::ptr;
 use std::slice;
 
 use cultcache_rs::{SchemaCatalogMember, check_payload_depth};
-use thing_contract::{CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId};
+use thing_contract::{Channel, Rgba};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
@@ -26,7 +26,7 @@ use thing_hbgpu::{
 };
 use thing_state::RecordStore;
 
-pub const THING_FFI_ABI_VERSION: u32 = 3;
+pub const THING_FFI_ABI_VERSION: u32 = 4;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -95,6 +95,13 @@ pub const THING_CURSOR_POINTER: u32 = 1;
 pub const THING_CURSOR_TEXT: u32 = 2;
 pub const THING_CURSOR_EW_RESIZE: u32 = 3;
 pub const THING_CURSOR_NS_RESIZE: u32 = 4;
+pub const THING_CURSOR_GRAB: u32 = 5;
+pub const THING_CURSOR_GRABBING: u32 = 6;
+pub const THING_CURSOR_MOVE: u32 = 7;
+pub const THING_CURSOR_NOT_ALLOWED: u32 = 8;
+pub const THING_CURSOR_CROSSHAIR: u32 = 9;
+pub const THING_CURSOR_NESW_RESIZE: u32 = 10;
+pub const THING_CURSOR_NWSE_RESIZE: u32 = 11;
 
 pub const THING_INPUT_KEY: u32 = 0;
 pub const THING_INPUT_TEXT: u32 = 1;
@@ -105,6 +112,7 @@ pub const THING_INPUT_POINTER_UP: u32 = 5;
 pub const THING_INPUT_POINTER_CANCEL: u32 = 6;
 pub const THING_INPUT_WHEEL: u32 = 7;
 pub const THING_INPUT_FOCUS: u32 = 8;
+pub const THING_INPUT_CURSOR_LEFT: u32 = 9;
 
 pub const THING_MOD_SHIFT: u32 = 1;
 pub const THING_MOD_CTRL: u32 = 2;
@@ -114,6 +122,10 @@ pub const THING_MOD_META: u32 = 8;
 pub const THING_BUTTON_PRIMARY: u32 = 0;
 pub const THING_BUTTON_SECONDARY: u32 = 1;
 pub const THING_BUTTON_MIDDLE: u32 = 2;
+
+pub const THING_BUTTON_MASK_PRIMARY: u32 = 1;
+pub const THING_BUTTON_MASK_SECONDARY: u32 = 2;
+pub const THING_BUTTON_MASK_MIDDLE: u32 = 4;
 
 pub const THING_WHEEL_UNITS: u32 = 0;
 pub const THING_WHEEL_LINES: u32 = 1;
@@ -244,6 +256,8 @@ pub struct ThingInput {
     pub has_cursor: u32,
     pub cursor_start: u32,
     pub cursor_end: u32,
+    pub buttons: u32,
+    pub _pad: u32,
 }
 
 impl Default for ThingInput {
@@ -266,6 +280,8 @@ impl Default for ThingInput {
             has_cursor: 0,
             cursor_start: 0,
             cursor_end: 0,
+            buttons: 0,
+            _pad: 0,
         }
     }
 }
@@ -704,7 +720,7 @@ pub struct ThingHost {
     core: Core,
     store: RecordStore,
     ids: SeqIds,
-    schemas: HashMap<SchemaId, Vec<SchemaCatalogMember>>,
+    schemas: HashMap<String, Vec<SchemaCatalogMember>>,
     pending: Vec<InputEvent>,
     bytes: Vec<u8>,
     outbound: Vec<ThingSpan>,
@@ -852,11 +868,16 @@ fn push_str(arena: &mut Vec<u8>, s: &str) -> Result<ThingSpan, FfiError> {
 }
 
 fn rgba_to_ffi(c: Rgba) -> ThingRgba {
-    ThingRgba { r: c.r, g: c.g, b: c.b, a: c.a }
+    ThingRgba { r: c.r.get(), g: c.g.get(), b: c.b.get(), a: c.a.get() }
 }
 
 fn rgba_from_ffi(c: ThingRgba) -> Rgba {
-    Rgba { r: c.r, g: c.g, b: c.b, a: c.a }
+    Rgba {
+        r: Channel::try_new(c.r).expect("u8 fits Channel"),
+        g: Channel::try_new(c.g).expect("u8 fits Channel"),
+        b: Channel::try_new(c.b).expect("u8 fits Channel"),
+        a: Channel::try_new(c.a).expect("u8 fits Channel"),
+    }
 }
 
 fn rect_to_ffi(r: Rect) -> ThingRect {
@@ -1157,6 +1178,7 @@ unsafe fn decode_input_event(input: &ThingInput) -> Result<InputEvent, FfiError>
             }
             Ok(InputEvent::PointerMove {
                 at: (input.x, input.y),
+                buttons: input.buttons,
                 modifiers: decode_modifiers(input.modifiers)?,
             })
         }
@@ -1183,6 +1205,7 @@ unsafe fn decode_input_event(input: &ThingInput) -> Result<InputEvent, FfiError>
             })
         }
         THING_INPUT_FOCUS => Ok(InputEvent::Focus(input.focused != 0)),
+        THING_INPUT_CURSOR_LEFT => Ok(InputEvent::CursorLeft),
         _ => Err(FfiError::InvalidArg("invalid input event kind".into())),
     }
 }
@@ -1917,7 +1940,7 @@ pub unsafe extern "C" fn thing_host_register_schema(
                 index_alias: None,
             });
         }
-        host.schemas.insert(SchemaId::new(schema), catalog);
+        host.schemas.insert(schema.to_string(), catalog);
         Ok(())
     })
 }
@@ -1945,9 +1968,9 @@ pub unsafe extern "C" fn thing_host_admit_contract(
         let payload = unsafe { slice_from_raw(payload_ptr, payload_len, "payload_ptr is null")? };
         let stored_at = unsafe { utf8_from_raw(stored_at_ptr, stored_at_len, "stored_at_ptr is null")? };
         let address = Address {
-            provider: ProviderId::new(provider),
-            schema: SchemaId::new(schema),
-            key: RecordKey::new(key),
+            provider: provider.to_string(),
+            schema: schema.to_string(),
+            key: key.to_string(),
         };
         host.store.admit_contract(address, payload.to_vec(), stored_at, |_| Ok(()));
         Ok(())
@@ -1973,13 +1996,12 @@ pub unsafe extern "C" fn thing_host_admit_state(
         let schema = unsafe { utf8_from_raw(schema_ptr, schema_len, "schema_ptr is null")? };
         let key = unsafe { utf8_from_raw(key_ptr, key_len, "key_ptr is null")? };
         let payload = unsafe { slice_from_raw(payload_ptr, payload_len, "payload_ptr is null")? };
-        let schema_id = SchemaId::new(schema);
         let address = Address {
-            provider: ProviderId::new(provider),
-            schema: schema_id.clone(),
-            key: RecordKey::new(key),
+            provider: provider.to_string(),
+            schema: schema.to_string(),
+            key: key.to_string(),
         };
-        let rows = host.schemas.get(&schema_id).map_or(&[][..], Vec::as_slice);
+        let rows = host.schemas.get(schema).map_or(&[][..], Vec::as_slice);
         host.store.admit_state(address, payload.to_vec(), rows);
         Ok(())
     })
@@ -2002,9 +2024,9 @@ pub unsafe extern "C" fn thing_host_delete_record(
         let schema = unsafe { utf8_from_raw(schema_ptr, schema_len, "schema_ptr is null")? };
         let key = unsafe { utf8_from_raw(key_ptr, key_len, "key_ptr is null")? };
         let address = Address {
-            provider: ProviderId::new(provider),
-            schema: SchemaId::new(schema),
-            key: RecordKey::new(key),
+            provider: provider.to_string(),
+            schema: schema.to_string(),
+            key: key.to_string(),
         };
         host.store.remove(&address);
         Ok(())
@@ -2031,9 +2053,9 @@ pub unsafe extern "C" fn thing_host_refuse_record(
         let key = unsafe { utf8_from_raw(key_ptr, key_len, "key_ptr is null")? };
         let detail = unsafe { utf8_from_raw(detail_ptr, detail_len, "detail_ptr is null")? };
         let address = Address {
-            provider: ProviderId::new(provider),
-            schema: SchemaId::new(schema),
-            key: RecordKey::new(key),
+            provider: provider.to_string(),
+            schema: schema.to_string(),
+            key: key.to_string(),
         };
         host.store.refuse(address, detail.to_string());
         Ok(())
@@ -2053,7 +2075,7 @@ pub unsafe extern "C" fn thing_host_purge_records(
     ffi_call(host, |host| {
         let provider = unsafe { utf8_from_raw(provider_ptr, provider_len, "provider_ptr is null")? };
         let schema = unsafe { utf8_from_raw(schema_ptr, schema_len, "schema_ptr is null")? };
-        host.store.purge(&ProviderId::new(provider), &SchemaId::new(schema));
+        host.store.purge(provider, schema);
         Ok(())
     })
 }
@@ -2071,7 +2093,7 @@ pub unsafe extern "C" fn thing_host_show_surface(
     ffi_call(host, |host| {
         let provider = unsafe { utf8_from_raw(provider_ptr, provider_len, "provider_ptr is null")? };
         let key = unsafe { utf8_from_raw(key_ptr, key_len, "key_ptr is null")? };
-        host.core.show(ProviderId::new(provider), RecordKey::new(key));
+        host.core.show(provider.to_string(), key.to_string());
         Ok(())
     })
 }
@@ -2253,8 +2275,8 @@ pub unsafe extern "C" fn thing_host_resume(
         }
         let resume = Resume {
             surface_key,
-            command: CommandId::new(command),
-            source: NodeId::new(source),
+            command,
+            source,
             items,
         };
         host.core.resume(
@@ -2338,7 +2360,7 @@ mod tests {
 
     #[test]
     fn helpers_cover_every_enum_modifier_and_error_arm() {
-        assert_eq!(rgba_to_ffi(Rgba { r: 1, g: 2, b: 3, a: 4 }), ThingRgba { r: 1, g: 2, b: 3, a: 4 });
+        assert_eq!(rgba_to_ffi(rgba_from_ffi(ThingRgba { r: 1, g: 2, b: 3, a: 4 })), ThingRgba { r: 1, g: 2, b: 3, a: 4 });
         assert_eq!(FfiError::Internal("boom".into()).status(), -7);
         assert_eq!(FfiError::Internal("boom".into()).into_message(), "boom");
         assert_eq!(FfiError::Null("nil").into_message(), "nil");
@@ -2636,7 +2658,7 @@ mod tests {
             }],
             stops: vec![GradientStop {
                 offset: 0.5,
-                color: Rgba { r: 10, g: 20, b: 30, a: 255 },
+                color: rgba_from_ffi(ThingRgba { r: 10, g: 20, b: 30, a: 255 }),
             }],
             strings: "asset://a".into(),
             images: vec![GpuImage {

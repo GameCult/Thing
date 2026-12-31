@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /*
- * thing-ffi C99/C11 ABI v3.
+ * thing-ffi C99/C11 ABI v4.
  * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
  *
  * View Lifetime (single-threaded per ThingHost):
@@ -22,7 +22,7 @@ extern "C" {
  *   slices valid for the entire process lifetime (out_ptr is NULL when out_len == 0).
  */
 
-#define THING_FFI_ABI_VERSION 3u
+#define THING_FFI_ABI_VERSION 4u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -99,6 +99,13 @@ extern "C" {
 #define THING_CURSOR_TEXT 2u
 #define THING_CURSOR_EW_RESIZE 3u
 #define THING_CURSOR_NS_RESIZE 4u
+#define THING_CURSOR_GRAB 5u
+#define THING_CURSOR_GRABBING 6u
+#define THING_CURSOR_MOVE 7u
+#define THING_CURSOR_NOT_ALLOWED 8u
+#define THING_CURSOR_CROSSHAIR 9u
+#define THING_CURSOR_NESW_RESIZE 10u
+#define THING_CURSOR_NWSE_RESIZE 11u
 
 /* Diagnostic codes (0..=28) matching thing_core::diagnostic::Code. */
 #define THING_DIAG_DECODE_REFUSED 0u
@@ -141,6 +148,7 @@ extern "C" {
 #define THING_INPUT_POINTER_CANCEL 6u
 #define THING_INPUT_WHEEL 7u
 #define THING_INPUT_FOCUS 8u
+#define THING_INPUT_CURSOR_LEFT 9u
 
 /* Bitflags for ThingInput.modifiers. */
 #define THING_MOD_SHIFT 1u
@@ -152,6 +160,11 @@ extern "C" {
 #define THING_BUTTON_PRIMARY 0u
 #define THING_BUTTON_SECONDARY 1u
 #define THING_BUTTON_MIDDLE 2u
+
+/* Pointer button bitmasks for ThingInput.buttons. */
+#define THING_BUTTON_MASK_PRIMARY 1u
+#define THING_BUTTON_MASK_SECONDARY 2u
+#define THING_BUTTON_MASK_MIDDLE 4u
 
 /* Wheel units for ThingInput.wheel_unit. */
 #define THING_WHEEL_UNITS 0u
@@ -251,6 +264,8 @@ typedef struct ThingInput {
     uint32_t has_cursor;
     uint32_t cursor_start;
     uint32_t cursor_end;
+    uint32_t buttons;
+    uint32_t _pad;
 } ThingInput;
 
 typedef struct ThingThemeColor {

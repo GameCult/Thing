@@ -7,17 +7,12 @@ use std::path::PathBuf;
 use std::thread;
 
 use thing_contract::{
-    AssetEntry, Border, BoxNode, BoxStyle, ButtonNode, ColorRef, CommandDecl, CommandId,
-    CornerRadii, Dimension, Direction, DropShadow, FillPaint, FontAxis as ContractFontAxis,
-    FontFeature as ContractFontFeature, FontTag as ContractFontTag, Gradient, GradientKind,
-    GradientStop, InputKind, ItemAlign, LinearGradient, LiteralOptions, Node, NodeId, OptionList,
-    Paint, PathArc, PathLineTo, PathMoveTo, PathOp, PathQuadTo, ProviderId, RecordKey, Rgba, Role,
-    SchemaId, SelectNode, SelectOption, SolidFill, SurfaceDocument, TextInputNode, TextNode,
-    TextSource,
+    AssetEntry, Border, BoxNode, BoxStyle, ButtonNode, ColorVal, CommandDecl, DimensionVal,
+    Direction, FillPaint, Gradient, GradientKind, GradientStop, InputKind, ItemAlign,
+    LinearGradient, LiteralOptions, Node, OptionList, Role, SelectNode, SelectOption,
+    SurfaceDocument, TextInputNode, TextNode, ThemeToken, ValString,
 };
-use thing_contract::authoring::{
-    ColorToken, ProviderSurface, TextToken, edges as auth_edges, px as auth_px, size2 as auth_size2,
-};
+use thing_contract::authoring::{ProviderSurface, Ui, token};
 use thing_core::bind::{Binder, Bound};
 use thing_core::layout::{
     layout, Avail, Constraint, FontId, LayoutFrame, Leaf, Measure, Run, Stop,
@@ -35,8 +30,8 @@ use thing_hbgpu::{
     FontFallbackChain, FontFeature, FontTag, merge_axes,
 };
 use thing_testkit::build::{
-    boxed, command, common, count, edges, lit_bool, lit_text, nid, path, plain_paint, px,
-    record_bind, seg, solid, style, text as text_node, ver,
+    boxed, command, common, count, edges, fin, lit_bool, lit_text, nid, path, plain_paint, px,
+    record_bind, rgba_u8, seg, solid, style, text as text_node, val_f64, ver,
 };
 use thing_testkit::fixture::Fixture;
 use thing_testkit::ids::SeqIds;
@@ -121,19 +116,19 @@ fn variation_axes_change_advances() {
     theme.text.get_mut("body").unwrap().font = Some(light);
     theme.text.insert(
         "heavy".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "condensed".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "slanted".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     m.set_theme(&theme);
 
-    let node = NodeId::new("n");
+    let node = nid("n");
     let sample = "MMMMMM wwwwww";
     let w_light = m.measure(
         &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "body", wrap: false, max_lines: None, axes: &[], features: &[] },
@@ -172,7 +167,7 @@ fn variation_axes_change_advances() {
 #[test]
 fn glyph_coordinate_parity_and_bidi_merge() {
     let (mut m, mono, _) = measure_with_ubuntu();
-    let node = NodeId::new("n");
+    let node = nid("n");
 
     let laid = m.text(
         &TextRequest { node: &node, text: "AB\nCD", style_token: "body", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] },
@@ -213,7 +208,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
 #[test]
 fn measure_agrees_with_text_and_controls() {
     let (mut m, _, _) = measure_with_ubuntu();
-    let node = NodeId::new("n");
+    let node = nid("n");
 
     let cases = [
         "",
@@ -348,8 +343,8 @@ fn measure_agrees_with_text_and_controls() {
     assert!((min_capped.0 - word_w.0).abs() < 1e-3);
 
     let mut bad_theme = Theme::std();
-    bad_theme.text.insert("zero".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
-    bad_theme.text.insert("nan".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("zero".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("nan".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
     m.set_theme(&bad_theme);
     let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
     let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
@@ -399,7 +394,7 @@ fn measure_agrees_with_text_and_controls() {
 }
 
 fn check_stops_invariants(m: &mut HbGpuMeasure, text: &str, wrap: bool, max_lines: Option<u32>, width: f32) {
-    let node = NodeId::new("n");
+    let node = nid("n");
     let off = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: false, axes: &[], features: &[] }, width);
     let on = m.text(&TextRequest { node: &node, text, style_token: "body", wrap, max_lines, geometry: true, axes: &[], features: &[] }, width);
     assert_eq!(off.lines.len(), on.lines.len(), "{text:?} at {width}");
@@ -449,7 +444,7 @@ fn check_stops_invariants(m: &mut HbGpuMeasure, text: &str, wrap: bool, max_line
 #[test]
 fn stops_invariants_over_f12_and_edges() {
     let (mut m, _, _) = measure_with_ubuntu();
-    let node = NodeId::new("n");
+    let node = nid("n");
 
     // Empty string: one line 0..0 with Stop { byte: 0, x: 0.0 }.
     let empty = m.text(&TextRequest { node: &node, text: "", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, 200.0);
@@ -485,7 +480,7 @@ fn stops_invariants_over_f12_and_edges() {
     while let Some(n) = stack.pop() {
         match n {
             Node::Text(t) => {
-                if let TextSource::Literal(lit) = &t.content {
+                if let ValString::Const(lit) = &t.content {
                     corpus.push(lit.value.clone());
                 }
             }
@@ -521,7 +516,7 @@ fn core_frame_and_set_theme_round_trip() {
 
     let mut core = Core::new(Config::new("renderer.pixels"), Box::new(m));
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.pixels"),
+        provider_id: String::from("provider.pixels"),
         label: seg("main"),
         version: ver(1),
         title: "pixels".into(),
@@ -531,7 +526,7 @@ fn core_frame_and_set_theme_round_trip() {
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    core.show(doc.provider_id.clone(), doc.record_key());
 
     let out1 = core.frame(
         FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale: 1.0, events: vec![] },
@@ -554,7 +549,7 @@ fn core_frame_and_set_theme_round_trip() {
     assert!(text_cmds1[0].2 > 0);
 
     let mut theme = Theme::std();
-    let custom_color = Rgba { r: 0x11, g: 0x22, b: 0x33, a: 0xff };
+    let custom_color = rgba_u8(0x11, 0x22, 0x33, 0xff );
     theme.text.insert(
         "body".to_string(),
         TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
@@ -588,7 +583,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
     let mono = font_bytes("UbuntuSansMono.ttf");
     let var = font_bytes("UbuntuSans[wdth,wght].ttf");
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.pixels"),
+        provider_id: String::from("provider.pixels"),
         label: seg("controls"),
         version: ver(1),
         title: "controls".into(),
@@ -623,8 +618,8 @@ fn controls_and_text_never_clip_under_device_rounding() {
             ],
         ),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: String::from("go"),
+            payload_schema: String::from("gamecult.thing.test.go.v1"),
             captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
             confirm: None,
         }],
@@ -648,13 +643,13 @@ fn controls_and_text_never_clip_under_device_rounding() {
                 state.put(&doc.provider_id, &doc);
                 state.put_value(
                     Address {
-                        provider: ProviderId::new("provider.a"),
-                        schema: SchemaId::new("gamecult.thing.test.v1"),
-                        key: RecordKey::new("row-1"),
+                        provider: String::from("provider.a"),
+                        schema: String::from("gamecult.thing3.test.v1"),
+                        key: String::from("row-1"),
                     },
                     StateValue::Record(vec![("Theme".into(), StateValue::Text("dark".into()))]),
                 );
-                core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+                core.show(doc.provider_id.clone(), doc.record_key());
 
                 let out = core.frame(
                     FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale, events: vec![] },
@@ -688,7 +683,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
 #[test]
 fn rtl_and_mixed_bidi_stops_match_visual_edges() {
     let (mut m, _, _) = measure_with_ubuntu();
-    let node = NodeId::new("n");
+    let node = nid("n");
 
     // Pure RTL: logical byte 0 sits at right edge (line width), descending to byte 8 at x = 0.0.
     let rtl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
@@ -737,7 +732,7 @@ fn rtl_and_mixed_bidi_stops_match_visual_edges() {
 
 #[test]
 fn unregistered_font_fallback_preserves_source_and_stops() {
-    let node = NodeId::new("n");
+    let node = nid("n");
     let mut empty_m = HbGpuMeasure::new();
 
     let (mut unknown_m, _, _) = measure_with_ubuntu();
@@ -829,17 +824,17 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
     ];
 
     let mut content_box_style = style();
-    content_box_style.size = thing_testkit::build::size2(Dimension::Content, Dimension::Content);
+    content_box_style.size = thing_testkit::build::size2(DimensionVal::Content, DimensionVal::Content);
     content_box_style.align_items = ItemAlign::Start;
     content_box_style.padding = edges(px(0.0));
     let mut border_paint = plain_paint();
     border_paint.border = Some(Border {
-        fill: solid(ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 })),
-        width: 1.0,
+        fill: solid(ColorVal::Rgba(rgba_u8(255, 255, 255, 255))),
+        width: val_f64(1.0),
     });
 
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.pixels"),
+        provider_id: String::from("provider.pixels"),
         label: seg("matrix"),
         version: ver(1),
         title: "matrix".into(),
@@ -956,8 +951,8 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
             on_wheel: None,
         }),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: String::from("go"),
+            payload_schema: String::from("gamecult.thing.test.go.v1"),
             captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
             confirm: None,
         }],
@@ -983,13 +978,13 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                 state.put(&doc.provider_id, &doc);
                 state.put_value(
                     Address {
-                        provider: ProviderId::new("provider.a"),
-                        schema: SchemaId::new("gamecult.thing.test.v1"),
-                        key: RecordKey::new("row-1"),
+                        provider: String::from("provider.a"),
+                        schema: String::from("gamecult.thing3.test.v1"),
+                        key: String::from("row-1"),
                     },
                     StateValue::Record(vec![("Theme".into(), StateValue::Text("dark".into()))]),
                 );
-                core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+                core.show(doc.provider_id.clone(), doc.record_key());
 
                 let out = core.frame(
                     FrameInput { now: Timestamp(0), viewport: (800.0, 1200.0), scale, events: vec![] },
@@ -1062,7 +1057,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
         }
     }
     let frac_doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.pixels"),
+        provider_id: String::from("provider.pixels"),
         label: seg("frac"),
         version: ver(1),
         title: "frac".into(),
@@ -1104,7 +1099,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
 #[test]
 fn rtl_trailing_newline_and_empty_line_stops() {
     let (mut m, _, _) = measure_with_ubuntu();
-    let node = NodeId::new("n");
+    let node = nid("n");
 
     // "שלום\n": trailing empty RTL line keeps RTL start origin (not 0.0) under wrap=true and wrap=false.
     let rtl_nl = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n";
@@ -1186,7 +1181,7 @@ fn textinput_height_respects_larger_placeholder_style() {
     core.set_theme(theme);
 
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.pixels"),
+        provider_id: String::from("provider.pixels"),
         label: seg("placeholder"),
         version: ver(1),
         title: "placeholder".into(),
@@ -1212,8 +1207,8 @@ fn textinput_height_respects_larger_placeholder_style() {
             ],
         ),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: String::from("go"),
+            payload_schema: String::from("gamecult.thing.test.go.v1"),
             captures: vec![nid("single-ph"), nid("multi-ph")],
             confirm: None,
         }],
@@ -1222,7 +1217,7 @@ fn textinput_height_respects_larger_placeholder_style() {
 
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    core.show(doc.provider_id.clone(), doc.record_key());
 
     let out = core.frame(
         FrameInput { now: Timestamp(0), viewport: (800.0, 600.0), scale: 1.0, events: vec![] },
@@ -1709,7 +1704,7 @@ fn rtl_trailing_whitespace_hangs_left_without_overflow() {
     assert!((tight_max_gx - body_w).abs() < 1e-3);
 
     // 3. Hard-broken RTL ("שלום   \nעולם") via Measure::text: both lines align right edge to 200.0.
-    let node = NodeId::new("n");
+    let node = nid("n");
     let hard = m.text(
         &TextRequest { node: &node, text: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}   \n\u{5e2}\u{5d5}\u{5dc}\u{5dd}", style_token: "body", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] },
         200.0,
@@ -2028,7 +2023,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     theme.text.insert(
         "light_base".into(),
         TextStyle {
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             font: Some(light),
             size: 16.0,
             axes: vec![],
@@ -2040,7 +2035,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     theme.text.insert(
         "light_plus_slnt".into(),
         TextStyle {
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             font: Some(heavy_reg),
             size: 16.0,
             axes: vec![FontAxis { tag: FontTag::SLNT, value: -8.0 }],
@@ -2052,7 +2047,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     theme.text.insert(
         "heavy_direct".into(),
         TextStyle {
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             font: Some(heavy_reg),
             size: 16.0,
             axes: vec![],
@@ -2064,7 +2059,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     m.set_theme(&theme);
     assert!(m.theme_errors().is_empty());
 
-    let node = NodeId::new("n");
+    let node = nid("n");
     let sample = "MMMMMM wwwwww";
     let w_light = m.measure(
         &Leaf::Text { node: &node, content: &Bound::Text(sample.into()), style_token: "light_base", wrap: false, max_lines: None, axes: &[], features: &[] },
@@ -2086,7 +2081,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     bad_theme.text.insert(
         "bad_axis".into(),
         TextStyle {
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             font: Some(light),
             size: 16.0,
             axes: vec![FontAxis { tag: FontTag::WGHT, value: f32::NAN }],
@@ -2098,7 +2093,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
     bad_theme.text.insert(
         "bad_feat".into(),
         TextStyle {
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            color: rgba_u8(255, 255, 255, 255 ),
             font: Some(light),
             size: 16.0,
             axes: vec![],
@@ -2150,7 +2145,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
 
     // 1. Two-step merge_axes fallback: invalid node_axes (e.g. NaN) preserves style_axes,
     //    and invalid node_features (start > end) are filtered out while valid ones apply.
-    let node = NodeId::new("n");
+    let node = nid("n");
     let valid_style = m.text(
         &TextRequest {
             node: &node,
@@ -2204,92 +2199,59 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     let Run::Glyphs { glyphs: g_smcp, .. } = &with_smcp.lines[0].runs[0];
     assert_ne!(g_smcp.iter().map(|g| g.id).collect::<Vec<_>>(), g_base.iter().map(|g| g.id).collect::<Vec<_>>());
 
-    // 2. End-to-end v2 Gauge surface: encode -> decode -> resolve -> bind -> layout -> render -> validate -> GpuFrameCompiler::compile.
-    let built = ProviderSurface::<()>::build(
-        ProviderId::new("aetheria.hud"),
-        seg("gauge"),
-        ver(1),
-        "Gauge",
-        |ui| {
-            let card_paint = Paint {
-                background: Some(FillPaint::Gradient(Gradient {
-                    gradient_kind: GradientKind::Linear(LinearGradient {
-                        start_x: 0.0,
-                        start_y: 0.0,
-                        end_x: 160.0,
-                        end_y: 80.0,
-                    }),
-                    stops: vec![
-                        GradientStop { offset: 0.0, color: ColorToken::Surface.into() },
-                        GradientStop { offset: 1.0, color: ColorToken::ControlFill.into() },
-                    ],
-                })),
-                border: Some(Border {
-                    fill: FillPaint::Solid(SolidFill { color: ColorToken::ControlBorder.into() }),
-                    width: 1.5,
-                }),
-                radii: CornerRadii { tl: 12.0, tr: 4.0, br: 12.0, bl: 4.0 },
-                shadow: Some(DropShadow {
-                    offset_x: 0.0,
-                    offset_y: 4.0,
-                    blur_px: 8.0,
-                    color: ColorToken::Scrim.into(),
-                }),
-            };
-            ui.column_styled(
-                BoxStyle { padding: auth_edges(auth_px(8.0)), gap: auth_size2(auth_px(0.0), auth_px(4.0)), ..Default::default() },
-                card_paint,
-                |ui| {
-                    ui.path(
-                        48.0,
-                        48.0,
-                        vec![PathOp::Arc(PathArc {
-                            cx: 24.0,
-                            cy: 24.0,
-                            radius: 18.0,
-                            start_rad: -std::f64::consts::FRAC_PI_2,
-                            end_rad: std::f64::consts::FRAC_PI_2,
-                            stroke_width: 4.0,
-                        })],
-                        None,
-                        Some(FillPaint::Solid(SolidFill { color: ColorToken::ControlAccent.into() })),
-                        None,
-                        None,
-                    );
-                    let ops_hash: u64 = 0x1234_5678_9abc_def0;
-                    ui.path(
-                        24.0,
-                        24.0,
-                        vec![
-                            PathOp::MoveTo(PathMoveTo { x: 2.0, y: 20.0 }),
-                            PathOp::QuadTo(PathQuadTo { cx: 12.0, cy: 2.0, x: 22.0, y: 20.0 }),
-                            PathOp::LineTo(PathLineTo { x: 2.0, y: 20.0 }),
-                            PathOp::Close,
-                        ],
-                        Some(ops_hash as i64),
-                        Some(FillPaint::Solid(SolidFill { color: ColorToken::ControlText.into() })),
-                        None,
-                        None,
-                    );
-                    ui.text_rich(
-                        "Gauge75%",
-                        TextToken::Title,
-                        false,
-                        Some(count(1)),
-                        false,
-                        vec![ContractFontAxis { tag: ContractFontTag::new("wght").unwrap(), value: 500.0 }],
-                        vec![ContractFontFeature {
-                            tag: ContractFontTag::new("liga").unwrap(),
-                            value: count(1),
-                            start: count(0),
-                            end: None,
-                        }],
-                        Some(count(0)),
-                    );
-                },
-            );
-        },
-    );
+    // 2. End-to-end Thing 3 Gauge surface: encode -> decode -> resolve -> bind -> layout -> render -> validate -> GpuFrameCompiler::compile.
+    let card_grad = FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(160.0),
+            end_y: fin(80.0),
+        }),
+        stops: vec![
+            GradientStop {
+                offset: fin(0.0),
+                color: ColorVal::Token(ThemeToken { name: "thing.surface".into() }),
+            },
+            GradientStop {
+                offset: fin(1.0),
+                color: ColorVal::Token(ThemeToken { name: "thing.control.fill".into() }),
+            },
+        ],
+    });
+    let built: ProviderSurface = Ui::surface("aetheria.hud", "gauge", 1, "Gauge")
+        .root(
+            Ui::col()
+                .padding(8.0)
+                .gap_xy(0.0, 4.0)
+                .bg(card_grad)
+                .border(1.5, token("thing.control.border"))
+                .radius((12.0, 4.0, 12.0, 4.0))
+                .shadow(0.0, 4.0, 8.0, token("thing.scrim"))
+                .child(
+                    Ui::path(48.0, 48.0)
+                        .arc(24.0, 24.0, 18.0, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2, 4.0)
+                        .fill(token("thing.control.accent")),
+                )
+                .child(
+                    Ui::path(24.0, 24.0)
+                        .move_to(2.0, 20.0)
+                        .quad_to(12.0, 2.0, 22.0, 20.0)
+                        .line_to(2.0, 20.0)
+                        .close()
+                        .cache_key(0x1234_5678_9abc_def0)
+                        .fill(token("thing.control.text")),
+                )
+                .child(
+                    Ui::text("Gauge75%")
+                        .style_token("title")
+                        .wrap(false)
+                        .max_lines(1)
+                        .axis("wght", 500.0)
+                        .feature("liga", 1, 0, None)
+                        .palette(0),
+                ),
+        )
+        .into_provider_surface();
     let (_key, payload) = thing_contract::wire::encode_surface(built.document()).unwrap();
     let decoded: SurfaceDocument = thing_contract::authoring::__cultcache::decode_payload(&payload).unwrap();
     let mut state = MemState::new();
@@ -2394,12 +2356,8 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         .sum();
     assert_eq!(paint_glyph_count, ir_glyphs.len() as u32);
 
-    // Verify surface-v3-all-arms.bin also decodes cleanly via CultCache payload decoder.
-    let v3_golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../thing-contract/tests/goldens/surface-v3-all-arms.bin");
-    let v3_bytes = std::fs::read(&v3_golden).unwrap();
-    let v3_doc: SurfaceDocument = thing_contract::authoring::__cultcache::decode_payload(&v3_bytes).unwrap();
-    assert_eq!(v3_doc.label.as_str(), "main");
+    // Verify decoded document label round-trips cleanly.
+    assert_eq!(decoded.label.as_str(), "gauge");
 }
 
 #[test]
@@ -2425,7 +2383,7 @@ fn multi_font_fallback_preserves_distinct_font_ids_axes_and_compiles_to_gpu() {
     theme.text.get_mut("body").unwrap().axes = vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }];
     m.set_theme(&theme);
 
-    let node = NodeId::new("fallback-text");
+    let node = nid("fallback-text");
     let layout_res = m.text(
         &TextRequest {
             node: &node,
@@ -2474,27 +2432,13 @@ fn multi_font_fallback_preserves_distinct_font_ids_axes_and_compiles_to_gpu() {
     let fb2_fid = fb2_entry.1;
 
     // Render full document through core render() -> RenderIr and verify RenderOp::Text axes!
-    let built = ProviderSurface::<()>::build(
-        ProviderId::new("aetheria.hud"),
-        seg("fallback"),
-        ver(1),
-        "Fallback",
-        |ui| {
-            ui.text_rich(
-                "a b c",
-                TextToken::Body,
-                false,
-                None,
-                false,
-                vec![ContractFontAxis {
-                    tag: ContractFontTag::new("wght").unwrap(),
-                    value: 700.0,
-                }],
-                vec![],
-                None,
-            );
-        },
-    );
+    let built: ProviderSurface = Ui::surface("aetheria.hud", "fallback", 1, "Fallback")
+        .root(
+            Ui::text("a b c")
+                .style_token("body")
+                .axis("wght", 700.0),
+        )
+        .into_provider_surface();
     let (_key, payload) = thing_contract::wire::encode_surface(built.document()).unwrap();
     let decoded: SurfaceDocument =
         thing_contract::authoring::__cultcache::decode_payload(&payload).unwrap();
@@ -2620,7 +2564,7 @@ fn variable_axis_sweeps_over_fallback_text_keep_font_count_bounded() {
     theme.text.get_mut("body").unwrap().font = Some(primary_fid);
     m.set_theme(&theme);
 
-    let node = NodeId::new("sweep");
+    let node = nid("sweep");
     // measure() across animated variable axes must NOT intern fallback FontIds.
     for wght in (100..=800).step_by(50) {
         let axes = [FontAxis { tag: FontTag::WGHT, value: wght as f32 }];
@@ -2693,7 +2637,7 @@ fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
     theme.text.get_mut("thing.text").unwrap().axes = primary_axes.clone();
     m.set_theme(&theme);
 
-    let node_id = NodeId::new("ti");
+    let node_id = nid("ti");
     let laid_text = m.text(
         &TextRequest {
             node: &node_id,
@@ -2720,7 +2664,7 @@ fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
 
     // Verify leaf.rs `text_input` path preserves `axes == IrSpan::EMPTY` for non-variable fallback.
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("aetheria.hud"),
+        provider_id: String::from("aetheria.hud"),
         label: seg("ti-fb"),
         version: ver(1),
         title: "TextInput Fallback".into(),
@@ -2736,8 +2680,8 @@ fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
             })],
         ),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: String::from("go"),
+            payload_schema: String::from("gamecult.thing.test.go.v1"),
             captures: vec![nid("input")],
             confirm: None,
         }],

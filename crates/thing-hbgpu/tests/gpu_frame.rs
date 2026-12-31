@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use thing_contract::{
     AssetCatalog, AssetEntry, Bind, EmbedNode, ImageFit, ImageNode, Node, PlotMark, PlotNode,
-    ProviderId, RecordKey, Rgba, SchemaId, StateRef, StateSource, SurfaceDocument,
+    StateRef, StateSource, SurfaceDocument,
 };
 use thing_core::layout::{FontAxis, FontId, FontTag, Glyph, Rect};
 use thing_core::render::{
@@ -17,7 +17,7 @@ use thing_hbgpu::{
     GpuBatchKind, GpuFrame, GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder, HbGpuMeasure,
     GPU_INSTANCE_FLAG_RADIAL_GRADIENT, GPU_INSTANCE_FLAG_SHADOW,
 };
-use thing_testkit::build::{boxed, common, count, lit_text, path, seg, ver};
+use thing_testkit::build::{boxed, common, count, lit_text, non_neg, path, rgba_u8, seg, ver};
 use thing_testkit::ids::SeqIds;
 use thing_testkit::mem_state::MemState;
 use thing_testkit::state::Series;
@@ -174,31 +174,16 @@ fn build_aetheria_hud_ir(
     let shadow = ir.push_shadow(DropShadow {
         offset: (0.0, 2.0),
         blur_px: 4.0,
-        color: Rgba {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 180,
-        },
+        color: rgba_u8(0, 0, 0, 180),
     });
     let stops = ir.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba {
-                r: 40,
-                g: 200,
-                b: 255,
-                a: 255,
-            },
+            color: rgba_u8(40, 200, 255, 255),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba {
-                r: 255,
-                g: 72,
-                b: 48,
-                a: 255,
-            },
+            color: rgba_u8(255, 72, 48, 255),
         },
     ]);
     let heat_grad = ir.push_gradient(Gradient {
@@ -213,12 +198,7 @@ fn build_aetheria_hud_ir(
     ir.push_op(RenderOp::FillRect {
         rect: card,
         radii,
-        fill: FillPaint::Solid(Rgba {
-            r: 16,
-            g: 20,
-            b: 30,
-            a: 220,
-        }),
+        fill: FillPaint::Solid(rgba_u8(16, 20, 30, 220)),
         shadow: Some(shadow),
     });
     let shield_ops = ir.push_path_ops(&[PathOp::Arc {
@@ -235,6 +215,7 @@ fn build_aetheria_hud_ir(
         cache_key: None,
         fill: Some(FillPaint::Gradient(heat_grad)),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir.push_op(RenderOp::TransformPush {
@@ -251,13 +232,9 @@ fn build_aetheria_hud_ir(
         origin: (0.0, 0.0),
         ops: hull_ops,
         cache_key: Some(hull_hash),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 80,
-            g: 220,
-            b: 140,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(80, 220, 140, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir.push_op(RenderOp::OpacityPop);
@@ -276,12 +253,7 @@ fn build_aetheria_hud_ir(
             axes,
             palette: Some(0),
         },
-        color: Rgba {
-            r: 238,
-            g: 244,
-            b: 255,
-            a: 255,
-        },
+        color: rgba_u8(238, 244, 255, 255),
         shadow: Some(shadow),
     });
     ir.push_op(RenderOp::ClipPop);
@@ -382,13 +354,9 @@ fn static_path_cache_hit_across_frames_and_origins() {
         origin: (40.0, 50.0),
         ops: ops1,
         cache_key: Some(42),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -411,13 +379,9 @@ fn static_path_cache_hit_across_frames_and_origins() {
         origin: (340.0, 450.0),
         ops: ops2,
         cache_key: Some(42),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 20,
-            g: 200,
-            b: 80,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(20, 200, 80, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -453,13 +417,9 @@ fn dynamic_arc_y_up_q1_reflection_and_rounded_rect_corners() {
         origin: (100.0, 200.0),
         ops: arc_ops,
         cache_key: None,
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -482,13 +442,9 @@ fn dynamic_arc_y_up_q1_reflection_and_rounded_rect_corners() {
         origin: (10.0, 20.0),
         ops: rr_ops,
         cache_key: None,
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -542,41 +498,21 @@ fn gradient_linear_radial_y_up_parity_dedup_and_bounds_safe_stops() {
     let stops1 = ir.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba {
-                r: 255,
-                g: 0,
-                b: 0,
-                a: 255,
-            },
+            color: rgba_u8(255, 0, 0, 255),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba {
-                r: 0,
-                g: 0,
-                b: 255,
-                a: 255,
-            },
+            color: rgba_u8(0, 0, 255, 255),
         },
     ]);
     let stops2 = ir.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba {
-                r: 0,
-                g: 255,
-                b: 0,
-                a: 255,
-            },
+            color: rgba_u8(0, 255, 0, 255),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba {
-                r: 255,
-                g: 255,
-                b: 0,
-                a: 255,
-            },
+            color: rgba_u8(255, 255, 0, 255),
         },
     ]);
     let lin = ir.push_gradient(Gradient {
@@ -595,12 +531,7 @@ fn gradient_linear_radial_y_up_parity_dedup_and_bounds_safe_stops() {
     });
     let culled_stops = ir.push_stops(&[GradientStop {
         offset: 0.5,
-        color: Rgba {
-            r: 1,
-            g: 2,
-            b: 3,
-            a: 4,
-        },
+        color: rgba_u8(1, 2, 3, 4),
     }]);
     let culled_grad = ir.push_gradient(Gradient {
         kind: GradientKind::Linear {
@@ -636,6 +567,7 @@ fn gradient_linear_radial_y_up_parity_dedup_and_bounds_safe_stops() {
         cache_key: None,
         fill: Some(FillPaint::Gradient(lin)),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     // 3. Polygon with radial gradient
@@ -726,41 +658,21 @@ fn drop_shadow_sdf_dilation_css_preclamp_and_two_pass_hbgpu() {
     let blur_shadow = ir.push_shadow(DropShadow {
         offset: (3.0, 5.0),
         blur_px: 4.0,
-        color: Rgba {
-            r: 10,
-            g: 20,
-            b: 30,
-            a: 200,
-        },
+        color: rgba_u8(10, 20, 30, 200),
     });
     let crisp_shadow = ir.push_shadow(DropShadow {
         offset: (2.0, 3.0),
         blur_px: 0.0,
-        color: Rgba {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
-        },
+        color: rgba_u8(0, 0, 0, 255),
     });
     let stops = ir.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba {
-                r: 255,
-                g: 0,
-                b: 0,
-                a: 255,
-            },
+            color: rgba_u8(255, 0, 0, 255),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba {
-                r: 0,
-                g: 255,
-                b: 0,
-                a: 255,
-            },
+            color: rgba_u8(0, 255, 0, 255),
         },
     ]);
     let rad_grad = ir.push_gradient(Gradient {
@@ -799,12 +711,7 @@ fn drop_shadow_sdf_dilation_css_preclamp_and_two_pass_hbgpu() {
         },
         radii: CornerRadii::uniform(6.0),
         width: 3.0,
-        fill: FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        }),
+        fill: FillPaint::Solid(rgba_u8(255, 255, 255, 255)),
         shadow: Some(blur_shadow),
     });
 
@@ -821,6 +728,7 @@ fn drop_shadow_sdf_dilation_css_preclamp_and_two_pass_hbgpu() {
         cache_key: None,
         fill: Some(FillPaint::Gradient(rad_grad)),
         stroke: None,
+        stroke_paint: None,
         shadow: Some(crisp_shadow),
     });
 
@@ -835,12 +743,7 @@ fn drop_shadow_sdf_dilation_css_preclamp_and_two_pass_hbgpu() {
             axes: thing_core::render::IrSpan::EMPTY,
             palette: None,
         },
-        color: Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        },
+        color: rgba_u8(255, 255, 255, 255),
         shadow: Some(crisp_shadow),
     });
 
@@ -953,12 +856,7 @@ fn stacks_affine2d_opacity_clip_culling_and_singular_transform() {
             h: 10.0,
         },
         radii: CornerRadii::ZERO,
-        fill: FillPaint::Solid(Rgba {
-            r: 255,
-            g: 128,
-            b: 0,
-            a: 255,
-        }),
+        fill: FillPaint::Solid(rgba_u8(255, 128, 0, 255)),
         shadow: None,
     });
     ir.push_op(RenderOp::ClipPop);
@@ -985,13 +883,9 @@ fn stacks_affine2d_opacity_clip_culling_and_singular_transform() {
         origin: (0.0, 0.0),
         ops: culled_ops,
         cache_key: Some(777),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 0, 0, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir.push_op(RenderOp::ClipPop);
@@ -1002,13 +896,9 @@ fn stacks_affine2d_opacity_clip_culling_and_singular_transform() {
         origin: (0.0, 0.0),
         ops: culled_ops,
         cache_key: Some(778),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 0, 0, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir.push_op(RenderOp::OpacityPop);
@@ -1025,25 +915,16 @@ fn stacks_affine2d_opacity_clip_culling_and_singular_transform() {
             h: 10.0,
         },
         radii: CornerRadii::ZERO,
-        fill: FillPaint::Solid(Rgba {
-            r: 1,
-            g: 2,
-            b: 3,
-            a: 255,
-        }),
+        fill: FillPaint::Solid(rgba_u8(1, 2, 3, 255)),
         shadow: None,
     });
     ir.push_op(RenderOp::Path {
         origin: (0.0, 0.0),
         ops: culled_ops,
         cache_key: Some(779),
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 0, 0, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir.push_op(RenderOp::TransformPop);
@@ -1158,12 +1039,7 @@ fn colr_paint_routing_and_live_font_axis_merge() {
     let shadow = ir.push_shadow(DropShadow {
         offset: (1.0, 2.0),
         blur_px: 0.0,
-        color: Rgba {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
-        },
+        color: rgba_u8(0, 0, 0, 255),
     });
 
     // 1. Draw glyph with live WDTH=75 override (must preserve WGHT=700!)
@@ -1176,12 +1052,7 @@ fn colr_paint_routing_and_live_font_axis_merge() {
             axes,
             palette: None,
         },
-        color: Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        },
+        color: rgba_u8(255, 255, 255, 255),
         shadow: None,
     });
     // 2. Paint glyph (palette: Some(0)) with shadow -> both shadow & main stay HbGpuPaint
@@ -1194,12 +1065,7 @@ fn colr_paint_routing_and_live_font_axis_merge() {
             axes,
             palette: Some(0),
         },
-        color: Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        },
+        color: rgba_u8(255, 255, 255, 255),
         shadow: Some(shadow),
     });
 
@@ -1254,13 +1120,9 @@ fn q2_autoscale_decoded_control_points_huge_and_unit() {
         origin: huge_origin,
         ops: huge_ops,
         cache_key: None,
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -1277,13 +1139,9 @@ fn q2_autoscale_decoded_control_points_huge_and_unit() {
         origin: (0.0, 0.0),
         ops: unit_ops,
         cache_key: None,
-        fill: Some(FillPaint::Solid(Rgba {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -1378,18 +1236,14 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         h: 100.0,
         stroke_width: None,
     }]);
-    let white = FillPaint::Solid(Rgba {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 255,
-    });
+    let white = FillPaint::Solid(rgba_u8(255, 255, 255, 255));
     ir_two.push_op(RenderOp::Path {
         origin: (0.0, 0.0),
         ops: p_a,
         cache_key: Some(101),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir_two.push_op(RenderOp::Path {
@@ -1398,6 +1252,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(102),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
 
@@ -1430,6 +1285,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(101),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let ok_f2 = compiler
@@ -1478,6 +1334,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: None,
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir_f2_fail.push_op(RenderOp::Path {
@@ -1486,6 +1343,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(202),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir_f2_fail.push_op(RenderOp::Path {
@@ -1494,6 +1352,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(203),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let err_f2 = compiler
@@ -1554,6 +1413,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(301),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir_dyn_fail.push_op(RenderOp::Path {
@@ -1562,6 +1422,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: None,
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     ir_dyn_fail.push_op(RenderOp::Path {
@@ -1570,6 +1431,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: None,
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let err_dyn = compiler
@@ -1595,6 +1457,7 @@ fn abort_frame_rollback_and_deadlock_free_recovery() {
         cache_key: Some(301),
         fill: Some(white),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let ok_f3 = compiler
@@ -1635,7 +1498,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
             axes: thing_core::render::IrSpan::EMPTY,
             palette: None,
         },
-        color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+        color: rgba_u8(255, 255, 255, 255),
         shadow: None,
     });
     ir_unknown_font.push_op(RenderOp::OpacityPop);
@@ -1658,8 +1521,9 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         origin: (0.0, 0.0),
         ops: tiny_ops,
         cache_key: None,
-        fill: Some(FillPaint::Solid(Rgba { r: 255, g: 255, b: 255, a: 255 })),
+        fill: Some(FillPaint::Solid(rgba_u8(255, 255, 255, 255))),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     assert!(matches!(
@@ -1688,7 +1552,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         width: 2.0,
         cap: StrokeCap::Round,
         join: StrokeJoin::Miter,
-        color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+        color: rgba_u8(255, 255, 255, 255),
     });
     ir_mix.push_op(RenderOp::Text {
         origin: (0.0, 0.0),
@@ -1699,7 +1563,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
             axes: thing_core::render::IrSpan::EMPTY,
             palette: None,
         },
-        color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+        color: rgba_u8(255, 255, 255, 255),
         shadow: None,
     });
     // Two consecutive SolidRects -> 1 batch
@@ -1707,7 +1571,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         ir_mix.push_op(RenderOp::FillRect {
             rect: Rect { x, y: 10.0, w: 12.0, h: 12.0 },
             radii: CornerRadii::ZERO,
-            fill: FillPaint::Solid(Rgba { r: 200, g: 100, b: 50, a: 255 }),
+            fill: FillPaint::Solid(rgba_u8(200, 100, 50, 255)),
             shadow: None,
         });
     }
@@ -1744,12 +1608,12 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
     }
 
     // Core::frame Plot (Line + Area emitting Polyline + Polygon) + Image + Embed through GpuFrameCompiler
-    let provider_id = ProviderId::new("provider.hud");
+    let provider_id = "provider.hud".to_string();
     let series_bind = |key: &str| Bind {
         source: StateSource::Record(StateRef {
             provider: Some(provider_id.clone()),
-            schema: SchemaId::new("gamecult.thing.test.series.v1"),
-            key: RecordKey::new(key),
+            schema: "gamecult.thing3.test.series.v1".into(),
+            key: key.into(),
         }),
         member: path(&["Values"]),
         format: None,
@@ -1799,8 +1663,8 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     common: common("emb"),
                     slot_kind: "canvas".into(),
                     slot_id: "main".into(),
-                    width: 64.0,
-                    height: 48.0,
+                    width: non_neg(64.0),
+                    height: non_neg(48.0),
                 }),
             ],
         ),
@@ -1841,7 +1705,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
     );
 
     let mut core = Core::new(Config::new("renderer.hud"), Box::new(measure));
-    core.show(provider_id, RecordKey::new(doc.record_key()));
+    core.show(provider_id, doc.record_key());
     let out = core.frame(
         FrameInput {
             now: Timestamp(0),
@@ -1886,11 +1750,11 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
     let cstops = ir_coal.push_stops(&[
         GradientStop {
             offset: 0.0,
-            color: Rgba { r: 255, g: 0, b: 0, a: 255 },
+            color: rgba_u8(255, 0, 0, 255),
         },
         GradientStop {
             offset: 1.0,
-            color: Rgba { r: 0, g: 0, b: 255, a: 255 },
+            color: rgba_u8(0, 0, 255, 255),
         },
     ]);
     let cgrad = ir_coal.push_gradient(Gradient {
@@ -1901,7 +1765,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         stops: cstops,
     });
     let r = Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
-    let solid = FillPaint::Solid(Rgba { r: 1, g: 2, b: 3, a: 255 });
+    let solid = FillPaint::Solid(rgba_u8(1, 2, 3, 255));
     ir_coal.push_op(RenderOp::FillRect { rect: r, radii: CornerRadii::ZERO, fill: solid, shadow: None });
     ir_coal.push_op(RenderOp::FillRect { rect: r, radii: CornerRadii::ZERO, fill: FillPaint::Gradient(cgrad), shadow: None });
     ir_coal.push_op(RenderOp::FillRect { rect: r, radii: CornerRadii::ZERO, fill: solid, shadow: None });
@@ -1946,7 +1810,7 @@ fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
         miter_limit: 4.0,
     };
     let shared_key = Some(0xDEAD_BEEF_CAFE_0001);
-    let paint = FillPaint::Solid(Rgba { r: 220, g: 230, b: 255, a: 255 });
+    let paint = FillPaint::Solid(rgba_u8(220, 230, 255, 255));
 
     // Frame 1: filled path with shared_key.
     let mut ir_fill = RenderIr::default();
@@ -1957,6 +1821,7 @@ fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
         cache_key: shared_key,
         fill: Some(paint),
         stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let compiled_fill = compiler
@@ -1973,8 +1838,9 @@ fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
         origin: (10.0, 10.0),
         ops: span_stroke,
         cache_key: shared_key,
-        fill: Some(paint),
+        fill: None,
         stroke: Some(stroke),
+        stroke_paint: Some(paint),
         shadow: None,
     });
     let compiled_stroke = compiler
@@ -2003,7 +1869,8 @@ fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
         "stroked bounds must cover +/- width/2: min_x={min_x}, max_x={max_x}"
     );
 
-    // Frame 3: fill: None, stroke: Some(_) compiles Ok and emits 0 draws.
+    // Frame 3: fill: None, stroke: None, stroke_paint: None compiles Ok and emits 0 draws;
+    // fill: None, stroke: Some(_), stroke_paint: None is rejected by IR validation.
     let mut ir_no_fill = RenderIr::default();
     let span_nf = ir_no_fill.push_path_ops(&cubic_ops);
     ir_no_fill.push_op(RenderOp::Path {
@@ -2011,12 +1878,158 @@ fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
         ops: span_nf,
         cache_key: None,
         fill: None,
-        stroke: Some(stroke),
+        stroke: None,
+        stroke_paint: None,
         shadow: None,
     });
     let compiled_nf = compiler
         .compile(&ir_no_fill, &mut measure, &mut enc, &mut atlas, 3, 2)
-        .expect("fill: None with stroke: Some(_) must compile Ok");
+        .expect("fill: None with stroke: None must compile Ok");
     assert!(compiled_nf.frame.batches.is_empty());
     assert!(compiled_nf.atlas_delta.chunks.is_empty());
+
+    let mut ir_invalid_stroke = RenderIr::default();
+    let span_is = ir_invalid_stroke.push_path_ops(&cubic_ops);
+    ir_invalid_stroke.push_op(RenderOp::Path {
+        origin: (0.0, 0.0),
+        ops: span_is,
+        cache_key: None,
+        fill: None,
+        stroke: Some(stroke),
+        stroke_paint: None,
+        shadow: None,
+    });
+    assert!(matches!(
+        compiler.compile(&ir_invalid_stroke, &mut measure, &mut enc, &mut atlas, 4, 3),
+        Err(CompileError::InvalidIr(RenderIrError::InvalidStroke(_)))
+    ));
+}
+
+#[test]
+fn simultaneous_path_fill_and_stroke_paint_emits_two_draws_and_single_shadow() {
+    use thing_contract::{
+        ColorVal, DropShadow as ContractDropShadow, PathLineTo, PathMoveTo,
+        PathOp as ContractPathOp, StrokeCap as ContractCap, StrokeJoin as ContractJoin,
+        StrokeStyle as ContractStrokeStyle,
+    };
+    use thing_testkit::build::{fin, path_node, solid, val_f64};
+
+    let measure = HbGpuMeasure::new();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    let blue = rgba_u8(20, 80, 240, 255);
+    let red = rgba_u8(240, 30, 40, 255);
+    let shadow = ContractDropShadow {
+        offset_x: val_f64(2.0),
+        offset_y: val_f64(3.0),
+        blur_px: val_f64(4.0),
+        color: ColorVal::Rgba(rgba_u8(0, 0, 0, 160)),
+    };
+    let ops = vec![
+        ContractPathOp::MoveTo(PathMoveTo { x: fin(4.0), y: fin(4.0) }),
+        ContractPathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(4.0) }),
+        ContractPathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(36.0) }),
+        ContractPathOp::Close,
+    ];
+    let stroke = ContractStrokeStyle {
+        width: non_neg(3.0),
+        cap: ContractCap::Round,
+        join: ContractJoin::Round,
+        miter_limit: fin(4.0),
+    };
+
+    let p_both = path_node(
+        "both",
+        40.0,
+        40.0,
+        ops.clone(),
+        Some(0x1234_5678),
+        Some(solid(ColorVal::Rgba(blue))),
+        Some(stroke.clone()),
+        Some(solid(ColorVal::Rgba(red))),
+        Some(shadow.clone()),
+    );
+    let p_stroke_only = path_node(
+        "stroke-only",
+        40.0,
+        40.0,
+        ops,
+        Some(0x8765_4321),
+        None,
+        Some(stroke),
+        Some(solid(ColorVal::Rgba(red))),
+        Some(shadow),
+    );
+
+    let provider_id = "provider.vec".to_string();
+    let doc = SurfaceDocument {
+        provider_id: provider_id.clone(),
+        label: seg("vec"),
+        version: ver(1),
+        title: "vec".into(),
+        root: boxed("root", vec![p_both, p_stroke_only]),
+        commands: vec![],
+        shortcuts: vec![],
+    };
+
+    let mut state = MemState::new();
+    state.put(&provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.vec"), Box::new(measure));
+    core.show(provider_id, doc.record_key());
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(0),
+            viewport: (320.0, 240.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut state,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+
+    let mut measure2 = HbGpuMeasure::new();
+    let compiled = compiler
+        .compile(&out.ir, &mut measure2, &mut enc, &mut atlas, 1, 0)
+        .expect("simultaneous fill+stroke_paint compiles");
+    let draw_batches: Vec<_> = compiled
+        .frame
+        .batches
+        .iter()
+        .filter(|b| b.kind == GpuBatchKind::HbGpuDraw)
+        .collect();
+    assert!(!draw_batches.is_empty());
+
+    // p_both: 1 shadow (on fill) + 1 fill (blue) + 1 stroke (red) = 3 instances
+    // p_stroke_only: 1 shadow (on stroke, because fill is None) + 1 stroke (red) = 2 instances
+    let draws: Vec<_> = compiled
+        .frame
+        .instances
+        .iter()
+        .filter(|i| (i.flags & GPU_INSTANCE_FLAG_SHADOW) == 0)
+        .collect();
+    let shadows: Vec<_> = compiled
+        .frame
+        .instances
+        .iter()
+        .filter(|i| (i.flags & GPU_INSTANCE_FLAG_SHADOW) != 0)
+        .collect();
+    assert_eq!(draws.len(), 3, "expected 2 draws for p_both + 1 draw for p_stroke_only");
+    assert_eq!(shadows.len(), 2, "expected 1 shadow for p_both (fill only) + 1 shadow for p_stroke_only");
+
+    let fill_inst = draws[0];
+    let stroke_inst = draws[1];
+    assert_ne!(
+        fill_inst.atlas_offset, stroke_inst.atlas_offset,
+        "fill and stroke passes must occupy distinct atlas offsets"
+    );
+    assert_eq!(shadows[0].atlas_offset, fill_inst.atlas_offset, "p_both shadow belongs to fill");
+    assert_eq!(shadows[1].atlas_offset, draws[2].atlas_offset, "p_stroke_only shadow belongs to stroke");
+
+    assert!((fill_inst.color[2] - 240.0 / 255.0).abs() < 1e-4 && fill_inst.color[0] < 0.2, "fill must be blue: {:?}", fill_inst.color);
+    assert!((stroke_inst.color[0] - 240.0 / 255.0).abs() < 1e-4 && stroke_inst.color[2] < 0.2, "stroke must be red: {:?}", stroke_inst.color);
 }

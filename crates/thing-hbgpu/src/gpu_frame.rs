@@ -3,8 +3,8 @@ use std::fmt;
 use thing_core::layout::{FontId, Rect};
 use thing_core::render::{
     expand_stroke, validate, Affine2D, CornerRadii, DropShadow, FillPaint, GradientKind,
-    GradientStop, IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin,
-    StrokeStyle, TextRunRef,
+    GradientStop, IrIndex, IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap,
+    StrokeJoin, StrokeStyle, TextRunRef,
 };
 
 use crate::{
@@ -579,7 +579,7 @@ impl GpuFrameCompiler {
                         bounds: extents_bounds(blob),
                         radii: [0.0; 4],
                         transform: q2.local_from_em.then(current_transform),
-                        color: rgba_bytes_to_f32(color.r, color.g, color.b, color.a),
+                        color: rgba_bytes_to_f32(color.r.get(), color.g.get(), color.b.get(), color.a.get()),
                         opacity: current_opacity,
                         stroke_width: 0.0,
                         shadow_blur_px: 0.0,
@@ -672,6 +672,7 @@ impl GpuFrameCompiler {
                     cache_key,
                     fill,
                     stroke,
+                    stroke_paint,
                     shadow,
                 } => {
                     if current_clip.empty
@@ -680,114 +681,51 @@ impl GpuFrameCompiler {
                     {
                         continue;
                     }
-                    let Some(fill) = fill else {
+                    let stroke_pair = stroke.zip(stroke_paint);
+                    if fill.is_none() && stroke_pair.is_none() {
                         continue;
-                    };
+                    }
                     let raw_ops = ir.path_ops(ops).expect("validated path_ops");
                     if raw_ops.is_empty() {
                         continue;
                     }
-                    let expanded;
-                    let path_ops: &[PathOp] = match stroke {
-                        Some(s) => {
-                            expanded = expand_stroke(raw_ops, s);
-                            if expanded.is_empty() {
-                                continue;
-                            }
-                            &expanded
-                        }
-                        None => raw_ops,
-                    };
-                    let Some(q2) = compute_path_q2_ops(path_ops, origin)? else {
-                        continue;
-                    };
-                    self.path_cmds.clear();
-                    self.path_cmds.reserve(path_ops.len());
-                    for pop in path_ops {
-                        self.path_cmds.push(lower_path_op(
-                            pop,
-                            q2.pivot_x,
-                            q2.pivot_y,
-                            q2.q_scale,
-                        ));
-                    }
-                    let effective_key = match (cache_key, stroke) {
-                        (Some(k), Some(s)) => Some(hash_stroked_key(k, s)),
-                        (k, None) => k,
-                        (None, Some(_)) => None,
-                    };
-                    let blob_opt = match effective_key {
-                        Some(k) => atlas.get_or_encode_static_path(
-                            enc,
-                            k,
-                            q2.design_upem,
-                            &self.path_cmds,
-                        )?,
-                        None => {
-                            atlas.allocate_dynamic_path(enc, q2.design_upem, &self.path_cmds)?
-                        }
-                    };
-                    let Some(blob) = blob_opt else {
-                        continue;
-                    };
-                    let bounds = extents_bounds(blob);
-                    if let Some(s_idx) = shadow {
-                        let s = *ir.shadow(s_idx).expect("validated shadow");
-                        let shadow_inst = GpuInstance {
-                            bounds,
-                            radii: [0.0; 4],
-                            transform: q2
-                                .local_from_em
-                                .then(Affine2D::translate(s.offset.0, s.offset.1))
-                                .then(current_transform),
-                            color: rgba_bytes_to_f32(s.color.r, s.color.g, s.color.b, s.color.a),
-                            opacity: current_opacity,
-                            stroke_width: 0.0,
-                            shadow_blur_px: s.blur_px,
-                            atlas_offset: blob.atlas_offset,
-                            flags: GPU_INSTANCE_FLAG_SHADOW,
-                            data_offset: 0,
-                            data_len: 0,
-                            gradient: [0.0; 4],
-                        };
-                        push_instance(
+                    if let Some(fill_paint) = fill {
+                        emit_path_pass(
+                            &mut self.path_cmds,
                             &mut frame,
-                            GpuBatchKind::HbGpuDraw,
-                            blob.epoch,
-                            current_clip.scissor,
-                            current_clip.clip_id,
-                            shadow_inst,
-                        );
+                            &mut self.grad_cache,
+                            ir,
+                            enc,
+                            atlas,
+                            raw_ops,
+                            origin,
+                            cache_key,
+                            fill_paint,
+                            shadow,
+                            current_transform,
+                            current_opacity,
+                            current_clip,
+                        )?;
                     }
-                    let (_, color, flags, data_offset, data_len, gradient) = resolve_fill_local(
-                        ir,
-                        &mut frame.stops,
-                        &mut self.grad_cache,
-                        fill,
-                        Some((q2.pivot_x, q2.pivot_y, q2.q_scale)),
-                    )?;
-                    let inst = GpuInstance {
-                        bounds,
-                        radii: [0.0; 4],
-                        transform: q2.local_from_em.then(current_transform),
-                        color,
-                        opacity: current_opacity,
-                        stroke_width: 0.0,
-                        shadow_blur_px: 0.0,
-                        atlas_offset: blob.atlas_offset,
-                        flags,
-                        data_offset,
-                        data_len,
-                        gradient,
-                    };
-                    push_instance(
-                        &mut frame,
-                        GpuBatchKind::HbGpuDraw,
-                        blob.epoch,
-                        current_clip.scissor,
-                        current_clip.clip_id,
-                        inst,
-                    );
+                    if let Some((s, s_paint)) = stroke_pair {
+                        let expanded = expand_stroke(raw_ops, s);
+                        emit_path_pass(
+                            &mut self.path_cmds,
+                            &mut frame,
+                            &mut self.grad_cache,
+                            ir,
+                            enc,
+                            atlas,
+                            &expanded,
+                            origin,
+                            cache_key.map(|k| hash_stroked_key(k, s)),
+                            s_paint,
+                            if fill.is_none() { shadow } else { None },
+                            current_transform,
+                            current_opacity,
+                            current_clip,
+                        )?;
+                    }
                 }
                 RenderOp::Text {
                     origin,
@@ -854,7 +792,7 @@ impl GpuFrameCompiler {
 
                     if let Some(s_idx) = shadow {
                         let s = *ir.shadow(s_idx).expect("validated shadow");
-                        let shadow_color = rgba_bytes_to_f32(s.color.r, s.color.g, s.color.b, s.color.a);
+                        let shadow_color = rgba_bytes_to_f32(s.color.r.get(), s.color.g.get(), s.color.b.get(), s.color.a.get());
                         let offset_xform = Affine2D::translate(s.offset.0, s.offset.1);
                         for &(blob, local_from_em) in &self.text_blobs {
                             let inst = GpuInstance {
@@ -884,7 +822,7 @@ impl GpuFrameCompiler {
                         }
                     }
 
-                    let text_color = rgba_bytes_to_f32(color.r, color.g, color.b, color.a);
+                    let text_color = rgba_bytes_to_f32(color.r.get(), color.g.get(), color.b.get(), color.a.get());
                     for &(blob, local_from_em) in &self.text_blobs {
                         let inst = GpuInstance {
                             bounds: extents_bounds(blob),
@@ -1013,6 +951,102 @@ impl GpuFrameCompiler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_path_pass(
+    path_cmds: &mut Vec<PathCmd>,
+    frame: &mut GpuFrame,
+    grad_cache: &mut [Option<IrSpan<GradientStop>>],
+    ir: &RenderIr,
+    enc: &mut HbGpuEncoder,
+    atlas: &mut HbGpuAtlas,
+    path_ops: &[PathOp],
+    origin: (f32, f32),
+    cache_key: Option<u64>,
+    paint: FillPaint,
+    shadow: Option<IrIndex<DropShadow>>,
+    current_transform: Affine2D,
+    current_opacity: f32,
+    current_clip: ClipState,
+) -> Result<(), CompileError> {
+    if path_ops.is_empty() {
+        return Ok(());
+    }
+    let Some(q2) = compute_path_q2_ops(path_ops, origin)? else {
+        return Ok(());
+    };
+    path_cmds.clear();
+    path_cmds.reserve(path_ops.len());
+    for pop in path_ops {
+        path_cmds.push(lower_path_op(pop, q2.pivot_x, q2.pivot_y, q2.q_scale));
+    }
+    let blob_opt = match cache_key {
+        Some(k) => atlas.get_or_encode_static_path(enc, k, q2.design_upem, path_cmds)?,
+        None => atlas.allocate_dynamic_path(enc, q2.design_upem, path_cmds)?,
+    };
+    let Some(blob) = blob_opt else {
+        return Ok(());
+    };
+    let bounds = extents_bounds(blob);
+    if let Some(s_idx) = shadow {
+        let s = *ir.shadow(s_idx).expect("validated shadow");
+        let shadow_inst = GpuInstance {
+            bounds,
+            radii: [0.0; 4],
+            transform: q2
+                .local_from_em
+                .then(Affine2D::translate(s.offset.0, s.offset.1))
+                .then(current_transform),
+            color: rgba_bytes_to_f32(s.color.r.get(), s.color.g.get(), s.color.b.get(), s.color.a.get()),
+            opacity: current_opacity,
+            stroke_width: 0.0,
+            shadow_blur_px: s.blur_px,
+            atlas_offset: blob.atlas_offset,
+            flags: GPU_INSTANCE_FLAG_SHADOW,
+            data_offset: 0,
+            data_len: 0,
+            gradient: [0.0; 4],
+        };
+        push_instance(
+            frame,
+            GpuBatchKind::HbGpuDraw,
+            blob.epoch,
+            current_clip.scissor,
+            current_clip.clip_id,
+            shadow_inst,
+        );
+    }
+    let (_, color, flags, data_offset, data_len, gradient) = resolve_fill_local(
+        ir,
+        &mut frame.stops,
+        grad_cache,
+        paint,
+        Some((q2.pivot_x, q2.pivot_y, q2.q_scale)),
+    )?;
+    let inst = GpuInstance {
+        bounds,
+        radii: [0.0; 4],
+        transform: q2.local_from_em.then(current_transform),
+        color,
+        opacity: current_opacity,
+        stroke_width: 0.0,
+        shadow_blur_px: 0.0,
+        atlas_offset: blob.atlas_offset,
+        flags,
+        data_offset,
+        data_len,
+        gradient,
+    };
+    push_instance(
+        frame,
+        GpuBatchKind::HbGpuDraw,
+        blob.epoch,
+        current_clip.scissor,
+        current_clip.clip_id,
+        inst,
+    );
+    Ok(())
+}
+
 fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError> {
     validate(ir)?;
     for &op in &ir.ops {
@@ -1022,16 +1056,16 @@ fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError>
                 ops,
                 fill,
                 stroke,
+                stroke_paint,
                 ..
             } => {
+                let path_ops = ir.path_ops(ops).expect("validated path_ops");
                 if fill.is_some() {
-                    let path_ops = ir.path_ops(ops).expect("validated path_ops");
-                    if let Some(s) = stroke {
-                        let expanded = expand_stroke(path_ops, s);
-                        let _ = compute_path_q2_ops(&expanded, origin)?;
-                    } else {
-                        let _ = compute_path_q2_ops(path_ops, origin)?;
-                    }
+                    let _ = compute_path_q2_ops(path_ops, origin)?;
+                }
+                if let (Some(s), Some(_)) = (stroke, stroke_paint) {
+                    let expanded = expand_stroke(path_ops, s);
+                    let _ = compute_path_q2_ops(&expanded, origin)?;
                 }
             }
             RenderOp::Polygon { points, .. } => {
@@ -1478,7 +1512,7 @@ fn emit_sdf_rect_shadow(
             clamped[3] + b,
         ],
         transform,
-        color: rgba_bytes_to_f32(shadow.color.r, shadow.color.g, shadow.color.b, shadow.color.a),
+        color: rgba_bytes_to_f32(shadow.color.r.get(), shadow.color.g.get(), shadow.color.b.get(), shadow.color.a.get()),
         opacity,
         stroke_width,
         shadow_blur_px: b,
@@ -1509,7 +1543,7 @@ fn resolve_fill_local(
     match fill {
         FillPaint::Solid(rgba) => Ok((
             GpuBatchKind::SolidRect,
-            rgba_bytes_to_f32(rgba.r, rgba.g, rgba.b, rgba.a),
+            rgba_bytes_to_f32(rgba.r.get(), rgba.g.get(), rgba.b.get(), rgba.a.get()),
             0,
             0,
             0,
