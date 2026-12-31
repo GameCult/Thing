@@ -523,31 +523,30 @@ fn nearest_cursor(
             if let Some(c) = common(node) {
                 let is_disabled =
                     tree.value(id, Field::Enabled) == Some(&Bound::Bool(false)) || commands.busy(surface, id);
+                if is_disabled {
+                    let icon = c.states.as_ref().and_then(|s| s.disabled.as_ref()).and_then(|ov| ov.cursor);
+                    return icon.map_or(CursorShape::Default, CursorShape::from);
+                }
                 if let Some(states) = &c.states {
-                    if is_disabled
-                        && let Some(icon) = states.disabled.as_ref().and_then(|ov| ov.cursor)
-                    {
-                        return CursorShape::from(icon);
-                    }
+                    let is_drag_over = drag_over.iter().any(|d| d == id);
                     let is_active = pressed.is_some_and(|p| p == id);
                     let is_hover = hover_probe || hovered.iter().any(|h| h == id);
-                    let is_drag_over = drag_over.iter().any(|d| d == id);
                     let is_focused = focus.is_some_and(|f| f.window && f.node == id);
-                    let override_icon = if is_active {
-                        states.active.as_ref().and_then(|ov| ov.cursor)
+                    let override_icon = if is_drag_over {
+                        states.drag_over.as_ref().and_then(|ov| ov.cursor)
                     } else {
                         None
                     }
                     .or_else(|| {
-                        if is_hover {
-                            states.hover.as_ref().and_then(|ov| ov.cursor)
+                        if is_active {
+                            states.active.as_ref().and_then(|ov| ov.cursor)
                         } else {
                             None
                         }
                     })
                     .or_else(|| {
-                        if is_drag_over {
-                            states.drag_over.as_ref().and_then(|ov| ov.cursor)
+                        if is_hover {
+                            states.hover.as_ref().and_then(|ov| ov.cursor)
                         } else {
                             None
                         }
@@ -694,8 +693,44 @@ pub(super) fn hints(
                     CursorShape::Text
                 }
             }
-            Press::Drag { node, .. } | Press::Pointer { node, .. } => {
+            Press::Drag { node, .. } => {
                 if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
+                    nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
+                } else {
+                    CursorShape::Pointer
+                }
+            }
+            Press::Pointer { node, .. } => {
+                let drop_cursor = point.and_then(|at| {
+                    let Reach::Node(i) = reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)? else {
+                        return None;
+                    };
+                    let mut cur = Some(i);
+                    while let Some(idx) = cur {
+                        if idx < floor {
+                            break;
+                        }
+                        let laid_node = laid.nodes.get(idx)?;
+                        let id = &laid_node.id;
+                        if drag_over.iter().any(|d| d == id)
+                            && let Some(c) = index.get(id).copied().and_then(common)
+                            && c.hit_mode == HitMode::DropTarget
+                        {
+                            let is_disabled = tree.value(id, Field::Enabled) == Some(&Bound::Bool(false))
+                                || commands.busy(surface, id);
+                            if !is_disabled
+                                && let Some(icon) = c.states.as_ref().and_then(|s| s.drag_over.as_ref()).and_then(|ov| ov.cursor)
+                            {
+                                return Some(CursorShape::from(icon));
+                            }
+                        }
+                        cur = laid_node.parent.map(|p| p as usize);
+                    }
+                    None
+                });
+                if let Some(cursor) = drop_cursor {
+                    cursor
+                } else if let Some(pos) = laid.nodes.iter().position(|n| &n.id == node).filter(|&pos| pos >= floor) {
                     nearest_cursor(laid, &index, pos, floor, tree, surface, commands, hovered, drag_over, pressed_node, focus, false)
                 } else {
                     CursorShape::Pointer

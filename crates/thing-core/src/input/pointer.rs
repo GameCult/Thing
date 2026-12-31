@@ -527,19 +527,31 @@ impl Input {
         );
         self.hovered = hovered;
         self.drag_over = drag_over;
-        match tooltip_node {
-            Some(node) => match &mut self.tooltip {
-                Some(st) if st.node == node => {
-                    if now < st.hover_since {
-                        st.hover_since = now;
+        if self.pointer.press.is_some() {
+            self.tooltip = None;
+        } else {
+            match tooltip_node {
+                Some(node) => match &mut self.tooltip {
+                    Some(st) if st.node == node => {
+                        if now < st.hover_since {
+                            st.hover_since = now;
+                        }
                     }
-                }
-                _ => {
-                    self.tooltip = Some(TooltipState { node, hover_since: now });
-                }
-            },
-            None => self.tooltip = None,
+                    _ => {
+                        self.tooltip = Some(TooltipState { node, hover_since: now });
+                    }
+                },
+                None => self.tooltip = None,
+            }
         }
+    }
+
+    pub(crate) fn refresh_hover_after_scroll(&mut self, rendered: &Rendered, laid: &LaidTree, tree: &BoundTree, k: f32) {
+        let Some(at) = self.pointer_at else {
+            return;
+        };
+        let (hovered, _, _) = hit::hover_state_at(rendered, laid, tree, k, at, self.session.as_ref(), false);
+        self.hovered = hovered;
     }
 
     /// Route one event: pointer, wheel, key, window-focus, committed text and IME composition.
@@ -576,7 +588,12 @@ impl Input {
                 return self.cancel_emitting(seen, owners, now);
             }
             InputEvent::Wheel { at, delta, unit, modifiers } => {
-                return wheel(*at, *delta, *unit, *modifiers, self.session.as_ref(), seen, owners, now, &surface);
+                let scroll_before = owners.scroll.clone();
+                let said = wheel(*at, *delta, *unit, *modifiers, self.session.as_ref(), seen, owners, now, &surface);
+                if *owners.scroll != scroll_before {
+                    self.clear_visual_state();
+                }
+                return said;
             }
             InputEvent::Key { key, modifiers, repeat } => {
                 self.tooltip = None;

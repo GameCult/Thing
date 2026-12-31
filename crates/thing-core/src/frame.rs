@@ -302,6 +302,7 @@ impl Core {
         // Input is judged entirely against the frame the user saw: its geometry and the values bound
         // into it. Nothing of this frame (the surface it switches to, the provider updates it drains,
         // the tree it binds) is in place yet, so no event reads a world the user did not look at.
+        let scroll_before = self.scroll.clone();
         let (routed, clipboard) = self.route(&events, scale, now, ports.ids, port);
         let mut changes = Vec::new();
         if self.wanted != self.shown {
@@ -369,7 +370,7 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let (ir, ime, drawn_fresh) = self.draw(viewport, scale, now, &mut diagnostics);
+        let (ir, ime, drawn_fresh) = self.draw(viewport, scale, now, &scroll_before, &mut diagnostics);
         if drawn_fresh
             && let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last)
             && let Some(shown_tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str()))
@@ -527,7 +528,7 @@ impl Core {
         self.layout_dirty = true;
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, now: Timestamp, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>, bool) {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, now: Timestamp, scroll_before: &ScrollOffsets, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>, bool) {
         let Some(address) = &self.shown else {
             self.last = None;
             self.last_drawn = false;
@@ -622,6 +623,20 @@ impl Core {
             .with_tooltip(tooltip);
         let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
+        if &self.scroll != scroll_before && self.input.pointer_at().is_some() {
+            let prev_hovered_empty = self.input.hovered_nodes().is_empty();
+            self.input.refresh_hover_after_scroll(&rendered, &laid, active, device_scale(scale));
+            if !prev_hovered_empty || !self.input.hovered_nodes().is_empty() {
+                let session = Session::new(&self.drafts, &states)
+                    .with_focus(self.input.focus_view())
+                    .with_hovered(self.input.hovered_nodes())
+                    .with_drag_over(self.input.drag_over_nodes())
+                    .with_pressed(self.input.pressed_node())
+                    .with_tooltip(tooltip);
+                let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
+                rendered = render(active, &laid, &input, self.measure.as_mut());
+            }
+        }
         let (changed, ime) = edit::reconcile_views(
             active,
             &rendered,

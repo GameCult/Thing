@@ -944,7 +944,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
         assert_eq!(hints.cursor_shape as u32, *disc);
     }
 
-    // Precedence test: :disabled.cursor > active > hover > drag_over > focus > common.cursor > semantic fallback > parent > Default
+    // Precedence test: :disabled.cursor > drag_over > active > hover > focus > common.cursor > semantic fallback > parent > Default
     let mut btn_common = common("pbtn");
     btn_common.hit_mode = HitMode::DropTarget;
     btn_common.cursor = CursorIcon::Crosshair;
@@ -991,22 +991,25 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
     // Child with Default cursor inherits parent's NsResize!
     assert_eq!(pcore.host_hints(Some((10.0, 30.0))).cursor_shape, CursorShape::NsResize);
 
-    // Focus pbtn via Tab -> focus.cursor (EwResize) beats common.cursor (Crosshair) when NOT hovered/active!
+    // Focus pbtn via Tab -> host_hints(Some((10.0, 10.0))) probes hover -> hover (Grab) beats focus (EwResize)!
     pcore.frame(frame_at(2, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]), Ports { state: &mut state, ids: &mut pids });
-    // Note: host_hints(Some((10.0, 10.0))) probes hover -> hover (Grab) beats drag_over (Move) > focus (EwResize)!
     assert_eq!(pcore.host_hints(Some((10.0, 10.0))).cursor_shape, CursorShape::Grab);
 
-    // PointerMove onto pbtn with buttons: 1 -> both hovered and drag_over; hover (Grab) beats drag_over (Move)!
-    pcore.frame(frame_at(3, vec![InputEvent::PointerMove { at: (10.0, 10.0), buttons: 1, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut pids });
+    // PointerMove onto pbtn with buttons: 0 -> hovered (Grab)!
+    pcore.frame(frame_at(3, vec![InputEvent::PointerMove { at: (10.0, 10.0), buttons: 0, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut pids });
     assert_eq!(pcore.host_hints(None).cursor_shape, CursorShape::Grab);
 
-    // PointerDown -> active (Grabbing) beats hover (Grab)!
-    pcore.frame(frame_at(4, vec![InputEvent::PointerDown { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut pids });
+    // PointerMove onto pbtn with buttons: 1 -> both hovered and drag_over; drag_over (Move) beats hover (Grab)!
+    pcore.frame(frame_at(4, vec![InputEvent::PointerMove { at: (10.0, 10.0), buttons: 1, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut pids });
+    assert_eq!(pcore.host_hints(None).cursor_shape, CursorShape::Move);
+
+    // PointerDown (clears drag_over on Press::Target) -> active (Grabbing) beats hover (Grab)!
+    pcore.frame(frame_at(5, vec![InputEvent::PointerDown { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut pids });
     assert_eq!(pcore.host_hints(None).cursor_shape, CursorShape::Grabbing);
 
     // Disable button -> :disabled.cursor (NotAllowed) beats active (Grabbing)!
     state.put_value(addr("c"), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(false))]));
-    pcore.frame(frame_at(5, vec![]), Ports { state: &mut state, ids: &mut pids });
+    pcore.frame(frame_at(6, vec![]), Ports { state: &mut state, ids: &mut pids });
     assert_eq!(pcore.host_hints(None).cursor_shape, CursorShape::NotAllowed);
 }
 
@@ -1292,4 +1295,240 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
     let f_bad = ccore.frame(frame_at(3, vec![]), Ports { state: &mut state, ids: &mut cids });
     assert!(f_bad.diagnostics.iter().any(|d| d.code == Code::BindTypeMismatch), "{:?}", f_bad.diagnostics);
     assert!(f_bad.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == rgba_u8(255, 0, 255, 255))));
+}
+
+#[test]
+fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip() {
+    let mut state = MemState::new();
+
+    // 1. [HIGH #1 & MEDIUM #2]: DropTarget with BOTH hover.cursor and drag_over.cursor shows drag_over.cursor,
+    // AND intra-surface Press::Pointer drag over sibling DropTarget shows DropTarget's drag_over.cursor!
+    let mut src_common = common("drag-src");
+    src_common.cursor = CursorIcon::Grab;
+    src_common.states = Some(InteractionStyles {
+        active: Some(StyleOverride { cursor: Some(CursorIcon::Move), ..empty_override() }),
+        ..empty_states()
+    });
+    let mut drop_common = common("drop-sib");
+    drop_common.hit_mode = HitMode::DropTarget;
+    drop_common.states = Some(InteractionStyles {
+        hover: Some(StyleOverride { cursor: Some(CursorIcon::Crosshair), ..empty_override() }),
+        drag_over: Some(StyleOverride { cursor: Some(CursorIcon::Grabbing), ..empty_override() }),
+        ..empty_states()
+    });
+    // 2. [MEDIUM #3]: Disabled button with hover.cursor=Pointer and disabled=None -> CursorShape::Default;
+    // disabled button with disabled.cursor=NotAllowed -> CursorShape::NotAllowed!
+    let mut dis_plain_common = common("dis-plain");
+    dis_plain_common.cursor = CursorIcon::Crosshair;
+    dis_plain_common.states = Some(InteractionStyles {
+        hover: Some(StyleOverride { cursor: Some(CursorIcon::Pointer), ..empty_override() }),
+        disabled: None,
+        ..empty_states()
+    });
+    let mut dis_custom_common = common("dis-custom");
+    dis_custom_common.states = Some(InteractionStyles {
+        hover: Some(StyleOverride { cursor: Some(CursorIcon::Pointer), ..empty_override() }),
+        disabled: Some(StyleOverride { cursor: Some(CursorIcon::NotAllowed), ..empty_override() }),
+        ..empty_states()
+    });
+    // 5. [LOW #5]: Tooltipped button to test 1px wiggle while press.is_some() does NOT re-arm tooltip!
+    let mut tip_btn_common = common("tip-btn");
+    tip_btn_common.tooltip = Some(lit_text("Do not show while pressed"));
+
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: BoxStyle { direction: Direction::Column, ..sized_style(400.0, 300.0) },
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![
+            Node::Box(BoxNode {
+                common: src_common,
+                style: sized_style(100.0, 40.0),
+                paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(20, 20, 20, 255)))), border: None, radii: radii(0.0), shadow: None },
+                role: Role::Group,
+                children: vec![],
+                on_pointer: Some(command("ptr")),
+                on_wheel: None,
+            }),
+            Node::Box(BoxNode {
+                common: drop_common,
+                style: sized_style(100.0, 40.0),
+                paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(30, 30, 30, 255)))), border: None, radii: radii(0.0), shadow: None },
+                role: Role::Group,
+                children: vec![],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            Node::Button(ButtonNode {
+                common: dis_plain_common,
+                content: vec![text("dp-lbl", "Dis1")],
+                on_activate: command("go"),
+                enabled: lit_bool(false),
+                active: None,
+            }),
+            Node::Button(ButtonNode {
+                common: dis_custom_common,
+                content: vec![text("dc-lbl", "Dis2")],
+                on_activate: command("go"),
+                enabled: lit_bool(false),
+                active: None,
+            }),
+            Node::Button(ButtonNode {
+                common: tip_btn_common,
+                content: vec![text("tb-lbl", "Hold")],
+                on_activate: command("go"),
+                enabled: lit_bool(true),
+                active: None,
+            }),
+        ],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let doc_a = doc("reg-a", root, vec![decl("ptr", PointerEventPayload::SCHEMA_NAME), decl("go", EMPTY_PAYLOAD_SCHEMA)]);
+    let (mut core, mut ids, _) = setup_core(&doc_a, &mut state);
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Hover drop-sib with buttons=0 -> Crosshair (hover); with buttons=1 -> Grabbing (drag_over beats hover!)
+    core.frame(frame_at(2, vec![InputEvent::PointerMove { at: (20.0, 60.0), buttons: 0, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::Crosshair);
+    core.frame(frame_at(3, vec![InputEvent::PointerMove { at: (20.0, 60.0), buttons: 1, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::Grabbing);
+
+    // Intra-surface Press::Pointer on drag-src (y=20) dragged over drop-sib (y=60) -> Grabbing (drop-sib drag_over.cursor)!
+    // Dragged over empty area (y=250) -> falls back to src's active.cursor (Move)!
+    core.frame(
+        frame_at(4, vec![
+            InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerMove { at: (20.0, 60.0), buttons: 1, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::Grabbing);
+    core.frame(
+        frame_at(5, vec![InputEvent::PointerMove { at: (20.0, 250.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::Move);
+    core.frame(frame_at(6, vec![InputEvent::PointerUp { at: (20.0, 250.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut ids });
+
+    // Disabled buttons: dis-plain (y=90) -> Default (NEVER Crosshair or Pointer!); dis-custom (y=115) -> NotAllowed!
+    core.frame(frame_at(7, vec![InputEvent::PointerMove { at: (20.0, 90.0), buttons: 0, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::Default);
+    core.frame(frame_at(8, vec![InputEvent::PointerMove { at: (20.0, 115.0), buttons: 0, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.host_hints(None).cursor_shape, CursorShape::NotAllowed);
+
+    // 5. [LOW #5]: PointerDown on tip-btn followed by 1px wiggle PointerMove does NOT re-arm tooltip!
+    let tip_bg = Theme::std().color("thing.tooltip.bg").unwrap();
+    let tip_doc = doc(
+        "press-wiggle",
+        Node::Button(ButtonNode {
+            common: NodeCommon { tooltip: Some(lit_text("Do not show while pressed")), ..common("tip-btn") },
+            content: vec![text("tb-lbl", "Hold")],
+            on_activate: command("go"),
+            enabled: lit_bool(true),
+            active: None,
+        }),
+        vec![decl("go", EMPTY_PAYLOAD_SCHEMA)],
+    );
+    let (mut tcore, mut tids, _) = setup_core(&tip_doc, &mut state);
+    tcore.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut tids });
+    let f_press_wiggle = tcore.frame(
+        frame_at(100, vec![
+            InputEvent::PointerMove { at: (10.0, 10.0), buttons: 0, modifiers: Modifiers::default() },
+            InputEvent::PointerDown { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerMove { at: (11.0, 10.0), buttons: 1, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut tids },
+    );
+    assert_eq!(f_press_wiggle.next_wake, None, "tooltip must NOT arm while press.is_some()");
+    let f_after = tcore.frame(frame_at(600, vec![]), Ports { state: &mut state, ids: &mut tids });
+    assert!(!f_after.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == tip_bg)));
+
+    // 4. [MEDIUM #4]: Wheel scroll dismisses active tooltip, refreshes :hover against post-scroll geometry,
+    // and never renders a tooltip for a scrolled-off / clipped (visible: None) anchor!
+    let mut item_a_common = common("item-a");
+    item_a_common.tooltip = Some(lit_text("Tip A"));
+    item_a_common.states = Some(InteractionStyles {
+        hover: Some(StyleOverride { background: Some(static_solid(200, 50, 50, 255)), ..empty_override() }),
+        ..empty_states()
+    });
+    let mut item_b_common = common("item-b");
+    item_b_common.states = Some(InteractionStyles {
+        hover: Some(StyleOverride { background: Some(static_solid(50, 200, 50, 255)), ..empty_override() }),
+        ..empty_states()
+    });
+    let scroller = Node::Box(BoxNode {
+        common: common("scroller"),
+        style: BoxStyle {
+            overflow: Overflow::Scroll,
+            direction: Direction::Column,
+            ..sized_style(200.0, 50.0)
+        },
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![
+            Node::Box(BoxNode {
+                common: item_a_common,
+                style: sized_style(200.0, 50.0),
+                paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(10, 10, 10, 255)))), border: None, radii: radii(0.0), shadow: None },
+                role: Role::Group,
+                children: vec![],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            Node::Box(BoxNode {
+                common: item_b_common,
+                style: sized_style(200.0, 50.0),
+                paint: Paint { background: Some(solid(ColorVal::Rgba(rgba_u8(20, 20, 20, 255)))), border: None, radii: radii(0.0), shadow: None },
+                role: Role::Group,
+                children: vec![],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+        ],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let scroll_doc = doc("scroll-tip", scroller, vec![]);
+    let (mut score, mut sids, _) = setup_core(&scroll_doc, &mut state);
+    score.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut sids });
+
+    // Hover item-a at (20, 20) at t=100, wait until t=550 -> Tip A is visible, item-a is red-hovered.
+    score.frame(frame_at(100, vec![InputEvent::PointerMove { at: (20.0, 20.0), buttons: 0, modifiers: Modifiers::default() }]), Ports { state: &mut state, ids: &mut sids });
+    let f_vis = score.frame(frame_at(550, vec![]), Ports { state: &mut state, ids: &mut sids });
+    assert!(f_vis.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == tip_bg)));
+    assert!(f_vis.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == rgba_u8(200, 50, 50, 255))));
+
+    // Wheel scroll down 50px -> item-a scrolls completely offscreen (visible: None), item-b moves under (20, 20)!
+    // Tooltip MUST be dismissed, item-a MUST NOT stay red-hovered, item-b MUST become green-hovered!
+    let f_scrolled = score.frame(
+        frame_at(560, vec![InputEvent::Wheel { at: (20.0, 20.0), delta: (0.0, 50.0), unit: thing_core::input::WheelUnit::Units, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut sids },
+    );
+    assert!(!f_scrolled.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == tip_bg)), "Wheel scroll must dismiss active tooltip");
+    assert!(!f_scrolled.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == rgba_u8(200, 50, 50, 255))), "scrolled-off item-a must not stay hovered");
+    assert!(f_scrolled.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == rgba_u8(50, 200, 50, 255))), "item-b under stationary pointer must refresh hover after scroll");
+
+    // Also verify render() directly skips drawing tooltip when anchor Placed.visible is None!
+    let res = resolve(&scroll_doc, &state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    binder.bind(res, &mut state, &mut Ledger::new());
+    let bound = binder.tree(&scroll_doc.record_key()).unwrap();
+    let laid = thing_core::layout::layout(bound, &thing_core::layout::LayoutFrame { viewport: (200.0, 50.0), scale: 1.0 }, &mut FixedMeasure::pixels()).unwrap();
+    let mut scrolled_offsets = thing_core::render::ScrollOffsets::default();
+    scrolled_offsets.set("scroller".into(), (0.0, 50.0));
+    let rendered_offscreen = thing_core::render::render(
+        bound,
+        &laid,
+        &thing_core::render::RenderInput {
+            scale: 1.0,
+            viewport: (200.0, 50.0),
+            scroll: &scrolled_offsets,
+            theme: &Theme::std(),
+            session: thing_core::render::Session::EMPTY.with_tooltip(Some(("item-a", "Phantom tip"))),
+        },
+        &mut FixedMeasure::pixels(),
+    );
+    assert!(rendered_offscreen.placed.iter().find(|p| p.id == "item-a").unwrap().visible.is_none_or(|v| v.w <= 0.0 || v.h <= 0.0));
+    assert!(!rendered_offscreen.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == tip_bg)), "must never render tooltip for clipped/offscreen anchor");
 }

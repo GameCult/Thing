@@ -1241,9 +1241,13 @@ impl<'a> Painter<'a> {
         if tip_text.is_empty() {
             return;
         }
-        let Some(anchor_rect) = self.out.placed.iter().find(|p| p.id == anchor_id).map(|p| p.rect) else {
+        let Some(anchor_placed) = self.out.placed.iter().find(|p| p.id == anchor_id) else {
             return;
         };
+        if anchor_placed.visible.is_none_or(|v| v.w <= 0.0 || v.h <= 0.0) {
+            return;
+        }
+        let anchor_rect = anchor_placed.rect;
         let tip_id = format!("{anchor_id}/__tooltip");
         let pad_x = 6.0_f32;
         let pad_y = 4.0_f32;
@@ -1270,10 +1274,11 @@ impl<'a> Painter<'a> {
         let h = th + pad_y * 2.0;
         let x = anchor_rect.x.clamp(4.0, (self.input.viewport.0 - w - 4.0).max(4.0));
         let below_y = anchor_rect.y + anchor_rect.h + 6.0;
+        let max_y = (self.input.viewport.1 - h - 4.0).max(4.0);
         let y = if below_y + h > self.input.viewport.1 {
-            (anchor_rect.y - h - 6.0).max(4.0)
+            (anchor_rect.y - h - 6.0).clamp(4.0, max_y)
         } else {
-            below_y
+            below_y.clamp(4.0, max_y)
         };
         let box_rect = Rect { x, y, w, h };
         let radii = CornerRadii::uniform(4.0);
