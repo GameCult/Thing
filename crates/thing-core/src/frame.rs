@@ -640,6 +640,7 @@ mod tests {
             title: "session-frame".into(),
             root,
             commands,
+            shortcuts: vec![],
         }
     }
 

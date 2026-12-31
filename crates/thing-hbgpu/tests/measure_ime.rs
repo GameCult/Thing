@@ -78,6 +78,8 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
         paint: plain_paint(),
         role: Role::Group,
         children: vec![ti],
+        on_pointer: None,
+        on_wheel: None,
     };
     root.style.padding.left = px(16.0);
     let decl = CommandDecl {
@@ -93,6 +95,7 @@ fn single_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument
         title: "t".into(),
         root: Node::Box(root),
         commands: vec![decl],
+        shortcuts: vec![],
     }
 }
 

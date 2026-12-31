@@ -93,6 +93,7 @@ fn surface_of(root: Node) -> SurfaceDocument {
         title: "inline".into(),
         root,
         commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
+        shortcuts: vec![],
     }
 }
 
@@ -300,7 +301,7 @@ fn sized(w: f64, h: f64) -> BoxStyle {
 }
 
 fn bx(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
 }
 
 fn flat(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
@@ -766,7 +767,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     initial: lit_text(["", "typed words"][(next() % 2) as usize]),
                     submit: command("dismiss"),
                 }),
-                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None }),
+                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
                 (2, d) if d < 3 => {
                     let anchor = if next() % 2 == 0 { Anchor::Viewport } else { at(&generated[(next() % generated.len() as u64) as usize]) };
                     let children = (0..(next() % 3)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
@@ -932,7 +933,7 @@ fn series_bind(key: &str) -> Bind {
 }
 
 fn plot_node(mark: PlotMark, bounds: [Option<f64>; 4]) -> Node {
-    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3], width: None, height: None })
+    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3], width: None, height: None, on_pointer: None, on_wheel: None })
 }
 
 /// A plot over `values` in a root that is exactly the plot: its rect is (0, 0, 300, 150).

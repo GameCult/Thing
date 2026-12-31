@@ -522,23 +522,32 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
     assert!(verify_contract_catalog(&[], SurfaceDocument::SCHEMA_NAME).is_err());
     assert!(verify_contract_catalog(&[], CompositionDocument::SCHEMA_NAME).is_err());
 
-    // v1 catalog entry fails closed.
+    // v1 and v2 catalog entries fail closed.
     let v1 = vec![
         entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v1"),
         entry(CompositionDocument::TYPE, "gamecult.thing.composition.v1"),
     ];
     let err_s = verify_contract_catalog(&v1, SurfaceDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_s.contains("gamecult.thing.surface.v1") && err_s.contains("gamecult.thing.surface.v2"), "{err_s}");
+    assert!(err_s.contains("gamecult.thing.surface.v1") && err_s.contains("gamecult.thing.surface.v3"), "{err_s}");
     let err_c = verify_contract_catalog(&v1, CompositionDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_c.contains("gamecult.thing.composition.v1") && err_c.contains("gamecult.thing.composition.v2"), "{err_c}");
+    assert!(err_c.contains("gamecult.thing.composition.v1") && err_c.contains("gamecult.thing.composition.v3"), "{err_c}");
 
-    // v2 catalog entry passes.
     let v2 = vec![
         entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v2"),
         entry(CompositionDocument::TYPE, "gamecult.thing.composition.v2"),
     ];
-    assert_eq!(verify_contract_catalog(&v2, SurfaceDocument::SCHEMA_NAME), Ok(()));
-    assert_eq!(verify_contract_catalog(&v2, CompositionDocument::SCHEMA_NAME), Ok(()));
+    let err_s2 = verify_contract_catalog(&v2, SurfaceDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_s2.contains("gamecult.thing.surface.v2") && err_s2.contains("gamecult.thing.surface.v3"), "{err_s2}");
+    let err_c2 = verify_contract_catalog(&v2, CompositionDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_c2.contains("gamecult.thing.composition.v2") && err_c2.contains("gamecult.thing.composition.v3"), "{err_c2}");
+
+    // v3 catalog entry passes.
+    let v3 = vec![
+        entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v3"),
+        entry(CompositionDocument::TYPE, "gamecult.thing.composition.v3"),
+    ];
+    assert_eq!(verify_contract_catalog(&v3, SurfaceDocument::SCHEMA_NAME), Ok(()));
+    assert_eq!(verify_contract_catalog(&v3, CompositionDocument::SCHEMA_NAME), Ok(()));
 
     // All 5 contract kinds match by TYPE and SCHEMA_NAME and reject spoofed/empty schemaVersion.
     let s_ver = SurfaceDocument::schema_version();
@@ -602,15 +611,26 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
         compatible_schema_ids: vec![],
         members: vec![],
     };
-    let sha_v2 = vec![sha_entry(
+    let sha_v3 = vec![sha_entry(
         "sha256:0123456789abcdef",
+        SurfaceDocument::TYPE,
+        "gamecult.thing.surface.v3",
+    )];
+    assert_eq!(verify_contract_catalog(&sha_v3, SurfaceDocument::TYPE), Ok(()));
+    assert_eq!(
+        verify_contract_catalog_entry(&sha_v3, SurfaceDocument::TYPE, Some("sha256:0123456789abcdef")),
+        Ok(())
+    );
+    let sha_v2 = vec![sha_entry(
+        "sha256:fedcba9876543210",
         SurfaceDocument::TYPE,
         "gamecult.thing.surface.v2",
     )];
-    assert_eq!(verify_contract_catalog(&sha_v2, SurfaceDocument::TYPE), Ok(()));
-    assert_eq!(
-        verify_contract_catalog_entry(&sha_v2, SurfaceDocument::TYPE, Some("sha256:0123456789abcdef")),
-        Ok(())
+    assert!(verify_contract_catalog(&sha_v2, SurfaceDocument::TYPE).is_err());
+    assert!(
+        verify_contract_catalog_entry(&sha_v2, SurfaceDocument::TYPE, Some("sha256:fedcba9876543210"))
+            .unwrap_err()
+            .contains("gamecult.thing.surface.v2")
     );
     let sha_v1 = vec![sha_entry(
         "sha256:fedcba9876543210",
@@ -627,16 +647,25 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
 
 #[cfg(feature = "store")]
 #[test]
-fn verify_store_catalog_validates_v2_and_rejects_spoofed_sha256_store() {
+fn verify_store_catalog_validates_v3_and_rejects_v2_and_spoofed_sha256_store() {
     let dir = std::env::temp_dir().join(format!("thing-state-verify-store-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let v2_copy = dir.join("written-by-rs-v2.cc");
+    let v3_copy = dir.join("written-by-rs-v3.cc");
     let committed = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/thing-contract-parity/written-by-rs-v3.cc");
+    std::fs::copy(&committed, &v3_copy).unwrap();
+    let v3_backing = SingleFileMessagePackBackingStore::new(&v3_copy);
+    assert!(verify_store_catalog(&v3_backing).is_ok());
+    drop(v3_backing);
+
+    let v2_copy = dir.join("written-by-rs-v2.cc");
+    let committed_v2 = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
-    std::fs::copy(&committed, &v2_copy).unwrap();
+    std::fs::copy(&committed_v2, &v2_copy).unwrap();
     let v2_backing = SingleFileMessagePackBackingStore::new(&v2_copy);
-    assert!(verify_store_catalog(&v2_backing).is_ok());
+    let v2_err = verify_store_catalog(&v2_backing).unwrap_err();
+    assert!(v2_err.contains("schemaVersion mismatch") && v2_err.contains(".v2"), "{v2_err}");
     drop(v2_backing);
 
     let spoofed_path = dir.join("spoofed.cc");

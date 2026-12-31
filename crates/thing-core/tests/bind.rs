@@ -160,6 +160,7 @@ fn page(label: &str, children: Vec<Node>) -> SurfaceDocument {
         title: label.into(),
         root: boxed("root", children),
         commands: vec![],
+        shortcuts: vec![],
     }
 }
 
@@ -675,7 +676,7 @@ fn site_of(kind: &str, bind: Bind) -> Node {
         "text" => bound_text(kind, bind),
         "number" => Node::Slider(SliderNode { common: common(kind), min: 0.0, max: 1.0, step: 0.1, value: NumberSource::Bound(bind), commit: command("x") }),
         "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: BoolSource::Bound(bind), on_change: command("x") }),
-        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None }),
+        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
         _ => unreachable!(),
     }
 }

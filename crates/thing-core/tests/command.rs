@@ -57,7 +57,7 @@ fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
 }
 
 fn surface(provider: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: ProviderId::new(provider), label: seg("main"), version: ver(1), title: "t".into(), root, commands }
+    SurfaceDocument { provider_id: ProviderId::new(provider), label: seg("main"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
 }
 
 fn go_surface() -> SurfaceDocument {
@@ -77,6 +77,8 @@ fn rows_surface() -> SurfaceDocument {
         paint: plain_paint(),
         role: Role::ListItem,
         children: vec![input("note", InputKind::Text, "n", "save-row"), button("save", "save-row")],
+        on_pointer: None,
+        on_wheel: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
@@ -1154,6 +1156,8 @@ fn removing_a_row_through_the_frame_drops_its_draft() {
         paint: plain_paint(),
         role: Role::ListItem,
         children: vec![flag, button("save", "save")],
+        on_pointer: None,
+        on_wheel: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),

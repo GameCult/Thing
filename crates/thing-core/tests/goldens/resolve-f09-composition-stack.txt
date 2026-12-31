@@ -342,6 +342,8 @@ SurfaceDocument {
                                 },
                             ),
                         ],
+                        on_pointer: None,
+                        on_wheel: None,
                     },
                 ),
                 Box(
@@ -930,12 +932,18 @@ SurfaceDocument {
                                             },
                                         ),
                                     ],
+                                    on_pointer: None,
+                                    on_wheel: None,
                                 },
                             ),
                         ],
+                        on_pointer: None,
+                        on_wheel: None,
                     },
                 ),
             ],
+            on_pointer: None,
+            on_wheel: None,
         },
     ),
     commands: [
@@ -950,4 +958,5 @@ SurfaceDocument {
             confirm: None,
         },
     ],
+    shortcuts: [],
 }

@@ -2860,7 +2860,10 @@ mod tests {
                 paint: Paint::default(),
                 role: Role::Region,
                 children,
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         }
     }
 
@@ -3186,7 +3189,10 @@ mod tests {
                         active: None,
                     }),
                 ],
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         };
         let modal_surface = button_surface("prov.a", "modal", "ModalConfirm", None, Some("Confirm modal?"));
         let doc_b = button_surface("prov.b", "b", "B", None, None);
@@ -3877,7 +3883,10 @@ mod tests {
                             initial: build::lit_text("hi"),
                             submit: build::command("run"),
                         })],
+                        on_pointer: None,
+                        on_wheel: None,
                     }),
+                    shortcuts: vec![],
                 }
             } else {
                 button_surface("prov.a", &lbl, &format!("Tile {i}"), None, None)

@@ -39,6 +39,7 @@ fn surface(root: Node, commands: &[&str]) -> SurfaceDocument {
                 confirm: None,
             })
             .collect(),
+            shortcuts: vec![],
     }
 }
 
@@ -776,6 +777,8 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
         y_max: None,
         width: None,
         height: None,
+        on_pointer: None,
+        on_wheel: None,
     });
     let resolution = run(&surface(boxed("root", vec![select, plot]), &["real"]), &MemState::new());
     assert_eq!(resolution.diagnostics, vec![]);
@@ -1040,6 +1043,8 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         y_max: None,
         width: Some(Dimension::Percent(Scalar { value: 100.0 })),
         height: Some(px(120.0)),
+        on_pointer: None,
+        on_wheel: None,
     });
     let comp = composition(
         "filter-card",

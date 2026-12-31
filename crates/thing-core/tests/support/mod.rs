@@ -32,7 +32,7 @@ pub fn column(id: &str, size: Option<(f64, f64)>, overflow: Overflow, children: 
         justify_content: ContentAlign::Start,
         ..style()
     };
-    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children })
+    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None })
 }
 
 /// A box of exactly `w` x `h` authored px (a whole number of cells when both are multiples of 8 and 16).
@@ -49,7 +49,7 @@ pub fn overlay(id: &str, modal: bool, children: Vec<Node>) -> Node {
 }
 
 pub fn surface(root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: ProviderId::new(PROVIDER), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands }
+    SurfaceDocument { provider_id: ProviderId::new(PROVIDER), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
 }
 
 /// A main-tree button under a modal overlay whose dialog holds one button.
@@ -159,7 +159,7 @@ pub fn target_surface() -> SurfaceDocument {
     over.position = Position::Absolute;
     over.inset = Edges { top: px(64.0), right: Dimension::Auto, bottom: Dimension::Auto, left: px(96.0) };
     over.size = size2(px(48.0), px(48.0));
-    let target = Node::Box(BoxNode { common: common("target"), style: over, paint: plain_paint(), role: Role::Group, children: vec![] });
+    let target = Node::Box(BoxNode { common: common("target"), style: over, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None });
     surface(column("root", Some((320.0, 160.0)), Overflow::Visible, vec![fixed("board", 320.0, 160.0), target]), vec![])
 }
 

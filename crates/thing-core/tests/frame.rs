@@ -73,6 +73,7 @@ fn inline(version: i64, root: Node) -> SurfaceDocument {
         title: "frame".into(),
         root,
         commands: vec![],
+        shortcuts: vec![],
     }
 }
 
@@ -507,6 +508,8 @@ fn sized_box(id: &str, w: f64, h: f64, paint: Paint, overflow: Overflow, childre
         paint,
         role: Role::Group,
         children,
+        on_pointer: None,
+        on_wheel: None,
     })
 }
 
@@ -681,6 +684,8 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 })],
             }),
         ],
+        on_pointer: None,
+        on_wheel: None,
     });
 
     let decl = |id: &str| CommandDecl {
@@ -696,6 +701,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         title: "hints".into(),
         root,
         commands: vec![decl("go"), decl("toggle"), decl("slide"), decl("pick"), decl("dismiss")],
+        shortcuts: vec![],
     };
 
     let flag_addr = Address {
@@ -1088,6 +1094,8 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 y_max: None,
                 width: None,
                 height: None,
+                on_pointer: None,
+                on_wheel: None,
             }),
             Node::Use(UseNode {
                 common: common("missing-use"),
@@ -1119,6 +1127,8 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 on_change: command("pick"),
             }),
         ],
+        on_pointer: None,
+        on_wheel: None,
     });
     let decl = |id: &str| CommandDecl {
         id: CommandId::new(id),
@@ -1133,6 +1143,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         title: "cov".into(),
         root,
         commands: vec![decl("toggle"), decl("slide"), decl("pick")],
+        shortcuts: vec![],
     };
     let catalog = AssetCatalog {
         provider_id: ProviderId::new(PROVIDER),
@@ -1339,13 +1350,14 @@ fn host_hints_reset_on_frame_error_and_recover() {
         label: seg("err"),
         version: ver(1),
         title: "err".into(),
-        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()] }),
+        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()], on_pointer: None, on_wheel: None }),
         commands: vec![CommandDecl {
             id: CommandId::new("go"),
             payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -1507,6 +1519,8 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     })],
                 }),
             ],
+            on_pointer: None,
+            on_wheel: None,
         }),
         commands: vec!["pick", "under", "slide", "submit", "open", "dismiss", "modal_cmd"]
             .into_iter()
@@ -1517,6 +1531,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                 confirm: None,
             })
             .collect(),
+            shortcuts: vec![],
     };
 
     let mut state = MemState::new();
@@ -1791,6 +1806,8 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         active: None,
                     }),
                 ],
+                on_pointer: None,
+                on_wheel: None,
             }),
             commands: vec!["submit", "slide", "pick", "check"]
                 .into_iter()
@@ -1801,6 +1818,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                     confirm: None,
                 })
                 .collect(),
+                shortcuts: vec![],
         }
     };
     let doc_a = make_doc("reset-a");
@@ -2002,6 +2020,8 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     active: None,
                 }),
             ],
+            on_pointer: None,
+            on_wheel: None,
         }),
         commands: vec![
             CommandDecl {
@@ -2023,6 +2043,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                 confirm: None,
             },
         ],
+        shortcuts: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -2144,6 +2165,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);

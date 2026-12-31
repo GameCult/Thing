@@ -932,6 +932,8 @@ mod tests {
                     initial: TextSource::Literal(TextLiteral { value: "abcd".into() }),
                     submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
                 })],
+                on_pointer: None,
+                on_wheel: None,
             }),
             commands: vec![CommandDecl {
                 id: CommandId::new("go"),
@@ -939,6 +941,7 @@ mod tests {
                 captures: vec![],
                 confirm: None,
             }],
+            shortcuts: vec![],
         };
         let mut port = EmptyPort;
         let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();
@@ -1167,6 +1170,8 @@ mod tests {
                     initial: TextSource::Literal(TextLiteral { value: initial.into() }),
                     submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
                 })],
+                on_pointer: None,
+                on_wheel: None,
             }),
             commands: vec![CommandDecl {
                 id: CommandId::new("go"),
@@ -1174,6 +1179,7 @@ mod tests {
                 captures: vec![],
                 confirm: None,
             }],
+            shortcuts: vec![],
         };
         let mut port = EmptyPort;
         let resolved = resolve(&doc, &port, &Limits::default()).tree.unwrap();

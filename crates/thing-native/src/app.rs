@@ -1859,7 +1859,10 @@ mod tests {
                         active: None,
                     }),
                 ],
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         let admit = thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::AdmitContract {

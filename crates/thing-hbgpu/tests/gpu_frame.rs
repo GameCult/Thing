@@ -1807,6 +1807,8 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     y_max: None,
                     width: None,
                     height: None,
+                    on_pointer: None,
+                    on_wheel: None,
                 }),
                 Node::Plot(PlotNode {
                     common: common("area_plot"),
@@ -1818,6 +1820,8 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     y_max: None,
                     width: None,
                     height: None,
+                    on_pointer: None,
+                    on_wheel: None,
                 }),
                 Node::Image(ImageNode {
                     common: common("img"),
@@ -1836,6 +1840,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
             ],
         ),
         commands: vec![],
+        shortcuts: vec![],
     };
 
     let mut state = MemState::new();

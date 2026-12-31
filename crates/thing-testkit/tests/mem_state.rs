@@ -36,6 +36,7 @@ fn surface(provider_name: &str, label: &str) -> SurfaceDocument {
         title: label.into(),
         root: boxed("root", vec![]),
         commands: vec![],
+        shortcuts: vec![],
     }
 }
 

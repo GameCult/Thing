@@ -164,6 +164,8 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
             paint: plain_paint(),
             role: Role::Group,
             children: vec![ti],
+            on_pointer: None,
+            on_wheel: None,
         })
     };
     let overlong = ti_box("overlong", 80.0, "0123456789ABCDEF"); // 10x3 cells (content 8x1)
@@ -184,6 +186,8 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![overlong, comp],
+        on_pointer: None,
+        on_wheel: None,
     });
     let doc = SurfaceDocument {
         provider_id: ProviderId::new("provider.tui.text"),
@@ -197,6 +201,7 @@ fn focused_and_clipped_text_input_cells_screen_golden() {
             captures: vec![nid("overlong"), nid("comp")],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);

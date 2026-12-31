@@ -526,6 +526,7 @@ fn core_frame_and_set_theme_round_trip() {
         title: "pixels".into(),
         root: boxed("root", vec![text_node("greeting", "Hello Pixels")]),
         commands: vec![],
+        shortcuts: vec![],
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
@@ -626,6 +627,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
             captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
 
     for (font_label, bytes) in [("mono", mono), ("var", var)] {
@@ -891,6 +893,8 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                             active: None,
                         }),
                     ],
+                    on_pointer: None,
+                    on_wheel: None,
                 }),
                 Node::Box(BoxNode {
                     common: common("wrap-box"),
@@ -908,6 +912,8 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                         features: vec![],
                         palette: None,
                     })],
+                    on_pointer: None,
+                    on_wheel: None,
                 }),
                 Node::Text(TextNode {
                     common: common("text-max1"),
@@ -945,6 +951,8 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     on_change: command("go"),
                 }),
             ],
+            on_pointer: None,
+            on_wheel: None,
         }),
         commands: vec![CommandDecl {
             id: CommandId::new("go"),
@@ -952,6 +960,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
             captures: vec![nid("single-in"), nid("multi-in"), nid("pick")],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
 
     for (fname, bytes) in &fonts {
@@ -1062,8 +1071,11 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
             paint: plain_paint(),
             role: Role::Group,
             children: vec![text_node("lbl", "x")],
+            on_pointer: None,
+            on_wheel: None,
         }),
         commands: vec![],
+        shortcuts: vec![],
     };
     let mut st = MemState::new();
     let limits = Limits::default();
@@ -1204,6 +1216,7 @@ fn textinput_height_respects_larger_placeholder_style() {
             captures: vec![nid("single-ph"), nid("multi-ph")],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
 
     let mut state = MemState::new();

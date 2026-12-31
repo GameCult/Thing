@@ -1738,7 +1738,10 @@ mod tests {
                 paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![btn],
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         }
     }
 
@@ -1999,7 +2002,10 @@ mod tests {
                 paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![btn, input],
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         };
         let (key, payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(
@@ -2587,7 +2593,10 @@ mod tests {
                 },
                 role: Role::Region,
                 children: vec![btn, img, p_filled, p_stroked],
+                on_pointer: None,
+                on_wheel: None,
             }),
+            shortcuts: vec![],
         };
         let (surf_key, surf_payload) = wire::encode_surface(&doc).unwrap();
         host.apply_ws_frame(

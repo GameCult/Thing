@@ -46,6 +46,7 @@ fn sample_surface() -> SurfaceDocument {
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     }
 }
 
@@ -71,6 +72,8 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         paint: plain_paint(),
         role: Role::ListItem,
         children: vec![text_node],
+        on_pointer: None,
+        on_wheel: None,
     });
     let scroll_box = Node::Box(BoxNode {
         common: common(scroll_id),
@@ -87,6 +90,8 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         },
         role: Role::List,
         children: vec![row_box],
+        on_pointer: None,
+        on_wheel: None,
     });
     let overlay = OverlayNode {
         common: common(&format!("{owner}/session/0")),

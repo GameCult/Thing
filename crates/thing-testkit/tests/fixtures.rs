@@ -57,10 +57,10 @@ fn every_fixture_round_trips_through_the_contract() {
             "{}: the store holds the documents and nothing else",
             fixture.file_name()
         );
-        // Persisted .cc store catalog must stamp .v2 schemaVersion on disk (no silent .v1 stamping).
+        // Persisted .cc store catalog must stamp .v3 schemaVersion on disk (no silent .v1/.v2 stamping).
         assert!(
-            committed.windows(b"gamecult.thing.surface.v2".len()).any(|w| w == b"gamecult.thing.surface.v2"),
-            "{}: on-disk bytes must carry gamecult.thing.surface.v2",
+            committed.windows(b"gamecult.thing.surface.v3".len()).any(|w| w == b"gamecult.thing.surface.v3"),
+            "{}: on-disk bytes must carry gamecult.thing.surface.v3",
             fixture.file_name()
         );
         let cat_dir = std::env::temp_dir().join(format!("thing-fixture-cat-{}-{}", std::process::id(), fixture.file_name()));
@@ -71,19 +71,19 @@ fn every_fixture_round_trips_through_the_contract() {
         let _ = std::fs::remove_dir_all(&cat_dir);
         assert_eq!(
             resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
-            "gamecult.thing.surface.v2",
+            "gamecult.thing.surface.v3",
             "{}: catalog surface schemaVersion",
             fixture.file_name()
         );
         if !loaded.compositions.is_empty() {
             assert!(
-                committed.windows(b"gamecult.thing.composition.v2".len()).any(|w| w == b"gamecult.thing.composition.v2"),
-                "{}: on-disk bytes must carry gamecult.thing.composition.v2",
+                committed.windows(b"gamecult.thing.composition.v3".len()).any(|w| w == b"gamecult.thing.composition.v3"),
+                "{}: on-disk bytes must carry gamecult.thing.composition.v3",
                 fixture.file_name()
             );
             assert_eq!(
                 resolve_schema_entry(&catalog, CompositionDocument::TYPE).unwrap().schema_version,
-                "gamecult.thing.composition.v2",
+                "gamecult.thing.composition.v3",
                 "{}: catalog composition schemaVersion",
                 fixture.file_name()
             );

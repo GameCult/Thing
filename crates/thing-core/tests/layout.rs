@@ -221,11 +221,11 @@ where
 }
 
 fn bx(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children })
+    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None })
 }
 
 fn bx_paint(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
 }
 
 fn embed(id: &str, w: f64, h: f64) -> Node {
@@ -245,6 +245,7 @@ fn surface_of(root: Node) -> SurfaceDocument {
         root,
         // Declared so an overlay can name it as its dismiss.
         commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
+        shortcuts: vec![],
     }
 }
 
@@ -1802,6 +1803,8 @@ fn dense_tetris_responsive_viewports() {
         y_max: None,
         width: None,
         height: None,
+        on_pointer: None,
+        on_wheel: None,
     });
     let plot_laid = lay_with(&mut state, bx("root", narrow_grid, vec![bx("card", card_style, vec![plot_node])]), &pixels(220.0, 140.0, 1.0));
     let card_r = rect(&plot_laid, "card");
@@ -2197,6 +2200,8 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
             y_max: None,
             width,
             height,
+            on_pointer: None,
+            on_wheel: None,
         })
     };
 

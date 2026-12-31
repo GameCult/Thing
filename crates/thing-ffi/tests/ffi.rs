@@ -1013,6 +1013,7 @@ fn multi_instance_send_isolation() {
                 title: label.into(),
                 root: boxed("root", vec![text("t", label)]),
                 commands: vec![],
+                shortcuts: vec![],
             };
             let bytes = payload(&doc);
             let key = doc.record_key();
@@ -1086,6 +1087,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             title: "tex2d".into(),
             root: boxed("root", vec![text("t", "RowSplitTex2D")]),
             commands: vec![],
+            shortcuts: vec![],
         };
         let td_bytes = payload(&tex2d_doc);
         let td_key = tex2d_doc.record_key();
@@ -1311,6 +1313,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 features: vec![],
                 palette: None,
             })],
+            on_pointer: None,
+            on_wheel: None,
         });
         let filled_path = Node::Path(PathNode {
             common: common("badge-path"),
@@ -1321,6 +1325,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             fill: Some(solid(ColorRef::Rgba(Rgba { r: 90, g: 180, b: 250, a: 255 }))),
             stroke: None,
             shadow: None,
+            on_pointer: None,
+            on_wheel: None,
         });
         let mut root_style = style();
         root_style.size = Size2 { width: px(480.0), height: px(500.0) };
@@ -1418,6 +1424,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         y_max: None,
                         width: None,
                         height: None,
+                        on_pointer: None,
+                        on_wheel: None,
                     }),
                     Node::Plot(PlotNode {
                         common: common("plot-line"),
@@ -1429,6 +1437,8 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         y_max: None,
                         width: None,
                         height: None,
+                        on_pointer: None,
+                        on_wheel: None,
                     }),
                     Node::Box(BoxNode {
                         common: common("scroll-box"),
@@ -1461,9 +1471,15 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             },
                             role: Role::Group,
                             children: vec![],
+                            on_pointer: None,
+                            on_wheel: None,
                         })],
+                        on_pointer: None,
+                        on_wheel: None,
                     }),
                 ],
+                on_pointer: None,
+                on_wheel: None,
             }),
             commands: vec![
                 CommandDecl {
@@ -1491,6 +1507,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     confirm: None,
                 },
             ],
+            shortcuts: vec![],
         };
         let doc_bytes = payload(&doc);
         let doc_key = doc.record_key();
@@ -1783,6 +1800,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             title: "small".into(),
             root: boxed("root", vec![text("t", "Hi")]),
             commands: vec![],
+            shortcuts: vec![],
         };
         let sd_bytes = payload(&small_doc);
         let sd_key = small_doc.record_key();
@@ -1832,6 +1850,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 captures: vec![],
                 confirm: None,
             }],
+            shortcuts: vec![],
         };
         let bd_bytes = payload(&big_doc);
         let bd_key = big_doc.record_key();
@@ -1895,6 +1914,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                 })],
             ),
             commands: big_doc.commands.clone(),
+            shortcuts: vec![],
         };
         let sbd_bytes = payload(&small_btn_doc);
         let sbd_key = small_btn_doc.record_key();
@@ -1973,9 +1993,12 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         miter_limit: 4.0,
                     }),
                     shadow: None,
+                    on_pointer: None,
+                    on_wheel: None,
                 })],
             ),
             commands: vec![],
+            shortcuts: vec![],
         };
         let st_bytes = payload(&stroked_doc);
         let st_key = stroked_doc.record_key();

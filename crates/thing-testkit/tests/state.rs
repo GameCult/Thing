@@ -260,13 +260,22 @@ fn consumer_version_gate_refuses_v1_and_missing_catalog_before_payload_decode() 
     let Lookup::Refused(surf_refusal) = state.read(&surf_addr) else { panic!("v1 surface must be refused") };
     assert!(surf_refusal.detail.contains("schemaVersion"), "must fail at schemaVersion gate: {}", surf_refusal.detail);
     assert!(surf_refusal.detail.contains("gamecult.thing.surface.v1"), "{}", surf_refusal.detail);
-    assert!(surf_refusal.detail.contains("gamecult.thing.surface.v2"), "{}", surf_refusal.detail);
+    assert!(surf_refusal.detail.contains("gamecult.thing.surface.v3"), "{}", surf_refusal.detail);
 
     let comp_addr = at(CompositionDocument::SCHEMA_NAME, "thing:composition:provider.a.panel.v3");
     let Lookup::Refused(comp_refusal) = state.read(&comp_addr) else { panic!("v1 composition must be refused") };
     assert!(comp_refusal.detail.contains("schemaVersion"), "{}", comp_refusal.detail);
 
-    // 2. A legacy catalog-less .cc file holding a VALID v2 SurfaceDocument payload is STILL
+    // 1b. Historical v2 store (written-by-rs-v2.cc) is also refused at schemaVersion gate.
+    let v2_store = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
+    let mut state_v2 = MemState::new();
+    state_v2.load_store(&ProviderId::new(PROVIDER), &v2_store);
+    let Lookup::Refused(surf_v2_refusal) = state_v2.read(&surf_addr) else { panic!("v2 surface must be refused") };
+    assert!(surf_v2_refusal.detail.contains("gamecult.thing.surface.v2"), "{}", surf_v2_refusal.detail);
+    assert!(surf_v2_refusal.detail.contains("gamecult.thing.surface.v3"), "{}", surf_v2_refusal.detail);
+
+    // 2. A legacy catalog-less .cc file holding a VALID v3 SurfaceDocument payload is STILL
     //    refused fail-closed because catalog schemaVersion is absent!
     let dir = std::env::temp_dir().join(format!("thing-state-nogate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -278,6 +287,7 @@ fn consumer_version_gate_refuses_v1_and_missing_catalog_before_payload_decode() 
         title: "gate".into(),
         root: thing_testkit::build::boxed("root", vec![]),
         commands: vec![],
+        shortcuts: vec![],
     };
     let cache = thing_testkit::store::memory();
     let (mut env, _) = cache.prepare_entry(&doc.record_key(), &doc).unwrap();
@@ -292,13 +302,13 @@ fn consumer_version_gate_refuses_v1_and_missing_catalog_before_payload_decode() 
 }
 
 #[test]
-fn load_store_admits_all_five_v2_kinds_and_handles_sha256_and_spoofed_versions() {
-    // 1. written-by-rs-v2.cc loads all 5 contract kinds (including v1-versioned AssetCatalog,
+fn load_store_admits_all_five_v3_kinds_and_handles_sha256_and_spoofed_versions() {
+    // 1. written-by-rs-v3.cc loads all 5 contract kinds (including v1-versioned AssetCatalog,
     //    CommandResult, CommandInvocation) with 0 refusals.
-    let v2_store = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
+    let v3_store = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/thing-contract-parity/written-by-rs-v3.cc");
     let mut state = MemState::new();
-    state.load_store(&ProviderId::new(PROVIDER), &v2_store);
+    state.load_store(&ProviderId::new(PROVIDER), &v3_store);
     for (schema, key) in [
         (SurfaceDocument::SCHEMA_NAME, "thing:surface:provider.a.main"),
         (CompositionDocument::SCHEMA_NAME, "thing:composition:provider.a.panel.v3"),
@@ -313,7 +323,7 @@ fn load_store_admits_all_five_v2_kinds_and_handles_sha256_and_spoofed_versions()
         );
     }
 
-    // 2. C#-style sha256:... catalog entry: v2 SurfaceDocument is accepted; v1 is refused.
+    // 2. C#-style sha256:... catalog entry: v3 SurfaceDocument is accepted; v2 and v1 are refused.
     type WireCat = (String, String, String, String, String, Vec<String>, Vec<SchemaCatalogMember>);
     type WireRec = (String, String, String, Vec<u8>);
     type WireStore = (String, Vec<WireCat>, Vec<WireRec>);
@@ -327,12 +337,17 @@ fn load_store_admits_all_five_v2_kinds_and_handles_sha256_and_spoofed_versions()
         title: "sha".into(),
         root: thing_testkit::build::boxed("root", vec![]),
         commands: vec![],
+        shortcuts: vec![],
     };
     let cache = thing_testkit::store::memory();
     let (env, _) = cache.prepare_entry(&doc.record_key(), &doc).unwrap();
     let sha_id = "sha256:00112233445566778899aabbccddeeff";
 
-    for (ver_str, expect_present) in [("gamecult.thing.surface.v2", true), ("gamecult.thing.surface.v1", false)] {
+    for (ver_str, expect_present) in [
+        ("gamecult.thing.surface.v3", true),
+        ("gamecult.thing.surface.v2", false),
+        ("gamecult.thing.surface.v1", false),
+    ] {
         let p = dir.join(format!("{ver_str}.cc"));
         let wire: WireStore = (
             "cultcache.store.v1".into(),
@@ -365,8 +380,8 @@ fn load_store_admits_all_five_v2_kinds_and_handles_sha256_and_spoofed_versions()
     }
 
     // 3. Spoofed/empty schemaVersion is rejected on ALL 5 contract kinds when loaded from a store.
-    let v2_bytes = std::fs::read(&v2_store).unwrap();
-    let (header, orig_catalog, orig_records): WireStore = rmp_serde::from_slice(&v2_bytes).unwrap();
+    let v3_bytes = std::fs::read(&v3_store).unwrap();
+    let (header, orig_catalog, orig_records): WireStore = rmp_serde::from_slice(&v3_bytes).unwrap();
 
     for bad_ver in ["v99", "", "wrong.version"] {
         let bad_path = dir.join(format!("bad-{}.cc", if bad_ver.is_empty() { "empty" } else { bad_ver }));

@@ -39,6 +39,8 @@ fn text_input_surface() -> SurfaceDocument {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![field, btn],
+        on_pointer: None,
+        on_wheel: None,
     });
     SurfaceDocument {
         provider_id: ProviderId::new(PROVIDER),
@@ -52,6 +54,7 @@ fn text_input_surface() -> SurfaceDocument {
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     }
 }
 
@@ -150,7 +153,7 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         s.gap = size2(px(0.0), px(0.0));
         s.grow = 0.0;
         s.justify_content = ContentAlign::Start;
-        Node::Box(BoxNode { common: common(id), style: s, paint: plain_paint(), role: Role::Group, children: vec![] })
+        Node::Box(BoxNode { common: common(id), style: s, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None })
     };
     let mut pane_style = style();
     pane_style.size = size2(px(320.0), px(80.0)); // 40x5 cells
@@ -166,6 +169,8 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         paint: plain_paint(),
         role: Role::Group,
         children: vec![fixed_box("top-pad", 144.0), field, fixed_box("bot-pad", 144.0)],
+        on_pointer: None,
+        on_wheel: None,
     });
     let footer = Node::Button(ButtonNode {
         common: common("footer"),
@@ -184,6 +189,8 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
         paint: plain_paint(),
         role: Role::Group,
         children: vec![pane, footer],
+        on_pointer: None,
+        on_wheel: None,
     });
     let doc = SurfaceDocument {
         provider_id: ProviderId::new(PROVIDER),
@@ -197,6 +204,7 @@ fn tui_ime_none_and_no_painted_caret_when_clipped_by_outer_scroller_and_resumes_
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     };
 
     let mut state = MemState::new();
