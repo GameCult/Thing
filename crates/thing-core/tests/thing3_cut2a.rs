@@ -482,13 +482,17 @@ fn static_atlas_poison_guard_forces_cache_key_none_for_reactive_and_param_ops() 
         None,
         None,
     );
-    let (diags2, _, rendered2) = run_pipeline(&mut state, &doc("poison-param", boxed("root", vec![used, static_arc]), vec![]));
+    let doc2 = doc("poison-param", boxed("root", vec![used, static_arc]), vec![]);
+    let (diags2, _, rendered2) = run_pipeline(&mut state, &doc2);
     assert!(diags2.iter().any(|d| d.code == Code::StyleValueInvalid && d.node.as_deref() == Some("u") && d.detail == "cache_key"), "{diags2:?}");
     let keys2: Vec<_> = rendered2.ir.ops.iter().filter_map(|op| match op {
         RenderOp::Path { cache_key, .. } => Some(*cache_key),
         _ => None,
     }).collect();
-    assert_eq!(keys2, vec![None, Some(0x9abc)]);
+    assert_eq!(
+        keys2,
+        vec![None, Some(thing_core::render::scope_path_cache_key(&doc2.record_key(), 0x9abc))]
+    );
 }
 
 #[test]

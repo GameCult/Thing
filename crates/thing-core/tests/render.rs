@@ -2444,7 +2444,11 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         })
         .collect();
     assert_eq!(path_ops.len(), 2);
-    assert_eq!(path_ops[0].1, Some(0xfeed_beef_cafe_babe));
+    let expected_key = thing_core::render::scope_path_cache_key(
+        &surface_of(flat("dummy", plain(), vec![])).record_key(),
+        0xfeed_beef_cafe_babe_u64 as i64,
+    );
+    assert_eq!(path_ops[0].1, Some(expected_key));
     assert!(matches!(rendered.ir.path_ops(path_ops[0].0).unwrap().last(), Some(PathOp::Close)));
     assert_eq!(path_ops[1].1, None);
     let bad_nodes: Vec<_> = rendered
@@ -2835,4 +2839,73 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             RenderOp::Text { .. },
         ] if *f == fill && *s == transparent_accent
     ));
+}
+
+#[test]
+fn path_cache_key_is_scoped_per_surface_and_stable_across_renders() {
+    let make_doc = |provider: &str, label: &str| SurfaceDocument {
+        provider_id: provider.into(),
+        label: seg(label),
+        version: ver(1),
+        title: label.into(),
+        root: flat(
+            "root",
+            plain(),
+            vec![path_node(
+                "p",
+                20.0,
+                20.0,
+                vec![thing_contract::PathOp::Circle(thing_contract::PathCircle {
+                    cx: fin(10.0),
+                    cy: fin(10.0),
+                    r: non_neg(8.0),
+                    stroke_width: None,
+                })],
+                Some(42),
+                Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                    color: ColorVal::Rgba(rgba_u8(255, 255, 255, 255)),
+                })),
+                None,
+                None,
+                None,
+            )],
+        ),
+        commands: vec![],
+        shortcuts: vec![],
+    };
+
+    let doc_a = make_doc("prov.a", "card");
+    let doc_b = make_doc("prov.b", "card");
+    let doc_a2 = make_doc("prov.a", "other");
+
+    let tree_a = bind(&mut MemState::new(), &doc_a).expect("resolves");
+    let tree_b = bind(&mut MemState::new(), &doc_b).expect("resolves");
+    let tree_a2 = bind(&mut MemState::new(), &doc_a2).expect("resolves");
+
+    let frame = pixels(1.0);
+    let scroll = ScrollOffsets::default();
+    let (_, ren_a_1) = draw(&tree_a, &frame, &scroll);
+    let (_, ren_a_2) = draw(&tree_a, &frame, &scroll);
+    let (_, ren_b) = draw(&tree_b, &frame, &scroll);
+    let (_, ren_a2) = draw(&tree_a2, &frame, &scroll);
+
+    let key_of = |ir: &RenderIr| -> u64 {
+        ir.ops
+            .iter()
+            .find_map(|op| match op {
+                RenderOp::Path { cache_key, .. } => *cache_key,
+                _ => None,
+            })
+            .expect("RenderOp::Path with cache_key")
+    };
+
+    let ka1 = key_of(&ren_a_1.ir);
+    let ka2 = key_of(&ren_a_2.ir);
+    let kb = key_of(&ren_b.ir);
+    let ka_other = key_of(&ren_a2.ir);
+
+    assert_eq!(ka1, ka2, "same surface + same cache_key must be stable across frames");
+    assert_ne!(ka1, 42, "cache_key must be scoped rather than raw caller integer");
+    assert_ne!(ka1, kb, "different providers with same label & cache_key must not collide");
+    assert_ne!(ka1, ka_other, "different labels on same provider with same cache_key must not collide");
 }

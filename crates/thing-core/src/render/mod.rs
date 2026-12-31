@@ -134,6 +134,25 @@ pub struct Rendered {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Deterministically scope a caller-supplied `PathNode.cache_key` to its owning surface key
+/// via FNV-1a 64-bit so identical caller keys on different surfaces or providers cannot collide
+/// in a shared GPU path atlas.
+pub fn scope_path_cache_key(surface_key: &str, cache_key: i64) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    for &b in surface_key.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash ^= 0xff;
+    hash = hash.wrapping_mul(PRIME);
+    for b in cache_key.to_le_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
 /// Device px per logical px: `scale` when it is finite and positive, else 1.
 /// The one owner of the rule: render divides by it, and input multiplies by it.
 pub(crate) fn device_scale(scale: f32) -> f32 {
@@ -598,7 +617,10 @@ impl<'a> Painter<'a> {
             self.style_invalid(id, "cache_key");
             None
         } else {
-            p.cache_key.map(|k| k as u64)
+            p.cache_key.map(|k| {
+                let surface_key = self.tree.resolved().document().record_key();
+                scope_path_cache_key(&surface_key, k)
+            })
         };
 
         let mut ops = Vec::with_capacity(p.ops.len());

@@ -2135,3 +2135,105 @@ fn path_gradient_stroke_paint_packs_gradient_stops_cleanly() {
     let stops = compiled.frame.stops(stroke_inst);
     assert_eq!(stops.len(), 2, "gradient stroke_paint must pack 2 stops cleanly");
 }
+
+#[test]
+fn two_surfaces_same_caller_cache_key_do_not_collide_in_atlas() {
+    use thing_contract::{ColorVal, FillPaint as ContractFill, PathCircle, PathNode, PathOp as ContractPathOp, PathRect, SolidFill};
+    use thing_testkit::build::fin;
+
+    let make_surface = |provider_id: &str, label: &str, op: ContractPathOp| -> SurfaceDocument {
+        let p = Node::Path(PathNode {
+            common: common("shape"),
+            width: non_neg(40.0),
+            height: non_neg(40.0),
+            ops: vec![op],
+            cache_key: Some(42),
+            fill: Some(ContractFill::Solid(SolidFill {
+                color: ColorVal::Rgba(rgba_u8(200, 220, 255, 255)),
+            })),
+            stroke: None,
+            stroke_paint: None,
+            shadow: None,
+            on_pointer: None,
+            on_wheel: None,
+        });
+        SurfaceDocument {
+            provider_id: provider_id.into(),
+            label: seg(label),
+            version: ver(1),
+            title: label.into(),
+            root: boxed("root", vec![p]),
+            commands: vec![],
+            shortcuts: vec![],
+        }
+    };
+
+    let doc_a = make_surface(
+        "provider.a",
+        "widget",
+        ContractPathOp::Circle(PathCircle {
+            cx: fin(20.0),
+            cy: fin(20.0),
+            r: non_neg(16.0),
+            stroke_width: None,
+        }),
+    );
+    let doc_b = make_surface(
+        "provider.b",
+        "widget",
+        ContractPathOp::Rect(PathRect {
+            x: fin(4.0),
+            y: fin(4.0),
+            w: non_neg(32.0),
+            h: non_neg(20.0),
+            stroke_width: None,
+        }),
+    );
+
+    let mut state_a = MemState::new();
+    state_a.put(&"provider.a".to_string(), &doc_a);
+    let mut core_a = Core::new(Config::new("renderer.a"), Box::new(HbGpuMeasure::new()));
+    core_a.show("provider.a".to_string(), doc_a.record_key());
+
+    let mut state_b = MemState::new();
+    state_b.put(&"provider.b".to_string(), &doc_b);
+    let mut core_b = Core::new(Config::new("renderer.b"), Box::new(HbGpuMeasure::new()));
+    core_b.show("provider.b".to_string(), doc_b.record_key());
+
+    let out_a = core_a.frame(
+        FrameInput { now: Timestamp(0), viewport: (200.0, 200.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut state_a, ids: &mut SeqIds::new() },
+    );
+    let out_b = core_b.frame(
+        FrameInput { now: Timestamp(0), viewport: (200.0, 200.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut state_b, ids: &mut SeqIds::new() },
+    );
+
+    let key_a = out_a.ir.ops.iter().find_map(|op| match op {
+        RenderOp::Path { cache_key, .. } => *cache_key,
+        _ => None,
+    }).expect("path key A");
+    let key_b = out_b.ir.ops.iter().find_map(|op| match op {
+        RenderOp::Path { cache_key, .. } => *cache_key,
+        _ => None,
+    }).expect("path key B");
+    assert_ne!(key_a, key_b, "RenderOp::Path cache_key must differ per surface");
+
+    let mut measure = HbGpuMeasure::new();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    let comp_a1 = compiler.compile(&out_a.ir, &mut measure, &mut enc, &mut atlas, 1, 0).unwrap();
+    assert!(!comp_a1.atlas_delta.chunks.is_empty());
+    let off_a1 = comp_a1.frame.instances[0].atlas_offset;
+
+    let comp_b = compiler.compile(&out_b.ir, &mut measure, &mut enc, &mut atlas, 2, 1).unwrap();
+    assert!(!comp_b.atlas_delta.chunks.is_empty(), "surface B must encode its own distinct atlas entry");
+    let off_b = comp_b.frame.instances[0].atlas_offset;
+    assert_ne!(off_a1, off_b, "surface B must not reuse or overwrite surface A's atlas offset");
+
+    let comp_a2 = compiler.compile(&out_a.ir, &mut measure, &mut enc, &mut atlas, 3, 2).unwrap();
+    assert!(comp_a2.atlas_delta.chunks.is_empty(), "surface A entry must still be cached intact");
+    assert_eq!(comp_a2.frame.instances[0].atlas_offset, off_a1);
+}
