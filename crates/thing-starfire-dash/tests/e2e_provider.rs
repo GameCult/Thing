@@ -21,7 +21,6 @@ use thing_contract::{
     CommandId, CommandInvocation, CommandRef, DatabaseEntry, Node, NodeId, Outcome, ProviderId,
     RecordKey, RecordPayload, SchemaId, TextSource, Version, wire,
 };
-use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
 use thing_core::render::{RenderIr, RenderOp, TextRunRef, balanced, validate};
 use thing_core::time::Timestamp;
@@ -222,10 +221,6 @@ fn assert_no_glyph_clipping(card_id: &str, ir: &RenderIr, vp: (f32, f32)) {
                         };
                         (w, size)
                     }
-                    TextRunRef::Cells { text, .. } => {
-                        let ct = ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
-                        (ct.chars().count() as f32 * 8.0, 12.0)
-                    }
                 };
 
                 assert!(
@@ -272,7 +267,7 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
 
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.starfire"),
+        Config::new("renderer.e2e.starfire"),
         Box::new(new_hb_measure()),
     );
     let mut ids = SeqIds::new();
@@ -306,7 +301,7 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
         for (scale_w, scale_h) in [(246.0f32, 219.0f32), (256.0f32, 232.0f32)] {
             let vp = (f32::from(desc.span.cols) * scale_w, f32::from(desc.span.rows) * scale_h);
             let mut card_core = Core::new(
-                Config::new(Metrics::Pixels, "renderer.e2e.starfire.card"),
+                Config::new("renderer.e2e.starfire.card"),
                 Box::new(new_hb_measure()),
             );
             card_core.show(
@@ -600,7 +595,7 @@ fn e2e_worst_case_starfire_live_values_zero_clipping() {
 
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.worst_case"),
+        Config::new("renderer.e2e.worst_case"),
         Box::new(new_hb_measure()),
     );
     let mut ids = SeqIds::new();
@@ -614,7 +609,7 @@ fn e2e_worst_case_starfire_live_values_zero_clipping() {
             f32::from(desc.span.rows) * 219.0,
         );
         let mut card_core = Core::new(
-            Config::new(Metrics::Pixels, "renderer.e2e.worst_case.card"),
+            Config::new("renderer.e2e.worst_case.card"),
             Box::new(new_hb_measure()),
         );
         card_core.show(

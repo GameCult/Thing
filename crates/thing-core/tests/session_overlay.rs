@@ -5,7 +5,7 @@ use thing_contract::*;
 use thing_core::bind::{Binder, Bound, Field};
 use thing_core::command::{Activation, ActivationKind, Commands};
 use thing_core::diagnostic::Code;
-use thing_core::layout::{LayoutFrame, Metrics, layout};
+use thing_core::layout::{LayoutFrame, layout};
 use thing_core::port::Ledger;
 use thing_core::render::{RenderInput, ScrollOffsets, Session, balanced, render};
 use thing_core::resolve::{Limits, resolve};
@@ -127,14 +127,14 @@ fn with_overlay_splices_for_layout_and_render_without_mutating_binder_or_resolve
     assert_eq!(spliced.value(&nid("pick/session/3"), Field::Content), Some(&Bound::Text("Alpha".into())));
 
     // Layout and render agree on the spliced overlay nodes and Placed rects.
-    let frame = LayoutFrame { viewport: (400.0, 300.0), scale: 1.0, metrics: Metrics::Pixels };
+    let frame = LayoutFrame { viewport: (400.0, 300.0), scale: 1.0 };
     let mut measure = FixedMeasure::pixels();
     let laid = layout(&spliced, &frame, &mut measure).expect("lays out");
     assert!(laid.diagnostics.is_empty(), "{:?}", laid.diagnostics);
 
     let scroll = ScrollOffsets::default();
     let theme = Theme::std();
-    let input = RenderInput { scale: 1.0, metrics: Metrics::Pixels, viewport: (400.0, 300.0), scroll: &scroll, theme: &theme, session: Session::EMPTY };
+    let input = RenderInput { scale: 1.0, viewport: (400.0, 300.0), scroll: &scroll, theme: &theme, session: Session::EMPTY };
     let rendered = render(&spliced, &laid, &input, &mut measure);
     assert!(rendered.diagnostics.is_empty(), "{:?}", rendered.diagnostics);
     assert!(balanced(&rendered.ir));

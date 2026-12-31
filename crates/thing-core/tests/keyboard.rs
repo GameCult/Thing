@@ -8,7 +8,7 @@ use thing_contract::*;
 use thing_core::bind::{Binder, Instance};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
+use thing_core::layout::{LayoutFrame, Rect, layout};
 use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
@@ -22,21 +22,9 @@ use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
 use thing_testkit::state::{self, Item};
 
-const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+const MODES: [f32; 2] = [1.0, 1.5];
 
-fn viewport(metrics: Metrics) -> (f32, f32) {
-    match metrics {
-        Metrics::Pixels => (800.0, 600.0),
-        Metrics::Cells => (80.0, 24.0),
-    }
-}
-
-fn measure(metrics: Metrics) -> FixedMeasure {
-    match metrics {
-        Metrics::Pixels => FixedMeasure::pixels(),
-        Metrics::Cells => FixedMeasure::cells(),
-    }
-}
+const VIEWPORT: (f32, f32) = (800.0, 600.0);
 
 fn mods() -> Modifiers {
     Modifiers::default()
@@ -72,7 +60,7 @@ fn row_id(item: &str, node: &str) -> NodeId {
 
 struct Placement(Vec<Placed>);
 
-fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Placement {
+fn placement(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Placement {
     state.put(&document.provider_id, document);
     let limits = Limits::default();
     let resolved = resolve(document, &state, &limits).tree.expect("resolves");
@@ -80,10 +68,10 @@ fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): 
     let mut binder = Binder::new(limits);
     binder.bind(resolved, &mut state, &mut ledger);
     let tree = binder.tree(&document.record_key()).expect("bound");
-    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, &mut measure(metrics)).expect("lays out");
+    let laid = layout(tree, &LayoutFrame { viewport: VIEWPORT, scale }, &mut FixedMeasure::pixels()).expect("lays out");
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
-    Placement(render(tree, &laid, &input, &mut measure(metrics)).placed)
+    let input = RenderInput { scale, viewport: VIEWPORT, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    Placement(render(tree, &laid, &input, &mut FixedMeasure::pixels()).placed)
 }
 
 impl Placement {
@@ -96,23 +84,23 @@ struct Host {
     core: Core,
     state: MemState,
     ids: SeqIds,
-    mode: (Metrics, f32),
+    scale: f32,
     now: i64,
 }
 
 impl Host {
-    fn new(mut state: MemState, document: &SurfaceDocument, mode: (Metrics, f32)) -> Self {
+    fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
-        let mut core = Core::new(Config::new(mode.0, "renderer.test"), Box::new(measure(mode.0)));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
         core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
-        let mut host = Self { core, state, ids: SeqIds::new(), mode, now: 0 };
+        let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
     }
 
     fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
         self.now += 1;
-        let input = FrameInput { now: Timestamp(self.now), viewport: viewport(self.mode.0), scale: self.mode.1, events };
+        let input = FrameInput { now: Timestamp(self.now), viewport: VIEWPORT, scale: self.scale, events };
         self.core.frame(input, Ports { state: &mut self.state, ids: &mut self.ids })
     }
 }

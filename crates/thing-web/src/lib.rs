@@ -19,8 +19,7 @@ use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{
-    CellStyle, Constraint, FontAxis, FontId, FontTag, Leaf, Measure, Metrics, TextLayout,
-    TextRequest,
+    Constraint, FontAxis, FontId, FontTag, Leaf, Measure, TextLayout, TextRequest,
 };
 use thing_core::port::{Address, IdSource, Record};
 use thing_core::render::{
@@ -438,18 +437,13 @@ fn build_theme(
         } else {
             None
         };
-        let flags = style_flags[i];
+        let _ = style_flags[i];
         theme.text.insert(
             s_names[i].to_owned(),
             TextStyle {
                 color: unpack_rgba(style_rgba[i]),
                 font,
                 size,
-                cells: CellStyle {
-                    bold: (flags & 1) != 0,
-                    italic: (flags & 2) != 0,
-                    underline: (flags & 4) != 0,
-                },
                 axes: Vec::new(),
                 features: Vec::new(),
                 palette: None,
@@ -812,7 +806,7 @@ impl WebHost {
         let client = client.into();
         let measure = SharedMeasure(Arc::new(Mutex::new(WebMeasure::new())));
         let theme = Theme::std();
-        let mut config = Config::new(Metrics::Pixels, client.clone());
+        let mut config = Config::new(client.clone());
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
@@ -934,7 +928,7 @@ impl WebHost {
     /// Rebuild `Core` and `RecordStore` from scratch on WebSocket reconnect while retaining
     /// loaded fonts (`SharedMeasure`) and `Theme` so `Ledger` and `RecordStore` never desync.
     pub fn reset_store(&mut self) {
-        let mut config = Config::new(Metrics::Pixels, self.client.clone());
+        let mut config = Config::new(self.client.clone());
         if self.timeout_ms > 0 {
             config.invocation_timeout_ms = self.timeout_ms;
         }
@@ -1386,9 +1380,6 @@ impl WebHost {
                         frame.op_floats.extend_from_slice(&[
                             origin.0, origin.1, size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                         ]);
-                    }
-                    TextRunRef::Cells { .. } => {
-                        return Err("unexpected cell text run in Pixels host".into());
                     }
                 },
                 RenderOp::Image { rect, uri, alt } => {
@@ -2250,7 +2241,7 @@ mod tests {
         assert_eq!(t.colors.get("accent").unwrap().a, 0x80);
         let bs = t.text.get("body").unwrap();
         assert_eq!(bs.font, Some(FontId(2)));
-        assert!(bs.cells.bold && bs.cells.italic && bs.cells.underline);
+        assert_eq!(bs.size, 18.0);
         assert!(build_theme(f32::NAN, "", &[], "", &[], &[], &[], &[]).is_err());
         assert!(build_theme(6.0, "a", &[], "", &[], &[], &[], &[]).is_err());
         assert!(build_theme(6.0, "", &[], "s", &[0], &[-1], &[0.0], &[0]).is_err());

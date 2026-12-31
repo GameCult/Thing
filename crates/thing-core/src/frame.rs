@@ -12,34 +12,32 @@ use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, edit, hit};
 pub use crate::input::{CursorShape, HostHints};
-use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
+use crate::layout::{LaidTree, LayoutError, LayoutFrame, Measure, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
 use crate::render::{RenderInput, RenderIr, Rendered, ScrollOffsets, Session, device_scale, render};
 use crate::resolve::{Limits, Resolver};
 use crate::theme::Theme;
 use crate::time::Timestamp;
 
-/// What a core is built with. `metrics` is the mode of the one `Measure` core owns.
+/// What a core is built with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub limits: Limits,
-    pub metrics: Metrics,
     /// How long an invocation waits for a result, and for the next one after a Pending (a heartbeat).
     /// A guess, to be measured (build-spec O5).
     pub invocation_timeout_ms: u32,
     /// How long a coalesced stream invocation (`PointerMove` or `Wheel`) waits before timing out and
     /// unblocking the next pending sample.
     pub stream_timeout_ms: u32,
-    /// The kind of host core runs in (`renderer.web`, `renderer.tui`), written to every invocation. It
+    /// The kind of host core runs in (`renderer.web`, `renderer.native`), written to every invocation. It
     /// is never a caller identity: core has no identity to write, the transport sets it.
     pub client: String,
 }
 
 impl Config {
-    pub fn new(metrics: Metrics, client: impl Into<String>) -> Self {
+    pub fn new(client: impl Into<String>) -> Self {
         Self {
             limits: Limits::default(),
-            metrics,
             invocation_timeout_ms: 15_000,
             stream_timeout_ms: 500,
             client: client.into(),
@@ -55,9 +53,8 @@ pub struct Ports<'a> {
     pub ids: &'a mut dyn IdSource,
 }
 
-/// What the host tells core each frame. `viewport` is the one writer of size: logical px
-/// (`Metrics::Pixels`) or cells (`Metrics::Cells`), the space `LayoutFrame` takes; a resize is
-/// the next frame's viewport.
+/// What the host tells core each frame. `viewport` is the one writer of size in logical px,
+/// the space `LayoutFrame` takes; a resize is the next frame's viewport.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameInput {
     pub now: Timestamp,
@@ -86,7 +83,6 @@ pub struct FrameOutput {
 }
 
 pub struct Core {
-    metrics: Metrics,
     measure: Box<dyn Measure>,
     resolver: Resolver,
     binder: Binder,
@@ -119,7 +115,6 @@ impl Core {
         let theme = Theme::std();
         measure.set_theme(&theme);
         Self {
-            metrics: config.metrics,
             measure,
             resolver: Resolver::new(config.limits.clone()),
             binder: Binder::new(config.limits),
@@ -205,7 +200,7 @@ impl Core {
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
             return false;
         };
-        let k = device_scale(self.metrics, self.last_scale);
+        let k = device_scale(self.last_scale);
         hit::would_start_pointer_press(
             rendered,
             laid,
@@ -281,7 +276,7 @@ impl Core {
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
             return HostHints::default();
         };
-        let k = device_scale(self.metrics, self.last_scale);
+        let k = device_scale(self.last_scale);
         let point = pointer_at.or_else(|| self.input.pointer_at());
         self.input.hints(rendered, laid, tree, k, point, shown.key.as_str(), &self.commands)
     }
@@ -354,8 +349,7 @@ impl Core {
             && let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last)
             && let Some(shown_tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str()))
         {
-            let k = device_scale(self.metrics, self.last_scale);
-            let metrics = self.metrics;
+            let k = device_scale(self.last_scale);
             let line = self.body_line();
             let scroll = &self.scroll;
             let session = self.input.session();
@@ -369,7 +363,7 @@ impl Core {
                 &mut self.ledger,
                 |at| hit::pointer_hit(rendered, laid, shown_tree, k, at, session),
                 |at, dx, dy, unit, laid_id| {
-                    hit::wheel_hits_node(rendered, laid, shown_tree, scroll, metrics, k, line, at, dx, dy, unit, laid_id, session)
+                    hit::wheel_hits_node(rendered, laid, shown_tree, scroll, k, line, at, dx, dy, unit, laid_id, session)
                 },
             );
             diagnostics.extend(flushed);
@@ -435,7 +429,7 @@ impl Core {
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
         let line = self.body_line();
-        let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
+        let seen = Seen { rendered, laid, tree, scale, line };
         let mut owners = Owners {
             commands: &mut self.commands,
             drafts: &mut self.drafts,
@@ -517,14 +511,10 @@ impl Core {
             } else {
                 let room_below = self.last.as_ref().and_then(|(_, _, rendered)| {
                     rendered.placed.iter().find(|p| p.id == session.owner).map(|p| {
-                        let units = (viewport.1 - p.rect.y.max(0.0)).max(0.0);
-                        match self.metrics {
-                            Metrics::Pixels => units,
-                            Metrics::Cells => units * CELL_PX.1,
-                        }
+                        (viewport.1 - p.rect.y.max(0.0)).max(0.0)
                     })
                 });
-                let (overlay, texts) = session.build_overlay_in(room_below, self.metrics);
+                let (overlay, texts) = session.build_overlay_in(room_below);
                 match bound.with_overlay(overlay, texts) {
                     Ok(with) => spliced = Some(with),
                     Err(colliding) => {
@@ -539,7 +529,7 @@ impl Core {
                 }
             }
         }
-        let frame = LayoutFrame { viewport, scale, metrics: self.metrics };
+        let frame = LayoutFrame { viewport, scale };
         let (drawn_tree, laid) = loop {
             let candidate = spliced.as_ref().unwrap_or(bound);
             match layout(candidate, &frame, self.measure.as_mut()) {
@@ -566,20 +556,19 @@ impl Core {
         let active = drawn_tree.as_ref().unwrap_or(bound);
         let states = self.commands.view(address.key.as_str());
         let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
-        let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
+        let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
         let mut rendered = render(active, &laid, &input, self.measure.as_mut());
         let (changed, ime) = edit::reconcile_views(
             active,
             &rendered,
             &mut self.drafts,
             self.input.focus_view(),
-            self.metrics,
             scale,
             self.measure.as_mut(),
         );
         if changed {
             let session = Session::new(&self.drafts, &states).with_focus(self.input.focus_view());
-            let input = RenderInput { scale, metrics: self.metrics, viewport, scroll: &self.scroll, theme: &self.theme, session };
+            let input = RenderInput { scale, viewport, scroll: &self.scroll, theme: &self.theme, session };
             rendered = render(active, &laid, &input, self.measure.as_mut());
         }
         diagnostics.extend(rendered.diagnostics.iter().cloned());
@@ -782,7 +771,7 @@ mod tests {
         port.put_surface(&doc_a);
         port.put_surface(&doc_b);
 
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
         core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
@@ -835,7 +824,7 @@ mod tests {
         let mut port = Port::default();
         port.put_surface(&doc_a);
 
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
         core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
@@ -870,7 +859,7 @@ mod tests {
         port.put_flag("modal", "Open", false);
         port.put_flag("pick", "Show", true);
 
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
         core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
@@ -943,7 +932,7 @@ mod tests {
         port.put_surface(&doc_a);
         port.put_flag("modal", "Open", false);
 
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
         core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
@@ -1018,7 +1007,7 @@ mod tests {
         let doc_a = doc("unit-q", 1, boxed("root", vec![button("go", "other"), Node::Box(canvas)]), vec![decl("other"), ptr_decl]);
         let mut port = Port::default();
         port.put_surface(&doc_a);
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
         core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });

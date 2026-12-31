@@ -828,21 +828,20 @@ mod tests {
         );
         let line = layout.lines.into_iter().next().expect("shaped line");
         let mut ir = RenderIr::default();
-        if let Run::Glyphs { font, glyphs, .. } = line.run {
-            let span = ir.push_glyphs(&glyphs);
-            ir.push_op(RenderOp::Text {
-                origin: (16.0, 16.0),
-                run: TextRunRef::Glyphs {
-                    font,
-                    size: 32.0,
-                    glyphs: span,
-                    axes: IrSpan::EMPTY,
-                    palette: None,
-                },
-                color: Rgba { r: 255, g: 255, b: 255, a: 255 },
-                shadow: None,
-            });
-        }
+        let Run::Glyphs { font, glyphs, .. } = line.run;
+        let span = ir.push_glyphs(&glyphs);
+        ir.push_op(RenderOp::Text {
+            origin: (16.0, 16.0),
+            run: TextRunRef::Glyphs {
+                font,
+                size: 32.0,
+                glyphs: span,
+                axes: IrSpan::EMPTY,
+                palette: None,
+            },
+            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
+            shadow: None,
+        });
 
         if let Some(rgba) =
             render_offscreen_rgba(&mut measure, &theme, &ir, 240, 80, 1.0, false).unwrap()

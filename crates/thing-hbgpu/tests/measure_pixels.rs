@@ -20,7 +20,7 @@ use thing_contract::authoring::{
 };
 use thing_core::bind::{Binder, Bound};
 use thing_core::layout::{
-    layout, Avail, CellStyle, Constraint, FontId, LayoutFrame, Leaf, Measure, Metrics, Run, Stop,
+    layout, Avail, Constraint, FontId, LayoutFrame, Leaf, Measure, Run, Stop,
     TextLayout, TextRequest,
 };
 use thing_core::port::{Address, Ledger, StateValue};
@@ -121,15 +121,15 @@ fn variation_axes_change_advances() {
     theme.text.get_mut("body").unwrap().font = Some(light);
     theme.text.insert(
         "heavy".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(heavy), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "condensed".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(condensed), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     theme.text.insert(
         "slanted".to_string(),
-        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(slanted), size: 16.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: Rgba { r: 255, g: 255, b: 255, a: 255 }, font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     m.set_theme(&theme);
 
@@ -155,7 +155,7 @@ fn variation_axes_change_advances() {
         &TextRequest { node: &node, text: sample, style_token: "heavy", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] },
         500.0,
     );
-    let Run::Glyphs { font, size, glyphs } = &laid_heavy.lines[0].run else { panic!("expected glyphs") };
+    let Run::Glyphs { font, size, glyphs } = &laid_heavy.lines[0].run;
     assert_eq!(*font, heavy);
     assert_eq!(*size, 16.0);
     assert!(!glyphs.is_empty());
@@ -164,7 +164,7 @@ fn variation_axes_change_advances() {
         &TextRequest { node: &node, text: sample, style_token: "slanted", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] },
         500.0,
     );
-    let Run::Glyphs { font: sf, glyphs: sg, .. } = &laid_slanted.lines[0].run else { panic!("expected glyphs") };
+    let Run::Glyphs { font: sf, glyphs: sg, .. } = &laid_slanted.lines[0].run;
     assert_eq!(*sf, slanted);
     assert!(!sg.is_empty());
 }
@@ -185,7 +185,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
     assert!((laid.lines[1].y - laid.lines[0].height).abs() < 1e-4);
 
     for (idx, line) in laid.lines.iter().enumerate() {
-        let Run::Glyphs { font, size, glyphs } = &line.run else { panic!("expected glyphs") };
+        let Run::Glyphs { font, size, glyphs } = &line.run;
         assert_eq!(*font, mono);
         assert_eq!(*size, 16.0);
         assert_eq!(glyphs.len(), 2, "line {idx} glyphs");
@@ -194,8 +194,8 @@ fn glyph_coordinate_parity_and_bidi_merge() {
         assert!(glyphs[0].y > 0.0 && glyphs[0].y < line.height, "glyph y={} must be baseline relative to line top-left (height={})", glyphs[0].y, line.height);
     }
     // Line 1 glyphs have baseline-relative-to-line-top-left y, NOT cumulative layout y.
-    let Run::Glyphs { glyphs: g0, .. } = &laid.lines[0].run else { panic!() };
-    let Run::Glyphs { glyphs: g1, .. } = &laid.lines[1].run else { panic!() };
+    let Run::Glyphs { glyphs: g0, .. } = &laid.lines[0].run;
+    let Run::Glyphs { glyphs: g1, .. } = &laid.lines[1].run;
     assert!((g0[0].y - g1[0].y).abs() < 1e-4, "line 0 y={} vs line 1 y={}", g0[0].y, g1[0].y);
 
     // Mixed bidi runs on one line stay one TextLine with one merged Run::Glyphs.
@@ -204,7 +204,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
         600.0,
     );
     assert_eq!(bidi.lines.len(), 1);
-    let Run::Glyphs { font, glyphs, .. } = &bidi.lines[0].run else { panic!() };
+    let Run::Glyphs { font, glyphs, .. } = &bidi.lines[0].run;
     assert_eq!(*font, mono);
     assert!(glyphs.len() >= 10);
 }
@@ -347,13 +347,13 @@ fn measure_agrees_with_text_and_controls() {
     assert!((min_capped.0 - word_w.0).abs() < 1e-3);
 
     let mut bad_theme = Theme::std();
-    bad_theme.text.insert("zero".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: 0.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
-    bad_theme.text.insert("nan".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: f32::NAN, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("zero".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("nan".into(), TextStyle { color: Rgba { r: 0, g: 0, b: 0, a: 255 }, font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
     m.set_theme(&bad_theme);
     let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
     let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
-    let Run::Glyphs { size: s0, .. } = laid_zero.lines[0].run else { panic!() };
-    let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].run else { panic!() };
+    let Run::Glyphs { size: s0, .. } = laid_zero.lines[0].run;
+    let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].run;
     assert_eq!(s0, 16.0);
     assert_eq!(s1, 16.0);
 
@@ -518,7 +518,7 @@ fn core_frame_and_set_theme_round_trip() {
     let f0 = m.register_font(font_bytes("UbuntuSansMono.ttf"), 400.0, 100.0, 0.0).unwrap();
     let f1 = m.register_font(font_bytes("UbuntuSans[wdth,wght].ttf"), 700.0, 100.0, 0.0).unwrap();
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+    let mut core = Core::new(Config::new("renderer.pixels"), Box::new(m));
     let doc = SurfaceDocument {
         provider_id: ProviderId::new("provider.pixels"),
         label: seg("main"),
@@ -556,7 +556,7 @@ fn core_frame_and_set_theme_round_trip() {
     let custom_color = Rgba { r: 0x11, g: 0x22, b: 0x33, a: 0xff };
     theme.text.insert(
         "body".to_string(),
-        TextStyle { color: custom_color, font: Some(f1), size: 22.0, cells: CellStyle::default(), axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
     );
     core.set_theme(theme);
 
@@ -641,7 +641,7 @@ fn controls_and_text_never_clip_under_device_rounding() {
                 theme.text.get_mut("thing.text").unwrap().font = Some(fid);
                 theme.text.get_mut("thing.text").unwrap().size = size;
 
-                let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+                let mut core = Core::new(Config::new("renderer.pixels"), Box::new(m));
                 core.set_theme(theme);
                 let mut state = MemState::new();
                 state.put(&doc.provider_id, &doc);
@@ -975,7 +975,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
                     s.font = Some(fid);
                     s.size = size;
                 }
-                let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+                let mut core = Core::new(Config::new("renderer.pixels"), Box::new(m));
                 core.set_theme(theme);
 
                 let mut state = MemState::new();
@@ -1090,7 +1090,7 @@ fn matrix_button_content_box_max_lines_and_controls_never_overflow_or_clip() {
     ] {
         let laid = layout(
             frac_tree,
-            &LayoutFrame { viewport: (400.0, 400.0), scale, metrics: Metrics::Pixels },
+            &LayoutFrame { viewport: (400.0, 400.0), scale },
             &mut ExactFrac(w, h),
         )
         .unwrap();
@@ -1181,7 +1181,7 @@ fn textinput_height_respects_larger_placeholder_style() {
     theme.text.get_mut("thing.text.placeholder").unwrap().font = Some(fid);
     theme.text.get_mut("thing.text.placeholder").unwrap().size = 24.0;
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.pixels"), Box::new(m));
+    let mut core = Core::new(Config::new("renderer.pixels"), Box::new(m));
     core.set_theme(theme);
 
     let doc = SurfaceDocument {
@@ -2000,7 +2000,6 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             font: Some(light),
             size: 16.0,
-            cells: CellStyle::default(),
             axes: vec![],
             features: vec![],
             palette: None,
@@ -2013,7 +2012,6 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             font: Some(heavy_reg),
             size: 16.0,
-            cells: CellStyle::default(),
             axes: vec![FontAxis { tag: FontTag::SLNT, value: -8.0 }],
             features: vec![],
             palette: None,
@@ -2026,7 +2024,6 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             font: Some(heavy_reg),
             size: 16.0,
-            cells: CellStyle::default(),
             axes: vec![],
             features: vec![],
             palette: None,
@@ -2061,7 +2058,6 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             font: Some(light),
             size: 16.0,
-            cells: CellStyle::default(),
             axes: vec![FontAxis { tag: FontTag::WGHT, value: f32::NAN }],
             features: vec![],
             palette: None,
@@ -2074,7 +2070,6 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             font: Some(light),
             size: 16.0,
-            cells: CellStyle::default(),
             axes: vec![],
             features: vec![FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: 2 }],
             palette: None,
@@ -2153,8 +2148,8 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g_base, .. } = &valid_style.lines[0].run else { panic!() };
-    let Run::Glyphs { glyphs: g_fb, .. } = &fallback_preserving_style.lines[0].run else { panic!() };
+    let Run::Glyphs { glyphs: g_base, .. } = &valid_style.lines[0].run;
+    let Run::Glyphs { glyphs: g_fb, .. } = &fallback_preserving_style.lines[0].run;
     assert_eq!(g_base.len(), g_fb.len());
     for (a, b) in g_base.iter().zip(g_fb.iter()) {
         assert_eq!(a.id, b.id, "invalid node_feature (start > end) must be filtered out");
@@ -2175,7 +2170,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g_smcp, .. } = &with_smcp.lines[0].run else { panic!() };
+    let Run::Glyphs { glyphs: g_smcp, .. } = &with_smcp.lines[0].run;
     assert_ne!(g_smcp.iter().map(|g| g.id).collect::<Vec<_>>(), g_base.iter().map(|g| g.id).collect::<Vec<_>>());
 
     // 2. End-to-end v2 Gauge surface: encode -> decode -> resolve -> bind -> layout -> render -> validate -> GpuFrameCompiler::compile.
@@ -2275,14 +2270,13 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     let applied = binder.bind(resolved, &mut state, &mut ledger);
     assert!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
     let bound = binder.tree(&decoded.record_key()).unwrap();
-    let frame = LayoutFrame { viewport: (320.0, 240.0), scale: 2.0, metrics: Metrics::Pixels };
+    let frame = LayoutFrame { viewport: (320.0, 240.0), scale: 2.0 };
     let laid = layout(bound, &frame, &mut m).expect("layout");
     let rendered = render(
         bound,
         &laid,
         &RenderInput {
             scale: 2.0,
-            metrics: Metrics::Pixels,
             viewport: (320.0, 240.0),
             scroll: &ScrollOffsets::default(),
             theme: &theme,
@@ -2339,8 +2333,8 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g500, .. } = &shaped_500.lines[0].run else { panic!() };
-    let Run::Glyphs { glyphs: g700, .. } = &shaped_700.lines[0].run else { panic!() };
+    let Run::Glyphs { glyphs: g500, .. } = &shaped_500.lines[0].run;
+    let Run::Glyphs { glyphs: g700, .. } = &shaped_700.lines[0].run;
     assert_eq!(ir_glyphs, *g500, "rendered glyphs must be shaped at node wght=500.0");
     assert!(
         g500.iter().zip(g700.iter()).any(|(a, b)| (a.x - b.x).abs() > 1e-2),

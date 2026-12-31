@@ -2,14 +2,11 @@
 //! goldens never move when a real text measure changes.
 
 use thing_core::bind::Bound;
-use thing_core::text::CellText;
-use thing_core::layout::{Avail, CellStyle, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan};
+use thing_core::layout::{Avail, Constraint, FontId, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan};
 
-/// Text is 8 px wide per character and 16 px tall per line (one cell each in Cells); controls
+/// Text is 8 px wide per character and 16 px tall per line; controls
 /// have fixed sizes; an Image is its bound catalog entry's extent (0x0 when missing).
-pub struct FixedMeasure {
-    cells: bool,
-}
+pub struct FixedMeasure;
 
 struct Paragraph<'a> {
     start: usize,
@@ -35,15 +32,11 @@ fn paragraphs(text: &str) -> Vec<Paragraph<'_>> {
 
 impl FixedMeasure {
     pub fn pixels() -> Self {
-        Self { cells: false }
-    }
-
-    pub fn cells() -> Self {
-        Self { cells: true }
+        Self
     }
 
     fn text_size(&self, content: &Bound, wrap: bool, max_lines: Option<u32>, c: &Constraint) -> (f32, f32) {
-        let (cw, ch) = if self.cells { (1.0, 1.0) } else { (8.0, 16.0) };
+        let (cw, ch) = (8.0, 16.0);
         let text = match content {
             Bound::Text(text) => text.as_str(),
             _ => "",
@@ -95,7 +88,7 @@ impl FixedMeasure {
     /// The lines a text breaks into at `width`, with their UTF-8 byte ranges in `request.text`:
     /// the chunks `text` sizes its height for, so the measure and the layout of one Text leaf agree.
     fn lines(&self, request: &TextRequest, width: f32) -> Vec<MeasuredLine> {
-        let cw = if self.cells { 1.0 } else { 8.0 };
+        let cw = 8.0;
         let capacity = (width / cw).floor().max(1.0) as usize;
         let mut lines = Vec::new();
         for p in paragraphs(request.text) {
@@ -146,7 +139,7 @@ impl FixedMeasure {
 
 impl Measure for FixedMeasure {
     fn text(&mut self, request: &TextRequest, width: f32) -> TextLayout {
-        let (cw, height) = if self.cells { (1.0, 1.0) } else { (8.0, 16.0) };
+        let (cw, height) = (8.0, 16.0);
         let lines = self.lines(request, width);
         TextLayout {
             lines: lines
@@ -181,20 +174,16 @@ impl Measure for FixedMeasure {
                     } else {
                         Vec::new()
                     };
+                    let glyphs = line
+                        .text
+                        .chars()
+                        .enumerate()
+                        .map(|(column, c)| Glyph { id: c as u32, x: 8.0 * column as f32, y: 0.0 })
+                        .collect();
                     TextLine {
                         y: row as f32 * height,
                         height,
-                        run: if self.cells {
-                            Run::Cells { text: CellText::new(&line.text), style: CellStyle::default() }
-                        } else {
-                            let glyphs = line
-                                .text
-                                .chars()
-                                .enumerate()
-                                .map(|(column, c)| Glyph { id: c as u32, x: 8.0 * column as f32, y: 0.0 })
-                                .collect();
-                            Run::Glyphs { font: FontId(0), size: 16.0, glyphs }
-                        },
+                        run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs },
                         source: line.source,
                         stops,
                         spans,
@@ -205,21 +194,16 @@ impl Measure for FixedMeasure {
     }
 
     fn measure(&mut self, leaf: &Leaf, c: Constraint) -> (f32, f32) {
-        // Pixels sizes, then the same control in cells: width / 8 and one row.
-        let control = |w: f32, h: f32| if self.cells { (w / 8.0, 1.0) } else { (w, h) };
         match leaf {
             Leaf::Text { content, wrap, max_lines, .. } => self.text_size(content, *wrap, *max_lines, &c),
-            Leaf::TextInput { multiline, .. } => control(200.0, if *multiline { 72.0 } else { 24.0 }),
-            Leaf::Toggle { .. } => control(40.0, 20.0),
-            Leaf::Slider { .. } => control(160.0, 20.0),
-            Leaf::Select { .. } => control(160.0, 24.0),
-            Leaf::Image { asset, .. } => {
-                let (w, h) = match asset {
-                    Bound::Asset(entry) => (entry.width.get() as f32, entry.height.get() as f32),
-                    _ => (0.0, 0.0),
-                };
-                if self.cells { (w / 8.0, (h / 16.0).ceil()) } else { (w, h) }
-            }
+            Leaf::TextInput { multiline, .. } => (200.0, if *multiline { 72.0 } else { 24.0 }),
+            Leaf::Toggle { .. } => (40.0, 20.0),
+            Leaf::Slider { .. } => (160.0, 20.0),
+            Leaf::Select { .. } => (160.0, 24.0),
+            Leaf::Image { asset, .. } => match asset {
+                Bound::Asset(entry) => (entry.width.get() as f32, entry.height.get() as f32),
+                _ => (0.0, 0.0),
+            },
         }
     }
 }

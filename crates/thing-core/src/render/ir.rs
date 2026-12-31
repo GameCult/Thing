@@ -1,6 +1,6 @@
 //! Flat, typed-index, Y-down render IR. Paint order is emission order: nothing carries a
 //! stacking value or an escape hatch. All coordinates (including `PathOp`, `CornerRadii`,
-//! `Affine2D`, and `Glyph`) are screen Y-down logical px (Pixels) or cells (Cells); `Arc` angles
+//! `Affine2D`, and `Glyph`) are screen Y-down logical px; `Arc` angles
 //! are clockwise-positive (0 = +X, +pi/2 = +Y down, -pi/2 = -Y up). Nonzero winding rule only.
 
 use std::fmt;
@@ -9,8 +9,7 @@ use std::marker::PhantomData;
 
 use thing_contract::Rgba;
 
-use crate::layout::{CellStyle, FontAxis, FontId, Glyph, Rect};
-use crate::text::CellText;
+use crate::layout::{FontAxis, FontId, Glyph, Rect};
 
 /// Typed half-open span `[off, off + len)` into one side table of `RenderIr`.
 pub struct IrSpan<T> {
@@ -306,7 +305,7 @@ impl PathOp {
     }
 }
 
-/// Shaped glyphs (Pixels) or terminal grapheme text (Cells).
+/// Shaped glyph run for one line of text.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TextRunRef {
     Glyphs {
@@ -315,10 +314,6 @@ pub enum TextRunRef {
         glyphs: IrSpan<Glyph>,
         axes: IrSpan<FontAxis>,
         palette: Option<u32>,
-    },
-    Cells {
-        text: IrIndex<CellText>,
-        style: CellStyle,
     },
 }
 
@@ -348,7 +343,7 @@ pub enum RenderOp {
     OpacityPop,
 }
 
-/// Self-contained Y-down render command stream and 9 typed side tables.
+/// Self-contained Y-down render command stream and 8 typed side tables.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderIr {
     pub ops: Vec<RenderOp>,
@@ -359,7 +354,6 @@ pub struct RenderIr {
     pub gradients: Vec<Gradient>,
     pub shadows: Vec<DropShadow>,
     pub axes: Vec<FontAxis>,
-    pub cell_texts: Vec<CellText>,
     pub strings: String,
 }
 
@@ -426,10 +420,6 @@ impl RenderIr {
         push_slice(&mut self.axes, axes)
     }
 
-    pub fn push_cell_text(&mut self, text: CellText) -> IrIndex<CellText> {
-        push_one(&mut self.cell_texts, text)
-    }
-
     pub fn push_str(&mut self, s: &str) -> IrSpan<u8> {
         let off = u32::try_from(self.strings.len()).expect("RenderIr string table overflow");
         let len = u32::try_from(s.len()).expect("RenderIr string span overflow");
@@ -464,10 +454,6 @@ impl RenderIr {
 
     pub fn axes(&self, span: IrSpan<FontAxis>) -> Option<&[FontAxis]> {
         get_span(&self.axes, span)
-    }
-
-    pub fn cell_text(&self, idx: IrIndex<CellText>) -> Option<&CellText> {
-        self.cell_texts.get(idx.index as usize)
     }
 
     pub fn str(&self, span: IrSpan<u8>) -> Option<&str> {
@@ -825,14 +811,6 @@ pub fn validate(ir: &RenderIr) -> Result<(), RenderIrError> {
                                 table: "axes",
                                 off: axes.off,
                                 len: axes.len,
-                            });
-                        }
-                    }
-                    TextRunRef::Cells { text, style: _ } => {
-                        if ir.cell_text(text).is_none() {
-                            return Err(RenderIrError::InvalidIndex {
-                                table: "cell_texts",
-                                index: text.index,
                             });
                         }
                     }

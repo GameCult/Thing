@@ -1,6 +1,6 @@
 //! The leaves: control chrome, an Image's fit and the missing-asset placeholder. Core alone turns
 //! fit and control state into geometry; no caret, selection or focus ring (those need edit and
-//! focus state). Pixels and Cells share the lowering; only the inset and the stroke differ.
+//! focus state).
 
 use std::borrow::Cow;
 
@@ -13,7 +13,7 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
 use crate::input::{caret, edit};
 use crate::layout::{
-    ControlForm, FontAxis, FontFeature, LaidControl, Measure, Metrics, Rect, Run, TextRequest, merge_axes_slice,
+    FontAxis, FontFeature, LaidControl, Measure, Rect, Run, TextRequest, merge_axes_slice,
 };
 
 /// Where an Image lands inside `rect` for an extent of `(w, h)` asset px (1 asset px = 1 logical
@@ -55,10 +55,6 @@ impl<'a> Painter<'a> {
             Run::Glyphs { font, size, glyphs } => {
                 let glyphs = self.out.ir.push_glyphs(&glyphs);
                 TextRunRef::Glyphs { font, size, glyphs, axes, palette }
-            }
-            Run::Cells { text, style } => {
-                let text = self.out.ir.push_cell_text(text);
-                TextRunRef::Cells { text, style }
             }
         }
     }
@@ -131,11 +127,7 @@ impl<'a> Painter<'a> {
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
-            let axes = if matches!(line.run, Run::Glyphs { .. }) {
-                *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
-            } else {
-                IrSpan::EMPTY
-            };
+            let axes = *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec));
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
             let run = self.push_run(line.run, axes, palette);
             self.out.ir.push_op(RenderOp::Text { origin: (at.x, at.y + line.y), run, color, shadow });
@@ -155,25 +147,12 @@ impl<'a> Painter<'a> {
         });
     }
 
-    /// A control's chrome as layout chose its form: `Bordered` is the box stroke; `Compact` is the
-    /// one-row affordance on the first row, whose stroke is the brackets of a one-row stroke.
-    fn chrome(&mut self, id: &NodeId, rect: Rect, form: ControlForm) {
-        match form {
-            ControlForm::Bordered => self.stroke(id, rect),
-            ControlForm::Compact => self.stroke(id, Rect { h: rect.h.min(1.0), ..rect }),
-        }
-    }
-
-    pub(super) fn button(&mut self, n: &ButtonNode, rect: Rect, control: LaidControl) {
+    pub(super) fn button(&mut self, n: &ButtonNode, rect: Rect) {
         let id = &n.common.id;
         let busy = self.input.session.states.is_some_and(|states| states.get(id).busy);
         let enabled = self.flag(id, Field::Enabled) != Some(false) && !busy;
         let active = self.flag(id, Field::Active) == Some(true);
-        let radii = if self.input.metrics == Metrics::Pixels { CornerRadii::uniform(4.0) } else { CornerRadii::ZERO };
-        let border_rect = match control.form {
-            ControlForm::Bordered => rect,
-            ControlForm::Compact => Rect { h: rect.h.min(1.0), ..rect },
-        };
+        let radii = CornerRadii::uniform(4.0);
         if enabled && active {
             let accent = self.named(id, "thing.control.accent");
             let fill = self.input.theme.color("thing.control.active").unwrap_or_else(|| {
@@ -194,31 +173,23 @@ impl<'a> Painter<'a> {
                 fill: FillPaint::Solid(fill),
                 shadow: None,
             });
-            let width = if self.input.metrics == Metrics::Pixels { 1.5 } else { 1.0 };
             self.out.ir.push_op(RenderOp::StrokeRect {
-                rect: border_rect,
+                rect,
                 radii,
-                width,
+                width: 1.5,
                 fill: FillPaint::Solid(accent),
                 shadow: None,
             });
         } else {
             self.fill_with_radii(id, rect, if enabled { "thing.control.fill" } else { "thing.control.disabled" }, radii);
-            self.stroke_with_radii(id, border_rect, radii);
+            self.stroke_with_radii(id, rect, radii);
         }
     }
 
     pub(super) fn toggle(&mut self, n: &ToggleNode, rect: Rect, control: LaidControl) {
         let id = &n.common.id;
-        let LaidControl { form, content } = control;
-        // A compact toggle is its glyph alone, on the one row its form keeps.
-        let inner = match form {
-            ControlForm::Bordered => content,
-            ControlForm::Compact => Rect { h: content.h.min(1.0), ..content },
-        };
-        if form == ControlForm::Bordered {
-            self.chrome(id, rect, form);
-        }
+        let inner = control.content;
+        self.stroke(id, rect);
         let side = inner.h.min(inner.w / 2.0).max(0.0);
         let checked = self.flag(id, Field::Checked) == Some(true);
         let x = if checked { inner.x + inner.w - side } else { inner.x };
@@ -227,7 +198,7 @@ impl<'a> Painter<'a> {
 
     pub(super) fn slider(&mut self, n: &SliderNode, rect: Rect) {
         let id = &n.common.id;
-        let thickness = if self.input.metrics == Metrics::Cells { rect.h } else { rect.h / 4.0 };
+        let thickness = rect.h / 4.0;
         self.fill(id, Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness }, "thing.control.border");
         let fraction = if n.min.is_finite() && n.max.is_finite() && n.min < n.max {
             match self.shown(id, Field::Value).as_deref() {
@@ -251,7 +222,7 @@ impl<'a> Painter<'a> {
     pub(super) fn select(&mut self, n: &SelectNode, rect: Rect, control: LaidControl, text: &mut dyn Measure) {
         let id = &n.common.id;
         let inner = control.content;
-        self.chrome(id, rect, control.form);
+        self.stroke(id, rect);
         let Some(value) = self.shown_text(id, Field::Selected) else { return };
         let tree = self.tree;
         let label = match tree.value(id, Field::Options) {
@@ -264,7 +235,7 @@ impl<'a> Painter<'a> {
     pub(super) fn text_input(&mut self, n: &TextInputNode, rect: Rect, control: LaidControl, text: &mut dyn Measure) {
         let id = &n.common.id;
         let inner = control.content;
-        self.chrome(id, rect, control.form);
+        self.stroke(id, rect);
         self.out.ir.push_op(RenderOp::ClipPush { rect: inner, radii: CornerRadii::ZERO });
         let disp = edit::display(self.tree, self.input.session.drafts, id);
         let view = edit::view(self.tree, self.input.session.drafts, id);
@@ -289,7 +260,7 @@ impl<'a> Painter<'a> {
             if focused {
                 let req = edit::request(id, n.multiline, &disp);
                 let layout = text.text(&req, inner.w);
-                let caret_w = caret::caret_width(self.input.metrics, self.input.scale);
+                let caret_w = caret::caret_width(self.input.scale);
                 if let Some(cbox) = caret::caret_box(&layout.lines, 0, caret_w) {
                     let color = self.named(id, "thing.caret");
                     self.out.ir.push_op(RenderOp::FillRect {
@@ -329,11 +300,7 @@ impl<'a> Painter<'a> {
             let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
             for line in layout.lines.iter() {
                 if line.y + line.height > view.1 && line.y < view.1 + inner.h {
-                    let axes = if matches!(line.run, Run::Glyphs { .. }) {
-                        *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
-                    } else {
-                        IrSpan::EMPTY
-                    };
+                    let axes = *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec));
                     let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
                     let run = self.push_run(line.run.clone(), axes, palette);
                     self.out.ir.push_op(RenderOp::Text {
@@ -361,7 +328,7 @@ impl<'a> Painter<'a> {
                 }
             }
             if focused && disp.selection.is_none() {
-                let caret_w = caret::caret_width(self.input.metrics, self.input.scale);
+                let caret_w = caret::caret_width(self.input.scale);
                 if let Some(cbox) = caret::caret_box(&layout.lines, disp.caret, caret_w)
                     && visible_rect(&cbox)
                 {

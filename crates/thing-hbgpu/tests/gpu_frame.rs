@@ -5,7 +5,7 @@ use thing_contract::{
     AssetCatalog, AssetEntry, Bind, EmbedNode, ImageFit, ImageNode, Node, PlotMark, PlotNode,
     ProviderId, RecordKey, Rgba, SchemaId, StateRef, StateSource, SurfaceDocument,
 };
-use thing_core::layout::{FontAxis, FontId, FontTag, Glyph, Metrics, Rect};
+use thing_core::layout::{FontAxis, FontId, FontTag, Glyph, Rect};
 use thing_core::render::{
     Affine2D, CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, PathOp,
     RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin, StrokeStyle, TextRunRef,
@@ -1638,24 +1638,6 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         CompileError::UnsupportedStrokedPath
     );
 
-    let mut ir_cells = RenderIr::default();
-    let ct = ir_cells.push_cell_text(thing_core::text::CellText::new("hi"));
-    ir_cells.push_op(RenderOp::Text {
-        origin: (0.0, 0.0),
-        run: TextRunRef::Cells {
-            text: ct,
-            style: thing_core::layout::CellStyle::default(),
-        },
-        color: Rgba { r: 255, g: 255, b: 255, a: 255 },
-        shadow: None,
-    });
-    assert_eq!(
-        compiler
-            .compile(&ir_cells, &mut measure, &mut enc, &mut atlas, 1, 0)
-            .unwrap_err(),
-        CompileError::UnsupportedCellsText
-    );
-
     let mut ir_unknown_font = RenderIr::default();
     let g1 = ir_unknown_font.push_glyphs(&[Glyph {
         id: 1,
@@ -1875,7 +1857,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         },
     );
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.hud"), Box::new(measure));
+    let mut core = Core::new(Config::new("renderer.hud"), Box::new(measure));
     core.show(provider_id, RecordKey::new(doc.record_key()));
     let out = core.frame(
         FrameInput {

@@ -9,7 +9,7 @@ use thing_contract::{
     SolidFill, TextLiteral, TextNode, TextSource, ThemeToken, Wrap,
 };
 
-use crate::layout::{CELL_PX, LaidTree, Metrics};
+use crate::layout::LaidTree;
 
 /// What kind of core-owned transient overlay is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,12 +121,12 @@ impl SessionOverlay {
     /// unconstrained by viewport room.
     #[cfg(test)]
     pub(crate) fn build_overlay(&self) -> (OverlayNode, Vec<(NodeId, String)>) {
-        self.build_overlay_in(None, Metrics::Pixels)
+        self.build_overlay_in(None)
     }
 
     /// Build the non-modal `OverlayNode` and `(NodeId, String)` content pairs for `BoundTree::with_overlay`,
     /// bounding height to `room_below` (authored logical px) with `Overflow::Scroll` when rows exceed it.
-    pub(crate) fn build_overlay_in(&self, room_below: Option<f32>, metrics: Metrics) -> (OverlayNode, Vec<(NodeId, String)>) {
+    pub(crate) fn build_overlay_in(&self, room_below: Option<f32>) -> (OverlayNode, Vec<(NodeId, String)>) {
         let mut children = Vec::with_capacity(self.rows.len());
         let mut texts = Vec::with_capacity(self.rows.len());
         for (idx, (row_id, row)) in self.rows.iter().enumerate() {
@@ -176,10 +176,7 @@ impl SessionOverlay {
                 on_wheel: None,
             }));
         }
-        let border_h = match metrics {
-            Metrics::Pixels => 2.0,
-            Metrics::Cells => 2.0 * f64::from(CELL_PX.1),
-        };
+        let border_h = 2.0;
         let content_h = self.rows.len() as f64 * ROW_HEIGHT_PX + border_h;
         let (height, overflow) = match room_below {
             Some(room) if content_h > f64::from(room) => (px(f64::from(room).max(0.0)), Overflow::Scroll),

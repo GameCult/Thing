@@ -1,16 +1,13 @@
 //! Pure TextInput view geometry over engine-supplied `TextLine` stops in text-local 0-based
-//! coordinates (logical px in Pixels, cells in Cells). Nothing here shapes text or re-derives scale.
+//! logical px coordinates. Nothing here shapes text or re-derives scale.
 
 use super::edit::Dir;
-use crate::layout::{Metrics, Rect, Stop, TextDir, TextLine, TextRunSpan};
+use crate::layout::{Rect, Stop, TextDir, TextLine, TextRunSpan};
 use crate::render::device_scale;
 
-/// Caret width in text-local units: 1 cell in Cells, 1 device pixel (`1 / device_scale`) in Pixels.
-pub(crate) fn caret_width(metrics: Metrics, scale: f32) -> f32 {
-    match metrics {
-        Metrics::Cells => 1.0,
-        Metrics::Pixels => 1.0 / device_scale(metrics, scale),
-    }
+/// Caret width in text-local logical px: 1 device pixel (`1 / device_scale`).
+pub(crate) fn caret_width(scale: f32) -> f32 {
+    1.0 / device_scale(scale)
 }
 
 /// Stops on `lines[idx]` usable for cursor placement and line edges. On a non-final line, a trailing
@@ -232,30 +229,8 @@ pub(crate) fn max_view(lines: &[TextLine], content_size: (f32, f32), caret_w: f3
 mod tests {
     use std::collections::HashSet;
 
-    use thing_contract::NodeId;
-
     use super::*;
-    use crate::layout::{CellStyle, FontId, Glyph, Measure, Run, TextRequest};
-    use crate::text::CellMeasure;
-
-    fn layout_cells(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
-        let node = NodeId::new("n");
-        CellMeasure
-            .text(
-                &TextRequest {
-                    node: &node,
-                    text,
-                    style_token: "thing.text",
-                    wrap,
-                    max_lines,
-                    geometry: true,
-                    axes: &[],
-                    features: &[],
-                },
-                width,
-            )
-            .lines
-    }
+    use crate::layout::{FontId, Glyph, Run};
 
     fn layout_pixels(text: &str, wrap: bool, max_lines: Option<u32>, width: f32) -> Vec<TextLine> {
         let cw = 8.0;
@@ -328,7 +303,6 @@ mod tests {
                     stops,
                     spans,
                 });
-                let _ = CellStyle::default();
             }
         }
         if let Some(cap) = max_lines {
@@ -338,63 +312,17 @@ mod tests {
     }
 
     #[test]
-    fn caret_width_respects_metrics_and_scale() {
-        assert_eq!(caret_width(Metrics::Cells, 1.0), 1.0);
-        assert_eq!(caret_width(Metrics::Cells, 1.5), 1.0);
-        assert_eq!(caret_width(Metrics::Pixels, 1.0), 1.0);
-        assert!((caret_width(Metrics::Pixels, 1.5) - 1.0 / 1.5).abs() < 1e-6);
-        assert_eq!(caret_width(Metrics::Pixels, 0.0), 1.0);
+    fn caret_width_respects_scale() {
+        assert_eq!(caret_width(1.0), 1.0);
+        assert!((caret_width(1.5) - 1.0 / 1.5).abs() < 1e-6);
+        assert_eq!(caret_width(0.0), 1.0);
     }
 
     #[test]
-    fn caret_geometry_cells_and_pixels() {
-        // Wide CJK, combining mark, ZWJ, tab, wrapped, paragraph break, empty middle line
-        let wide = "a漢b\tc";
-        let cell_lines = layout_cells(wide, false, None, 80.0);
-        // 'a'(0..1, w=1), '漢'(1..4, w=2 -> x=3), 'b'(4..5 -> x=4), '\t'(5..6 -> tab stop 8), 'c'(6..7 -> x=9)
-        assert_eq!(caret_box(&cell_lines, 0, 1.0), Some(Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&cell_lines, 1, 1.0), Some(Rect { x: 1.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&cell_lines, 4, 1.0), Some(Rect { x: 3.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&cell_lines, 5, 1.0), Some(Rect { x: 4.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&cell_lines, 6, 1.0), Some(Rect { x: 8.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&cell_lines, 7, 1.0), Some(Rect { x: 9.0, y: 0.0, w: 1.0, h: 1.0 }));
-        // Selecting the tab covers cols 4..8 (width 4)
-        assert_eq!(selection_rects(&cell_lines, 5, 6), vec![Rect { x: 4.0, y: 0.0, w: 4.0, h: 1.0 }]);
-
-        // Soft-wrap boundary: "hello world" at width 5 -> byte 5 at end of line 0, byte 6 at start of line 1
-        let wrapped = layout_cells("hello world", true, None, 5.0);
-        assert_eq!(caret_box(&wrapped, 5, 1.0), Some(Rect { x: 5.0, y: 0.0, w: 1.0, h: 1.0 }));
-        assert_eq!(caret_box(&wrapped, 6, 1.0), Some(Rect { x: 0.0, y: 1.0, w: 1.0, h: 1.0 }));
-        assert_eq!(
-            selection_rects(&wrapped, 3, 8),
-            vec![
-                Rect { x: 3.0, y: 0.0, w: 2.0, h: 1.0 },
-                Rect { x: 0.0, y: 1.0, w: 2.0, h: 1.0 },
-            ]
-        );
-        // Hanging space alone (5..6) is zero-width on line 0 and skipped
-        assert!(selection_rects(&wrapped, 5, 6).is_empty());
-
-        // Paragraph break & empty middle line: "a\n\nb"
-        let para = layout_cells("a\n\nb", true, None, 10.0);
-        // Byte 1: before first \n (line 0 end)
-        assert_eq!(caret_box(&para, 1, 1.0), Some(Rect { x: 1.0, y: 0.0, w: 1.0, h: 1.0 }));
-        // Byte 2: downstream affinity -> empty middle line 1 at x=0, y=1
-        assert_eq!(caret_box(&para, 2, 1.0), Some(Rect { x: 0.0, y: 1.0, w: 1.0, h: 1.0 }));
-        // Byte 3: downstream affinity -> line 2 at x=0, y=2
-        assert_eq!(caret_box(&para, 3, 1.0), Some(Rect { x: 0.0, y: 2.0, w: 1.0, h: 1.0 }));
-        // Selecting across empty middle line skips the zero-width middle line
-        assert_eq!(
-            selection_rects(&para, 0, 4),
-            vec![
-                Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
-                Rect { x: 0.0, y: 2.0, w: 1.0, h: 1.0 },
-            ]
-        );
-
-        // Same paragraph & wrap checks in Pixels at scales 1.0 and 1.5
+    fn caret_geometry_pixels() {
+        // Paragraph breaks, soft wraps, empty middle lines at scales 1.0 and 1.5
         for scale in [1.0_f32, 1.5] {
-            let cw = caret_width(Metrics::Pixels, scale);
+            let cw = caret_width(scale);
             let px_para = layout_pixels("a\n\nb", true, None, 40.0);
             assert_eq!(caret_box(&px_para, 1, cw), Some(Rect { x: 8.0, y: 0.0, w: cw, h: 16.0 }));
             assert_eq!(caret_box(&px_para, 2, cw), Some(Rect { x: 0.0, y: 16.0, w: cw, h: 16.0 }));
@@ -437,42 +365,12 @@ mod tests {
 
         // Empty lines and max_lines=1 fallback
         assert_eq!(caret_box(&[], 0, 1.0), None);
-        let single_cap = layout_cells("a\nb", false, Some(1), 80.0);
-        assert_eq!(caret_box(&single_cap, 3, 1.0), Some(Rect { x: 1.0, y: 0.0, w: 1.0, h: 1.0 }));
+        let single_cap = layout_pixels("a\nb", false, Some(1), 640.0);
+        assert_eq!(caret_box(&single_cap, 3, 1.0), Some(Rect { x: 8.0, y: 0.0, w: 1.0, h: 16.0 }));
     }
 
     #[test]
-    fn offset_at_round_trip_cells_and_pixels() {
-        // f02 ("username"), f04 ("8080"), f12 samples (cjk, combining, emoji-zwj, long-wrap, bidi)
-        let f12_cjk = "\u{65e5}\u{672c}\u{8a9e}\u{30c6}\u{30b9}\u{30c8} \u{4f60}\u{597d}\u{4e16}\u{754c}";
-        let f12_comb = "e\u{301} a\u{308} n\u{303} o\u{302}\u{323} z\u{35b}\u{34f}\u{300}";
-        let f12_zwj = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466} \u{1f468}\u{1f3fd}\u{200d}\u{1f4bb}";
-        let cell_samples = [
-            ("username", false, 80.0),
-            ("8080", false, 80.0),
-            (f12_cjk, true, 8.0),
-            (f12_comb, true, 6.0),
-            (f12_zwj, true, 5.0),
-            ("a\n\nbcdef\nxy", true, 4.0),
-            ("a\tb\tc", false, 80.0),
-        ];
-        for (text, wrap, width) in cell_samples {
-            let lines = layout_cells(text, wrap, None, width);
-            // Collect non-collapsed boundary bytes: unique x per line (skipping hanging/post-terminator ties)
-            let mut seen_pos = HashSet::new();
-            for (li, _line) in lines.iter().enumerate() {
-                for stop in usable_stops(&lines, li) {
-                    let key = (li, stop.x.to_bits());
-                    if seen_pos.insert(key) {
-                        let b = stop.byte as usize;
-                        let rect = caret_box(&lines, b, 1.0).expect("caret box");
-                        let centre = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-                        assert_eq!(offset_at(&lines, centre), b, "Cells round-trip failed on {text:?} width={width} byte={b}");
-                    }
-                }
-            }
-        }
-
+    fn offset_at_round_trip_pixels() {
         let px_samples = [
             ("username", false, 200.0),
             ("8080", false, 200.0),
@@ -480,7 +378,7 @@ mod tests {
             ("a\n\nbcdef\nxy", true, 32.0),
         ];
         for scale in [1.0_f32, 1.5] {
-            let cw = caret_width(Metrics::Pixels, scale);
+            let cw = caret_width(scale);
             for (text, wrap, width) in px_samples {
                 let lines = layout_pixels(text, wrap, None, width);
                 let mut seen_pos = HashSet::new();
@@ -498,18 +396,18 @@ mod tests {
             }
         }
 
-        let two = layout_cells("abcde\nfghij", true, None, 10.0);
-        assert_eq!(offset_at(&two, (2.5, -5.0)), 2);
-        assert_eq!(offset_at(&two, (2.5, 999.0)), 8);
-        assert_eq!(offset_at(&two, (2.5, 1.0)), 8);
-        assert_eq!(offset_at(&two, (2.5, f32::NAN)), 2);
-        assert_eq!(offset_at(&two, (2.5, f32::INFINITY)), 2);
-        assert_eq!(offset_at(&two, (2.5, f32::NEG_INFINITY)), 2);
+        let two = layout_pixels("abcde\nfghij", true, None, 80.0);
+        assert_eq!(offset_at(&two, (16.0, -5.0)), 2);
+        assert_eq!(offset_at(&two, (16.0, 999.0)), 8);
+        assert_eq!(offset_at(&two, (16.0, 16.0)), 8);
+        assert_eq!(offset_at(&two, (16.0, f32::NAN)), 2);
+        assert_eq!(offset_at(&two, (16.0, f32::INFINITY)), 2);
+        assert_eq!(offset_at(&two, (16.0, f32::NEG_INFINITY)), 2);
     }
 
     #[test]
     fn line_edge_and_step_line_preserve_paragraph_and_empty_lines() {
-        let lines = layout_cells("abcde\n\nfghij", true, None, 10.0);
+        let lines = layout_pixels("abcde\n\nfghij", true, None, 80.0);
         // Line 0: "abcde\n" (0..6), Line 1: "\n" (6..7), Line 2: "fghij" (7..12)
         // End on line 0 stays at 5 (before \n), never jumps to 6
         assert_eq!(line_edge(&lines, 0, Dir::Forward), 5);
@@ -517,35 +415,35 @@ mod tests {
         // Empty middle line 1: Home and End stay at 6, never jump to 7
         assert_eq!(line_edge(&lines, 6, Dir::Backward), 6);
         assert_eq!(line_edge(&lines, 6, Dir::Forward), 6);
-        // Step down from col 4 on line 0 -> lands on empty line 1 (6), then down to line 2 col 4 (11) using goal_x=4.0
-        let b1 = step_line(&lines, 4, 1, 4.0);
+        // Step down from col 4 (x=32) on line 0 -> lands on empty line 1 (6), then down to line 2 col 4 (11) using goal_x=32.0
+        let b1 = step_line(&lines, 4, 1, 32.0);
         assert_eq!(b1, 6);
-        let b2 = step_line(&lines, b1, 1, 4.0);
+        let b2 = step_line(&lines, b1, 1, 32.0);
         assert_eq!(b2, 11);
-        // Step up back across empty line 1 -> line 0 col 4 (5? wait col 4 is byte 4)
-        let u1 = step_line(&lines, b2, -1, 4.0);
+        // Step up back across empty line 1 -> line 0 col 4
+        let u1 = step_line(&lines, b2, -1, 32.0);
         assert_eq!(u1, 6);
-        let u2 = step_line(&lines, u1, -1, 4.0);
+        let u2 = step_line(&lines, u1, -1, 32.0);
         assert_eq!(u2, 4);
     }
 
     #[test]
     fn reveal_and_shrink_clamping() {
-        // 10-cell content box; caret at cell 10 (width 1) forces view.x = 1.0
-        let lines = layout_cells("0123456789", false, None, 10.0);
+        // 80px content box (10 chars * 8px); caret at x=80 (width 1) forces view.x = 1.0
+        let lines = layout_pixels("0123456789", false, None, 80.0);
         let cbox = caret_box(&lines, 10, 1.0).unwrap();
-        let v1 = reveal((0.0, 0.0), cbox, (10.0, 1.0));
-        let max1 = max_view(&lines, (10.0, 1.0), 1.0);
+        let v1 = reveal((0.0, 0.0), cbox, (80.0, 16.0));
+        let max1 = max_view(&lines, (80.0, 16.0), 1.0);
         assert_eq!(v1, (1.0, 0.0));
         assert_eq!(max1, (1.0, 0.0));
 
         // Deleting one char pulls dead air back to 0.0
-        let shrunk = layout_cells("012345678", false, None, 10.0);
-        let max2 = max_view(&shrunk, (10.0, 1.0), 1.0);
+        let shrunk = layout_pixels("012345678", false, None, 80.0);
+        let max2 = max_view(&shrunk, (80.0, 16.0), 1.0);
         assert_eq!(max2, (0.0, 0.0));
         assert_eq!((v1.0.clamp(0.0, max2.0), v1.1.clamp(0.0, max2.1)), (0.0, 0.0));
-        assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 1.0)), (0.0, 0.0));
-        assert_eq!(reveal((3.0, 4.0), Rect { x: 4.0, y: 4.0, w: 1.0, h: 1.0 }, (10.0, f32::NAN)), (3.0, 0.0));
+        assert_eq!(reveal((3.0, 4.0), cbox, (0.0, 16.0)), (0.0, 0.0));
+        assert_eq!(reveal((3.0, 4.0), Rect { x: 4.0, y: 4.0, w: 1.0, h: 16.0 }, (80.0, f32::NAN)), (3.0, 0.0));
         // When 0 < room < len, lo > hi and reveal clamps cleanly without panicking
         assert_eq!(reveal((0.0, 0.0), Rect { x: 2.0, y: 3.0, w: 1.0, h: 2.0 }, (0.5, 1.0)), (2.0, 3.0));
     }

@@ -7,11 +7,10 @@ use support::*;
 use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, layout};
+use thing_core::layout::{LayoutFrame, Rect, layout};
 use thing_core::port::{Address, Ledger};
 use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
-use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
@@ -20,21 +19,9 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
 
-const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+const MODES: [f32; 2] = [1.0, 1.5];
 
-fn viewport(metrics: Metrics) -> (f32, f32) {
-    match metrics {
-        Metrics::Pixels => (800.0, 600.0),
-        Metrics::Cells => (80.0, 24.0),
-    }
-}
-
-fn measure(metrics: Metrics) -> Box<dyn Measure> {
-    match metrics {
-        Metrics::Pixels => Box::new(FixedMeasure::pixels()),
-        Metrics::Cells => Box::new(CellMeasure),
-    }
-}
+const VIEWPORT: (f32, f32) = (800.0, 600.0);
 
 fn mods() -> Modifiers {
     Modifiers::default()
@@ -100,7 +87,6 @@ fn drawn_texts(output: &FrameOutput) -> Vec<String> {
         .iter()
         .filter_map(|cmd| match cmd {
             RenderOp::Text { run, .. } => Some(match run {
-                thing_core::render::TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
                 thing_core::render::TextRunRef::Glyphs { glyphs, .. } => output
                     .ir
                     .glyphs(*glyphs)
@@ -118,24 +104,23 @@ struct Host {
     core: Core,
     state: MemState,
     ids: SeqIds,
-    metrics: Metrics,
     scale: f32,
     now: i64,
 }
 
 impl Host {
-    fn new(mut state: MemState, doc: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Self {
+    fn new(mut state: MemState, doc: &SurfaceDocument, scale: f32) -> Self {
         state.put(&doc.provider_id, doc);
-        let mut core = Core::new(Config::new(metrics, "renderer.test"), measure(metrics));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
         core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
-        let mut host = Self { core, state, ids: SeqIds::new(), metrics, scale, now: 0 };
+        let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
     }
 
     fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
         self.now += 1;
-        let input = FrameInput { now: Timestamp(self.now), viewport: viewport(self.metrics), scale: self.scale, events };
+        let input = FrameInput { now: Timestamp(self.now), viewport: VIEWPORT, scale: self.scale, events };
         self.core.frame(input, Ports { state: &mut self.state, ids: &mut self.ids })
     }
 
@@ -146,7 +131,7 @@ impl Host {
     }
 }
 
-fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Vec<Placed> {
+fn placement(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Vec<Placed> {
     state.put(&document.provider_id, document);
     let limits = Limits::default();
     let resolved = resolve(document, &state, &limits).tree.expect("resolves");
@@ -154,10 +139,10 @@ fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): 
     let mut binder = Binder::new(limits);
     binder.bind(resolved, &mut state, &mut ledger);
     let tree = binder.tree(&document.record_key()).expect("bound");
-    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, measure(metrics).as_mut()).expect("lays out");
+    let laid = layout(tree, &LayoutFrame { viewport: VIEWPORT, scale }, &mut FixedMeasure::pixels()).expect("lays out");
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
-    render(tree, &laid, &input, measure(metrics).as_mut()).placed
+    let input = RenderInput { scale, viewport: VIEWPORT, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    render(tree, &laid, &input, &mut FixedMeasure::pixels()).placed
 }
 
 fn rect_of(placed: &[Placed], id: &str) -> Rect {
@@ -579,13 +564,10 @@ fn compose_guard_and_view_parity() {
     assert_eq!(drawn_texts(&host.frame(vec![key_mod(Key::Char('z'), ctrl())])), vec!["か".to_string()]);
     assert_eq!(drawn_texts(&host.frame(vec![key_mod(Key::Char('z'), ctrl())])), vec!["ab".to_string()]);
 
-    // 2. Ctrl+Z and Ctrl+X shrinking overflowing text pull back Edit.view and update FrameOutput.ime across Pixels (1.0/1.5) and Cells (CellMeasure),
+    // 2. Ctrl+Z and Ctrl+X shrinking overflowing text pull back Edit.view and update FrameOutput.ime across scales (1.0/1.5),
     //    and scrolling while typing does NOT break the active typing coalescing run!
     for mode in MODES {
-        let vp = match mode.0 {
-            Metrics::Pixels => (120.0, 200.0),
-            Metrics::Cells => (16.0, 10.0),
-        };
+        let vp = (120.0, 200.0);
         let overflow_doc = single_input_doc("field", "", false, InputKind::Text);
         let mut h = Host::new(MemState::new(), &overflow_doc, mode);
         h.frame_vp(vp, vec![key(Key::Tab)]);

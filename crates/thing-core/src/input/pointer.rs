@@ -21,7 +21,7 @@ use crate::command::{
     sanitize_surface_coords,
 };
 use crate::diagnostic::{Code, Diagnostic};
-use crate::layout::{LaidNode, LaidTree, Measure, Metrics, Rect};
+use crate::layout::{LaidNode, LaidTree, Measure, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
 use crate::render::{FocusView, Rendered, ScrollOffsets, clamp, device_scale};
 use crate::time::Timestamp;
@@ -69,18 +69,17 @@ pub(crate) struct Seen<'a> {
     pub(crate) rendered: &'a Rendered,
     pub(crate) laid: &'a LaidTree,
     pub(crate) tree: &'a BoundTree,
-    pub(crate) metrics: Metrics,
-    /// Device px per logical px (Pixels), which turns a wheel's logical units into the device px
+    /// Device px per logical px, which turns a wheel's logical units into the device px
     /// scroll offsets are held in.
     pub(crate) scale: f32,
-    /// The theme's body text size in logical px: what one wheel line is in Pixels. A guess, unmeasured.
+    /// The theme's body text size in logical px: what one wheel line is. A guess, unmeasured.
     pub(crate) line: f32,
 }
 
 impl Seen<'_> {
     /// Device px per logical px, which is what a pointer is multiplied by to land on laid pixels.
     pub(super) fn k(&self) -> f32 {
-        device_scale(self.metrics, self.scale)
+        device_scale(self.scale)
     }
 }
 
@@ -844,16 +843,12 @@ pub(super) enum ScrollMove {
     End,
 }
 
-pub(super) fn line_px_for(metrics: Metrics, k: f32, body_line: f32) -> f32 {
-    let line = match metrics {
-        Metrics::Cells => 1.0,
-        Metrics::Pixels => body_line,
-    };
-    line * k
+pub(super) fn line_px_for(k: f32, body_line: f32) -> f32 {
+    body_line * k
 }
 
 pub(super) fn line_px(seen: &Seen<'_>) -> f32 {
-    line_px_for(seen.metrics, seen.k(), seen.line)
+    line_px_for(seen.k(), seen.line)
 }
 
 fn next_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &ScrollOffsets) -> Option<(f32, f32)> {
@@ -901,7 +896,6 @@ pub(super) fn can_scroll_axis(
     delta_x: f64,
     delta_y: f64,
     unit: thing_contract::WheelUnit,
-    metrics: Metrics,
     k: f32,
     line: f32,
 ) -> bool {
@@ -913,7 +907,7 @@ pub(super) fn can_scroll_axis(
     }
     let per = match unit {
         thing_contract::WheelUnit::Units => k,
-        thing_contract::WheelUnit::Lines => line_px_for(metrics, k, line),
+        thing_contract::WheelUnit::Lines => line_px_for(k, line),
     };
     next_scroll_axis(node, 0, ScrollMove::Delta(delta_x as f32 * per), scroll).is_some()
         || next_scroll_axis(node, 1, ScrollMove::Delta(delta_y as f32 * per), scroll).is_some()

@@ -108,10 +108,7 @@ impl Painter<'_> {
         }
         let frame = Frame { rect, x, y };
         let color = self.named(&n.common.id, "thing.plot.mark");
-        let width = match self.input.metrics {
-            crate::layout::Metrics::Cells => 1.0,
-            crate::layout::Metrics::Pixels => 2.0,
-        };
+        let width = 2.0;
         let base = frame.value(0.0f64.clamp(y.0, y.1));
         if !(base as f32).is_finite() {
             self.dropped(n);

@@ -2090,13 +2090,9 @@ mod tests {
 
         let glyphs_out = m.glyphs(&req_heavy, 1000.0);
         assert_eq!(glyphs_out, lay_heavy.lines);
-        match &glyphs_out[0].run {
-            Run::Glyphs { font, glyphs, .. } => {
-                assert_eq!(*font, fid);
-                assert_eq!(glyphs.len(), 6);
-            }
-            other => panic!("expected Run::Glyphs, got {other:?}"),
-        }
+        let Run::Glyphs { font, glyphs, .. } = &glyphs_out[0].run;
+        assert_eq!(*font, fid);
+        assert_eq!(glyphs.len(), 6);
     }
 
     #[test]
@@ -2125,14 +2121,10 @@ mod tests {
 
         let lay_on = m.text(&req_on, 200.0);
         let lay_off = m.text(&req_off, 200.0);
-        let count_on = match &lay_on.lines[0].run {
-            Run::Glyphs { glyphs, .. } => glyphs.len(),
-            _ => panic!("expected glyphs"),
-        };
-        let count_off = match &lay_off.lines[0].run {
-            Run::Glyphs { glyphs, .. } => glyphs.len(),
-            _ => panic!("expected glyphs"),
-        };
+        let Run::Glyphs { glyphs: g_on, .. } = &lay_on.lines[0].run;
+        let Run::Glyphs { glyphs: g_off, .. } = &lay_off.lines[0].run;
+        let count_on = g_on.len();
+        let count_off = g_off.len();
         assert_eq!(count_on, 1, "liga=1 should merge 'fi' into 1 ligature glyph");
         assert_eq!(count_off, 2, "liga=0 should emit 2 separate glyphs for 'fi'");
     }

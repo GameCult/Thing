@@ -16,7 +16,6 @@ use thing_contract::{
     RecordPayload, SchemaId, TextSource, Version, wire,
 };
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::Metrics;
 use thing_core::port::{Address, Record};
 use thing_core::render::{PathOp, RenderOp, TextRunRef, balanced, validate};
 use thing_core::time::Timestamp;
@@ -575,10 +574,6 @@ fn assert_zero_text_overlap(
                         let w = gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
                         (w, size)
                     }
-                    TextRunRef::Cells { text, .. } => {
-                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
-                        (ct.chars().count() as f32 * 8.0, 12.0)
-                    }
                 };
                 let mut x0 = origin.0;
                 let mut x1 = origin.0 + width.max(4.0);
@@ -755,7 +750,7 @@ fn run_hbgpu_frame(
     Vec<(f32, f32, f32, f32)>,
 ) {
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.hbgpu"),
+        Config::new("renderer.e2e.hbgpu"),
         Box::new(new_hb_measure()),
     );
     let mut store = RecordStore::new();
@@ -778,7 +773,6 @@ fn run_hbgpu_frame(
         &thing_core::layout::LayoutFrame {
             viewport,
             scale: 1.0,
-            metrics: Metrics::Pixels,
         },
         &mut layout_measure,
     )
@@ -853,7 +847,7 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
 
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e"),
+        Config::new("renderer.e2e"),
         Box::new(FixedMeasure::pixels()),
     );
     let mut ids = SeqIds::new();
@@ -915,7 +909,7 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
 
     // Narrow viewport (640x700) activates vertical scroll cleanly with flush right-edge overlay thumb.
     let mut narrow_core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.narrow"),
+        Config::new("renderer.e2e.narrow"),
         Box::new(new_hb_measure()),
     );
     let mut narrow_store = RecordStore::new();
@@ -941,7 +935,6 @@ fn e2e_wire_ws_responsive_5col_and_hide_show() {
         &thing_core::layout::LayoutFrame {
             viewport: (640.0, 700.0),
             scale: 1.0,
-            metrics: Metrics::Pixels,
         },
         &mut narrow_layout_measure,
     )
@@ -1564,7 +1557,7 @@ fn e2e_hbgpu_hide_two_widgets_header_single_line_1280x760() {
     let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.hide2"),
+        Config::new("renderer.e2e.hide2"),
         Box::new(FixedMeasure::pixels()),
     );
     for bytes in provider.snapshot_frames().unwrap() {
@@ -1690,10 +1683,6 @@ fn collect_text_run_extents(out: &thing_core::FrameOutput) -> Vec<(f32, f32, f32
                         } else {
                             gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5
                         }
-                    }
-                    TextRunRef::Cells { text, .. } => {
-                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
-                        ct.chars().count() as f32 * 8.0
                     }
                 };
                 let active_clip_x1 = clip_stack.last().map(|c| c.x + c.w);
@@ -1913,7 +1902,7 @@ fn e2e_hbgpu_forge_filtered_and_raw_toggle_single_line_zero_overlap() {
     let mut provider = DashboardProvider::new(demo.next_source(1_735_416_000)).unwrap();
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.forge_filter"),
+        Config::new("renderer.e2e.forge_filter"),
         Box::new(new_hb_measure()),
     );
     for bytes in provider.snapshot_frames().unwrap() {
@@ -1992,7 +1981,7 @@ fn assert_overlay_frame_clean(
     thing_core::layout::Rect,
 ) {
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.overlay"),
+        Config::new("renderer.e2e.overlay"),
         Box::new(new_hb_measure()),
     );
     let mut store = RecordStore::new();
@@ -2014,7 +2003,6 @@ fn assert_overlay_frame_clean(
         &thing_core::layout::LayoutFrame {
             viewport: vp,
             scale: 1.0,
-            metrics: Metrics::Pixels,
         },
         &mut layout_measure,
     )
@@ -2101,10 +2089,6 @@ fn assert_overlay_frame_clean(
                         }
                         let w = gs.iter().map(|g| g.x).fold(0.0_f32, f32::max) + size * 0.5;
                         (w, size)
-                    }
-                    TextRunRef::Cells { text, .. } => {
-                        let ct = out.ir.cell_text(text).map(|c| c.as_str()).unwrap_or("");
-                        (ct.chars().count() as f32 * 8.0, 12.0)
                     }
                 };
                 let mut x0 = origin.0;
@@ -2197,7 +2181,7 @@ fn e2e_hbgpu_inspector_overlay_all_tabs_zero_clip_and_escape() {
     let mut provider = DashboardProvider::new(demo.next_source(1_798_601_646)).unwrap();
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.inspector"),
+        Config::new("renderer.e2e.inspector"),
         Box::new(new_hb_measure()),
     );
     for bytes in provider.snapshot_frames().unwrap() {
@@ -2445,7 +2429,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
 
     let mut store = RecordStore::new();
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.widgets"),
+        Config::new("renderer.e2e.widgets"),
         Box::new(new_hb_measure()),
     );
     let mut ids = SeqIds::new();
@@ -2478,7 +2462,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
             f32::from(desc.span.rows) * 219.0,
         );
         let mut card_core = Core::new(
-            Config::new(Metrics::Pixels, "renderer.e2e.widget_card"),
+            Config::new("renderer.e2e.widget_card"),
             Box::new(new_hb_measure()),
         );
         card_core.show(
@@ -2594,7 +2578,7 @@ fn e2e_hbgpu_widget_mode_all_cards_and_inspector_modal() {
 
     // Mount the promoted inspector surface directly (NO Node::Overlay) and compile through HBGPU.
     let mut insp_core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.e2e.widget_inspector"),
+        Config::new("renderer.e2e.widget_inspector"),
         Box::new(new_hb_measure()),
     );
     insp_core.show(

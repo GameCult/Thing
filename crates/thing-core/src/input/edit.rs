@@ -8,7 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::caret;
 use super::drafts::{Compose, Drafts, Edit, RunKind, Snapshot, current};
 use crate::bind::{Bound, BoundTree, Field};
-use crate::layout::{Measure, Metrics, Rect, TextRequest};
+use crate::layout::{Measure, Rect, TextRequest};
 use crate::render::{FocusView, Rendered};
 
 /// Maximum UTF-8 bytes mirrored on each side of the active span in [`ImeWindow`].
@@ -665,12 +665,11 @@ pub(crate) fn reconcile_views(
     rendered: &Rendered,
     drafts: &mut Drafts,
     focus: Option<FocusView<'_>>,
-    metrics: Metrics,
     scale: f32,
     measure: &mut dyn Measure,
 ) -> (bool, Option<ImeRequest>) {
     let surface = tree.resolved().document().record_key();
-    let caret_w = caret::caret_width(metrics, scale);
+    let caret_w = caret::caret_width(scale);
     let mut changed = false;
     let mut ime = None;
     for placed in &rendered.placed {

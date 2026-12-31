@@ -20,7 +20,7 @@ use thing_contract::{CommandResult, DatabaseEntry, ProviderId, RecordKey, Schema
 use thing_core::command::{Confirming, HostEffect};
 use thing_core::diagnostic::Diagnostic;
 use thing_core::input::{CursorShape, HostHints, ImeRequest, InputEvent, Modifiers, PointerButton};
-use thing_core::layout::{Constraint, FontId, Leaf, Measure, Metrics, Rect, TextLayout, TextRequest};
+use thing_core::layout::{Constraint, FontId, Leaf, Measure, Rect, TextLayout, TextRequest};
 use thing_core::port::{Address, Change, IdSource, Lookup, Record, StatePort};
 use thing_core::render::{CornerRadii, RenderIr, RenderOp};
 use thing_core::theme::Theme;
@@ -330,7 +330,7 @@ impl CardSlot {
         theme: &Theme,
         window_focused: bool,
     ) -> Self {
-        let mut config = Config::new(Metrics::Pixels, client);
+        let mut config = Config::new(client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }

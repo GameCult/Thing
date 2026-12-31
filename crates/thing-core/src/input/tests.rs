@@ -17,7 +17,7 @@ use super::{Drafts, Input, InputEvent, Modifiers, PointerButton, WheelUnit};
 use crate::bind::{Binder, BoundTree, Instance};
 use crate::command::Commands;
 use crate::diagnostic::{Code, Diagnostic};
-use crate::layout::{Constraint, LaidTree, LayoutFrame, Leaf, Measure, Metrics, Rect, TextLayout, TextRequest, layout};
+use crate::layout::{Constraint, LaidTree, LayoutFrame, Leaf, Measure, Rect, TextLayout, TextRequest, layout};
 use crate::port::{Address, Change, Entry, IdSource, Interest, Ledger, Lookup, Prefix, Record, StatePort, StateValue, SubscriptionId};
 use crate::render::{RenderInput, Rendered, ScrollOffsets, Session, render};
 use crate::resolve::{Limits, resolve};
@@ -92,18 +92,15 @@ impl IdSource for Counter {
 }
 
 /// Fixed control sizes and no text: these documents hold boxes and controls only.
-struct Boxes {
-    cells: bool,
-}
+struct Boxes;
 
 impl Measure for Boxes {
     fn measure(&mut self, leaf: &Leaf, _: Constraint) -> (f32, f32) {
-        let control = |w: f32, h: f32| if self.cells { (w / 8.0, 1.0) } else { (w, h) };
         match leaf {
-            Leaf::TextInput { multiline, .. } => control(200.0, if *multiline { 72.0 } else { 24.0 }),
-            Leaf::Toggle { .. } => control(40.0, 20.0),
-            Leaf::Slider { .. } => control(160.0, 20.0),
-            Leaf::Select { .. } => control(160.0, 24.0),
+            Leaf::TextInput { multiline, .. } => (200.0, if *multiline { 72.0 } else { 24.0 }),
+            Leaf::Toggle { .. } => (40.0, 20.0),
+            Leaf::Slider { .. } => (160.0, 20.0),
+            Leaf::Select { .. } => (160.0, 24.0),
             Leaf::Text { .. } | Leaf::Image { .. } => (0.0, 0.0),
         }
     }
@@ -113,19 +110,10 @@ impl Measure for Boxes {
     }
 }
 
-/// Pixels at two scales, and Cells: the modes the pointer must agree with the laid geometry in.
-const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+/// Scales the pointer must agree with the laid geometry at.
+const MODES: [f32; 2] = [1.0, 1.5];
 
-fn viewport(metrics: Metrics) -> (f32, f32) {
-    match metrics {
-        Metrics::Pixels => (400.0, 320.0),
-        Metrics::Cells => (50.0, 20.0),
-    }
-}
-
-fn measure(metrics: Metrics) -> Boxes {
-    Boxes { cells: metrics == Metrics::Cells }
-}
+const VIEWPORT: (f32, f32) = (400.0, 320.0);
 
 fn row_id(item: &str, node: &str) -> NodeId {
     NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
@@ -146,7 +134,6 @@ struct Rig {
     tree: BoundTree,
     laid: LaidTree,
     rendered: Rendered,
-    metrics: Metrics,
     scale: f32,
     surface: String,
     state: Port,
@@ -160,7 +147,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(mut state: Port, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Self {
+    fn new(mut state: Port, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
         let limits = Limits::default();
         let resolved = resolve(document, &state, &limits).tree.expect("resolves");
@@ -172,7 +159,6 @@ impl Rig {
             laid: LaidTree { nodes: vec![], diagnostics: vec![] },
             rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![] },
             tree,
-            metrics,
             scale,
             surface: document.record_key(),
             state,
@@ -189,24 +175,23 @@ impl Rig {
     }
 
     fn frame(&self) -> LayoutFrame {
-        LayoutFrame { viewport: viewport(self.metrics), scale: self.scale, metrics: self.metrics }
+        LayoutFrame { viewport: VIEWPORT, scale: self.scale }
     }
 
     /// The frame the user sees: layout, then render over the scroll offsets, drafts and node states.
     fn draw(&mut self) {
-        self.laid = layout(&self.tree, &self.frame(), &mut measure(self.metrics)).expect("lays out");
+        self.laid = layout(&self.tree, &self.frame(), &mut Boxes).expect("lays out");
         self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
         let states = self.commands.view(&self.surface);
         let theme = Theme::std();
         let input = RenderInput {
             scale: self.scale,
-            metrics: self.metrics,
-            viewport: viewport(self.metrics),
+            viewport: VIEWPORT,
             scroll: &self.scroll,
             theme: &theme,
             session: Session::new(&self.drafts, &states).with_focus(self.input.focus_view()),
         };
-        self.rendered = render(&self.tree, &self.laid, &input, &mut measure(self.metrics));
+        self.rendered = render(&self.tree, &self.laid, &input, &mut Boxes);
     }
 
     fn rect(&self, id: &str) -> Rect {
@@ -215,8 +200,8 @@ impl Rig {
 
     fn send(&mut self, event: InputEvent) -> Vec<Diagnostic> {
         let theme = Theme::std();
-        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, metrics: self.metrics, scale: self.scale, line: theme.text["body"].size };
-        let mut text_measure = measure(self.metrics);
+        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, scale: self.scale, line: theme.text["body"].size };
+        let mut text_measure = Boxes;
         let mut clipboard = None;
         let mut owners = Owners {
             commands: &mut self.commands,
@@ -289,10 +274,7 @@ fn index_of(rig: &Rig) -> std::collections::HashMap<&NodeId, &Node> {
 
 /// Device px per logical px, as input holds it.
 fn device_k(rig: &Rig) -> f32 {
-    match rig.metrics {
-        Metrics::Pixels => rig.scale,
-        Metrics::Cells => 1.0,
-    }
+    rig.scale
 }
 
 /// The node, or the modal whose scrim it is, that a point reaches.
@@ -429,7 +411,7 @@ fn seam_surface() -> SurfaceDocument {
 #[test]
 fn the_first_device_pixel_past_a_nodes_right_or_bottom_edge_is_not_the_node_at_every_scale() {
     let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-    for mode in scales.map(|scale| (Metrics::Pixels, scale)) {
+    for mode in scales {
         let rig = Rig::new(Port::new(), &seam_surface(), mode);
         let k = device_k(&rig);
         let mut leaves = 0;
@@ -517,11 +499,8 @@ fn a_modal_confirms_inside_the_dialog_and_dismisses_outside_it_and_never_reaches
         rig.click((dialog.x + dialog.w - 0.5, dialog.y + dialog.h - 0.5));
         assert_eq!(rig.minted(), vec![], "{mode:?}");
         // The scrim is the whole viewport: a corner far from everything dismisses.
-        let (w, h) = viewport(mode.0);
-        let far = match mode.0 {
-            Metrics::Pixels => (w - 1.0, h - 1.0),
-            Metrics::Cells => (w - 0.5, h - 0.5),
-        };
+        let (w, h) = VIEWPORT;
+        let far = (w - 1.0, h - 1.0);
         assert_eq!(hit_node(&rig, far).as_deref(), Some("modal"), "{mode:?}");
         // (The overlay that dismissed above still waits on its result, so it is silent: a fresh surface.)
         let mut fresh = Rig::new(Port::new(), &modal_surface(), mode);
@@ -557,8 +536,8 @@ fn a_click_hits_the_row_drawn_there_after_a_scroll_and_not_a_row_scrolled_out() 
         rig.click(inside(r0));
         let minted = rig.minted();
         assert_eq!((minted[0].source.as_str(), minted[0].items.clone()), ("row", vec!["item-0000".to_string()]), "{mode:?}");
-        // Scrolled by one row (offsets are device px in Pixels): row 1 is drawn where row 0 was.
-        let k = if mode.0 == Metrics::Pixels { mode.1 } else { 1.0 };
+        // Scrolled by one row (offsets are device px): row 1 is drawn where row 0 was.
+        let k = mode;
         rig.scroll.set(nid("pane"), (0.0, step * k));
         rig.draw();
         assert_eq!(rig.rect(second.as_str()).y, r0.y, "{mode:?}");
@@ -578,7 +557,7 @@ fn a_click_hits_the_row_drawn_there_after_a_scroll_and_not_a_row_scrolled_out() 
 fn a_wheel_moves_the_pane_and_clamps_at_the_end_then_goes_to_the_next_pane() {
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &nested_surface(), mode);
-        let k = if mode.0 == Metrics::Pixels { mode.1 } else { 1.0 };
+        let k = mode;
         let (inner, outer) = (rig.rect("inner"), rig.rect("outer"));
         let over = inside(inner);
         let (inner_max, _) = (rig.max_scroll("inner"), 0);
@@ -607,12 +586,9 @@ fn a_wheel_moves_the_pane_and_clamps_at_the_end_then_goes_to_the_next_pane() {
 }
 
 #[test]
-fn a_wheel_line_is_one_cell_in_cells_and_the_body_text_size_in_pixels() {
-    let mut cells = Rig::new(Port::new(), &nested_surface(), (Metrics::Cells, 1.0));
-    cells.send(wheel(inside(cells.rect("inner")), (0.0, 3.0), WheelUnit::Lines));
-    assert_eq!(cells.offset("inner"), Some((0.0, 3.0)));
+fn a_wheel_line_is_the_body_text_size() {
     for scale in [1.0, 1.5] {
-        let mut pixels = Rig::new(Port::new(), &nested_surface(), (Metrics::Pixels, scale));
+        let mut pixels = Rig::new(Port::new(), &nested_surface(), scale);
         pixels.send(wheel(inside(pixels.rect("inner")), (0.0, 2.0), WheelUnit::Lines));
         assert_eq!(pixels.offset("inner"), Some((0.0, 2.0 * 16.0 * scale)));
     }
@@ -958,7 +934,7 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
 
 #[test]
 fn a_wheel_that_is_not_a_number_or_runs_on_a_bad_scale_is_ignored_or_taken_at_one() {
-    let mut rig = Rig::new(Port::new(), &nested_surface(), (Metrics::Pixels, 1.5));
+    let mut rig = Rig::new(Port::new(), &nested_surface(), 1.5);
     let over = inside(rig.rect("inner"));
     // The scale the host gave is not usable: the offset is the wheel's units as they are.
     for bad in [0.0, f32::INFINITY, f32::NAN, -2.0] {
@@ -983,7 +959,7 @@ fn a_wheel_scrolls_the_horizontal_axis_by_its_own_delta() {
     let document = surface(column("root", None, Overflow::Visible, vec![pane]), vec![]);
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &document, mode);
-        let k = if mode.0 == Metrics::Pixels { mode.1 } else { 1.0 };
+        let k = mode;
         let over = inside(rig.rect("pane"));
         assert!(rig.max_scroll("pane").0 > 0.0 && rig.max_scroll("pane").1 > 0.0, "{mode:?}");
         rig.send(wheel(over, (8.0, 4.0), WheelUnit::Units));
@@ -1229,7 +1205,7 @@ fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismis
             b.tree(&rig.surface).unwrap().clone()
         };
         let with_scroll = base_tree.with_overlay(scroll_overlay, vec![]).unwrap();
-        let laid_scroll = layout(&with_scroll, &rig.frame(), &mut measure(rig.metrics)).unwrap();
+        let laid_scroll = layout(&with_scroll, &rig.frame(), &mut Boxes).unwrap();
         assert!(laid_scroll.nodes.iter().find(|n| n.id.as_str() == "pick/session/scroll").unwrap().max_scroll.unwrap().1 > 0.0, "{mode:?}");
         let mut scroll_focus = super::focus::Focus::default();
         scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default());
@@ -1340,8 +1316,8 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &document, mode);
         // Scroll scroller down partially so canvas shifts upward inside scroller while remaining visible.
-        let k = if mode.0 == Metrics::Pixels { mode.1 } else { 1.0 };
-        let scroll_step = if mode.0 == Metrics::Cells { 2.0 } else { 40.0 };
+        let k = mode;
+        let scroll_step = 40.0;
         let top_pt = inside(rig.rect("top-spacer"));
         rig.send(wheel(top_pt, (0.0, scroll_step), WheelUnit::Units));
         rig.draw();
@@ -1370,7 +1346,6 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
                 &rig.laid,
                 &rig.tree,
                 &rig.scroll,
-                mode.0,
                 k,
                 16.0,
                 click_at,
@@ -1408,7 +1383,6 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
                 &rig.laid,
                 &rig.tree,
                 &rig.scroll,
-                mode.0,
                 k,
                 16.0,
                 click_at,
@@ -1451,7 +1425,6 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
         &rig.laid,
         &rig.tree,
         &rig.scroll,
-        MODES[0].0,
         1.0,
         16.0,
         inner_pt,
@@ -1466,7 +1439,6 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
         &rig.laid,
         &rig.tree,
         &rig.scroll,
-        MODES[0].0,
         1.0,
         16.0,
         inner_pt,

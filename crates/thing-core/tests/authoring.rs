@@ -18,7 +18,7 @@ use thing_contract::{
 use thing_core::bind::Binder;
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
+use thing_core::layout::{LayoutFrame, Rect, layout};
 use thing_core::port::{Address, Ledger};
 use thing_core::render::{CornerRadii, FillPaint, RenderOp, TextRunRef};
 use thing_core::resolve::{Limits, resolve};
@@ -198,13 +198,26 @@ fn find_rect(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f
     let mut binder = Binder::new(limits);
     binder.bind(tree, state, &mut Ledger::new());
     let bound = binder.tree(&document.record_key()).expect("bound");
-    let frame = LayoutFrame { viewport, scale: 1.0, metrics: Metrics::Cells };
-    let laid = layout(bound, &frame, &mut FixedMeasure::cells()).expect("layout");
+    let frame = LayoutFrame { viewport, scale: 1.0 };
+    let laid = layout(bound, &frame, &mut FixedMeasure::pixels()).expect("layout");
     laid.nodes
         .iter()
         .find(|n| &n.id == node_id)
         .unwrap_or_else(|| panic!("node {} not found in laid tree", node_id.as_str()))
         .rect
+}
+
+fn rendered_text_strings(ir: &thing_core::render::RenderIr) -> Vec<String> {
+    ir.ops
+        .iter()
+        .filter_map(|cmd| match cmd {
+            RenderOp::Text { run: TextRunRef::Glyphs { glyphs, .. }, .. } => {
+                let s: String = ir.glyphs(*glyphs)?.iter().filter_map(|g| char::from_u32(g.id)).collect();
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn click_events(rect: Rect) -> Vec<InputEvent> {
@@ -283,7 +296,7 @@ fn theme_tokens_resolve_in_theme_std() {
         surf_bytes,
     );
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
     let out = core.frame(
@@ -374,8 +387,8 @@ fn e2e_core_frame_wire_roundtrip() {
         &wire::schema_members::<ShipProfile>(),
     );
 
-    let viewport = (120.0, 60.0);
-    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let viewport = (960.0, 960.0);
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
 
@@ -517,11 +530,7 @@ fn e2e_core_frame_wire_roundtrip() {
     );
     assert_eq!(f5.diagnostics, vec![]);
     // Verify title rendered updated state ("Enterprise"), confirming drafts cleared and new state bound
-    assert!(f5.ir.ops.iter().any(|cmd| matches!(
-        cmd,
-        RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. }
-            if f5.ir.cell_text(*text).is_some_and(|t| t.as_str() == "Enterprise")
-    )));
+    assert!(rendered_text_strings(&f5.ir).iter().any(|t| t == "Enterprise"));
 
     // Now test Mark::Denied: type "-5" into limit_node and press Save!
     let mut ev_bad = click_events(limit_rect);
@@ -869,22 +878,15 @@ fn e2e_cultcache_attr_order_and_inspect_readonly_reject_edits() {
     );
     // Intentionally leave `missing_ro_doc` ("missing") absent from MemState.
 
-    let viewport = (120.0, 60.0);
-    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let viewport = (960.0, 960.0);
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
 
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
-    let rendered_texts: Vec<&str> = f0
-        .ir
-        .ops
-        .iter()
-        .filter_map(|c| match c {
-            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
-            _ => None,
-        })
-        .collect();
+    let rendered_texts = rendered_text_strings(&f0.ir);
+    let rendered_texts: Vec<&str> = rendered_texts.iter().map(String::as_str).collect();
     assert!(rendered_texts.contains(&"Alpha"));
     assert!(rendered_texts.contains(&"SlotLabel"));
     assert!(rendered_texts.contains(&"1.50"), "expected default float 1.50, got {rendered_texts:?}");
@@ -989,21 +991,14 @@ fn e2e_unedited_float_capture_and_reply_effects() {
         &wire::schema_members::<SchemaFirstDoc>(),
     );
 
-    let viewport = (120.0, 60.0);
-    let mut core = Core::new(Config::new(Metrics::Cells, "renderer.e2e"), Box::new(FixedMeasure::cells()));
+    let viewport = (960.0, 960.0);
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
     let f0 = core.frame(FrameInput { now: Timestamp(10), viewport, scale: 1.0, events: vec![] }, Ports { state: &mut mem, ids: &mut ids });
     assert_eq!(f0.diagnostics, vec![]);
-    let rendered_texts: Vec<&str> = f0
-        .ir
-        .ops
-        .iter()
-        .filter_map(|c| match c {
-            RenderOp::Text { run: TextRunRef::Cells { text, .. }, .. } => f0.ir.cell_text(*text).map(|t| t.as_str()),
-            _ => None,
-        })
-        .collect();
+    let rendered_texts = rendered_text_strings(&f0.ir);
+    let rendered_texts: Vec<&str> = rendered_texts.iter().map(String::as_str).collect();
     assert_eq!(
         rendered_texts.iter().filter(|&&t| t == "1.50").count(),
         2,
@@ -1120,7 +1115,7 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
     let mut binder = Binder::new(limits);
     binder.bind(tree, &mut mem, &mut Ledger::new());
     let bound = binder.tree(&surface.document().record_key()).expect("bound");
-    let layout_frame = LayoutFrame { viewport: (400.0, 200.0), scale: 1.0, metrics: Metrics::Pixels };
+    let layout_frame = LayoutFrame { viewport: (400.0, 200.0), scale: 1.0 };
     let mut measure = FixedMeasure::pixels();
     let laid = layout(bound, &layout_frame, &mut measure).expect("layout");
     assert_eq!(laid.diagnostics, vec![]);
@@ -1147,19 +1142,7 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
     assert!((left_gap - right_gap).abs() <= 1.0, "horizontal centering: left={left_gap}, right={right_gap}");
     assert!((top_gap - bottom_gap).abs() <= 1.0, "vertical centering: top={top_gap}, bottom={bottom_gap}");
 
-    // Metrics::Cells button has zero extra pixel-padding bloat (1-cell border shell: 2 cells across, 2 rows down).
-    let cells_frame = LayoutFrame { viewport: (80.0, 25.0), scale: 1.0, metrics: Metrics::Cells };
-    let mut cells_measure = FixedMeasure::cells();
-    let laid_cells = layout(bound, &cells_frame, &mut cells_measure).expect("cells layout");
-    let cells_btn = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("btn_Hide")).expect("cells btn");
-    let cells_btn_label = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("btn_label_Hide")).expect("cells btn label");
-    let cells_bare_text = laid_cells.nodes.iter().find(|n| n.id.as_str().contains("/text.")).expect("cells bare text");
-    assert_eq!(cells_btn.rect.w, cells_bare_text.rect.w + 2.0, "Cells button width has only 1-cell border each side");
-    assert_eq!(cells_btn.rect.h, cells_bare_text.rect.h + 2.0, "Cells button height has only 1-row border top/bottom");
-    assert_eq!(cells_btn_label.rect.x, cells_btn.rect.x + 1.0);
-    assert_eq!(cells_btn_label.rect.y, cells_btn.rect.y + 1.0);
-
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
     let frame = core.frame(
@@ -1235,7 +1218,7 @@ fn e2e_interactive_authoring_pointer_wheel_and_shortcut_roundtrip() {
         surf_bytes,
     );
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.e2e"), Box::new(FixedMeasure::pixels()));
     let mut ids = SeqIds::new();
     core.show(provider(), RecordKey::new(surface.surface_key()));
 

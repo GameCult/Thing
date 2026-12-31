@@ -71,6 +71,7 @@ extern "C" {
 #define THING_COMPILE_ERR_NONE 0u
 #define THING_COMPILE_ERR_INVALID_IR 1u
 #define THING_COMPILE_ERR_UNSUPPORTED_STROKED 2u
+/* Reserved/unused in ABI v3 (Cells text mode removed; numbering preserved). */
 #define THING_COMPILE_ERR_UNSUPPORTED_CELLS 3u
 #define THING_COMPILE_ERR_UNKNOWN_FONT 4u
 #define THING_COMPILE_ERR_INVALID_GEOMETRY 5u

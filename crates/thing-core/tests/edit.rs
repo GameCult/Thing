@@ -8,7 +8,7 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
+use thing_core::layout::{LayoutFrame, Rect, layout};
 use thing_core::port::{Address, Ledger};
 use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, TextRunRef, render};
 use thing_core::resolve::{Limits, resolve};
@@ -20,21 +20,9 @@ use thing_testkit::ids::SeqIds;
 use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
 
-const MODES: [(Metrics, f32); 3] = [(Metrics::Pixels, 1.0), (Metrics::Pixels, 1.5), (Metrics::Cells, 1.0)];
+const MODES: [f32; 2] = [1.0, 1.5];
 
-fn viewport(metrics: Metrics) -> (f32, f32) {
-    match metrics {
-        Metrics::Pixels => (800.0, 600.0),
-        Metrics::Cells => (80.0, 24.0),
-    }
-}
-
-fn measure(metrics: Metrics) -> FixedMeasure {
-    match metrics {
-        Metrics::Pixels => FixedMeasure::pixels(),
-        Metrics::Cells => FixedMeasure::cells(),
-    }
-}
+const VIEWPORT: (f32, f32) = (800.0, 600.0);
 
 fn mods() -> Modifiers {
     Modifiers::default()
@@ -76,7 +64,6 @@ fn drawn_texts(output: &FrameOutput) -> Vec<String> {
         .iter()
         .filter_map(|cmd| match cmd {
             RenderOp::Text { run, .. } => Some(match run {
-                TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
                 TextRunRef::Glyphs { glyphs, .. } => output
                     .ir
                     .glyphs(*glyphs)
@@ -94,23 +81,23 @@ struct Host {
     core: Core,
     state: MemState,
     ids: SeqIds,
-    mode: (Metrics, f32),
+    scale: f32,
     now: i64,
 }
 
 impl Host {
-    fn new(mut state: MemState, document: &SurfaceDocument, mode: (Metrics, f32)) -> Self {
+    fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
-        let mut core = Core::new(Config::new(mode.0, "renderer.test"), Box::new(measure(mode.0)));
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
         core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
-        let mut host = Self { core, state, ids: SeqIds::new(), mode, now: 0 };
+        let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
     }
 
     fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
         self.now += 1;
-        let input = FrameInput { now: Timestamp(self.now), viewport: viewport(self.mode.0), scale: self.mode.1, events };
+        let input = FrameInput { now: Timestamp(self.now), viewport: VIEWPORT, scale: self.scale, events };
         self.core.frame(input, Ports { state: &mut self.state, ids: &mut self.ids })
     }
 }
@@ -147,7 +134,7 @@ fn two_inputs_and_button_doc() -> SurfaceDocument {
     surface(indented("root", vec![first, second, button("btn", "go", 160.0, 48.0)]), vec![decl("go", &["first"]), decl("dismiss", &[])])
 }
 
-fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): (Metrics, f32)) -> Vec<Placed> {
+fn placement(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Vec<Placed> {
     state.put(&document.provider_id, document);
     let limits = Limits::default();
     let resolved = resolve(document, &state, &limits).tree.expect("resolves");
@@ -155,10 +142,10 @@ fn placement(mut state: MemState, document: &SurfaceDocument, (metrics, scale): 
     let mut binder = Binder::new(limits);
     binder.bind(resolved, &mut state, &mut ledger);
     let tree = binder.tree(&document.record_key()).expect("bound");
-    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, &mut measure(metrics)).expect("lays out");
+    let laid = layout(tree, &LayoutFrame { viewport: VIEWPORT, scale }, &mut FixedMeasure::pixels()).expect("lays out");
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
-    render(tree, &laid, &input, &mut measure(metrics)).placed
+    let input = RenderInput { scale, viewport: VIEWPORT, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    render(tree, &laid, &input, &mut FixedMeasure::pixels()).placed
 }
 
 fn rect_of(placed: &[Placed], id: &str) -> Rect {
@@ -1007,7 +994,7 @@ fn visual_movement_goal_x_and_edges_on_wrapped_and_paragraph_lines() {
             InputEvent::Text("*".into()),
         ]);
         let page_sub = page_host.frame(vec![key_mod(Key::Enter, Modifiers { ctrl: true, ..mods() })]);
-        let expected_line = if mode.0 == Metrics::Cells { "*l2" } else { "*l3" };
+        let expected_line = "*l3";
         let page_val = match &page_sub.outbound[0].captured[0].value {
             InputValue::Text(v) => v.value.as_str(),
             other => panic!("unexpected {other:?}"),
@@ -1121,7 +1108,6 @@ fn text_origin_for(output: &FrameOutput, needle: &str) -> (f32, f32) {
         .find_map(|cmd| match cmd {
             RenderOp::Text { origin, run, .. } => {
                 let txt: String = match run {
-                    TextRunRef::Cells { text, .. } => output.ir.cell_text(*text).unwrap().as_str().to_string(),
                     TextRunRef::Glyphs { glyphs, .. } => output
                         .ir
                         .glyphs(*glyphs)
@@ -1137,8 +1123,8 @@ fn text_origin_for(output: &FrameOutput, needle: &str) -> (f32, f32) {
         .unwrap_or_else(|| panic!("expected drawn text {needle:?} in {:?}", drawn_texts(output)))
 }
 
-fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> Box<dyn thing_core::layout::Measure>) {
-    let vp = viewport(metrics);
+fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core::layout::Measure>) {
+    let vp = VIEWPORT;
     let mut ids = SeqIds::new();
     let mut now = 0i64;
     let mut step_vp = |core: &mut Core, state: &mut MemState, ids: &mut SeqIds, frame_vp: (f32, f32), events: Vec<InputEvent>| -> FrameOutput {
@@ -1157,9 +1143,9 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
         binder.bind(resolved, &mut st, &mut ledger);
         let tree = binder.tree(&doc.record_key()).expect("bound");
         let mut m = make_measure();
-        let laid = layout(tree, &LayoutFrame { viewport: frame_vp, scale, metrics }, m.as_mut()).expect("lays out");
+        let laid = layout(tree, &LayoutFrame { viewport: frame_vp, scale }, m.as_mut()).expect("lays out");
         let theme = Theme::std();
-        let input = RenderInput { scale, metrics, viewport: frame_vp, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+        let input = RenderInput { scale, viewport: frame_vp, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
         render(tree, &laid, &input, m.as_mut())
             .placed
             .into_iter()
@@ -1173,7 +1159,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_a1 = placed_content(&doc_a1, vp);
     let mut st_a1 = MemState::new();
     st_a1.put(&doc_a1.provider_id, &doc_a1);
-    let mut core_a1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_a1 = Core::new(Config::new("renderer.test"), make_measure());
     core_a1.show(doc_a1.provider_id.clone(), RecordKey::new(doc_a1.record_key()));
     step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![]);
     let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -1186,7 +1172,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let orig_a1 = text_origin_for(&cleared_a1, "OK");
     assert!(
         (orig_a1.0 - content_a1.x).abs() < 1e-4 && (orig_a1.1 - content_a1.y).abs() < 1e-4,
-        "{metrics:?}@{scale}: clear_drafts single-line origin {orig_a1:?} != content ({}, {})",
+        "@{scale}: clear_drafts single-line origin {orig_a1:?} != content ({}, {})",
         content_a1.x,
         content_a1.y
     );
@@ -1196,7 +1182,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_a2 = placed_content(&doc_a2, vp);
     let mut st_a2 = MemState::new();
     st_a2.put(&doc_a2.provider_id, &doc_a2);
-    let mut core_a2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_a2 = Core::new(Config::new("renderer.test"), make_measure());
     core_a2.show(doc_a2.provider_id.clone(), RecordKey::new(doc_a2.record_key()));
     step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![]);
     step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![key(Key::Tab), InputEvent::Text("\nl1\nl2\nl3\nl4\nl5".into())]);
@@ -1206,7 +1192,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let orig_a2 = text_origin_for(&cleared_a2, "top");
     assert!(
         (orig_a2.0 - content_a2.x).abs() < 1e-4 && (orig_a2.1 - content_a2.y).abs() < 1e-4,
-        "{metrics:?}@{scale}: clear_drafts multiline origin {orig_a2:?} != content ({}, {})",
+        "@{scale}: clear_drafts multiline origin {orig_a2:?} != content ({}, {})",
         content_a2.x,
         content_a2.y
     );
@@ -1216,7 +1202,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_b1 = placed_content(&doc_b1, vp);
     let mut st_b1 = MemState::new();
     st_b1.put(&doc_b1.provider_id, &doc_b1);
-    let mut core_b1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_b1 = Core::new(Config::new("renderer.test"), make_measure());
     core_b1.show(doc_b1.provider_id.clone(), RecordKey::new(doc_b1.record_key()));
     step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
     let foc_b1 = step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![key(Key::Tab)]);
@@ -1230,7 +1216,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let orig_b1 = text_origin_for(&shrunk_b1, "xy");
     assert!(
         (orig_b1.0 - content_b1.x).abs() < 1e-4 && (orig_b1.1 - content_b1.y).abs() < 1e-4,
-        "{metrics:?}@{scale}: Initial shrink single-line origin {orig_b1:?} != content ({}, {})",
+        "@{scale}: Initial shrink single-line origin {orig_b1:?} != content ({}, {})",
         content_b1.x,
         content_b1.y
     );
@@ -1251,7 +1237,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_b2 = placed_content(&doc_b2, vp);
     let mut st_b2 = MemState::new();
     st_b2.put(&doc_b2.provider_id, &doc_b2);
-    let mut core_b2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_b2 = Core::new(Config::new("renderer.test"), make_measure());
     core_b2.show(doc_b2.provider_id.clone(), RecordKey::new(doc_b2.record_key()));
     step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![]);
     // Tab to field (scrolls to l5), then Tab to submit (unfocused), then shrink Initial to "ok"
@@ -1263,26 +1249,20 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let orig_b2 = text_origin_for(&shrunk_b2, "ok");
     assert!(
         (orig_b2.0 - content_b2.x).abs() < 1e-4 && (orig_b2.1 - content_b2.y).abs() < 1e-4,
-        "{metrics:?}@{scale}: Initial shrink multiline origin {orig_b2:?} != content ({}, {})",
+        "@{scale}: Initial shrink multiline origin {orig_b2:?} != content ({}, {})",
         content_b2.x,
         content_b2.y
     );
 
     // (c1) Viewport widens while unfocused (single-line)
-    let narrow_sl = match metrics {
-        Metrics::Pixels => (120.0, 200.0),
-        Metrics::Cells => (15.0, 12.0),
-    };
-    let wide_sl = match metrics {
-        Metrics::Pixels => (400.0, 200.0),
-        Metrics::Cells => (50.0, 12.0),
-    };
+    let narrow_sl = (120.0, 200.0);
+    let wide_sl = (400.0, 200.0);
     let doc_c1 = flex_input_doc("field", "0123456789ABCDEF", false);
     let narrow_content_c1 = placed_content(&doc_c1, narrow_sl);
     let wide_content_c1 = placed_content(&doc_c1, wide_sl);
     let mut st_c1 = MemState::new();
     st_c1.put(&doc_c1.provider_id, &doc_c1);
-    let mut core_c1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_c1 = Core::new(Config::new("renderer.test"), make_measure());
     core_c1.show(doc_c1.provider_id.clone(), RecordKey::new(doc_c1.record_key()));
     step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![]);
     let foc_c1 = step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![key(Key::Tab)]);
@@ -1292,34 +1272,28 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let orig_c1 = text_origin_for(&widened_c1, "0123456789ABCDEF");
     assert!(
         (orig_c1.0 - wide_content_c1.x).abs() < 1e-4,
-        "{metrics:?}@{scale}: widened single-line origin {orig_c1:?} != wide content.x {}",
+        "@{scale}: widened single-line origin {orig_c1:?} != wide content.x {}",
         wide_content_c1.x
     );
 
     // (c2) Viewport widens/tallens while unfocused (multiline)
-    let narrow_ml = match metrics {
-        Metrics::Pixels => (200.0, 56.0),
-        Metrics::Cells => (30.0, 5.0),
-    };
-    let wide_ml = match metrics {
-        Metrics::Pixels => (400.0, 240.0),
-        Metrics::Cells => (50.0, 24.0),
-    };
+    let narrow_ml = (200.0, 56.0);
+    let wide_ml = (400.0, 240.0);
     let doc_c2 = flex_input_doc("field", "l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9", true);
     let wide_content_c2 = placed_content(&doc_c2, wide_ml);
     let mut st_c2 = MemState::new();
     st_c2.put(&doc_c2.provider_id, &doc_c2);
-    let mut core_c2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_c2 = Core::new(Config::new("renderer.test"), make_measure());
     core_c2.show(doc_c2.provider_id.clone(), RecordKey::new(doc_c2.record_key()));
     step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![]);
     let foc_c2 = step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![key(Key::Tab)]);
-    assert!(!drawn_texts(&foc_c2).iter().any(|t| t == "l0"), "{metrics:?}@{scale}: l0 should be scrolled off at narrow height");
+    assert!(!drawn_texts(&foc_c2).iter().any(|t| t == "l0"), "@{scale}: l0 should be scrolled off at narrow height");
     step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![key(Key::Tab)]);
     let widened_c2 = step_vp(&mut core_c2, &mut st_c2, &mut ids, wide_ml, vec![]);
     let orig_c2 = text_origin_for(&widened_c2, "l0");
     assert!(
         (orig_c2.1 - wide_content_c2.y).abs() < 1e-4,
-        "{metrics:?}@{scale}: widened multiline l0 origin {orig_c2:?} != wide content.y {}",
+        "@{scale}: widened multiline l0 origin {orig_c2:?} != wide content.y {}",
         wide_content_c2.y
     );
 
@@ -1328,11 +1302,11 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_d1 = placed_content(&doc_d1, vp);
     let mut st_d1 = MemState::new();
     st_d1.put(&doc_d1.provider_id, &doc_d1);
-    let mut core_d1 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_d1 = Core::new(Config::new("renderer.test"), make_measure());
     core_d1.show(doc_d1.provider_id.clone(), RecordKey::new(doc_d1.record_key()));
     step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![]);
     let foc_d1 = step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![key(Key::Tab)]);
-    assert!(text_origin_for(&foc_d1, long).0 < content_d1.x, "{metrics:?}@{scale}: focused long text must overflow first");
+    assert!(text_origin_for(&foc_d1, long).0 < content_d1.x, "@{scale}: focused long text must overflow first");
     let mut evs = Vec::new();
     for _ in 0..32 {
         evs.push(key_mod(Key::Left, Modifiers { shift: true, ..mods() }));
@@ -1346,7 +1320,7 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
     let content_d2 = placed_content(&doc_d2, vp);
     let mut st_d2 = MemState::new();
     st_d2.put(&doc_d2.provider_id, &doc_d2);
-    let mut core_d2 = Core::new(Config::new(metrics, "renderer.test"), make_measure());
+    let mut core_d2 = Core::new(Config::new("renderer.test"), make_measure());
     core_d2.show(doc_d2.provider_id.clone(), RecordKey::new(doc_d2.record_key()));
     step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![]);
     step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![key(Key::Tab)]);
@@ -1362,11 +1336,9 @@ fn run_unfocused_shrink_for(metrics: Metrics, scale: f32, make_measure: fn() -> 
 }
 
 #[test]
-fn unfocused_edit_view_clamps_on_shrink_and_widen_across_cells_and_pixels() {
-    run_unfocused_shrink_for(Metrics::Pixels, 1.0, || Box::new(FixedMeasure::pixels()));
-    run_unfocused_shrink_for(Metrics::Pixels, 1.5, || Box::new(FixedMeasure::pixels()));
-    run_unfocused_shrink_for(Metrics::Cells, 1.0, || Box::new(FixedMeasure::cells()));
-    run_unfocused_shrink_for(Metrics::Cells, 1.0, || Box::new(thing_core::text::CellMeasure));
+fn unfocused_edit_view_clamps_on_shrink_and_widen() {
+    run_unfocused_shrink_for(1.0, || Box::new(FixedMeasure::pixels()));
+    run_unfocused_shrink_for(1.5, || Box::new(FixedMeasure::pixels()));
 }
 
 #[test]
@@ -1391,13 +1363,13 @@ fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_
 
     let calls = Arc::new(AtomicUsize::new(0));
     let doc = sized_input_doc("field", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", false, 80.0, 48.0);
-    let placed = placement(MemState::new(), &doc, (Metrics::Pixels, 1.0));
+    let placed = placement(MemState::new(), &doc, 1.0);
     let content = placed.iter().find(|p| p.id.as_str() == "field").and_then(|p| p.content).expect("content");
 
     let mut st = MemState::new();
     st.put(&doc.provider_id, &doc);
     let mut core = Core::new(
-        Config::new(Metrics::Pixels, "renderer.test"),
+        Config::new("renderer.test"),
         Box::new(CountingMeasure { inner: FixedMeasure::pixels(), text_calls: calls.clone() }),
     );
     core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));

@@ -850,11 +850,11 @@ fn denied_in_a_row_marks_that_rows_node() {
 // ----- the frame -----
 
 fn core() -> Core {
-    Core::new(Config::new(thing_core::layout::Metrics::Cells, "renderer.web"), Box::new(FixedMeasure::cells()))
+    Core::new(Config::new("renderer.web"), Box::new(FixedMeasure::pixels()))
 }
 
 fn frame_at(core: &mut Core, state: &mut MemState, now: Timestamp) -> thing_core::FrameOutput {
-    let input = FrameInput { now, viewport: (80.0, 24.0), scale: 1.0, events: vec![] };
+    let input = FrameInput { now, viewport: (800.0, 600.0), scale: 1.0, events: vec![] };
     core.frame(input, Ports { state, ids: &mut SeqIds::new() })
 }
 

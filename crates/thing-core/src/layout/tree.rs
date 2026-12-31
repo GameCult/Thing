@@ -3,7 +3,6 @@
 use taffy::{Style, TaffyTree};
 use thing_contract::{Direction, Node, NodeId, Overflow, OverlayNode};
 
-use super::ControlForm;
 use super::measure::{Axis, Device, Leaf, MAX_DEVICE, intrinsic_ratio};
 use super::style::{Invalid, box_style, embed_style, plot_style};
 use crate::bind::{Bound, BoundTree, Field};
@@ -24,11 +23,9 @@ pub(super) struct Entry<'a> {
 }
 
 /// What `solve` needs to state a control: whether layout reserves it an inset (every control but a
-/// Pixels Button) and, in Cells, the content node inside its shell whose children are placed from
-/// the inset origin.
+/// Button).
 #[derive(Clone, Copy)]
 pub(super) struct Control {
-    pub(super) inner: Option<taffy::NodeId>,
     pub(super) inset: bool,
 }
 
@@ -143,38 +140,6 @@ pub(super) fn build<'a>(
 }
 
 impl<'a> Builder<'a, '_> {
-    /// The shell of a Cells control: a grid of three rows (an edge row of up to one row above and
-    /// below, the content row between) one cell in on each side, the inset rule's numbers
-    /// (`Device::inset`). The content node takes the middle row, at least its children's height of it (one row if it has none). The edge
-    /// rows give way first, so the shell lays anywhere from one row up and the form is read off the
-    /// height it ends with (`Device::form`).
-    fn shell(&mut self, content: taffy::NodeId) -> taffy::NodeId {
-        use taffy::style_helpers::{auto, length, line, minmax};
-        let (across, down) = self.dev.inset(ControlForm::Bordered, f32::INFINITY, f32::INFINITY);
-        let mut seat = self.taffy.style(content).expect("taffy: node is in the tree").clone();
-        // A content node with children is never laid shorter than they are (its automatic minimum),
-        // so the row the form reads is the content's own height; a leaf or an empty Button holds one row.
-        if self.taffy.children(content).expect("taffy: node is in the tree").is_empty() {
-            seat.min_size.height = taffy::LengthPercentageAuto::length(1.0);
-        }
-        seat.grid_row = taffy::Line { start: line(2), end: auto() };
-        self.taffy.set_style(content, seat).expect("taffy: style");
-        let edge = || -> taffy::GridTemplateComponent<String> { minmax::<taffy::TrackSizingFunction>(length(0.0), length(down)).into() };
-        let content_row: taffy::GridTemplateComponent<String> = minmax::<taffy::TrackSizingFunction>(auto(), auto()).into();
-        let style = Style {
-            display: taffy::Display::Grid,
-            grid_template_rows: vec![edge(), content_row, edge()],
-            padding: taffy::Rect {
-                left: taffy::LengthPercentage::length(across),
-                right: taffy::LengthPercentage::length(across),
-                top: taffy::LengthPercentage::length(0.0),
-                bottom: taffy::LengthPercentage::length(0.0),
-            },
-            ..Style::default()
-        };
-        self.taffy.new_with_children(style, &[content]).expect("taffy: insert")
-    }
-
     fn hidden(&self, id: &NodeId) -> bool {
         matches!(self.tree.value(id, Field::Visible), Some(Bound::Bool(false)))
     }
@@ -221,14 +186,9 @@ impl<'a> Builder<'a, '_> {
         let index = self.entry(id, parent, &Overflow::Visible);
         let context = self.leaves.len();
         self.leaves.push(leaf);
-        let mut node = self.taffy.new_leaf_with_context(style, context).expect("taffy: insert");
+        let node = self.taffy.new_leaf_with_context(style, context).expect("taffy: insert");
         if control {
-            // In Cells the leaf sits in its shell, which is the control's laid node.
-            let inner = self.dev.cells().then_some(node);
-            if inner.is_some() {
-                node = self.shell(node);
-            }
-            self.entries[index].control = Some(Control { inner, inset: true });
+            self.entries[index].control = Some(Control { inset: true });
         }
         self.entries[index].node = node;
         out.push(node);
@@ -315,7 +275,7 @@ impl<'a> Builder<'a, '_> {
         grow(|| match node {
             Node::Box(b) => {
                 if !self.hidden(&b.common.id) {
-                    let style = box_style(&b.style, &b.paint, self.dev, self.main);
+                    let style = box_style(&b.style, &b.paint, self.dev);
                     let main = match b.style.direction {
                         Direction::Row | Direction::RowReverse => Axis::X,
                         Direction::Column | Direction::ColumnReverse => Axis::Y,
@@ -325,30 +285,19 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Button(b) => {
                 if !self.hidden(&b.common.id) {
-                    // In Cells the Button is a shell (`Builder::shell`) around a row of its content, the
-                    // items centred in it, so a content-sized Button's box includes its border rows and
-                    // a short one squeezes to one compact row. Pixels: render draws the chrome behind
-                    // the content and no inset applies; layout owns the default padding and centering.
-                    if self.dev.cells() {
-                        let row = Style { align_items: taffy::AlignItems::CENTER, ..Style::default() };
-                        let (index, inner) = self.contain(&b.common.id, parent, (row, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content);
-                        let shell = self.shell(inner);
-                        self.entries[index].node = shell;
-                        self.entries[index].control = Some(Control { inner: Some(inner), inset: true });
-                        out.push(shell);
-                    } else {
-                        let pad_x = taffy::LengthPercentage::length(self.dev.px(8.0));
-                        let pad_y = taffy::LengthPercentage::length(self.dev.px(4.0));
-                        let style = Style {
-                            align_items: taffy::AlignItems::CENTER,
-                            justify_content: taffy::JustifyContent::CENTER,
-                            padding: taffy::Rect { left: pad_x, right: pad_x, top: pad_y, bottom: pad_y },
-                            ..Style::default()
-                        };
-                        let index = self.entries.len();
-                        self.container(&b.common.id, parent, (style, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
-                        self.entries[index].control = Some(Control { inner: None, inset: false });
-                    }
+                    // Render draws the chrome behind the content and no inset applies; layout owns
+                    // the default padding and centering.
+                    let pad_x = taffy::LengthPercentage::length(self.dev.px(8.0));
+                    let pad_y = taffy::LengthPercentage::length(self.dev.px(4.0));
+                    let style = Style {
+                        align_items: taffy::AlignItems::CENTER,
+                        justify_content: taffy::JustifyContent::CENTER,
+                        padding: taffy::Rect { left: pad_x, right: pad_x, top: pad_y, bottom: pad_y },
+                        ..Style::default()
+                    };
+                    let index = self.entries.len();
+                    self.container(&b.common.id, parent, (style, None, Vec::new()), &Overflow::Visible, Axis::X, &b.content, out);
+                    self.entries[index].control = Some(Control { inset: false });
                 }
             }
             // A Repeat has no box: its instances are its parent's children, in instance order.

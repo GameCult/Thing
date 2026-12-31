@@ -14,7 +14,7 @@ use super::pointer::{Press, can_scroll_axis};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, BoundTree, Field, common};
 use crate::command::{Commands, compute_local_coords, node_on_pointer, node_on_wheel};
-use crate::layout::{LaidNode, LaidTree, Metrics, Rect};
+use crate::layout::{LaidNode, LaidTree, Rect};
 use crate::render::{FocusView, Rendered, ScrollOffsets};
 
 /// The pointer cursor shape core asks the host to display.
@@ -378,7 +378,6 @@ pub(crate) fn wheel_hits_node(
     laid: &LaidTree,
     tree: &BoundTree,
     scroll: &ScrollOffsets,
-    metrics: Metrics,
     k: f32,
     line: f32,
     at: (f32, f32),
@@ -412,7 +411,7 @@ pub(crate) fn wheel_hits_node(
         {
             return &laid_node.id == target_laid_node;
         }
-        if can_scroll_axis(laid, scroll, idx, delta_x, delta_y, unit, metrics, k, line) {
+        if can_scroll_axis(laid, scroll, idx, delta_x, delta_y, unit, k, line) {
             return false;
         }
         cur = laid_node.parent.map(|parent| parent as usize);

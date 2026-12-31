@@ -1,6 +1,6 @@
 //! Cut 9b-2d: TextInput pointer press/drag/Shift+click, SessionOverlay interaction,
 //! FrameOutput.ime (caret rect, ImeWindow 100 kB cluster bounds, zero-extra-shaping),
-//! cancel/focus-loss/surface-switch/delete across FixedMeasure and CellMeasure.
+//! cancel/focus-loss/surface-switch/delete across FixedMeasure.
 
 mod support;
 
@@ -8,11 +8,10 @@ use support::*;
 use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::input::{IME_WINDOW, ImeRequest, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextRequest, layout};
+use thing_core::layout::{LayoutFrame, Measure, Rect, TextRequest, layout};
 use thing_core::port::Ledger;
 use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
-use thing_core::text::CellMeasure;
 use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
 use thing_core::{Config, Core, FrameInput, FrameOutput, Ports};
@@ -22,12 +21,7 @@ use thing_testkit::measure::FixedMeasure;
 use thing_testkit::mem_state::MemState;
 use unicode_segmentation::UnicodeSegmentation;
 
-fn viewport(metrics: Metrics) -> (f32, f32) {
-    match metrics {
-        Metrics::Pixels => (800.0, 600.0),
-        Metrics::Cells => (80.0, 24.0),
-    }
-}
+const VIEWPORT: (f32, f32) = (800.0, 600.0);
 
 fn mods() -> Modifiers {
     Modifiers::default()
@@ -65,17 +59,16 @@ struct Host {
     core: Core,
     state: MemState,
     ids: SeqIds,
-    metrics: Metrics,
     scale: f32,
     now: i64,
 }
 
 impl Host {
-    fn new(mut state: MemState, doc: &SurfaceDocument, metrics: Metrics, scale: f32, measure: Box<dyn Measure>) -> Self {
+    fn new(mut state: MemState, doc: &SurfaceDocument, scale: f32, measure: Box<dyn Measure>) -> Self {
         state.put(&doc.provider_id, doc);
-        let mut core = Core::new(Config::new(metrics, "renderer.test"), measure);
+        let mut core = Core::new(Config::new("renderer.test"), measure);
         core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
-        let mut host = Self { core, state, ids: SeqIds::new(), metrics, scale, now: 0 };
+        let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
     }
@@ -83,13 +76,13 @@ impl Host {
     fn frame(&mut self, events: Vec<InputEvent>) -> FrameOutput {
         self.now += 1;
         self.core.frame(
-            FrameInput { now: Timestamp(self.now), viewport: viewport(self.metrics), scale: self.scale, events },
+            FrameInput { now: Timestamp(self.now), viewport: VIEWPORT, scale: self.scale, events },
             Ports { state: &mut self.state, ids: &mut self.ids },
         )
     }
 }
 
-fn placed_for(doc: &SurfaceDocument, metrics: Metrics, scale: f32, mut measure: Box<dyn Measure>) -> Vec<Placed> {
+fn placed_for(doc: &SurfaceDocument, scale: f32, mut measure: Box<dyn Measure>) -> Vec<Placed> {
     let mut state = MemState::new();
     state.put(&doc.provider_id, doc);
     let limits = Limits::default();
@@ -98,9 +91,9 @@ fn placed_for(doc: &SurfaceDocument, metrics: Metrics, scale: f32, mut measure: 
     let mut binder = Binder::new(limits);
     binder.bind(resolved, &mut state, &mut ledger);
     let tree = binder.tree(&doc.record_key()).expect("bound");
-    let laid = layout(tree, &LayoutFrame { viewport: viewport(metrics), scale, metrics }, measure.as_mut()).expect("lays out");
+    let laid = layout(tree, &LayoutFrame { viewport: VIEWPORT, scale }, measure.as_mut()).expect("lays out");
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport: viewport(metrics), scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
+    let input = RenderInput { scale, viewport: VIEWPORT, scroll: &ScrollOffsets::default(), theme: &theme, session: Session::EMPTY };
     render(tree, &laid, &input, measure.as_mut()).placed
 }
 
@@ -141,25 +134,20 @@ fn assert_rect_close(a: Rect, b: Rect, ctx: &str) {
 }
 
 #[test]
-fn press_places_caret_across_fixed_and_cell_measures() {
+fn press_places_caret_across_scales() {
     let samples = [
-        ("Fixed@1.0", Metrics::Pixels, 1.0_f32, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>),
-        ("Fixed@1.5", Metrics::Pixels, 1.5_f32, Box::new(FixedMeasure::pixels()), Box::new(FixedMeasure::pixels())),
-        ("Cells", Metrics::Cells, 1.0_f32, Box::new(CellMeasure), Box::new(CellMeasure)),
+        ("Fixed@1.0", 1.0_f32, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>, Box::new(FixedMeasure::pixels()) as Box<dyn Measure>),
+        ("Fixed@1.5", 1.5_f32, Box::new(FixedMeasure::pixels()), Box::new(FixedMeasure::pixels())),
     ];
 
     let text = "a漢e\u{0301}z";
-    for (label, metrics, scale, layout_m, host_m) in samples {
+    for (label, scale, layout_m, host_m) in samples {
         let doc = single_input_doc("field", text, false);
-        let placed = placed_for(&doc, metrics, scale, layout_m);
+        let placed = placed_for(&doc, scale, layout_m);
         let p = placed_node(&placed, "field");
         let content = p.content.expect("content");
 
-        // Compute stop x positions using the same Measure as Core
-        let mut stop_m: Box<dyn Measure> = match label {
-            "Fixed@1.0" | "Fixed@1.5" => Box::new(FixedMeasure::pixels()),
-            _ => Box::new(CellMeasure),
-        };
+        let mut stop_m = FixedMeasure::pixels();
         stop_m.set_theme(&Theme::std());
         let id = NodeId::new("field");
         let tl = stop_m.text(
@@ -172,7 +160,7 @@ fn press_places_caret_across_fixed_and_cell_measures() {
         let stop = stops.iter().find(|s| s.byte == target_byte).expect("stop at byte 4");
         let mid_y = content.y + tl.lines[0].height * 0.5;
 
-        let mut host = Host::new(MemState::new(), &doc, metrics, scale, host_m);
+        let mut host = Host::new(MemState::new(), &doc, scale, host_m);
         let clicked = host.frame(vec![down((content.x + stop.x, mid_y)), up((content.x + stop.x, mid_y))]);
         let ime = clicked.ime.as_ref().expect("ime after click");
         assert_eq!(ime.window.selection, (target_byte, target_byte), "{label}");
@@ -188,9 +176,9 @@ fn press_places_caret_across_fixed_and_cell_measures() {
 #[test]
 fn multiline_press_selects_correct_line() {
     let doc = single_input_doc("field", "first\nsecond", true);
-    let placed = placed_for(&doc, Metrics::Cells, 1.0_f32, Box::new(CellMeasure));
+    let placed = placed_for(&doc, 1.0_f32, Box::new(FixedMeasure::pixels()));
     let content = placed_node(&placed, "field").content.expect("content");
-    let mut m = CellMeasure;
+    let mut m = FixedMeasure::pixels();
     m.set_theme(&Theme::std());
     let id = NodeId::new("field");
     let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, content.w);
@@ -199,7 +187,7 @@ fn multiline_press_selects_correct_line() {
     let stop = line1.stops.iter().find(|s| s.byte == 8).expect("byte 8 on line 1");
     let click_pt = (content.x + stop.x, content.y + line1.y + line1.height * 0.5);
 
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Cells, 1.0_f32, Box::new(CellMeasure));
+    let mut host = Host::new(MemState::new(), &doc, 1.0_f32, Box::new(FixedMeasure::pixels()));
     let out = host.frame(vec![down(click_pt), up(click_pt)]);
     let ime = out.ime.expect("ime");
     assert!(ime.multiline);
@@ -223,11 +211,11 @@ fn drag_selects_and_reveals_past_bounds_and_shift_click_extends() {
     }
     let doc = surface(indented("root", vec![box_node]), vec![decl("go", &["field"])]);
 
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let content = placed_node(&placed, "field").content.expect("content");
 
     // 1. Drag from byte 2 (x = 16) past right edge (content.x + content.w + 80.0) -> selects and reveals
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
     let dragged = host.frame(vec![
         down((content.x + 16.0, content.y + 4.0)),
         move_to((content.x + content.w + 80.0, content.y + 4.0)),
@@ -245,9 +233,9 @@ fn drag_selects_and_reveals_past_bounds_and_shift_click_extends() {
 
     // 3. Shift+click while ALREADY focused extends from old anchor (not focus)
     let doc2 = single_input_doc("field", "abcdef", false);
-    let p2 = placed_for(&doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p2 = placed_for(&doc2, 1.0, Box::new(FixedMeasure::pixels()));
     let c2 = placed_node(&p2, "field").content.expect("content");
-    let mut host2 = Host::new(MemState::new(), &doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host2 = Host::new(MemState::new(), &doc2, 1.0, Box::new(FixedMeasure::pixels()));
     // Unfocused Shift+click at byte 4 (4 * 8 = 32) collapses to (4, 4)
     let unfocused_shift = host2.frame(vec![shift_down((c2.x + 32.0, c2.y + 4.0)), up((c2.x + 32.0, c2.y + 4.0))]);
     assert_eq!(unfocused_shift.ime.unwrap().window.selection, (4, 4), "unfocused Shift+click must collapse");
@@ -273,14 +261,14 @@ fn press_on_border_padding_places_at_nearest_end_ends_compose_and_respects_selec
         on_change: command("go"),
     });
     let doc = surface(indented("root", vec![field, choice]), vec![decl("go", &["field"])]);
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let p_field = placed_node(&placed, "field");
     let p_choice = placed_node(&placed, "choice");
     let content = p_field.content.expect("content");
     // Ensure border/padding exists outside content
     assert!(p_field.rect.x < content.x && p_field.rect.x + p_field.rect.w > content.x + content.w);
 
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
     // Click left border/padding -> places at byte 0
     let left_pad = (p_field.rect.x + 1.0, content.y + 4.0);
     let out_left = host.frame(vec![down(left_pad), up(left_pad)]);
@@ -336,13 +324,13 @@ fn ime_request_lifecycle_and_none_cases() {
         ),
         vec![decl("go", &["field"])],
     );
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let p_field = placed_node(&placed, "field");
     let content = p_field.content.expect("content");
     let p_btn = placed_node(&placed, "btn");
 
     // 1. Unshown/unbound core -> ime = None
-    let mut unbound = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut unbound = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     let mut st = MemState::new();
     let mut ids = SeqIds::new();
     let out_unshown = unbound.frame(
@@ -351,7 +339,7 @@ fn ime_request_lifecycle_and_none_cases() {
     );
     assert_eq!(out_unshown.ime, None);
 
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
     // 2. Unfocused -> None
     let f0 = host.frame(vec![]);
     assert_eq!(f0.ime, None);
@@ -423,7 +411,7 @@ fn ime_window_100kb_bounds_zwj_combining_and_ctrl_a() {
     assert!(full_len > 100_000);
 
     let doc = single_input_doc("field", &big, false);
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
     host.frame(vec![key(Key::Tab)]);
 
     // Select all -> Ctrl+A spans full text
@@ -523,9 +511,9 @@ fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
         b.style.size = size2(px(80.0), px(48.0));
     }
     let doc1 = surface(indented("root", vec![box_node]), vec![decl("go", &["field"])]);
-    let p1 = placed_for(&doc1, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p1 = placed_for(&doc1, 1.0, Box::new(FixedMeasure::pixels()));
     let c1 = placed_node(&p1, "field").content.expect("content");
-    let mut h1 = Host::new(MemState::new(), &doc1, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut h1 = Host::new(MemState::new(), &doc1, 1.0, Box::new(FixedMeasure::pixels()));
     h1.frame(vec![key(Key::Tab), key(Key::End)]);
     let clicked_scrolled = h1.frame(vec![down((c1.x + 16.0, c1.y + 4.0)), up((c1.x + 16.0, c1.y + 4.0))]);
     let sel_x = clicked_scrolled.ime.expect("ime").window.selection.0;
@@ -545,11 +533,11 @@ fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
         indented("root", vec![fixed("spacer", 120.0, 100.0), ti2]),
         vec![decl("go", &["multi"])],
     );
-    let p2 = placed_for(&doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p2 = placed_for(&doc2, 1.0, Box::new(FixedMeasure::pixels()));
     let c2 = placed_node(&p2, "multi").content.expect("content");
     assert!(c2.y > 100.0);
 
-    let mut h2 = Host::new(MemState::new(), &doc2, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut h2 = Host::new(MemState::new(), &doc2, 1.0, Box::new(FixedMeasure::pixels()));
     // Click first visible line at view.1 = 0 -> lands on L0 (bytes 0..=2)
     let top_click = h2.frame(vec![down((c2.x + 8.0, c2.y + 8.0)), up((c2.x + 8.0, c2.y + 8.0))]);
     let b_top = top_click.ime.as_ref().unwrap().window.selection.0;
@@ -572,11 +560,11 @@ fn scrolled_single_and_multiline_click_and_ime_caret_parity() {
 #[test]
 fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
     let doc = single_input_doc("field", "abcdefghij", false);
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let content = placed_node(&placed, "field").content.expect("content");
 
     // 1. PointerCancel drops Press::Select so later PointerMove does not select
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
     host.frame(vec![down((content.x + 16.0, content.y + 4.0)), InputEvent::PointerCancel]);
     let after_cancel_move = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
     assert_eq!(after_cancel_move.ime.unwrap().window.selection, (2, 2));
@@ -640,12 +628,12 @@ fn press_select_drops_on_modal_trap_tab_departure_and_node_kind_change_or_remova
         indented("root", vec![field_node(), button("btn", "go", 120.0, 40.0)]),
         vec![decl("go", &["field"]), decl("dismiss", &[])],
     );
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let content = placed_node(&placed, "field").content.expect("content");
     let at_2 = (content.x + 16.0, content.y + 4.0);
     let at_8 = (content.x + 64.0, content.y + 4.0);
 
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
 
     // 1. Modal trap + return: opening modal while dragging must drop Press::Select so return + PointerMove does not drag
     let f_down = host.frame(vec![down(at_2)]);
@@ -773,10 +761,10 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         column("root", None, Overflow::Visible, vec![pane, button("footer", "go", 160.0, 48.0)]),
         vec![decl("go", &["field"])],
     );
-    let placed = placed_for(&doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let placed = placed_for(&doc, 1.0, Box::new(FixedMeasure::pixels()));
     let pane_rect = placed_node(&placed, "pane").rect;
     let pane_mid = (pane_rect.x + pane_rect.w * 0.5, pane_rect.y + pane_rect.h * 0.5);
-    let mut host = Host::new(MemState::new(), &doc, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut host = Host::new(MemState::new(), &doc, 1.0, Box::new(FixedMeasure::pixels()));
 
     // Tab focuses "field" and auto-scrolls it into "pane" (0..64)
     let focused = host.frame(vec![key(Key::Tab)]);
@@ -822,7 +810,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
     if let Node::Box(b) = &mut root_y {
         b.style.margin = edges(px(0.0));
     }
-    let p_y = placed_for(&surface(root_y, vec![decl("go", &["multi"])]), Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p_y = placed_for(&surface(root_y, vec![decl("go", &["multi"])]), 1.0, Box::new(FixedMeasure::pixels()));
     let c_multi = placed_node(&p_y, "multi").content.expect("multi content");
     let edge_h = f64::from(c_multi.y + 16.0);
     let mut clip_box = column("clip_box", Some((160.0, edge_h)), Overflow::Clip, vec![multi]);
@@ -834,7 +822,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         b.style.margin = edges(px(0.0));
     }
     let doc_clip_y = surface(root_clip_y, vec![decl("go", &["multi"])]);
-    let mut h_y = Host::new(MemState::new(), &doc_clip_y, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut h_y = Host::new(MemState::new(), &doc_clip_y, 1.0, Box::new(FixedMeasure::pixels()));
     let f_y = h_y.frame(vec![key(Key::Tab)]);
     // Edit::at_end puts caret on L3 (below clip), while top of multi is visible -> ime == None
     assert_eq!(f_y.ime, None, "partially visible TextInput whose caret is clipped below must emit ime == None");
@@ -863,7 +851,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
     if let Node::Box(b) = &mut root_x_probe {
         b.style.margin = edges(px(0.0));
     }
-    let p_x = placed_for(&surface(root_x_probe, vec![decl("go", &["wide"])]), Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let p_x = placed_for(&surface(root_x_probe, vec![decl("go", &["wide"])]), 1.0, Box::new(FixedMeasure::pixels()));
     let c_wide = placed_node(&p_x, "wide").content.expect("wide content");
     let edge_w = f64::from(c_wide.x + 16.0);
     let mut wide_wrap = column("wide-wrap", Some((160.0, 48.0)), Overflow::Visible, vec![wide]);
@@ -879,7 +867,7 @@ fn ime_suppressed_when_clipped_by_ancestor_scroller_or_clip_and_restored_on_scro
         b.style.margin = edges(px(0.0));
     }
     let doc_clip_x = surface(root_clip_x, vec![decl("go", &["wide"])]);
-    let mut h_x = Host::new(MemState::new(), &doc_clip_x, Metrics::Pixels, 1.0, Box::new(FixedMeasure::pixels()));
+    let mut h_x = Host::new(MemState::new(), &doc_clip_x, 1.0, Box::new(FixedMeasure::pixels()));
     let f_x = h_x.frame(vec![key(Key::Tab)]);
     assert_eq!(f_x.ime, None, "partially visible TextInput whose caret is clipped to the right must emit ime == None");
     // Move to byte 2 (caret.x == c_wide.x + 16.0 == vis.x + vis.w): edge-touching zero-area overlap must also be None

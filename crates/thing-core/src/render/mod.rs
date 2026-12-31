@@ -25,14 +25,13 @@ use crate::bind::{Bound, BoundTree, Field};
 use crate::command::NodeStates;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::Drafts;
-use crate::layout::{ControlForm, LaidControl, LaidNode, LaidTree, MAX_DEVICE, Measure, Metrics, Rect};
+use crate::layout::{LaidControl, LaidTree, MAX_DEVICE, Measure, Rect};
 use crate::theme::{Theme, fallback};
 
-/// What a frame is drawn with. `viewport` is what layout was given (logical px or cells).
+/// What a frame is drawn with. `viewport` is what layout was given (logical px).
 #[derive(Clone, Copy, Debug)]
 pub struct RenderInput<'a> {
     pub scale: f32,
-    pub metrics: Metrics,
     pub viewport: (f32, f32),
     pub scroll: &'a ScrollOffsets,
     pub theme: &'a Theme,
@@ -93,18 +92,15 @@ pub struct Rendered {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Device px per logical px: the scale in Pixels when it is finite and positive, else 1; always 1 in
-/// Cells. The one owner of the rule: render divides by it, and input multiplies by it.
-pub(crate) fn device_scale(metrics: Metrics, scale: f32) -> f32 {
-    match metrics {
-        Metrics::Pixels if scale.is_finite() && scale > 0.0 => scale,
-        _ => 1.0,
-    }
+/// Device px per logical px: `scale` when it is finite and positive, else 1.
+/// The one owner of the rule: render divides by it, and input multiplies by it.
+pub(crate) fn device_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
 
 pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut dyn Measure) -> Rendered {
     let nodes = tree.index();
-    let k = device_scale(input.metrics, input.scale);
+    let k = device_scale(input.scale);
     let mut ids = HashMap::new();
     for (i, node) in laid.nodes.iter().enumerate() {
         ids.entry(&node.id).or_insert(i);
@@ -152,11 +148,6 @@ fn meet(a: Rect, b: Rect) -> Option<Rect> {
     let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
     let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
     (x1 >= x0 && y1 >= y0).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
-}
-
-/// Whether layout states the node a `Compact` control, whose content is clipped to its rect.
-fn is_compact(node: &LaidNode) -> bool {
-    node.control.is_some_and(|c| c.form == ControlForm::Compact)
 }
 
 fn lower_stroke_cap(cap: thing_contract::StrokeCap) -> StrokeCap {
@@ -645,7 +636,7 @@ impl<'a> Painter<'a> {
 
         let rect = self.logical(laid.rect, shift);
         let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
-        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift), ..c });
+        let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, shift) });
         self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content) });
         self.stack.push(i);
         let Some(node) = node else { return };
@@ -653,7 +644,7 @@ impl<'a> Painter<'a> {
         // A fault commands left on the node shows over its own paint, under what is inside it.
         if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
-            let radii = control_ring_radius(node, self.input.metrics);
+            let radii = control_ring_radius(node);
             self.out.ir.push_op(RenderOp::StrokeRect {
                 rect,
                 radii,
@@ -669,7 +660,7 @@ impl<'a> Painter<'a> {
                 _ => rect,
             };
             let color = self.named(&laid.id, "thing.focus");
-            let radii = control_ring_radius(node, self.input.metrics);
+            let radii = control_ring_radius(node);
             self.out.ir.push_op(RenderOp::StrokeRect {
                 rect: ring,
                 radii,
@@ -684,10 +675,6 @@ impl<'a> Painter<'a> {
             let radii = box_radii.unwrap_or(CornerRadii::ZERO).inset(border);
             self.out.ir.push_op(RenderOp::ClipPush { rect: clip, radii });
             self.clips.push(clip);
-        } else if is_compact(laid) {
-            // A Compact control's content may run past its last row: cut it to the rect the form states.
-            self.out.ir.push_op(RenderOp::ClipPush { rect, radii: CornerRadii::ZERO });
-            self.clips.push(rect);
         }
     }
 
@@ -774,9 +761,9 @@ impl<'a> Painter<'a> {
                     _ => {}
                 }
             }
-            // A control layout states no form for has nothing to draw as.
+            // A control layout states no box for has nothing to draw as.
             Node::Button(n) => match control {
-                Some(c) => self.button(n, rect, c),
+                Some(_) => self.button(n, rect),
                 None => self.placeholder(&n.common.id, rect),
             },
             Node::Toggle(n) => match control {
@@ -804,20 +791,13 @@ impl<'a> Painter<'a> {
         let laid = self.laid;
         let node = &laid.nodes[i];
         let Some(padding) = node.clip else {
-            if is_compact(node) {
-                self.clips.pop();
-                self.out.ir.push_op(RenderOp::ClipPop);
-            }
             return;
         };
         self.clips.pop();
         self.out.ir.push_op(RenderOp::ClipPop);
         let Some(max) = node.max_scroll else { return };
         let offset = self.input.scroll.of(node);
-        let thickness = match self.input.metrics {
-            Metrics::Cells => 1.0,
-            Metrics::Pixels => self.input.theme.scrollbar.max(0.0),
-        } * self.k;
+        let thickness = self.input.theme.scrollbar.max(0.0) * self.k;
         let shift = self.shift[i];
         let thumb = self.named(&node.id, "thing.scrollbar.thumb");
         if max.1 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
@@ -847,8 +827,8 @@ impl<'a> Painter<'a> {
     }
 }
 
-fn control_ring_radius(node: &Node, metrics: Metrics) -> CornerRadii {
-    if metrics == Metrics::Pixels && matches!(node, Node::Button(_)) {
+fn control_ring_radius(node: &Node) -> CornerRadii {
+    if matches!(node, Node::Button(_)) {
         CornerRadii::uniform(4.0)
     } else {
         CornerRadii::ZERO

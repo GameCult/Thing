@@ -167,7 +167,6 @@ pub struct CompiledFrame<'a> {
 pub enum CompileError {
     InvalidIr(RenderIrError),
     UnsupportedStrokedPath,
-    UnsupportedCellsText,
     UnknownFont(FontId),
     InvalidGeometry(&'static str),
     Font(FontError),
@@ -180,9 +179,6 @@ impl fmt::Display for CompileError {
             Self::InvalidIr(err) => write!(f, "invalid RenderIr: {err}"),
             Self::UnsupportedStrokedPath => {
                 f.write_str("Path { stroke: Some(_) } is not supported in v2b (deferred to v2c)")
-            }
-            Self::UnsupportedCellsText => {
-                f.write_str("TextRunRef::Cells is not supported by GpuFrameCompiler")
             }
             Self::UnknownFont(id) => write!(f, "unknown FontId {}", id.0),
             Self::InvalidGeometry(msg) => write!(f, "invalid geometry: {msg}"),
@@ -798,10 +794,7 @@ impl GpuFrameCompiler {
                         glyphs,
                         axes,
                         palette,
-                    } = run
-                    else {
-                        unreachable!("prescan_ir rejects TextRunRef::Cells");
-                    };
+                    } = run;
                     let glyph_slice = ir.glyphs(glyphs).expect("validated glyphs");
                     if glyph_slice.is_empty() {
                         continue;
@@ -1039,9 +1032,6 @@ fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError>
                 }
             }
             RenderOp::Text { run, .. } => match run {
-                TextRunRef::Cells { .. } => {
-                    return Err(CompileError::UnsupportedCellsText);
-                }
                 TextRunRef::Glyphs {
                     font,
                     glyphs,

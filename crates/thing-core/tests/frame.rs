@@ -5,7 +5,7 @@ use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{LayoutFrame, Metrics, Rect, layout};
+use thing_core::layout::{LayoutFrame, Rect, layout};
 use thing_core::port::{Address, Ledger, StateValue};
 use thing_core::render::{FillPaint, RenderInput, RenderIr, RenderOp, ScrollOffsets, Session, TextRunRef, render};
 use thing_core::resolve::{Limits, resolve};
@@ -21,15 +21,8 @@ use thing_testkit::state::{self, Swarm};
 
 const PROVIDER: &str = "provider.frame";
 
-fn measure(metrics: Metrics) -> FixedMeasure {
-    match metrics {
-        Metrics::Pixels => FixedMeasure::pixels(),
-        Metrics::Cells => FixedMeasure::cells(),
-    }
-}
-
-fn fresh(metrics: Metrics) -> Core {
-    Core::new(Config::new(metrics, "renderer.test"), Box::new(measure(metrics)))
+fn fresh() -> Core {
+    Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()))
 }
 
 fn input(viewport: (f32, f32), scale: f32) -> FrameInput {
@@ -51,18 +44,18 @@ fn world(fixture: Fixture) -> MemState {
 }
 
 /// The IR of the stages composed by hand, as tests/render.rs composes them.
-fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), scale: f32, metrics: Metrics) -> RenderIr {
+fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32), scale: f32) -> RenderIr {
     let limits = Limits::default();
     let tree = resolve(document, state, &limits).tree.expect("resolves");
     let mut binder = Binder::new(limits);
     binder.bind(tree, state, &mut Ledger::new());
     let bound = binder.tree(&document.record_key()).expect("bound");
-    let frame = LayoutFrame { viewport, scale, metrics };
-    let laid = layout(bound, &frame, &mut measure(metrics)).unwrap();
+    let frame = LayoutFrame { viewport, scale };
+    let laid = layout(bound, &frame, &mut FixedMeasure::pixels()).unwrap();
     let scroll = ScrollOffsets::default();
     let theme = Theme::std();
-    let input = RenderInput { scale, metrics, viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
-    render(bound, &laid, &input, &mut measure(metrics)).ir
+    let input = RenderInput { scale, viewport, scroll: &scroll, theme: &theme, session: Session::EMPTY };
+    render(bound, &laid, &input, &mut FixedMeasure::pixels()).ir
 }
 
 fn inline(version: i64, root: Node) -> SurfaceDocument {
@@ -99,22 +92,22 @@ fn count(state: &MemState, wanted: impl Fn(&Call) -> bool) -> usize {
 
 #[test]
 fn pipeline_equals_the_stages() {
-    let cells = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
+    let swarm = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let mut state = world(Fixture::F01SwarmDashboard);
-    let mut one = fresh(Metrics::Cells);
-    show(&mut one, &cells);
-    let output = run(&mut one, &mut state, input((100.0, 37.0), 1.0));
-    let expected = staged(&cells, &mut world(Fixture::F01SwarmDashboard), (100.0, 37.0), 1.0, Metrics::Cells);
+    let mut one = fresh();
+    show(&mut one, &swarm);
+    let output = run(&mut one, &mut state, input((800.0, 600.0), 1.0));
+    let expected = staged(&swarm, &mut world(Fixture::F01SwarmDashboard), (800.0, 600.0), 1.0);
     assert!(!expected.ops.is_empty());
     assert_eq!(output.ir, expected);
     assert_eq!(output.next_wake, None);
 
     let list = Fixture::F06ScrollList.load().surfaces.remove(0);
     let mut state = world(Fixture::F06ScrollList);
-    let mut two = fresh(Metrics::Pixels);
+    let mut two = fresh();
     show(&mut two, &list);
     let output = run(&mut two, &mut state, input((800.0, 600.0), 1.5));
-    let expected = staged(&list, &mut world(Fixture::F06ScrollList), (800.0, 600.0), 1.5, Metrics::Pixels);
+    let expected = staged(&list, &mut world(Fixture::F06ScrollList), (800.0, 600.0), 1.5);
     assert!(!expected.ops.is_empty());
     assert_eq!(output.ir, expected);
 }
@@ -123,12 +116,12 @@ fn pipeline_equals_the_stages() {
 fn an_idle_frame_draws_the_same_and_drains_once() {
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let mut state = world(Fixture::F01SwarmDashboard);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     show(&mut core, &document);
-    let first = run(&mut core, &mut state, input((100.0, 37.0), 1.0));
+    let first = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
     assert_eq!(count(&state, |call| *call == Call::Drain), 1);
     let before = state.calls().len();
-    let second = run(&mut core, &mut state, input((100.0, 37.0), 1.0));
+    let second = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
     assert_eq!(second.ir, first.ir);
     assert_eq!(state.calls()[before..], [Call::Drain]);
 }
@@ -137,9 +130,9 @@ fn an_idle_frame_draws_the_same_and_drains_once() {
 fn show_holds_the_interest_before_it_reads_and_draws_when_published() {
     let document = say(1, "hello");
     let mut state = MemState::new();
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     show(&mut core, &document);
-    let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
+    let output = run(&mut core, &mut state, input((400.0, 120.0), 1.0));
     assert_eq!(output.ir, RenderIr::default());
     assert_eq!(output.diagnostics, vec![]);
     let address = surface_address(&document);
@@ -149,8 +142,8 @@ fn show_holds_the_interest_before_it_reads_and_draws_when_published() {
     assert!(subscribe < read, "{calls:?}");
 
     state.put(&document.provider_id, &document);
-    let output = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
-    assert_eq!(output.ir, staged(&document, &mut MemState::new(), (40.0, 5.0), 1.0, Metrics::Cells));
+    let output = run(&mut core, &mut state, input((400.0, 120.0), 1.0));
+    assert_eq!(output.ir, staged(&document, &mut MemState::new(), (400.0, 120.0), 1.0));
     assert!(!output.ir.ops.is_empty());
 }
 
@@ -160,15 +153,15 @@ fn a_republish_replaces_the_picture_and_a_delete_empties_it() {
     let v2 = say(2, "second");
     let mut state = MemState::new();
     state.put(&v1.provider_id, &v1);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     show(&mut core, &v1);
-    let at = (40.0, 5.0);
+    let at = (400.0, 120.0);
     let first = run(&mut core, &mut state, input(at, 1.0));
-    assert_eq!(first.ir, staged(&v1, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_eq!(first.ir, staged(&v1, &mut MemState::new(), at, 1.0));
 
     state.put(&v2.provider_id, &v2);
     let second = run(&mut core, &mut state, input(at, 1.0));
-    assert_eq!(second.ir, staged(&v2, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_eq!(second.ir, staged(&v2, &mut MemState::new(), at, 1.0));
     assert_ne!(second.ir, first.ir);
     assert_eq!(codes(&second), vec![]);
 
@@ -194,7 +187,7 @@ fn a_republish_replaces_the_picture_and_a_delete_empties_it() {
 fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let mut state = world(Fixture::F01SwarmDashboard);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     show(&mut core, &document);
     let at = (100.0, 37.0);
     let before = run(&mut core, &mut state, input(at, 1.0));
@@ -204,7 +197,7 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     let after = run(&mut core, &mut state, input(at, 1.0));
     let mut moved = world(Fixture::F01SwarmDashboard);
     moved.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
-    assert_eq!(after.ir, staged(&document, &mut moved, at, 1.0, Metrics::Cells));
+    assert_eq!(after.ir, staged(&document, &mut moved, at, 1.0));
     assert_ne!(after.ir, before.ir);
 
     // f09: the surface is published first and its composition after.
@@ -215,7 +208,7 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     for (key, record) in state::swarm_records() {
         state.put_state(&ProviderId::new("provider.stack"), key, &record);
     }
-    let mut late = fresh(Metrics::Cells);
+    let mut late = fresh();
     show(&mut late, &surface);
     let placeholder = run(&mut late, &mut state, input(at, 1.0));
     assert!(codes(&placeholder).contains(&Code::UnresolvedUse), "{:?}", codes(&placeholder));
@@ -227,7 +220,7 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     for (key, record) in state::swarm_records() {
         full.put_state(&ProviderId::new("provider.stack"), key, &record);
     }
-    assert_eq!(resolved.ir, staged(&surface, &mut full, at, 1.0, Metrics::Cells));
+    assert_eq!(resolved.ir, staged(&surface, &mut full, at, 1.0));
     assert_ne!(resolved.ir, placeholder.ir);
 }
 
@@ -236,7 +229,7 @@ fn no_room_draws_nothing_without_a_diagnostic_and_the_next_frame_draws_again() {
     let document = say(1, "room");
     let mut state = MemState::new();
     state.put(&document.provider_id, &document);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     show(&mut core, &document);
     let first = run(&mut core, &mut state, input((40.0, 5.0), 1.0));
     assert!(!first.ir.ops.is_empty());
@@ -264,7 +257,7 @@ fn a_layout_past_the_precision_bound_keeps_the_last_good_frame() {
     }
     let mut state = MemState::new();
     state.put(&good.provider_id, &good);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &good);
     let first = run(&mut core, &mut state, input((800.0, 600.0), 1.0));
     assert!(!first.ir.ops.is_empty());
@@ -296,7 +289,7 @@ fn keys_text_composition_and_focus_change_nothing_yet() {
     let document = Fixture::F06ScrollList.load().surfaces.remove(0);
     let at = (800.0, 600.0);
     let (mut quiet_state, mut busy_state) = (world(Fixture::F06ScrollList), world(Fixture::F06ScrollList));
-    let (mut quiet, mut busy) = (fresh(Metrics::Pixels), fresh(Metrics::Pixels));
+    let (mut quiet, mut busy) = (fresh(), fresh());
     show(&mut quiet, &document);
     show(&mut busy, &document);
     let plain = run(&mut quiet, &mut quiet_state, input(at, 1.0));
@@ -318,7 +311,7 @@ fn showing_another_surface_releases_the_first() {
     let mut state = MemState::new();
     state.put(&a.provider_id, &a);
     state.put(&b.provider_id, &b);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     let at = (40.0, 5.0);
     show(&mut core, &a);
     let first = run(&mut core, &mut state, input(at, 1.0));
@@ -326,7 +319,7 @@ fn showing_another_surface_releases_the_first() {
     show(&mut core, &b);
     let second = run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(count(&state, |call| matches!(call, Call::Unsubscribe(_))), 1);
-    assert_eq!(second.ir, staged(&b, &mut MemState::new(), at, 1.0, Metrics::Cells));
+    assert_eq!(second.ir, staged(&b, &mut MemState::new(), at, 1.0));
     assert_ne!(second.ir, first.ir);
 }
 
@@ -369,34 +362,32 @@ fn random_run(mut seed: u64) {
     };
     let rooms = [(100.0, 37.0), (0.0, 0.0), (-5.0, 10.0), (f32::NAN, 4.0), (f32::INFINITY, 4.0), (800.0, 600.0), (1e9, 1e9), (1.0, 1.0)];
     let scales = [1.0, 1.5, 0.0, -1.0, f32::NAN, f32::INFINITY, 1e6, 2.0];
-    for metrics in [Metrics::Pixels, Metrics::Cells] {
-        let (mut left, mut right) = (fresh(metrics), fresh(metrics));
-        let (mut left_state, mut right_state) = (MemState::new(), MemState::new());
-        let mut shown = false;
-        for round in 0..200i64 {
-            if next() % 9 != 0 {
-                let mut id = 0;
-                let document = inline(round + 1, random_node(&mut next, &mut id, 4));
-                if !shown {
-                    show(&mut left, &document);
-                    show(&mut right, &document);
-                    shown = true;
-                }
-                left_state.put(&document.provider_id, &document);
-                right_state.put(&document.provider_id, &document);
-            } else if shown {
-                let address = surface_address(&inline(1, boxed("root", vec![])));
-                left_state.delete(&address);
-                right_state.delete(&address);
+    let (mut left, mut right) = (fresh(), fresh());
+    let (mut left_state, mut right_state) = (MemState::new(), MemState::new());
+    let mut shown = false;
+    for round in 0..200i64 {
+        if next() % 9 != 0 {
+            let mut id = 0;
+            let document = inline(round + 1, random_node(&mut next, &mut id, 4));
+            if !shown {
+                show(&mut left, &document);
+                show(&mut right, &document);
+                shown = true;
             }
-            let room = rooms[(next() % 8) as usize];
-            let scale = scales[(next() % 8) as usize];
-            let events = every_event().into_iter().take((next() % 11) as usize).collect::<Vec<_>>();
-            let frame = FrameInput { now: Timestamp(round), viewport: room, scale, events };
-            let one = run(&mut left, &mut left_state, frame.clone());
-            let two = run(&mut right, &mut right_state, frame);
-            assert_eq!(one, two, "seed {seed} round {round} in {metrics:?} at {room:?} scale {scale}");
+            left_state.put(&document.provider_id, &document);
+            right_state.put(&document.provider_id, &document);
+        } else if shown {
+            let address = surface_address(&inline(1, boxed("root", vec![])));
+            left_state.delete(&address);
+            right_state.delete(&address);
         }
+        let room = rooms[(next() % 8) as usize];
+        let scale = scales[(next() % 8) as usize];
+        let events = every_event().into_iter().take((next() % 11) as usize).collect::<Vec<_>>();
+        let frame = FrameInput { now: Timestamp(round), viewport: room, scale, events };
+        let one = run(&mut left, &mut left_state, frame.clone());
+        let two = run(&mut right, &mut right_state, frame);
+        assert_eq!(one, two, "seed {seed} round {round} at {room:?} scale {scale}");
     }
 }
 
@@ -422,7 +413,7 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     // Kept through a room with no size: a refused layout afterwards still shows it.
     let mut state = MemState::new();
     state.put(&good.provider_id, &good);
-    let mut one = fresh(Metrics::Pixels);
+    let mut one = fresh();
     show(&mut one, &good);
     let first = run(&mut one, &mut state, input(at, 1.0));
     run(&mut one, &mut state, input((f32::NAN, 600.0), 1.0));
@@ -434,7 +425,7 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     // Cleared by a delete: what comes after has no frame to fall back on.
     let mut state = MemState::new();
     state.put(&good.provider_id, &good);
-    let mut two = fresh(Metrics::Pixels);
+    let mut two = fresh();
     show(&mut two, &good);
     run(&mut two, &mut state, input(at, 1.0));
     state.delete(&surface_address(&good));
@@ -459,7 +450,7 @@ fn the_last_good_frame_is_cleared_by_a_delete_and_a_switch_and_kept_through_a_fr
     let mut state = MemState::new();
     state.put(&good.provider_id, &good);
     state.put(&other.provider_id, &other);
-    let mut three = fresh(Metrics::Pixels);
+    let mut three = fresh();
     show(&mut three, &good);
     run(&mut three, &mut state, input(at, 1.0));
     show(&mut three, &other);
@@ -473,7 +464,7 @@ fn a_switch_leaves_the_old_surface_holding_no_interest() {
     let other = say(1, "elsewhere");
     let mut state = world(Fixture::F01SwarmDashboard);
     state.put(&other.provider_id, &other);
-    let mut core = fresh(Metrics::Cells);
+    let mut core = fresh();
     let at = (100.0, 37.0);
     show(&mut core, &swarm);
     run(&mut core, &mut state, input(at, 1.0));
@@ -518,7 +509,7 @@ fn clear_surface_drops_shown_interest_and_last_frame() {
     let doc = say(1, "hello");
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
 
     // Before first draw, host_hints is default.
     assert_eq!(core.host_hints(Some((10.0, 10.0))), HostHints::default());
@@ -714,7 +705,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     state.put(&doc.provider_id, &doc);
     state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
 
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &doc);
 
     // Pre-first-frame PointerMove is tracked even before Core::last exists.
@@ -1165,7 +1156,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         StateValue::Record(vec![("Series".into(), StateValue::List(vec![StateValue::Float(1.0), StateValue::Float(2.0)]))]),
     );
 
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &doc);
     let out = run(&mut core, &mut state, input((400.0, 500.0), 1.0));
 
@@ -1361,7 +1352,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &doc);
 
     let first = run(&mut core, &mut state, input((400.0, 300.0), 1.0));
@@ -1537,7 +1528,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
     state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &doc);
 
     let first = run(&mut core, &mut state, input((400.0, 400.0), 1.0));
@@ -1826,7 +1817,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
     let mut state = MemState::new();
     state.put(&doc_a.provider_id, &doc_a);
     state.put(&doc_b.provider_id, &doc_b);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
 
     // Put draft on doc_b ("initB").
@@ -2047,7 +2038,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
 
     show(&mut core, &doc);
@@ -2169,7 +2160,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
     };
     let mut state = MemState::new();
     state.put(&doc.provider_id, &doc);
-    let mut core = fresh(Metrics::Pixels);
+    let mut core = fresh();
     show(&mut core, &doc);
     let first = run(&mut core, &mut state, input((300.0, 200.0), 1.0));
     assert!(!core.has_active_press());

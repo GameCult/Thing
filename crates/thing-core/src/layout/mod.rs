@@ -2,9 +2,9 @@
 //! (the one solver) and handed back as plain rectangles. A pure function: it reads no port, no
 //! clock and no state, builds a fresh Taffy tree per call and keeps none.
 //!
-//! Pixels mode runs the solver in device pixels (every Px length and every measured size is
+//! Layout runs the solver in device pixels (every Px length and every measured size is
 //! multiplied by the scale factor at the one adapter) with Taffy's cumulative rounding, so every
-//! edge lands on a device pixel and adjacent boxes share it. Cells mode ignores the scale and converts a Px length at the cell metric (8x16 device px per cell). The
+//! edge lands on a device pixel and adjacent boxes share it. The
 //! viewport is a block container the document root flows in, and is not itself in the output.
 //! Overlays are out of flow: after the main pass each is laid out as its own root against its anchor
 //! and appended after every main-tree node.
@@ -18,8 +18,8 @@ use taffy::{AvailableSpace, Size, compute_leaf_layout};
 use measure::Device;
 use thing_contract::{NodeId, OverlayNode};
 
-pub use measure::{Avail, CellStyle, Constraint, FontAxis, FontFeature, FontId, FontTag, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan, merge_axes_slice};
-pub(crate) use measure::{CELL_PX, MAX_DEVICE};
+pub use measure::{Avail, Constraint, FontAxis, FontFeature, FontId, FontTag, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan, merge_axes_slice};
+pub(crate) use measure::MAX_DEVICE;
 
 use crate::bind::BoundTree;
 use crate::diagnostic::{Code, Diagnostic};
@@ -31,19 +31,11 @@ use crate::diagnostic::{Code, Diagnostic};
 #[cfg(not(target_arch = "wasm32"))]
 const STACK_PER_LEVEL: usize = 96 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Metrics {
-    Pixels,
-    Cells,
-}
-
-/// The room one layout fills. `viewport` is logical px (Pixels) or cells (Cells); `scale` is the
-/// device pixels per logical px and is ignored in Cells.
+/// The room one layout fills. `viewport` is logical px; `scale` is device pixels per logical px.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutFrame {
     pub viewport: (f32, f32),
     pub scale: f32,
-    pub metrics: Metrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,34 +62,17 @@ pub struct LaidNode {
     /// it. Layout never sees a scroll position, so a scroll never re-runs layout.
     pub max_scroll: Option<(f32, f32)>,
     pub clip: Option<Rect>,
-    /// A control's (Button, TextInput, Select, Toggle) form and content box, stated by layout; render
+    /// A control's (Button, TextInput, Select, Toggle) content box, stated by layout; render
     /// draws what this says and infers nothing from geometry. `None` for every other node.
     pub control: Option<LaidControl>,
 }
 
-/// The two forms of a control. In Pixels every control is `Bordered` (render draws chrome behind its
-/// content). In Cells a control laid 3 rows or taller is `Bordered`: its border stands in the edge
-/// cells and its content keeps one cell clear on every side. A control laid shorter is `Compact`: its
-/// one-row affordance on the first row, one cell each side.
-///
-/// The form is a function of the laid border-box height alone (`Device::form`), read after the one
-/// solve. A content-sized control is at least 3 rows because its border rows are in its max-content
-/// height, not its min-content height: a short container still squeezes it to one compact row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlForm {
-    Bordered,
-    Compact,
-}
-
-/// A laid control: the form layout chose and the box its content is laid or drawn in, in device px
-/// (Pixels) or cells: the border box less the form's inset. A Pixels Button has no `LaidControl`
-/// inset (so its `content` box is its border box), while layout gives its container DPI-scaled
-/// default padding (8x4 logical px) and centers its children. `Compact` is the form of a control whose
-/// content row does not fit between the border rows: its content stands from the first row and runs
-/// past the last, so a painter clips a `Compact` control to its rect.
+/// A laid control: the box its content is laid or drawn in, in device px — the border box less
+/// the chrome inset. A Button has no `LaidControl` inset (so its `content` box is its border box),
+/// while layout gives its container DPI-scaled default padding (8x4 logical px) and centers its
+/// children.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LaidControl {
-    pub form: ControlForm,
     pub content: Rect,
 }
 
@@ -144,12 +119,10 @@ impl From<FrameError> for LayoutError {
 }
 
 pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) -> Result<LaidTree, LayoutError> {
-    let k = match frame.metrics {
-        Metrics::Cells => 1.0,
-        Metrics::Pixels if frame.scale.is_finite() && frame.scale > 0.0 && frame.scale <= 1024.0 => frame.scale,
-        Metrics::Pixels => return Err(FrameError::Scale.into()),
-    };
-    let dev = Device::new(k, frame.metrics == Metrics::Cells);
+    if !(frame.scale.is_finite() && frame.scale > 0.0 && frame.scale <= 1024.0) {
+        return Err(FrameError::Scale.into());
+    }
+    let dev = Device::new(frame.scale);
     let side = |v: f32| (v.is_finite() && v > 0.0 && dev.px(v) <= MAX_DEVICE).then(|| dev.px(v));
     let (Some(vw), Some(vh)) = (side(frame.viewport.0), side(frame.viewport.1)) else {
         return Err(FrameError::Viewport.into());
@@ -278,14 +251,8 @@ fn solve<'a>(
         let (px, py) = entry.parent.map_or(origin, |parent| absolute[parent]);
         let (x, y) = (px + laid.location.x, py + laid.location.y);
         let (w, h) = (laid.size.width, laid.size.height);
-        // The content row's laid height. A control without a content node (a Pixels Button, a
-        // non-control) passes `h`, which the form never reads.
-        let row = entry.control.and_then(|c| c.inner).map_or(h, |inner| taffy.layout(inner).expect("taffy: node is in the tree").size.height);
-        let form = dev.form(h, row);
-        let (ix, iy) = entry.control.filter(|c| c.inset).map_or((0.0, 0.0), |_| dev.inset(form, w, h));
-        // The origin the children are placed from: a control's content node sits where the inset
-        // says, not where Taffy put it.
-        absolute.push(if entry.control.is_some_and(|c| c.inner.is_some()) { (x + ix, y + iy) } else { (x, y) });
+        let (ix, iy) = entry.control.filter(|c| c.inset).map_or((0.0, 0.0), |_| dev.inset(w, h));
+        absolute.push((x, y));
         // Taffy's content extent is measured from the padding box. `content` is never smaller than
         // the border box; `max_scroll` is what the content reaches past the padding box.
         let reached = entry.scroll.then(|| {
@@ -317,7 +284,6 @@ fn solve<'a>(
             h: clean(non_neg(h - laid.border.top - laid.border.bottom)),
         });
         let control = entry.control.map(|_| LaidControl {
-            form,
             content: Rect {
                 x: clean(x + ix),
                 y: clean(y + iy),

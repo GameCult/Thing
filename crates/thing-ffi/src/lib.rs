@@ -12,7 +12,7 @@ use thing_contract::{CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
-use thing_core::layout::{CellStyle, FontId, Metrics, Rect};
+use thing_core::layout::{FontId, Rect};
 use thing_core::port::{Address, IdSource};
 use thing_core::render::{Affine2D, CornerRadii, DropShadow, RenderIr};
 use thing_core::theme::{TextStyle, Theme};
@@ -69,6 +69,7 @@ pub const THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
 pub const THING_COMPILE_ERR_NONE: u32 = 0;
 pub const THING_COMPILE_ERR_INVALID_IR: u32 = 1;
 pub const THING_COMPILE_ERR_UNSUPPORTED_STROKED: u32 = 2;
+/// Reserved/unused in ABI v3 (Cells text mode removed; numbering preserved).
 pub const THING_COMPILE_ERR_UNSUPPORTED_CELLS: u32 = 3;
 pub const THING_COMPILE_ERR_UNKNOWN_FONT: u32 = 4;
 pub const THING_COMPILE_ERR_INVALID_GEOMETRY: u32 = 5;
@@ -949,10 +950,6 @@ fn map_compile_error(err: &CompileError) -> ThingCompileError {
             kind: THING_COMPILE_ERR_UNSUPPORTED_STROKED,
             ..ThingCompileError::default()
         },
-        CompileError::UnsupportedCellsText => ThingCompileError {
-            kind: THING_COMPILE_ERR_UNSUPPORTED_CELLS,
-            ..ThingCompileError::default()
-        },
         CompileError::UnknownFont(id) => ThingCompileError {
             kind: THING_COMPILE_ERR_UNKNOWN_FONT,
             font_id: id.0,
@@ -1204,7 +1201,7 @@ impl ThingHost {
             .map_err(|err| FfiError::Internal(format!("HbGpuEncoder::new failed: {err:?}")))?;
         let atlas = HbGpuAtlas::new(atlas_cfg)
             .map_err(|err| FfiError::InvalidArg(format!("invalid atlas config: {err:?}")))?;
-        let mut config = Config::new(Metrics::Pixels, client);
+        let mut config = Config::new(client);
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
@@ -1865,17 +1862,13 @@ pub unsafe extern "C" fn thing_host_set_theme(
                     None
                 };
 
+                let _ = (s.bold, s.italic, s.underline);
                 theme.text.insert(
                     name.to_string(),
                     TextStyle {
                         color: rgba_from_ffi(s.color),
                         font,
                         size: s.size,
-                        cells: CellStyle {
-                            bold: s.bold != 0,
-                            italic: s.italic != 0,
-                            underline: s.underline != 0,
-                        },
                         axes,
                         features,
                         palette,
@@ -2452,10 +2445,6 @@ mod tests {
         assert_eq!(
             map_compile_error(&CompileError::UnsupportedStrokedPath).kind,
             THING_COMPILE_ERR_UNSUPPORTED_STROKED
-        );
-        assert_eq!(
-            map_compile_error(&CompileError::UnsupportedCellsText).kind,
-            THING_COMPILE_ERR_UNSUPPORTED_CELLS
         );
 
         let err_font_id = map_compile_error(&CompileError::UnknownFont(FontId(42)));

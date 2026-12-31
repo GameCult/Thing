@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use thing_contract::*;
 use thing_core::bind::Binder;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{LayoutFrame, Measure, Metrics, Rect, TextDir, TextRequest, layout};
+use thing_core::layout::{LayoutFrame, Measure, Rect, TextDir, TextRequest, layout};
 use thing_core::port::Ledger;
 use thing_core::render::{FillPaint, Placed, RenderInput, RenderOp, ScrollOffsets, Session, render};
 use thing_core::resolve::{Limits, resolve};
@@ -117,7 +117,6 @@ fn placed_for(
         &LayoutFrame {
             viewport: (800.0, 600.0),
             scale,
-            metrics: Metrics::Pixels,
         },
         measure.as_mut(),
     )
@@ -125,7 +124,6 @@ fn placed_for(
     let theme = Theme::std();
     let input = RenderInput {
         scale,
-        metrics: Metrics::Pixels,
         viewport: (800.0, 600.0),
         scroll: &ScrollOffsets::default(),
         theme: &theme,
@@ -197,7 +195,7 @@ impl Host {
         measure: Box<dyn Measure>,
     ) -> Self {
         state.put(&doc.provider_id, doc);
-        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), measure);
+        let mut core = Core::new(Config::new("renderer.test"), measure);
         core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
         let mut host = Self {
             core,

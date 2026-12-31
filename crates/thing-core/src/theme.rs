@@ -6,17 +6,16 @@ use std::collections::BTreeMap;
 
 use thing_contract::{ColorRef, Rgba};
 
-use crate::layout::{CellStyle, FontAxis, FontFeature, FontId};
+use crate::layout::{FontAxis, FontFeature, FontId};
 use crate::render::DropShadow;
 
-/// What a text style token draws as: the colour render emits, and the font, size and cell
-/// attributes the text engine reads when it shapes the line.
+/// What a text style token draws as: the colour render emits, and the font and size
+/// the text engine reads when it shapes the line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub color: Rgba,
     pub font: Option<FontId>,
     pub size: f32,
-    pub cells: CellStyle,
     pub axes: Vec<FontAxis>,
     pub features: Vec<FontFeature>,
     pub palette: Option<u32>,
@@ -27,7 +26,7 @@ pub struct TextStyle {
 pub struct Theme {
     pub colors: BTreeMap<String, Rgba>,
     pub text: BTreeMap<String, TextStyle>,
-    /// Scrollbar thickness, logical px (one cell in Cells).
+    /// Scrollbar thickness, logical px.
     pub scrollbar: f32,
 }
 
@@ -63,21 +62,20 @@ impl Theme {
         .into_iter()
         .map(|(name, hex)| (name.to_string(), rgba(hex)))
         .collect();
-        let style = |hex: u32, size: f32, bold: bool| TextStyle {
+        let style = |hex: u32, size: f32| TextStyle {
             color: rgba(hex),
             font: None,
             size,
-            cells: CellStyle { bold, ..CellStyle::default() },
             axes: Vec::new(),
             features: Vec::new(),
             palette: None,
             shadow: None,
         };
         let text = [
-            ("title", style(0xffffffff, 24.0, true)),
-            ("body", style(0xeeeef4ff, 16.0, false)),
-            ("thing.text", style(0xeeeef4ff, 16.0, false)),
-            ("thing.text.placeholder", style(0x6e6e80ff, 16.0, false)),
+            ("title", style(0xffffffff, 24.0)),
+            ("body", style(0xeeeef4ff, 16.0)),
+            ("thing.text", style(0xeeeef4ff, 16.0)),
+            ("thing.text.placeholder", style(0x6e6e80ff, 16.0)),
         ]
         .into_iter()
         .map(|(name, style)| (name.to_string(), style))

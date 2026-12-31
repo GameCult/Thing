@@ -517,7 +517,6 @@ pub fn merge_render_ir(
     let grad_base = dst.gradients.len() as u32;
     let shadow_base = dst.shadows.len() as u32;
     let axis_base = dst.axes.len() as u32;
-    let cell_base = dst.cell_texts.len() as u32;
     let str_base = dst.strings.len() as u32;
 
     dst.glyphs.extend_from_slice(&src.glyphs);
@@ -532,7 +531,6 @@ pub fn merge_render_ir(
     }
     dst.shadows.extend_from_slice(&src.shadows);
     dst.axes.extend_from_slice(&src.axes);
-    dst.cell_texts.extend(src.cell_texts.iter().cloned());
     dst.strings.push_str(&src.strings);
 
     dst.push_op(RenderOp::TransformPush {
@@ -625,10 +623,6 @@ pub fn merge_render_ir(
                         glyphs: shift_span(glyphs, glyph_base),
                         axes: shift_span(axes, axis_base),
                         palette,
-                    },
-                    TextRunRef::Cells { text, style } => TextRunRef::Cells {
-                        text: IrIndex::new(text.index + cell_base),
-                        style,
                     },
                 };
                 RenderOp::Text {
@@ -1133,9 +1127,8 @@ pub fn modal_surface_ops(
 mod tests {
     use super::*;
     use thing_contract::NodeId;
-    use thing_core::layout::{CellStyle, FontAxis, FontTag, Glyph};
+    use thing_core::layout::{FontAxis, FontTag, Glyph};
     use thing_core::render::{DropShadow, PathOp, StrokeStyle, validate};
-    use thing_core::text::CellText;
 
     #[test]
     fn providers_toml_validates_schema_clamps_grid_and_rejects_bad_entries() {
@@ -1494,7 +1487,6 @@ url = "ws://10.77.0.12:18890/ws"
             color: Rgba { r: 0, g: 0, b: 0, a: 128 },
         });
         let _ = dst.push_axes(&[FontAxis { tag: FontTag::WGHT, value: 400.0 }]);
-        let _ = dst.push_cell_text(CellText::new("base"));
         let _ = dst.push_str("base_str");
 
         let mut src = RenderIr::default();
@@ -1519,7 +1511,6 @@ url = "ws://10.77.0.12:18890/ws"
             color: Rgba { r: 9, g: 9, b: 9, a: 200 },
         });
         let src_axes = src.push_axes(&[FontAxis { tag: FontTag::WDTH, value: 87.5 }]);
-        let src_cell = src.push_cell_text(CellText::new("card"));
         let src_uri = src.push_str("data:image/png;base64,AA==");
         let src_alt = src.push_str("alt");
         let src_kind = src.push_str("gl");
@@ -1554,15 +1545,6 @@ url = "ws://10.77.0.12:18890/ws"
             },
             color: Rgba { r: 255, g: 255, b: 255, a: 255 },
             shadow: Some(src_shadow),
-        });
-        src.push_op(RenderOp::Text {
-            origin: (5.0, 20.0),
-            run: TextRunRef::Cells {
-                text: src_cell,
-                style: CellStyle::default(),
-            },
-            color: Rgba { r: 255, g: 255, b: 255, a: 255 },
-            shadow: None,
         });
         src.push_op(RenderOp::Image {
             rect: Rect { x: 2.0, y: 2.0, w: 12.0, h: 12.0 },
@@ -1613,8 +1595,6 @@ url = "ws://10.77.0.12:18890/ws"
             mix_path_cache_key("ygg.dash", "thing:surface:ygg.dash.host", 0x1234_5678)
         );
 
-        // Verify strings & cell_texts shifted
-        assert_eq!(dst.cell_text(IrIndex::new(1)).unwrap().as_str(), "card");
         let _ = NodeId::new("ok");
     }
 }

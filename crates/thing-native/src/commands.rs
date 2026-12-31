@@ -400,15 +400,6 @@ pub(crate) fn push_text_line_op(
                 shadow,
             });
         }
-        Run::Cells { text, style } => {
-            let text = ir.push_cell_text(text);
-            ir.push_op(RenderOp::Text {
-                origin,
-                run: TextRunRef::Cells { text, style },
-                color,
-                shadow,
-            });
-        }
     }
 }
 

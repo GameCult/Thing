@@ -8,9 +8,8 @@ use thing_core::bind::{Binder, BoundTree};
 use thing_core::command::{Activation, ActivationKind, Commands, Mark, NodeStates};
 use thing_core::diagnostic::Code;
 use thing_core::input::{Drafts, InputEvent, Key, Modifiers};
-use thing_core::layout::{CellStyle, FontAxis, FontFeature, FontId, FontTag, LaidTree, LayoutFrame, Measure, Metrics, layout};
+use thing_core::layout::{FontAxis, FontFeature, FontId, FontTag, LaidTree, LayoutFrame, Measure, layout};
 use thing_core::port::{Address, Change, Entry, Ledger, Record};
-use thing_core::text::CellMeasure;
 use thing_core::render::{
     Affine2D, CornerRadii, DropShadow, FillPaint, FocusView, Gradient, GradientKind, GradientStop,
     IrIndex, IrSpan, PathOp, Placed, RenderInput, RenderIr, RenderIrError, RenderOp, Rendered,
@@ -33,12 +32,12 @@ fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
 }
 
-fn frame(w: f32, h: f32, scale: f32, metrics: Metrics) -> LayoutFrame {
-    LayoutFrame { viewport: (w, h), scale, metrics }
+fn frame(w: f32, h: f32, scale: f32) -> LayoutFrame {
+    LayoutFrame { viewport: (w, h), scale }
 }
 
 fn pixels(scale: f32) -> LayoutFrame {
-    frame(800.0, 600.0, scale, Metrics::Pixels)
+    frame(800.0, 600.0, scale)
 }
 
 fn bind(state: &mut MemState, document: &SurfaceDocument) -> Result<BoundTree, Code> {
@@ -52,36 +51,17 @@ fn bind(state: &mut MemState, document: &SurfaceDocument) -> Result<BoundTree, C
     Ok(binder.tree(&document.record_key()).expect("bound").clone())
 }
 
-/// The measure a frame is laid out with: the oracle, or in Cells the shipped engine.
-#[derive(Clone, Copy, PartialEq)]
-enum Engine {
-    Oracle,
-    Real,
-}
-
-fn measure_with(engine: Engine, frame: &LayoutFrame) -> Box<dyn Measure> {
-    match (frame.metrics, engine) {
-        (Metrics::Pixels, _) => Box::new(FixedMeasure::pixels()),
-        (Metrics::Cells, Engine::Oracle) => Box::new(FixedMeasure::cells()),
-        (Metrics::Cells, Engine::Real) => Box::new(CellMeasure),
-    }
-}
-
-fn measure(frame: &LayoutFrame) -> Box<dyn Measure> {
-    measure_with(Engine::Oracle, frame)
+fn measure(_frame: &LayoutFrame) -> Box<dyn Measure> {
+    Box::new(FixedMeasure::pixels())
 }
 
 fn input<'a>(frame: &LayoutFrame, scroll: &'a ScrollOffsets, theme: &'a Theme) -> RenderInput<'a> {
-    RenderInput { scale: frame.scale, metrics: frame.metrics, viewport: frame.viewport, scroll, theme, session: Session::EMPTY }
+    RenderInput { scale: frame.scale, viewport: frame.viewport, scroll, theme, session: Session::EMPTY }
 }
 
 fn draw(tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
-    draw_with(Engine::Oracle, tree, frame, scroll)
-}
-
-fn draw_with(engine: Engine, tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree, Rendered) {
-    let laid = layout(tree, frame, &mut *measure_with(engine, frame)).unwrap();
-    let rendered = render(tree, &laid, &input(frame, scroll, &Theme::std()), &mut *measure_with(engine, frame));
+    let laid = layout(tree, frame, &mut *measure(frame)).unwrap();
+    let rendered = render(tree, &laid, &input(frame, scroll, &Theme::std()), &mut *measure(frame));
     (laid, rendered)
 }
 
@@ -129,21 +109,6 @@ fn line(ir: &RenderIr, op: &RenderOp) -> String {
                 let glyphs: Vec<String> = ir.glyphs(*glyphs).unwrap().iter().map(|g| format!("{}@{},{}", g.id, g.x, g.y)).collect();
                 format!("text {} {} {} font{} size{size} [{}]", origin.0, origin.1, hex(color), font.0, glyphs.join(" "))
             }
-            TextRunRef::Cells { text, style } => {
-                let text = ir.cell_text(*text).unwrap();
-                let widths: Vec<String> = text.clusters().map(|(_, w)| w.to_string()).collect();
-                let widths = if text.clusters().all(|(_, w)| w == 1) { String::new() } else { format!(" widths={}", widths.join(",")) };
-                format!(
-                    "text {} {} {} cells {:?} bold={} italic={} underline={}{widths}",
-                    origin.0,
-                    origin.1,
-                    hex(color),
-                    text.as_str(),
-                    style.bold,
-                    style.italic,
-                    style.underline
-                )
-            }
         },
         RenderOp::Image { rect, uri, alt } => {
             format!("image {} {:?} {:?}", rect_text(rect), ir.str(*uri).unwrap(), ir.str(*alt).unwrap())
@@ -181,26 +146,21 @@ fn text_form(rendered: &Rendered) -> String {
 
 /// Every surface of a fixture, bound under the fixture's state script and rendered.
 fn fixture_runs(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
-    fixture_runs_with(Engine::Oracle, fixture, frame, scroll)
-}
-
-fn fixture_runs_with(engine: Engine, fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
     let set = fixture.load();
     let mut state = MemState::from_fixture(fixture);
     state::script(fixture, &mut state);
     set.surfaces
         .iter()
-        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw_with(engine, &tree, frame, scroll).1)))
+        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw(&tree, frame, scroll).1)))
         .collect()
 }
 
-fn fixture_text(engine: Engine, fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
+fn fixture_text(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
     let mut out = String::new();
-    for (key, run) in fixture_runs_with(engine, fixture, frame, scroll) {
+    for (key, run) in fixture_runs(fixture, frame, scroll) {
         match run {
             Ok(rendered) => {
-                let mode = if frame.metrics == Metrics::Cells { "cells" } else { "pixels" };
-                out += &format!("surface {key} viewport {}x{} scale {} {mode}\n", frame.viewport.0, frame.viewport.1, frame.scale);
+                out += &format!("surface {key} viewport {}x{} scale {} pixels\n", frame.viewport.0, frame.viewport.1, frame.scale);
                 assert!(balanced(&rendered.ir), "{key}: clips are balanced");
                 out += &text_form(&rendered);
             }
@@ -215,11 +175,7 @@ fn stem(fixture: Fixture) -> String {
 }
 
 fn check(fixture: Fixture, suffix: &str, frame: &LayoutFrame, scroll: &ScrollOffsets) {
-    check_with(Engine::Oracle, fixture, suffix, frame, scroll);
-}
-
-fn check_with(engine: Engine, fixture: Fixture, suffix: &str, frame: &LayoutFrame, scroll: &ScrollOffsets) {
-    let text = fixture_text(engine, fixture, frame, scroll);
+    let text = fixture_text(fixture, frame, scroll);
     golden::check(&golden_dir(), &format!("render-{}{suffix}.txt", stem(fixture)), text.as_bytes());
 }
 
@@ -235,8 +191,6 @@ fn goldens() {
     for fixture in Fixture::ALL {
         check(fixture, "", &pixels(1.0), &none);
     }
-    check(Fixture::F01SwarmDashboard, "-cells", &frame(100.0, 37.0, 1.0, Metrics::Cells), &none);
-    check_with(Engine::Real, Fixture::F12TextEdge, "-cells", &frame(40.0, 60.0, 1.0, Metrics::Cells), &none);
     check(Fixture::F05ModalOverlay, "-scale1.5", &pixels(1.5), &none);
     check(Fixture::F06ScrollList, "-scale1.5", &pixels(1.5), &none);
     check(Fixture::F06ScrollList, "-scroll1000", &pixels(1.0), &scrolled("root", (0.0, 1000.0)));
@@ -246,7 +200,7 @@ fn goldens() {
 fn determinism() {
     let none = ScrollOffsets::default();
     for fixture in Fixture::ALL {
-        for frame in [pixels(1.0), pixels(1.5), frame(100.0, 37.0, 1.0, Metrics::Cells)] {
+        for frame in [pixels(1.0), pixels(1.5)] {
             let first = fixture_runs(fixture, &frame, &none);
             let second = fixture_runs(fixture, &frame, &none);
             let fresh = std::thread::spawn({
@@ -606,20 +560,6 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
         .collect();
     assert_eq!(lines, [(t.0, t.1, "abc".into()), (t.0, t.1 + 16.0, "def".into()), (t.0, t.1 + 32.0, "ghi".into()), (t.0, t.1 + 48.0, "j".into())]);
     assert_eq!(t.3, 64.0, "layout sized the leaf for the lines the engine returns");
-    // Cells: the line's characters, one row each.
-    let cells = frame(20.0, 10.0, 1.0, Metrics::Cells);
-    let root = if let Node::Box(mut b) = root { b.style.size = size2(px(40.0), Dimension::Auto); b.style.padding = edges(px(0.0)); Node::Box(b) } else { unreachable!() };
-    let (_, rendered) = inline(root, &cells, &ScrollOffsets::default());
-    let texts: Vec<(f32, f32, String)> = rendered
-        .ir
-        .ops
-        .iter()
-        .filter_map(|c| match c {
-            RenderOp::Text { origin, run: TextRunRef::Cells { text, .. }, .. } => Some((origin.0, origin.1, rendered.ir.cell_text(*text).unwrap().as_str().to_string())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(texts, [(0.0, 0.0, "abcde".into()), (0.0, 1.0, "fghij".into())]);
 }
 
 #[test]
@@ -657,7 +597,7 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     });
     let root = flat("root", BoxStyle { direction: Direction::Column, size: size2(px(160.0), px(160.0)), ..plain() }, vec![button, field]);
     let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
-    let frame = frame(20.0, 10.0, 1.0, Metrics::Cells);
+    let frame = pixels(1.0);
     let mut laid = layout(&tree, &frame, &mut *measure(&frame)).unwrap();
     for node in laid.nodes.iter_mut().filter(|n| matches!(n.id.as_str(), "btn" | "field")) {
         assert!(node.control.take().is_some(), "{} is a laid control", node.id.as_str());
@@ -674,31 +614,6 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     };
     let expected: Vec<_> = placeholder(btn).into_iter().chain(placeholder(field)).collect();
     assert_eq!(rendered.ir.ops, expected);
-}
-
-#[test]
-fn a_compact_buttons_overflowing_content_is_clipped_to_its_rect() {
-    // A 3-row label in a Button stretched to 2 rows: Compact, so its label runs past the last row and
-    // render cuts it to the Button's rect. Bordered controls, whose content fits, push no clip.
-    let button = Node::Button(ButtonNode {
-        common: common("btn"),
-        content: vec![text("label", "abcd efgh ijkl")],
-        on_activate: command("dismiss"),
-        enabled: lit_bool(true),
-        active: None,
-    });
-    let root = flat("root", BoxStyle { size: size2(px(80.0), px(32.0)), ..plain() }, vec![button]);
-    let (laid, out) = inline(root, &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-    let node = laid.nodes.iter().find(|n| n.id.as_str() == "btn").unwrap();
-    assert_eq!((node.rect.h, node.control.map(|c| c.form)), (2.0, Some(thing_core::layout::ControlForm::Compact)));
-    let rect = placed(&out, "btn").rect;
-    let at = |want: fn(&RenderOp) -> bool| out.ir.ops.iter().position(want).expect("a command");
-    let (push, pop) = (at(|c| matches!(c, RenderOp::ClipPush { .. })), at(|c| matches!(c, RenderOp::ClipPop)));
-    assert_eq!(out.ir.ops[push], RenderOp::ClipPush { rect, radii: CornerRadii::ZERO });
-    let texts: Vec<usize> = (0..out.ir.ops.len()).filter(|&i| matches!(out.ir.ops[i], RenderOp::Text { .. })).collect();
-    assert!(!texts.is_empty() && texts.iter().all(|&i| push < i && i < pop), "every label line between the push and the pop: {:?}", out.ir.ops);
-    assert_eq!(out.ir.ops.iter().filter(|c| matches!(c, RenderOp::ClipPush { .. })).count(), 1);
-    assert!(balanced(&out.ir));
 }
 
 #[test]
@@ -799,7 +714,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             }
             scroll.set(nid(id), ((next() % 400) as f32 - 100.0, [f32::NAN, 1e30, 30.0, 400.0][(next() % 4) as usize]));
         }
-        let frame = [pixels(1.0), pixels(1.5), pixels(2.0), frame(80.0, 30.0, 1.0, Metrics::Cells)][(round % 4) as usize];
+        let frame = [pixels(1.0), pixels(1.5), pixels(2.0)][(round % 3) as usize];
         // Every round binds an asset entry and a series (NaN and infinities among its values), so
         // Image fit and Plot lowering run wherever the document holds them.
         let mut state = MemState::new();
@@ -874,11 +789,8 @@ impl Literal for Border {
 }
 
 #[test]
-fn a_scrollbar_is_one_cell_thick_in_cells_and_the_theme_thickness_in_pixels() {
+fn a_scrollbar_has_the_theme_thickness() {
     let pane = || flat("root", BoxStyle { overflow: Overflow::Scroll, ..sized(40.0, 32.0) }, vec![embed("e", 20.0, 80.0)]);
-    let (_, cells) = inline(pane(), &frame(20.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-    assert_eq!(fills(&cells).iter().map(|f| f.2).collect::<Vec<_>>(), [1.0]);
-    assert!(fills(&cells).iter().all(|f| f.3 > 0.0));
     let (_, device) = inline(pane(), &pixels(2.0), &ScrollOffsets::default());
     assert_eq!(fills(&device).iter().map(|f| f.2).collect::<Vec<_>>(), [Theme::std().scrollbar]);
     assert!(fills(&device).iter().all(|f| f.3 > 0.0));
@@ -1174,8 +1086,6 @@ fn a_plot_is_sized_by_layout_to_the_default_object_size() {
     assert_eq!(placed(&out, "p").rect, rect(0.0, 0.0, 300.0, 150.0));
     let scaled = with_state(&mut MemState::new(), plot(), &pixels(2.0));
     assert_eq!(placed(&scaled, "p").rect, rect(0.0, 0.0, 300.0, 150.0), "logical, whatever the scale");
-    let cells = with_state(&mut MemState::new(), plot(), &frame(80.0, 30.0, 1.0, Metrics::Cells));
-    assert_eq!(placed(&cells, "p").rect, rect(0.0, 0.0, 38.0, 9.0), "300x150 px at 8x16 is 37.5x9.375 cells, rounded");
 }
 
 fn knob(rendered: &Rendered) -> Rect {
@@ -1309,7 +1219,7 @@ fn every_emitted_plot_coordinate_is_a_finite_f32() {
 }
 
 #[test]
-fn a_polyline_is_one_cell_wide_in_cells_and_two_px_in_pixels() {
+fn a_polyline_is_two_px_wide() {
     let width = |frame: &LayoutFrame| {
         let mut state = MemState::new();
         state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: vec![1.0, 2.0] });
@@ -1317,7 +1227,6 @@ fn a_polyline_is_one_cell_wide_in_cells_and_two_px_in_pixels() {
         out.ir.ops.iter().find_map(|c| if let RenderOp::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
     };
     assert_eq!(width(&pixels(1.0)), 2.0);
-    assert_eq!(width(&frame(80.0, 30.0, 1.0, Metrics::Cells)), 1.0);
 }
 
 #[test]
@@ -1333,169 +1242,6 @@ fn the_alt_line_of_a_placeholder_draws_only_when_it_fits() {
     };
     assert_eq!(lines_of(&in_grid(40.0)), ["alt"]);
     assert_eq!(lines_of(&in_grid(10.0)), Vec::<String>::new(), "a 16 high line does not fit 10");
-}
-
-/// The `(x, y)` of every Cells text origin in `root` at 30x12 cells.
-fn cells_text_origins(root: Node) -> Vec<(f32, f32)> {
-    let (_, rendered) = inline(root, &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-    rendered
-        .ir
-        .ops
-        .iter()
-        .filter_map(|c| match c {
-            RenderOp::Text { origin, .. } => Some(*origin),
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn cells_content_keeps_clear_of_every_bordered_controls_border() {
-    // A content-sized control is a box with its border rows: one cell in on every side. A
-    // TextInput's text starts at (1, 1) of its box, never on the border.
-    let input = Node::TextInput(TextInputNode {
-        common: common("i"),
-        multiline: false,
-        input_kind: InputKind::Text,
-        placeholder: lit_text("type"),
-        initial: lit_text("hi"),
-        submit: command("dismiss"),
-    });
-    assert_eq!(cells_text_origins(flat("root", plain(), vec![input])), [(1.0, 1.0)]);
-    // A Button's content likewise, with the label centred between the borders of a tall Button.
-    let button = |height: f64| {
-        let mut style = plain();
-        style.size = size2(px(20.0 * 8.0), px(height * 16.0));
-        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
-        flat("root", style, vec![node])
-    };
-    assert_eq!(cells_text_origins(button(3.0)), [(1.0, 1.0)]);
-    assert_eq!(cells_text_origins(button(5.0)), [(1.0, 2.0)]);
-    // Pixels are unchanged: content sits on the content box, 2 px in.
-    let pixels_input = Node::TextInput(TextInputNode {
-        common: common("i"),
-        multiline: false,
-        input_kind: InputKind::Text,
-        placeholder: lit_text("type"),
-        initial: lit_text("hi"),
-        submit: command("dismiss"),
-    });
-    let r = rendered(flat("root", plain(), vec![pixels_input]));
-    assert!(balanced(&r.ir));
-    assert!(r.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { origin, .. } if origin.0 == 2.0)));
-}
-
-#[test]
-fn an_image_extent_and_a_px_box_of_the_same_size_are_the_same_cells() {
-    // One cell is 8x16 device px for both: the Image's pixel extent and a Box's Px size.
-    let provider = ProviderId::new(PROVIDER);
-    let mut state = MemState::new();
-    state.put(&provider, &catalog(&[("pic", 64, 32)]));
-    let root = flat("root", plain(), vec![image("pic", "pic", ImageFit::Fill), flat("twin", sized(64.0, 32.0), vec![])]);
-    let tree = bind(&mut state, &surface_of(root)).expect("resolves");
-    let frame = frame(30.0, 12.0, 1.0, Metrics::Cells);
-    let (_, rendered) = draw_with(Engine::Real, &tree, &frame, &ScrollOffsets::default());
-    assert_eq!(xywh(placed(&rendered, "pic")), (0.0, 0.0, 8.0, 2.0));
-    assert_eq!(xywh(placed(&rendered, "twin")), (8.0, 0.0, 8.0, 2.0));
-}
-
-#[test]
-fn render_paints_the_form_layout_stated_for_a_cells_control() {
-    // Bordered (3 rows or more): the box stroke. Compact (under 3): the brackets, a one-row stroke
-    // on the first row; a toggle is its glyph alone, no stroke. Layout chose; render drew that.
-    let strokes = |kind: &str, rows: f64| {
-        let mut style = plain();
-        style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
-        let node = match kind {
-            "input" => Node::TextInput(TextInputNode {
-                common: common("c"),
-                multiline: false,
-                input_kind: InputKind::Text,
-                placeholder: lit_text("type"),
-                initial: lit_text("hi"),
-                submit: command("dismiss"),
-            }),
-            "select" => {
-                let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
-                let value = Bind { source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.series.v1"), key: RecordKey::new("row") }), member: path(&["Name"]), format: None };
-                Node::Select(SelectNode { common: common("c"), options, value, on_change: command("dismiss") })
-            }
-            "toggle" => Node::Toggle(ToggleNode { common: common("c"), checked: lit_bool(true), on_change: command("dismiss") }),
-            _ => Node::Button(ButtonNode { common: common("c"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None }),
-        };
-        let (_, rendered) = inline(flat("root", style, vec![node]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-        let rects: Vec<(f32, f32)> = rendered
-            .ir
-            .ops
-            .iter()
-            .filter_map(|c| match c {
-                RenderOp::StrokeRect { rect, .. } => Some((rect.y, rect.h)),
-                _ => None,
-            })
-            .collect();
-        rects
-    };
-    for kind in ["input", "select", "button"] {
-        assert_eq!(strokes(kind, 1.0), [(0.0, 1.0)], "{kind} at 1 row: brackets");
-        assert_eq!(strokes(kind, 2.0), [(0.0, 1.0)], "{kind} at 2 rows: brackets on the first row");
-        assert_eq!(strokes(kind, 3.0), [(0.0, 3.0)], "{kind} at 3 rows: the box");
-        assert_eq!(strokes(kind, 6.0), [(0.0, 6.0)], "{kind} at 6 rows: the box");
-    }
-    assert!(strokes("toggle", 1.0).is_empty() && strokes("toggle", 2.0).is_empty(), "a compact toggle is its glyph");
-    assert_eq!(strokes("toggle", 3.0), [(0.0, 3.0)]);
-}
-
-#[test]
-fn a_compact_controls_text_stands_one_cell_in_on_its_first_row() {
-    let input = |rows: f64| {
-        let mut style = plain();
-        style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
-        let node = Node::TextInput(TextInputNode {
-            common: common("i"),
-            multiline: false,
-            input_kind: InputKind::Text,
-            placeholder: lit_text("type"),
-            initial: lit_text("hi"),
-            submit: command("dismiss"),
-        });
-        cells_text_origins(flat("root", style, vec![node]))
-    };
-    assert_eq!(input(1.0), [(1.0, 0.0)]);
-    assert_eq!(input(2.0), [(1.0, 0.0)]);
-    assert_eq!(input(3.0), [(1.0, 1.0)]);
-}
-
-#[test]
-fn a_use_placeholder_is_16_px_at_the_cell_metric_in_cells() {
-    // The least a Use placeholder takes is 16 logical px: 2 cells across and 1 down at 8x16, the
-    // same Px length a Box states, not a cell count of its own.
-    let use_node = || {
-        Node::Use(UseNode {
-            common: common("u"),
-            composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
-            args: vec![],
-        })
-    };
-    let (_, cells) = inline(flat("root", BoxStyle { direction: Direction::Column, align_items: ItemAlign::Start, ..plain() }, vec![use_node()]), &frame(40.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-    assert_eq!(placed(&cells, "u").rect, rect(0.0, 0.0, 2.0, 1.0));
-    let twin = flat("root", BoxStyle { direction: Direction::Column, align_items: ItemAlign::Start, ..plain() }, vec![flat("twin", sized(16.0, 16.0), vec![])]);
-    let (_, boxed) = inline(twin, &frame(40.0, 10.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-    assert_eq!(placed(&boxed, "twin").rect, placed(&cells, "u").rect, "a 16 px Box and a Use placeholder are the same cells");
-}
-
-#[test]
-fn a_compact_toggles_glyph_is_one_cell_on_its_first_row_whatever_its_declared_height() {
-    for rows in [1.0_f64, 2.0] {
-        for checked in [false, true] {
-            let mut style = plain();
-            style.size = size2(px(20.0 * 8.0), px(rows * 16.0));
-            let toggle = Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(checked), on_change: command("dismiss") });
-            let (_, out) = inline(flat("root", style, vec![toggle]), &frame(30.0, 12.0, 1.0, Metrics::Cells), &ScrollOffsets::default());
-            let whole = placed(&out, "t").rect;
-            let x = if checked { whole.x + whole.w - 2.0 } else { whole.x + 1.0 };
-            assert_eq!(knob(&out), rect(x, 0.0, 1.0, 1.0), "{rows} rows, checked {checked}: one cell, one cell in from its side");
-        }
-    }
 }
 
 #[test]
@@ -1686,7 +1432,7 @@ fn f04_chooser_open_golden() {
     let document = &set.surfaces[0];
     state.put(&document.provider_id, document);
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
@@ -1717,7 +1463,7 @@ fn f02_edit_golden() {
     let document = &set.surfaces[0];
     state.put(&document.provider_id, document);
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
@@ -1752,7 +1498,7 @@ fn f04_edit_golden() {
     let document = &set.surfaces[0];
     state.put(&document.provider_id, document);
 
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
@@ -1821,7 +1567,7 @@ fn text_input_caret_selection_and_composition_decorations() {
         initial: lit_text("abc\ndef"),
         submit: command("dismiss"),
     });
-    let mut ml_core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut ml_core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     let ml_doc = surface_of(flat("root", ml_style, vec![ml_node]));
     let mut ml_state = MemState::new();
     ml_state.put(&ml_doc.provider_id, &ml_doc);
@@ -1895,7 +1641,7 @@ fn text_input_caret_selection_and_composition_decorations() {
     let sc_doc = surface_of(flat("root", scroll_style, vec![sc_node]));
     let mut sc_state = MemState::new();
     sc_state.put(&sc_doc.provider_id, &sc_doc);
-    let mut sc_core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(FixedMeasure::pixels()));
+    let mut sc_core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
     sc_core.show(sc_doc.provider_id.clone(), RecordKey::new(sc_doc.record_key()));
     let mut sc_ids = SeqIds::new();
     sc_core.frame(FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] }, Ports { state: &mut sc_state, ids: &mut sc_ids });
@@ -2026,7 +1772,7 @@ fn text_input_caret_selection_and_composition_decorations() {
 }
 
 #[test]
-fn button_renders_rounded_corners_in_pixels_and_square_in_cells() {
+fn button_renders_rounded_corners() {
     let make_btn = || {
         Node::Button(ButtonNode {
             common: common("btn"),
@@ -2047,26 +1793,8 @@ fn button_renders_rounded_corners_in_pixels_and_square_in_cells() {
                 RenderOp::Text { .. }
             ] if *fr == CornerRadii::uniform(4.0) && *sr == CornerRadii::uniform(4.0)
         ),
-        "Pixels button should render with 4.0 radius: {:?}",
+        "Button should render with 4.0 radius: {:?}",
         px_out.ir.ops
-    );
-
-    let (_, cells_out) = inline(
-        flat("root", plain(), vec![make_btn()]),
-        &frame(30.0, 12.0, 1.0, Metrics::Cells),
-        &ScrollOffsets::default(),
-    );
-    assert!(
-        matches!(
-            cells_out.ir.ops.as_slice(),
-            [
-                RenderOp::FillRect { radii: fr, .. },
-                RenderOp::StrokeRect { radii: sr, .. },
-                RenderOp::Text { .. }
-            ] if *fr == CornerRadii::ZERO && *sr == CornerRadii::ZERO
-        ),
-        "Cells button should keep CornerRadii::ZERO: {:?}",
-        cells_out.ir.ops
     );
 }
 
@@ -2252,7 +1980,6 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
             color: Rgba { r: 240, g: 245, b: 255, a: 255 },
             font: Some(FontId(0)),
             size: 18.0,
-            cells: CellStyle::default(),
             axes: axes.clone(),
             features,
             palette: Some(2),
@@ -2861,18 +2588,6 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
         ] if *f == expected_blend && *s == accent
     ));
 
-    // In Cells, active border width is 1.0 (not 1.5).
-    let (_, active_cells) = inline(
-        flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]),
-        &frame(40.0, 10.0, 1.0, Metrics::Cells),
-        &ScrollOffsets::default(),
-    );
-    assert!(active_cells.diagnostics.is_empty());
-    assert!(active_cells.ir.ops.iter().any(|op| matches!(
-        op,
-        RenderOp::StrokeRect { width: 1.0, fill: FillPaint::Solid(s), .. } if *s == accent
-    )));
-
     // 2. Theme WITH "thing.control.active" uses that exact fill color + 1.5px accent border.
     let mut custom_theme = Theme::std();
     let custom_active = Rgba { r: 12, g: 34, b: 56, a: 255 };
@@ -2906,7 +2621,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     ));
 
     // 4. Dynamic state-bound active flips fill + border without rebuilding SurfaceDocument.
-    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.render-test"), Box::new(FixedMeasure::pixels()));
+    let mut core = Core::new(Config::new("renderer.render-test"), Box::new(FixedMeasure::pixels()));
     let mut port = MemState::new();
     let mut ids = SeqIds::new();
     let addr = Address {
