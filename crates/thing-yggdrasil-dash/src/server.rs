@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn ws_standard_and_widgets_modes_are_strictly_isolated() {
-        use thing_contract::widget::{WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA};
+        use thing_contract::{WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA};
         use thing_contract::wire::ws::Frame;
 
         let srv = TestServer::start();
@@ -1100,30 +1100,12 @@ mod tests {
     fn ws_widget_open_surface_delivers_updated_inspector_state_before_reply() {
         use cultcache_rs::DatabaseEntry;
         use thing_contract::{
-            CommandId, CommandInvocation, CommandRef, CommandResult, Node, NodeId, Outcome,
-            RecordPayload, SchemaId, SurfaceDocument, TextSource, wire,
+            CommandInvocation, CommandResult, EMPTY_PAYLOAD_SCHEMA, Outcome, RecordPayload,
+            SurfaceDocument, wire,
         };
         use crate::PROVIDER_ID;
         use crate::model::{InspectorState, KEY_INSPECTOR};
-
-        fn find_cmd(node: &Node, label: &str) -> Option<CommandId> {
-            match node {
-                Node::Button(b) => {
-                    let has_label = b.content.iter().any(|c| {
-                        matches!(c, Node::Text(t) if matches!(&t.content, TextSource::Literal(l) if l.value == label))
-                    });
-                    if has_label {
-                        if let CommandRef::Id(id_ref) = &b.on_activate {
-                            return Some(id_ref.id.clone());
-                        }
-                    }
-                    None
-                }
-                Node::Box(b) => b.children.iter().find_map(|c| find_cmd(c, label)),
-                Node::Repeat(r) => find_cmd(&r.template, label),
-                _ => None,
-            }
-        }
+        use crate::surface::CMD_OPEN_INCIDENTS;
 
         let srv = TestServer::start();
         let wid_sock = ws_upgrade_path_raw(srv.addr, "/ws?mode=widgets", &[]);
@@ -1149,22 +1131,22 @@ mod tests {
             }
         }
         let games_doc = games_doc.expect("games SurfaceDocument");
-        let cmd_inc = find_cmd(&games_doc.root, "2 INCIDENTS \u{203A}").unwrap();
+        assert!(games_doc.commands.iter().any(|c| c.id == CMD_OPEN_INCIDENTS));
 
         let inv = CommandInvocation {
             invocation_id: "00000000-0000-4000-8000-000000000901".to_string(),
             surface_key: games_doc.record_key(),
             surface_version: games_doc.version,
-            command: cmd_inc,
+            command: CMD_OPEN_INCIDENTS.to_string(),
             payload: RecordPayload {
-                schema: SchemaId::new("gamecult.thing.empty.v1"),
+                schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
                 bytes: vec![0x90],
             },
             captured: Vec::new(),
             client: "test.widgets".to_string(),
             issued_at: "2026-12-30T18:00:00Z".to_string(),
             delegation: None,
-            source: NodeId::new("src"),
+            source: "src".to_string(),
             items: Vec::new(),
         };
         let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
