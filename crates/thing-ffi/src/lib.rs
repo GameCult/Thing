@@ -691,8 +691,42 @@ impl Default for ThingFrameView {
     }
 }
 
-#[derive(Default)]
 struct SeqIds(u128);
+
+impl Default for SeqIds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SeqIds {
+    fn new() -> Self {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static HOST_SEQ_NONCE: AtomicU64 = AtomicU64::new(1);
+
+        let nonce = HOST_SEQ_NONCE.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(nonce);
+        hasher.write_u64(nanos);
+        let entropy = hasher.finish();
+        // Pack 36 bits of RandomState+time entropy and 24 bits of monotonic host nonce into the
+        // upper 64 bits (avoiding byte[6] high nibble masked by UUIDv4) while keeping the lower
+        // 64 bits at 0 for strictly monotonic per-host IDs.
+        let upper = (entropy & 0xFFFF_FFFF_0000_0000)
+            | ((nonce & 0x00FF_FF00) << 8)
+            | (entropy & 0x0000_0000_0000_FF00)
+            | (nonce & 0x0000_0000_0000_00FF);
+        Self(u128::from(upper) << 64)
+    }
+}
 
 impl IdSource for SeqIds {
     fn fill(&mut self, bytes: &mut [u8; 16]) {

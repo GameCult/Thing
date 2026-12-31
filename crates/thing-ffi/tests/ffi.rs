@@ -1191,7 +1191,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(thing_host_register_face(host, var.as_ptr(), var.len() as u32, 0, &mut face1, &mut font1), THING_OK);
         assert_eq!((face1, font1), (1, 1));
 
-        // Configure fallback chain (validated/stored for layout & measurement; GPU fallback encoding deferred).
+        // Configure fallback chain for layout, measurement, and GPU glyph encoding.
         let fb_entries = [ThingFallbackFont {
             axes_ptr: ptr::null(),
             face_id: face0,
@@ -2673,6 +2673,407 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
             !insts_left.iter().any(|i| i.color[0] > 0.8 || i.color[1] > 0.8),
             "neither :hover nor :drag_over may remain active after CursorLeft"
         );
+
+        thing_host_destroy(host);
+    }
+}
+
+fn build_minimal_ttf(ascender: i16, descender: i16, line_gap: i16, codepoint_advances: &[(u32, u16)]) -> Vec<u8> {
+    let mut cps: Vec<(u32, u16)> = codepoint_advances.to_vec();
+    cps.sort_by_key(|&(cp, _)| cp);
+    let num_glyphs = (cps.len() + 1) as u16;
+
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    head[50..52].copy_from_slice(&0i16.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&ascender.to_be_bytes());
+    hhea[6..8].copy_from_slice(&descender.to_be_bytes());
+    hhea[8..10].copy_from_slice(&line_gap.to_be_bytes());
+    hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut maxp = vec![0u8; 6];
+    maxp[0..4].copy_from_slice(&0x00005000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+
+    let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
+    hmtx.extend_from_slice(&500u16.to_be_bytes());
+    hmtx.extend_from_slice(&0i16.to_be_bytes());
+    for &(_, adv) in &cps {
+        hmtx.extend_from_slice(&adv.to_be_bytes());
+        hmtx.extend_from_slice(&0i16.to_be_bytes());
+    }
+
+    let n_groups = cps.len() as u32;
+    let fmt12_len = 16u32 + n_groups * 12;
+    let mut cmap = Vec::with_capacity(4 + 8 + fmt12_len as usize);
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&10u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&12u16.to_be_bytes());
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&fmt12_len.to_be_bytes());
+    cmap.extend_from_slice(&0u32.to_be_bytes());
+    cmap.extend_from_slice(&n_groups.to_be_bytes());
+    for (idx, &(cp, _)) in cps.iter().enumerate() {
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&cp.to_be_bytes());
+        cmap.extend_from_slice(&((idx + 1) as u32).to_be_bytes());
+    }
+
+    let mut glyf = Vec::new();
+    let mut loca = Vec::with_capacity((num_glyphs as usize + 1) * 2);
+    let mut box_glyph = Vec::with_capacity(36);
+    box_glyph.extend_from_slice(&1i16.to_be_bytes());
+    box_glyph.extend_from_slice(&100i16.to_be_bytes());
+    box_glyph.extend_from_slice(&100i16.to_be_bytes());
+    box_glyph.extend_from_slice(&400i16.to_be_bytes());
+    box_glyph.extend_from_slice(&600i16.to_be_bytes());
+    box_glyph.extend_from_slice(&3u16.to_be_bytes());
+    box_glyph.extend_from_slice(&0u16.to_be_bytes());
+    box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+    for dx in [100i16, 300, 0, -300] {
+        box_glyph.extend_from_slice(&dx.to_be_bytes());
+    }
+    for dy in [100i16, 0, 500, 0] {
+        box_glyph.extend_from_slice(&dy.to_be_bytes());
+    }
+    box_glyph.extend_from_slice(&[0u8; 2]);
+
+    loca.extend_from_slice(&0u16.to_be_bytes());
+    for &(cp, _) in &cps {
+        loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+        if cp != ' ' as u32 {
+            glyf.extend_from_slice(&box_glyph);
+        }
+    }
+    loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+    if glyf.is_empty() {
+        glyf.resize(4, 0);
+    }
+
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+        (b"cmap", cmap),
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+        (b"maxp", maxp),
+    ];
+    tables.sort_by_key(|&(tag, _)| *tag);
+
+    let num_tables = tables.len() as u16;
+    let header_len = 12 + num_tables as usize * 16;
+    let mut out = vec![0u8; header_len];
+    out[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+    out[4..6].copy_from_slice(&num_tables.to_be_bytes());
+
+    for (i, (tag, data)) in tables.into_iter().enumerate() {
+        let offset = out.len() as u32;
+        let length = data.len() as u32;
+        out.extend_from_slice(&data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let rec = 12 + i * 16;
+        out[rec..rec + 4].copy_from_slice(tag);
+        out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn seq_ids_do_not_collide_across_host_recreations() {
+    let mono = font_bytes("UbuntuSansMono.ttf");
+    let btn = thing_contract::authoring::button("go", thing_contract::authoring::text("Go").id("btn-lbl"))
+        .id("btn")
+        .build();
+    let root = thing_contract::authoring::col()
+        .id("root")
+        .size(thing_contract::authoring::px(200.0), thing_contract::authoring::px(100.0))
+        .child(btn)
+        .build();
+    let doc = SurfaceDocument {
+        provider_id: String::from(PROVIDER),
+        label: seg("seq-ids"),
+        version: ver(1),
+        title: "seq-ids".into(),
+        root,
+        commands: vec![CommandDecl {
+            id: "go".into(),
+            payload_schema: thing_contract::EMPTY_PAYLOAD_SCHEMA.into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+    };
+    let doc_bytes = payload(&doc);
+    let skey = doc.record_key();
+
+    let click_once = |host: *mut ThingHost, ts: i64, btn_b: [f32; 4]| -> String {
+        unsafe {
+            let mut down = make_input(THING_INPUT_POINTER_DOWN);
+            down.x = btn_b[0] + 4.0;
+            down.y = btn_b[1] + 4.0;
+            down.button = THING_BUTTON_PRIMARY;
+            assert_eq!(thing_host_push_input(host, &down), THING_OK);
+            let mut up = make_input(THING_INPUT_POINTER_UP);
+            up.x = down.x;
+            up.y = down.y;
+            up.button = THING_BUTTON_PRIMARY;
+            assert_eq!(thing_host_push_input(host, &up), THING_OK);
+
+            let mut fv = ptr::null();
+            assert_eq!(thing_host_step(host, ts, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+            assert_eq!((*fv).outbound_len, 1);
+            let span = *(*fv).outbound_ptr;
+            let inv: CommandInvocation = cultcache_rs::decode_payload(span_bytes(&*fv, span)).unwrap();
+            inv.invocation_id
+        }
+    };
+
+    let setup_host = || -> (*mut ThingHost, [f32; 4]) {
+        unsafe {
+            let mut host = ptr::null_mut();
+            assert_eq!(thing_host_create(&host_cfg("renderer.seq", 5000, default_atlas_cfg()), &mut host), THING_OK);
+            let (mut face, mut font) = (0u32, 0u32);
+            assert_eq!(thing_host_register_face(host, mono.as_ptr(), mono.len() as u32, 0, &mut face, &mut font), THING_OK);
+            assert_eq!(
+                thing_host_admit_contract(
+                    host,
+                    PROVIDER.as_ptr(),
+                    PROVIDER.len() as u32,
+                    SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                    SurfaceDocument::SCHEMA_NAME.len() as u32,
+                    skey.as_ptr(),
+                    skey.len() as u32,
+                    doc_bytes.as_ptr(),
+                    doc_bytes.len() as u32,
+                    PINNED_CLOCK.as_ptr(),
+                    PINNED_CLOCK.len() as u32,
+                ),
+                THING_OK
+            );
+            assert_eq!(
+                thing_host_show_surface(
+                    host,
+                    PROVIDER.as_ptr(),
+                    PROVIDER.len() as u32,
+                    skey.as_ptr(),
+                    skey.len() as u32,
+                ),
+                THING_OK
+            );
+            let mut fv = ptr::null();
+            assert_eq!(thing_host_step(host, 100, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+            let diags = if (*fv).diagnostics_len == 0 {
+                &[][..]
+            } else {
+                slice::from_raw_parts((*fv).diagnostics_ptr, (*fv).diagnostics_len as usize)
+            };
+            let diag_msgs: Vec<String> = diags.iter().map(|d| format!("code={} {}", d.code, span_str(&*fv, d.detail))).collect();
+            assert!(diags.is_empty(), "unexpected diagnostics: {diag_msgs:?}");
+            let mut gpu = ptr::null();
+            let mut cerr = ThingCompileError::default();
+            assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, &mut cerr), THING_OK);
+            let insts = if (*gpu).instances_len == 0 {
+                &[][..]
+            } else {
+                slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize)
+            };
+            let btn_b = insts
+                .iter()
+                .find(|i| i.stroke_width > 0.0)
+                .map(|i| i.bounds)
+                .expect("button stroke instance");
+            (host, btn_b)
+        }
+    };
+
+    let (host_a, btn_a) = setup_host();
+    let inv_a = click_once(host_a, 110, btn_a);
+    unsafe { thing_host_destroy(host_a); }
+
+    let (host_b, btn_b) = setup_host();
+    let inv_b1 = click_once(host_b, 110, btn_b);
+    assert_ne!(inv_a, inv_b1, "recreated ThingHost must never collide with previous host invocation_id");
+
+    // Complete inv_b1 so the button leaves busy state, then click again and verify monotonicity.
+    let inv_obj_b1 = CommandInvocation {
+        invocation_id: inv_b1.clone(),
+        surface_key: skey.clone(),
+        surface_version: ver(1),
+        command: "go".into(),
+        payload: thing_contract::RecordPayload {
+            schema: thing_contract::EMPTY_PAYLOAD_SCHEMA.into(),
+            bytes: vec![0x90],
+        },
+        captured: vec![],
+        client: "renderer.seq".into(),
+        issued_at: PINNED_CLOCK.into(),
+        delegation: None,
+        source: "btn".into(),
+        items: vec![],
+    };
+    let res = CommandResult::completed(&inv_obj_b1, Seq::first(), None, false, None);
+    let res_bytes = payload(&res);
+    let res_key = res.record_key();
+    unsafe {
+        assert_eq!(
+            thing_host_admit_contract(
+                host_b,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                res_key.as_ptr(),
+                res_key.len() as u32,
+                res_bytes.as_ptr(),
+                res_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host_b, 115, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+    }
+    let inv_b2 = click_once(host_b, 120, btn_b);
+    assert_ne!(inv_b1, inv_b2);
+    assert!(inv_b2 > inv_b1, "within-host SeqIds must remain strictly monotonic: {inv_b1} vs {inv_b2}");
+    unsafe { thing_host_destroy(host_b); }
+}
+
+#[test]
+fn font_fallback_encodes_fallback_glyphs_into_gpu_atlas() {
+    // Primary face only has 'a' and ' '; fallback face has 'b' (not in primary).
+    let primary_ttf = build_minimal_ttf(800, -200, 0, &[('a' as u32, 500), (' ' as u32, 300)]);
+    let fallback_ttf = build_minimal_ttf(900, -250, 50, &[('b' as u32, 600)]);
+
+    unsafe {
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&host_cfg("renderer.fb", 5000, default_atlas_cfg()), &mut host), THING_OK);
+
+        let (mut primary_face, mut primary_font) = (0u32, 0u32);
+        assert_eq!(
+            thing_host_register_face(
+                host,
+                primary_ttf.as_ptr(),
+                primary_ttf.len() as u32,
+                0,
+                &mut primary_face,
+                &mut primary_font,
+            ),
+            THING_OK
+        );
+        let (mut fallback_face, mut fallback_font) = (0u32, 0u32);
+        assert_eq!(
+            thing_host_register_face(
+                host,
+                fallback_ttf.as_ptr(),
+                fallback_ttf.len() as u32,
+                0,
+                &mut fallback_face,
+                &mut fallback_font,
+            ),
+            THING_OK
+        );
+        assert_ne!(primary_face, fallback_face);
+        assert_ne!(primary_font, fallback_font);
+
+        let fb_entry = ThingFallbackFont {
+            axes_ptr: ptr::null(),
+            face_id: fallback_face,
+            inherit_axes: 1,
+            axes_len: 0,
+            _pad: 0,
+        };
+        assert_eq!(thing_host_set_font_fallback(host, &fb_entry, 1), THING_OK);
+
+        let style_name = b"body";
+        let style = ThingThemeStyle {
+            name_ptr: style_name.as_ptr(),
+            axes_ptr: ptr::null(),
+            features_ptr: ptr::null(),
+            name_len: style_name.len() as u32,
+            color: ThingRgba { r: 255, g: 255, b: 255, a: 255 },
+            has_font: 1,
+            font_id: primary_font,
+            size: 20.0,
+            bold: 0,
+            italic: 0,
+            underline: 0,
+            axes_len: 0,
+            features_len: 0,
+            has_palette: 0,
+            palette: 0,
+            has_shadow: 0,
+            shadow: ThingDropShadow::default(),
+            _pad: 0,
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &style, 1, 8.0), THING_OK);
+
+        let doc = SurfaceDocument {
+            provider_id: String::from(PROVIDER),
+            label: seg("fb"),
+            version: ver(1),
+            title: "fb".into(),
+            root: boxed("root", vec![text("txt", "a b")]),
+            commands: vec![],
+            shortcuts: vec![],
+        };
+        let doc_bytes = payload(&doc);
+        let skey = doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                skey.as_ptr(),
+                skey.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                skey.as_ptr(),
+                skey.len() as u32,
+            ),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 100, 300.0, 120.0, 1.0, &mut fv), THING_OK);
+        let mut gpu = ptr::null();
+        let mut cerr = ThingCompileError::default();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, &mut cerr), THING_OK);
+        let g = &*gpu;
+        let batches = slice::from_raw_parts(g.batches_ptr, g.batches_len as usize);
+        let draw_glyph_count: u32 = batches
+            .iter()
+            .filter(|b| b.kind == THING_BATCH_HBGPU_DRAW)
+            .map(|b| b.count)
+            .sum();
+        assert_eq!(draw_glyph_count, 2, "both primary 'a' and fallback 'b' glyphs must emit GPU instances");
+        assert!(g.atlas_delta.chunks_len > 0, "atlas_delta must include encoded fallback glyph chunks");
+        assert!(g.atlas_delta.staging_bytes_len > 0);
 
         thing_host_destroy(host);
     }

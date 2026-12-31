@@ -555,8 +555,8 @@ int32_t thing_host_register_face(
     uint32_t* out_font_id);
 
 /*
- * Configures fallback font faces for layout/measurement (multi-face fallback GPU
- * glyph encoding is deferred; entries_len == 0 clears the chain).
+ * Configures fallback font faces for layout/measurement and multi-face GPU glyph
+ * encoding (entries_len == 0 clears the chain).
  * Entries with inherit_axes != 0 MUST set axes_len == 0.
  */
 int32_t thing_host_set_font_fallback(
