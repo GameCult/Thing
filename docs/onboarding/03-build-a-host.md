@@ -1,345 +1,203 @@
 # 3. Build a Host
 
-Thing runs inside your terminal, window, or game loop through a **Host** that feeds bytes into Thing, drives frames against your OS clock, forwards user input, and paints flat `RenderCommand`s onto the screen.
+A **Host** embeds Thing's layout, text-shaping, and input engine, feeds WebSocket frames or records into `thing-state`, forwards user input events, sends `outbound` `CommandInvocation`s to providers, and paints the resulting draw operations.
 
-You can embed Thing in two ways:
+Three integration paths are available depending on your target environment:
 
-- **Path A (Rust):** Depend directly on `thing-core` and `thing-state` (for graphical pixel hosts or monospace terminal cell hosts).
-- **Path B (C / C++ / C# / Zig / game engines):** Link against the C99 shared (dynamic) library (`cdylib`) built from `thing-ffi` (`crates/thing-ffi/include/thing_ffi.h`).
+- **Path A (`thing-ffi`):** C99/C11 shared library (ABI v4) for C, C++, C#, Zig, or native game engines.
+- **Path B (`@gamecult/thing-web` + WASM):** Browser Canvas 2D host with hidden `<textarea>` IME and binary WebSockets.
+- **Path C (`thing-native` / Rust `thing-core`):** Prebuilt `winit` + `wgpu` desktop/widget host, or direct Rust embedding over `thing-core`, `thing-state`, and `thing-hbgpu`.
 
-## Path A: Rust host using `thing-core` and `thing-state`
+## Path A: Native host via `thing-ffi` (ABI v4)
 
-### 1. Set up text measurement and `Core`
-
-In graphical mode (`Metrics::Pixels`), `PixelMeasure` shapes text using Parley 0.13 and **disables operating-system font discovery**. Register at least one TTF or OTF font file before creating `Core`. In terminal mode (`Metrics::Cells`), pass `Box::new(CellMeasure)`.
-
-```rust
-use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
-use thing_contract::{CommandResult, ProviderId, RecordKey, SchemaId, SurfaceDocument};
-use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
-use thing_core::layout::{Metrics, Run};
-use thing_core::port::{Address, IdSource};
-use thing_core::render::RenderCommand;
-use thing_core::text::PixelMeasure;
-use thing_core::time::Timestamp;
-use thing_core::{Config, Core, FrameInput, Ports};
-use thing_state::RecordStore;
-
-struct DemoCounterIds {
-    next: u128,
-}
-
-impl IdSource for DemoCounterIds {
-    fn fill(&mut self, bytes: &mut [u8; 16]) {
-        // Sequential IDs work for local demos; production hosts should fill from a CSPRNG.
-        // Duplicate IDs collide on `thing:result:<id>.*` keys and break command tracking.
-        self.next = self.next.wrapping_add(1);
-        *bytes = self.next.to_le_bytes();
-    }
-}
-
-pub fn create_pixel_core(font_bytes: Vec<u8>) -> anyhow::Result<Core> {
-    let mut pixels = PixelMeasure::new();
-    // Register your default font at FontId(0) with weight 400, width 100%, slant 0.
-    pixels.register_font(font_bytes, 400.0, 100.0, 0.0)?;
-
-    let config = Config::new(Metrics::Pixels, "my-desktop-host");
-    let mut core = Core::new(config, Box::new(pixels));
-
-    // Optional: replace Theme::std() with custom colors and text styles.
-    // core.set_theme(my_theme);
-
-    Ok(core)
-}
-```
-
-### 2. Feed records into `RecordStore` and select a surface
-
-`RecordStore` implements `StatePort`. To **admit** a record means passing raw bytes to `RecordStore` so it validates, decodes, and stores the record (or marks the address refused if decoding fails). Whenever a network fetch fails or access is blocked, call `store.refuse(address, detail)` so Core receives the error right away.
-
-In `admit_contract`, `stored_at_rfc3339` sets the CultCache envelope timestamp (such as `"2026-01-01T00:00:00Z"`), and the fourth argument is a transport validation closure (`impl FnOnce(&Record) -> Result<(), String>`) run after decoding—passing `|_| Ok(())` accepts every record that validly decodes under the address's schema:
-
-```rust
-pub fn load_records(
-    store: &mut RecordStore,
-    provider: &ProviderId,
-    surface_key: &str,
-    surface_bytes: Vec<u8>,
-    state_schema: &str,
-    state_members: &[SchemaCatalogMember],
-    state_key: &str,
-    state_bytes: Vec<u8>,
-    stored_at_rfc3339: &str,
-) {
-    // Contract records (SurfaceDocument, CompositionDocument, CommandResult, AssetCatalog):
-    let surface_addr = Address {
-        provider: provider.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(surface_key),
-    };
-    store.admit_contract(surface_addr, surface_bytes, stored_at_rfc3339, |_| Ok(()));
-
-    // Provider state records (decoded using the schema's catalog member rows):
-    let state_addr = Address {
-        provider: provider.clone(),
-        schema: SchemaId::new(state_schema),
-        key: RecordKey::new(state_key),
-    };
-    store.admit_state(state_addr, state_bytes, state_members);
-}
-```
-
-Call `core.show(...)` with the **full surface record key** (for example `"thing:surface:game.chars.profile"`, returned by `SurfaceDocument::record_key()`):
-
-```rust
-core.show(ProviderId::new("game.chars"), RecordKey::new("thing:surface:game.chars.profile"));
-```
-
-To clear the screen later, call `core.clear_surface()`.
-
-### 3. Run the frame loop
-
-On each tick or whenever OS events arrive, build `InputEvent` values for user actions and pass `Timestamp(now_ms)` in **Unix epoch milliseconds** (matching the UTC clock used for `issued_at`):
-
-```rust
-pub fn sample_events() -> Vec<InputEvent> {
-    vec![
-        InputEvent::PointerDown {
-            at: (120.0, 48.0),
-            button: PointerButton::Primary,
-            modifiers: Modifiers::default(),
-        },
-        InputEvent::PointerUp {
-            at: (120.0, 48.0),
-            button: PointerButton::Primary,
-            modifiers: Modifiers::default(),
-        },
-        InputEvent::Key { key: Key::Char('a'), modifiers: Modifiers::default(), repeat: false },
-        InputEvent::Text("a".into()),
-    ]
-}
-
-pub fn step_frame(
-    core: &mut Core,
-    store: &mut RecordStore,
-    ids: &mut DemoCounterIds,
-    now_ms: i64,
-    logical_viewport: (f32, f32),
-    dpi_scale: f32,
-    events: Vec<InputEvent>,
-    stored_at_rfc3339: &str,
-) {
-    let output = core.frame(
-        FrameInput {
-            now: Timestamp(now_ms),
-            viewport: logical_viewport,
-            scale: dpi_scale,
-            events,
-        },
-        Ports { state: store, ids },
-    );
-
-    // 1. Check whether Core needs confirmation UI (the host renders its own modal/dialog):
-    if let Some(confirm) = core.confirming() {
-        // Render `confirm.text` in your host UI, then submit the user's choice:
-        // `core.confirm(accepted, Timestamp(now_ms), Ports { state: store, ids })`.
-        let _ = &confirm.text;
-    }
-
-    // 2. Query pointer/keyboard capture hints (`None` reuses the latest pointer coordinates):
-    let hints = core.host_hints(None);
-    let _ = (hints.wants_pointer, hints.wants_keyboard, hints.cursor_shape);
-
-    // 3. Draw RenderCommands in emission order (`Rect` is `{ x, y, w, h }`; `Rgba` is `{ r, g, b, a }`):
-    for cmd in &output.commands {
-        match cmd {
-            RenderCommand::FillRect { rect, radius, color } => { /* fill rounded rect */ }
-            RenderCommand::StrokeRect { rect, radius, width, color } => { /* stroke outline */ }
-            RenderCommand::Text { origin, run, color } => match run {
-                Run::Glyphs { font, size, glyphs } => { /* draw shaped OpenType glyphs */ }
-                Run::Cells { text, style } => {
-                    // Terminal mode: `text.as_str()` and `style` (`bold`, `italic`, `underline`).
-                    let _ = (text.as_str(), style.bold);
-                }
-            },
-            RenderCommand::Image { rect, uri, alt } => { /* draw cached texture for uri */ }
-            RenderCommand::ClipPush { rect, radius } => { /* push scissor/clip region */ }
-            RenderCommand::ClipPop => { /* pop scissor/clip region */ }
-            RenderCommand::Polyline { points, width, color } => { /* stroke connected line segments */ }
-            RenderCommand::Polygon { points, color } => { /* fill closed polygon */ }
-            RenderCommand::Embed { rect, slot_kind, slot_id } => { /* draw host viewport/canvas */ }
-        }
-    }
-
-    // 4. Send outbound CommandInvocations and feed CommandResult replies back into RecordStore:
-    for invocation in &output.outbound {
-        // After sending `invocation` to your provider and receiving `(result_key, result_bytes)`:
-        // store.admit_contract(
-        //     Address {
-        //         provider: ProviderId::new("game.chars"),
-        //         schema: SchemaId::new(CommandResult::SCHEMA_NAME),
-        //         key: RecordKey::new(&result_key),
-        //     },
-        //     result_bytes,
-        //     stored_at_rfc3339,
-        //     |_| Ok(()),
-        // );
-        let _ = (invocation, stored_at_rfc3339);
-    }
-
-    // 5. Execute HostEffects:
-    for effect in &output.effects {
-        match effect {
-            thing_core::command::HostEffect::OpenSurface { key } => {
-                // Surface keys follow `thing:surface:<providerId>.<label>`.
-                // Because provider IDs can contain dots while labels never do, split at the last dot:
-                if let Some((provider, _label)) = key
-                    .strip_prefix("thing:surface:")
-                    .and_then(|rest| rest.rsplit_once('.'))
-                {
-                    core.show(ProviderId::new(provider), RecordKey::new(key));
-                }
-            }
-            thing_core::command::HostEffect::OpenExternal { url, resume } => {
-                // Open `url` in browser; save `resume` and call `core.resume(&resume, now, ports)` on return.
-                let _ = (url, resume);
-            }
-        }
-    }
-
-    // 6. Sync clipboard, IME (Input Method Editor for CJK/accented text), diagnostics, and timer wakeups:
-    if let Some(text) = &output.clipboard { /* write OS clipboard */ }
-    if let Some(ime) = &output.ime { /* position OS IME window at `ime.caret` */ }
-    for diag in &output.diagnostics { /* inspect diag.code, diag.node, diag.detail */ }
-    if let Some(wake_at) = output.next_wake { /* schedule next frame at or after wake_at.0 */ }
-}
-```
-
-For a complete working Rust host loop, read [`crates/thing-tui/examples/fixture.rs`](../../crates/thing-tui/examples/fixture.rs).
-
-### Drawing text runs in `Metrics::Pixels`
-
-When `RenderCommand::Text` carries `Run::Glyphs { font, size, glyphs }`:
-- `origin` `(ox, oy)` is the **top-left corner of the line** in logical pixels.
-- Each `Glyph { id, x, y }` holds an OpenType glyph ID (`id`), horizontal offset `x` from `origin.0`, and **baseline-relative Y-down offset `y` from `origin.1`**.
-- Draw glyph `id` at logical pixel baseline position `(ox + glyph.x, oy + glyph.y)` (multiplied by `scale` if your GPU canvas renders in device pixels).
-
-## Path B: Native / C / C# host using `thing-ffi`
-
-Build the C ABI library and pair it with [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h):
+Build the C shared library and pair it with [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h):
 
 ```sh
 cargo build -p thing-ffi --release --locked
 ```
 
-This produces `target/release/thing_ffi.dll` (and import `.dll.lib`) on Windows, `target/release/libthing_ffi.so` on Linux, or `target/release/libthing_ffi.dylib` on macOS. Every `ThingHost*` handle isolates its own `Core` (`Metrics::Pixels` + `PixelMeasure`), `RecordStore`, font collection, and output buffers.
+This produces `target/release/thing_ffi.dll` on Windows, `target/release/libthing_ffi.so` on Linux, or `target/release/libthing_ffi.dylib` on macOS. Every `ThingHost*` instance owns its own `Core`, `RecordStore`, `HbGpuEncoder`, `HbGpuAtlas`, and `GpuFrameCompiler`.
 
-### Exact FFI lifecycle
+### 1. Lifecycle and font setup
 
-Full C struct definitions (`ThingInput`, `ThingStateMember`, `ThingThemeColor`, `ThingThemeStyle`, `ThingFrameView`) live in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h).
+1. **Verify ABI version:** Check `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`4u`).
+2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, and `ThingAtlasConfig` layout/format) and call `thing_host_create(&cfg, &host)`.
+3. **Register fonts:** Call `thing_host_register_face(host, bytes_ptr, bytes_len, face_index, &face_id, &font_id)` for each TTF/OTF face. Optionally configure fallback chains with `thing_host_set_font_fallback` and custom tokens with `thing_host_set_theme`.
+4. **Register schemas and admit records:** Call `thing_host_register_schema` (`ThingStateMember[]`) before `thing_host_admit_state`. Pass `SurfaceDocument`, `CompositionDocument`, `AssetCatalog`, and `CommandResult` payloads through `thing_host_admit_contract`. Call `thing_host_show_surface(host, provider_ptr, provider_len, surface_key_ptr, surface_key_len)` with the full `"thing:surface:<provider>.<label>"` key.
 
-1. **Check ABI version:** Verify `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`1u`).
-2. **Create a host:** `thing_host_create(client_ptr, client_len, timeout_ms, &host)`. Passing `timeout_ms = 0` uses Core's default (`15000` ms).
-3. **Check errors:** Every FFI call returns `THING_OK` (`0`) on success or a negative `THING_ERR_*` code. Call `thing_host_last_error(host, &err_ptr, &err_len)` for a UTF-8 diagnostic string.
-4. **Register fonts:** Call `thing_host_register_font(host, bytes_ptr, bytes_len, wght, wdth, slnt, &font_id)` for each font face (normal font axes are `400.0f, 100.0f, 0.0f`).
-5. **Optional theme:** Call `thing_host_set_theme(host, colors_ptr, colors_len, styles_ptr, styles_len, scrollbar)` with `ThingThemeColor` and `ThingThemeStyle` arrays to customize tokens over `Theme::std()`. Pass a negative `scrollbar` to keep the default (`6.0`).
-6. **Register provider schemas:** Call `thing_host_register_schema(host, schema_ptr, schema_len, members_ptr, members_len)` with an array of `ThingStateMember { name_ptr, name_len, slot }` before calling `thing_host_admit_state`.
-7. **Admit records:**
-   - Contract documents (`SurfaceDocument`, `CompositionDocument`, `CommandResult`, `AssetCatalog`):
-     `thing_host_admit_contract(host, provider_ptr, provider_len, schema_ptr, schema_len, key_ptr, key_len, payload_ptr, payload_len, stored_at_ptr, stored_at_len)` (with an RFC 3339 `stored_at` string).
-   - Provider state records:
-     `thing_host_admit_state(host, provider_ptr, provider_len, schema_ptr, schema_len, key_ptr, key_len, payload_ptr, payload_len)` (with raw MessagePack array bytes).
-   - Removals and transport errors: `thing_host_delete_record`, `thing_host_refuse_record`, and `thing_host_purge_records`.
-8. **Choose a surface:** Call `thing_host_show_surface(host, provider_ptr, provider_len, key_ptr, key_len)` (passing the full `"thing:surface:..."` key).
-9. **Queue input events:** Fill a `ThingInput` struct (defined in [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h)) and call `thing_host_push_input(host, &input)` for each OS event since the last frame.
-   - Typing keys send `THING_INPUT_KEY` first, followed by `THING_INPUT_TEXT` for the produced UTF-8 text. Shortcut chords (`Ctrl+A`, `Ctrl+C`, etc.) send `THING_INPUT_KEY` alone.
-   - Mouse coordinates (`x`, `y`) use logical pixels matching `viewport_w` and `viewport_h`.
-   - IME preedit uses `THING_INPUT_COMPOSE` with UTF-8 byte offsets in `cursor_start`/`cursor_end`.
-10. **Run one frame:** Call `thing_host_frame(host, now_ms, viewport_w, viewport_h, scale, &frame_view)`.
-    - **Pointer lifetime rule:** `frame_view` and every pointer inside `ThingFrameView` (`commands_ptr`, `glyphs_ptr`, `points_ptr`, `bytes_ptr`, `outbound_ptr`, `effects_ptr`, `diagnostics_ptr`) remain valid **only until the next mutating call on `host`** (`thing_host_frame`, `thing_host_destroy`, etc.). Copy any `outbound` MessagePack payloads or `resume_bytes` you keep across frames before the next `thing_host_frame`.
-11. **Inspect `ThingFrameView`:**
-    - Read `commands_ptr[0..commands_len]`: paint each `ThingCmd` in emission order (see the field table below).
-    - Read `outbound_ptr[0..outbound_len]`: each `ThingSpan` indexes `bytes_ptr` and contains a MessagePack-encoded `CommandInvocation`.
-    - Read `effects_ptr[0..effects_len]`: `THING_EFFECT_OPEN_SURFACE` (`target` is surface key) or `THING_EFFECT_OPEN_EXTERNAL` (`target` is URL, `resume_bytes` is an opaque token to pass back to `thing_host_resume(host, ptr, len, now_ms)`).
-    - Check `is_confirming != 0`: call `thing_host_confirming(host, &conf)`, draw your confirmation prompt showing `conf.text_ptr[0..conf.text_len]`, and reply with `thing_host_confirm(host, 1 /* or 0 */, now_ms)`.
-    - Read `wants_pointer`, `wants_keyboard`, `cursor_shape`, `ime`, `has_clipboard` / `clipboard`, `has_next_wake` / `next_wake_ms`, and `diagnostics_ptr`.
-12. **Clean up:** Call `thing_host_destroy(host)` when shutting down.
+### 2. Forwarding input and `ThingHostHints`
 
-#### `ThingCmd` fields by `cmd.kind`
+Populate `ThingInput` and call `thing_host_push_input(host, &input)` for each event since the last frame:
 
-| `cmd.kind` | Fields used on `ThingCmd` |
-|---|---|
-| `THING_CMD_FILL_RECT` | `(x, y, w, h)`, corner radius `radius_or_size`, `color` |
-| `THING_CMD_STROKE_RECT` | `(x, y, w, h)`, corner radius `radius_or_size`, `stroke_width`, `color` |
-| `THING_CMD_TEXT` | line top-left `(x, y)`, font size `radius_or_size`, font ID `off2`, glyphs `glyphs_ptr[off1 .. off1 + len1]`, `color` |
-| `THING_CMD_IMAGE` | `(x, y, w, h)`, URI `bytes_ptr[off1 .. off1 + len1]`, alt text `bytes_ptr[off2 .. off2 + len2]` |
-| `THING_CMD_CLIP_PUSH` | `(x, y, w, h)`, corner radius `radius_or_size` |
-| `THING_CMD_CLIP_POP` | pop clip stack |
-| `THING_CMD_POLYLINE` | points `points_ptr[off1 .. off1 + len1]`, `stroke_width`, `color` |
-| `THING_CMD_POLYGON` | points `points_ptr[off1 .. off1 + len1]`, `color` |
-| `THING_CMD_EMBED` | `(x, y, w, h)`, `slot_kind` in `bytes_ptr[off1 .. off1 + len1]`, `slot_id` in `bytes_ptr[off2 .. off2 + len2]` |
+- **Input kinds (`0..=9`):** `THING_INPUT_KEY` (`0`), `THING_INPUT_TEXT` (`1`), `THING_INPUT_COMPOSE` (`2`), `THING_INPUT_POINTER_DOWN` (`3`), `THING_INPUT_POINTER_MOVE` (`4`), `THING_INPUT_POINTER_UP` (`5`), `THING_INPUT_POINTER_CANCEL` (`6`), `THING_INPUT_WHEEL` (`7`), `THING_INPUT_FOCUS` (`8`), and `THING_INPUT_CURSOR_LEFT` (`9`).
+- **Button state bitmask (`ThingInput.buttons`):** Set `THING_BUTTON_MASK_PRIMARY` (`1`), `THING_BUTTON_MASK_SECONDARY` (`2`), and `THING_BUTTON_MASK_MIDDLE` (`4`) on `THING_INPUT_POINTER_MOVE` so `:drag_over` (`HitMode::DropTarget`) activates accurately while dragging.
+- **Pointer exit:** Send `THING_INPUT_CURSOR_LEFT` when the cursor leaves the host viewport so `:hover`, `:drag_over`, and tooltip timers clear immediately.
+- **Cursors (`0..=11`):** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` report `THING_CURSOR_DEFAULT` (`0`), `THING_CURSOR_POINTER` (`1`), `THING_CURSOR_TEXT` (`2`), `THING_CURSOR_EW_RESIZE` (`3`), `THING_CURSOR_NS_RESIZE` (`4`), `THING_CURSOR_GRAB` (`5`), `THING_CURSOR_GRABBING` (`6`), `THING_CURSOR_MOVE` (`7`), `THING_CURSOR_NOT_ALLOWED` (`8`), `THING_CURSOR_CROSSHAIR` (`9`), `THING_CURSOR_NESW_RESIZE` (`10`), and `THING_CURSOR_NWSE_RESIZE` (`11`).
+- **Immediate hit-test probe:** Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event to decide whether the UI wants pointer, wheel, `on_pointer` capture, or keyboard focus at `(x, y)`.
 
-### Embedding a game viewport with `Embed`
+### 3. Stepping frames, `next_wake`, and GPU compilation
 
-When a surface includes an `Embed` node (for instance `slot_kind = "world_scene"`, `slot_id = "main_cam"`), Core solves its layout rectangle alongside surrounding panels and emits `RenderCommand::Embed` (`THING_CMD_EMBED`) in exact paint order.
-
-Inside your renderer's command loop:
-1. Convert `(cmd.x, cmd.y, cmd.w, cmd.h)` to device pixels by multiplying by `scale` and intersect with your current clip rectangle.
-2. Render your engine's 3D scene, minimap, or custom texture into that rectangle (or blit your offscreen render target there).
-3. Continue iterating through the remaining `ThingCmd` entries so Thing overlays, dropdowns, and dialogs emitted after the `Embed` draw cleanly on top of your game view.
-
-### Minimal C99 `thing-ffi` skeleton
+1. **Step the UI frame:** Call `thing_host_step(host, now_ms, viewport_w, viewport_h, scale, &frame_view)`.
+   - Inspect `frame_view->outbound_ptr[0..outbound_len]` (`ThingSpan` slices inside `frame_view->bytes_ptr`) and forward each `CommandInvocation` to its provider.
+   - Handle `frame_view->effects_ptr[0..effects_len]` (`THING_EFFECT_OPEN_SURFACE` / `THING_EFFECT_OPEN_EXTERNAL` with `thing_host_resume`), `frame_view->is_confirming` (`thing_host_confirming` / `thing_host_confirm`), `frame_view->ime`, `frame_view->clipboard`, and `frame_view->diagnostics_ptr`.
+   - **Timer wakeups (`next_wake_ms`):** When `frame_view->has_next_wake != 0`, schedule a wakeup at `frame_view->next_wake_ms` (Unix epoch milliseconds). This drives 450 ms tooltip reveals and command timeouts when no other input events arrive.
+2. **Compile GPU batches and atlas deltas:** Call `thing_host_compile_gpu(host, frame_id, completed_frame_id, &gpu_view, &compile_err)` with strictly monotonic `frame_id >= 1` (`completed_frame_id = 0` before any GPU frame completes).
+   - Upload `gpu_view->atlas_delta` chunks (`staging_bytes_ptr` / `chunks_ptr`, resetting the GPU atlas if `full_reset != 0`) to your GPU buffer or 2D texture.
+   - Draw `gpu_view->batches_ptr[0..batches_len]` (`THING_BATCH_SOLID_RECT`, `THING_BATCH_GRADIENT_RECT`, `THING_BATCH_HBGPU_DRAW`, `THING_BATCH_HBGPU_PAINT`, `THING_BATCH_IMAGE`, `THING_BATCH_EMBED`) using `gpu_view->instances_ptr`, `clips_ptr`, `stops_ptr`, and the HarfBuzz GPU shaders returned by `thing_ffi_shader_source(stage, kind, lang, &src_ptr, &src_len)` (supporting `THING_SHADER_LANG_GLSL`, `HLSL`, and `MSL`).
+3. **Pointer lifetime rule:** All pointers inside `ThingFrameView`, `ThingGpuFrameView`, `ThingAtlasDelta`, `thing_host_last_error`, and `thing_host_confirming` remain valid **only until the next `thing_host_*` call on that `ThingHost`** (or `thing_host_destroy`). Copy any `outbound` or `resume_bytes` slices you keep across calls.
 
 ```c
 #include <stdio.h>
-#include <string.h>
 #include "thing_ffi.h"
 
-static void render_frame(ThingHost* host, int64_t now_ms, float w, float h, float scale) {
+static void step_and_draw(ThingHost* host, int64_t now_ms, uint64_t frame_id,
+                          uint64_t completed_frame_id, float w, float h, float scale) {
     const ThingFrameView* view = NULL;
-    if (thing_host_frame(host, now_ms, w, h, scale, &view) != THING_OK) {
+    if (thing_host_step(host, now_ms, w, h, scale, &view) != THING_OK) {
         const uint8_t* err = NULL;
         uint32_t err_len = 0;
         thing_host_last_error(host, &err, &err_len);
-        fprintf(stderr, "frame error: %.*s\n", (int)err_len, (const char*)err);
+        fprintf(stderr, "step failed: %.*s\n", (int)err_len, (const char*)err);
         return;
     }
 
-    for (uint32_t i = 0; i < view->commands_len; i++) {
-        const ThingCmd* cmd = &view->commands_ptr[i];
-        switch (cmd->kind) {
-            case THING_CMD_FILL_RECT:
-                /* draw_filled_rect(cmd->x, cmd->y, cmd->w, cmd->h, cmd->radius_or_size, cmd->color); */
-                break;
-            case THING_CMD_TEXT: {
-                const ThingGlyph* glyphs = view->glyphs_ptr + cmd->off1;
-                uint32_t font_id = cmd->off2;
-                float font_size = cmd->radius_or_size;
-                for (uint32_t g = 0; g < cmd->len1; g++) {
-                    /* draw_glyph(font_id, font_size, glyphs[g].id,
-                                  cmd->x + glyphs[g].x, cmd->y + glyphs[g].y, cmd->color); */
-                    (void)glyphs; (void)font_id; (void)font_size;
-                }
-                break;
-            }
-            case THING_CMD_EMBED: {
-                const char* kind = (const char*)(view->bytes_ptr + cmd->off1);
-                const char* id = (const char*)(view->bytes_ptr + cmd->off2);
-                /* draw_engine_viewport(kind, cmd->len1, id, cmd->len2,
-                                        cmd->x, cmd->y, cmd->w, cmd->h); */
-                (void)kind; (void)id;
-                break;
-            }
-            default:
-                break;
-        }
-    }
-
+    /* Forward outbound CommandInvocations before the next thing_host_* call. */
     for (uint32_t i = 0; i < view->outbound_len; i++) {
         ThingSpan span = view->outbound_ptr[i];
         const uint8_t* msgpack_invocation = view->bytes_ptr + span.off;
-        /* send_to_provider(msgpack_invocation, span.len); */
+        /* send_command_invocation(msgpack_invocation, span.len); */
         (void)msgpack_invocation;
     }
+
+    /* Schedule timer wakeup for 450 ms tooltips and command timeouts. */
+    if (view->has_next_wake) {
+        /* schedule_wakeup_at_epoch_ms(view->next_wake_ms); */
+    }
+
+    const ThingGpuFrameView* gpu = NULL;
+    ThingCompileError cerr = {0};
+    if (thing_host_compile_gpu(host, frame_id, completed_frame_id, &gpu, &cerr) == THING_OK) {
+        /* 1. Apply gpu->atlas_delta (handle full_reset != 0, then copy chunks). */
+        /* 2. Submit gpu->batches_ptr[0..gpu->batches_len] to your GPU command encoder. */
+        (void)gpu;
+    }
+}
+```
+
+## Path B: Browser host via `@gamecult/thing-web` and WASM `ThingWeb`
+
+`@gamecult/thing-web` pairs the compiled `thing-web` WebAssembly package (`ThingWeb`) with a Canvas 2D painter, a hidden `<textarea>` IME bridge, DPR-aware resize tracking, and `ThingWsClient`.
+
+```ts
+import initWasm, { ThingWeb } from "./pkg/thing_web.js";
+import { mountThingWeb, setTheme } from "@gamecult/thing-web";
+
+async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
+  await initWasm();
+
+  const host = new ThingWeb("renderer.web", 15_000);
+  const fontBytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
+  host.register_font(fontBytes, 400, 100, 0);
+
+  // Optional custom colors or text styles over Theme::std():
+  setTheme(host, {
+    colors: [{ name: "thing.surface", rgba: 0x11131aff }],
+  });
+
+  const mounted = mountThingWeb({
+    container,
+    host,
+    wsUrl,
+    onEffect: (effect) => {
+      if (effect.kind === "open_surface") {
+        host.show_surface_key(effect.key);
+        mounted.markDirty();
+      } else if (effect.kind === "open_external") {
+        window.open(effect.url, "_blank", "noopener,noreferrer");
+        mounted.resume(effect.resumeBytes);
+      }
+    },
+    onConfirmChange: (confirming) => {
+      if (confirming && window.confirm(confirming.text)) {
+        mounted.confirm(true);
+      } else if (confirming) {
+        mounted.confirm(false);
+      }
+    },
+    onDiagnostic: (diag) => console.warn("Thing diagnostic:", diag),
+    onConnectionChange: (status) => console.log("WS status:", status),
+  });
+
+  return mounted;
+}
+```
+
+`mountThingWeb` handles:
+
+- Creating and sizing a DPR-scaled `<canvas>` via `ResizeObserver` and `matchMedia` dppx listeners
+- Translating pointer events (including `ev.buttons` for `:drag_over` and `pointerleave` -> `host.push_cursor_left()`), wheel units/lines, keyboard shortcuts, and IME composition
+- Updating `canvas.style.cursor` from `frame.cursor_shape()` (`cursorCss`)
+- Scheduling `setTimeout` wakeups from `frame.next_wake_ms()` for 450 ms tooltips and command timeouts
+- Connecting `ThingWsClient` to `wsUrl`, resetting the store on reconnect (`host.reset_store()`), feeding binary `0x01..0x05` frames to `host.apply_ws_frame(bytes)`, and sending `0x10` outbound frames
+
+## Path C: `thing-native`, `ansuz`, and direct Rust embedding
+
+### Running `thing-native` or `ansuz`
+
+Use `thing-native` directly to host any single-surface or multi-provider WebSocket dashboard on desktop (`winit` + `wgpu`):
+
+```sh
+cargo run -p thing-native -- --url ws://127.0.0.1:18890/ws --font Resources/Fonts/UbuntuSans.ttf
+```
+
+Common flags on `thing-native` and `ansuz`:
+
+- `--url <ws://...>`: connect to a single provider
+- `--config <providers.toml>`: connect to multiple providers in `/ws?mode=widgets` bento layout
+- `--widget`: undecorated transparent window with 6 px edge resize and drag move
+- `--acrylic`: Windows 11 Acrylic translucency
+- `--asset-dir <dir>`: allow local `ImageNode` URIs strictly inside `<dir>`
+
+### Embedding `thing-core` directly in Rust
+
+When embedding Thing inside a custom Rust application or renderer, wire `HbGpuMeasure` (from `thing-hbgpu`), `RecordStore` (from `thing-state`), and `Core` (from `thing-core`):
+
+```rust
+use thing_core::input::InputEvent;
+use thing_core::port::IdSource;
+use thing_core::time::Timestamp;
+use thing_core::{Config, Core, FrameInput, Ports};
+use thing_hbgpu::HbGpuMeasure;
+use thing_state::RecordStore;
+
+struct SeqIds(u128);
+impl IdSource for SeqIds {
+    fn fill(&mut self, bytes: &mut [u8; 16]) {
+        self.0 = self.0.wrapping_add(1);
+        *bytes = self.0.to_be_bytes();
+    }
+}
+
+pub fn create_core(font_bytes: &[u8]) -> anyhow::Result<Core> {
+    let mut measure = HbGpuMeasure::new();
+    measure.register_face_font(font_bytes, 0)?;
+    Ok(Core::new(Config::new("my-rust-host"), Box::new(measure)))
+}
+
+pub fn tick(
+    core: &mut Core,
+    store: &mut RecordStore,
+    ids: &mut SeqIds,
+    now_ms: i64,
+    viewport: (f32, f32),
+    scale: f32,
+    events: Vec<InputEvent>,
+) {
+    let out = core.frame(
+        FrameInput { now: Timestamp(now_ms), viewport, scale, events },
+        Ports { state: store, ids },
+    );
+    let hints = core.host_hints(None);
+    let _ = (out.ir, out.outbound, out.effects, out.next_wake, hints.cursor_shape);
 }
 ```

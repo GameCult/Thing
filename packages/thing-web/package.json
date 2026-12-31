@@ -1,7 +1,7 @@
 {
   "name": "@gamecult/thing-web",
   "version": "0.1.0",
-  "description": "Thin Canvas 2D, hidden textarea IME, and binary WebSocket host for Thing 2 WebAssembly.",
+  "description": "Thin Canvas 2D, hidden textarea IME, and binary WebSocket host for Thing 3 WebAssembly.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

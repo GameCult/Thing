@@ -1,76 +1,76 @@
 # 4. Glossary and Gotchas
 
-Use this reference to look up Thing terms and diagnose common issues when writing your first provider or host.
-
 ## Glossary
 
 | Term | Meaning |
 | --- | --- |
-| **AssetCatalog** | A contract record (`gamecult.thing.asset_catalog.v1`) mapping asset IDs to image URIs, media types, and pixel dimensions so layout can size `Image` nodes before textures finish loading. |
-| **Bind** | A reference attached to a node property pointing to a member path inside a provider's state record (`StateRef`) or inside the current `Repeat` item (`StateSource::Item`), optionally paired with a `Format`. |
-| **CommandDecl** | A command declaration inside a `SurfaceDocument` listing its `id`, `payload_schema`, captured input node IDs (`captures`), and optional user confirmation prompt (`confirm`). |
-| **CommandInvocation** | A typed request (`gamecult.thing.command_invocation.v1`) emitted in `FrameOutput.outbound` when a user activates a control. Carries a Core-minted UUID `invocation_id`, `command`, `captured` values, `source` node ID, and enclosing `Repeat` `items`. |
-| **CommandResult** | A provider's typed answer (`gamecult.thing.command_result.v1`) to an invocation, built via `pending`, `completed`, `denied`, or `failed` (or the authoring `Reply` helpers) with a strictly positive `seq` (`>= 1`). |
-| **Composition (`CompositionDocument`)** | A reusable UI subtree (`gamecult.thing.composition.v1`) taking typed `ParamDecl` parameters and optional `SlotNode` child placeholders, expanded by `UseNode`. Two built-in compositions live under publisher `"thing.std"` (`stat` and `card`, version `1`). |
-| **Core (`thing-core`)** | The pure frame engine inside the host. Expands compositions, binds state, runs Taffy layout and Parley/cell text shaping, routes input, tracks drafts and invocations, and emits `RenderCommand`s. |
-| **Diagnostic** | A typed warning or error emitted in `FrameOutput.diagnostics` carrying a closed `Code` (`0..=26` in FFI), surface key, optional node ID, and detail text (never echoing user or state values). |
-| **Draft (`Drafts`)** | An uncommitted edit held by Core per `(surface_key, node_id)` for `TextInput`, `Toggle`, `Slider`, and `Select`. Drafts override bound state on screen until a `Completed` result arrives with `clear_drafts: true` (and the draft still matches what was captured). |
-| **Embed (`EmbedNode`)** | A leaf node reserving a layout rectangle (`slot_kind`, `slot_id`, `width`, `height`) and emitting `RenderCommand::Embed` (`THING_CMD_EMBED`) so the host can draw its own 3D viewport, video feed, or custom canvas in paint order. |
-| **Host** | Your application, terminal runner, or game engine wrapping `thing-core` or `thing-ffi`. Owns the main loop, clock, storage/network transport, font bytes, image textures, and drawing backend. |
-| **HostEffect** | A closed side-effect instruction emitted when a `Completed` result asks the host to open another surface (`OpenSurface`) or open an external HTTP/HTTPS URL and later resume a command (`OpenExternal`). |
-| **HostHints** | Per-frame flags from `Core::host_hints` (`wants_pointer`, `wants_keyboard`, `cursor_shape`) telling a host or game engine whether the UI wants pointer/keyboard events and which mouse cursor to display. |
-| **Metrics** | Measurement mode passed in `Config`: `Metrics::Pixels` (Parley text shaping in logical pixels, scaled by `scale`) or `Metrics::Cells` (Unicode column widths in monospace terminal cells). |
-| **Provider** | The service, daemon, or game module that publishes `SurfaceDocument`s and state records and answers `CommandInvocation`s with `CommandResult`s. |
-| **ProviderSurface** | The typed authoring builder (`GameCult.Thing.Contract.Authoring.ProviderSurface`, `thing_contract::authoring::ProviderSurface`, `@gamecult/thing-contract/authoring` `ProviderSurface`) that assembles a `SurfaceDocument`, generates deterministic node IDs, checks `surface_key`, `surface_version`, and `Repeat` depth, and dispatches incoming invocations to typed command callbacks. |
-| **RecordStore** | The in-memory `StatePort` implementation in `thing-state` (used directly or wrapped by `thing-ffi`) that decodes contract records and provider state records. |
-| **RenderCommand** | One of the 9 drawing primitives emitted in paint order by `Core::frame`: `FillRect`, `StrokeRect`, `Text`, `Image`, `ClipPush`, `ClipPop`, `Polyline`, `Polygon`, `Embed`. |
-| **StatePort** | The read-only trait Core uses to `read`, `list`, `subscribe`, `unsubscribe`, and `drain` state changes without knowing anything about sockets, disks, or threads. |
-| **Surface (`SurfaceDocument`)** | A provider's screen definition (`gamecult.thing.surface.v1`) holding a root `Node` tree and its `CommandDecl` list under key `thing:surface:<providerId>.<label>`. |
-| **ThingWire** | The provider wire helper (`ThingWire` in C# and TypeScript, `thing_contract::wire` in Rust) that wraps CultCache schema registration, state encoding, surface encoding, and depth-checked invocation/result codecs. |
+| **AssetCatalog** | Contract document (`gamecult.thing3.asset_catalog`) mapping asset IDs to image URIs, media types, and dimensions for `ImageNode`. |
+| **Bind** | Link from a node property (`Val<T>`, `DimensionVal`, `ColorVal`) to a member path in a state record (`StateRef`) or `Repeat` item (`StateSource::Item`), optionally paired with a `Format`. |
+| **BoxStyle.inset** | Dynamic layout offset (`InsetVal { top, right, bottom, left }` of `Option<DimensionVal>`) used for drag ghosts, overlays, and positioned elements. |
+| **CommandDecl** | Command declaration inside `SurfaceDocument` naming its `id`, `payload_schema`, `captures`, and optional `confirm` prompt. |
+| **CommandInvocation** | Request (`gamecult.thing3.command_invocation`) emitted in `FrameOutput.outbound` and sent over `0x10` when a user activates a control or shortcut. |
+| **CommandResult** | Provider reply (`gamecult.thing3.command_result`) built via `Pending`, `Completed`, `Denied`, or `Failed` factory constructors with `Seq >= 1`. |
+| **CompositionDocument** | Reusable parameterized subtree (`gamecult.thing3.composition`) expanded by `UseNode` and `SlotNode`. |
+| **Core (`thing-core`)** | Pure frame engine running composition expansion, binding, Taffy layout, text measurement, local visual state, editing, and `RenderIr` emission. |
+| **CultCache / CultLib** | Binary MessagePack serialization, schema catalog, and depth-validation library (`cultcache-rs`, `GameCult.Caching`, `@gamecult/cultcache-ts`). |
+| **`cultgen`** | Schema compiler in `CultLib` generating Rust, C#, and TypeScript wire types from [`contracts/thing3/thing.cult.ron`](../../contracts/thing3/thing.cult.ron). |
+| **Diagnostic** | Closed error/warning record (`0..=28`) emitted in `FrameOutput.diagnostics` naming the fault code, surface key, optional node ID, and detail string. |
+| **Draft (`Drafts`)** | Uncommitted local edit held by `Core` per `(surface_key, node_id)` for `TextInput`, `Toggle`, `Slider`, and `Select`. |
+| **Embed (`EmbedNode`)** | Leaf node reserving a layout rectangle (`slot_kind`, `slot_id`, `width`, `height`) and emitting `RenderOp::Embed` in paint order for host-drawn 3D scenes or canvases. |
+| **Host** | Application embedding `thing-core`, `thing-ffi`, or `ThingWeb` that owns the OS window/canvas, clock, WebSocket client, fonts, and GPU/Canvas 2D renderer. |
+| **HostEffect** | Side-effect instruction emitted by `Completed` results: `OpenSurface` or `OpenExternal` (with a `Resume` token). |
+| **HostHints** | Per-frame input routing hints (`wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, `wants_keyboard`, `cursor_shape`). |
+| **PathNode** | Vector shape node supporting simultaneous `fill` and `stroke` + `stroke_paint`, plus reactive `PathArc.end_rad` and `PathRoundedRect` radii. |
+| **Provider** | Service, daemon, or game module publishing `SurfaceDocument`s and `StateRecord`s and answering `0x10 CommandInvocation` frames. |
+| **RecordStore** | In-memory `StatePort` implementation in `thing-state` decoding contract documents and positional MessagePack state records. |
+| **RenderIr** | Flat Y-down render command stream (`14` `RenderOp` variants and `8` typed side tables) emitted by `Core::frame`. |
+| **StyleOverride** | Static paint, compositor, and cursor overrides for `:hover`, `:active`, `:focus`, `:disabled`, and `:drag_over`. |
+| **SurfaceDocument** | Screen definition (`gamecult.thing3.surface`) published under `thing:surface:<provider_id>.<label>`. |
+| **ThingWeb** | `#[wasm_bindgen]` host wrapper in `crates/thing-web` paired with `@gamecult/thing-web`. |
+| **`Val<T>`** | Reactive value slot (`Const`, `Bind`, or `Param`) generated for strings, booleans, finite floats, and opacities. |
+| **WidgetManifest** | Provider card catalog (`gamecult.thing3.widget_manifest.v1`) published as `0x03 AdmitState` at key `"thing:widgets"` for multi-provider bento hosts. |
+| **WsFrame** | Binary WebSocket transport envelope (`0x01..0x05`, `0x10`, capped at `16 MiB`). |
 
-## Troubleshooting: "If X happens, here is why"
+## Gotchas and debugging traps
 
-### 1. Clicking a button turned it grey and stopped firing until a reply arrived
-Every control that triggers a command enters a **busy** state (`NodeState::busy = true`) while its invocation is non-terminal (`Issued` or `Pending`). While busy, Core paints the button with `"thing.control.disabled"` and ignores repeat clicks to prevent duplicate actions.
-- Make sure your provider sends a terminal `CommandResult` (`Completed`, `Denied`, or `Failed`) matching the `invocation_id` and stored under key `thing:result:<invocation_id>.<seq>`.
-- If no result arrives before `invocation_timeout_ms` (default `15000` ms), Core marks the invocation `TimedOut`, clears busy state, and emits `Code::InvocationTimedOut`. Make sure your host passes advancing `now` timestamps and schedules wakeups using `next_wake`.
+### 1. Setting `cache_key` on a reactive `PathNode` emits `Code::StyleValueInvalid("cache_key")`
+Static vector paths can pass `cache_key` so backends cache tessellated geometry. If any `PathOp` inside `PathNode.ops` uses `Val::Bind` or `Val::Param` (for example a reactive `PathArc.end_rad` or reactive `PathRoundedRect` radii), `thing-core::render` forces `cache_key = None` and emits `Code::StyleValueInvalid("cache_key")` so changing telemetry cannot poison the static atlas. Leave `cache_key` as `None` on reactive paths.
 
-### 2. A `TextInput` (or `Toggle`, `Slider`, `Select`) still shows old text after the provider updated state
-Core draws `Drafts` on top of bound state records. If a user edited `"name-input"`, that draft remains visible until:
-1. A `CommandResult::Completed` arrives with `clear_drafts: true`, **and**
-2. The current draft in Core still equals the value captured when that invocation ran (so keystrokes typed *after* clicking Save stay intact).
-If your handler replied with `clear_drafts: false`, or replied with `Denied` / `Failed`, Core keeps the user's draft intact on purpose.
+### 2. Setting `PathNode.stroke` without `stroke_paint` drops the stroke
+`PathNode` separates stroke geometry (`stroke: Option<StrokeStyle>`) from stroke paint (`stroke_paint: Option<FillPaint>`). If `stroke` is present while `stroke_paint` is `None`, `thing-core` emits `Code::StyleValueInvalid("stroke_paint")` and omits the stroke. Always set both (builder helpers like `.stroke(width, paint)` populate both together).
 
-### 3. `wants_keyboard` stays `false` even after clicking a HUD button
-In game engines and overlays, you normally want clicking an action button to leave WASD movement keys routed to the game. Clicking a `Button`, `Toggle`, `Slider`, or `Select` focuses that control silently (`focus.visible = false`), keeping `wants_keyboard == false`.
-Core sets `wants_keyboard == true` only when:
-- A `TextInput` is focused (by click or `Tab`),
-- A `Select` dropdown chooser is currently open,
-- A modal `Overlay` is open (`modal: true`), or
-- The user pressed `Tab` / used keyboard navigation, turning the visible focus ring on (`focus.visible = true`).
+### 3. `opacity: 0.0` still participates in layout and hit-testing; `visible: false` removes both
+Following CSS semantics, setting `opacity` to `0.0` skips drawing the node and its descendants while `hit.rs` still hit-tests the node's box (useful for invisible drag handles or fade targets). To exclude a node from layout and hit-testing completely, set `visible` to `false`.
 
-### 4. Text in `Metrics::Pixels` mode measures 0 width and draws zero glyphs
-`PixelMeasure::new()` disables operating-system font discovery so layouts stay reproducible across machines. Until you call `PixelMeasure::register_font(...)` (or `thing_host_register_font(...)`) with valid TTF or OTF font bytes, `PixelMeasure` falls back to 0-width empty glyph runs. Also check `Theme::std().text` if you use custom `style_token` names: `Theme::std().text` only defines `"title"`, `"body"`, `"thing.text"`, and `"thing.text.placeholder"` (while color tokens such as `"thing.surface"` and `"thing.control.disabled"` live separately in `Theme::std().colors`).
+### 4. Use `BoxStyle.inset` for dynamic positioning
+`BoxStyle.inset` (`top`, `right`, `bottom`, `left` of `Option<DimensionVal>`, supporting `Px` and `Percent`) is the single layout offset slot for drag ghosts, 3D-projected markers, and positioned overlays. Pair it with `Position::Absolute` when positioning relative to a parent container.
 
-### 5. Glyphs appear shifted vertically when rendered
-In `RenderCommand::Text` (`Run::Glyphs`) and `THING_CMD_TEXT`, `origin` `(x, y)` is the **top-left corner of the line**, while each `Glyph { id, x, y }` has `x` relative to `origin.0` and `y` measured **downward from `origin.1` to the font baseline**. Pass `(origin.0 + glyph.x, origin.1 + glyph.y)` as the baseline origin to your text rasterizer.
+### 5. `IntoEdges` 2-tuples in Rust are `(vertical, horizontal)`
+Passing a 2-tuple to `.padding((a, b))` or `.margin((a, b))` in `thing_contract::authoring` follows CSS shorthand order: `(vertical, horizontal)`—matching C# `Padding(vertical, horizontal)` and TypeScript `[vertical, horizontal]`. A 4-tuple is `(top, right, bottom, left)`.
 
-### 6. Reading `ThingFrameView` after another `thing_host_*` call reads corrupt data or crashes
-`thing_host_frame` returns a pointer into internal vectors owned by `ThingHost`. Those arrays and every `ThingSpan` offset into `bytes_ptr` stay valid **only until the next mutating call on that `ThingHost`** (such as `thing_host_frame` or `thing_host_destroy`). Copy any `outbound` MessagePack bytes, `resume_bytes`, or diagnostic strings out before advancing to the next frame. (The same rule applies to `thing_host_confirming` pointers before calling `thing_host_confirm`.)
+### 6. Never hand-edit `gen/` or `Gen/` directories
+`crates/thing-contract/src/gen/`, `packages/GameCult.Thing.Contract/Gen/`, and `packages/thing-contract/src/gen/` are generated from [`contracts/thing3/thing.cult.ron`](../../contracts/thing3/thing.cult.ron). Manual edits are rejected by `cultgen check`. Modify `thing.cult.ron`, regenerate via `cultgen`, and run `cultgen check`.
 
-### 7. A bound `Text` node shows a red error outline (`Code::BindTypeMismatch`)
-Thing never coerces integers, floats, or booleans into strings automatically. If a `Text` node binds to a numeric field (like `Level: i64` or `Load: f64`), attach a `Format` to its `Bind` (`Format::Number`, `Format::Duration`, or `Format::Timestamp`). The typed authoring APIs enforce this at compile time and reject unformatted numeric or boolean bindings on text sites.
+### 7. `WidgetManifest` rides `0x03 AdmitState`, never `0x02 AdmitContract`
+`WidgetManifest` (`gamecult.thing3.widget_manifest.v1`) is admitted as provider state (`0x01 SchemaCatalog` + `0x03 AdmitState` at record key `"thing:widgets"`). Sending a `WidgetManifest` over `0x02 AdmitContract` is rejected because `thing-state` reserves `0x02` for the five contract document types.
 
-### 8. State bindings fail with `BindMemberMissing` or `DecodeRefused` (`no member rows`)
-Provider state records travel on the wire as positional MessagePack arrays. To map slot numbers back to field names:
-- Call `thing_host_register_schema` (or pass `&[SchemaCatalogMember]` to `RecordStore::admit_state`) before admitting provider state bytes.
-- Check exact casing on `MemberName`. Note that Rust's `#[derive(DatabaseEntry)]` publishes `snake_case` field names into the schema catalog in `PascalCase` (`pub user_name: String` becomes `"UserName"`). Using `#[derive(ThingFields)]` in Rust (`thing_contract::ThingFields`, re-exported from `thing-contract-derive`), `StateHandle.Bind` member expressions in C#, or `StateHandle.bind` in TypeScript resolves these catalog names and nested `MemberIndex` slots automatically.
-- Verify your provider state type registers `TYPE == SCHEMA_NAME`.
+### 8. `serve_widget`, `ThingProvider.ServeAsync`, and `serveWidget` are loopback-only by default
+Binding `0.0.0.0` or a non-loopback interface fails by default in all three runtimes:
+- Rust `serve_widget` requires an explicit `.with_guard(|peer| ...)` on `ServeConfig`.
+- TypeScript `serveWidget` requires `allowNonLoopback: true`.
+- C# `ThingProvider.ServeAsync(string httpPrefix)` permits only loopback `HttpListener` prefixes (use the `ServeAsync(WebSocket, CancellationToken)` overload behind your own listener/auth middleware).
 
-### 9. `show` / `thing_host_show_surface` draws nothing at all
-Check two common mistakes:
-- `core.show` and `thing_host_show_surface` expect the **full surface record key** (`"thing:surface:game.chars.profile"`). Passing only the short label (`"profile"`) will match nothing.
-- Your `provider_id` passed to `show` must match the `Address.provider` under which you admitted the `SurfaceDocument` into `RecordStore`.
+### 9. Clicking a button turns it grey (`:disabled`) until a terminal `CommandResult` arrives
+While a command invocation is `Issued` or `Pending`, `Core` marks the source node busy (`NodeState::busy = true`), applies the `:disabled` override (or `thing.control.disabled`), and ignores repeat clicks. Ensure your provider replies with `Completed`, `Denied`, or `Failed` under `thing:result:<invocation_id>.<seq>`, and ensure your host advances `now_ms` and honors `next_wake` so timed-out invocations clear after `invocation_timeout_ms` (default `15000` ms).
 
-### 10. Republishing an updated `SurfaceDocument` has no effect
-`Resolver` compares `document.version` against the highest version already seen for that surface key and ignores any document whose version is less than or equal to the held version (`Code::StaleVersionIgnored`). Increment `version` (`version + 1`) whenever structure or declared commands change.
+### 10. `Drafts` override bound state until `clear_drafts: true` matches what was captured
+Uncommitted edits in `TextInput`, `Toggle`, `Slider`, and `Select` remain visible on screen even after new `0x03 AdmitState` updates arrive, until a `CommandResult::Completed` arrives with `clear_drafts: true` and the draft still equals the captured value. Replying with `Denied`, `Failed`, or `clear_drafts: false` preserves the user's draft.
+
+### 11. Rust `#[derive(DatabaseEntry, Fields)]` exports `PascalCase` names and requires `type == schema`
+Rust's `#[derive(DatabaseEntry)]` writes `snake_case` field names to the schema catalog in `PascalCase` (`cpu_pct` becomes `"CpuPct"`). Use `#[derive(Fields)]` (`HostMetrics::CPU_PCT`) for compile-time field references, and set `#[cultcache(type = "...", schema = "...")]` to identical strings so `StateRef<T>` matches `RecordStore`.
+
+### 12. Numeric `Text` bindings require `Format`, and `thing-core` never scans OS fonts
+Thing never coerces numbers or booleans into strings automatically; attach `.number_format(...)`, `.duration()`, `.timestamp()`, or `.affix(...)` when binding non-string values to `TextNode`. On the host side, `HbGpuMeasure`, `WebMeasure`, and `thing-ffi` never scan OS font directories; register at least one TTF/OTF font before stepping frames.
+
+### 13. `thing-ffi` view pointers expire on the next `thing_host_*` call and `frame_id` starts at `1`
+Pointers inside `ThingFrameView` and `ThingGpuFrameView` borrow internal per-host arenas and become invalid on the very next `thing_host_*` call on that `ThingHost`. Copy any `outbound` or `resume_bytes` slices before calling `thing_host_compile_gpu` or `thing_host_step`. When calling `thing_host_compile_gpu`, always pass `frame_id >= 1` and advance `frame_id` monotonically even after `THING_ERR_COMPILE`.

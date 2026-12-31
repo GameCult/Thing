@@ -1,863 +1,318 @@
 # 2. Build a Provider
 
-A Thing **Provider** defines state types, lays out UI surfaces against those state records, and handles typed user commands. You can write providers in C# (`GameCult.Thing.Contract.Authoring`), Rust (`thing-contract`, which re-exports derive macros from `thing-contract-derive`), or TypeScript (`@gamecult/thing-contract/authoring`), sharing the same binary MessagePack wire format across all three runtimes. See [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for project setup and `Cargo.toml` entries.
+A Thing **Provider** defines state types, builds a `SurfaceDocument` bound to those records, handles `CommandInvocation` requests, and serves binary WebSocket frames. All three provider runtimes—Rust (`thing-contract`), C# (`GameCult.Thing.Contract`), and TypeScript (`@gamecult/thing-contract`)—speak the exact same wire format.
 
-## Quick start: defining and encoding a surface in 20 lines
+In each example below, we build a live host monitor card with:
 
-You define a plain state class or struct once, bind fields directly with compiler checking, and attach handlers to controls. `ProviderSurface` builds the retained tree, allocates deterministic node IDs, declares commands, and encodes the surface record.
+- Bound status text (`StatusLabel`)
+- A reactive CPU meter bar whose width binds to `CpuPct` via `DimensionVal::Percent`
+- A `"Restart"` button with 0 ms `:hover` and `:active` overrides, a pointer cursor, and a 450 ms tooltip
+- A `"restart"` command handler returning `CommandResult`
+- A WebSocket server that sends `0x01`/`0x02`/`0x03` once on connect and emits `0x03 AdmitState` only when state bytes change
 
-Here is a minimal C# surface with a bound heading, a text input, and a button that captures the edited text:
+## Rust (`thing-contract` with `feature = "serve"`)
 
-```csharp
-using GameCult.Caching;
-using GameCult.Thing.Contract.Authoring;
-using MessagePack;
+Add `thing-contract` (with `serve`), `cultcache-rs`, and `serde` to `Cargo.toml`:
 
-[CultDocument("game.audio.status.v1", "game.audio.status.v1")]
-[MessagePackObject]
-public sealed class AudioStatus
-{
-    [Key(0)] public string Preset { get; set; } = "Default";
-}
-
-var surface = ProviderSurface.Define("game.audio", "status", 1, "Audio Status", ui =>
-{
-    var state = ui.State<AudioStatus>("main");
-    ui.Column(col =>
-    {
-        col.Text(state.Bind(s => s.Preset), TextToken.Title);
-        col.Field(state.Bind(s => s.Preset), out var presetInput);
-        col.Button("Save", presetInput, (_, nextPreset) => Reply.Complete());
-    });
-});
-
-var (surfaceKey, surfaceBytes) = surface.EncodeSurface();
+```toml
+[dependencies]
+anyhow = "1"
+cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4" }
+serde = { version = "1", features = ["derive"] }
+thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3", features = ["serve"] }
 ```
 
-`state.Bind(s => s.Preset)` checks the member name against the `CultDocument` schema, `col.Field(...)` creates a labeled row with a `TextInput` and returns an `InputHandle<string>`, and `col.Button(...)` receives `nextPreset` already unpacked as a `string`. `EncodeSurface()` produces the `SurfaceDocument` bytes for the host; pair this with `ThingWire.EncodeState`, schema registration, and `HandleInvocationWire` in [Commands, replies, and `ThingWire`](#commands-replies-and-thingwire) to feed live values and handle clicks.
+`#[derive(DatabaseEntry, Fields)]` generates both CultCache MessagePack serialization and compile-time `FieldRef` constants (`HostMetrics::STATUS_LABEL`, `HostMetrics::CPU_PCT`) plus `StateRecord::RECORD_SCHEMA`. Set `#[cultcache(type = "...", schema = "...")]` to the same schema string so `Bind` targets match `thing-state::RecordStore`.
 
-## Walkthrough: an audio mixer panel
+```rust
+use std::net::SocketAddr;
+use std::time::Duration;
+use thing_contract::authoring::{
+    StateRef, Ui, box_, button, col, hex, pct, px, row, text,
+};
+use thing_contract::serve::{ServeConfig, serve_widget};
+use thing_contract::{
+    CommandResult, CursorIcon, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Fields, Seq, Version,
+    WidgetManifest, WidgetSpan,
+};
 
-The examples below build the same `"game.audio.mixer"` screen in C#, Rust, and TypeScript. Each panel includes:
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+#[cultcache(type = "demo.host.v1", schema = "demo.host.v1")]
+struct HostMetrics {
+    #[cultcache(key = 0)]
+    cpu_pct: f64,
+    #[cultcache(key = 1)]
+    status_label: String,
+}
 
-- A formatted readout (`MasterVolume` as a percentage)
-- A text field (`ProfileName`) with a placeholder
-- A slider (`MasterVolume`, `0.0` to `1.0`, step `0.05`)
-- A numeric input field (`MaxVoices`)
-- A choice selector (`OutputMode`)
-- A live toggle (`Muted`) that runs an `onChange` handler immediately
-- An `"Apply"` button with confirmation that captures four inputs into a typed callback
-- A `Repeat` list over `Buses` (`AudioBus` items) with a per-row `"Reset"` button
+fn main() -> anyhow::Result<()> {
+    let metrics = StateRef::<HostMetrics>::new("main");
 
-### State record requirement
+    let surface = Ui::surface("demo.provider", "host", 1, "Host Monitor")
+        .command("restart", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .root(
+            col()
+                .padding(px(12.0))
+                .gap(px(8.0))
+                .child(
+                    row()
+                        .gap(px(8.0))
+                        .child(text(metrics.field(HostMetrics::STATUS_LABEL)).style_token("title"))
+                        .child(
+                            button("restart", text("Restart"))
+                                .cursor(CursorIcon::Pointer)
+                                .tooltip("Restart the monitored service")
+                                .hover(|s| s.bg(hex("#1e293b")).cursor(CursorIcon::Pointer))
+                                .active(|s| s.opacity(0.75)),
+                        ),
+                )
+                .child(
+                    box_()
+                        .width(pct(100.0))
+                        .height(px(10.0))
+                        .bg(hex("#0f172a"))
+                        .radius(4.0)
+                        .child(
+                            box_()
+                                .width(pct(metrics.field(HostMetrics::CPU_PCT)))
+                                .height(px(10.0))
+                                .bg(hex("#38bdf8"))
+                                .radius(4.0),
+                        ),
+                ),
+        )
+        .into_provider_surface();
 
-Every Thing state record needs identical type and schema version strings (for example `"game.audio.mixer.v1"`), because `thing-state` resolves a record's field catalog from its CultCache entry type.
+    let manifest = WidgetManifest::new("demo.provider", "Demo Provider")
+        .add_card(&surface, WidgetSpan::s2x1())
+        .map_err(anyhow::Error::msg)?;
 
-### Record keys, `TContext`, and passive vs. live `Field` inputs
+    let initial = HostMetrics { cpu_pct: 24.5, status_label: "healthy".into() };
+    let bind: SocketAddr = "127.0.0.1:18890".parse()?;
+    let config = ServeConfig::new(bind, manifest, vec![surface.into_document()])
+        .with_state("main", &initial)?;
 
-The string passed to `ui.State<AudioMixerState>("main")` (C#), `StateHandle::<AudioMixerState>::new("main")` (Rust), or `ui.state(mixerDesc, "main")` (TypeScript) is the **state record key** Thing embeds in every binding on that screen. Pass that same key to `wire.EncodeState` (C#), `wire::encode_state` (Rust), or `ThingWire.encodeState` (TypeScript) so the host's store locates the record.
+    let server = serve_widget(config, |inv| match inv.command.as_str() {
+        "restart" => CommandResult::completed(
+            inv,
+            Seq::first(),
+            Some(Version::try_new(1).unwrap()),
+            false,
+            None,
+        ),
+        _ => CommandResult::denied(inv, Seq::first(), "unknown command", None),
+    })?;
 
-`ProviderSurface<AudioStore>` holds no application data of its own: you pass your `AudioStore` into `HandleInvocation` (C#), `handle_invocation` (Rust), or `handleInvocation` (TypeScript) on each incoming command, while each state handle declares the read-only key and schema that UI nodes bind to on the wire. For stateless surfaces, C#'s non-generic `ProviderSurface.Define` drops the store parameter from callbacks (`call => ...`), TypeScript's `ProviderSurface.defineStateless` sets `TContext` to `void` so callbacks still take a leading placeholder (`(_, scope) => ...`), and Rust uses `ProviderSurface::<()>::build` (`|_| ...`) with `handle` / `handle_wire`.
+    println!("Serving Thing 3 provider on ws://{}", server.local_addr());
 
-A `Field` that omits `onChange` (or uses `ui.field` / `ui.field_labeled` in Rust) is a **passive input**: Core keeps typed characters, slider drags, and selection picks in local drafts (exchanging an internal draft acknowledgement with `ProviderSurface`) until a button captures those values via `InputHandle`. A `Field` with an `onChange` callback (or `ui.field_on_change` in Rust) invokes that handler immediately on each edit.
+    std::thread::sleep(Duration::from_secs(2));
+    server.push_state(
+        "main",
+        &HostMetrics { cpu_pct: 68.0, status_label: "busy".into() },
+    )?;
 
-### C# (`GameCult.Thing.Contract.Authoring`)
+    server.join();
+    Ok(())
+}
+```
 
-In C#, annotate your state class with `[CultDocument]` and `[MessagePackObject]`, and annotate any nested list item classes with `[MessagePackObject]` and integer `[Key(n)]` slots. Member selectors (`s => s.MasterVolume`, `b => b.Gain`) inspect the expression tree and reject unkeyed or `[IgnoreMember]` fields. Callbacks on `ProviderSurface<AudioStore>` receive `(store, call, ...capturedValues)`, where `store` is your `AudioStore` and `call` (`CommandCall<AudioStore>`) carries metadata such as `call.ItemKey` inside `Repeat` rows (`_` discards unused metadata parameters).
+`serve_widget` refuses non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Calling `server.push_state("main", &value)` emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
+
+## C# (`netstandard2.1`, `GameCult.Thing.Contract`)
+
+Mark state classes with `[CultDocument("schema", "schema")]`, `[MessagePackObject]`, and integer `[Key(n)]` properties. `StateRef.Of<T>` validates member expressions (`x => x.CpuPct`) against those attributes at setup time, and `ThingProvider` handles connect handshakes, byte-diffed `EmitAsync` updates, and incoming `0x10` commands.
 
 ```csharp
-using System.Collections.Immutable;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 using GameCult.Caching;
 using GameCult.Thing.Contract;
 using GameCult.Thing.Contract.Authoring;
 using MessagePack;
 
-public enum OutputMode
-{
-    Stereo = 0,
-    Headphones = 1,
-    [CultInspectorLabel("Surround 5.1")]
-    Surround = 2,
-}
-
+[CultDocument("demo.host.v1", "demo.host.v1")]
 [MessagePackObject]
-public sealed class AudioBus
-{
-    [Key(0)] public string Id { get; set; } = string.Empty;
-    [Key(1)] public string Label { get; set; } = string.Empty;
-    [Key(2)] public double Gain { get; set; } = 1.0;
-}
-
-[CultDocument("game.audio.mixer.v1", "game.audio.mixer.v1")]
-[MessagePackObject]
-public sealed class AudioMixerState
-{
-    [Key(0)] public string ProfileName { get; set; } = "Default";
-    [Key(1)] public double MasterVolume { get; set; } = 0.8;
-    [Key(2)] public bool Muted { get; set; }
-    [Key(3)] public int MaxVoices { get; set; } = 64;
-    [Key(4)] public OutputMode OutputMode { get; set; } = OutputMode.Stereo;
-    [Key(5)] public ImmutableArray<AudioBus> Buses { get; set; } = ImmutableArray<AudioBus>.Empty;
-}
-
-public sealed class AudioStore
-{
-    public AudioMixerState Mixer { get; } = new()
-    {
-        Buses = ImmutableArray.Create(
-            new AudioBus { Id = "music", Label = "Music", Gain = 0.85 },
-            new AudioBus { Id = "sfx", Label = "Effects", Gain = 1.0 }
-        ),
-    };
-
-    public long Version { get; set; } = 1;
-}
-
-public static class MixerSurface
-{
-    public static ProviderSurface<AudioStore> Build() =>
-        ProviderSurface<AudioStore>.Define("game.audio", "mixer", 1, "Audio Mixer", ui =>
-        {
-            var mixer = ui.State<AudioMixerState>("main");
-
-            ui.Column(col =>
-            {
-                col.Text("Audio Mixer", TextToken.Title);
-                col.Readout("Volume", mixer.Bind(s => s.MasterVolume).Format(precision: 0, percent: true));
-
-                col.Field(mixer.Bind(s => s.ProfileName), out var nameInput, label: "Profile", placeholder: "Preset name");
-                col.Field(mixer.Bind(s => s.MasterVolume), 0.0, 1.0, out var volumeSlider, step: 0.05, label: "Master Volume");
-                col.Field(mixer.Bind(s => s.MaxVoices), out var voicesInput, label: "Max Voices");
-                col.Field(mixer.Bind(s => s.OutputMode), out var modeSelect, label: "Output");
-
-                col.Field(mixer.Bind(s => s.Muted), (store, _, muted) =>
-                {
-                    store.Mixer.Muted = muted;
-                    return Reply.Complete();
-                }, label: "Muted");
-
-                col.Button(
-                    "Apply",
-                    nameInput, volumeSlider, voicesInput, modeSelect,
-                    (store, _, name, volume, voices, mode) =>
-                    {
-                        var trimmed = name.Trim();
-                        if (string.IsNullOrEmpty(trimmed))
-                        {
-                            return Reply.Deny("Profile name cannot be empty", target: nameInput);
-                        }
-                        if (voices < 1 || voices > 256)
-                        {
-                            return Reply.Deny("Max voices must be between 1 and 256", target: voicesInput);
-                        }
-
-                        store.Mixer.ProfileName = trimmed;
-                        store.Mixer.MasterVolume = volume;
-                        store.Mixer.MaxVoices = voices;
-                        store.Mixer.OutputMode = mode;
-                        store.Version++;
-                        return Reply.Complete(sourceVersion: store.Version);
-                    },
-                    confirm: "Apply audio settings?");
-
-                col.Repeat(mixer.Collection(s => s.Buses), b => b.Id, (rowUi, bus) =>
-                {
-                    rowUi.Row(row =>
-                    {
-                        row.Text(bus.Bind(b => b.Label));
-                        row.Text(bus.Bind(b => b.Gain).Format(precision: 2));
-                        row.Button("Reset", (store, call) =>
-                        {
-                            AudioBus? target = null;
-                            foreach (var candidate in store.Mixer.Buses)
-                            {
-                                if (candidate.Id == call.ItemKey)
-                                {
-                                    target = candidate;
-                                    break;
-                                }
-                            }
-                            if (target is null)
-                            {
-                                return Reply.Fail("Unknown audio bus");
-                            }
-
-                            target.Gain = 1.0;
-                            return Reply.Complete();
-                        });
-                    });
-                });
-            }, new LayoutStyle { Padding = Pad.All(12), Gap = 8 });
-        });
-}
-```
-
-### Rust (`thing_contract::authoring` and `thing-contract-derive`)
-
-Add `thing-contract`, `cultcache-rs`, and `serde = "1"` to `[dependencies]` in `Cargo.toml`—`thing-contract` re-exports `ThingFields` and `ThingChoice` from `thing-contract-derive`, while `cultcache-rs` macros emit `serde::` trait implementations (see [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for the exact snippet).
-
-`#[derive(ThingFields)]` generates compile-time `FieldRef` constants (`AudioMixerState::PROFILE_NAME`, `AudioBus::GAIN`) matching the `PascalCase` names exported by `#[derive(DatabaseEntry)]` and the slot indexes on `#[derive(CultSlots)]` nested structs. `#[derive(ThingChoice)]` turns a unit enum into a closed wire-string choice type that renders as a `Select` dropdown.
-
-`InputHandle<T>` implements `Copy`, so you can pass handles into `button_with` and reuse them inside a `move` callback for `Reply::deny_node`. Handlers receive `&mut AudioStore` first: `field_on_change` takes `|store, value|`, captured buttons take `|store, value|` for a single `InputHandle` or `|store, (a, b, ...)|` for a tuple of handles, and `ui.repeat` button callbacks take `|store, key|` where `key: &str` is the current item key.
-
-```rust
-use cultcache_rs::{CultSlots, DatabaseEntry};
-use thing_contract::authoring::{ButtonOptions, ProviderSurface, Reply, StateHandle, edges, px, size2};
-use thing_contract::{
-    BoxStyle, DomainError, NumberFormat, ProviderId, Segment, ThingChoice, ThingFields, Version,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ThingChoice)]
-enum OutputMode {
-    Stereo,
-    Headphones,
-    #[thing(wire = "surround", label = "Surround 5.1")]
-    Surround,
-}
-
-#[derive(Clone, Debug, PartialEq, CultSlots, ThingFields)]
-struct AudioBus {
-    #[cultcache(key = 0)]
-    id: String,
-    #[cultcache(key = 1)]
-    label: String,
-    #[cultcache(key = 2)]
-    gain: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
-#[cultcache(type = "game.audio.mixer.v1", schema = "game.audio.mixer.v1")]
-struct AudioMixerState {
-    #[cultcache(key = 0)]
-    #[thing(label = "Profile", placeholder = "Preset name")]
-    profile_name: String,
-
-    #[cultcache(key = 1)]
-    #[thing(label = "Master Volume", range = 0.0..=1.0, step = 0.05)]
-    master_volume: f64,
-
-    #[cultcache(key = 2)]
-    #[thing(label = "Muted")]
-    muted: bool,
-
-    #[cultcache(key = 3)]
-    #[thing(label = "Max Voices")]
-    max_voices: i64,
-
-    #[cultcache(key = 4)]
-    #[thing(label = "Output", choice)]
-    output_mode: OutputMode,
-
-    #[cultcache(key = 5)]
-    #[thing(no_inspect)] // Vec<T> fields are skipped when auto-generating panels; see Inspect below.
-    buses: Vec<AudioBus>,
-}
-
-struct AudioStore {
-    mixer: AudioMixerState,
-    version: i64,
-}
-
-impl Default for AudioStore {
-    fn default() -> Self {
-        Self {
-            mixer: AudioMixerState {
-                profile_name: "Default".into(),
-                master_volume: 0.8,
-                muted: false,
-                max_voices: 64,
-                output_mode: OutputMode::Stereo,
-                buses: vec![
-                    AudioBus { id: "music".into(), label: "Music".into(), gain: 0.85 },
-                    AudioBus { id: "sfx".into(), label: "Effects".into(), gain: 1.0 },
-                ],
-            },
-            version: 1,
-        }
-    }
-}
-
-fn build_mixer_surface() -> Result<ProviderSurface<AudioStore>, DomainError> {
-    let mixer = StateHandle::<AudioMixerState>::new("main");
-
-    Ok(ProviderSurface::<AudioStore>::build(
-        ProviderId::new("game.audio"),
-        Segment::new("mixer")?,
-        Version::new(1)?,
-        "Audio Mixer",
-        |ui| {
-            let style = BoxStyle {
-                padding: edges(px(12.0)),
-                gap: size2(px(0.0), px(8.0)),
-                ..BoxStyle::default()
-            };
-            ui.column_styled(style, Default::default(), |ui| {
-                ui.title("Audio Mixer");
-                ui.text(mixer.field(AudioMixerState::MASTER_VOLUME).format(NumberFormat::percent(0)));
-
-                let name_in = ui.field_labeled(mixer.field(AudioMixerState::PROFILE_NAME));
-                let vol_in = ui.field_labeled(mixer.field(AudioMixerState::MASTER_VOLUME));
-                let voices_in = ui.field_labeled(mixer.field(AudioMixerState::MAX_VOICES));
-                let mode_in = ui.field_labeled(mixer.field(AudioMixerState::OUTPUT_MODE));
-
-                ui.row(|ui| {
-                    ui.text("Muted");
-                    // field_on_change emits only the toggle control, so wrap it in ui.row with a label.
-                    ui.field_on_change(mixer.field(AudioMixerState::MUTED), |store, muted| {
-                        store.mixer.muted = muted;
-                        Reply::ok()
-                    });
-                });
-
-                ui.button_with(
-                    ButtonOptions::new("Apply").confirm("Apply audio settings?"),
-                    (name_in, vol_in, voices_in, mode_in),
-                    move |store, (name, volume, voices, mode)| {
-                        let trimmed = name.trim();
-                        if trimmed.is_empty() {
-                            return Reply::deny_node(name_in, "Profile name cannot be empty");
-                        }
-                        if !(1..=256).contains(&voices) {
-                            return Reply::deny_node(voices_in, "Max voices must be between 1 and 256");
-                        }
-                        store.mixer.profile_name = trimmed.to_string();
-                        store.mixer.master_volume = volume;
-                        store.mixer.max_voices = voices;
-                        store.mixer.output_mode = mode;
-                        store.version += 1;
-                        let Ok(ver) = Version::new(store.version) else {
-                            return Reply::fail("Invalid state version");
-                        };
-                        Reply::completed(ver)
-                    },
-                );
-
-                ui.repeat(mixer.collection(AudioMixerState::BUSES), AudioBus::ID, |ui, bus| {
-                    ui.row(|ui| {
-                        ui.text(bus.field(AudioBus::LABEL));
-                        ui.text(bus.field(AudioBus::GAIN).format(NumberFormat::fixed(2)));
-                        ui.button("Reset", |store, key| {
-                            let Some(target) = store.mixer.buses.iter_mut().find(|b| b.id == key) else {
-                                return Reply::fail("Unknown audio bus");
-                            };
-                            target.gain = 1.0;
-                            Reply::ok()
-                        });
-                    });
-                });
-            });
-        },
-    ))
-}
-```
-
-### TypeScript (`@gamecult/thing-contract/authoring`)
-
-In TypeScript, define positional slots with `codecs.slots` from `@gamecult/cultcache-ts` and pass the descriptor to `defineDocumentType`. Setting `type`, `schemaName`, and `schemaId` to `"game.audio.mixer.v1"` keeps CultCache registration aligned with Thing's `Bind` targets, and `schema: { parse }` casts or validates decoded records (plug in a Zod schema for untrusted payloads). Because `cc.list(busCodec)` stores only the type tag `"Game.AudioBus"` in schema metadata, `ui.state(..., { nestedCodecs: { "Game.AudioBus": busCodec } })` supplies `AudioBus`'s slot layout for `Repeat` bindings.
-
-Callbacks on `ProviderSurface.define<AudioStore>` receive `store` first: uncaptured buttons pass `(store, scope)` (with `scope.itemKey` holding the `Repeat` row key), captured buttons pass `(store, [values...], scope)`, and `onChange` fields pass `(store, nextValue, scope)`.
-
-```ts
-import { codecs as cc, defineDocumentType } from "@gamecult/cultcache-ts";
-import { ProviderSurface, Reply, TextToken, edges, px, size2 } from "@gamecult/thing-contract/authoring";
-
-export interface AudioBus {
-  readonly id: string;
-  readonly label: string;
-  gain: number;
-}
-
-export interface AudioMixerState {
-  profileName: string;
-  masterVolume: number;
-  muted: boolean;
-  maxVoices: number;
-  outputMode: string;
-  buses: AudioBus[];
-}
-
-const busCodec = cc.slots<AudioBus>(
-  {
-    0: ["id", cc.string],
-    1: ["label", cc.string],
-    2: ["gain", cc.float64],
-  },
-  "Game.AudioBus",
-);
-
-const mixerCodec = cc.slots<AudioMixerState>(
-  {
-    0: ["profileName", cc.string],
-    1: ["masterVolume", cc.float64],
-    2: ["muted", cc.boolean],
-    3: ["maxVoices", cc.int32],
-    4: ["outputMode", cc.string],
-    5: ["buses", cc.list(busCodec)],
-  },
-  "Game.AudioMixerState",
-);
-
-export const mixerDesc = defineDocumentType({
-  type: "game.audio.mixer.v1",
-  schemaName: "game.audio.mixer.v1",
-  schemaId: "game.audio.mixer.v1",
-  schema: { parse: (v: unknown) => v as AudioMixerState },
-  codec: mixerCodec,
-});
-
-export interface AudioStore {
-  readonly mixer: AudioMixerState;
-  version: number;
-}
-
-export function buildMixerSurface(): ProviderSurface<AudioStore> {
-  return ProviderSurface.define<AudioStore>(
-    { providerId: "game.audio", label: "mixer", version: 1, title: "Audio Mixer" },
-    (ui) => {
-      const mixer = ui.state(mixerDesc, "main", {
-        nestedCodecs: { "Game.AudioBus": busCodec },
-      });
-
-      ui.column({ padding: edges(px(12)), gap: size2(px(0), px(8)) }, (col) => {
-        col.heading("Audio Mixer");
-        col.text(mixer.bind("masterVolume").format({ precision: 0, percent: true }), {
-          style: TextToken.Body,
-        });
-
-        const nameIn = col.field(mixer, "profileName", {
-          label: "Profile",
-          placeholder: "Preset name",
-        });
-        const volumeIn = col.field(mixer, "masterVolume", {
-          label: "Master Volume",
-          min: 0,
-          max: 1,
-          step: 0.05,
-        });
-        const voicesIn = col.field(mixer, "maxVoices", { label: "Max Voices" });
-        const modeIn = col.field(mixer, "outputMode", {
-          label: "Output",
-          choices: [
-            { value: "stereo", label: "Stereo" },
-            { value: "headphones", label: "Headphones" },
-            { value: "surround", label: "Surround 5.1" },
-          ],
-        });
-
-        col.field(mixer, "muted", {
-          label: "Muted",
-          onChange: (store, checked: boolean) => {
-            store.mixer.muted = checked;
-            return Reply.ok();
-          },
-        });
-
-        col.button(
-          "Apply",
-          [nameIn, volumeIn, voicesIn, modeIn],
-          (store, [name, volume, voices, mode]) => {
-            const trimmed = name.trim();
-            if (trimmed.length === 0) {
-              return Reply.deny("Profile name cannot be empty", nameIn);
-            }
-            if (!Number.isInteger(voices) || voices < 1 || voices > 256) {
-              return Reply.deny("Max voices must be an integer between 1 and 256", voicesIn);
-            }
-            store.mixer.profileName = trimmed;
-            store.mixer.masterVolume = volume;
-            store.mixer.maxVoices = voices;
-            store.mixer.outputMode = mode;
-            store.version += 1;
-            return Reply.ok({ sourceVersion: store.version });
-          },
-          { confirm: "Apply audio settings?" },
-        );
-
-        col.repeat(mixer.collection("buses"), "id", (rUi, bus) => {
-          rUi.row({ gap: size2(px(8), px(0)), alignItems: "Center" }, (row) => {
-            row.text(bus.bind("label"));
-            row.text(bus.bind("gain").format({ precision: 2 }));
-            row.button("Reset", (store, scope) => {
-              const target = store.mixer.buses.find((b) => b.id === scope.itemKey);
-              if (!target) {
-                return Reply.fail("Unknown audio bus");
-              }
-              target.gain = 1.0;
-              return Reply.ok();
-            });
-          });
-        });
-      });
-    },
-  );
-}
-```
-
-## One-line auto-inspectors (`Inspect`)
-
-When you want an editor or debug panel straight from your state model, call `Inspect` (C#), `inspect` / `inspect_readonly` (Rust), or `inspect` (TypeScript). Each emits a vertical `Box` of labeled rows, so you can mix it freely alongside manual headings, `Repeat` lists, or buttons inside the same container.
-
-### C#: `CultInspector` attributes and `ui.Inspect`
-
-C# reads `CultInspectorModel` metadata directly from `GameCult.Caching` attributes:
-
-- `[CultInspectorLabel("...")]` sets the row label (and enum option labels)
-- `[CultInspectorRange(min, max)]` turns a numeric property into a `Slider`
-- `[CultInspectorTextArea]` enables multiline editing on a `string`
-- `[CultInspectorOrder(n)]` sorts lower numbers first
-- `[CultInspectorReadOnly]` forces a read-only readout
-- `[CultInspectorHidden]` omits the property from the panel
-
-```csharp
-[CultDocument("game.audio.device.v1", "game.audio.device.v1")]
-[MessagePackObject]
-public sealed class AudioDeviceConfig
+public sealed class HostMetrics
 {
     [Key(0)]
-    [CultInspectorOrder(0)]
-    [CultInspectorLabel("Device Name")]
-    public string Name { get; set; } = "Studio Headphones";
+    public double CpuPct { get; set; }
 
     [Key(1)]
-    [CultInspectorOrder(1)]
-    [CultInspectorRange(0f, 1f)]
-    public double Gain { get; set; } = 0.85;
-
-    [Key(2)]
-    [CultInspectorOrder(2)]
-    [CultInspectorTextArea]
-    public string Notes { get; set; } = "";
-
-    [Key(3)]
-    [CultInspectorOrder(3)]
-    [CultInspectorReadOnly]
-    public string DriverVersion { get; set; } = "2.4.0";
-
-    [Key(4)]
-    [CultInspectorHidden]
-    public string InternalGuid { get; set; } = "";
+    public string StatusLabel { get; set; } = "healthy";
 }
 
-var surface = ProviderSurface<AudioDeviceConfig>.Define("game.audio", "device", 1, "Device Config", ui =>
+public static class Program
 {
-    var device = ui.State<AudioDeviceConfig>("default");
-    ui.Column(col =>
+    public static async Task Main()
     {
-        col.Text("Audio Device", TextToken.Title);
-        var insp = col.Inspect(device, (model, _, change) =>
+        var metrics = StateRef.Of<HostMetrics>("demo.provider", "main");
+
+        var surface = Ui.Surface("demo.provider", "host", 1, "Host Monitor", ui =>
         {
-            switch (change.MemberName)
+            ui.Command("restart");
+
+            ui.Col(c =>
             {
-                case nameof(AudioDeviceConfig.Name):
-                    model.Name = change.Get<string>();
-                    break;
-                case nameof(AudioDeviceConfig.Gain):
-                    model.Gain = change.Get<double>();
-                    break;
-                case nameof(AudioDeviceConfig.Notes):
-                    model.Notes = change.Get<string>();
-                    break;
-            }
-            return Reply.Complete();
+                c.Row(r =>
+                {
+                    r.Text(metrics.Bind(x => x.StatusLabel), "title");
+                    r.Button("Restart", "restart")
+                     .Cursor(CursorIcon.Pointer)
+                     .Tooltip("Restart the monitored service")
+                     .Hover(s => s.Bg(Rgba.Hex("#1e293b")).Cursor(CursorIcon.Pointer))
+                     .Active(s => s.Opacity(0.75));
+                }).Gap(8);
+
+                c.Box(b =>
+                {
+                    b.Box()
+                     .Width(Val.Pct(metrics.Bind(x => x.CpuPct)))
+                     .Height(10)
+                     .Bg(Rgba.Hex("#38bdf8"))
+                     .Radius(4);
+                }).Width(Val.Pct(100))
+                  .Height(10)
+                  .Bg(Rgba.Hex("#0f172a"))
+                  .Radius(4);
+            }).Padding(12).Gap(8);
         });
-        insp.Members["Name"].WithId("device-name"); // Pin a stable node ID for tests or external lookups
-        col.Button("Refresh", (_, _) => Reply.Complete());
-    });
-});
+
+        var provider = new ThingProvider("demo.provider", "Demo Provider")
+            .AddSurface(surface)
+            .AddCard(surface, WidgetSpan.S2X1)
+            .AddState(metrics, new HostMetrics { CpuPct = 24.5, StatusLabel = "healthy" })
+            .OnCommand(inv => inv.Command == "restart"
+                ? CommandResult.Completed(inv, 1, surface.Version, clearDrafts: false, effect: null)
+                : CommandResult.Denied(inv, 1, "unknown command", node: null));
+
+        using var cts = new CancellationTokenSource();
+        var serverTask = provider.ServeAsync("http://127.0.0.1:18890/ws/", cts.Token);
+
+        await Task.Delay(2000, cts.Token);
+        await provider.EmitAsync(
+            metrics,
+            new HostMetrics { CpuPct = 68.0, StatusLabel = "busy" },
+            cts.Token);
+
+        await serverTask;
+    }
+}
 ```
 
-Omit the `onChange` callback (`col.Inspect(device)`) to emit passive inputs (Core keeps edits in local drafts until a button captures them) while keeping `[CultInspectorReadOnly]` and get-only properties non-editable. Pass `includeGetOnlyEditable: true` if an immutable constructor-initialized class should still emit editable controls. Nested `[MessagePackObject]` properties expand recursively with `MemberIndex` bindings, and collection, union, `[Flags]`, or cyclic members render safe literal placeholders.
+`ThingProvider.ServeAsync(string httpPrefix, CancellationToken)` accepts only explicit loopback `HttpListener` prefixes (such as `http://127.0.0.1:18890/ws/`). If you host WebSockets inside ASP.NET Core or another custom server, pass the accepted `WebSocket` directly to `provider.ServeAsync(ws, ct)`.
 
-### Rust: `#[thing(...)]` attributes, `ui.inspect`, and `ui.inspect_readonly`
+## TypeScript (`@gamecult/thing-contract`)
 
-`#[derive(ThingFields)]` reads `#[thing(...)]` attributes, validates numeric bounds and steps at compile time, implements `ThingInspect`, and generates an `<Struct>Edit` enum containing only the visible, editable fields.
+`@gamecult/thing-contract/authoring` includes `ui.state`, `bind`, `ui.surface`, `ui.manifest`, and `serveWidget` implemented directly over Node's built-in `node:http` and `node:crypto` modules with zero external WebSocket dependencies.
 
-Supported `#[thing(...)]` field attributes:
+```ts
+import { CommandResult } from "@gamecult/thing-contract";
+import { bind, hex, pct, serveWidget, ui } from "@gamecult/thing-contract/authoring";
 
-- `label = "..."`, `placeholder = "..."`
-- `range = lo..=hi` (requires finite `lo < hi` on numeric fields; emits a `Slider`)
-- `step = s` (requires finite `s > 0`; rejects fractional steps on integer fields at compile time)
-- `precision = n` (sets fixed-point decimal places for numeric `TextInput` and read-only numeric text)
-- `multiline`, `readonly`, `hidden`, `no_inspect`, `order = n`, `choice`
-
-Fields that do not implement `ThingInspect` (`Vec<T>`, `Vec<u8>`, or nested structs) need `#[thing(no_inspect)]` or `#[thing(hidden)]` on the field, or `#[thing(no_inspect)]` on the struct itself.
-
-```rust
-#[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
-#[cultcache(type = "game.audio.device.v1", schema = "game.audio.device.v1")]
-struct AudioDeviceConfig {
-    #[cultcache(key = 0)]
-    #[thing(label = "Device Name", order = 0)]
-    name: String,
-
-    #[cultcache(key = 1)]
-    #[thing(label = "Gain", range = 0.0..=1.0, step = 0.05, order = 1)]
-    gain: f64,
-
-    #[cultcache(key = 2)]
-    #[thing(label = "Latency (ms)", precision = 3, order = 2)]
-    latency_ms: f64,
-
-    #[cultcache(key = 3)]
-    #[thing(multiline, order = 3)]
-    notes: String,
-
-    #[cultcache(key = 4)]
-    #[thing(label = "Driver", readonly, order = 4)]
-    driver_version: String,
-
-    #[cultcache(key = 5)]
-    #[thing(hidden)]
-    internal_guid: String,
+interface HostMetrics {
+  readonly CpuPct: number;
+  readonly StatusLabel: string;
 }
 
-let device = StateHandle::<AudioDeviceConfig>::new("default");
-let surface = ProviderSurface::<AudioDeviceConfig>::build(
-    ProviderId::new("game.audio"),
-    Segment::new("device")?,
-    Version::new(1)?,
-    "Device Config",
-    |ui| {
-        ui.column(|ui| {
-            ui.title("Audio Device");
-            ui.inspect(&device, |model, edit| {
-                match edit {
-                    AudioDeviceConfigEdit::Name(v) => model.name = v,
-                    AudioDeviceConfigEdit::Gain(v) => model.gain = v,
-                    AudioDeviceConfigEdit::LatencyMs(v) => model.latency_ms = v,
-                    AudioDeviceConfigEdit::Notes(v) => model.notes = v,
-                }
-                Reply::ok()
-            });
-            ui.button("Refresh", |_| Reply::ok());
-        });
-    },
-);
-```
-
-For a read-only panel with no edit handlers or draft commands, call `ui.inspect_readonly(&device)`. Both `ui.inspect` and `ui.inspect_readonly` accept a `StateHandle`, a `Repeat` `ItemHandle`, or a nested `BoundValue`.
-
-### TypeScript: `InspectSpec` and `ui.inspect`
-
-TypeScript passes per-field configuration (`label`, `order`, `hidden`, `readOnly`, `min`, `max`, `step`, `precision`, `percent`, `unit`, `choices`, `placeholder`) as an `InspectSpec` object alongside `InspectOptions` (`{ id?, readOnly?, nestedCodecs?, maxDepth?, style? }`):
-
-```ts
-const deviceCodec = cc.slots<{
-  name: string;
-  gain: number;
-  latencyMs: number;
-  driverVersion: string;
-  internalGuid: string;
-}>(
-  {
-    0: ["name", cc.string],
-    1: ["gain", cc.float64],
-    2: ["latencyMs", cc.float64],
-    3: ["driverVersion", cc.string],
-    4: ["internalGuid", cc.string],
-  },
-  "Game.AudioDeviceConfig",
-);
-
-const deviceDesc = defineDocumentType({
-  type: "game.audio.device.v1",
-  schemaName: "game.audio.device.v1",
-  schemaId: "game.audio.device.v1",
-  schema: {
-    parse: (v: unknown) =>
-      v as { name: string; gain: number; latencyMs: number; driverVersion: string; internalGuid: string },
-  },
-  codec: deviceCodec,
+const metrics = ui.state<HostMetrics>("demo.host.v1", "main", {
+  provider: "demo.provider",
+  fields: ["CpuPct", "StatusLabel"],
 });
 
-const surface = ProviderSurface.defineStateless(
-  { providerId: "game.audio", label: "device", version: 1, title: "Device Config" },
-  (ui) => {
-    const device = ui.state(deviceDesc, "default");
-    ui.column((col) => {
-      col.heading("Audio Device");
-      col.inspect(
-        device,
-        {
-          name: { label: "Device Name", order: 0 },
-          gain: { label: "Gain", min: 0, max: 1, step: 0.05, order: 1 },
-          latencyMs: { label: "Latency", precision: 3, unit: "ms", order: 2 },
-          driverVersion: { label: "Driver", readOnly: true, order: 3 },
-          internalGuid: { hidden: true },
-        },
-        { id: "device-inspector", readOnly: true },
-      );
-    });
-  },
-);
-```
-
-In TypeScript, `col.inspect` accepts `{ readOnly: true }` to emit a non-editable summary panel. Even when omitted, `col.inspect` does not attach `onChange` callbacks or return `InputHandle` references for a button capture list, so use `col.field(...)` whenever an editable TypeScript control needs to update application state.
-
-## Commands, replies, and `ThingWire`
-
-### Stateless `ProviderSurface` and dispatch guards
-
-`ProviderSurface` holds the built `SurfaceDocument` and its command map as an immutable runtime object, separate from your application state. Construct a surface once at startup and pass your store into the dispatch method on each incoming command:
-
-- **C# (`ProviderSurface<TContext>`):** `surface.HandleInvocation(store, invocation)`
-- **Rust (`ProviderSurface<Ctx>`):** `surface.handle_invocation(&mut store, &invocation)`
-- **TypeScript (`ProviderSurface<TContext>`):** `await surface.handleInvocation(invocation, store)`
-
-Before your handler runs, `ProviderSurface` validates every incoming `CommandInvocation`:
-
-1. `surface_key` matches the surface's canonical `thing:surface:<providerId>.<label>` key.
-2. `surface_version` matches the built document's `version` (rejecting stale screens after a layout update).
-3. `command` matches a declared command on the surface (and answers Core's internal draft-update notification for passive inputs automatically).
-4. `items` length matches the `Repeat` nesting depth where that control or button was attached.
-5. Captured inputs unpack into the exact static types expected by your `InputHandle<T>` arguments (returning `Denied` or `Failed` if malformed).
-
-### `Reply` helpers
-
-Handlers return a typed reply that lowers into `CommandResult` with `seq = 1` (or an explicit `seq` in C# and TypeScript):
-
-| Outcome | C# (`Reply`) | Rust (`Reply`) | TypeScript (`Reply`) |
-| --- | --- | --- | --- |
-| Complete | `Reply.Complete(sourceVersion, clearDrafts)` | `Reply::ok()` / `Reply::completed(ver)` (`.keep_drafts()`) | `Reply.ok({ sourceVersion, clearDrafts })` |
-| Deny | `Reply.Deny(reason, target: handle)` | `Reply::deny(reason)` / `Reply::deny_node(handle, reason)` | `Reply.deny(reason, handle)` |
-| Fail | `Reply.Fail(reason)` | `Reply::fail(reason)` | `Reply.fail(reason)` |
-| Pending | `Reply.Pending(message)` | `Reply::pending(message)` | `Reply.pending(message)` |
-| Open surface | `Reply.OpenSurface("thing:surface:...")` | `Reply::open_surface("thing:surface:...")` | `Reply.openSurface("thing:surface:...")` |
-| Open external URL | `Reply.OpenExternal("https://...", resumeCmd)` | `Reply::open_external("https://...", &resume_cmd)` | `Reply.openExternal("https://...", resumeCmd)` |
-
-Passing `sourceVersion` (or calling `Reply::completed(ver)` in Rust) attaches an optional provider state revision stamp to `CommandResult` so hosts and logs can tell which store revision produced the reply; plain `Reply.Complete()`, `Reply::ok()`, and `Reply.ok()` omit it.
-
-To return `OpenExternal`, declare a resume command handle first and pass it into the reply (`OpenExternal` requires an absolute `http://` or `https://` URL free of whitespace or control characters, and `OpenSurface` requires a `"thing:surface:..."` key):
-
-```csharp
-// C# (ProviderSurface<AudioStore>)
-var authSurface = ProviderSurface<AudioStore>.Define("game.audio", "auth", 1, "Account", ui =>
-{
-    var finishLogin = ui.Command("resume", (store, _) =>
-    {
-        store.Version++;
-        return Reply.Complete(sourceVersion: store.Version);
-    });
-    ui.Button("Sign In", (_, _) => Reply.OpenExternal("https://example.com/auth", finishLogin));
-});
-```
-
-Rust uses `let finish_login = ui.command("resume", |store| ...);` with `Reply::open_external("https://example.com/auth", &finish_login)`. TypeScript uses `const finishLogin = ui.command("resume", (store, scope) => ...)` (or `(_, scope) => ...` on `defineStateless`) with `Reply.openExternal("https://example.com/auth", finishLogin)`.
-
-Handlers registered on `ProviderSurface` emit one `seq = 1` result per invocation. When a Rust provider needs to return a non-terminal `Pending` reply at `seq = 1` followed asynchronously by a terminal result at `seq = 2`, decode the incoming invocation bytes manually with `wire::decode_invocation(&incoming_bytes)?` to obtain `inv: CommandInvocation`, then encode `wire::encode_result(&CommandResult::pending(&inv, Seq::FIRST, "Working..."))?` followed later by `wire::encode_result(&CommandResult::completed(&inv, Seq::FIRST.next(), None, true, None))?`.
-
-### Provider lifecycle and `ThingWire`
-
-`ThingWire` (C# / TypeScript) and `thing_contract::wire` (Rust) wrap CultCache schema registration and depth-checked MessagePack encoding across the full provider lifecycle:
-
-1. **On startup:** Publish `(surfaceKey, surfaceBytes)` and your initial state `(stateKey, stateBytes)` using the same record key declared on your state handle. Also send your state type's schema name and `schemaMembers` catalog rows to the host so `thing-state` can map positional MessagePack array slots back to member names when resolving `Bind` paths.
-2. **On each incoming command:** Pass incoming `CommandInvocation` wire bytes to `HandleInvocationWire` (C#), `handle_invocation_wire` (Rust), or `await handleInvocationWire` (TypeScript), then send the resulting `(resultKey, resultBytes)` back to the host.
-3. **After every state mutation:** Re-encode and send the updated state bytes (`wire.EncodeState` in C#, `wire::encode_state` in Rust, or `ThingWire.encodeState` in TypeScript) alongside `(resultKey, resultBytes)`. Mutating your in-memory struct or object does not re-encode or push wire records automatically: if a handler returns `Reply.Complete` (`clearDrafts` defaults to `true`) while the host still holds old state bytes, Core clears the user's draft and the screen snaps back to the stale values.
-
-```csharp
-// C#
-var wire = ThingWire.ForTypes(typeof(AudioMixerState));
-var surface = MixerSurface.Build();
-var store = new AudioStore();
-
-// 1. On startup: send surface, initial state ("main"), and schema members to the host
-var (surfaceKey, surfaceBytes) = surface.EncodeSurface();
-var (stateKey, stateBytes) = wire.EncodeState("main", store.Mixer);
-var stateSchema = ThingWire.StateSchemaOf<AudioMixerState>();
-var stateMembers = wire.SchemaMembers<AudioMixerState>();
-
-// 2. On each incoming CommandInvocation: dispatch and reply
-var (resultKey, resultBytes) = surface.HandleInvocationWire(store, incomingInvocationBytes);
-
-// 3. After a handler mutates store.Mixer: re-encode and send updated state bytes
-(stateKey, stateBytes) = wire.EncodeState("main", store.Mixer);
-```
-
-```rust
-// Rust
-use cultcache_rs::DatabaseEntry;
-use thing_contract::wire;
-
-let surface = build_mixer_surface()?;
-let mut store = AudioStore::default();
-
-// 1. On startup: send surface, initial state ("main"), and schema members to the host
-let (surface_key, surface_bytes) = surface.encode_surface()?;
-let (state_key, state_bytes) = wire::encode_state("main", &store.mixer)?;
-let state_schema = AudioMixerState::SCHEMA_NAME;
-let state_members = wire::schema_members::<AudioMixerState>();
-
-// 2. On each incoming CommandInvocation: dispatch and reply
-let (result_key, result_bytes) =
-    surface.handle_invocation_wire(&mut store, &incoming_invocation_bytes)?;
-
-// 3. After a handler mutates store.mixer: re-encode and send updated state bytes
-let (state_key, state_bytes) = wire::encode_state("main", &store.mixer)?;
-```
-
-```ts
-// TypeScript
-import { ThingWire } from "@gamecult/thing-contract/authoring";
-
-const surface = buildMixerSurface();
-const store: AudioStore = {
+const surface = ui.surface({
+  providerId: "demo.provider",
+  label: "host",
   version: 1,
-  mixer: {
-    profileName: "Default",
-    masterVolume: 0.8,
-    muted: false,
-    maxVoices: 64,
-    outputMode: "stereo",
-    buses: [
-      { id: "music", label: "Music", gain: 0.85 },
-      { id: "sfx", label: "Effects", gain: 1.0 },
-    ],
+  title: "Host Monitor",
+  commands: ["restart"],
+  root: ui.col({ padding: 12, gap: 8 }, [
+    ui.row({ gap: 8 }, [
+      ui.text(bind(metrics, "StatusLabel"), { styleToken: "title" }),
+      ui.button("Restart", "restart", {
+        cursor: "pointer",
+        tooltip: "Restart the monitored service",
+        hover: { bg: hex("#1e293b"), cursor: "pointer" },
+        active: { opacity: 0.75 },
+      }),
+    ]),
+    ui.box({ width: pct(100), height: 10, bg: hex("#0f172a"), radius: 4 }, [
+      ui.box({ width: pct(bind(metrics, "CpuPct")), height: 10, bg: hex("#38bdf8"), radius: 4 }),
+    ]),
+  ]),
+});
+
+const manifest = ui.manifest({
+  providerId: "demo.provider",
+  displayName: "Demo Provider",
+  cards: [{ surface, span: [2, 1] }],
+});
+
+const server = await serveWidget({
+  providerId: "demo.provider",
+  bind: { host: "127.0.0.1", port: 18890 },
+  path: "/ws",
+  surface,
+  manifest,
+  states: [
+    { ref: metrics, initial: { CpuPct: 24.5, StatusLabel: "healthy" } },
+  ],
+  onCommand: (inv) =>
+    inv.command === "restart"
+      ? CommandResult.completed(inv, 1, surface.version, false, null)
+      : CommandResult.denied(inv, 1, "unknown command", null),
+  poll: {
+    intervalMs: 2000,
+    tick: (emit) => {
+      emit(metrics, { CpuPct: 68.0, StatusLabel: "busy" });
+    },
   },
-};
+});
 
-// 1. On startup: send surface, initial state ("main"), and schema metadata to the host
-const encodedSurface = surface.encodeSurface();
-let encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
-// encodedState carries { key, schema, bytes, members }
-
-// 2. On each incoming CommandInvocation: await handleInvocationWire(bytes, store)
-const reply = await surface.handleInvocationWire(incomingInvocationBytes, store);
-// Send reply.key ("thing:result:<invocationId>.1") and reply.bytes to the host.
-
-// 3. After a handler mutates store.mixer: re-encode and send updated state bytes
-encodedState = ThingWire.encodeState(mixerDesc, "main", store.mixer);
+console.log(`Serving Thing 3 provider on ${server.url}`);
 ```
 
-**TypeScript argument order and async return:** C# (`HandleInvocationWire(store, bytes)`) and Rust (`handle_invocation_wire(&mut store, &bytes)`) pass the store first and return synchronously, while TypeScript reverses the argument order (`await surface.handleInvocationWire(incomingInvocationBytes, store)`) and returns a `Promise`.
+By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly.
 
-## Practical gotchas and current limits
+## Multi-provider widget cards (`WidgetManifest` and `/ws?mode=widgets`)
 
-- **Format numbers and booleans before placing them in text:** Thing never converts integers, floats, or booleans into strings automatically. Passing an unformatted numeric or boolean binding to a text node fails at compile time in all three languages:
+Multi-provider desktop launchers such as `ansuz` (and `thing-native --config providers.toml`) display cards from multiple providers in a bento grid. When connecting in widget mode, the host opens `/ws?mode=widgets` and looks for a `WidgetManifest` published as `0x03 AdmitState` under schema `gamecult.thing3.widget_manifest.v1` and record key `"thing:widgets"`.
 
-  | Runtime | Number | Duration | Timestamp |
-  | --- | --- | --- | --- |
-  | C# | `.Format(...)` | `.FormatDuration()` | `.FormatTimestamp()` |
-  | Rust | `.format(NumberFormat::...)` | `.duration()` | `.timestamp()` |
-  | TypeScript | `.format({ ... })` | `.formatDuration()` | `.formatTimestamp()` |
+Each `WidgetDescriptor` declares:
 
-- **Float precision defaults to 2 fixed decimals:** Thing formats bound integers with `0` decimal places by default and floats (`f32`/`f64`, `float`/`double`, `number`) with `2`. Because a numeric `TextInput` seeds its editable draft from that formatted string, an unedited float such as `0.1234` submits as `0.12` unless you pass explicit precision (`.precision(4)` or `#[thing(precision = 4)]` in Rust, `{ precision: 4 }` in TypeScript). In C#, `Field` fixes numeric `TextInput` precision at `0` for integers and `2` for floats; to seed higher precision on a numeric `TextInput`, pass `s.Bind(...).Format(precision: 4)` as the initial `UiText` to `col.TextInput(..., out var handle, inputKind: new InputKindNumber())` (which yields `InputHandle<string>`) or bind a ranged slider `Field`.
-- **C# `decimal` serializes as text:** `MessagePack-CSharp` writes `System.Decimal` as a wire string. In C#, `decimal` properties bind to text readouts and text-backed numeric inputs even when `[CultInspectorRange]` is present, and reject `Slider` or `NumberFormat`.
-- **C# collection element identity (`ImmutableArray<T>` vs `List<T>`):** `GameCult.Caching` accepts `ImmutableArray<T>` properties on `[CultDocument]` records with no extra attributes. If you expose `List<T>` on a state record, annotate a string key property on `T` with `[CultElementId(nameof(T.Id))]` or `CultDocumentRegistry` throws at startup.
-- **Read-only inspect renders a placeholder for booleans:** Thing's text formatters cover numbers, durations, timestamps, and affixes, with no boolean formatter yet. Editable boolean fields render as `Toggle` controls, while read-only boolean fields in auto-inspectors emit a literal placeholder (`"[bool]"` in Rust and TypeScript, `"<Label>: [read-only bool]"` in C#) so Thing Core avoids `BindTypeMismatch`.
-- **Built-in style tokens:** Thing's default theme provides four `TextToken` values (`Title` (`"title"`), `Body` (`"body"`), `Text` (`"thing.text"`), and `Placeholder` (`"thing.text.placeholder"`)) and 15 `ColorToken` values (`Surface`, `ControlFill`, `Error`, `Focus`, and 11 more UI tokens). Stick to `TextToken` and `ColorToken` unless your host registers custom theme token names.
-- **When to bump `version`:** Core ignores a republished `SurfaceDocument` whose `version` is less than or equal to the version already loaded (`Code::StaleVersionIgnored`). Increment `version` when nodes, bindings, or declared commands change; push live value updates through state records (`wire.EncodeState` in C#, `wire::encode_state` in Rust, `ThingWire.encodeState` in TypeScript).
+- `id` and `title`: card identifier and header title
+- `surfaceKey`: `thing:surface:<provider_id>.<label>` owned by the same `provider_id` as the manifest
+- `span`: `WidgetSpan` with `cols` and `rows` each in `1..=6`
+- `order`: sort priority inside the provider's section
+- `allowedModalKeys`: surface keys owned by the provider that may promote to modal dialogs via `HostEffect::OpenSurface`
 
-## Under the hood: raw wire DTOs
+All three server helpers above (`serve_widget`, `ThingProvider`, `serveWidget`) include the `WidgetManifest` automatically on connect. Point `ansuz` at multiple providers with a `providers.toml` file:
 
-If you are building bindings for another language, writing custom codegen, or assembling `CompositionDocument` and `AssetCatalog` payloads directly, the underlying contract definitions live in:
+```toml
+[grid]
+columns = 5
+row_height_px = 214.0
+gap_px = 10.0
 
-- Rust: [`crates/thing-contract/src/`](../../crates/thing-contract/src/) (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`)
-- C#: [`packages/GameCult.Thing.Contract/`](../../packages/GameCult.Thing.Contract/)
-- TypeScript: [`packages/thing-contract/src/`](../../packages/thing-contract/src/)
-- Cross-runtime parity stores: [`tests/thing-contract-parity/`](../../tests/thing-contract-parity/)
+[[provider]]
+id = "demo"
+label = "Demo Host"
+url = "ws://127.0.0.1:18890/ws?mode=widgets"
+default_span = [2, 1]
+order = 0
+```
 
-All five wire records enforce fixed formats and bounds:
+Then run:
 
-- **Record key prefixes:** `thing:surface:<providerId>.<label>`, `thing:composition:<publisher>.<name>.v<version>`, `thing:invocation:<invocationId>`, `thing:result:<invocationId>.<seq>`, and `thing:asset_catalog:<providerId>.<catalogId>`.
-- **Domain bounds:** non-dotted `Segment` names, `Version >= 0`, `Count >= 0`, `Seq >= 1`, and a 256-container MessagePack nesting limit checked by CultCache on decode and encode.
-- **Diagnostics and troubleshooting:** See [Glossary and Gotchas](04-glossary-and-gotchas.md) for wire rules and runtime diagnostic codes (`BindTypeMismatch`, `BindMemberMissing`, `Code::StaleVersionIgnored`).
+```sh
+cargo run -p thing-native --bin ansuz -- --config providers.toml
+```
+
+## Reactive properties and interactive nodes
+
+Beyond `Box`, `Text`, and `Button`, the same `Ui` / `ui` builders provide:
+
+- **Reactive colors and positioning:** Bind `ColorVal` (for `bg`, `border`, or `PathNode` `fill`/`stroke_paint`) to a `#RRGGBB` / `#RRGGBBAA` string field, and bind `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) with `Position::Absolute` or `Relative` for drag ghosts or positioned markers.
+- **Reactive vector `PathNode`:** Combine `fill` and `stroke` (`stroke_paint`) on the same `PathNode`, and bind `Arc` `end_rad` or `RoundedRect` radii to live telemetry. Leave `cache_key` unset (`None`) whenever a `PathNode` contains reactive `Val::Bind` or `Val::Param` ops.
+- **Form controls:** `Toggle`, `Slider`, `TextInput`, and `Select` manage local `Drafts` automatically and send `CommandInvocation`s with `captured` values on submit or change.
+- **Lists (`Repeat`) and reusable templates (`CompositionDocument`):** `Repeat` iterates over a `CollectionSource` (`Records` prefix or `Member` array) keyed by `key_member`, and `UseNode` expands published `CompositionDocument` templates with typed `ParamDecl` arguments and `SlotNode` placeholders.

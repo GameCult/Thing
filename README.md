@@ -1,77 +1,80 @@
 # Thing
 
-Thing is a user-interface contract and runtime engine that lets a service, tool, or game describe a screen once and render it across terminals, desktop apps, and game engines. One shared engine handles layout, text shaping, focus, keyboard and pointer routing, text editing, and command tracking, while each host draws simple rectangles, text runs, and images using its own graphics backend.
+Thing is a user-interface contract and runtime engine. A service, tool, or game backend (**Provider**) publishes a declarative UI tree (`SurfaceDocument`) and typed data records (`StateRecord`) over a binary WebSocket protocol. Native desktop apps, game engines, and web browsers (**Hosts**) run the shared Rust layout, text-shaping, and interaction engine (`thing-core`) and paint the resulting render commands onto a GPU surface or Canvas 2D.
 
-If you are deciding whether to adopt Thing for a project, start with [Should You Use Thing?](docs/why-thing.md). If you want to build with it right away, go straight to the [Onboarding Guide](docs/onboarding/README.md).
+If you are deciding whether to adopt Thing, read [Should You Use Thing?](docs/why-thing.md). If you are ready to build a provider or embed a host, start with the [Onboarding Guide](docs/onboarding/README.md).
 
-## Run the interactive terminal demo
+## Run the native demo
 
-You can see Thing running in your terminal right now using the built-in TUI host and fixture data (requires a current Rust toolchain):
+Run the built-in `winit` + `wgpu` desktop showcase (requires a current Rust toolchain):
 
 ```sh
-cargo run -p thing-tui --example fixture -- f01-swarm-dashboard
+cargo run -p thing-native
 ```
 
-Try a few other built-in sample screens too:
+You can also run the multi-widget desktop launcher (`ansuz`) in offline demo mode or point either binary at a live WebSocket provider:
 
-- `cargo run -p thing-tui --example fixture -- f04-form` (toggles, sliders, dropdowns, and numeric input)
-- `cargo run -p thing-tui --example fixture -- f05-modal-overlay` (modal dialog and focus trapping)
-- `cargo run -p thing-tui --example fixture -- f07-plot` (line, bar, and area charts)
+```sh
+cargo run -p thing-native --bin ansuz -- --demo
+cargo run -p thing-native -- --url ws://127.0.0.1:18890/ws
+```
 
-Use `Tab` and `Shift+Tab` to move focus, arrow keys or `Space`/`Enter` to interact with controls, mouse clicks or scroll wheels if your terminal supports them, and `Ctrl+Q` to exit (or `Ctrl+C` when no text selection is active).
+Use `Tab` and `Shift+Tab` to move keyboard focus, click controls or drag sliders with the mouse, hover controls for 450 ms to inspect native tooltips, and press `Escape` to dismiss overlays.
 
 ## Repository layout
 
-The repository's live workspace implements Thing across seven Rust crates and two language contract packages.
+A single schema file at [`contracts/thing3/thing.cult.ron`](contracts/thing3/thing.cult.ron) (pinned by [`contracts/thing3/thing.lock`](contracts/thing3/thing.lock)) generates the wire types and codecs for Rust, C#, and TypeScript via `cultgen`.
 
 ### Rust crates (`Cargo.toml`)
 
-| Crate | Path | What it does |
+| Crate | Path | Purpose |
 | --- | --- | --- |
-| `thing-contract` | [`crates/thing-contract`](crates/thing-contract) | Wire types (`SurfaceDocument`, `CompositionDocument`, `CommandInvocation`, `CommandResult`, `AssetCatalog`), domain checks, key helpers, the typed provider authoring API (`authoring`, `wire`), and golden binary test fixtures. |
-| `thing-contract-derive` | [`crates/thing-contract-derive`](crates/thing-contract-derive) | Procedural macros (`ThingFields` and `ThingChoice`) that generate typed field references, inspector metadata, and closed choice enums for Rust providers. |
-| `thing-core` | [`crates/thing-core`](crates/thing-core) | Pure frame engine: composition expansion, data binding, Flexbox/Grid layout via Taffy, pixel text shaping via Parley, terminal cell text breaking, input/IME/editing state, command lifecycle, and a 9-variant `RenderCommand` output list. |
-| `thing-state` | [`crates/thing-state`](crates/thing-state) | MessagePack decoder (`decode`) that maps positional provider records by schema member rows into `StateValue` trees, plus `RecordStore`, an in-memory `StatePort`. |
-| `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99 shared (dynamic) library (`cdylib`, [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h)) exposing isolated `ThingHost` instances with zero global mutable state. |
-| `thing-tui` | [`crates/thing-tui`](crates/thing-tui) | Thin terminal renderer built with `crossterm` that paints `RenderCommand`s onto a cell grid and translates terminal events into `InputEvent`s. |
-| `thing-testkit` | [`crates/thing-testkit`](crates/thing-testkit) | Test builders, 12 committed `.surface.cc` fixtures, in-memory `MemState`, deterministic IDs, and golden comparison helpers. |
+| `thing-contract` | [`crates/thing-contract`](crates/thing-contract) | Generated `gamecult.thing3.*` wire types (`gen/`), domain types, canonical key helpers, typed authoring builders (`authoring`), WebSocket frame codec (`wire::ws`), `WidgetManifest`, and the optional loopback WebSocket provider server (`feature = "serve"`). |
+| `thing-contract-derive` | [`crates/thing-contract-derive`](crates/thing-contract-derive) | Procedural derive macro `#[derive(Fields)]` generating compile-time `FieldRef` constants and `StateRecord` metadata for Rust state structs. |
+| `thing-core` | [`crates/thing-core`](crates/thing-core) | Pure frame engine (`Core::frame`): composition expansion, state binding, Flexbox/Grid layout via Taffy, focus/IME/text editing/drafts, 0 ms local visual state (`:hover`, `:active`, `:focus`, `:disabled`, `:drag_over`, cursors, tooltips), command lifecycle, and flat `RenderIr`. |
+| `thing-text` | [`crates/thing-text`](crates/thing-text) | Unicode bidirectional reordering, script resolution, fallback chains, HarfBuzz-compatible shaping, and UAX #14 line breaking. |
+| `thing-state` | [`crates/thing-state`](crates/thing-state) | Positional MessagePack decoder (`decode`) mapping provider arrays by schema catalog member rows into `StateValue` trees, plus `RecordStore`, an in-memory `StatePort`. |
+| `thing-hbgpu` | [`crates/thing-hbgpu`](crates/thing-hbgpu) | HarfBuzz GPU glyph/path encoder, persistent/dynamic atlas (`HbGpuAtlas`), `HbGpuMeasure`, `GpuFrameCompiler`, and GLSL/HLSL/MSL shader sources. |
+| `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99/C11 shared library (`cdylib`, ABI v4, [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h)) exposing isolated `ThingHost` handles for native and game-engine embedding. |
+| `thing-native` | [`crates/thing-native`](crates/thing-native) | Desktop `winit` + `wgpu` host (`thing-native` and `ansuz` binaries) supporting single-provider `--url` sessions and multi-provider `--config` bento grids (`/ws?mode=widgets`). |
+| `thing-web` | [`crates/thing-web`](crates/thing-web) | Rust/WebAssembly (`wasm-bindgen`) host (`ThingWeb`) built with `harfrust` (`WebMeasure`) and `skrifa` glyph outlines. |
+| `thing-testkit` | [`crates/thing-testkit`](crates/thing-testkit) | Test builders, fixtures, `MemState`, and golden comparison helpers. |
+| `thing-starfire-dash`, `thing-yggdrasil-dash` | [`crates/thing-starfire-dash`](crates/thing-starfire-dash), [`crates/thing-yggdrasil-dash`](crates/thing-yggdrasil-dash) | Reference live telemetry providers. |
 
-### Cross-language contract packages
+### Cross-language packages
 
-Providers (the programs that publish screens and handle commands) can be written in Rust, C#, or TypeScript while sharing identical binary wire encoding:
-
-- **C# (`netstandard2.1`):** [`packages/GameCult.Thing.Contract`](packages/GameCult.Thing.Contract) (wire types plus `GameCult.Thing.Contract.Authoring`; tests in [`tests/GameCult.Thing.Contract.Tests`](tests/GameCult.Thing.Contract.Tests))
-- **TypeScript:** [`packages/thing-contract`](packages/thing-contract) (`@gamecult/thing-contract` and `@gamecult/thing-contract/authoring`)
-- **Cross-runtime parity fixtures:** [`tests/thing-contract-parity`](tests/thing-contract-parity) stores `.cc` files (single-file MessagePack database archives) written by each language and read back by the other two.
-
-### Other directories in this repository
-
-Several Thing 1 (Eve) directories remain in the repository for existing consumers while they migrate: `packages/org.gamecult.eve.surface`, `packages/eve-contracts`, `packages/eve-browser-lowering`, `tests/GameCult.Eve.Surface.Serialization.Tests`, `web/`, `android/`, `Sources/` (iOS `EveCanvas`), `schemas/`, and `scripts/`. Internal architecture specs and research notes live in `docs/`.
+- **C# (`netstandard2.1`) contract:** [`packages/GameCult.Thing.Contract`](packages/GameCult.Thing.Contract) — generated wire types (`Gen/`), `Authoring` (`Ui`, `StateRef<T>`, `ThingProvider`), `ThingWsFrame`, and `WidgetManifest` (`tests/` in [`tests/GameCult.Thing.Contract.Tests`](tests/GameCult.Thing.Contract.Tests)).
+- **TypeScript contract:** [`packages/thing-contract`](packages/thing-contract) — `@gamecult/thing-contract` (generated codecs, keys, `encodeWsFrame`/`decodeWsFrame`) and `@gamecult/thing-contract/authoring` (`ui`, `bind`, `serveWidget`).
+- **TypeScript browser host:** [`packages/thing-web`](packages/thing-web) — `@gamecult/thing-web` (`mountThingWeb`, Canvas 2D painter, hidden `<textarea>` IME bridge, and binary WebSocket client).
+- **Schema & parity vectors:** [`contracts/thing3`](contracts/thing3) — `thing.cult.ron`, `thing.lock`, binary parity vectors, and `parity/` member manifests.
 
 ## Dependencies and CultLib
 
-Thing's wire format and archive format build on **CultLib / CultCache**, GameCult's shared binary MessagePack serialization and schema-catalog library (`cultcache-rs` in Rust, `GameCult.Caching` in C#, and `@gamecult/cultcache-ts` in TypeScript).
+Thing's schema codegen and binary MessagePack archive format build on **CultLib / CultCache** (`cultcache-rs` in Rust, `GameCult.Caching` in C#, and `@gamecult/cultcache-ts` in TypeScript).
 
-When building or testing inside this repository, the C# and TypeScript packages look for a sibling `CultLib` checkout at `..\CultLib` (next to your `Thing` folder) unless you override `CultLibRoot` for MSBuild.
+When building inside this repository, the C# and TypeScript packages resolve a sibling `CultLib` checkout at `..\CultLib` by default (override MSBuild with `-p:CultLibRoot=/path/to/CultLib`).
 
-If you depend on Thing from a separate project:
+When adding Thing to a separate project:
 
-- **Rust (`Cargo.toml`):** Rust providers depend on `thing-contract` (plus `cultcache-rs` and `serde = "1"` for `#[derive(DatabaseEntry)]` and `#[derive(CultSlots)]`), while Rust hosts also depend on `thing-core` and `thing-state`:
+- **Rust (`Cargo.toml`):** Providers depend on `thing-contract` (enable `features = ["serve"]` to use `serve_widget`), `cultcache-rs`, and `serde = "1"`. Native hosts add `thing-core`, `thing-state`, and `thing-hbgpu`:
   ```toml
-  serde = "1"
-  thing-contract = { git = "https://github.com/GameCult/Thing.git" }
-  thing-core = { git = "https://github.com/GameCult/Thing.git" }   # for Rust hosts
-  thing-state = { git = "https://github.com/GameCult/Thing.git" }  # for Rust hosts
-  cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "4c9af401ae33812d862dde4ff3131433fc73c7dc" }
+  serde = { version = "1", features = ["derive"] }
+  thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3", features = ["serve"] }
+  thing-core = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }    # for Rust hosts
+  thing-state = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }   # for Rust hosts
+  thing-hbgpu = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }   # for GPU hosts
+  cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4" }
   ```
-- **C# (`.csproj`):** Reference both `GameCult.Thing.Contract.csproj` and `CultLib`'s `GameCult.Caching.MessagePack.csproj`:
+- **C# (`.csproj`):** Reference `GameCult.Thing.Contract.csproj` alongside `GameCult.Caching.csproj` and `GameCult.Caching.MessagePack.csproj` from `CultLib`:
   ```xml
   <ProjectReference Include="path\to\Thing\packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj" />
+  <ProjectReference Include="path\to\CultLib\src\GameCult.Caching\GameCult.Caching.csproj" />
   <ProjectReference Include="path\to\CultLib\src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj" />
   ```
-- **TypeScript (`package.json`):** Depend on `@gamecult/thing-contract` alongside `@gamecult/cultcache-ts`:
+- **TypeScript (`package.json`):** Depend on `@gamecult/thing-contract` (and `@gamecult/thing-web` for browser hosts) alongside `@gamecult/cultcache-ts`:
   ```json
   "@gamecult/thing-contract": "file:path/to/Thing/packages/thing-contract",
+  "@gamecult/thing-web": "file:path/to/Thing/packages/thing-web",
   "@gamecult/cultcache-ts": "file:path/to/CultLib/packages/cultcache-ts"
   ```
 
@@ -79,31 +82,27 @@ If you depend on Thing from a separate project:
 
 ### Rust workspace and C ABI library
 
-Run the full Rust test suite across all seven crates:
+Run the Rust test suite across the workspace:
 
 ```sh
 cargo test --workspace --locked
 ```
 
-Build the release C99 shared library (`thing_ffi.dll` on Windows, `libthing_ffi.so` on Linux, `libthing_ffi.dylib` on macOS) along with its header at `crates/thing-ffi/include/thing_ffi.h`:
+Build the release C99 shared library (`thing_ffi.dll` on Windows, `libthing_ffi.so` on Linux, `libthing_ffi.dylib` on macOS) matching [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h):
 
 ```sh
 cargo build -p thing-ffi --release --locked
 ```
 
-*(Note: running `thing-ffi`'s `abi_layout_and_c99_header_parity` test requires a C99 compiler named `cc` on your `PATH`. Without `cc`, run `cargo test --workspace --locked -- --skip abi_layout_and_c99_header_parity`.)*
+*(Running `thing-ffi`'s `abi_layout_and_c99_header_parity` test requires a C99 compiler named `cc` on your `PATH`. Without `cc`, run `cargo test --workspace --locked -- --skip abi_layout_and_c99_header_parity`.)*
 
-### C# and TypeScript contract tests
+### C#, TypeScript, and schema parity checks
 
-Both contract packages depend on a sibling checkout of `CultLib` next to this repository (`..\CultLib` by default).
-
-Run the C# contract tests (covering wire parity, typed authoring, domain refusals, and cross-runtime `.cc` stores):
+Run the C# contract tests (requires a sibling `CultLib` checkout or `-p:CultLibRoot=...`):
 
 ```sh
 dotnet test tests/GameCult.Thing.Contract.Tests/GameCult.Thing.Contract.Tests.csproj
 ```
-
-If your `CultLib` checkout is in a different location, pass `-p:CultLibRoot=/path/to/CultLib`.
 
 Run the TypeScript contract tests:
 
@@ -113,10 +112,24 @@ npm ci
 npm test
 ```
 
+Run the TypeScript web host tests:
+
+```sh
+cd packages/thing-web
+npm ci
+npm test
+```
+
+Verify zero drift between `contracts/thing3/thing.cult.ron` and the generated Rust, C#, and TypeScript wire files using `cultgen` from `CultLib`:
+
+```sh
+cultgen check --schema contracts/thing3/thing.cult.ron --lock contracts/thing3/thing.lock
+```
+
 ## Documentation
 
-- [Should You Use Thing?](docs/why-thing.md) — why Thing exists, how the five layers work together, concrete guarantees, and explicit limitations.
-- [Onboarding Guide](docs/onboarding/README.md) — step-by-step standalone walkthroughs:
+- [Should You Use Thing?](docs/why-thing.md) — architecture, guarantees, and boundaries.
+- [Onboarding Guide](docs/onboarding/README.md) — standalone walkthroughs:
   1. [Mental Model](docs/onboarding/01-mental-model.md)
   2. [Build a Provider](docs/onboarding/02-build-a-provider.md)
   3. [Build a Host](docs/onboarding/03-build-a-host.md)
