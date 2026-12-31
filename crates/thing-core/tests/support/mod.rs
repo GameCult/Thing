@@ -14,21 +14,21 @@ pub const FEED: &str = "provider.feed";
 
 pub fn decl(id: &str, captures: &[&str]) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("gamecult.thing3.test.{id}.v1"),
         captures: captures.iter().map(|node| nid(node)).collect(),
         confirm: None,
     }
 }
 
 pub fn column(id: &str, size: Option<(f64, f64)>, overflow: Overflow, children: Vec<Node>) -> Node {
-    let size = size.map_or(size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content), |(w, h)| size2(px(w), px(h)));
+    let size = size.map_or(size2(pct(100.0), DimensionVal::Content), |(w, h)| size2(px(w), px(h)));
     let style = BoxStyle {
         size,
         overflow,
         padding: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
-        grow: 0.0,
+        grow: non_neg(0.0),
         justify_content: ContentAlign::Start,
         ..style()
     };
@@ -38,7 +38,7 @@ pub fn column(id: &str, size: Option<(f64, f64)>, overflow: Overflow, children: 
 fn painted_paint() -> Paint {
     Paint {
         background: Some(FillPaint::Solid(SolidFill {
-            color: ColorRef::Token(ThemeToken { name: "thing.surface".into() }),
+            color: ColorVal::Token(ThemeToken { name: "thing.surface".into() }),
         })),
         ..plain_paint()
     }
@@ -67,7 +67,7 @@ pub fn overlay(id: &str, modal: bool, children: Vec<Node>) -> Node {
 }
 
 pub fn surface(root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: ProviderId::new(PROVIDER), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
+    SurfaceDocument { provider_id: PROVIDER.into(), label: seg("pointer"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
 }
 
 /// A main-tree button under a modal overlay whose dialog holds one button.
@@ -84,8 +84,8 @@ pub fn rows_surface() -> SurfaceDocument {
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(FEED)),
-            schema: SchemaId::new("gamecult.thing.test.item.v1"),
+            provider: Some(FEED.into()),
+            schema: "gamecult.thing3.test.item.v1".into(),
             key_prefix: "item-".into(),
         }),
         key_member: path(&["Id"]),
@@ -122,7 +122,7 @@ pub fn indented(id: &str, children: Vec<Node>) -> Node {
 }
 
 pub fn controls_surface() -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: 0.0, max: 100.0, step: 10.0, value: lit_number(0.0), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set") });
     let toggle = Node::Toggle(ToggleNode { common: common("flag"), checked: lit_bool(false), on_change: command("flip") });
     surface(
         indented("root", vec![button("a", "go", 160.0, 48.0), button("b", "go", 160.0, 48.0), toggle, slider]),
@@ -138,7 +138,7 @@ pub fn seam_surface() -> SurfaceDocument {
         let mut row = column(id, None, Overflow::Visible, widths.iter().enumerate().map(|(i, w)| painted(&format!("{id}-{i}"), *w, h)).collect());
         if let Node::Box(b) = &mut row {
             b.style.direction = Direction::Row;
-            b.style.size = size2(Dimension::Percent(Scalar { value: 100.0 }), px(h));
+            b.style.size = size2(pct(100.0), px(h));
             b.style.justify_content = ContentAlign::Start;
         }
         row
@@ -167,7 +167,7 @@ pub fn nonmodal_surface(anchor: Anchor) -> SurfaceDocument {
 // ----- the cases the mutants found open -----
 
 pub fn lone_slider(min: f64, max: f64, step: f64) -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("level"), min, max, step, value: lit_number(min), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(min), max: fin(max), step: non_neg(step), value: lit_number(min), commit: command("set") });
     surface(indented("root", vec![slider]), vec![decl("set", &["level"])])
 }
 
@@ -175,7 +175,7 @@ pub fn lone_slider(min: f64, max: f64, step: f64) -> SurfaceDocument {
 pub fn target_surface() -> SurfaceDocument {
     let mut over = style();
     over.position = Position::Absolute;
-    over.inset = Edges { top: px(64.0), right: Dimension::Auto, bottom: Dimension::Auto, left: px(96.0) };
+    over.inset = InsetVal { top: Some(px(64.0)), right: None, bottom: None, left: Some(px(96.0)) };
     over.size = size2(px(48.0), px(48.0));
     let target = Node::Box(BoxNode { common: common("target"), style: over, paint: painted_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None });
     surface(column("root", Some((320.0, 160.0)), Overflow::Visible, vec![painted("board", 320.0, 160.0), target]), vec![])

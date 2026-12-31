@@ -35,14 +35,14 @@ fn select_node(id: &str) -> Node {
 fn sample_surface() -> SurfaceDocument {
     let root = boxed("root", vec![select_node("pick"), boxed("save", vec![text("save-label", "Save")])]);
     SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("main"),
         version: ver(1),
         title: "session-test".into(),
         root,
         commands: vec![CommandDecl {
-            id: CommandId::new("choose"),
-            payload_schema: SchemaId::new("gamecult.thing.test.choose.v1"),
+            id: "choose".into(),
+            payload_schema: "gamecult.thing3.test.choose.v1".into(),
             captures: vec![],
             confirm: None,
         }],
@@ -50,7 +50,7 @@ fn sample_surface() -> SurfaceDocument {
     }
 }
 
-fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (OverlayNode, Vec<(NodeId, String)>) {
+fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (OverlayNode, Vec<(String, String)>) {
     let text_node = Node::Text(TextNode {
         common: common(text_id),
         content: lit_text(""),
@@ -65,7 +65,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
     let row_box = Node::Box(BoxNode {
         common: common(row_id),
         style: BoxStyle {
-            size: size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
+            size: size2(pct(100.0), DimensionVal::Content),
             min_size: size2(px(0.0), px(16.0)),
             ..style()
         },
@@ -78,12 +78,12 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
     let scroll_box = Node::Box(BoxNode {
         common: common(scroll_id),
         style: BoxStyle {
-            size: size2(Dimension::Percent(Scalar { value: 100.0 }), px(24.0)),
+            size: size2(pct(100.0), px(24.0)),
             overflow: Overflow::Scroll,
             ..style()
         },
         paint: Paint {
-            background: Some(solid(ColorRef::Token(ThemeToken { name: "thing.surface".into() }))),
+            background: Some(solid(ColorVal::Token(ThemeToken { name: "thing.surface".into() }))),
             border: None,
             radii: radii(0.0),
             shadow: None,

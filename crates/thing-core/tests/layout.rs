@@ -80,38 +80,42 @@ fn render(laid: &LaidTree, anchors: &std::collections::HashMap<String, String>) 
 
 /// Every surface of a fixture, resolved, bound under the fixture's state script and laid out.
 fn laid_fixture(fixture: Fixture, frame: &LayoutFrame) -> Vec<(String, Result<LaidTree, Code>)> {
-    let set = fixture.load();
-    let mut state = MemState::from_fixture(fixture);
-    state::script(fixture, &mut state);
-    set.surfaces
-        .iter()
-        .map(|document| {
-            let laid = bind(&mut state, document).map(|tree| {
-                let mut measure = FixedMeasure::pixels();
-                layout(&tree, frame, &mut measure).unwrap()
-            });
-            (document.record_key(), laid)
-        })
-        .collect()
+    stacker::grow(16 * 1024 * 1024, || {
+        let set = fixture.load();
+        let mut state = MemState::from_fixture(fixture);
+        state::script(fixture, &mut state);
+        set.surfaces
+            .iter()
+            .map(|document| {
+                let laid = bind(&mut state, document).map(|tree| {
+                    let mut measure = FixedMeasure::pixels();
+                    layout(&tree, frame, &mut measure).unwrap()
+                });
+                (document.record_key(), laid)
+            })
+            .collect()
+    })
 }
 
 fn fixture_text(fixture: Fixture, frame: &LayoutFrame) -> String {
-    let mut out = String::new();
-    let set = fixture.load();
-    for (key, laid) in laid_fixture(fixture, frame) {
-        match laid {
-            Ok(laid) => {
-                out += &format!("surface {key} viewport {}x{} scale {} pixels\n", frame.viewport.0, frame.viewport.1, frame.scale);
-                let mut anchors = std::collections::HashMap::new();
-                for document in set.surfaces.iter().filter(|d| d.record_key() == key) {
-                    overlay_anchors(&document.root, &mut anchors);
+    stacker::grow(16 * 1024 * 1024, || {
+        let mut out = String::new();
+        let set = fixture.load();
+        for (key, laid) in laid_fixture(fixture, frame) {
+            match laid {
+                Ok(laid) => {
+                    out += &format!("surface {key} viewport {}x{} scale {} pixels\n", frame.viewport.0, frame.viewport.1, frame.scale);
+                    let mut anchors = std::collections::HashMap::new();
+                    for document in set.surfaces.iter().filter(|d| d.record_key() == key) {
+                        overlay_anchors(&document.root, &mut anchors);
+                    }
+                    out += &render(&laid, &anchors);
                 }
-                out += &render(&laid, &anchors);
+                Err(code) => out += &format!("surface {key} refused {code:?}\n"),
             }
-            Err(code) => out += &format!("surface {key} refused {code:?}\n"),
         }
-    }
-    out
+        out
+    })
 }
 
 fn stem(fixture: Fixture) -> String {
@@ -173,11 +177,11 @@ fn scale_linearity() {
 /// The initial value of every slot: a Row flex box with no gap, padding or size.
 fn plain() -> BoxStyle {
     let zero = || px(0.0);
-    let auto = || size2(Dimension::Auto, Dimension::Auto);
+    let auto = || size2(DimensionVal::Auto, DimensionVal::Auto);
     BoxStyle {
         display: Display::Flex,
         direction: Direction::Row,
-        wrap: Wrap::NoWrap,
+        wrap: FlexWrap::NoWrap,
         gap: size2(zero(), zero()),
         padding: edges(zero()),
         margin: edges(zero()),
@@ -185,23 +189,27 @@ fn plain() -> BoxStyle {
         min_size: auto(),
         max_size: auto(),
         position: Position::Relative,
-        inset: edges(Dimension::Auto),
+        inset: inset_none(),
         overflow: Overflow::Visible,
         align_items: ItemAlign::Stretch,
         align_self: ItemAlign::Auto,
         align_content: ContentAlign::Auto,
         justify_content: ContentAlign::Auto,
-        grow: 0.0,
-        shrink: 1.0,
-        basis: Dimension::Auto,
+        grow: non_neg(0.0),
+        shrink: non_neg(1.0),
+        basis: DimensionVal::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
         grid_auto_flow: GridAutoFlow::Row,
-        grid_auto_rows: Dimension::Auto,
-        grid_auto_fill_min: Dimension::Auto,
+        grid_auto_rows: DimensionVal::Auto,
+        grid_auto_fill_min: DimensionVal::Auto,
         grid_column_span: count(0),
         grid_row_span: count(0),
     }
+}
+
+fn fr(value: f64) -> DimensionVal {
+    DimensionVal::Fr(DimensionValFr { value: val_f64(value) })
 }
 
 fn all<T: Copy>(v: f32) -> taffy::Rect<T>
@@ -220,7 +228,7 @@ fn bx_paint(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Nod
 }
 
 fn embed(id: &str, w: f64, h: f64) -> Node {
-    Node::Embed(EmbedNode { common: common(id), slot_kind: "k".into(), slot_id: id.into(), width: w, height: h })
+    Node::Embed(EmbedNode { common: common(id), slot_kind: "k".into(), slot_id: id.into(), width: non_neg(w), height: non_neg(h) })
 }
 
 fn sized(w: f64, h: f64) -> BoxStyle {
@@ -229,13 +237,13 @@ fn sized(w: f64, h: f64) -> BoxStyle {
 
 fn surface_of(root: Node) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new("provider.layout"),
+        provider_id: "provider.layout".into(),
         label: seg("inline"),
         version: ver(1),
         title: "inline".into(),
         root,
         // Declared so an overlay can name it as its dismiss.
-        commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
+        commands: vec![CommandDecl { id: "dismiss".into(), payload_schema: "gamecult.thing3.test.dismiss.v1".into(), captures: vec![], confirm: None }],
         shortcuts: vec![],
     }
 }
@@ -264,14 +272,14 @@ fn raw_taffy_rederivation() {
     let mut root = sized(400.0, 200.0);
     root.gap = size2(px(10.0), px(10.0));
     root.padding = edges(px(5.0));
-    let mut b = BoxStyle { grow: 1.0, direction: Direction::Column, ..plain() };
+    let mut b = BoxStyle { grow: non_neg(1.0), direction: Direction::Column, ..plain() };
     b.padding = edges(px(3.0));
     let mut c = sized(30.0, 30.0);
     c.position = Position::Absolute;
-    c.inset = Edges { top: px(20.0), right: Dimension::Auto, bottom: Dimension::Auto, left: px(10.0) };
+    c.inset = InsetVal { top: Some(px(20.0)), right: None, bottom: None, left: Some(px(10.0)) };
     let paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 2.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(2.0) }),
         radii: radii(0.0),
         shadow: None,
     };
@@ -374,31 +382,27 @@ fn arm_table() {
         lay(bx("root", plain(), vec![bx("child", style, vec![embed("e", 10.0, 10.0)])]), 400.0, 300.0).nodes
     };
 
-    let fr = probe(&|s| s.size.width = Dimension::Fr(Scalar { value: 1.0 }));
-    one(&fr, "size");
-    assert_eq!(fr.nodes, initial(&|s| s.size.width = Dimension::Auto));
-    let content = probe(&|s| s.min_size.width = Dimension::Content);
+    let fr_res = probe(&|s| s.size.width = fr(1.0));
+    one(&fr_res, "size");
+    assert_eq!(fr_res.nodes, initial(&|s| s.size.width = DimensionVal::Auto));
+    let content = probe(&|s| s.min_size.width = DimensionVal::Content);
     one(&content, "min_size");
-    let padding = probe(&|s| s.padding.top = Dimension::Auto);
+    let padding = probe(&|s| s.padding.top = DimensionVal::Auto);
     one(&padding, "padding");
     assert_eq!(padding.nodes, initial(&|s| s.padding.top = px(0.0)));
     one(&probe(&|s| s.gap.width = px(-1.0)), "gap");
-    let grow = probe(&|s| s.grow = f64::NAN);
-    one(&grow, "grow");
-    assert_eq!(grow.nodes, initial(&|s| s.grow = 0.0));
-    let shrink = probe(&|s| s.shrink = -1.0);
-    one(&shrink, "shrink");
-    assert_eq!(shrink.nodes, initial(&|s| s.shrink = 1.0));
+    assert!(FiniteF64::try_new(f64::NAN).is_err());
+    assert!(NonNegF64::try_new(-1.0).is_err());
     // A slot is named once however many of its parts are wrong.
     one(&probe(&|s| s.gap = size2(px(-1.0), px(-2.0))), "gap");
-    one(&probe(&|s| s.grow = 5e6), "grow");
+    one(&probe(&|s| s.grow = non_neg(5e6)), "grow");
     let wide = probe(&|s| s.size.width = px(1e40));
     one(&wide, "size");
-    assert_eq!(wide.nodes, initial(&|s| s.size.width = Dimension::Auto));
-    one(&probe(&|s| s.basis = Dimension::Fr(Scalar { value: 1.0 })), "basis");
-    one(&probe(&|s| s.grid_columns = vec![Dimension::Content, px(-1.0)]), "grid_columns");
+    assert_eq!(wide.nodes, initial(&|s| s.size.width = DimensionVal::Auto));
+    one(&probe(&|s| s.basis = fr(1.0)), "basis");
+    one(&probe(&|s| s.grid_columns = vec![DimensionVal::Content, px(-1.0)]), "grid_columns");
     one(&probe(&|s| s.grid_auto_rows = px(-1.0)), "grid_auto_rows");
-    for bad in [px(0.0), px(-0.0), px(-1.0), px(0.0001), px(0.5), px(f64::NAN), Dimension::Percent(Scalar { value: 50.0 }), Dimension::Fr(Scalar { value: 1.0 }), Dimension::Content] {
+    for bad in [px(0.0), px(-0.0), px(-1.0), px(0.0001), px(0.5), pct(50.0), fr(1.0), DimensionVal::Content] {
         one(&probe(&|s| {
             s.display = Display::Grid;
             s.grid_auto_fill_min = bad.clone();
@@ -419,7 +423,7 @@ fn arm_table() {
     let border = {
         let paint = Paint {
             background: None,
-            border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), width: -1.0 }),
+            border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 0))), width: val_f64(-1.0) }),
             radii: radii(0.0),
             shadow: None,
         };
@@ -437,7 +441,7 @@ fn arm_table() {
 fn taffy_edges() {
     // A percent height under an auto-height parent behaves as auto.
     let mut child = plain();
-    child.size.height = Dimension::Percent(Scalar { value: 50.0 });
+    child.size.height = pct(50.0);
     let laid = lay(bx("root", plain(), vec![bx("child", child, vec![embed("e", 10.0, 20.0)])]), 400.0, 300.0);
     assert_eq!(rect(&laid, "child").3, 20.0);
 
@@ -449,7 +453,7 @@ fn taffy_edges() {
 
     // Content shrink-wraps a text leaf inside a column that stretches the rest.
     let column = BoxStyle { direction: Direction::Column, ..plain() };
-    let wrapped = BoxStyle { size: size2(Dimension::Content, Dimension::Auto), ..plain() };
+    let wrapped = BoxStyle { size: size2(DimensionVal::Content, DimensionVal::Auto), ..plain() };
     let laid = lay(
         bx("root", column, vec![bx("wrap", wrapped, vec![text("t", "hello")]), bx("stretch", plain(), vec![])]),
         200.0,
@@ -459,8 +463,8 @@ fn taffy_edges() {
     assert_eq!(rect(&laid, "stretch").2, 200.0);
 
     // Fr, Px and Content tracks with auto placement.
-    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(400.0), Dimension::Auto), ..plain() };
-    grid.grid_columns = vec![px(100.0), Dimension::Fr(Scalar { value: 1.0 }), Dimension::Content];
+    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(400.0), DimensionVal::Auto), ..plain() };
+    grid.grid_columns = vec![px(100.0), fr(1.0), DimensionVal::Content];
     let laid = lay(
         bx("root", grid, vec![embed("g1", 10.0, 10.0), embed("g2", 10.0, 10.0), embed("g3", 50.0, 10.0), embed("g4", 10.0, 10.0)]),
         800.0,
@@ -488,25 +492,24 @@ fn taffy_edges() {
 #[test]
 fn item_alignment_and_content_arms() {
     // align_items Auto is CSS normal: items stretch across the cross axis.
-    let column = BoxStyle { direction: Direction::Column, align_items: ItemAlign::Auto, size: size2(px(200.0), Dimension::Auto), ..plain() };
+    let column = BoxStyle { direction: Direction::Column, align_items: ItemAlign::Auto, size: size2(px(200.0), DimensionVal::Auto), ..plain() };
     let laid = lay(bx("root", column, vec![bx("stretched", plain(), vec![embed("e", 10.0, 10.0)])]), 800.0, 600.0);
     assert_eq!(rect(&laid, "stretched").2, 200.0);
 
     // basis Content ignores the declared width: the item takes its content.
-    let basis = BoxStyle { basis: Dimension::Content, ..sized(100.0, 10.0) };
+    let basis = BoxStyle { basis: DimensionVal::Content, ..sized(100.0, 10.0) };
     let laid = lay(bx("root", plain(), vec![bx("b", basis, vec![embed("e", 30.0, 10.0)])]), 800.0, 600.0);
     assert_eq!(rect(&laid, "b").2, 30.0);
 
     // A Content track is as wide as its widest item and does not stretch; an Auto track does.
-    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(400.0), Dimension::Auto), justify_content: ContentAlign::Stretch, ..plain() };
-    grid.grid_columns = vec![Dimension::Content, Dimension::Auto];
+    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(400.0), DimensionVal::Auto), justify_content: ContentAlign::Stretch, ..plain() };
+    grid.grid_columns = vec![DimensionVal::Content, DimensionVal::Auto];
     let laid = lay(bx("root", grid, vec![embed("c1", 50.0, 10.0), embed("c2", 10.0, 10.0)]), 800.0, 600.0);
     assert_eq!(rect(&laid, "c2").0, 50.0);
 
     // A Fr track holds at least its content.
-    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(100.0), Dimension::Auto), ..plain() };
-    let fr = || Dimension::Fr(Scalar { value: 1.0 });
-    grid.grid_columns = vec![fr(), fr()];
+    let mut grid = BoxStyle { display: Display::Grid, size: size2(px(100.0), DimensionVal::Auto), ..plain() };
+    grid.grid_columns = vec![fr(1.0), fr(1.0)];
     let laid = lay(bx("root", grid, vec![embed("f1", 80.0, 10.0), embed("f2", 10.0, 10.0)]), 800.0, 600.0);
     assert_eq!(rect(&laid, "f2").0, 80.0);
 
@@ -563,17 +566,16 @@ fn repeat_splice() {
     assert!(root_children.len() >= 5);
 
     // A Repeat in error contributes nothing: its sibling sits where it would without it.
-    let provider = ProviderId::new("provider.swarm");
     let mut state = MemState::new();
     for key in ["mind-1", "mind-2"] {
-        state.put_state(&provider, key, &Swarm { id: "same".into(), name: key.into(), load: 0.0 });
+        state.put_state("provider.swarm", key, &Swarm { id: "same".into(), name: key.into(), load: 0.0 });
     }
     let repeat = |id: &str| {
         Node::Repeat(RepeatNode {
             common: common(id),
             collection: CollectionSource::Records(RecordsSource {
-                provider: Some(provider.clone()),
-                schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+                provider: Some("provider.swarm".into()),
+                schema: "gamecult.thing3.test.swarm.v1".into(),
                 key_prefix: "mind-".into(),
             }),
             key_member: path(&["Id"]),
@@ -591,15 +593,14 @@ fn repeat_splice() {
 
 #[test]
 fn visibility() {
-    let provider = ProviderId::new("provider.swarm");
     let mut state = MemState::new();
-    state.put_state(&provider, "summary", &Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.4 });
-    let visible_by = |schema: &str, key: &str, member: &str| BoolSource::Bound(Bind {
-        source: StateSource::Record(StateRef { provider: Some(provider.clone()), schema: SchemaId::new(schema), key: RecordKey::new(key) }),
+    state.put_state("provider.swarm", "summary", &Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.4 });
+    let visible_by = |schema: &str, key: &str, member: &str| ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef { provider: Some("provider.swarm".into()), schema: schema.into(), key: key.into() }),
         member: path(&[member]),
         format: None,
     });
-    let hidden = |id: &str, visible: BoolSource, children: Vec<Node>| {
+    let hidden = |id: &str, visible: ValBool, children: Vec<Node>| {
         let mut node = bx(id, sized(10.0, 10.0), children);
         if let Node::Box(b) = &mut node {
             b.common.visible = visible;
@@ -609,9 +610,9 @@ fn visibility() {
     let root = bx("root", plain(), vec![
         hidden("gone", lit_bool(false), vec![embed("gone-child", 5.0, 5.0)]),
         // The record does not exist: Absent.
-        hidden("absent", visible_by("gamecult.thing.test.swarm.v1", "missing", "Name"), vec![]),
+        hidden("absent", visible_by("gamecult.thing3.test.swarm.v1", "missing", "Name"), vec![]),
         // A text member read as a bool: Error.
-        hidden("error", visible_by("gamecult.thing.test.swarm.v1", "summary", "Name"), vec![]),
+        hidden("error", visible_by("gamecult.thing3.test.swarm.v1", "summary", "Name"), vec![]),
         hidden("shown", lit_bool(true), vec![]),
     ]);
     let laid = lay_with(&mut state, root, &pixels(400.0, 300.0, 1.0));
@@ -651,7 +652,7 @@ fn image_measures_through_the_measure() {
         fit: ImageFit::Contain,
         alt: lit_text("alt"),
     });
-    let root = bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), Dimension::Auto), ..plain() }, vec![image]);
+    let root = bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), DimensionVal::Auto), ..plain() }, vec![image]);
     let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
     let laid = layout(&tree, &pixels(800.0, 600.0, 1.0), &mut Fixed).unwrap();
     // Stretched across the column, the image keeps its two-to-one shape.
@@ -672,7 +673,7 @@ enum Kind {
 const KINDS: [Kind; 4] = [Kind::Flex, Kind::Grid, Kind::Block, Kind::Scroll];
 
 fn kind_style(kind: Kind) -> BoxStyle {
-    let auto_track = || vec![Dimension::Auto];
+    let auto_track = || vec![DimensionVal::Auto];
     match kind {
         Kind::Flex => plain(),
         Kind::Grid => BoxStyle { display: Display::Grid, grid_columns: auto_track(), grid_rows: auto_track(), ..plain() },
@@ -697,7 +698,7 @@ fn invalid_image_measures_are_named_and_harmless() {
         }
     }
     let picture = || Node::Image(ImageNode { common: common("pic"), catalog: "c".into(), asset: "a".into(), fit: ImageFit::Contain, alt: lit_text("alt") });
-    let root = || bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), Dimension::Auto), ..plain() }, vec![picture(), text("sibling", "hi")]);
+    let root = || bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), DimensionVal::Auto), ..plain() }, vec![picture(), text("sibling", "hi")]);
     let tree = bind(&mut MemState::new(), &surface_of(root())).unwrap();
     let try_run = |size| layout(&tree, &pixels(800.0, 600.0, 1.0), &mut Image(size));
     let run = |size| try_run(size).unwrap();
@@ -759,10 +760,13 @@ fn run_default_thread(tree: &BoundTree) -> LaidTree {
 #[test]
 fn depth() {
     // f11 is 84 Box levels, as deep as CultCache decodes.
-    let mut state = MemState::from_fixture(Fixture::F11Deep);
-    let document = Fixture::F11Deep.load().surfaces.remove(0);
-    let tree = bind(&mut state, &document).unwrap();
-    assert!(run_default_thread(&tree).nodes.len() > 20);
+    // Build/drop the Thing 3 AST on a roomy stack; only layout is held to the default thread stack.
+    stacker::grow(16 * 1024 * 1024, || {
+        let mut state = MemState::from_fixture(Fixture::F11Deep);
+        let document = Fixture::F11Deep.load().surfaces.remove(0);
+        let tree = bind(&mut state, &document).unwrap();
+        assert!(run_default_thread(&tree).nodes.len() > 20);
+    });
 
     // Every display kind at 1,024 levels (the resolver STACK_BOUND, the leaf included) lays out on a default thread. The tree is built and
     // dropped on a roomy one: only layout is held to the default stack.
@@ -796,17 +800,19 @@ fn stack_per_level() {
             (8.0, 16.0)
         }
     }
-    for kind in KINDS {
-        let used = |levels: usize| {
-            let tree = bind(&mut MemState::new(), &surface_of(chain(kind, levels))).unwrap();
-            let mut probe = Probe(None);
-            layout(&tree, &pixels(800.0, 600.0, 1.0), &mut probe).unwrap();
-            probe.0.expect("the bottom text was measured")
-        };
-        // The segment is sized by depth, so each run leaves a different amount of its own.
-        let (shallow, deep) = (used(16), used(48));
-        println!("LAYOUT_STACK_PROBE {kind:?}: shallow {shallow} deep {deep}");
-    }
+    stacker::grow(16 * 1024 * 1024, || {
+        for kind in KINDS {
+            let used = |levels: usize| {
+                let tree = bind(&mut MemState::new(), &surface_of(chain(kind, levels))).unwrap();
+                let mut probe = Probe(None);
+                layout(&tree, &pixels(800.0, 600.0, 1.0), &mut probe).unwrap();
+                probe.0.expect("the bottom text was measured")
+            };
+            // The segment is sized by depth, so each run leaves a different amount of its own.
+            let (shallow, deep) = (used(16), used(48));
+            println!("LAYOUT_STACK_PROBE {kind:?}: shallow {shallow} deep {deep}");
+        }
+    });
 }
 
 #[test]
@@ -823,10 +829,10 @@ fn extreme_values_never_panic() {
         boxed_with(&|s| s.size = size2(huge(3e38), huge(3e38))),
         boxed_with(&|s| s.margin = edges(huge(3e38))),
         boxed_with(&|s| s.padding = edges(huge(3e38))),
-        boxed_with(&|s| s.size.width = Dimension::Percent(Scalar { value: 3e38 })),
-        boxed_with(&|s| s.grow = 3e38),
+        boxed_with(&|s| s.size.width = pct(3e38)),
+        boxed_with(&|s| s.grow = non_neg(3e38)),
         boxed_with(&|s| s.gap = size2(huge(1e7 + 1.0), huge(0.0))),
-        boxed_with(&|s| s.grid_columns = vec![Dimension::Fr(Scalar { value: 3e38 })]),
+        boxed_with(&|s| s.grid_columns = vec![fr(3e38)]),
         embed("big-embed", 3e38, 3e38),
     ]);
     let laid = lay(root, 800.0, 600.0);
@@ -892,7 +898,7 @@ fn image_measures_never_resize_fixed_siblings() {
     for round in 0..400 {
         let size = if round % 7 == 0 { (length(&mut next), length(&mut next)) } else { (length(&mut next).min(4096.0), length(&mut next).min(4096.0)) };
         let direction = if round % 2 == 0 { Direction::Column } else { Direction::Row };
-        let fixed = BoxStyle { shrink: 0.0, ..sized(30.0, 20.0) };
+        let fixed = BoxStyle { shrink: non_neg(0.0), ..sized(30.0, 20.0) };
         let siblings = vec![embed("e1", 16.0, 12.0), picture(), bx("b1", fixed, vec![]), embed("e2", 7.0, 9.0)];
         for root_style in [plain(), sized(800.0, 600.0)] {
             let root = bx("root", BoxStyle { direction: direction.clone(), ..root_style }, siblings.clone());
@@ -926,17 +932,17 @@ fn random_styles_never_panic() {
         seed ^= seed << 17;
         seed
     };
-    let values = [0.0, 1.0, 7.5, 100.0, 4096.0, 1e6, 1e7, 1e7 + 1.0, 1e30, 3e38, -1.0, -3e38, f64::NAN, f64::INFINITY];
+    let values = [0.0, 1.0, 7.5, 100.0, 4096.0, 1e6, 1e7, 1e7 + 1.0, 1e30, 3e38, -1.0, -3e38];
     for round in 0..300 {
         let mut pick = || values[(next() % values.len() as u64) as usize];
         let mut dims = Vec::new();
         for n in 0..40u64 {
             dims.push(match n % 5 {
-                0 => Dimension::Px(Scalar { value: pick() }),
-                1 => Dimension::Percent(Scalar { value: pick() }),
-                2 => Dimension::Fr(Scalar { value: pick() }),
-                3 => Dimension::Auto,
-                _ => Dimension::Content,
+                0 => px(pick()),
+                1 => pct(pick()),
+                2 => fr(pick()),
+                3 => DimensionVal::Auto,
+                _ => DimensionVal::Content,
             });
         }
         let mut cursor = 0;
@@ -956,8 +962,8 @@ fn random_styles_never_panic() {
             s.padding = edges(dim());
             s.gap = size2(dim(), dim());
             s.basis = dim();
-            s.grow = pick();
-            s.shrink = pick();
+            s.grow = non_neg(pick().abs());
+            s.shrink = non_neg(pick().abs());
             s.grid_columns = vec![dim(), dim()];
             s.overflow = [Overflow::Visible, Overflow::Clip, Overflow::Scroll][(n % 3) as usize].clone();
             styles.push(s);
@@ -1000,7 +1006,7 @@ fn large_siblings_on_one_axis_are_exact_or_refused() {
                 let (w, h) = if matches!(direction, Direction::Row) { (side, 10.0) } else { (10.0, side) };
                 embed(&format!("big{n}"), w, h)
             }).collect();
-            kids.push(bx("fixed", BoxStyle { shrink: 0.0, ..sized(30.0, 20.0) }, vec![]));
+            kids.push(bx("fixed", BoxStyle { shrink: non_neg(0.0), ..sized(30.0, 20.0) }, vec![]));
             for root_style in [plain(), sized(800.0, 600.0)] {
                 let root = bx("root", BoxStyle { direction: direction.clone(), ..root_style }, kids.clone());
                 let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
@@ -1169,7 +1175,7 @@ fn scroll_of(laid: &LaidTree, id: &str) -> Option<(f32, f32)> {
 #[test]
 fn scroll() {
     let rows = |n: usize| -> Vec<Node> {
-        (0..n).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: 0.0, ..sized(60.0, 25.0) }, vec![])).collect()
+        (0..n).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: non_neg(0.0), ..sized(60.0, 25.0) }, vec![])).collect()
     };
     let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, rows(10))]), 400.0, 300.0);
     // 10 rows of 25 in a 100 box: 250 of content, 150 to scroll; the width fits.
@@ -1184,7 +1190,7 @@ fn scroll() {
     let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, rows(2))]), 400.0, 300.0);
     assert_eq!(scroll_of(&laid, "list"), Some((0.0, 0.0)));
     // Overflow on the cross axis: a wide row.
-    let wide = bx("wide", BoxStyle { shrink: 0.0, ..sized(160.0, 10.0) }, vec![]);
+    let wide = bx("wide", BoxStyle { shrink: non_neg(0.0), ..sized(160.0, 10.0) }, vec![]);
     let laid = lay(bx("root", plain(), vec![scroll_box("list", 100.0, 100.0, vec![wide])]), 400.0, 300.0);
     assert_eq!(scroll_of(&laid, "list"), Some((60.0, 0.0)));
 }
@@ -1195,11 +1201,11 @@ fn scroll_extent_is_measured_from_the_padding_box() {
     // scrolls further than it would in the border box.
     let paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(4.0) }),
         radii: radii(0.0),
         shadow: None,
     };
-    let rows: Vec<Node> = (0..10).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: 0.0, ..sized(if i == 0 { 160.0 } else { 10.0 }, 25.0) }, vec![])).collect();
+    let rows: Vec<Node> = (0..10).map(|i| bx(&format!("row{i}"), BoxStyle { shrink: non_neg(0.0), ..sized(if i == 0 { 160.0 } else { 10.0 }, 25.0) }, vec![])).collect();
     let style = BoxStyle { overflow: Overflow::Scroll, direction: Direction::Column, ..sized(100.0, 100.0) };
     let laid = lay(bx("root", plain(), vec![bx_paint("list", style, paint, rows)]), 400.0, 300.0);
     let list = laid.nodes.iter().find(|n| n.id.as_str() == "list").unwrap();
@@ -1207,7 +1213,7 @@ fn scroll_extent_is_measured_from_the_padding_box() {
     // Content that fits the padding box scrolls nowhere, though `content` is held at the border box.
     let paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(4.0) }),
         radii: radii(0.0),
         shadow: None,
     };
@@ -1229,8 +1235,8 @@ fn a_scroll_extent_past_the_bound_refuses_though_every_rect_is_in_range() {
             } else {
                 (Edges { top: pull, ..edges(px(0.0)) }, Edges { top: push, ..edges(px(0.0)) }, (10.0, 2_000_000.0))
             };
-            let list = BoxStyle { overflow, shrink: 0.0, margin: list_margin, ..sized(100.0, 100.0) };
-            let child = BoxStyle { shrink: 0.0, margin: child_margin, ..sized(child_size.0, child_size.1) };
+            let list = BoxStyle { overflow, shrink: non_neg(0.0), margin: list_margin, ..sized(100.0, 100.0) };
+            let child = BoxStyle { shrink: non_neg(0.0), margin: child_margin, ..sized(child_size.0, child_size.1) };
             bx("root", plain(), vec![bx("list", list, vec![bx("child", child, vec![])])])
         };
         let run = |overflow: Overflow| {
@@ -1294,7 +1300,7 @@ fn bordered(kind: &str) -> Node {
         }),
         "select" => {
             let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
-            let value = Bind { source: StateSource::Record(StateRef { provider: Some(ProviderId::new("provider.layout")), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key: RecordKey::new("row") }), member: path(&["Name"]), format: None };
+            let value = Bind { source: StateSource::Record(StateRef { provider: Some("provider.layout".into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }), member: path(&["Name"]), format: None };
             Node::Select(SelectNode { common: common(kind), options, value, on_change: command("dismiss") })
         }
         other => panic!("no control {other}"),
@@ -1449,16 +1455,15 @@ fn dense_tetris_responsive_viewports() {
     narrow_grid.grid_auto_flow = GridAutoFlow::RowDense;
     narrow_grid.grid_auto_fill_min = px(220.0);
     narrow_grid.grid_auto_rows = px(140.0);
-    let provider = ProviderId::new("provider.layout");
     let mut state = MemState::new();
-    state.put_state(&provider, "p", &state::Series { values: vec![1.0, 2.0] });
+    state.put_state("provider.layout", "p", &state::Series { values: vec![1.0, 2.0] });
     let plot_node = Node::Plot(PlotNode {
         common: common("plot"),
         series: Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(provider),
-                schema: SchemaId::new("gamecult.thing.test.series.v1"),
-                key: RecordKey::new("p"),
+                provider: Some("provider.layout".into()),
+                schema: "gamecult.thing3.test.series.v1".into(),
+                key: "p".into(),
             }),
             member: path(&["Values"]),
             format: None,
@@ -1488,7 +1493,7 @@ fn dense_grid_in_flex_row_and_repeat() {
         let sidebar = bx("sidebar", sized(240.0, 400.0), vec![]);
         let mut grid = plain();
         grid.display = Display::Grid;
-        grid.grow = 1.0;
+        grid.grow = non_neg(1.0);
         grid.grid_auto_flow = GridAutoFlow::RowDense;
         grid.grid_auto_fill_min = px(200.0);
         grid.grid_auto_rows = px(100.0);
@@ -1524,14 +1529,13 @@ fn dense_grid_in_flex_row_and_repeat() {
     }
 
     // Repeat-spliced spanning tiles clamp identically.
-    let rep_provider = ProviderId::new("provider.layout");
     let mut state = MemState::new();
     for key in ["r1", "r2"] {
-        state.put_state(&rep_provider, key, &Swarm { id: key.into(), name: key.into(), load: 0.0 });
+        state.put_state("provider.layout", key, &Swarm { id: key.into(), name: key.into(), load: 0.0 });
     }
     let repeat_grid = bento_grid(vec![Node::Repeat(RepeatNode {
         common: common("rep"),
-        collection: CollectionSource::Records(RecordsSource { provider: Some(rep_provider), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key_prefix: "r".into() }),
+        collection: CollectionSource::Records(RecordsSource { provider: Some("provider.layout".into()), schema: "gamecult.thing3.test.swarm.v1".into(), key_prefix: "r".into() }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(tile("item", 2, 1, vec![])),
     })]);
@@ -1571,7 +1575,7 @@ fn dense_grid_in_flex_row_and_repeat() {
     padded_grid.padding = edges(px(16.0));
     let bordered_paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 4.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(4.0) }),
         radii: radii(0.0),
         shadow: None,
     };
@@ -1666,7 +1670,7 @@ fn nested_bento_grids_resolve_top_down_without_pass1_corruption() {
     card_style.grid_row_span = count(1);
     let border_1 = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 1.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(1.0) }),
         radii: radii(0.0),
         shadow: None,
     };
@@ -1782,7 +1786,7 @@ fn zero_inner_width_auto_fill_grid_clamps_to_zero_without_overflow_or_div_zero()
     gt_pad.size.width = px(40.0);
     let paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 255 })), width: 10.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(0, 0, 0, 255))), width: val_f64(10.0) }),
         radii: radii(0.0),
         shadow: None,
     };
@@ -1829,17 +1833,16 @@ fn scroll_display_block_preserves_child_heights_without_flex_shrink() {
 
 #[test]
 fn plot_explicit_dimensions_and_fallback_diagnostics() {
-    let provider = ProviderId::new("provider.layout");
     let mut state = MemState::new();
-    state.put_state(&provider, "p", &state::Series { values: vec![1.0, 2.0, 3.0] });
-    let make_plot = |id: &str, width: Option<Dimension>, height: Option<Dimension>| {
+    state.put_state("provider.layout", "p", &state::Series { values: vec![1.0, 2.0, 3.0] });
+    let make_plot = |id: &str, width: Option<DimensionVal>, height: Option<DimensionVal>| {
         Node::Plot(PlotNode {
             common: common(id),
             series: Bind {
                 source: StateSource::Record(StateRef {
-                    provider: Some(provider.clone()),
-                    schema: SchemaId::new("gamecult.thing.test.series.v1"),
-                    key: RecordKey::new("p"),
+                    provider: Some("provider.layout".into()),
+                    schema: "gamecult.thing3.test.series.v1".into(),
+                    key: "p".into(),
                 }),
                 member: path(&["Values"]),
                 format: None,
@@ -1859,12 +1862,12 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
     // 1. width: Percent(100) inside 900px parent -> 900px wide, default 150px tall.
     let col_900 = BoxStyle {
         direction: Direction::Column,
-        size: size2(px(900.0), Dimension::Auto),
+        size: size2(px(900.0), DimensionVal::Auto),
         ..plain()
     };
     let laid_pct = lay_with(
         &mut state,
-        bx("root", col_900.clone(), vec![make_plot("p", Some(Dimension::Percent(Scalar { value: 100.0 })), None)]),
+        bx("root", col_900.clone(), vec![make_plot("p", Some(pct(100.0)), None)]),
         &pixels(1000.0, 600.0, 1.0),
     );
     assert!(laid_pct.diagnostics.is_empty());
@@ -1881,7 +1884,7 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
 
     // 3. 5 stacked Percent(100) x Px(120) timelines in an auto-height 900px column -> each 900x120.
     let timelines: Vec<Node> = (0..5)
-        .map(|i| make_plot(&format!("t{i}"), Some(Dimension::Percent(Scalar { value: 100.0 })), Some(px(120.0))))
+        .map(|i| make_plot(&format!("t{i}"), Some(pct(100.0)), Some(px(120.0))))
         .collect();
     let laid_auto = lay_with(&mut state, bx("root", col_900, timelines.clone()), &pixels(1000.0, 600.0, 1.0));
     assert!(laid_auto.diagnostics.is_empty());
@@ -1906,15 +1909,13 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
     assert_eq!(root_node.content, Some((900.0, 600.0)));
     assert_eq!(root_node.max_scroll, Some((0.0, 200.0)));
 
-    // 5. Invalid Dimension arms (Fr, Auto, Content) and invalid numbers (NaN, -5, Infinity, > MAX_DEVICE)
+    // 5. Invalid Dimension arms (Fr, Auto, Content) and invalid numbers (-5, > MAX_DEVICE)
     //    emit StyleValueInvalid "width"/"height" and fall back to 300x150.
-    let invalid_cases: Vec<(&str, Dimension, Dimension)> = vec![
-        ("fr", Dimension::Fr(Scalar { value: 1.0 }), Dimension::Fr(Scalar { value: 2.0 })),
-        ("auto", Dimension::Auto, Dimension::Auto),
-        ("content", Dimension::Content, Dimension::Content),
-        ("nan", px(f64::NAN), px(f64::NAN)),
+    let invalid_cases: Vec<(&str, DimensionVal, DimensionVal)> = vec![
+        ("fr", fr(1.0), fr(2.0)),
+        ("auto", DimensionVal::Auto, DimensionVal::Auto),
+        ("content", DimensionVal::Content, DimensionVal::Content),
         ("neg", px(-5.0), px(-5.0)),
-        ("inf", px(f64::INFINITY), px(f64::INFINITY)),
         ("huge", px(2_097_153.0), px(2_097_153.0)),
     ];
     for (tag, bad_w, bad_h) in invalid_cases {
@@ -1934,10 +1935,10 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
     //    without overflowing the Row (flex_shrink stays 1.0 when main == Axis::X).
     let row_400 = BoxStyle {
         direction: Direction::Row,
-        size: size2(px(400.0), Dimension::Auto),
+        size: size2(px(400.0), DimensionVal::Auto),
         ..plain()
     };
-    let sibling = bx("sib", BoxStyle { shrink: 0.0, ..sized(200.0, 40.0) }, vec![]);
+    let sibling = bx("sib", BoxStyle { shrink: non_neg(0.0), ..sized(200.0, 40.0) }, vec![]);
     let row_plot = make_plot("rp", None, Some(px(120.0)));
     let laid_row = lay_with(&mut state, bx("root", row_400, vec![sibling, row_plot]), &pixels(900.0, 600.0, 1.0));
     assert!(laid_row.diagnostics.is_empty());
@@ -1952,7 +1953,7 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
         size: size2(px(900.0), px(400.0)),
         ..plain()
     };
-    let tall_plot = make_plot("tall", Some(Dimension::Percent(Scalar { value: 100.0 })), Some(px(600.0)));
+    let tall_plot = make_plot("tall", Some(pct(100.0)), Some(px(600.0)));
     let laid_tall = lay_with(&mut state, bx("root", tall_scroll, vec![tall_plot]), &pixels(1000.0, 600.0, 1.0));
     assert!(laid_tall.diagnostics.is_empty());
     assert_eq!(rect(&laid_tall, "tall"), (0.0, 0.0, 900.0, 600.0));

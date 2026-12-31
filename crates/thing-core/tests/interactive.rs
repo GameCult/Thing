@@ -3,15 +3,7 @@
 //! `confirming` gating, `SessionOverlay` multi-button isolation, `reconcile` lifecycle, and
 //! post-`draw()` `flush_pending` (including `LayoutError::Frame` / `LayoutError::OutOfRange`).
 
-use thing_contract::{
-    Anchor, Bind, BoolSource, ButtonNode, CapturedInput, CharKey, CollectionSource, ColorRef, CommandDecl, CommandId,
-    CommandInvocation, CommandResult, ContentAlign, DatabaseEntry, Dimension, Direction, Edges, FunctionKey, HitMode,
-    ImageFit, ImageNode, InputKind, InputValue, ItemAlign, KeyModifiers, LiteralOptions, Node, NodeCommon,
-    OptionList, Overflow, OverlayNode, PathLineTo, PathMoveTo, PathNode, PathOp, PointerEventPayload,
-    PointerPhase, Position, ProviderId, RecordKey, RecordsSource, RepeatNode, SchemaId, SelectNode, SelectOption, Seq,
-    ShortcutDecl, ShortcutKey, SliderNode, StateRef, StateSource, SurfaceDocument, TextInputNode, TextValue,
-    ThemeToken, Version, WheelEventPayload, wire,
-};
+use thing_contract::*;
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
@@ -31,8 +23,8 @@ const VIEWPORT: (f32, f32) = (400.0, 320.0);
 
 fn ptr_decl(id: &str) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+        id: id.into(),
+        payload_schema: PointerEventPayload::SCHEMA_NAME.into(),
         captures: vec![],
         confirm: None,
     }
@@ -40,8 +32,8 @@ fn ptr_decl(id: &str) -> CommandDecl {
 
 fn whl_decl(id: &str) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+        id: id.into(),
+        payload_schema: WheelEventPayload::SCHEMA_NAME.into(),
         captures: vec![],
         confirm: None,
     }
@@ -49,8 +41,8 @@ fn whl_decl(id: &str) -> CommandDecl {
 
 fn cmd_decl(id: &str, confirm: Option<&str>) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("gamecult.thing3.test.{id}.v1"),
         captures: vec![],
         confirm: confirm.map(str::to_string),
     }
@@ -71,12 +63,12 @@ fn sized_box(
     b.style.margin = edges(px(0.0));
     b.style.gap = size2(px(0.0), px(0.0));
     b.style.size = size2(px(w), px(h));
-    b.style.grow = 0.0;
+    b.style.grow = non_neg(0.0);
     b.style.align_items = ItemAlign::Start;
     b.style.justify_content = ContentAlign::Start;
     b.style.overflow = overflow;
     b.paint = plain_paint();
-    b.paint.background = bg.map(|t| solid(ColorRef::Token(ThemeToken { name: t.into() })));
+    b.paint.background = bg.map(|t| solid(ColorVal::Token(ThemeToken { name: t.into() })));
     b.on_pointer = on_pointer.map(command);
     b.on_wheel = on_wheel.map(command);
     Node::Box(b)
@@ -87,7 +79,7 @@ fn root_col(children: Vec<Node>) -> Node {
     b.style.padding = edges(px(0.0));
     b.style.margin = edges(px(0.0));
     b.style.gap = size2(px(0.0), px(0.0));
-    b.style.grow = 0.0;
+    b.style.grow = non_neg(0.0);
     b.style.align_items = ItemAlign::Start;
     b.style.justify_content = ContentAlign::Start;
     b.paint = plain_paint();
@@ -118,9 +110,9 @@ fn text_input(id: &str, initial: &str, cmd: &str) -> Node {
 fn slider(id: &str, cmd: &str) -> Node {
     Node::Slider(SliderNode {
         common: common(id),
-        min: 0.0,
-        max: 100.0,
-        step: 10.0,
+        min: fin(0.0),
+        max: fin(100.0),
+        step: non_neg(10.0),
         value: lit_number(50.0),
         commit: command(cmd),
     })
@@ -142,7 +134,7 @@ fn select_node(id: &str, cmd: &str) -> Node {
 
 fn doc(version: i64, root: Node, commands: Vec<CommandDecl>, shortcuts: Vec<ShortcutDecl>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("main"),
         version: ver(version),
         title: "interactive".into(),
@@ -171,15 +163,15 @@ fn decode_whl(inv: &CommandInvocation) -> WheelEventPayload {
 }
 
 fn complete(state: &mut MemState, inv: &CommandInvocation) {
-    let res = CommandResult::completed(inv, Seq::FIRST, None, false, None);
-    state.put(&ProviderId::new(PROVIDER), &res);
+    let res = CommandResult::completed(inv, seq(1), None, false, None);
+    state.put(PROVIDER, &res);
 }
 
 fn surface_address(d: &SurfaceDocument) -> Address {
     Address {
         provider: d.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(d.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: d.record_key(),
     }
 }
 
@@ -197,14 +189,14 @@ impl Host {
         state.put(&document.provider_id, document);
         state.put_value(
             Address {
-                provider: ProviderId::new("provider.a"),
-                schema: SchemaId::new("gamecult.thing.test.v1"),
-                key: RecordKey::new("row-1"),
+                provider: "provider.a".into(),
+                schema: "gamecult.thing3.test.v1".into(),
+                key: "row-1".into(),
             },
             StateValue::Record(vec![("Choice".into(), StateValue::Text("a".into()))]),
         );
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        core.show(document.provider_id.clone(), document.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, tick: 0 };
         host.frame(vec![]);
         host
@@ -246,12 +238,12 @@ fn mid(r: Rect) -> (f32, f32) {
     (r.x + r.w * 0.5, r.y + r.h * 0.5)
 }
 
-fn flag_bind(key: &str) -> BoolSource {
-    BoolSource::Bound(Bind {
+fn flag_bind(key: &str) -> ValBool {
+    ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-            key: RecordKey::new(key),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: key.into(),
         }),
         member: path(&["Open"]),
         format: None,
@@ -261,9 +253,9 @@ fn flag_bind(key: &str) -> BoolSource {
 fn set_flag(state: &mut MemState, key: &str, open: bool) {
     state.put_value(
         Address {
-            provider: ProviderId::new(PROVIDER),
-            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-            key: RecordKey::new(key),
+            provider: PROVIDER.into(),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: key.into(),
         },
         StateValue::Record(vec![("Open".into(), StateValue::Bool(open))]),
     );
@@ -284,25 +276,25 @@ fn intra_frame_down_move_up_emits_in_order_with_matching_version_across_modes() 
 
         let out = host.frame(vec![
             InputEvent::PointerDown { at: p0, button: PointerButton::Primary, modifiers: mods() },
-            InputEvent::PointerMove { at: p1, modifiers: mods() },
+            InputEvent::PointerMove { at: p1, buttons: 0, modifiers: mods()  },
             InputEvent::PointerUp { at: p2, button: PointerButton::Primary, modifiers: mods() },
         ]);
         assert!(out.diagnostics.is_empty(), "{mode:?}: {:?}", out.diagnostics);
         assert_eq!(out.outbound.len(), 3, "{mode:?}");
         assert!(!host.core.has_active_pointer_press(), "{mode:?}");
 
-        let phases: Vec<PointerPhase> = out.outbound.iter().map(|i| decode_ptr(i).phase()).collect();
+        let phases: Vec<PointerPhase> = out.outbound.iter().map(|i| decode_ptr(i).phase).collect();
         assert_eq!(phases, vec![PointerPhase::Down, PointerPhase::Move, PointerPhase::Up], "{mode:?}");
-        assert!(out.outbound.iter().all(|i| i.surface_version == Version::new(1).unwrap()), "{mode:?}");
+        assert!(out.outbound.iter().all(|i| i.surface_version == ver(1)), "{mode:?}");
 
         let pay0 = decode_ptr(&out.outbound[0]);
         let pay1 = decode_ptr(&out.outbound[1]);
         let pay2 = decode_ptr(&out.outbound[2]);
-        assert!((pay0.x() - 0.25).abs() < 1e-3 && (pay0.y() - 0.25).abs() < 1e-3, "{mode:?}: {pay0:?}");
-        assert!((pay1.x() - 0.75).abs() < 1e-3 && (pay1.y() - 0.50).abs() < 1e-3, "{mode:?}: {pay1:?}");
-        assert!((pay2.x() - 0.50).abs() < 1e-3 && (pay2.y() - 0.75).abs() < 1e-3, "{mode:?}: {pay2:?}");
-        assert!((pay0.width() - f64::from(rect.w)).abs() < 1e-3, "{mode:?}");
-        assert!((pay0.height() - f64::from(rect.h)).abs() < 1e-3, "{mode:?}");
+        assert!((pay0.x.get() - 0.25).abs() < 1e-3 && (pay0.y.get() - 0.25).abs() < 1e-3, "{mode:?}: {pay0:?}");
+        assert!((pay1.x.get() - 0.75).abs() < 1e-3 && (pay1.y.get() - 0.50).abs() < 1e-3, "{mode:?}: {pay1:?}");
+        assert!((pay2.x.get() - 0.50).abs() < 1e-3 && (pay2.y.get() - 0.75).abs() < 1e-3, "{mode:?}: {pay2:?}");
+        assert!((pay0.width.get() - f64::from(rect.w)).abs() < 1e-3, "{mode:?}");
+        assert!((pay0.height.get() - f64::from(rect.h)).abs() < 1e-3, "{mode:?}");
     }
 }
 
@@ -359,14 +351,14 @@ fn primary_scrub_unclamped_and_middle_secondary_pan_over_inner_button_across_mod
         }]);
         assert!(host.core.has_active_pointer_press(), "{mode:?}");
         assert_eq!(down.outbound.len(), 1, "{mode:?}");
-        assert_eq!(decode_ptr(&down.outbound[0]).button(), thing_contract::PointerButton::Middle, "{mode:?}");
-        assert_eq!(decode_ptr(&down.outbound[0]).phase(), PointerPhase::Down, "{mode:?}");
+        assert_eq!(decode_ptr(&down.outbound[0]).button, thing_contract::PointerButton::Middle, "{mode:?}");
+        assert_eq!(decode_ptr(&down.outbound[0]).phase, PointerPhase::Down, "{mode:?}");
 
-        let mv = host.frame(vec![InputEvent::PointerMove { at: outside_left, modifiers: mods() }]);
+        let mv = host.frame(vec![InputEvent::PointerMove { at: outside_left, buttons: 0, modifiers: mods()  }]);
         assert_eq!(mv.outbound.len(), 1, "{mode:?}");
         let p_mv = decode_ptr(&mv.outbound[0]);
-        assert_eq!(p_mv.phase(), PointerPhase::Move, "{mode:?}");
-        assert!(p_mv.x() < 0.0 && p_mv.y() < 0.0, "{mode:?}: unclamped negative {p_mv:?}");
+        assert_eq!(p_mv.phase, PointerPhase::Move, "{mode:?}");
+        assert!(p_mv.x.get() < 0.0 && p_mv.y.get() < 0.0, "{mode:?}: unclamped negative {p_mv:?}");
 
         let up = host.frame(vec![InputEvent::PointerUp {
             at: outside_right,
@@ -376,8 +368,8 @@ fn primary_scrub_unclamped_and_middle_secondary_pan_over_inner_button_across_mod
         assert!(!host.core.has_active_pointer_press(), "{mode:?}");
         assert_eq!(up.outbound.len(), 1, "{mode:?}");
         let p_up = decode_ptr(&up.outbound[0]);
-        assert_eq!(p_up.phase(), PointerPhase::Up, "{mode:?}");
-        assert!(p_up.x() > 1.0 && p_up.y() > 1.0, "{mode:?}: unclamped > 1 {p_up:?}");
+        assert_eq!(p_up.phase, PointerPhase::Up, "{mode:?}");
+        assert!(p_up.x.get() > 1.0 && p_up.y.get() > 1.0, "{mode:?}: unclamped > 1 {p_up:?}");
 
         // Shift+Primary pan on canvas carries shift modifier.
         let shift = Modifiers { shift: true, ..mods() };
@@ -386,8 +378,8 @@ fn primary_scrub_unclamped_and_middle_secondary_pan_over_inner_button_across_mod
             InputEvent::PointerUp { at: canvas_only_pt, button: PointerButton::Primary, modifiers: shift },
         ]);
         assert_eq!(sh.outbound.len(), 2, "{mode:?}");
-        assert!(decode_ptr(&sh.outbound[0]).modifiers().shift, "{mode:?}");
-        assert_eq!(decode_ptr(&sh.outbound[0]).button(), thing_contract::PointerButton::Primary, "{mode:?}");
+        assert!(decode_ptr(&sh.outbound[0]).modifiers.shift, "{mode:?}");
+        assert_eq!(decode_ptr(&sh.outbound[0]).button, thing_contract::PointerButton::Primary, "{mode:?}");
     }
 }
 
@@ -415,13 +407,13 @@ fn multi_button_chords_same_button_recovery_and_cancel_plus_focus_false_emits_on
 
     // Same-button PointerDown emits Cancel once then starts a new Down.
     let recover = host.frame(vec![InputEvent::PointerDown { at: pt, button: PointerButton::Primary, modifiers: mods() }]);
-    let phases: Vec<PointerPhase> = recover.outbound.iter().map(|i| decode_ptr(i).phase()).collect();
+    let phases: Vec<PointerPhase> = recover.outbound.iter().map(|i| decode_ptr(i).phase).collect();
     assert_eq!(phases, vec![PointerPhase::Cancel, PointerPhase::Down]);
     assert!(host.core.has_active_pointer_press());
 
     // PointerCancel followed by Focus(false) emits Cancel EXACTLY ONCE.
     let cancel_and_blur = host.frame(vec![InputEvent::PointerCancel, InputEvent::Focus(false)]);
-    let phases: Vec<PointerPhase> = cancel_and_blur.outbound.iter().map(|i| decode_ptr(i).phase()).collect();
+    let phases: Vec<PointerPhase> = cancel_and_blur.outbound.iter().map(|i| decode_ptr(i).phase).collect();
     assert_eq!(phases, vec![PointerPhase::Cancel]);
     assert!(!host.core.has_active_pointer_press());
 
@@ -436,8 +428,8 @@ fn multi_button_chords_same_button_recovery_and_cancel_plus_focus_false_emits_on
 
     let focus_loss = host.frame(vec![InputEvent::Focus(false)]);
     assert_eq!(focus_loss.outbound.len(), 1);
-    assert_eq!(decode_ptr(&focus_loss.outbound[0]).phase(), PointerPhase::Cancel);
-    assert_eq!(decode_ptr(&focus_loss.outbound[0]).button(), thing_contract::PointerButton::Middle);
+    assert_eq!(decode_ptr(&focus_loss.outbound[0]).phase, PointerPhase::Cancel);
+    assert_eq!(decode_ptr(&focus_loss.outbound[0]).button, thing_contract::PointerButton::Middle);
     assert!(!host.core.has_active_pointer_press());
 }
 
@@ -473,10 +465,10 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     assert_eq!(down.outbound.len(), 1);
 
     // Move #1 mints immediately (in-flight); Move #2 queues at raw_at = (120, 100).
-    let mv1 = host.frame(vec![InputEvent::PointerMove { at: (rect1.x + 20.0, rect1.y + 20.0), modifiers: mods() }]);
+    let mv1 = host.frame(vec![InputEvent::PointerMove { at: (rect1.x + 20.0, rect1.y + 20.0), buttons: 0, modifiers: mods()  }]);
     assert_eq!(mv1.outbound.len(), 1);
     let raw_at = (rect1.x + 120.0, rect1.y + 100.0);
-    let mv2_queued = host.frame(vec![InputEvent::PointerMove { at: raw_at, modifiers: mods() }]);
+    let mv2_queued = host.frame(vec![InputEvent::PointerMove { at: raw_at, buttons: 0, modifiers: mods()  }]);
     assert!(mv2_queued.outbound.is_empty());
 
     // Complete Move #1 AND republish v2 where canvas shifts down by 50px and shrinks to 100x50.
@@ -486,20 +478,20 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     let flushed = host.frame(vec![]);
     assert!(host.core.has_active_pointer_press(), "drag must survive matching node+command republish");
     assert_eq!(flushed.outbound.len(), 1, "pending Move must flush post-draw");
-    assert_eq!(flushed.outbound[0].surface_version, Version::new(2).unwrap());
+    assert_eq!(flushed.outbound[0].surface_version, ver(2));
     let pay = decode_ptr(&flushed.outbound[0]);
-    assert_eq!(pay.phase(), PointerPhase::Move);
+    assert_eq!(pay.phase, PointerPhase::Move);
     let rect2 = host.fill_rects(&flushed)[0];
-    assert!((pay.width() - f64::from(rect2.w)).abs() < 1e-3);
-    assert!((pay.height() - f64::from(rect2.h)).abs() < 1e-3);
-    assert!((pay.local_x() - f64::from(raw_at.0 - rect2.x)).abs() < 1e-3);
-    assert!((pay.local_y() - f64::from(raw_at.1 - rect2.y)).abs() < 1e-3);
+    assert!((pay.width.get() - f64::from(rect2.w)).abs() < 1e-3);
+    assert!((pay.height.get() - f64::from(rect2.h)).abs() < 1e-3);
+    assert!((pay.local_x.get() - f64::from(raw_at.0 - rect2.x)).abs() < 1e-3);
+    assert!((pay.local_y.get() - f64::from(raw_at.1 - rect2.y)).abs() < 1e-3);
     complete(&mut host.state, &flushed.outbound[0]);
 
     // 2. Modal trap queues Cancel ONCE and drops pending Move so stale Move never flushes!
-    let mv_in_flight = host.frame(vec![InputEvent::PointerMove { at: mid(rect2), modifiers: mods() }]);
+    let mv_in_flight = host.frame(vec![InputEvent::PointerMove { at: mid(rect2), buttons: 0, modifiers: mods()  }]);
     assert_eq!(mv_in_flight.outbound.len(), 1);
-    let mv_stale = host.frame(vec![InputEvent::PointerMove { at: (rect2.x + 10.0, rect2.y + 10.0), modifiers: mods() }]);
+    let mv_stale = host.frame(vec![InputEvent::PointerMove { at: (rect2.x + 10.0, rect2.y + 10.0), buttons: 0, modifiers: mods()  }]);
     assert!(mv_stale.outbound.is_empty());
 
     complete(&mut host.state, &mv_in_flight.outbound[0]);
@@ -508,7 +500,7 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     let trapped = host.frame(vec![]);
     assert!(!host.core.has_active_pointer_press(), "modal trap must take Press::Pointer");
     assert_eq!(trapped.outbound.len(), 1, "only Cancel must flush, never stale Move");
-    assert_eq!(decode_ptr(&trapped.outbound[0]).phase(), PointerPhase::Cancel);
+    assert_eq!(decode_ptr(&trapped.outbound[0]).phase, PointerPhase::Cancel);
 
     // 3. CommandId change drops press silently + clears pending move (NO Cancel).
     let d4 = make_doc(4, 0.0, 200.0, 100.0, Some("ptr"), false);
@@ -516,8 +508,8 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     let f4 = host.frame(vec![]);
     let r4 = host.fill_rects(&f4)[0];
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m4 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m4 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     complete(&mut host.state, &m4.outbound[0]);
     host.publish(&make_doc(5, 0.0, 200.0, 100.0, Some("ptr2"), false));
     let changed = host.frame(vec![]);
@@ -528,8 +520,8 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     host.publish(&make_doc(6, 0.0, 200.0, 100.0, Some("ptr"), false));
     host.frame(vec![]);
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m6 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m6 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     complete(&mut host.state, &m6.outbound[0]);
     host.publish(&make_doc(7, 0.0, 200.0, 100.0, None, false));
     let lost = host.frame(vec![]);
@@ -540,8 +532,8 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     host.publish(&make_doc(8, 0.0, 200.0, 100.0, Some("ptr"), false));
     host.frame(vec![]);
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m8 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m8 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     complete(&mut host.state, &m8.outbound[0]);
     host.publish(&doc(9, root_col(vec![]), vec![ptr_decl("ptr")], vec![]));
     let vanished = host.frame(vec![]);
@@ -552,16 +544,16 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
     host.publish(&make_doc(10, 0.0, 200.0, 100.0, Some("ptr"), false));
     host.frame(vec![]);
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m10 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m10 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     host.core.clear_focus();
     assert!(!host.core.has_active_pointer_press());
     complete(&mut host.state, &m10.outbound[0]);
     assert!(host.frame(vec![]).outbound.is_empty(), "clear_focus must drop pending Move");
 
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m11 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m11 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     host.core.reset_drafts(Some(&d1.record_key()));
     assert!(!host.core.has_active_pointer_press());
     complete(&mut host.state, &m11.outbound[0]);
@@ -569,8 +561,8 @@ fn republish_mid_drag_survives_recomputes_flush_and_handles_vanish_change_delete
 
     // 7. Surface delete (!replaced) drops press silently + forgets commands & pending move.
     host.frame(vec![InputEvent::PointerDown { at: mid(r4), button: PointerButton::Primary, modifiers: mods() }]);
-    let m12 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), modifiers: mods() }]);
+    let m12 = host.frame(vec![InputEvent::PointerMove { at: mid(r4), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (r4.x + 5.0, r4.y + 5.0), buttons: 0, modifiers: mods()  }]);
     complete(&mut host.state, &m12.outbound[0]);
     host.state.delete(&surface_address(&d1));
     let deleted = host.frame(vec![]);
@@ -588,8 +580,8 @@ fn layout_error_frame_and_out_of_range_defer_flush_until_next_fresh_draw() {
 
     // Start drag, put Move #1 in-flight, queue Move #2.
     host.frame(vec![InputEvent::PointerDown { at: mid(rect), button: PointerButton::Primary, modifiers: mods() }]);
-    let mv1 = host.frame(vec![InputEvent::PointerMove { at: mid(rect), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (rect.x + 150.0, rect.y + 50.0), modifiers: mods() }]);
+    let mv1 = host.frame(vec![InputEvent::PointerMove { at: mid(rect), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (rect.x + 150.0, rect.y + 50.0), buttons: 0, modifiers: mods()  }]);
 
     // 1. LayoutError::Frame (0x0 viewport) sets drawn_fresh = false and defers flush.
     complete(&mut host.state, &mv1.outbound[0]);
@@ -600,12 +592,12 @@ fn layout_error_frame_and_out_of_range_defer_flush_until_next_fresh_draw() {
     // Next fresh draw flushes the deferred Move!
     let recovered = host.frame(vec![]);
     assert_eq!(recovered.outbound.len(), 1);
-    assert_eq!(decode_ptr(&recovered.outbound[0]).phase(), PointerPhase::Move);
+    assert_eq!(decode_ptr(&recovered.outbound[0]).phase, PointerPhase::Move);
     complete(&mut host.state, &recovered.outbound[0]);
 
     // 2. LayoutError::OutOfRange also sets drawn_fresh = false and defers flush.
-    let mv3 = host.frame(vec![InputEvent::PointerMove { at: (rect.x + 20.0, rect.y + 20.0), modifiers: mods() }]);
-    host.frame(vec![InputEvent::PointerMove { at: (rect.x + 180.0, rect.y + 80.0), modifiers: mods() }]);
+    let mv3 = host.frame(vec![InputEvent::PointerMove { at: (rect.x + 20.0, rect.y + 20.0), buttons: 0, modifiers: mods()  }]);
+    host.frame(vec![InputEvent::PointerMove { at: (rect.x + 180.0, rect.y + 80.0), buttons: 0, modifiers: mods()  }]);
     complete(&mut host.state, &mv3.outbound[0]);
 
     let slab = |id: &str| sized_box(id, 1_500_000.0, 10.0, None, Overflow::Visible, None, None, vec![]);
@@ -625,8 +617,8 @@ fn layout_error_frame_and_out_of_range_defer_flush_until_next_fresh_draw() {
     host.publish(&doc(3, root_col(vec![canvas_v3]), vec![ptr_decl("ptr")], vec![]));
     let flushed_v3 = host.frame(vec![]);
     assert_eq!(flushed_v3.outbound.len(), 1);
-    assert_eq!(flushed_v3.outbound[0].surface_version, Version::new(3).unwrap());
-    assert_eq!(decode_ptr(&flushed_v3.outbound[0]).phase(), PointerPhase::Move);
+    assert_eq!(flushed_v3.outbound[0].surface_version, ver(3));
+    assert_eq!(decode_ptr(&flushed_v3.outbound[0]).phase, PointerPhase::Move);
 }
 
 #[test]
@@ -670,7 +662,7 @@ fn axis_aware_scroll_vs_on_wheel_bubbling_and_deferred_wheel_hit_recheck() {
     // Now at end of travel: same downward wheel bubbles to enclosing on_wheel!
     let w3 = host_a.frame(vec![InputEvent::Wheel { at: pt, delta: (0.0, 12.0), unit: WheelUnit::Units, modifiers: mods() }]);
     assert_eq!(w3.outbound.len(), 1, "at end-of-travel wheel must bubble to outer on_wheel");
-    assert_eq!(decode_whl(&w3.outbound[0]).delta_y(), 12.0);
+    assert_eq!(decode_whl(&w3.outbound[0]).delta_y.get(), 12.0);
     complete(&mut host_a.state, &w3.outbound[0]);
 
     // Part B: Inner on_wheel inside outer Overflow::Scroll consumes wheel without scrolling outer container!
@@ -779,7 +771,7 @@ fn axis_aware_scroll_vs_on_wheel_bubbling_and_deferred_wheel_hit_recheck() {
     complete(&mut host_c.state, &cw7.outbound[0]);
     let flushed = host_c.frame(vec![]);
     assert_eq!(flushed.outbound.len(), 1);
-    assert_eq!(decode_whl(&flushed.outbound[0]).delta_y(), -7.0);
+    assert_eq!(decode_whl(&flushed.outbound[0]).delta_y.get(), -7.0);
 }
 
 #[test]
@@ -797,8 +789,8 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
         ],
         vec![ShortcutDecl {
             key: ShortcutKey::Space,
-            modifiers: KeyModifiers::NONE,
-            command: CommandId::new("submit"),
+            modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+            command: "submit".into(),
             allow_repeat: false,
         }],
     );
@@ -842,7 +834,7 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
     assert!(host.core.confirming().is_some());
     let up_during_confirm = host.frame(vec![InputEvent::PointerUp { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
     assert_eq!(up_during_confirm.outbound.len(), 1);
-    assert_eq!(decode_ptr(&up_during_confirm.outbound[0]).phase(), PointerPhase::Up);
+    assert_eq!(decode_ptr(&up_during_confirm.outbound[0]).phase, PointerPhase::Up);
     assert!(!host.core.has_active_pointer_press());
 
     host.core.confirm(false, Timestamp(120), Ports { state: &mut host.state, ids: &mut host.ids });
@@ -854,7 +846,7 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
     );
     let cancel_during_confirm = host.frame(vec![InputEvent::PointerCancel]);
     assert_eq!(cancel_during_confirm.outbound.len(), 1);
-    assert_eq!(decode_ptr(&cancel_during_confirm.outbound[0]).phase(), PointerPhase::Cancel);
+    assert_eq!(decode_ptr(&cancel_during_confirm.outbound[0]).phase, PointerPhase::Cancel);
     assert!(!host.core.has_active_pointer_press());
 
     // 3. Active non-pointer press (Slider Drag) clears cleanly on Up while confirming without emitting activation.
@@ -892,9 +884,9 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
 
     // Same invariant for PendingStream::Move settling while confirming is open.
     host.frame(vec![InputEvent::PointerDown { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
-    let m1 = host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 4.0, canvas_pt.1), modifiers: mods() }]);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 4.0, canvas_pt.1), buttons: 0, modifiers: mods()  }]);
     assert_eq!(m1.outbound.len(), 1);
-    host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 12.0, canvas_pt.1), modifiers: mods() }]);
+    host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 12.0, canvas_pt.1), buttons: 0, modifiers: mods()  }]);
     host.core.activate(
         Activation { node: nid("ask"), kind: ActivationKind::Press },
         Timestamp(190),
@@ -972,7 +964,7 @@ fn session_overlay_blocks_middle_and_secondary_without_leaking_behind_chooser() 
 #[test]
 fn option_c_shortcuts_all_nine_precedence_tiers() {
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+        common: NodeCommon { visible: flag_bind("modal"), ..common("modal") },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),
@@ -987,16 +979,16 @@ fn option_c_shortcuts_all_nine_precedence_tiers() {
         btn("ask-btn", "ask", true),
         modal,
     ]);
-    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::NONE };
-    let ctrl_alt = KeyModifiers { ctrl: true, alt: true, ..KeyModifiers::NONE };
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers { shift: false, ctrl: false, alt: false, meta: false } };
+    let ctrl_alt = KeyModifiers { ctrl: true, alt: true, ..KeyModifiers { shift: false, ctrl: false, alt: false, meta: false } };
     let shortcuts = vec![
-        ShortcutDecl { key: ShortcutKey::Space, modifiers: KeyModifiers::NONE, command: CommandId::new("play_pause"), allow_repeat: false },
-        ShortcutDecl { key: ShortcutKey::Char(CharKey::new("Z").unwrap()), modifiers: ctrl, command: CommandId::new("undo"), allow_repeat: true },
-        ShortcutDecl { key: ShortcutKey::Char(CharKey::new("s").unwrap()), modifiers: ctrl, command: CommandId::new("save"), allow_repeat: false },
-        ShortcutDecl { key: ShortcutKey::F(FunctionKey::from_number(5).unwrap()), modifiers: KeyModifiers::NONE, command: CommandId::new("refresh"), allow_repeat: false },
-        ShortcutDecl { key: ShortcutKey::Escape, modifiers: KeyModifiers::NONE, command: CommandId::new("clear_sel"), allow_repeat: false },
-        ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl, command: CommandId::new("tab_cmd"), allow_repeat: false },
-        ShortcutDecl { key: ShortcutKey::Char(CharKey::new("s").unwrap()), modifiers: ctrl_alt, command: CommandId::new("altgr_cmd"), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::Space, modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false }, command: "play_pause".into(), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("Z").unwrap() }), modifiers: ctrl, command: "undo".into(), allow_repeat: true },
+        ShortcutDecl { key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("s").unwrap() }), modifiers: ctrl, command: "save".into(), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::F(FunctionKey { number: FunctionKeyNumber::try_new(5).unwrap() }), modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false }, command: "refresh".into(), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::Escape, modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false }, command: "clear_sel".into(), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl, command: "tab_cmd".into(), allow_repeat: false },
+        ShortcutDecl { key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("s").unwrap() }), modifiers: ctrl_alt, command: "altgr_cmd".into(), allow_repeat: false },
     ];
     let d = doc(
         1,
@@ -1180,30 +1172,32 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
     );
     let transparent_ptr_path = Node::Path(PathNode {
         common: common("p-ptr"),
-        width: 80.0,
-        height: 20.0,
+        width: non_neg(80.0),
+        height: non_neg(20.0),
         ops: vec![
-            PathOp::MoveTo(PathMoveTo { x: 0.0, y: 0.0 }),
-            PathOp::LineTo(PathLineTo { x: 80.0, y: 20.0 }),
+            PathOp::MoveTo(PathMoveTo { x: fin(0.0), y: fin(0.0) }),
+            PathOp::LineTo(PathLineTo { x: fin(80.0), y: fin(20.0) }),
         ],
         cache_key: None,
         fill: None,
         stroke: None,
+        stroke_paint: None,
         shadow: None,
         on_pointer: Some(command("ptr")),
         on_wheel: None,
     });
     let transparent_whl_path = Node::Path(PathNode {
         common: common("p-whl"),
-        width: 80.0,
-        height: 20.0,
+        width: non_neg(80.0),
+        height: non_neg(20.0),
         ops: vec![
-            PathOp::MoveTo(PathMoveTo { x: 0.0, y: 0.0 }),
-            PathOp::LineTo(PathLineTo { x: 80.0, y: 20.0 }),
+            PathOp::MoveTo(PathMoveTo { x: fin(0.0), y: fin(0.0) }),
+            PathOp::LineTo(PathLineTo { x: fin(80.0), y: fin(20.0) }),
         ],
         cache_key: None,
         fill: None,
         stroke: None,
+        stroke_paint: None,
         shadow: None,
         on_pointer: None,
         on_wheel: Some(command("whl")),
@@ -1234,7 +1228,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
     );
 
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+        common: NodeCommon { visible: flag_bind("modal"), ..common("modal") },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),
@@ -1409,8 +1403,8 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         vec![ptr_decl("ptr"), whl_decl("whl"), cmd_decl("submit", None), cmd_decl("click", None), cmd_decl("dismiss", None)],
         vec![ShortcutDecl {
             key: ShortcutKey::Space,
-            modifiers: KeyModifiers::NONE,
-            command: CommandId::new("click"),
+            modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+            command: "click".into(),
             allow_repeat: false,
         }],
     );
@@ -1488,7 +1482,7 @@ fn deferred_wheel_dropped_when_inner_scroller_gains_travel_on_wheel_axis() {
     complete(&mut host.state, &h1.outbound[0]);
     let h_flushed = host.frame(vec![]);
     assert_eq!(h_flushed.outbound.len(), 1, "horizontal deferred Wheel must flush when inner scroller has no horizontal travel");
-    assert_eq!(decode_whl(&h_flushed.outbound[0]).delta_x(), 12.0);
+    assert_eq!(decode_whl(&h_flushed.outbound[0]).delta_x.get(), 12.0);
 }
 
 #[test]
@@ -1540,7 +1534,7 @@ fn modal_trapped_pointer_cancel_populates_declared_captures() {
 
     let canvas = sized_box("canvas", 160.0, 60.0, Some("thing.surface"), Overflow::Visible, Some("ptr"), None, vec![]);
     let modal = Node::Overlay(OverlayNode {
-        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+        common: NodeCommon { visible: flag_bind("modal"), ..common("modal") },
         anchor: Anchor::Viewport,
         modal: true,
         dismiss: command("dismiss"),
@@ -1573,24 +1567,24 @@ fn modal_trapped_pointer_cancel_populates_declared_captures() {
     set_flag(&mut host.state, "modal", true);
     let trapped = host.frame(vec![]);
     assert_eq!(trapped.outbound.len(), 1);
-    assert_eq!(decode_ptr(&trapped.outbound[0]).phase(), PointerPhase::Cancel);
+    assert_eq!(decode_ptr(&trapped.outbound[0]).phase, PointerPhase::Cancel);
     assert_eq!(trapped.outbound[0].captured, expected_cap);
 }
 
 #[test]
 fn focused_text_input_empty_selection_swallows_ctrl_c_and_ctrl_x_over_shortcuts() {
-    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::NONE };
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers { shift: false, ctrl: false, alt: false, meta: false } };
     let shortcuts = vec![
         ShortcutDecl {
-            key: ShortcutKey::Char(CharKey::new("c").unwrap()),
+            key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("c").unwrap() }),
             modifiers: ctrl,
-            command: CommandId::new("copy_cmd"),
+            command: "copy_cmd".into(),
             allow_repeat: false,
         },
         ShortcutDecl {
-            key: ShortcutKey::Char(CharKey::new("x").unwrap()),
+            key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("x").unwrap() }),
             modifiers: ctrl,
-            command: CommandId::new("cut_cmd"),
+            command: "cut_cmd".into(),
             allow_repeat: false,
         },
     ];
@@ -1655,12 +1649,7 @@ fn abs_box(
     if let Node::Box(b) = &mut node {
         b.common.hit_mode = hit_mode;
         b.style.position = Position::Absolute;
-        b.style.inset = Edges {
-            top: px(top),
-            left: px(left),
-            right: Dimension::Auto,
-            bottom: Dimension::Auto,
-        };
+        b.style.inset = InsetVal { top: Some(px(top)), left: Some(px(left)), right: None, bottom: None };
     }
     node
 }
@@ -1668,9 +1657,9 @@ fn abs_box(
 fn put_record_item(state: &mut MemState, schema: &str, key: &str) {
     state.put_value(
         Address {
-            provider: ProviderId::new(PROVIDER),
-            schema: SchemaId::new(schema),
-            key: RecordKey::new(key),
+            provider: PROVIDER.into(),
+            schema: schema.into(),
+            key: key.into(),
         },
         StateValue::Record(vec![("Id".into(), StateValue::Text(key.into()))]),
     );
@@ -1715,57 +1704,57 @@ fn dnd_drag_ghost_ignore_passes_through_to_drop_target_and_3d_scene_with_matchin
     }]);
     assert_eq!(down_out.outbound.len(), 1);
     let p_down = decode_ptr(&down_out.outbound[0]);
-    assert_eq!(p_down.phase(), PointerPhase::Down);
-    assert_eq!((p_down.surface_x(), p_down.surface_y()), (20.0, 20.0));
-    assert!(p_down.over_surface());
-    assert_eq!(p_down.target().unwrap().node(), &nid("src"));
+    assert_eq!(p_down.phase, PointerPhase::Down);
+    assert_eq!((p_down.surface_x.get(), p_down.surface_y.get()), (20.0, 20.0));
+    assert!(p_down.over_surface);
+    assert_eq!(p_down.target.as_ref().unwrap().node, "src");
 
     // Drag under opaque DragGhost over equip-grid (130, 30):
     // DragGhost + Image + Text are skipped; equip-grid (DropTarget) IS hit!
     let over_equip = (130.0, 30.0);
-    let m1 = host.frame(vec![InputEvent::PointerMove { at: over_equip, modifiers: mods() }]);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: over_equip, buttons: 0, modifiers: mods()  }]);
     assert_eq!(m1.outbound.len(), 1);
     let p1 = decode_ptr(&m1.outbound[0]);
-    assert_eq!(p1.phase(), PointerPhase::Move);
-    assert_eq!((p1.surface_x(), p1.surface_y()), (130.0, 30.0));
-    assert!(p1.over_surface());
-    let t1 = p1.target().expect("must hit equip-grid through DragGhost");
-    assert_eq!(t1.node(), &nid("equip-grid"));
-    assert!(t1.items().is_empty());
-    assert_eq!((t1.local_x(), t1.local_y(), t1.width(), t1.height()), (30.0, 30.0, 100.0, 80.0));
-    assert_eq!((t1.x(), t1.y()), (0.3, 0.375));
+    assert_eq!(p1.phase, PointerPhase::Move);
+    assert_eq!((p1.surface_x.get(), p1.surface_y.get()), (130.0, 30.0));
+    assert!(p1.over_surface);
+    let t1 = p1.target.as_ref().expect("must hit equip-grid through DragGhost");
+    assert_eq!(t1.node, "equip-grid");
+    assert!(t1.items.is_empty());
+    assert_eq!((t1.local_x.get(), t1.local_y.get(), t1.width.get(), t1.height.get()), (30.0, 30.0, 100.0, 80.0));
+    assert_eq!((t1.x.get(), t1.y.get()), (0.3, 0.375));
 
     let hints_equip = host.core.host_hints(Some(over_equip));
     assert!(hints_equip.wants_pointer);
     assert!(hints_equip.wants_pointer_handler);
-    assert_eq!(hints_equip.over_surface, p1.over_surface());
+    assert_eq!(hints_equip.over_surface, p1.over_surface);
 
     complete(&mut host.state, &m1.outbound[0]);
 
     // Drag under opaque DragGhost over empty 3D scene (250, 40):
     // over_surface == false, target == None, while HostHints.wants_pointer stays true during active drag!
     let over_3d = (250.0, 40.0);
-    let m2 = host.frame(vec![InputEvent::PointerMove { at: over_3d, modifiers: mods() }]);
+    let m2 = host.frame(vec![InputEvent::PointerMove { at: over_3d, buttons: 0, modifiers: mods()  }]);
     assert_eq!(m2.outbound.len(), 1);
     let p2 = decode_ptr(&m2.outbound[0]);
-    assert_eq!((p2.surface_x(), p2.surface_y()), (250.0, 40.0));
-    assert!(!p2.over_surface());
-    assert_eq!(p2.target(), None);
+    assert_eq!((p2.surface_x.get(), p2.surface_y.get()), (250.0, 40.0));
+    assert!(!p2.over_surface);
+    assert_eq!(p2.target.as_ref(), None);
 
     let hints_3d = host.core.host_hints(Some(over_3d));
     assert!(hints_3d.wants_pointer, "active drag keeps wants_pointer=true");
     assert!(hints_3d.wants_pointer_handler);
     assert!(!hints_3d.over_surface, "HostHints.over_surface must match PointerEventPayload.over_surface");
-    assert_eq!(hints_3d.over_surface, p2.over_surface());
+    assert_eq!(hints_3d.over_surface, p2.over_surface);
 
     // Non-finite Move & Up coordinates never panic (sanitize_surface_coords -> 0.0, over_surface=false, target=None).
     complete(&mut host.state, &m2.outbound[0]);
-    let m_nan = host.frame(vec![InputEvent::PointerMove { at: (f32::NAN, f32::INFINITY), modifiers: mods() }]);
+    let m_nan = host.frame(vec![InputEvent::PointerMove { at: (f32::NAN, f32::INFINITY), buttons: 0, modifiers: mods()  }]);
     assert_eq!(m_nan.outbound.len(), 1);
     let p_nan = decode_ptr(&m_nan.outbound[0]);
-    assert_eq!((p_nan.surface_x(), p_nan.surface_y()), (0.0, 0.0));
-    assert!(!p_nan.over_surface());
-    assert_eq!(p_nan.target(), None);
+    assert_eq!((p_nan.surface_x.get(), p_nan.surface_y.get()), (0.0, 0.0));
+    assert!(!p_nan.over_surface);
+    assert_eq!(p_nan.target.as_ref(), None);
 
     let up_out = host.frame(vec![InputEvent::PointerUp {
         at: over_equip,
@@ -1774,9 +1763,9 @@ fn dnd_drag_ghost_ignore_passes_through_to_drop_target_and_3d_scene_with_matchin
     }]);
     assert_eq!(up_out.outbound.len(), 1);
     let p_up = decode_ptr(&up_out.outbound[0]);
-    assert_eq!(p_up.phase(), PointerPhase::Up);
-    assert!(p_up.over_surface());
-    assert_eq!(p_up.target().unwrap().node(), &nid("equip-grid"));
+    assert_eq!(p_up.phase, PointerPhase::Up);
+    assert!(p_up.over_surface);
+    assert_eq!(p_up.target.as_ref().unwrap().node, "equip-grid");
 }
 
 #[test]
@@ -1835,17 +1824,17 @@ fn dnd_ignore_cascade_is_non_overridable_and_transparent_sibling_does_not_occlud
 
     // Drag from src over transparent sibling (100, 30) -> sees right through to equip-grid!
     host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
-    let m_trans = host.frame(vec![InputEvent::PointerMove { at: (100.0, 30.0), modifiers: mods() }]);
+    let m_trans = host.frame(vec![InputEvent::PointerMove { at: (100.0, 30.0), buttons: 0, modifiers: mods()  }]);
     let p_trans = decode_ptr(&m_trans.outbound[0]);
-    assert!(p_trans.over_surface());
-    assert_eq!(p_trans.target().unwrap().node(), &nid("equip-grid"));
+    assert!(p_trans.over_surface);
+    assert_eq!(p_trans.target.as_ref().unwrap().node, "equip-grid");
     complete(&mut host.state, &m_trans.outbound[0]);
 
     // Drag over ignored-parent (150, 20) -> non-overridable Ignore cascade passes right through to equip-grid!
-    let m_ign = host.frame(vec![InputEvent::PointerMove { at: (150.0, 20.0), modifiers: mods() }]);
+    let m_ign = host.frame(vec![InputEvent::PointerMove { at: (150.0, 20.0), buttons: 0, modifiers: mods()  }]);
     let p_ign = decode_ptr(&m_ign.outbound[0]);
-    assert!(p_ign.over_surface());
-    assert_eq!(p_ign.target().unwrap().node(), &nid("equip-grid"));
+    assert!(p_ign.over_surface);
+    assert_eq!(p_ign.target.as_ref().unwrap().node, "equip-grid");
 }
 
 #[test]
@@ -1884,12 +1873,12 @@ fn dnd_passive_drop_target_never_steals_down_yet_reports_target_on_cross_panel_m
 
     // Dragging from src onto trash reports target=Some("trash") on Move AND Up!
     host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
-    let mv_trash = host.frame(vec![InputEvent::PointerMove { at: trash_pt, modifiers: mods() }]);
+    let mv_trash = host.frame(vec![InputEvent::PointerMove { at: trash_pt, buttons: 0, modifiers: mods()  }]);
     let p_mv = decode_ptr(&mv_trash.outbound[0]);
-    assert!(p_mv.over_surface());
-    let t_mv = p_mv.target().expect("trash hit on Move");
-    assert_eq!(t_mv.node(), &nid("trash"));
-    assert_eq!((t_mv.local_x(), t_mv.local_y()), (30.0, 40.0));
+    assert!(p_mv.over_surface);
+    let t_mv = p_mv.target.as_ref().expect("trash hit on Move");
+    assert_eq!(t_mv.node, "trash");
+    assert_eq!((t_mv.local_x.get(), t_mv.local_y.get()), (30.0, 40.0));
 
     let up_trash = host.frame(vec![InputEvent::PointerUp {
         at: trash_pt,
@@ -1897,9 +1886,9 @@ fn dnd_passive_drop_target_never_steals_down_yet_reports_target_on_cross_panel_m
         modifiers: mods(),
     }]);
     let p_up = decode_ptr(&up_trash.outbound[0]);
-    assert_eq!(p_up.phase(), PointerPhase::Up);
-    assert!(p_up.over_surface());
-    assert_eq!(p_up.target().unwrap().node(), &nid("trash"));
+    assert_eq!(p_up.phase, PointerPhase::Up);
+    assert!(p_up.over_surface);
+    assert_eq!(p_up.target.as_ref().unwrap().node, "trash");
 }
 
 #[test]
@@ -1908,8 +1897,8 @@ fn dnd_full_aetheria_cross_panel_flow_repeat_items_disabled_button_fallthrough_a
     let cargo_repeat = Node::Repeat(RepeatNode {
         common: common("cargo"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.cargo.v1"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.cargo.v1".into(),
             key_prefix: "".into(),
         }),
         key_member: path(&["Id"]),
@@ -1937,8 +1926,8 @@ fn dnd_full_aetheria_cross_panel_flow_repeat_items_disabled_button_fallthrough_a
     let action_repeat = Node::Repeat(RepeatNode {
         common: common("actionbar"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.action.v1"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.action.v1".into(),
             key_prefix: "".into(),
         }),
         key_member: path(&["Id"]),
@@ -1984,10 +1973,10 @@ fn dnd_full_aetheria_cross_panel_flow_repeat_items_disabled_button_fallthrough_a
     );
 
     let mut host = Host::new(&d, MODES[0]);
-    put_record_item(&mut host.state, "gamecult.thing.test.cargo.v1", "sword");
-    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_1");
-    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_2");
-    put_record_item(&mut host.state, "gamecult.thing.test.action.v1", "slot_3");
+    put_record_item(&mut host.state, "gamecult.thing3.test.cargo.v1", "sword");
+    put_record_item(&mut host.state, "gamecult.thing3.test.action.v1", "slot_1");
+    put_record_item(&mut host.state, "gamecult.thing3.test.action.v1", "slot_2");
+    put_record_item(&mut host.state, "gamecult.thing3.test.action.v1", "slot_3");
     let f0 = host.frame(vec![]);
 
     // Locate actionbar buttons and disabled buttons from rendered FillRects (Button draws FillRect).
@@ -2014,58 +2003,58 @@ fn dnd_full_aetheria_cross_panel_flow_repeat_items_disabled_button_fallthrough_a
     assert_eq!(down.outbound[0].source, nid("cargo-slot"));
     assert_eq!(down.outbound[0].items, vec!["sword"]);
     let p_down = decode_ptr(&down.outbound[0]);
-    assert!(p_down.over_surface());
-    assert_eq!(p_down.target().unwrap().node(), &nid("cargo-slot"));
-    assert_eq!(p_down.target().unwrap().items(), &["sword".to_string()]);
+    assert!(p_down.over_surface);
+    assert_eq!(p_down.target.as_ref().unwrap().node, "cargo-slot");
+    assert_eq!(p_down.target.as_ref().unwrap().items, &["sword".to_string()]);
 
     // 2. Move over Equipment grid at (125, 40) -> local=(25, 40) relative to equip-grid.
-    let m_eq = host.frame(vec![InputEvent::PointerMove { at: (125.0, 40.0), modifiers: mods() }]);
+    let m_eq = host.frame(vec![InputEvent::PointerMove { at: (125.0, 40.0), buttons: 0, modifiers: mods()  }]);
     let p_eq = decode_ptr(&m_eq.outbound[0]);
-    assert!(p_eq.over_surface());
-    let t_eq = p_eq.target().expect("equip-grid");
-    assert_eq!(t_eq.node(), &nid("equip-grid"));
-    assert!(t_eq.items().is_empty());
-    assert_eq!((t_eq.local_x(), t_eq.local_y(), t_eq.width(), t_eq.height()), (25.0, 40.0, 100.0, 80.0));
+    assert!(p_eq.over_surface);
+    let t_eq = p_eq.target.as_ref().expect("equip-grid");
+    assert_eq!(t_eq.node, "equip-grid");
+    assert!(t_eq.items.is_empty());
+    assert_eq!((t_eq.local_x.get(), t_eq.local_y.get(), t_eq.width.get(), t_eq.height.get()), (25.0, 40.0, 100.0, 80.0));
     complete(&mut host.state, &m_eq.outbound[0]);
 
     // 3. Move over ActionBar slot_3 Button inside Repeat -> target.node == "action-slot", target.items == ["slot_3"].
-    let m_act = host.frame(vec![InputEvent::PointerMove { at: slot3_pt, modifiers: mods() }]);
+    let m_act = host.frame(vec![InputEvent::PointerMove { at: slot3_pt, buttons: 0, modifiers: mods()  }]);
     let p_act = decode_ptr(&m_act.outbound[0]);
-    assert!(p_act.over_surface());
-    let t_act = p_act.target().expect("action-slot");
-    assert_eq!(t_act.node(), &nid("action-slot"));
-    assert_eq!(t_act.items(), &["slot_3".to_string()]);
+    assert!(p_act.over_surface);
+    let t_act = p_act.target.as_ref().expect("action-slot");
+    assert_eq!(t_act.node, "action-slot");
+    assert_eq!(t_act.items, &["slot_3".to_string()]);
     complete(&mut host.state, &m_act.outbound[0]);
 
     // 4a. Move over disabled Button (HitMode::Auto) inside drop-wrap -> falls through to "drop-wrap"!
-    let m_dis_auto = host.frame(vec![InputEvent::PointerMove { at: dis_auto_pt, modifiers: mods() }]);
+    let m_dis_auto = host.frame(vec![InputEvent::PointerMove { at: dis_auto_pt, buttons: 0, modifiers: mods()  }]);
     let p_dis_auto = decode_ptr(&m_dis_auto.outbound[0]);
-    assert!(p_dis_auto.over_surface());
-    assert_eq!(p_dis_auto.target().expect("enclosing drop-wrap").node(), &nid("drop-wrap"));
+    assert!(p_dis_auto.over_surface);
+    assert_eq!(p_dis_auto.target.as_ref().expect("enclosing drop-wrap").node, "drop-wrap");
     complete(&mut host.state, &m_dis_auto.outbound[0]);
 
     // 4b. Move over disabled Button (HitMode::DropTarget) -> reports "dis-drop" itself!
-    let m_dis_drop = host.frame(vec![InputEvent::PointerMove { at: dis_drop_pt, modifiers: mods() }]);
+    let m_dis_drop = host.frame(vec![InputEvent::PointerMove { at: dis_drop_pt, buttons: 0, modifiers: mods()  }]);
     let p_dis_drop = decode_ptr(&m_dis_drop.outbound[0]);
-    assert!(p_dis_drop.over_surface());
-    assert_eq!(p_dis_drop.target().expect("dis-drop button").node(), &nid("dis-drop"));
+    assert!(p_dis_drop.over_surface);
+    assert_eq!(p_dis_drop.target.as_ref().expect("dis-drop button").node, "dis-drop");
     complete(&mut host.state, &m_dis_drop.outbound[0]);
 
     // 5. Move over empty 3D scene at (350, 280) -> over_surface=false, target=None.
-    let m_3d = host.frame(vec![InputEvent::PointerMove { at: (350.0, 280.0), modifiers: mods() }]);
+    let m_3d = host.frame(vec![InputEvent::PointerMove { at: (350.0, 280.0), buttons: 0, modifiers: mods()  }]);
     let p_3d = decode_ptr(&m_3d.outbound[0]);
-    assert_eq!((p_3d.surface_x(), p_3d.surface_y()), (350.0, 280.0));
-    assert!(!p_3d.over_surface());
-    assert_eq!(p_3d.target(), None);
+    assert_eq!((p_3d.surface_x.get(), p_3d.surface_y.get()), (350.0, 280.0));
+    assert!(!p_3d.over_surface);
+    assert_eq!(p_3d.target.as_ref(), None);
 
     // 6. PointerCancel -> preserves surface_x/y from last Move (350, 280), over_surface=false, target=None!
     let cancel_out = host.frame(vec![InputEvent::PointerCancel]);
     assert_eq!(cancel_out.outbound.len(), 1);
     let p_cancel = decode_ptr(&cancel_out.outbound[0]);
-    assert_eq!(p_cancel.phase(), PointerPhase::Cancel);
-    assert_eq!((p_cancel.surface_x(), p_cancel.surface_y()), (350.0, 280.0));
-    assert!(!p_cancel.over_surface());
-    assert_eq!(p_cancel.target(), None);
+    assert_eq!(p_cancel.phase, PointerPhase::Cancel);
+    assert_eq!((p_cancel.surface_x.get(), p_cancel.surface_y.get()), (350.0, 280.0));
+    assert!(!p_cancel.over_surface);
+    assert_eq!(p_cancel.target.as_ref(), None);
 }
 
 #[test]
@@ -2079,7 +2068,7 @@ fn dnd_reconcile_drops_press_and_pending_move_silently_when_node_or_ancestor_bec
             let mut wrapper = sized_box("wrap", 140.0, 80.0, None, Overflow::Visible, None, None, vec![canvas]);
             set_hit_mode(&mut wrapper, parent_mode);
             let modal = Node::Overlay(OverlayNode {
-                common: NodeCommon { id: nid("modal"), visible: lit_bool(modal_open), a11y_label: None, hit_mode: HitMode::Auto },
+                common: NodeCommon { visible: lit_bool(modal_open), ..common("modal") },
                 anchor: Anchor::Viewport,
                 modal: true,
                 dismiss: command("dismiss"),
@@ -2093,9 +2082,9 @@ fn dnd_reconcile_drops_press_and_pending_move_silently_when_node_or_ancestor_bec
 
         // Start press + mint Move #1 (in-flight) + queue pending Move #2.
         host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
-        let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), modifiers: mods() }]);
+        let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), buttons: 0, modifiers: mods()  }]);
         assert_eq!(m1.outbound.len(), 1);
-        let m2 = host.frame(vec![InputEvent::PointerMove { at: (40.0, 20.0), modifiers: mods() }]);
+        let m2 = host.frame(vec![InputEvent::PointerMove { at: (40.0, 20.0), buttons: 0, modifiers: mods()  }]);
         assert!(m2.outbound.is_empty(), "Move #2 queued pending");
         assert!(host.core.has_active_pointer_press());
 
@@ -2125,11 +2114,11 @@ fn dnd_flush_pending_recomputes_over_surface_and_target_after_layout_shift() {
     host.frame(vec![]);
 
     host.frame(vec![InputEvent::PointerDown { at: (20.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
-    let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), modifiers: mods() }]);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: (30.0, 20.0), buttons: 0, modifiers: mods()  }]);
     assert_eq!(m1.outbound.len(), 1);
 
     // Move #2 queued at (150, 40) while Move #1 is still in-flight (currently empty 3D scene in v1).
-    let m2 = host.frame(vec![InputEvent::PointerMove { at: (150.0, 40.0), modifiers: mods() }]);
+    let m2 = host.frame(vec![InputEvent::PointerMove { at: (150.0, 40.0), buttons: 0, modifiers: mods()  }]);
     assert!(m2.outbound.is_empty());
 
     // Now v2 shifts equip-grid to x=[120, 220) covering (150, 40), and Move #1 completes!
@@ -2139,12 +2128,12 @@ fn dnd_flush_pending_recomputes_over_surface_and_target_after_layout_shift() {
     assert_eq!(flushed.outbound.len(), 1);
     assert_eq!(flushed.outbound[0].surface_version, ver(2));
     let p_flushed = decode_ptr(&flushed.outbound[0]);
-    assert_eq!(p_flushed.phase(), PointerPhase::Move);
-    assert_eq!((p_flushed.surface_x(), p_flushed.surface_y()), (150.0, 40.0));
-    assert!(p_flushed.over_surface(), "post-draw flush_pending must recompute over_surface against fresh layout");
-    let target = p_flushed.target().expect("post-draw flush_pending must hit shifted equip-grid");
-    assert_eq!(target.node(), &nid("equip-grid"));
-    assert_eq!((target.local_x(), target.local_y(), target.width(), target.height()), (30.0, 40.0, 100.0, 80.0));
+    assert_eq!(p_flushed.phase, PointerPhase::Move);
+    assert_eq!((p_flushed.surface_x.get(), p_flushed.surface_y.get()), (150.0, 40.0));
+    assert!(p_flushed.over_surface, "post-draw flush_pending must recompute over_surface against fresh layout");
+    let target = p_flushed.target.as_ref().expect("post-draw flush_pending must hit shifted equip-grid");
+    assert_eq!(target.node, "equip-grid");
+    assert_eq!((target.local_x.get(), target.local_y.get(), target.width.get(), target.height.get()), (30.0, 40.0, 100.0, 80.0));
 }
 
 #[test]
@@ -2221,10 +2210,10 @@ fn dnd_open_session_overlay_reports_over_surface_true_target_none_consistently()
         InputEvent::PointerUp { at: empty_3d_pt, button: PointerButton::Primary, modifiers: mods() },
     ]);
     host.frame(vec![InputEvent::PointerDown { at: (240.0, 20.0), button: PointerButton::Primary, modifiers: mods() }]);
-    let m_under = host.frame(vec![InputEvent::PointerMove { at: row_pt, modifiers: mods() }]);
+    let m_under = host.frame(vec![InputEvent::PointerMove { at: row_pt, buttons: 0, modifiers: mods()  }]);
     let p_under = decode_ptr(&m_under.outbound[0]);
-    assert!(p_under.over_surface());
-    assert_eq!(p_under.target().unwrap().node(), &nid("under-drop"));
+    assert!(p_under.over_surface);
+    assert_eq!(p_under.target.as_ref().unwrap().node, "under-drop");
 }
 
 #[test]
@@ -2282,13 +2271,13 @@ fn dnd_unpainted_absolute_sibling_and_text_under_painted_panel_passes_through_to
         button: PointerButton::Primary,
         modifiers: mods(),
     }]);
-    let mv = host.frame(vec![InputEvent::PointerMove { at: overlap_pt, modifiers: mods() }]);
+    let mv = host.frame(vec![InputEvent::PointerMove { at: overlap_pt, buttons: 0, modifiers: mods()  }]);
     assert_eq!(mv.outbound.len(), 1);
     let p_mv = decode_ptr(&mv.outbound[0]);
-    assert!(p_mv.over_surface());
-    let t_mv = p_mv.target().expect("unpainted sibling + text under painted panel must pass through to equip-grid");
-    assert_eq!(t_mv.node(), &nid("equip-grid"));
-    assert_eq!((t_mv.local_x(), t_mv.local_y()), (10.0, 6.0));
+    assert!(p_mv.over_surface);
+    let t_mv = p_mv.target.as_ref().expect("unpainted sibling + text under painted panel must pass through to equip-grid");
+    assert_eq!(t_mv.node, "equip-grid");
+    assert_eq!((t_mv.local_x.get(), t_mv.local_y.get()), (10.0, 6.0));
     complete(&mut host.state, &mv.outbound[0]);
 
     let up = host.frame(vec![InputEvent::PointerUp {
@@ -2298,8 +2287,8 @@ fn dnd_unpainted_absolute_sibling_and_text_under_painted_panel_passes_through_to
     }]);
     assert_eq!(up.outbound.len(), 1);
     let p_up = decode_ptr(&up.outbound[0]);
-    assert!(p_up.over_surface());
-    assert_eq!(p_up.target().expect("equip-grid on up").node(), &nid("equip-grid"));
+    assert!(p_up.over_surface);
+    assert_eq!(p_up.target.as_ref().expect("equip-grid on up").node, "equip-grid");
 
     // Clicking the unselectable Text child of Button("save") still hits Button("save") directly.
     let btn_pt = (110.0, 128.0);
@@ -2308,7 +2297,7 @@ fn dnd_unpainted_absolute_sibling_and_text_under_painted_panel_passes_through_to
         InputEvent::PointerUp { at: btn_pt, button: PointerButton::Primary, modifiers: mods() },
     ]);
     assert_eq!(click.outbound.len(), 1);
-    assert_eq!(click.outbound[0].command, CommandId::new("do_save"));
+    assert_eq!(click.outbound[0].command, "do_save");
 }
 
 #[test]
@@ -2346,6 +2335,6 @@ fn non_finite_pointer_over_open_modal_never_claims_surface_or_dismisses_scrim() 
         InputEvent::PointerUp { at: scrim_pt, button: PointerButton::Primary, modifiers: mods() },
     ]);
     assert_eq!(dismissed.outbound.len(), 1);
-    assert_eq!(dismissed.outbound[0].command, CommandId::new("dismiss"));
+    assert_eq!(dismissed.outbound[0].command, "dismiss");
 }
 

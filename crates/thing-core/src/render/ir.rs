@@ -329,6 +329,7 @@ pub enum RenderOp {
         cache_key: Option<u64>,
         fill: Option<FillPaint>,
         stroke: Option<StrokeStyle>,
+        stroke_paint: Option<FillPaint>,
         shadow: Option<IrIndex<DropShadow>>,
     },
     /// One line of text at `origin` (its top-left).
@@ -765,7 +766,7 @@ pub fn validate(ir: &RenderIr) -> Result<(), RenderIrError> {
                 }
                 check_fill(ir, fill)?;
             }
-            RenderOp::Path { origin, ops, cache_key: _, fill, stroke, shadow } => {
+            RenderOp::Path { origin, ops, cache_key: _, fill, stroke, stroke_paint, shadow } => {
                 if !origin.0.is_finite() || !origin.1.is_finite() {
                     return Err(RenderIrError::InvalidGeometry("Path origin must be finite"));
                 }
@@ -777,12 +778,18 @@ pub fn validate(ir: &RenderIr) -> Result<(), RenderIrError> {
                 if let Some(fill) = fill {
                     check_fill(ir, fill)?;
                 }
+                if let Some(sp) = stroke_paint {
+                    check_fill(ir, sp)?;
+                }
                 if let Some(stroke) = stroke {
                     if !stroke.width.is_finite() || stroke.width <= 0.0 {
                         return Err(RenderIrError::InvalidStroke("StrokeStyle width must be finite and positive"));
                     }
                     if !stroke.miter_limit.is_finite() || stroke.miter_limit < 1.0 {
                         return Err(RenderIrError::InvalidStroke("StrokeStyle miter_limit must be finite and >= 1.0"));
+                    }
+                    if stroke_paint.is_none() {
+                        return Err(RenderIrError::InvalidStroke("Path stroke requires stroke_paint"));
                     }
                     if path_ops.iter().any(PathOp::is_pre_expanded) {
                         return Err(RenderIrError::DoubleStroke);

@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use thing_contract::{ButtonNode, ImageFit, ImageNode, NodeId, SelectNode, SliderNode, TextInputNode, ToggleNode};
+use thing_contract::{ButtonNode, Channel, ImageFit, ImageNode, SelectNode, SliderNode, TextInputNode, ToggleNode};
 
 use super::Painter;
 use super::ir::{CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, RenderOp, TextRunRef};
@@ -32,18 +32,18 @@ fn fitted(fit: &ImageFit, rect: Rect, (w, h): (f32, f32)) -> (Rect, bool) {
 
 impl<'a> Painter<'a> {
     /// What the site shows: its draft over its bound value, the one read every control makes.
-    fn shown(&self, id: &NodeId, field: Field) -> Option<Cow<'a, Bound>> {
+    fn shown(&self, id: &str, field: Field) -> Option<Cow<'a, Bound>> {
         current(self.tree, self.input.session.drafts, id, field)
     }
 
-    fn flag(&self, id: &NodeId, field: Field) -> Option<bool> {
+    fn flag(&self, id: &str, field: Field) -> Option<bool> {
         match self.shown(id, field).as_deref() {
             Some(Bound::Bool(b)) => Some(*b),
             _ => None,
         }
     }
 
-    fn shown_text(&self, id: &NodeId, field: Field) -> Option<String> {
+    fn shown_text(&self, id: &str, field: Field) -> Option<String> {
         match self.shown(id, field).as_deref() {
             Some(Bound::Text(t)) => Some(t.clone()),
             _ => None,
@@ -69,7 +69,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn stroke_with_radii(&mut self, id: &NodeId, rect: Rect, radii: CornerRadii) {
+    fn stroke_with_radii(&mut self, id: &str, rect: Rect, radii: CornerRadii) {
         let color = self.named(id, "thing.control.border");
         self.out.ir.push_op(RenderOp::StrokeRect {
             rect,
@@ -80,11 +80,11 @@ impl<'a> Painter<'a> {
         });
     }
 
-    fn stroke(&mut self, id: &NodeId, rect: Rect) {
+    fn stroke(&mut self, id: &str, rect: Rect) {
         self.stroke_with_radii(id, rect, CornerRadii::ZERO);
     }
 
-    fn fill_with_radii(&mut self, id: &NodeId, rect: Rect, token: &str, radii: CornerRadii) {
+    fn fill_with_radii(&mut self, id: &str, rect: Rect, token: &str, radii: CornerRadii) {
         let color = self.named(id, token);
         self.out.ir.push_op(RenderOp::FillRect {
             rect,
@@ -94,7 +94,7 @@ impl<'a> Painter<'a> {
         });
     }
 
-    fn fill(&mut self, id: &NodeId, rect: Rect, token: &str) {
+    fn fill(&mut self, id: &str, rect: Rect, token: &str) {
         self.fill_with_radii(id, rect, token, CornerRadii::ZERO);
     }
 
@@ -102,7 +102,7 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text(
         &mut self,
-        id: &NodeId,
+        id: &String,
         content: &str,
         token: &str,
         wrap: bool,
@@ -152,7 +152,7 @@ impl<'a> Painter<'a> {
     }
 
     /// What stands where a leaf's content could not be drawn: a fill and an error stroke.
-    pub(super) fn placeholder(&mut self, id: &NodeId, rect: Rect) {
+    pub(super) fn placeholder(&mut self, id: &str, rect: Rect) {
         self.fill(id, rect, "thing.placeholder");
         let color = self.named(id, "thing.error");
         self.out.ir.push_op(RenderOp::StrokeRect {
@@ -174,14 +174,17 @@ impl<'a> Painter<'a> {
             let accent = self.named(id, "thing.control.accent");
             let fill = self.input.theme.color("thing.control.active").unwrap_or_else(|| {
                 let base = self.named(id, "thing.control.fill");
-                let w = (22u32 * u32::from(accent.a) + 127) / 255;
+                let w = (22u32 * u32::from(accent.a.get()) + 127) / 255;
                 let inv = 100 - w;
-                let blend = |f: u8, a: u8| ((u32::from(f) * inv + u32::from(a) * w + 50) / 100) as u8;
+                let blend = |f: Channel, a: Channel| {
+                    Channel::try_new(((u32::from(f.get()) * inv + u32::from(a.get()) * w + 50) / 100) as u8)
+                        .expect("blended channel fits 0..=255")
+                };
                 thing_contract::Rgba {
                     r: blend(base.r, accent.r),
                     g: blend(base.g, accent.g),
                     b: blend(base.b, accent.b),
-                    a: base.a.max(accent.a),
+                    a: Channel::try_new(base.a.get().max(accent.a.get())).expect("max channel"),
                 }
             });
             self.out.ir.push_op(RenderOp::FillRect {
@@ -217,9 +220,11 @@ impl<'a> Painter<'a> {
         let id = &n.common.id;
         let thickness = rect.h / 4.0;
         self.fill(id, Rect { x: rect.x, y: rect.y + (rect.h - thickness) / 2.0, w: rect.w, h: thickness }, "thing.control.border");
-        let fraction = if n.min.is_finite() && n.max.is_finite() && n.min < n.max {
+        let min = n.min.get();
+        let max = n.max.get();
+        let fraction = if min.is_finite() && max.is_finite() && min < max {
             match self.shown(id, Field::Value).as_deref() {
-                Some(Bound::Number(v)) if v.is_finite() => ((v - n.min) / (n.max - n.min)).clamp(0.0, 1.0),
+                Some(Bound::Number(v)) if v.is_finite() => ((v - min) / (max - min)).clamp(0.0, 1.0),
                 _ => 0.0,
             }
         } else {

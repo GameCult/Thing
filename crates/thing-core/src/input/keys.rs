@@ -2,7 +2,7 @@
 //! confirmation gating, session chooser, modal Escape dismissal, Tab traversal, TextInput editing,
 //! surface-level keyboard shortcuts, focused control activation, Slider stepping, and key scrolling.
 
-use thing_contract::{CharKey, FunctionKey, InputValue, Node, NodeId, NumberValue, ShortcutKey};
+use thing_contract::{CharKey, FunctionKey, FunctionKeyNumber, InputValue, Node, NumberValue, ShortcutKey, ShortcutKeyChar};
 
 use super::chooser;
 use super::drafts::current;
@@ -13,7 +13,7 @@ use super::hit;
 use super::pointer::{Owners, ScrollMove, Seen, line_px, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
-use crate::command::{Activation, ActivationKind};
+use crate::command::{Activation, ActivationKind, fin};
 use crate::diagnostic::Diagnostic;
 use crate::resolve::canonical_shortcut_key;
 use crate::time::Timestamp;
@@ -21,7 +21,7 @@ use crate::time::Timestamp;
 fn to_shortcut_key(key: Key) -> Option<ShortcutKey> {
     match key {
         Key::Char(' ') => Some(ShortcutKey::Space),
-        Key::Char(c) => CharKey::from_char(c.to_ascii_lowercase()).ok().map(ShortcutKey::Char),
+        Key::Char(c) => CharKey::try_new(c.to_ascii_lowercase().to_string()).ok().map(|ch| ShortcutKey::Char(ShortcutKeyChar { ch })),
         Key::Enter => Some(ShortcutKey::Enter),
         Key::Tab => Some(ShortcutKey::Tab),
         Key::Backspace => Some(ShortcutKey::Backspace),
@@ -36,7 +36,7 @@ fn to_shortcut_key(key: Key) -> Option<ShortcutKey> {
         Key::PageUp => Some(ShortcutKey::PageUp),
         Key::PageDown => Some(ShortcutKey::PageDown),
         Key::Insert => Some(ShortcutKey::Insert),
-        Key::F(n) => FunctionKey::from_number(i32::from(n)).ok().map(ShortcutKey::F),
+        Key::F(n) => FunctionKeyNumber::try_new(i32::from(n)).ok().map(|number| ShortcutKey::F(FunctionKey { number })),
     }
 }
 
@@ -74,7 +74,7 @@ fn try_shortcut(
 #[allow(clippy::too_many_arguments)]
 fn try_control_key(
     node: &Node,
-    focused: &NodeId,
+    focused: &str,
     session: &mut Option<SessionOverlay>,
     key: Key,
     modifiers: Modifiers,
@@ -89,14 +89,14 @@ fn try_control_key(
             if repeat {
                 return Some(Vec::new());
             }
-            let act = Activation { node: focused.clone(), kind: ActivationKind::Press };
+            let act = Activation { node: focused.to_string(), kind: ActivationKind::Press };
             Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
         }
         Node::Toggle(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
             if repeat {
                 return Some(Vec::new());
             }
-            let act = toggle_activation(seen.tree, owners.drafts, focused.clone());
+            let act = toggle_activation(seen.tree, owners.drafts, focused.to_string());
             Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
         }
         Node::Slider(slider)
@@ -109,28 +109,31 @@ fn try_control_key(
             if repeat {
                 return Some(Vec::new());
             }
-            let step = if slider.step.is_finite() && slider.step > 0.0 {
-                slider.step
+            let min = slider.min.get();
+            let max = slider.max.get();
+            let raw_step = slider.step.get();
+            let step = if raw_step > 0.0 {
+                raw_step
             } else {
-                (slider.max - slider.min) / 100.0
+                (max - min) / 100.0
             };
             let base = match current(seen.tree, Some(owners.drafts), focused, Field::Value).as_deref() {
                 Some(Bound::Number(v)) if v.is_finite() => *v,
-                _ => slider.min,
+                _ => min,
             };
             let raw = match key {
                 Key::Left | Key::Down => base - step,
                 Key::Right | Key::Up => base + step,
                 Key::PageDown => base - 10.0 * step,
                 Key::PageUp => base + 10.0 * step,
-                Key::Home => slider.min,
-                Key::End => slider.max,
+                Key::Home => min,
+                Key::End => max,
                 _ => unreachable!(),
             };
             let Some(value) = snap_slider(slider, raw) else {
                 return Some(Vec::new());
             };
-            let act = Activation { node: focused.clone(), kind: ActivationKind::Change(InputValue::Number(NumberValue { value })) };
+            let act = Activation { node: focused.to_string(), kind: ActivationKind::Change(InputValue::Number(NumberValue { value: fin(value) })) };
             Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
         }
         Node::Select(_)
@@ -142,7 +145,7 @@ fn try_control_key(
             if repeat {
                 return Some(Vec::new());
             }
-            Some(chooser::open(session, focused.clone(), seen, owners))
+            Some(chooser::open(session, focused.to_string(), seen, owners))
         }
         _ => None,
     }
@@ -304,7 +307,7 @@ fn text_input_key(
     modifiers: Modifiers,
     repeat: bool,
     multiline: bool,
-    focused: &NodeId,
+    focused: &str,
     seen: &Seen<'_>,
     owners: &mut Owners<'_>,
     now: Timestamp,
@@ -322,7 +325,7 @@ fn text_input_key(
             return Some(Vec::new());
         }
         edit::break_run(seen.tree, owners.drafts, focused);
-        let act = Activation { node: focused.clone(), kind: ActivationKind::Submit };
+        let act = Activation { node: focused.to_string(), kind: ActivationKind::Submit };
         return Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger));
     }
     if multiline && key == Key::Enter && !has_cmd_mod {
@@ -401,11 +404,11 @@ fn text_input_key(
     Some(Vec::new())
 }
 
-fn scroll_focused(key: Key, floor: usize, focused: &NodeId, seen: &Seen<'_>, owners: &mut Owners<'_>) -> Vec<Diagnostic> {
+fn scroll_focused(key: Key, floor: usize, focused: &str, seen: &Seen<'_>, owners: &mut Owners<'_>) -> Vec<Diagnostic> {
     let Some((axis, mv)) = scroll_move(key, line_px(seen)) else {
         return Vec::new();
     };
-    if let Some(pos) = seen.laid.nodes[floor..].iter().position(|n| &n.id == focused) {
+    if let Some(pos) = seen.laid.nodes[floor..].iter().position(|n| n.id == focused) {
         scroll_along(floor + pos, axis, mv, seen.laid, owners.scroll);
     }
     Vec::new()

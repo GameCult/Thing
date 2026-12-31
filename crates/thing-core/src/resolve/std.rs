@@ -16,14 +16,39 @@ pub(super) fn lookup(name: &str, version: Version) -> Option<CompositionDocument
 }
 
 fn segment(name: &str) -> Segment {
-    Segment::new(name).expect("a std name is a segment")
+    Segment::try_new(name).expect("a std name is a segment")
+}
+
+fn fin(value: f64) -> FiniteF64 {
+    FiniteF64::try_new(value).expect("finite")
+}
+
+fn non_neg(value: f64) -> NonNegF64 {
+    NonNegF64::try_new(value).expect("non-negative")
+}
+
+fn val_f64(value: f64) -> ValFiniteF64 {
+    ValFiniteF64::Const(ValFiniteF64Const { value: fin(value) })
+}
+
+fn px(value: f64) -> DimensionVal {
+    DimensionVal::Px(DimensionValPx { value: val_f64(value) })
 }
 
 fn common(id: &str) -> NodeCommon {
-    NodeCommon { id: NodeId::new(id), visible: BoolSource::Literal(BoolLiteral { value: true }), a11y_label: None, hit_mode: thing_contract::HitMode::Auto }
+    NodeCommon {
+        id: id.into(),
+        visible: ValBool::Const(ValBoolConst { value: true }),
+        opacity: ValOpacity::Const(ValOpacityConst { value: Opacity::try_new(1.0).expect("1.0") }),
+        a11y_label: None,
+        tooltip: None,
+        hit_mode: HitMode::Auto,
+        cursor: CursorIcon::Default,
+        states: None,
+    }
 }
 
-fn text(id: &str, content: TextSource, style_token: &str) -> Node {
+fn text(id: &str, content: ValString, style_token: &str) -> Node {
     Node::Text(TextNode {
         common: common(id),
         content,
@@ -42,42 +67,47 @@ fn param(name: &str) -> ParamName {
 }
 
 fn column(id: &str, children: Vec<Node>) -> Node {
-    let zero = || Dimension::Px(Scalar { value: 0.0 });
-    let auto = || Dimension::Auto;
+    let zero = || px(0.0);
+    let auto = || DimensionVal::Auto;
     let size = |width, height| Size2 { width, height };
-    let edges = |all: Dimension| Edges { top: all.clone(), right: all.clone(), bottom: all.clone(), left: all };
+    let edges = |all: DimensionVal| Edges { top: all.clone(), right: all.clone(), bottom: all.clone(), left: all };
     let style = BoxStyle {
         display: Display::Flex,
         direction: Direction::Column,
-        wrap: Wrap::NoWrap,
-        gap: size(zero(), Dimension::Px(Scalar { value: 4.0 })),
+        wrap: FlexWrap::NoWrap,
+        gap: size(zero(), px(4.0)),
         padding: edges(zero()),
         margin: edges(zero()),
-        size: size(auto(), Dimension::Content),
+        size: size(auto(), DimensionVal::Content),
         min_size: size(zero(), zero()),
         max_size: size(auto(), auto()),
         position: Position::Relative,
-        inset: edges(auto()),
+        inset: InsetVal { top: None, right: None, bottom: None, left: None },
         overflow: Overflow::Visible,
         align_items: ItemAlign::Stretch,
         align_self: ItemAlign::Auto,
         align_content: ContentAlign::Start,
         justify_content: ContentAlign::Start,
-        grow: 0.0,
-        shrink: 1.0,
-        basis: Dimension::Auto,
+        grow: non_neg(0.0),
+        shrink: non_neg(1.0),
+        basis: DimensionVal::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
         grid_auto_flow: GridAutoFlow::Row,
-        grid_auto_rows: Dimension::Auto,
-        grid_auto_fill_min: Dimension::Auto,
-        grid_column_span: Count::new(0).expect("0 >= 0"),
-        grid_row_span: Count::new(0).expect("0 >= 0"),
+        grid_auto_rows: DimensionVal::Auto,
+        grid_auto_fill_min: DimensionVal::Auto,
+        grid_column_span: Count::try_new(0).expect("0 >= 0"),
+        grid_row_span: Count::try_new(0).expect("0 >= 0"),
     };
     let paint = Paint {
         background: None,
         border: None,
-        radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
+        radii: CornerRadii {
+            tl: val_f64(0.0),
+            tr: val_f64(0.0),
+            br: val_f64(0.0),
+            bl: val_f64(0.0),
+        },
         shadow: None,
     };
     Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
@@ -87,22 +117,22 @@ fn composition(name: &str, params: &[(&str, ParamKind)], body: Node) -> Composit
     CompositionDocument {
         publisher: PUBLISHER.into(),
         name: segment(name),
-        version: Version::new(1).expect("version 1"),
-        params: params.iter().map(|(name, kind)| ParamDecl { name: (*name).into(), kind: kind.clone() }).collect(),
+        version: Version::try_new(1).expect("version 1"),
+        params: params.iter().map(|(name, kind)| ParamDecl { name: (*name).into(), kind: *kind }).collect(),
         body,
     }
 }
 
 /// A label over a bound value.
 fn stat() -> CompositionDocument {
-    let label = text("stat-label", TextSource::Param(param("label")), "body");
-    let value = text("stat-value", TextSource::Param(param("value")), "title");
+    let label = text("stat-label", ValString::Param(param("label")), "body");
+    let value = text("stat-value", ValString::Param(param("value")), "title");
     composition("stat", &[("label", ParamKind::Text), ("value", ParamKind::Bind)], column("stat-root", vec![label, value]))
 }
 
 /// A title over the nodes passed for `body`.
 fn card() -> CompositionDocument {
-    let title = text("card-title", TextSource::Param(param("title")), "title");
+    let title = text("card-title", ValString::Param(param("title")), "title");
     let slot = Node::Slot(SlotNode { param: param("body") });
     composition("card", &[("title", ParamKind::Text), ("body", ParamKind::Slot)], column("card-root", vec![title, slot]))
 }

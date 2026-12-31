@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use thing_contract::{BoolValue, CapturedInput, ChoiceValue, CommandDecl, InputKind, InputValue, Node, NodeId, NumberValue, TextValue};
+use thing_contract::{BoolValue, CapturedInput, ChoiceValue, CommandDecl, FiniteF64, InputKind, InputValue, Node, NumberValue, TextValue};
 
 use crate::bind::{Bound, BoundTree, Field};
 use crate::input::Drafts;
@@ -13,14 +13,14 @@ use crate::input::Drafts;
 /// (laid id and the value the table held), which a completed result clears if still held.
 pub(super) struct Captured {
     pub inputs: Vec<CapturedInput>,
-    pub held: Vec<(NodeId, InputValue)>,
+    pub held: Vec<(String, InputValue)>,
 }
 
 /// The laid id of `declared` as seen from a node whose enclosing instance prefixes are `scope`
 /// (innermost first): the most specific one the tree holds.
-pub(super) fn laid_id(index: &HashMap<&NodeId, &Node>, scope: &[String], declared: &NodeId) -> Option<NodeId> {
+pub(super) fn laid_id(index: &HashMap<&String, &Node>, scope: &[String], declared: &str) -> Option<String> {
     (0..=scope.len())
-        .map(|start| NodeId::new(format!("{}{}", scope[start..].concat(), declared.as_str())))
+        .map(|start| format!("{}{}", scope[start..].concat(), declared))
         .find(|candidate| index.contains_key(candidate))
 }
 
@@ -29,7 +29,7 @@ fn number(text: &str) -> Option<f64> {
 }
 
 /// The value one input sends: its draft when it has one of the right kind, else what it is bound to.
-fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &NodeId, node: &Node) -> Option<InputValue> {
+fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &str, node: &Node) -> Option<InputValue> {
     let draft = drafts.get(surface, laid);
     let bound = |field| tree.value(laid, field);
     match node {
@@ -39,8 +39,8 @@ fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &NodeId, node: 
             _ => None,
         },
         Node::Slider(_) => match (draft, bound(Field::Value)) {
-            (Some(InputValue::Number(held)), _) => Some(InputValue::Number(held.clone())),
-            (_, Some(Bound::Number(at))) => Some(InputValue::Number(NumberValue { value: *at })),
+            (Some(InputValue::Number(held)), _) => Some(InputValue::Number(*held)),
+            (_, Some(Bound::Number(at))) => FiniteF64::try_new(*at).ok().map(|value| InputValue::Number(NumberValue { value })),
             _ => None,
         },
         Node::Select(_) => match (draft, bound(Field::Selected)) {
@@ -62,10 +62,10 @@ fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &NodeId, node: 
                 InputKind::Number => {
                     let typed = match draft {
                         Some(InputValue::Text(held)) => number(&held.value),
-                        Some(InputValue::Number(held)) => Some(held.value).filter(|value| value.is_finite()),
+                        Some(InputValue::Number(held)) => Some(held.value.get()).filter(|value| value.is_finite()),
                         _ => initial.and_then(number),
                     };
-                    typed.map(|value| InputValue::Number(NumberValue { value }))
+                    typed.and_then(|value| FiniteF64::try_new(value).ok()).map(|value| InputValue::Number(NumberValue { value }))
                 }
             }
         }
@@ -75,7 +75,7 @@ fn value(tree: &BoundTree, drafts: &Drafts, surface: &str, laid: &NodeId, node: 
 
 /// The captures of `decl`, in declared order, resolved from the scope of the activating node. The
 /// error is the declared id of the first capture with no value to send.
-pub(super) fn capture(tree: &BoundTree, drafts: &Drafts, surface: &str, scope: &[String], decl: &CommandDecl) -> Result<Captured, NodeId> {
+pub(super) fn capture(tree: &BoundTree, drafts: &Drafts, surface: &str, scope: &[String], decl: &CommandDecl) -> Result<Captured, String> {
     let index = tree.index();
     let mut captured = Captured { inputs: Vec::new(), held: Vec::new() };
     for declared in &decl.captures {
@@ -93,13 +93,16 @@ pub(super) fn capture(tree: &BoundTree, drafts: &Drafts, surface: &str, scope: &
 /// The value a change input takes, or why it takes none. A slider is a range input: a value that is
 /// not finite is refused, and a finite one outside its range is clamped to it. A select takes only an
 /// option it declares (bound options included, as bound for this node).
-pub(super) fn change(tree: &BoundTree, laid: &NodeId, node: &Node, value: &InputValue) -> Result<InputValue, &'static str> {
+pub(super) fn change(tree: &BoundTree, laid: &str, node: &Node, value: &InputValue) -> Result<InputValue, &'static str> {
     match (node, value) {
         (Node::Slider(slider), InputValue::Number(at)) => {
-            if !at.value.is_finite() {
+            let v = at.value.get();
+            if !v.is_finite() {
                 return Err("the slider value is not a finite number");
             }
-            Ok(InputValue::Number(NumberValue { value: at.value.max(slider.min).min(slider.max) }))
+            let clamped = v.max(slider.min.get()).min(slider.max.get());
+            let fin = FiniteF64::try_new(clamped).map_err(|_| "the slider value is not a finite number")?;
+            Ok(InputValue::Number(NumberValue { value: fin }))
         }
         (Node::Select(_), InputValue::Choice(chosen)) => match tree.value(laid, Field::Options) {
             Some(Bound::Options(options)) if options.iter().any(|option| option.value == chosen.value) => Ok(value.clone()),

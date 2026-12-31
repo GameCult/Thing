@@ -7,21 +7,21 @@ pub mod state;
 pub use ledger::Ledger;
 pub use state::StateValue;
 
-use thing_contract::{AssetCatalog, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId, SurfaceDocument};
+use thing_contract::{AssetCatalog, CommandResult, CompositionDocument, SurfaceDocument};
 
 /// One record: the provider that holds it, its schema and its key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
-    pub provider: ProviderId,
-    pub schema: SchemaId,
-    pub key: RecordKey,
+    pub provider: String,
+    pub schema: String,
+    pub key: String,
 }
 
 /// Every record of one provider and schema whose key starts with `key_prefix`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Prefix {
-    pub provider: ProviderId,
-    pub schema: SchemaId,
+    pub provider: String,
+    pub schema: String,
     pub key_prefix: String,
 }
 
@@ -35,7 +35,7 @@ impl Prefix {
     pub fn matches(&self, address: &Address) -> bool {
         self.provider == address.provider
             && self.schema == address.schema
-            && address.key.as_str().starts_with(&self.key_prefix)
+            && address.key.starts_with(&self.key_prefix)
     }
 }
 
@@ -61,7 +61,7 @@ pub enum Record {
     Composition(CompositionDocument),
     Result(CommandResult),
     Catalog(AssetCatalog),
-    State { schema: SchemaId, value: StateValue },
+    State { schema: String, value: StateValue },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +75,7 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub address: Address,
-    pub kind: SchemaId,
+    pub kind: String,
     pub detail: String,
 }
 
@@ -124,11 +124,11 @@ mod tests {
     use super::*;
 
     fn address(provider: &str, schema: &str, key: &str) -> Address {
-        Address { provider: ProviderId::new(provider), schema: SchemaId::new(schema), key: RecordKey::new(key) }
+        Address { provider: provider.into(), schema: schema.into(), key: key.into() }
     }
 
     fn prefix(provider: &str, schema: &str, key_prefix: &str) -> Prefix {
-        Prefix { provider: ProviderId::new(provider), schema: SchemaId::new(schema), key_prefix: key_prefix.into() }
+        Prefix { provider: provider.into(), schema: schema.into(), key_prefix: key_prefix.into() }
     }
 
     #[test]

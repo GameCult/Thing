@@ -54,8 +54,8 @@ fn inside(rect: Rect) -> (f32, f32) {
     (rect.x + 0.5, rect.y + 0.5)
 }
 
-fn row_id(item: &str, node: &str) -> NodeId {
-    NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
+fn row_id(item: &str, node: &str) -> String {
+    format!("{}{node}", Instance::scope_prefix("rows", item, false))
 }
 
 struct Placement(Vec<Placed>);
@@ -92,7 +92,7 @@ impl Host {
     fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        core.show(document.provider_id.clone(), document.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
@@ -126,15 +126,14 @@ fn feed(n: usize) -> MemState {
     let mut state = MemState::new();
     for i in 0..n {
         let id = format!("item-{i:04}");
-        state.put_state(&ProviderId::new(FEED), &id, &Item { id: id.clone(), title: id.clone() });
+        state.put_state(FEED, &id, &Item { id: id.clone(), title: id.clone() });
     }
     state
 }
 
 fn complete_latest(host: &mut Host, invocation: &CommandInvocation) {
-    let provider = ProviderId::new(PROVIDER);
     let result = CommandResult::completed(invocation, seq(1), None, false, None);
-    host.state.put(&provider, &result);
+    host.state.put(PROVIDER, &result);
     host.frame(vec![]);
 }
 
@@ -174,11 +173,11 @@ fn traversal_order_f04_and_disabled_vs_busy() {
     // Disabled Button is skipped; busy Button is not skipped; newly disabled focused Button stays until next Tab.
     let mut b_disabled = button("b", "go", 160.0, 48.0);
     if let Node::Button(btn) = &mut b_disabled {
-        btn.enabled = BoolSource::Bound(Bind {
+        btn.enabled = ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new("flag"),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: "flag".into(),
             }),
             member: path(&["Enabled"]),
             format: None,
@@ -189,9 +188,9 @@ fn traversal_order_f04_and_disabled_vs_busy() {
         vec![decl("go", &[])],
     );
     let addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-        key: RecordKey::new("flag"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "flag".into(),
     };
     let put_enabled = |state: &mut MemState, enabled: bool| {
         state.put_value(addr.clone(), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]));
@@ -253,11 +252,11 @@ fn modal_trap_f05_opener_restore_and_escape() {
     // Modal opening from a focused background button saves opener, traps focus, and closing returns to opener.
     let mut modal_open = overlay("modal", true, vec![column("dialog", Some((160.0, 96.0)), Overflow::Visible, vec![button("confirm", "confirm", 160.0, 48.0)])]);
     if let Node::Overlay(o) = &mut modal_open {
-        o.common.visible = BoolSource::Bound(Bind {
+        o.common.visible = ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.modal.v1"),
-                key: RecordKey::new("open"),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.modal.v1".into(),
+                key: "open".into(),
             }),
             member: path(&["Open"]),
             format: None,
@@ -268,9 +267,9 @@ fn modal_trap_f05_opener_restore_and_escape() {
         vec![decl("behind", &[]), decl("other", &[]), decl("confirm", &[]), decl("dismiss", &[])],
     );
     let addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.modal.v1"),
-        key: RecordKey::new("open"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.modal.v1".into(),
+        key: "open".into(),
     };
     let set_open = |state: &mut MemState, open: bool| {
         state.put_value(addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(open))]));
@@ -315,8 +314,8 @@ fn modal_trap_f05_opener_restore_and_escape() {
     let modal_rows = Node::Repeat(RepeatNode {
         common: common("rows"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(FEED)),
-            schema: SchemaId::new("gamecult.thing.test.item.v1"),
+            provider: Some(FEED.into()),
+            schema: "gamecult.thing3.test.item.v1".into(),
             key_prefix: "item-".into(),
         }),
         key_member: path(&["Id"]),
@@ -357,7 +356,7 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
     host.frame(vec![key(Key::Tab)]);
     host.frame(vec![key(Key::Tab)]);
     // Reorder by inserting item-0000a before item-0001, and republish: focus keeps item-0001.
-    host.state.put_state(&ProviderId::new(FEED), "item-0000a", &Item { id: "item-0000a".into(), title: "item-0000a".into() });
+    host.state.put_state(FEED, "item-0000a", &Item { id: "item-0000a".into(), title: "item-0000a".into() });
     host.state.put(&doc.provider_id, &doc);
     assert_eq!(focus_rings(&host.frame(vec![])).len(), 1);
     // Activating Enter fires on item-0001.
@@ -367,9 +366,9 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
 
     // Remove item-0001: fallback must move to nearest preceding focusable (item-0000a).
     host.state.delete(&Address {
-        provider: ProviderId::new(FEED),
-        schema: SchemaId::new("gamecult.thing.test.item.v1"),
-        key: RecordKey::new("item-0001"),
+        provider: FEED.into(),
+        schema: "gamecult.thing3.test.item.v1".into(),
+        key: "item-0001".into(),
     });
     host.frame(vec![]);
     let after_del_1 = host.frame(vec![key(Key::Enter)]);
@@ -380,14 +379,14 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
     // fallback must move to nearest preceding surviving stop (item-0000), not forward to item-0003.
     host.frame(vec![key(Key::Tab)]);
     host.state.delete(&Address {
-        provider: ProviderId::new(FEED),
-        schema: SchemaId::new("gamecult.thing.test.item.v1"),
-        key: RecordKey::new("item-0000a"),
+        provider: FEED.into(),
+        schema: "gamecult.thing3.test.item.v1".into(),
+        key: "item-0000a".into(),
     });
     host.state.delete(&Address {
-        provider: ProviderId::new(FEED),
-        schema: SchemaId::new("gamecult.thing.test.item.v1"),
-        key: RecordKey::new("item-0002"),
+        provider: FEED.into(),
+        schema: "gamecult.thing3.test.item.v1".into(),
+        key: "item-0002".into(),
     });
     host.frame(vec![]);
     let after_del_2 = host.frame(vec![key(Key::Enter)]);
@@ -396,9 +395,9 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
 
     // Remove item-0000 (first in order, pos == 0): fallback must move to next (item-0003).
     host.state.delete(&Address {
-        provider: ProviderId::new(FEED),
-        schema: SchemaId::new("gamecult.thing.test.item.v1"),
-        key: RecordKey::new("item-0000"),
+        provider: FEED.into(),
+        schema: "gamecult.thing3.test.item.v1".into(),
+        key: "item-0000".into(),
     });
     host.frame(vec![]);
     let after_del_0 = host.frame(vec![key(Key::Enter)]);
@@ -412,7 +411,7 @@ fn focus_survives_republish_and_repeat_reorder_and_falls_back_on_removal() {
     sw_state.put(&second.provider_id, &second);
     let mut sw_host = Host::new(sw_state, &first, MODES[0]);
     assert_eq!(focus_rings(&sw_host.frame(vec![key(Key::Tab)])).len(), 1);
-    sw_host.core.show(second.provider_id.clone(), RecordKey::new(second.record_key()));
+    sw_host.core.show(second.provider_id.clone(), second.record_key());
     let switched = sw_host.frame(vec![]);
     assert_eq!(focus_rings(&switched), vec![]);
 }
@@ -422,8 +421,8 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     // Button: Enter and Space activate once; repeat activates nothing; Key+Text Space activates once; busy is silent.
     let mut doc = controls_surface();
     let confirm_decl = CommandDecl {
-        id: CommandId::new("ask"),
-        payload_schema: SchemaId::new("gamecult.thing.test.ask.v1"),
+        id: "ask".into(),
+        payload_schema: "gamecult.thing3.test.ask.v1".into(),
         captures: vec![],
         confirm: Some("sure?".into()),
     };
@@ -513,7 +512,7 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
 
     let expect_num = |out: &FrameOutput, val: f64| {
         assert_eq!(out.outbound.len(), 1);
-        assert_eq!(out.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: val }));
+        assert_eq!(out.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: fin(val) }));
     };
 
     // Right: 20 -> 25
@@ -552,14 +551,14 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
 
     let nan_slider = Node::Slider(SliderNode {
         common: common("level"),
-        min: 20.0,
-        max: 120.0,
-        step: 5.0,
-        value: NumberSource::Bound(Bind {
+        min: fin(20.0),
+        max: fin(120.0),
+        step: non_neg(5.0),
+        value: ValFiniteF64::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.nan.v1"),
-                key: RecordKey::new("nan"),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.nan.v1".into(),
+                key: "nan".into(),
             }),
             member: path(&["V"]),
             format: None,
@@ -570,9 +569,9 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
     let mut nan_state = MemState::new();
     nan_state.put_value(
         Address {
-            provider: ProviderId::new(PROVIDER),
-            schema: SchemaId::new("gamecult.thing.test.nan.v1"),
-            key: RecordKey::new("nan"),
+            provider: PROVIDER.into(),
+            schema: "gamecult.thing3.test.nan.v1".into(),
+            key: "nan".into(),
         },
         StateValue::Record(vec![("V".into(), StateValue::Float(f64::NAN))]),
     );
@@ -628,8 +627,8 @@ fn key_scroll_and_reveal_in_pixels() {
     let mut hpane = column("hpane", Some((160.0, 80.0)), Overflow::Scroll, vec![fixed("wide", 400.0, 40.0)]);
     if let Node::Box(b) = &mut hpane {
         b.paint.border = Some(Border {
-            fill: solid(ColorRef::Rgba(Rgba { r: 74, g: 74, b: 96, a: 255 })),
-            width: 4.0,
+            fill: solid(ColorVal::Rgba(rgba_u8(74, 74, 96, 255))),
+            width: val_f64(4.0),
         });
     }
     let hdoc = surface(column("root", None, Overflow::Visible, vec![hpane]), vec![]);
@@ -679,12 +678,12 @@ fn key_scroll_and_reveal_in_pixels() {
     assert!(rect_approx(n_ring, expected), "expected deep ring {:?}, got {:?}", expected, n_ring);
 
     // 1d. PageDown scrolls by clip.h (100), not clip.w (400).
-    let marker_color = Rgba { r: 1, g: 2, b: 3, a: 255 };
+    let marker_color = rgba_u8(1, 2, 3, 255);
     let marker = Node::Box(BoxNode {
         common: common("marker"),
         style: BoxStyle { size: size2(px(100.0), px(100.0)), ..style() },
         paint: Paint {
-            background: Some(solid(ColorRef::Rgba(marker_color.clone()))),
+            background: Some(solid(ColorVal::Rgba(marker_color.clone()))),
             border: None,
             radii: radii(0.0),
             shadow: None,
@@ -820,12 +819,12 @@ fn focus_visible_pointer_tab_and_window_focus() {
     assert!(stray_up.outbound.is_empty());
 }
 
-fn bound_flag(key: &str, field: &str) -> BoolSource {
-    BoolSource::Bound(Bind {
+fn bound_flag(key: &str, field: &str) -> ValBool {
+    ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.flags.v1"),
-            key: RecordKey::new(key),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flags.v1".into(),
+            key: key.into(),
         }),
         member: path(&[field]),
         format: None,
@@ -873,9 +872,9 @@ fn nested_modal_trap_preserves_outer_opener_and_restores_across_dismissals() {
         vec![decl("go", &[]), decl("dismiss", &[])],
     );
     let addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flags.v1"),
-        key: RecordKey::new("nested"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flags.v1".into(),
+        key: "nested".into(),
     };
     let set_flags_vis = |state: &mut MemState, m1_open: bool, m2_open: bool, main_vis: bool, m1a_vis: bool, m1b_vis: bool| {
         state.put_value(
@@ -985,7 +984,7 @@ fn nested_modal_trap_preserves_outer_opener_and_restores_across_dismissals() {
     idle_host.frame(vec![key(Key::Tab)]); // main_btn focused
     set_flags(&mut idle_host.state, true, false, true, true);
     idle_host.frame(vec![]); // M1 open with main_btn saved on trap stack
-    idle_host.core.show(alt.provider_id.clone(), RecordKey::new(alt.record_key()));
+    idle_host.core.show(alt.provider_id.clone(), alt.record_key());
     assert_eq!(focus_rings(&idle_host.frame(vec![])), vec![]);
 }
 
@@ -1006,9 +1005,9 @@ fn disabled_then_removed_fallback_moves_to_nearest_stop() {
         vec![decl("go", &[])],
     );
     let addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flags.v1"),
-        key: RecordKey::new("disp"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flags.v1".into(),
+        key: "disp".into(),
     };
     let set_disp = |state: &mut MemState, a_en: bool, a_vis: bool, b_en: bool, b_vis: bool| {
         state.put_value(

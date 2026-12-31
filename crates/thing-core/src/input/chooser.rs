@@ -1,7 +1,7 @@
 //! Select chooser lifecycle: opening, keyboard highlight navigation, choosing through
 //! `ActivationKind::Change(Choice)`, and revealing the highlighted row into `ScrollOffsets`.
 
-use thing_contract::{ChoiceValue, InputValue, NodeId};
+use thing_contract::{ChoiceValue, InputValue};
 
 use super::drafts::current;
 use super::event::Key;
@@ -19,7 +19,7 @@ use crate::time::Timestamp;
 /// Replaces any open session overlay.
 pub(super) fn open(
     session: &mut Option<SessionOverlay>,
-    select: NodeId,
+    select: String,
     seen: &Seen<'_>,
     owners: &mut Owners<'_>,
 ) -> Vec<Diagnostic> {

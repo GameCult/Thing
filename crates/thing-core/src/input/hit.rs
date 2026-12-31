@@ -7,13 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use thing_contract::{CommandId, CommandRef, HitMode, Node, NodeId, PointerHitTarget, WheelUnit};
+use thing_contract::{CommandRef, HitMode, Node, PointerHitTarget, WheelUnit};
 
 use super::event::PointerButton;
 use super::pointer::{Press, can_scroll_axis};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, BoundTree, Field, common};
-use crate::command::{Commands, compute_local_coords, node_on_pointer, node_on_wheel};
+use crate::command::{Commands, compute_local_coords, fin, node_on_pointer, node_on_wheel};
 use crate::layout::{LaidNode, LaidTree, Rect};
 use crate::render::{FocusView, Rendered, ScrollOffsets};
 
@@ -53,7 +53,7 @@ pub(super) enum Control {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
-    pub(super) node: NodeId,
+    pub(super) node: String,
     pub(super) control: Control,
 }
 
@@ -62,7 +62,7 @@ pub(super) struct Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DownHit {
     Control(Target),
-    Pointer { node: NodeId, command: CommandId },
+    Pointer { node: String, command: String },
 }
 
 /// Where a point lands before any node is asked what it takes: the topmost node under it, or the
@@ -90,13 +90,13 @@ fn covers(rect: Rect, (x, y): (f32, f32), k: f32) -> bool {
 }
 
 /// Scrolled logical `Placed::rect` for laid node `node`, if rendered.
-pub(super) fn placed_rect(rendered: &Rendered, node: &NodeId) -> Option<Rect> {
-    rendered.placed.iter().find(|placed| &placed.id == node).map(|placed| placed.rect)
+pub(super) fn placed_rect(rendered: &Rendered, node: &str) -> Option<Rect> {
+    rendered.placed.iter().find(|placed| placed.id == node).map(|placed| placed.rect)
 }
 
 /// Whether `idx` or any ancestor in `laid` sets `HitMode::Ignore`. Non-overridable pointer-only
 /// cascade: a child cannot re-enable pointer hits beneath an ignored ancestor.
-pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&NodeId, &Node>, idx: usize) -> bool {
+pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&String, &Node>, idx: usize) -> bool {
     let mut cur = Some(idx);
     while let Some(i) = cur {
         let Some(laid_node) = laid.nodes.get(i) else {
@@ -112,7 +112,7 @@ pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&NodeId, &Node
 
 /// Unified visual/interactive surface-claim predicate shared by `reach()`, `pointer_hit()`, and
 /// idle `HostHints::wants_pointer` / `HostHints::over_surface`.
-pub(super) fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> bool {
+pub(super) fn node_claims_surface(tree: &BoundTree, laid_node: &LaidNode, node: &Node, k: f32) -> bool {
     if laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0) {
         return true;
     }
@@ -125,10 +125,10 @@ pub(super) fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> 
         || match node {
             Node::Box(b) => {
                 b.paint.background.is_some()
-                    || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(border, k)).is_some()
+                    || b.paint.border.as_ref().and_then(|border| crate::render::border_stroke(tree, &laid_node.id, border, k)).is_some()
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
-            Node::Path(p) => p.fill.is_some() || p.stroke.is_some(),
+            Node::Path(p) => p.fill.is_some() || (p.stroke.is_some() && p.stroke_paint.is_some()),
             Node::Text(t) => t.selectable,
             _ => false,
         }
@@ -137,7 +137,7 @@ pub(super) fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> 
 /// First laid index reachable under the last modal overlay (`0` when none); `floor.checked_sub(1)`
 /// is that overlay root's own index. Pointer hit-testing and keyboard focus share this one floor.
 /// Skips any modal overlay whose `hit_mode == HitMode::Ignore` (defense-in-depth alongside resolve).
-pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&NodeId, &Node>) -> usize {
+pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&String, &Node>) -> usize {
     laid.nodes
         .iter()
         .rposition(|node| {
@@ -153,8 +153,9 @@ pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&NodeId, &Node>) -> u
 pub(super) fn reach(
     rendered: &Rendered,
     laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
-    ignore: Option<&HashSet<&NodeId>>,
+    tree: &BoundTree,
+    index: &HashMap<&String, &Node>,
+    ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
     k: f32,
 ) -> Option<Reach> {
@@ -178,7 +179,7 @@ pub(super) fn reach(
                 && !transparent(*i)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, *i)
-                && index.get(&laid.nodes[*i].id).copied().is_some_and(|node| node_claims_surface(&laid.nodes[*i], node, k))
+                && index.get(&laid.nodes[*i].id).copied().is_some_and(|node| node_claims_surface(tree, &laid.nodes[*i], node, k))
         });
     match (top, modal) {
         (Some((i, _)), _) => Some(Reach::Node(i)),
@@ -198,7 +199,7 @@ pub(super) fn control_of(node: &Node) -> Option<Control> {
     }
 }
 
-fn nearest_control(laid: &LaidTree, index: &HashMap<&NodeId, &Node>, start: usize) -> Option<Target> {
+fn nearest_control(laid: &LaidTree, index: &HashMap<&String, &Node>, start: usize) -> Option<Target> {
     let mut at = Some(start);
     while let Some(i) = at {
         let laid_node = laid.nodes.get(i)?;
@@ -216,12 +217,13 @@ fn nearest_control(laid: &LaidTree, index: &HashMap<&NodeId, &Node>, start: usiz
 pub(super) fn target(
     rendered: &Rendered,
     laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
-    ignore: Option<&HashSet<&NodeId>>,
+    tree: &BoundTree,
+    index: &HashMap<&String, &Node>,
+    ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
     k: f32,
 ) -> Option<Target> {
-    match reach(rendered, laid, index, ignore, point, k)? {
+    match reach(rendered, laid, tree, index, ignore, point, k)? {
         Reach::Scrim(m) => Some(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim }),
         Reach::Node(i) => nearest_control(laid, index, i),
     }
@@ -235,14 +237,15 @@ pub(super) fn target(
 pub(super) fn resolve_down_hit(
     rendered: &Rendered,
     laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
-    ignore: Option<&HashSet<&NodeId>>,
+    tree: &BoundTree,
+    index: &HashMap<&String, &Node>,
+    ignore: Option<&HashSet<&String>>,
     point: (f32, f32),
     button: PointerButton,
     k: f32,
 ) -> Option<DownHit> {
     let floor = modal_floor(laid, index);
-    match reach(rendered, laid, index, ignore, point, k)? {
+    match reach(rendered, laid, tree, index, ignore, point, k)? {
         Reach::Scrim(m) => match button {
             PointerButton::Primary => Some(DownHit::Control(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim })),
             PointerButton::Middle | PointerButton::Secondary => None,
@@ -271,7 +274,7 @@ pub(super) fn resolve_down_hit(
     }
 }
 
-fn is_enabled_control(tree: &BoundTree, id: &NodeId, node: &Node) -> bool {
+fn is_enabled_control(tree: &BoundTree, id: &str, node: &Node) -> bool {
     match node {
         Node::Button(_) => tree.value(id, Field::Enabled) != Some(&Bound::Bool(false)),
         Node::Toggle(_) | Node::Slider(_) | Node::Select(_) | Node::TextInput(_) => true,
@@ -296,13 +299,13 @@ pub(crate) fn pointer_hit(
     let session_ids = tree.session_ids();
     if session.is_some()
         && !session_ids.is_empty()
-        && let Some(Reach::Node(i)) = reach(rendered, laid, &index, None, at, k)
+        && let Some(Reach::Node(i)) = reach(rendered, laid, tree, &index, None, at, k)
         && session_ids.contains(&laid.nodes[i].id)
     {
         return (true, None);
     }
     let floor = modal_floor(laid, &index);
-    match reach(rendered, laid, &index, Some(&session_ids), at, k) {
+    match reach(rendered, laid, tree, &index, Some(&session_ids), at, k) {
         None => (false, None),
         Some(Reach::Scrim(_)) => (true, None),
         Some(Reach::Node(i)) => {
@@ -322,17 +325,16 @@ pub(crate) fn pointer_hit(
                         let target = tree.locate(&laid_node.id).and_then(|located| {
                             let rect = placed_rect(rendered, &laid_node.id)?;
                             let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
-                            PointerHitTarget::new(
-                                located.declared,
-                                located.items,
-                                x,
-                                y,
-                                local_x,
-                                local_y,
-                                width,
-                                height,
-                            )
-                            .ok()
+                            Some(PointerHitTarget {
+                                node: located.declared,
+                                items: located.items,
+                                x: fin(x),
+                                y: fin(y),
+                                local_x: fin(local_x),
+                                local_y: fin(local_y),
+                                width: fin(width),
+                                height: fin(height),
+                            })
                         });
                         return (true, target);
                     }
@@ -363,7 +365,7 @@ pub(crate) fn would_start_pointer_press(
     let index = tree.index();
     let ignored = tree.session_ids();
     matches!(
-        resolve_down_hit(rendered, laid, &index, Some(&ignored), at, button, k),
+        resolve_down_hit(rendered, laid, tree, &index, Some(&ignored), at, button, k),
         Some(DownHit::Pointer { .. })
     )
 }
@@ -384,13 +386,13 @@ pub(crate) fn wheel_hits_node(
     delta_x: f64,
     delta_y: f64,
     unit: WheelUnit,
-    target_laid_node: &NodeId,
+    target_laid_node: &str,
     session: Option<&SessionOverlay>,
 ) -> bool {
     let index = tree.index();
     let floor = modal_floor(laid, &index);
     let ignored = session.is_none().then(|| tree.session_ids());
-    let Some(Reach::Node(start)) = reach(rendered, laid, &index, ignored.as_ref(), at, k) else {
+    let Some(Reach::Node(start)) = reach(rendered, laid, tree, &index, ignored.as_ref(), at, k) else {
         return false;
     };
     if let Some(session) = session
@@ -409,7 +411,7 @@ pub(crate) fn wheel_hits_node(
         if let Some(node) = index.get(&laid_node.id).copied()
             && matches!(node_on_wheel(node), Some(CommandRef::Id(_)))
         {
-            return &laid_node.id == target_laid_node;
+            return laid_node.id == target_laid_node;
         }
         if can_scroll_axis(laid, scroll, idx, delta_x, delta_y, unit, k, line) {
             return false;
@@ -421,7 +423,7 @@ pub(crate) fn wheel_hits_node(
 
 fn nearest_cursor(
     laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
+    index: &HashMap<&String, &Node>,
     start: usize,
     floor: usize,
     tree: &BoundTree,
@@ -451,7 +453,7 @@ fn nearest_cursor(
 
 fn ancestor_interactive_handlers(
     laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
+    index: &HashMap<&String, &Node>,
     start: usize,
     floor: usize,
 ) -> (bool, bool) {
@@ -481,7 +483,7 @@ fn ancestor_interactive_handlers(
     (has_pointer, has_wheel)
 }
 
-fn control_cursor(control: Control, node: &NodeId, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
+fn control_cursor(control: Control, node: &str, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
     match control {
         Control::TextInput => CursorShape::Text,
         Control::Button => {
@@ -524,7 +526,7 @@ pub(super) fn hints(
         || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
 
     let (point_has_pointer_handler, point_has_wheel) = if session.is_none() {
-        match point.and_then(|at| reach(rendered, laid, &index, Some(&tree.session_ids()), at, k)) {
+        match point.and_then(|at| reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k)) {
             Some(Reach::Node(i)) => ancestor_interactive_handlers(laid, &index, i, floor),
             _ => (false, false),
         }
@@ -545,7 +547,7 @@ pub(super) fn hints(
         };
         (true, cursor)
     } else if let Some(session) = session {
-        let cursor = match point.and_then(|at| reach(rendered, laid, &index, None, at, k)) {
+        let cursor = match point.and_then(|at| reach(rendered, laid, tree, &index, None, at, k)) {
             Some(Reach::Node(i)) if session.contains(laid, i) && session.row_index(laid, i).is_some() => CursorShape::Pointer,
             _ => CursorShape::Default,
         };
@@ -553,7 +555,7 @@ pub(super) fn hints(
     } else {
         match point {
             None => (floor > 0, CursorShape::Default),
-            Some(at) => match reach(rendered, laid, &index, Some(&tree.session_ids()), at, k) {
+            Some(at) => match reach(rendered, laid, tree, &index, Some(&tree.session_ids()), at, k) {
                 None => (false, CursorShape::Default),
                 Some(Reach::Scrim(_)) => (true, CursorShape::Default),
                 Some(Reach::Node(i)) => {

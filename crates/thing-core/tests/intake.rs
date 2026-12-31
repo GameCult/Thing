@@ -23,7 +23,7 @@ fn command_button(id: &str, command_id: &str) -> Node {
 
 fn surface(label: &str, version: i64, children: Vec<Node>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg(label),
         version: ver(version),
         title: format!("{label} v{version}"),
@@ -46,14 +46,14 @@ fn composition(name: &str, body_text: &str) -> CompositionDocument {
 }
 
 fn comp_address(name: &str) -> Address {
-    Address { provider: ProviderId::new(PUB), schema: SchemaId::new(CompositionDocument::SCHEMA_NAME), key: RecordKey::new(reference(name).record_key()) }
+    Address { provider: PUB.into(), schema: CompositionDocument::SCHEMA_NAME.into(), key: reference(name).record_key() }
 }
 
 fn surface_address(document: &SurfaceDocument) -> Address {
     Address {
         provider: document.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(document.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: document.record_key(),
     }
 }
 
@@ -75,7 +75,7 @@ impl Rig {
     }
 
     fn put(&mut self, composition: &CompositionDocument) {
-        self.state.put(&ProviderId::new(PUB), composition);
+        self.state.put(PUB, composition);
     }
 
     /// Drain the port and apply each change, as the frame owner does.

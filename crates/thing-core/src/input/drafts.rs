@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use thing_contract::{InputValue, NodeId};
+use thing_contract::InputValue;
 
 use crate::bind::{Bound, BoundTree, Field};
 
@@ -90,7 +90,7 @@ struct Row {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drafts {
-    rows: HashMap<(String, NodeId), Row>,
+    rows: HashMap<(String, String), Row>,
 }
 
 impl Drafts {
@@ -98,17 +98,17 @@ impl Drafts {
         Self::default()
     }
 
-    pub fn set(&mut self, surface: &str, node: &NodeId, value: InputValue) {
-        self.rows.entry((surface.to_string(), node.clone())).or_default().value = Some(value);
+    pub fn set(&mut self, surface: &str, node: &str, value: InputValue) {
+        self.rows.entry((surface.to_string(), node.to_string())).or_default().value = Some(value);
     }
 
-    pub fn get(&self, surface: &str, node: &NodeId) -> Option<&InputValue> {
-        self.rows.get(&(surface.to_string(), node.clone())).and_then(|row| row.value.as_ref())
+    pub fn get(&self, surface: &str, node: &str) -> Option<&InputValue> {
+        self.rows.get(&(surface.to_string(), node.to_string())).and_then(|row| row.value.as_ref())
     }
 
     /// Put `node`'s draft back to an earlier value (from a cancelled press, undo, or redo): `None` leaves it with none.
-    pub fn restore(&mut self, surface: &str, node: &NodeId, prior: Option<InputValue>) {
-        let key = (surface.to_string(), node.clone());
+    pub fn restore(&mut self, surface: &str, node: &str, prior: Option<InputValue>) {
+        let key = (surface.to_string(), node.to_string());
         match prior {
             Some(value) => {
                 self.rows.entry(key).or_default().value = Some(value);
@@ -127,7 +127,7 @@ impl Drafts {
     /// Drop each draft in `held` that the table still holds with that value. A draft edited since it
     /// was held is newer than what was sent, and stays; a node with no draft is untouched.
     /// Clearing a matching draft also clears its edit history so undo cannot resurrect sent state.
-    pub fn clear_held(&mut self, surface: &str, held: &[(NodeId, InputValue)]) {
+    pub fn clear_held(&mut self, surface: &str, held: &[(String, InputValue)]) {
         for (node, value) in held {
             let key = (surface.to_string(), node.clone());
             if let Some(row) = self.rows.get_mut(&key)
@@ -146,7 +146,7 @@ impl Drafts {
 
     /// Keep only the drafts of `surface` whose node is in `live` (the ids of the republished tree);
     /// other surfaces' drafts stay.
-    pub fn retain(&mut self, surface: &str, live: &HashSet<NodeId>) {
+    pub fn retain(&mut self, surface: &str, live: &HashSet<String>) {
         self.rows.retain(|(held, node), _| held != surface || live.contains(node));
     }
 
@@ -157,7 +157,7 @@ impl Drafts {
 
     /// Drop `Edit` (and its history) on any row of `surface` where `keep(node)` is false (e.g. a
     /// node whose kind changed away from `TextInput`), removing the row if no draft value remains.
-    pub(crate) fn retain_edits(&mut self, surface: &str, mut keep: impl FnMut(&NodeId) -> bool) {
+    pub(crate) fn retain_edits(&mut self, surface: &str, mut keep: impl FnMut(&str) -> bool) {
         self.rows.retain(|(held, node), row| {
             if held != surface || keep(node) {
                 return true;
@@ -175,16 +175,16 @@ impl Drafts {
         self.len() == 0
     }
 
-    pub(crate) fn edit(&self, surface: &str, node: &NodeId) -> Option<&Edit> {
-        self.rows.get(&(surface.to_string(), node.clone())).and_then(|row| row.edit.as_ref())
+    pub(crate) fn edit(&self, surface: &str, node: &str) -> Option<&Edit> {
+        self.rows.get(&(surface.to_string(), node.to_string())).and_then(|row| row.edit.as_ref())
     }
 
-    pub(crate) fn edit_mut(&mut self, surface: &str, node: &NodeId) -> Option<&mut Edit> {
-        self.rows.get_mut(&(surface.to_string(), node.clone())).and_then(|row| row.edit.as_mut())
+    pub(crate) fn edit_mut(&mut self, surface: &str, node: &str) -> Option<&mut Edit> {
+        self.rows.get_mut(&(surface.to_string(), node.to_string())).and_then(|row| row.edit.as_mut())
     }
 
-    pub(crate) fn set_edit(&mut self, surface: &str, node: &NodeId, edit: Option<Edit>) {
-        let key = (surface.to_string(), node.clone());
+    pub(crate) fn set_edit(&mut self, surface: &str, node: &str, edit: Option<Edit>) {
+        let key = (surface.to_string(), node.to_string());
         match edit {
             Some(edit) => {
                 self.rows.entry(key).or_default().edit = Some(edit);
@@ -200,7 +200,7 @@ impl Drafts {
         }
     }
 
-    pub(crate) fn end_compose(&mut self, surface: &str, node: &NodeId) {
+    pub(crate) fn end_compose(&mut self, surface: &str, node: &str) {
         if let Some(edit) = self.edit_mut(surface, node) {
             edit.compose = None;
             edit.history.break_run();
@@ -211,14 +211,14 @@ impl Drafts {
 /// What a node's site currently shows: the draft over the bound value. The one place that rule is
 /// written, read by render (through its `Session`) and by pointer input (a Toggle flips what is shown).
 /// Only a draft of the site's own kind counts: a Number draft in a TextInput shows as its number.
-pub fn current<'a>(tree: &'a BoundTree, drafts: Option<&'a Drafts>, node: &NodeId, field: Field) -> Option<Cow<'a, Bound>> {
+pub fn current<'a>(tree: &'a BoundTree, drafts: Option<&'a Drafts>, node: &str, field: Field) -> Option<Cow<'a, Bound>> {
     let draft = drafts.and_then(|drafts| drafts.get(&tree.resolved().document().record_key(), node));
     let shown = match (field, draft) {
         (Field::Checked, Some(InputValue::Bool(held))) => Some(Bound::Bool(held.value)),
-        (Field::Value, Some(InputValue::Number(held))) => Some(Bound::Number(held.value)),
+        (Field::Value, Some(InputValue::Number(held))) => Some(Bound::Number(held.value.get())),
         (Field::Selected, Some(InputValue::Choice(held))) => Some(Bound::Text(held.value.clone())),
         (Field::Initial, Some(InputValue::Text(held))) => Some(Bound::Text(held.value.clone())),
-        (Field::Initial, Some(InputValue::Number(held))) => Some(Bound::Text(held.value.to_string())),
+        (Field::Initial, Some(InputValue::Number(held))) => Some(Bound::Text(held.value.get().to_string())),
         _ => None,
     };
     match shown {

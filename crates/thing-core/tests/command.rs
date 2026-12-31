@@ -30,8 +30,8 @@ fn at(ms: i64) -> Timestamp {
 
 fn decl(id: &str, captures: &[&str], confirm: Option<&str>) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("gamecult.thing3.test.{id}.v1"),
         captures: captures.iter().map(|node| nid(node)).collect(),
         confirm: confirm.map(Into::into),
     }
@@ -41,7 +41,7 @@ fn button(id: &str, cmd: &str) -> Node {
     Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(cmd), enabled: lit_bool(true), active: None })
 }
 
-fn toggle(id: &str, cmd: &str, checked: BoolSource) -> Node {
+fn toggle(id: &str, cmd: &str, checked: ValBool) -> Node {
     Node::Toggle(ToggleNode { common: common(id), checked, on_change: command(cmd) })
 }
 
@@ -57,7 +57,7 @@ fn input(id: &str, kind: InputKind, initial: &str, cmd: &str) -> Node {
 }
 
 fn surface(provider: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
-    SurfaceDocument { provider_id: ProviderId::new(provider), label: seg("main"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
+    SurfaceDocument { provider_id: provider.into(), label: seg("main"), version: ver(1), title: "t".into(), root, commands, shortcuts: vec![] }
 }
 
 fn go_surface() -> SurfaceDocument {
@@ -83,8 +83,8 @@ fn rows_surface() -> SurfaceDocument {
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(FEED)),
-            schema: SchemaId::new("gamecult.thing.test.item.v1"),
+            provider: Some(FEED.into()),
+            schema: "gamecult.thing3.test.item.v1".into(),
             key_prefix: "item-".into(),
         }),
         key_member: path(&["Id"]),
@@ -101,13 +101,13 @@ fn rows_state() -> MemState {
     let mut state = MemState::new();
     for n in 1..=3 {
         let id = format!("item-{n:04}");
-        state.put_state(&ProviderId::new(FEED), &id, &Item { id: id.clone(), title: id.clone() });
+        state.put_state(FEED, &id, &Item { id: id.clone(), title: id.clone() });
     }
     state
 }
 
-fn row(item: &str, node: &str) -> NodeId {
-    NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
+fn row(item: &str, node: &str) -> String {
+    format!("{}{node}", Instance::scope_prefix("rows", item, false))
 }
 
 // ----- the rig: the stages composed by hand, as Core::frame composes them -----
@@ -120,7 +120,7 @@ struct Rig {
     drafts: Drafts,
     ids: SeqIds,
     surface: String,
-    provider: ProviderId,
+    provider: String,
 }
 
 impl Rig {
@@ -142,14 +142,14 @@ impl Rig {
         }
     }
 
-    fn act(&mut self, node: &NodeId, kind: ActivationKind, now: Timestamp, ids: &mut dyn IdSource) -> Vec<Diagnostic> {
+    fn act(&mut self, node: &str, kind: ActivationKind, now: Timestamp, ids: &mut dyn IdSource) -> Vec<Diagnostic> {
         let tree = self.binder.tree(&self.surface).expect("bound");
-        let act = Activation { node: node.clone(), kind };
+        let act = Activation { node: node.to_string(), kind };
         self.commands.activate(act, tree, &mut self.drafts, now, ids, &mut self.state, &mut self.ledger)
     }
 
     fn press(&mut self, node: &str, now: Timestamp, ids: &mut dyn IdSource) -> Vec<Diagnostic> {
-        self.act(&nid(node), ActivationKind::Press, now, ids)
+        self.act(node, ActivationKind::Press, now, ids)
     }
 
     fn mint(&mut self, node: &str, now: Timestamp) -> CommandInvocation {
@@ -159,11 +159,11 @@ impl Rig {
         self.commands.take_outbound().pop().expect("minted")
     }
 
-    fn set_draft(&mut self, node: &NodeId, value: InputValue) {
+    fn set_draft(&mut self, node: &str, value: InputValue) {
         self.drafts.set(&self.surface, node, value);
     }
 
-    fn draft(&self, node: &NodeId) -> Option<InputValue> {
+    fn draft(&self, node: &str) -> Option<InputValue> {
         self.drafts.get(&self.surface, node).cloned()
     }
 
@@ -195,7 +195,7 @@ impl Rig {
     }
 
     fn result_address(&self, key: &str) -> Address {
-        Address { provider: self.provider.clone(), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(key) }
+        Address { provider: self.provider.clone(), schema: CommandResult::SCHEMA_NAME.into(), key: key.into() }
     }
 
     fn tick(&mut self, now: Timestamp) -> Vec<Diagnostic> {
@@ -207,7 +207,7 @@ impl Rig {
         let prefix = prefix[..prefix.len() - 1].to_string();
         let interest = Interest::Prefix(Prefix {
             provider: self.provider.clone(),
-            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+            schema: CommandResult::SCHEMA_NAME.into(),
             key_prefix: prefix,
         });
         self.ledger.readers(&interest)
@@ -336,7 +336,7 @@ fn f02_login_mints_the_fixture_invocation_and_runs_its_effect() {
             url: "https://login.example.test/authorize".into(),
             resume: Resume {
                 surface_key: login.record_key(),
-                command: CommandId::new("login-resume"),
+                command: "login-resume".into(),
                 source: nid("sign-in-button"),
                 items: vec![],
             },
@@ -349,7 +349,7 @@ fn f02_login_mints_the_fixture_invocation_and_runs_its_effect() {
 
 fn settings_state(enabled: bool) -> MemState {
     let mut state = MemState::new();
-    state.put_state(&ProviderId::new("provider.settings"), "current", &Settings { enabled, volume: 0.75, theme: "dark".into() });
+    state.put_state("provider.settings", "current", &Settings { enabled, volume: 0.75, theme: "dark".into() });
     state
 }
 
@@ -361,7 +361,7 @@ fn f04_form_captures_in_declared_order_and_clears_exactly_those_drafts() {
     let mut rig = Rig::new(settings_state(false), &form);
     // Drafts held at the press are what the press captures, and what the result clears.
     for (node, value) in [
-        ("volume", InputValue::Number(NumberValue { value: 0.75 })),
+        ("volume", InputValue::Number(NumberValue { value: fin(0.75) })),
         ("theme", InputValue::Choice(ChoiceValue { value: "dark".into() })),
         ("port", text_value("8080")),
     ] {
@@ -387,7 +387,7 @@ fn clear_drafts_false_clears_none() {
     let set = Fixture::F04Form.load();
     let mut rig = Rig::new(settings_state(false), &set.surfaces[0]);
     let invocation = rig.mint_change_enabled();
-    rig.set_draft(&nid("volume"), InputValue::Number(NumberValue { value: 0.5 }));
+    rig.set_draft(&nid("volume"), InputValue::Number(NumberValue { value: fin(0.5) }));
     rig.feed(&completed(&invocation, 1, false, None), at(1));
     assert!(rig.draft(&nid("enabled")).is_some() && rig.draft(&nid("volume")).is_some());
 }
@@ -550,7 +550,7 @@ fn a_result_that_is_not_what_its_key_says_is_malformed() {
         })),
         ("refused at decode", Box::new(|rig, mine| {
             let address = rig.result_address(&CommandResult::pending(mine, seq(1), "").record_key());
-            Change::Refused(Refusal { kind: SchemaId::new(CommandResult::SCHEMA_NAME), address, detail: "extra field".into() })
+            Change::Refused(Refusal { kind: CommandResult::SCHEMA_NAME.into(), address, detail: "extra field".into() })
         })),
     ];
     for (name, make) in cases {
@@ -583,7 +583,7 @@ fn a_delete_is_ignored_and_an_unknown_invocation_is_logged() {
     assert_eq!(codes(&answered.diagnostics), vec![Code::UnknownInvocation]);
     assert!(rig.state_of("go").busy);
     // An address that is not a command result is not this module's.
-    let elsewhere = Address { provider: rig.provider.clone(), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new("x") };
+    let elsewhere = Address { provider: rig.provider.clone(), schema: SurfaceDocument::SCHEMA_NAME.into(), key: "x".into() };
     assert_eq!(rig.apply(&Change::Delete(elsewhere), at(3)), Answered::default());
 }
 
@@ -692,7 +692,7 @@ fn a_resume_mints_the_declared_command_for_the_same_row_and_only_when_declared()
     let mut ids = SeqIds::new();
     let resume = Resume {
         surface_key: rig.surface.clone(),
-        command: CommandId::new("after"),
+        command: "after".into(),
         source: nid("save"),
         items: vec!["item-0002".into()],
     };
@@ -706,7 +706,7 @@ fn a_resume_mints_the_declared_command_for_the_same_row_and_only_when_declared()
     // No issuing node, so nothing is busy.
     assert!(!rig.state_of(row("item-0002", "save").as_str()).busy);
 
-    let undeclared = Resume { command: CommandId::new("gone"), ..resume.clone() };
+    let undeclared = Resume { command: "gone".into(), ..resume.clone() };
     let tree = rig.binder.tree(&rig.surface.clone()).unwrap();
     let diagnostics = rig.commands.resume(&undeclared, tree, &rig.drafts, PINNED_NOW, &mut ids, &mut rig.state, &mut rig.ledger);
     assert_eq!(codes(&diagnostics), vec![Code::UndeclaredCommand]);
@@ -750,16 +750,16 @@ fn a_button_in_a_row_captures_its_own_rows_input_and_names_its_row() {
 fn a_capture_with_nothing_to_send_mints_nothing() {
     let settings_ref = |member: &str| Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new("provider.settings")),
-            schema: SchemaId::new("gamecult.thing.test.settings.v1"),
-            key: RecordKey::new("current"),
+            provider: Some("provider.settings".into()),
+            schema: "gamecult.thing3.test.settings.v1".into(),
+            key: "current".into(),
         }),
         member: path(&[member]),
         format: None,
     };
     let broken: [(&str, Node); 4] = [
-        ("a bound error", toggle("c", "go", BoolSource::Bound(settings_ref("Nope")))),
-        ("an absent record", toggle("c", "go", BoolSource::Bound(record_bind(path(&["Enabled"]), None)))),
+        ("a bound error", toggle("c", "go", ValBool::Bind(settings_ref("Nope")))),
+        ("an absent record", toggle("c", "go", ValBool::Bind(record_bind(path(&["Enabled"]), None)))),
         ("an unparseable number", input("c", InputKind::Number, "abc", "go")),
         ("a number that is not finite", input("c", InputKind::Number, "NaN", "go")),
     ];
@@ -779,7 +779,7 @@ fn a_capture_with_nothing_to_send_mints_nothing() {
     assert_eq!(codes(&rig.press("go", PINNED_NOW, &mut SeqIds::new())), vec![Code::CaptureUnavailable]);
     rig.set_draft(&nid("n"), text_value(" 12.5 "));
     rig.press("go", PINNED_NOW, &mut SeqIds::new());
-    assert_eq!(rig.commands.take_outbound()[0].captured[0].value, InputValue::Number(NumberValue { value: 12.5 }));
+    assert_eq!(rig.commands.take_outbound()[0].captured[0].value, InputValue::Number(NumberValue { value: fin(12.5) }));
 }
 
 #[test]
@@ -867,7 +867,7 @@ fn f02_through_the_frame() {
     expected.captured[0].value = text_value("");
     let mut state = MemState::from_fixture(Fixture::F02LoginEffect);
     let mut core = core();
-    core.show(login.provider_id.clone(), RecordKey::new(login.record_key()));
+    core.show(login.provider_id.clone(), login.record_key());
     let first = frame_at(&mut core, &mut state, PINNED_NOW);
     assert!(first.outbound.is_empty() && first.effects.is_empty() && first.next_wake.is_none());
 
@@ -901,7 +901,7 @@ fn f02_through_the_frame() {
     core.resume(resume, at(3_000), Ports { state: &mut state, ids: &mut ids });
     let resumed = frame_at(&mut core, &mut state, at(3_001));
     assert_eq!(resumed.outbound.len(), 1);
-    assert_eq!(resumed.outbound[0].command, CommandId::new("login-resume"));
+    assert_eq!(resumed.outbound[0].command, "login-resume");
     assert_eq!(resumed.outbound[0].source, nid("sign-in-button"));
 }
 
@@ -911,7 +911,7 @@ fn the_frame_fires_a_timeout_once_and_leaving_the_surface_forgets_its_invocation
     let login = set.surfaces[0].clone();
     let mut state = MemState::from_fixture(Fixture::F02LoginEffect);
     let mut core = core();
-    core.show(login.provider_id.clone(), RecordKey::new(login.record_key()));
+    core.show(login.provider_id.clone(), login.record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     let act = Activation { node: nid("sign-in-button"), kind: ActivationKind::Press };
     core.activate(act, PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
@@ -924,9 +924,9 @@ fn the_frame_fires_a_timeout_once_and_leaving_the_surface_forgets_its_invocation
     assert!(frame_at(&mut core, &mut state, at(16_000)).diagnostics.is_empty());
 
     // Showing nothing forgets the surface's marks.
-    core.show(login.provider_id.clone(), RecordKey::new("thing:surface:provider.login.none"));
+    core.show(login.provider_id.clone(), "thing:surface:provider.login.none".into());
     frame_at(&mut core, &mut state, at(17_000));
-    core.show(login.provider_id.clone(), RecordKey::new(login.record_key()));
+    core.show(login.provider_id.clone(), login.record_key());
     frame_at(&mut core, &mut state, at(18_000));
     // The timed-out invocation went with the surface: the button is free and mints again.
     core.activate(Activation { node: nid("sign-in-button"), kind: ActivationKind::Press }, at(18_001), Ports { state: &mut state, ids: &mut SeqIds::new() });
@@ -942,7 +942,7 @@ fn stranger() -> CommandInvocation {
 
 #[test]
 fn every_command_source_kind_fires_its_command_and_captures_its_own_draft_kind() {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: 0.0, max: 1.0, step: 0.1, value: lit_number(0.2), commit: command("go") });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go") });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),
@@ -964,25 +964,25 @@ fn every_command_source_kind_fires_its_command_and_captures_its_own_draft_kind()
     );
     let mut rig = Rig::new(MemState::new(), &document);
     // Drafts of each kind are what the captures send.
-    rig.set_draft(&nid("vol"), InputValue::Number(NumberValue { value: 0.9 }));
+    rig.set_draft(&nid("vol"), InputValue::Number(NumberValue { value: fin(0.9) }));
     rig.set_draft(&nid("pick"), InputValue::Choice(ChoiceValue { value: "a".into() }));
-    rig.set_draft(&nid("num"), InputValue::Number(NumberValue { value: 7.0 }));
+    rig.set_draft(&nid("num"), InputValue::Number(NumberValue { value: fin(7.0) }));
     let mut ids = SeqIds::new();
     rig.act(&nid("dialog"), ActivationKind::Press, PINNED_NOW, &mut ids);
     rig.act(&nid("txt"), ActivationKind::Submit, PINNED_NOW, &mut ids);
     let minted = rig.commands.take_outbound();
     assert_eq!(minted.len(), 2);
     assert_eq!(minted[0].source, nid("dialog"));
-    assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: 0.9 }));
+    assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: fin(0.9) }));
     assert_eq!(minted[0].captured[1].value, InputValue::Choice(ChoiceValue { value: "a".into() }));
-    assert_eq!(minted[0].captured[2].value, InputValue::Number(NumberValue { value: 7.0 }));
+    assert_eq!(minted[0].captured[2].value, InputValue::Number(NumberValue { value: fin(7.0) }));
     assert_eq!(minted[1].source, nid("txt"));
-    rig.act(&nid("vol"), ActivationKind::Change(InputValue::Number(NumberValue { value: 0.4 })), PINNED_NOW, &mut ids);
+    rig.act(&nid("vol"), ActivationKind::Change(InputValue::Number(NumberValue { value: fin(0.4) })), PINNED_NOW, &mut ids);
     rig.act(&nid("pick"), ActivationKind::Change(InputValue::Choice(ChoiceValue { value: "a".into() })), PINNED_NOW, &mut ids);
     let changed = rig.commands.take_outbound();
     assert_eq!(changed.len(), 2);
     assert_eq!(changed[0].source, nid("vol"));
-    assert_eq!(changed[0].captured[0].value, InputValue::Number(NumberValue { value: 0.4 }));
+    assert_eq!(changed[0].captured[0].value, InputValue::Number(NumberValue { value: fin(0.4) }));
     assert_eq!(changed[1].source, nid("pick"));
 }
 
@@ -1067,13 +1067,13 @@ fn the_id_sources_give_what_they_say() {
 
 #[test]
 fn a_confirmation_is_answered_through_the_core() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let mut document = go_surface();
     document.commands[0] = decl("go", &["name"], Some("ok?"));
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider, RecordKey::new(document.record_key()));
+    core.show(provider, document.record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     let mut ids = SeqIds::new();
     let press = || Activation { node: nid("go"), kind: ActivationKind::Press };
@@ -1094,7 +1094,7 @@ fn bool_value(value: bool) -> InputValue {
 }
 
 fn number_value(value: f64) -> InputValue {
-    InputValue::Number(NumberValue { value })
+    InputValue::Number(NumberValue { value: fin(value) })
 }
 
 fn choice_value(value: &str) -> InputValue {
@@ -1127,11 +1127,11 @@ fn press(node: &str) -> Activation {
 
 #[test]
 fn a_republish_drops_the_drafts_of_the_nodes_it_removed_and_keeps_the_rest() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let mut state = MemState::new();
     state.put(&provider, &flags_surface(1, true));
     let mut core = core();
-    core.show(provider.clone(), RecordKey::new(flags_surface(1, true).record_key()));
+    core.show(provider.clone(), flags_surface(1, true).record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     // The only way into the table is a change input.
     core.activate(change("a", bool_value(true)), at(1), Ports { state: &mut state, ids: &mut SeqIds::new() });
@@ -1162,26 +1162,25 @@ fn removing_a_row_through_the_frame_drops_its_draft() {
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(FEED)),
-            schema: SchemaId::new("gamecult.thing.test.item.v1"),
+            provider: Some(FEED.into()),
+            schema: "gamecult.thing3.test.item.v1".into(),
             key_prefix: "item-".into(),
         }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(row_node),
     });
     let document = surface(PROVIDER, boxed("root", vec![rows]), vec![decl("flagged", &[], None), decl("save", &["flag"], None)]);
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let mut state = rows_state();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider.clone(), RecordKey::new(document.record_key()));
+    core.show(provider.clone(), document.record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     core.activate(change(row("item-0001", "flag").as_str(), bool_value(true)), at(1), Ports { state: &mut state, ids: &mut SeqIds::new() });
     core.activate(change(row("item-0003", "flag").as_str(), bool_value(true)), at(1), Ports { state: &mut state, ids: &mut SeqIds::new() });
-    let feed = ProviderId::new(FEED);
-    state.delete(&Address { provider: feed.clone(), schema: SchemaId::new("gamecult.thing.test.item.v1"), key: RecordKey::new("item-0003") });
+    state.delete(&Address { provider: FEED.into(), schema: "gamecult.thing3.test.item.v1".into(), key: "item-0003".into() });
     frame_at(&mut core, &mut state, at(2));
-    state.put_state(&feed, "item-0003", &Item { id: "item-0003".into(), title: "back".into() });
+    state.put_state(FEED, "item-0003", &Item { id: "item-0003".into(), title: "back".into() });
     frame_at(&mut core, &mut state, at(3));
     for item in ["item-0001", "item-0003"] {
         core.activate(press(row(item, "save").as_str()), at(4), Ports { state: &mut state, ids: &mut SeqIds::new() });
@@ -1229,7 +1228,7 @@ fn a_typed_draft_edited_after_the_press_survives_the_completion() {
 // ----- a change is validated before it is drafted -----
 
 fn range_surface() -> SurfaceDocument {
-    let slider = Node::Slider(SliderNode { common: common("vol"), min: 0.0, max: 1.0, step: 0.1, value: lit_number(0.2), commit: command("go") });
+    let slider = Node::Slider(SliderNode { common: common("vol"), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: lit_number(0.2), commit: command("go") });
     let select = Node::Select(SelectNode {
         common: common("pick"),
         options: OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "A".into() }] }),
@@ -1242,12 +1241,13 @@ fn range_surface() -> SurfaceDocument {
 #[test]
 fn a_slider_change_is_refused_when_not_finite_and_clamped_to_its_range() {
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut rig = Rig::new(MemState::new(), &range_surface());
-        let refused = rig.act(&nid("vol"), ActivationKind::Change(number_value(value)), PINNED_NOW, &mut SeqIds::new());
-        assert_eq!(codes(&refused), vec![Code::ActivationRefused], "{value}");
-        assert!(rig.commands.take_outbound().is_empty());
-        assert_eq!(rig.draft(&nid("vol")), None);
+        assert!(FiniteF64::try_new(value).is_err(), "{value}");
     }
+    let mut rig = Rig::new(MemState::new(), &range_surface());
+    let refused = rig.act(&nid("vol"), ActivationKind::Change(bool_value(false)), PINNED_NOW, &mut SeqIds::new());
+    assert_eq!(codes(&refused), vec![Code::ActivationRefused]);
+    assert!(rig.commands.take_outbound().is_empty());
+    assert_eq!(rig.draft(&nid("vol")), None);
     for (sent, taken) in [(5.0, 1.0), (-3.0, 0.0), (0.0, 0.0), (1.0, 1.0), (0.4, 0.4)] {
         let mut rig = Rig::new(MemState::new(), &range_surface());
         let answered = rig.act(&nid("vol"), ActivationKind::Change(number_value(sent)), PINNED_NOW, &mut SeqIds::new());
@@ -1300,10 +1300,11 @@ fn each_refusal_site_says_its_code_a_user_state_is_blocked_a_caller_bug_is_refus
     // Caller bugs: a node nobody laid, a kind the node does not take, a change value the input rejects.
     let mut rig = Rig::new(MemState::new(), &range_surface());
     let mut ids = SeqIds::new();
+    assert!(FiniteF64::try_new(f64::NAN).is_err());
     for (node, kind, site) in [
         ("no-such-node", ActivationKind::Press, "not in the surface"),
         ("vol", ActivationKind::Submit, "no command for this kind"),
-        ("vol", ActivationKind::Change(number_value(f64::NAN)), "bad change value"),
+        ("vol", ActivationKind::Change(bool_value(false)), "bad change value"),
     ] {
         assert_eq!(codes(&rig.act(&nid(node), kind, PINNED_NOW, &mut ids)), vec![Code::ActivationRefused], "{site}");
     }
@@ -1319,23 +1320,23 @@ fn each_refusal_site_says_its_code_a_user_state_is_blocked_a_caller_bug_is_refus
     let mut rig = Rig::new(MemState::new(), &document);
     assert!(rig.press("after", PINNED_NOW, &mut ids).is_empty());
     assert_eq!(codes(&rig.press("go", at(1), &mut ids)), vec![Code::ActivationBlocked], "confirmation waiting");
-    let resume = Resume { surface_key: rig.surface.clone(), command: CommandId::new("after"), source: nid("after"), items: vec![] };
+    let resume = Resume { surface_key: rig.surface.clone(), command: "after".into(), source: nid("after"), items: vec![] };
     let tree = rig.binder.tree(&rig.surface.clone()).unwrap();
     let behind = rig.commands.resume(&resume, tree, &rig.drafts, at(2), &mut ids, &mut rig.state, &mut rig.ledger);
     assert_eq!(codes(&behind), vec![Code::ActivationBlocked], "another command waiting");
 
     // Caller bugs at the host: no surface shown, a held resume dropped.
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let document = go_surface();
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
     core.activate(press("go"), PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
     assert_eq!(codes(&frame_at(&mut core, &mut state, at(1)).diagnostics), vec![Code::ActivationRefused], "no surface shown");
-    core.show(provider, RecordKey::new(document.record_key()));
-    let held = Resume { surface_key: document.record_key(), command: CommandId::new("after"), source: nid("go"), items: vec![] };
+    core.show(provider, document.record_key());
+    let held = Resume { surface_key: document.record_key(), command: "after".into(), source: nid("go"), items: vec![] };
     core.resume(&held, at(2), Ports { state: &mut state, ids: &mut SeqIds::new() });
-    core.show(ProviderId::new(PROVIDER), RecordKey::new("thing:surface:provider.cmd.elsewhere"));
+    core.show(PROVIDER.into(), "thing:surface:provider.cmd.elsewhere".into());
     assert_eq!(codes(&frame_at(&mut core, &mut state, at(3)).diagnostics), vec![Code::ActivationRefused], "dropped resume");
 }
 
@@ -1386,12 +1387,12 @@ fn a_command_param_outside_a_composition_leaves_no_tree_to_activate() {
 
 #[test]
 fn the_core_says_a_refused_activation_in_the_frame_output() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let document = go_surface();
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider, RecordKey::new(document.record_key()));
+    core.show(provider, document.record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     core.activate(press("no-such-node"), at(1), Ports { state: &mut state, ids: &mut SeqIds::new() });
     let out = frame_at(&mut core, &mut state, at(2));
@@ -1408,7 +1409,7 @@ fn a_resumed_command_that_asks_for_confirmation_waits_for_it() {
     document.commands[1] = decl("after", &[], Some("really?"));
     let mut rig = Rig::new(MemState::new(), &document);
     let mut ids = SeqIds::new();
-    let resume = Resume { surface_key: rig.surface.clone(), command: CommandId::new("after"), source: nid("after"), items: vec![] };
+    let resume = Resume { surface_key: rig.surface.clone(), command: "after".into(), source: nid("after"), items: vec![] };
     let tree = rig.binder.tree(&rig.surface.clone()).unwrap();
     let said = rig.commands.resume(&resume, tree, &rig.drafts, PINNED_NOW, &mut ids, &mut rig.state, &mut rig.ledger);
     assert!(said.is_empty());
@@ -1419,23 +1420,23 @@ fn a_resumed_command_that_asks_for_confirmation_waits_for_it() {
     let blocked = rig.commands.resume(&resume, tree, &rig.drafts, at(1), &mut ids, &mut rig.state, &mut rig.ledger);
     assert_eq!(codes(&blocked), vec![Code::ActivationBlocked]);
     rig.commands.confirm(true, at(1), &mut ids, &mut rig.state, &mut rig.ledger);
-    assert_eq!(rig.commands.take_outbound()[0].command, CommandId::new("after"));
+    assert_eq!(rig.commands.take_outbound()[0].command, "after");
 }
 
 #[test]
 fn a_resume_before_its_surface_binds_is_held_and_runs_at_the_first_bind() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let document = go_surface();
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider.clone(), RecordKey::new(document.record_key()));
-    let resume = Resume { surface_key: document.record_key(), command: CommandId::new("after"), source: nid("go"), items: vec![] };
+    core.show(provider.clone(), document.record_key());
+    let resume = Resume { surface_key: document.record_key(), command: "after".into(), source: nid("go"), items: vec![] };
     core.resume(&resume, PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
     let first = frame_at(&mut core, &mut state, at(1_000));
     assert!(first.diagnostics.is_empty());
     assert_eq!(first.outbound.len(), 1);
-    assert_eq!(first.outbound[0].command, CommandId::new("after"));
+    assert_eq!(first.outbound[0].command, "after");
     // It follows the lifecycle from the bind: the timeout counts from the frame that ran it.
     assert_eq!(first.next_wake, Some(at(16_000)));
     // It ran once.
@@ -1444,19 +1445,19 @@ fn a_resume_before_its_surface_binds_is_held_and_runs_at_the_first_bind() {
 
 #[test]
 fn a_held_resume_for_a_surface_left_before_it_bound_is_dropped_and_said() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let document = go_surface();
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider.clone(), RecordKey::new(document.record_key()));
-    let resume = Resume { surface_key: document.record_key(), command: CommandId::new("after"), source: nid("go"), items: vec![] };
+    core.show(provider.clone(), document.record_key());
+    let resume = Resume { surface_key: document.record_key(), command: "after".into(), source: nid("go"), items: vec![] };
     core.resume(&resume, PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
-    core.show(provider.clone(), RecordKey::new("thing:surface:provider.cmd.elsewhere"));
+    core.show(provider.clone(), "thing:surface:provider.cmd.elsewhere".into());
     let left = frame_at(&mut core, &mut state, at(1));
     assert_eq!(codes(&left.diagnostics), vec![Code::ActivationRefused]);
     assert!(left.outbound.is_empty());
-    core.show(provider, RecordKey::new(document.record_key()));
+    core.show(provider, document.record_key());
     let back = frame_at(&mut core, &mut state, at(2));
     assert!(back.outbound.is_empty() && back.diagnostics.is_empty());
 }
@@ -1503,12 +1504,12 @@ fn a_tick_also_forgets_the_terminal_invocations_past_their_time() {
 
 #[test]
 fn a_result_queued_for_the_frame_its_deadline_passes_wins_over_the_timeout() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let document = go_surface();
     let mut state = MemState::new();
     state.put(&provider, &document);
     let mut core = core();
-    core.show(provider.clone(), RecordKey::new(document.record_key()));
+    core.show(provider.clone(), document.record_key());
     frame_at(&mut core, &mut state, PINNED_NOW);
     core.activate(press("go"), PINNED_NOW, Ports { state: &mut state, ids: &mut SeqIds::new() });
     let invocation = frame_at(&mut core, &mut state, at(1)).outbound.pop().expect("minted");

@@ -25,7 +25,7 @@ fn with_room(work: impl FnOnce()) {
 
 fn surface(root: Node, commands: &[&str]) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new("provider.t"),
+        provider_id: "provider.t".into(),
         label: seg("main"),
         version: ver(1),
         title: "t".into(),
@@ -33,8 +33,8 @@ fn surface(root: Node, commands: &[&str]) -> SurfaceDocument {
         commands: commands
             .iter()
             .map(|id| CommandDecl {
-                id: CommandId::new(*id),
-                payload_schema: SchemaId::new("gamecult.thing.test.cmd.v1"),
+                id: (*id).into(),
+                payload_schema: "gamecult.thing3.test.cmd.v1".into(),
                 captures: vec![],
                 confirm: None,
             })
@@ -62,21 +62,21 @@ fn use_of(id: &str, name: &str, args: Vec<Arg>) -> Node {
 }
 
 fn text_arg(name: &str, value: &str) -> Arg {
-    Arg { name: name.into(), value: ArgValue::Text(TextArg { value: value.into() }) }
+    Arg { name: name.into(), value: Box::new(ArgValue::Text(TextArg { value: value.into() })) }
 }
 
 fn slot_arg(name: &str, nodes: Vec<Node>) -> Arg {
-    Arg { name: name.into(), value: ArgValue::Slot(SlotArg { nodes }) }
+    Arg { name: name.into(), value: Box::new(ArgValue::Slot(SlotArg { nodes })) }
 }
 
 fn command_arg(name: &str, id: &str) -> Arg {
-    Arg { name: name.into(), value: ArgValue::Command(CommandArg { command: command(id) }) }
+    Arg { name: name.into(), value: Box::new(ArgValue::Command(CommandArg { command: command(id) })) }
 }
 
 fn param_text(id: &str, name: &str) -> Node {
     Node::Text(TextNode {
         common: common(id),
-        content: TextSource::Param(param(name)),
+        content: ValString::Param(param(name)),
         style_token: "body".into(),
         wrap: false,
         max_lines: None,
@@ -100,7 +100,7 @@ fn repeat(id: &str, template: Node) -> Node {
         common: common(id),
         collection: CollectionSource::Records(RecordsSource {
             provider: None,
-            schema: SchemaId::new("gamecult.thing.test.row.v1"),
+            schema: "gamecult.thing3.test.row.v1".into(),
             key_prefix: "row-".into(),
         }),
         key_member: path(&["id"]),
@@ -111,7 +111,7 @@ fn repeat(id: &str, template: Node) -> Node {
 fn state_with(compositions: &[CompositionDocument]) -> MemState {
     let mut state = MemState::new();
     for composition in compositions {
-        state.put(&ProviderId::new(PUB), composition);
+        state.put(PUB, composition);
     }
     state
 }
@@ -122,9 +122,9 @@ fn run(document: &SurfaceDocument, state: &MemState) -> Resolution {
 
 fn comp_address(name: &str) -> Address {
     Address {
-        provider: ProviderId::new(PUB),
-        schema: SchemaId::new(CompositionDocument::SCHEMA_NAME),
-        key: RecordKey::new(reference(name).record_key()),
+        provider: PUB.into(),
+        schema: CompositionDocument::SCHEMA_NAME.into(),
+        key: reference(name).record_key(),
     }
 }
 
@@ -185,7 +185,7 @@ fn only(resolution: &Resolution, code: Code, node: Option<&str>, detail: &str) {
     assert_eq!(resolution.diagnostics.len(), 1, "{:?}", resolution.diagnostics);
     let found = &resolution.diagnostics[0];
     assert_eq!(found.code, code, "{found:?}");
-    assert_eq!(found.node.as_ref().map(NodeId::as_str), node, "{found:?}");
+    assert_eq!(found.node.as_deref(), node, "{found:?}");
     assert!(found.detail.contains(detail), "{found:?} lacks '{detail}'");
 }
 
@@ -220,7 +220,7 @@ fn f09_expands_body() {
     assert_eq!(act.enabled, lit_bool(true));
     let Node::Repeat(rows) = node_of(&resolution, "outer-card/card-rows") else { panic!("not a Repeat") };
     let CollectionSource::Records(records) = &rows.collection else { panic!("not Records") };
-    assert_eq!(records.provider, Some(ProviderId::new("provider.stack")));
+    assert_eq!(records.provider.as_deref(), Some("provider.stack"));
 
     // The slot argument is the caller's inner card, placed after the button, keeping its ids.
     let ids = all_ids(&resolution);
@@ -266,9 +266,9 @@ fn an_unresolved_use_is_a_placeholder_and_a_read() {
     let Node::Use(ghost) = node_of(&resolution, "ghost-use") else { panic!("not a Use leaf") };
     assert!(ghost.args.is_empty());
     let wanted = Address {
-        provider: ProviderId::new("provider.hostile"),
-        schema: SchemaId::new(CompositionDocument::SCHEMA_NAME),
-        key: RecordKey::new(ghost.composition.record_key()),
+        provider: "provider.hostile".into(),
+        schema: CompositionDocument::SCHEMA_NAME.into(),
+        key: ghost.composition.record_key(),
     };
     assert!(resolution.reads.contains(&wanted));
 }
@@ -420,14 +420,14 @@ fn argument_and_body_faults_each_leave_a_placeholder_naming_the_case() {
         (
             "arm differs from kind",
             composition("c", &t(), text_body()),
-            vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
+            vec![Arg { name: "x".into(), value: Box::new(ArgValue::Number(NumberArg { value: fin(1.0) })) }],
             "is a Number but the param is a Text",
         ),
         ("param names nothing", composition("c", &t(), boxed("b", vec![param_text("t", "zz")])), vec![text_arg("x", "a")], "does not declare"),
         (
             "param of the wrong kind",
             composition("c", &[("x", ParamKind::Number)], boxed("b", vec![param_text("t", "x")])),
-            vec![Arg { name: "x".into(), value: ArgValue::Number(NumberArg { value: 1.0 }) }],
+            vec![Arg { name: "x".into(), value: Box::new(ArgValue::Number(NumberArg { value: fin(1.0) })) }],
             "used as text",
         ),
         (
@@ -492,13 +492,13 @@ fn thing_std_is_compiled_in_and_never_read() {
         params: vec![],
         body: boxed("shadow", vec![]),
     };
-    state.put(&ProviderId::new(thing_std::PUBLISHER), &shadow);
+    state.put(thing_std::PUBLISHER, &shadow);
     let used = Node::Use(UseNode {
         common: common("s"),
         composition: CompositionRef { publisher: thing_std::PUBLISHER.into(), name: seg("stat"), version: ver(1) },
         args: vec![
             text_arg("label", "L"),
-            Arg { name: "value".into(), value: ArgValue::Bind(item_bind(path(&["v"]))) },
+            Arg { name: "value".into(), value: Box::new(ArgValue::Bind(item_bind(path(&["v"])))) },
         ],
     });
     let resolution = run(&surface(boxed("root", vec![used]), &[]), &state);
@@ -528,7 +528,7 @@ fn every_std_composition_expands_with_literal_shaped_arguments() {
             .map(|decl| {
                 let value = match decl.kind {
                     ParamKind::Text => ArgValue::Text(TextArg { value: "x".into() }),
-                    ParamKind::Number => ArgValue::Number(NumberArg { value: 1.0 }),
+                    ParamKind::Number => ArgValue::Number(NumberArg { value: fin(1.0) }),
                     ParamKind::Bool => ArgValue::Bool(BoolArg { value: true }),
                     ParamKind::Bind => ArgValue::Bind(item_bind(path(&["v"]))),
                     ParamKind::Collection => ArgValue::Collection(CollectionArg {
@@ -536,8 +536,11 @@ fn every_std_composition_expands_with_literal_shaped_arguments() {
                     }),
                     ParamKind::Command => ArgValue::Command(CommandArg { command: command("real") }),
                     ParamKind::Slot => ArgValue::Slot(SlotArg { nodes: vec![text("note", "n")] }),
+                    ParamKind::Color => ArgValue::Color(ColorArg { value: ColorRef::Rgba(rgba_u8(255, 255, 255, 255)) }),
+                    ParamKind::Dimension => ArgValue::Dimension(DimensionArg { value: px(10.0) }),
+                    ParamKind::Opacity => ArgValue::Opacity(OpacityArg { value: opacity(1.0) }),
                 };
-                Arg { name: decl.name.clone(), value }
+                Arg { name: decl.name.clone(), value: Box::new(value) }
             })
             .collect();
         let used = Node::Use(UseNode {
@@ -663,21 +666,30 @@ fn root_common_of(resolution: &Resolution, id: &str) -> NodeCommon {
 fn the_expanded_root_takes_the_uses_visibility_and_label() {
     let flag = |provider: Option<&str>| Bind {
         source: StateSource::Record(StateRef {
-            provider: provider.map(ProviderId::new),
-            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-            key: RecordKey::new("shown"),
+            provider: provider.map(str::to_string),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "shown".into(),
         }),
         member: path(&["on"]),
         format: None,
     };
-    let labelled = |label: Option<TextSource>| {
+    let labelled = |label: Option<ValString>| {
         let Node::Box(mut root) = boxed("b", vec![]) else { unreachable!() };
         root.common.a11y_label = label;
         Node::Box(root)
     };
-    let used = |visible: BoolSource, label: Option<TextSource>, args: Vec<Arg>| {
+    let used = |visible: ValBool, label: Option<ValString>, args: Vec<Arg>| {
         Node::Use(UseNode {
-            common: NodeCommon { id: nid("u"), visible, a11y_label: label, hit_mode: thing_contract::HitMode::Auto },
+            common: NodeCommon {
+                id: nid("u"),
+                visible,
+                opacity: lit_opacity(1.0),
+                a11y_label: label,
+                tooltip: None,
+                hit_mode: thing_contract::HitMode::Auto,
+                cursor: CursorIcon::Default,
+                states: None,
+            },
             composition: reference("c"),
             args,
         })
@@ -690,16 +702,16 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
     let resolution = run_one(
         labelled(Some(lit_text("body label"))),
         &[],
-        used(BoolSource::Bound(flag(None)), Some(lit_text("use label")), vec![]),
+        used(ValBool::Bind(flag(None)), Some(lit_text("use label")), vec![]),
     );
     assert_eq!(resolution.diagnostics, vec![]);
     let common = root_common_of(&resolution, "u");
-    assert_eq!(common.visible, BoolSource::Bound(flag(Some("provider.t"))));
+    assert_eq!(common.visible, ValBool::Bind(flag(Some("provider.t"))));
     assert_eq!(common.a11y_label, Some(lit_text("use label")));
 
     // Without a Use label the body root's own label stands, a Param of it substituted.
     let resolution = run_one(
-        labelled(Some(TextSource::Param(param("lbl")))),
+        labelled(Some(ValString::Param(param("lbl")))),
         &[("lbl", ParamKind::Text)],
         used(lit_bool(true), None, vec![text_arg("lbl", "from arg")]),
     );
@@ -716,23 +728,23 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
 fn a_param_left_in_any_position_outside_a_composition_refuses() {
     let slider = Node::Slider(SliderNode {
         common: common("s"),
-        min: 0.0,
-        max: 1.0,
-        step: 0.1,
-        value: NumberSource::Param(param("n")),
+        min: fin(0.0),
+        max: fin(1.0),
+        step: non_neg(0.1),
+        value: ValFiniteF64::Param(param("n")),
         commit: command("real"),
     });
     let enabled = Node::Button(ButtonNode {
         common: common("b"),
         content: vec![],
         on_activate: command("real"),
-        enabled: BoolSource::Param(param("on")),
+        enabled: ValBool::Param(param("on")),
         active: None,
     });
     let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
     rows.collection = CollectionSource::Param(param("rows"));
     let Node::Text(mut shown) = text("t", "x") else { unreachable!() };
-    shown.common.visible = BoolSource::Param(param("v"));
+    shown.common.visible = ValBool::Param(param("v"));
     let cases = [("number", slider), ("bool", enabled), ("collection", Node::Repeat(rows)), ("visible", Node::Text(shown))];
     for (name, node) in cases {
         let resolution = run(&surface(boxed("root", vec![node]), &["real"]), &MemState::new());
@@ -747,8 +759,8 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
     let bind = |key: &str| Bind {
         source: StateSource::Record(StateRef {
             provider: None,
-            schema: SchemaId::new("gamecult.thing.test.row.v1"),
-            key: RecordKey::new(key),
+            schema: "gamecult.thing3.test.row.v1".into(),
+            key: key.into(),
         }),
         member: path(&["v"]),
         format: None,
@@ -758,7 +770,7 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
         options: OptionList::Bound(BoundOptions {
             collection: CollectionSource::Records(RecordsSource {
                 provider: None,
-                schema: SchemaId::new("gamecult.thing.test.row.v1"),
+                schema: "gamecult.thing3.test.row.v1".into(),
                 key_prefix: "row-".into(),
             }),
             value_member: path(&["id"]),
@@ -819,7 +831,7 @@ fn duplicate_ids_are_found_under_every_container_and_on_a_placeholder() {
         let duplicates: Vec<_> =
             resolution.diagnostics.iter().filter(|found| found.code == Code::DuplicateNodeId).collect();
         assert_eq!(duplicates.len(), 1, "{name}: {:?}", resolution.diagnostics);
-        assert_eq!(duplicates[0].node.as_ref().map(NodeId::as_str), Some("d"), "{name}");
+        assert_eq!(duplicates[0].node.as_deref(), Some("d"), "{name}");
     }
 }
 
@@ -852,7 +864,7 @@ fn diagnostics_and_reads_come_out_in_a_defined_order() {
     children.push(text("d", "y"));
     let resolution = run(&surface(boxed("root", children), &[]), &MemState::new());
     let seen: Vec<_> =
-        resolution.diagnostics.iter().map(|found| (found.code, found.node.as_ref().map(NodeId::as_str))).collect();
+        resolution.diagnostics.iter().map(|found| (found.code, found.node.as_deref())).collect();
     let mut expected: Vec<_> = names.iter().map(|_| Code::UnresolvedUse).collect();
     expected.push(Code::DuplicateNodeId);
     assert_eq!(seen.iter().map(|(code, _)| *code).collect::<Vec<_>>(), expected);
@@ -1023,15 +1035,15 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         content: vec![text("act-lbl", "Filter")],
         on_activate: CommandRef::Param(param("act")),
         enabled: lit_bool(true),
-        active: Some(BoolSource::Param(param("selected"))),
+        active: Some(ValBool::Param(param("selected"))),
     });
     let body_plot = Node::Plot(PlotNode {
         common: common("sized-plot"),
         series: Bind {
             source: StateSource::Record(StateRef {
                 provider: None,
-                schema: SchemaId::new("gamecult.thing.test.row.v1"),
-                key: RecordKey::new("p"),
+                schema: "gamecult.thing3.test.row.v1".into(),
+                key: "p".into(),
             }),
             member: path(&["v"]),
             format: None,
@@ -1041,7 +1053,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         x_max: None,
         y_min: None,
         y_max: None,
-        width: Some(Dimension::Percent(Scalar { value: 100.0 })),
+        width: Some(pct(100.0)),
         height: Some(px(120.0)),
         on_pointer: None,
         on_wheel: None,
@@ -1059,7 +1071,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
                 "filter-card",
                 vec![
                     command_arg("act", "go"),
-                    Arg { name: "selected".into(), value: ArgValue::Bool(BoolArg { value: true }) },
+                    Arg { name: "selected".into(), value: Box::new(ArgValue::Bool(BoolArg { value: true })) },
                 ],
             )],
         ),
@@ -1073,7 +1085,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
     let Node::Button(btn) = &u_box.children[0] else { unreachable!() };
     assert_eq!(btn.active, Some(lit_bool(true)));
     let Node::Plot(plot) = &u_box.children[1] else { unreachable!() };
-    assert_eq!(plot.width, Some(Dimension::Percent(Scalar { value: 100.0 })));
+    assert_eq!(plot.width, Some(pct(100.0)));
     assert_eq!(plot.height, Some(px(120.0)));
 
     // ParamKind::Bind also expands cleanly into ButtonNode.active, qualifying absent provider.
@@ -1087,15 +1099,15 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
                 content: vec![text("act-lbl", "Filter")],
                 on_activate: CommandRef::Param(param("act")),
                 enabled: lit_bool(true),
-                active: Some(BoolSource::Param(param("selected"))),
+                active: Some(ValBool::Param(param("selected"))),
             })],
         ),
     );
     let active_bind_arg = Bind {
         source: StateSource::Record(StateRef {
             provider: None,
-            schema: SchemaId::new("gamecult.thing.test.row.v1"),
-            key: RecordKey::new("flag"),
+            schema: "gamecult.thing3.test.row.v1".into(),
+            key: "flag".into(),
         }),
         member: path(&["Active"]),
         format: None,
@@ -1108,7 +1120,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
                 "bind-card",
                 vec![
                     command_arg("act", "go"),
-                    Arg { name: "selected".into(), value: ArgValue::Bind(active_bind_arg) },
+                    Arg { name: "selected".into(), value: Box::new(ArgValue::Bind(active_bind_arg)) },
                 ],
             )],
         ),
@@ -1122,11 +1134,11 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
     let Node::Button(btn_b) = &u_box_b.children[0] else { unreachable!() };
     assert_eq!(
         btn_b.active,
-        Some(BoolSource::Bound(Bind {
+        Some(ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new("provider.t")),
-                schema: SchemaId::new("gamecult.thing.test.row.v1"),
-                key: RecordKey::new("flag"),
+                provider: Some("provider.t".into()),
+                schema: "gamecult.thing3.test.row.v1".into(),
+                key: "flag".into(),
             }),
             member: path(&["Active"]),
             format: None,
@@ -1139,7 +1151,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         content: vec![],
         on_activate: command("go"),
         enabled: lit_bool(true),
-        active: Some(BoolSource::Param(param("selected"))),
+        active: Some(ValBool::Param(param("selected"))),
     });
     let bad_doc = surface(boxed("root", vec![unbound_btn]), &["go"]);
     let bad_res = run(&bad_doc, &MemState::new());
@@ -1152,8 +1164,8 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
 
 fn cmd_decl(id: &str, schema: &str, confirm: Option<&str>) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(schema),
+        id: id.into(),
+        payload_schema: schema.into(),
         captures: vec![],
         confirm: confirm.map(Into::into),
     }
@@ -1168,12 +1180,12 @@ fn wheel_decl(id: &str) -> CommandDecl {
 }
 
 fn custom_decl(id: &str, confirm: Option<&str>) -> CommandDecl {
-    cmd_decl(id, "gamecult.thing.test.cmd.v1", confirm)
+    cmd_decl(id, "gamecult.thing3.test.cmd.v1", confirm)
 }
 
 fn interactive_doc(root: Node, commands: Vec<CommandDecl>, shortcuts: Vec<ShortcutDecl>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new("provider.t"),
+        provider_id: "provider.t".into(),
         label: seg("main"),
         version: ver(1),
         title: "t".into(),
@@ -1198,12 +1210,13 @@ fn interactive_box(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<Co
 fn interactive_path(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<CommandRef>) -> Node {
     Node::Path(PathNode {
         common: common(id),
-        width: 100.0,
-        height: 100.0,
+        width: non_neg(100.0),
+        height: non_neg(100.0),
         ops: vec![],
         cache_key: None,
         fill: None,
         stroke: None,
+        stroke_paint: None,
         shadow: None,
         on_pointer,
         on_wheel,
@@ -1216,8 +1229,8 @@ fn interactive_plot(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<C
         series: Bind {
             source: StateSource::Record(StateRef {
                 provider: None,
-                schema: SchemaId::new("gamecult.thing.test.series.v1"),
-                key: RecordKey::new("s1"),
+                schema: "gamecult.thing3.test.series.v1".into(),
+                key: "s1".into(),
             }),
             member: path(&["Values"]),
             format: None,
@@ -1263,9 +1276,9 @@ fn composition_expands_command_ref_param_on_box_path_plot_and_slot_clone_deep() 
         vec![interactive_path("spliced-path", Some(command("ptr")), None)],
     );
     let shortcut = ShortcutDecl {
-        key: ShortcutKey::Char(CharKey::from_char('z').unwrap()),
+        key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("z").unwrap() }),
         modifiers: KeyModifiers { ctrl: true, ..KeyModifiers::NONE },
-        command: CommandId::new("undo"),
+        command: "undo".into(),
         allow_repeat: false,
     };
     let doc = interactive_doc(
@@ -1323,9 +1336,9 @@ fn undeclared_commands_refused_on_pointer_wheel_and_shortcuts() {
             "shortcut",
             boxed("b", vec![]),
             vec![ShortcutDecl {
-                key: ShortcutKey::F(FunctionKey::from_number(5).unwrap()),
+                key: ShortcutKey::F(FunctionKey { number: FunctionKeyNumber::try_new(5).unwrap() }),
                 modifiers: KeyModifiers::NONE,
-                command: CommandId::new("missing"),
+                command: "missing".into(),
                 allow_repeat: false,
             }],
         ),
@@ -1405,10 +1418,10 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                 "slider",
                 Node::Slider(SliderNode {
                     common: common("s"),
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.1,
-                    value: NumberSource::Literal(NumberLiteral { value: 0.5 }),
+                    min: fin(0.0),
+                    max: fin(1.0),
+                    step: non_neg(0.1),
+                    value: val_f64(0.5),
                     commit: command("bad"),
                 }),
                 vec![],
@@ -1452,7 +1465,7 @@ fn non_pointer_wheel_sites_reject_interaction_schemas() {
                 vec![ShortcutDecl {
                     key: ShortcutKey::Escape,
                     modifiers: KeyModifiers::NONE,
-                    command: CommandId::new("bad"),
+                    command: "bad".into(),
                     allow_repeat: false,
                 }],
             ),
@@ -1476,13 +1489,15 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
     let ctrl_shift = KeyModifiers { ctrl: true, shift: true, ..KeyModifiers::NONE };
     let shift = KeyModifiers { shift: true, ..KeyModifiers::NONE };
 
+    let char_key = |c: &str| ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new(c).unwrap() });
+
     // Case-folded duplicate: 'z' vs 'Z' with identical modifiers -> DuplicateShortcut.
     let dup_case = interactive_doc(
         boxed("root", vec![]),
         vec![custom_decl("undo", None), custom_decl("other", None)],
         vec![
-            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl, command: CommandId::new("undo"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('Z').unwrap()), modifiers: ctrl, command: CommandId::new("other"), allow_repeat: false },
+            ShortcutDecl { key: char_key("z"), modifiers: ctrl, command: "undo".into(), allow_repeat: false },
+            ShortcutDecl { key: char_key("Z"), modifiers: ctrl, command: "other".into(), allow_repeat: false },
         ],
     );
     let res = run(&dup_case, &MemState::new());
@@ -1494,7 +1509,7 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
         let bad_tab = interactive_doc(
             boxed("root", vec![]),
             vec![custom_decl("go", None)],
-            vec![ShortcutDecl { key: ShortcutKey::Tab, modifiers: mods, command: CommandId::new("go"), allow_repeat: false }],
+            vec![ShortcutDecl { key: ShortcutKey::Tab, modifiers: mods, command: "go".into(), allow_repeat: false }],
         );
         let res = run(&bad_tab, &MemState::new());
         assert!(res.tree.is_none(), "mods={mods:?} must refuse");
@@ -1506,12 +1521,12 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
         boxed("root", vec![]),
         vec![custom_decl("undo", Some("Confirm undo?")), custom_decl("redo", None), custom_decl("tab", None)],
         vec![
-            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl, command: CommandId::new("undo"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl_shift, command: CommandId::new("redo"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl, command: CommandId::new("tab"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { alt: true, ..KeyModifiers::NONE }, command: CommandId::new("tab"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { meta: true, ..KeyModifiers::NONE }, command: CommandId::new("tab"), allow_repeat: false },
-            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl_shift, command: CommandId::new("tab"), allow_repeat: false },
+            ShortcutDecl { key: char_key("z"), modifiers: ctrl, command: "undo".into(), allow_repeat: false },
+            ShortcutDecl { key: char_key("z"), modifiers: ctrl_shift, command: "redo".into(), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl, command: "tab".into(), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { alt: true, ..KeyModifiers::NONE }, command: "tab".into(), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { meta: true, ..KeyModifiers::NONE }, command: "tab".into(), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl_shift, command: "tab".into(), allow_repeat: false },
         ],
     );
     let res = run(&valid, &MemState::new());
@@ -1523,7 +1538,7 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
 fn overlay_and_repeat_hit_mode_validation_rules() {
     let make_overlay = |id: &str, modal: bool, hit_mode: HitMode, children: Vec<Node>| {
         Node::Overlay(OverlayNode {
-            common: NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None, hit_mode },
+            common: NodeCommon { hit_mode, ..common(id) },
             anchor: Anchor::Viewport,
             modal,
             dismiss: command("dismiss"),

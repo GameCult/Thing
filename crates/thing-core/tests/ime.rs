@@ -40,7 +40,7 @@ fn shift_down(at: (f32, f32)) -> InputEvent {
 }
 
 fn move_to(at: (f32, f32)) -> InputEvent {
-    InputEvent::PointerMove { at, modifiers: mods() }
+    InputEvent::PointerMove { at, buttons: 0, modifiers: mods() }
 }
 
 fn up(at: (f32, f32)) -> InputEvent {
@@ -67,7 +67,7 @@ impl Host {
     fn new(mut state: MemState, doc: &SurfaceDocument, scale: f32, measure: Box<dyn Measure>) -> Self {
         state.put(&doc.provider_id, doc);
         let mut core = Core::new(Config::new("renderer.test"), measure);
-        core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+        core.show(doc.provider_id.clone(), doc.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
@@ -149,7 +149,7 @@ fn press_places_caret_across_scales() {
 
         let mut stop_m = FixedMeasure::pixels();
         stop_m.set_theme(&Theme::std());
-        let id = NodeId::new("field");
+        let id = nid("field");
         let tl = stop_m.text(
             &TextRequest { node: &id, text, style_token: "thing.text", wrap: false, max_lines: Some(1), geometry: true, axes: &[], features: &[] },
             content.w,
@@ -180,7 +180,7 @@ fn multiline_press_selects_correct_line() {
     let content = placed_node(&placed, "field").content.expect("content");
     let mut m = FixedMeasure::pixels();
     m.set_theme(&Theme::std());
-    let id = NodeId::new("field");
+    let id = nid("field");
     let tl = m.text(&TextRequest { node: &id, text: "first\nsecond", style_token: "thing.text", wrap: true, max_lines: None, geometry: true, axes: &[], features: &[] }, content.w);
     assert!(tl.lines.len() >= 2);
     let line1 = &tl.lines[1];
@@ -587,9 +587,9 @@ fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
     let mut other = single_input_doc("other", "zzz", false);
     other.label = seg("other");
     host.state.put(&other.provider_id, &other);
-    host.core.show(other.provider_id.clone(), RecordKey::new(other.record_key()));
+    host.core.show(other.provider_id.clone(), other.record_key());
     host.frame(vec![]);
-    host.core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    host.core.show(doc.provider_id.clone(), doc.record_key());
     host.frame(vec![]);
     let after_switch = host.frame(vec![move_to((content.x + 64.0, content.y + 4.0))]);
     assert_eq!(after_switch.ime, None);
@@ -601,8 +601,8 @@ fn cancel_focus_loss_surface_switch_and_surface_delete_drop_press_select() {
     // Remove surface record from state port
     let addr = thing_core::port::Address {
         provider: gone.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(gone.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: gone.record_key(),
     };
     host.state.delete(&addr);
     let after_del = host.frame(vec![]);

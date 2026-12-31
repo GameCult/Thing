@@ -56,7 +56,7 @@ fn down(at: (f32, f32)) -> InputEvent {
 }
 
 fn move_to(at: (f32, f32)) -> InputEvent {
-    InputEvent::PointerMove { at, modifiers: mods() }
+    InputEvent::PointerMove { at, buttons: 0, modifiers: mods() }
 }
 
 fn up(at: (f32, f32)) -> InputEvent {
@@ -112,7 +112,7 @@ impl Host {
     fn new(mut state: MemState, doc: &SurfaceDocument, scale: f32) -> Self {
         state.put(&doc.provider_id, doc);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+        core.show(doc.provider_id.clone(), doc.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
@@ -151,7 +151,7 @@ fn rect_of(placed: &[Placed], id: &str) -> Rect {
 
 fn complete_latest(host: &mut Host, sent: &CommandInvocation, clear_drafts: bool) {
     let result = CommandResult::completed(sent, seq(1), None, clear_drafts, None);
-    host.state.put(&ProviderId::new(PROVIDER), &result);
+    host.state.put(PROVIDER, &result);
 }
 
 fn text_input(id: &str, initial: &str, multiline: bool, input_kind: InputKind) -> Node {
@@ -354,8 +354,8 @@ fn history_bounds_and_lifecycle() {
     h_del.frame(vec![key(Key::Tab), InputEvent::Text("edit".into())]);
     let surf_addr = Address {
         provider: doc.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(doc.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: doc.record_key(),
     };
     h_del.state.delete(&surf_addr);
     h_del.frame(vec![]);
@@ -427,7 +427,7 @@ fn history_bounds_and_lifecycle() {
     h_num.frame(vec![key_mod(Key::Char('z'), ctrl())]);
     let ok = h_num.frame(vec![key(Key::Enter)]);
     assert_eq!(ok.outbound.len(), 1);
-    assert_eq!(ok.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: 42.0 }));
+    assert_eq!(ok.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: fin(42.0) }));
 }
 
 #[test]

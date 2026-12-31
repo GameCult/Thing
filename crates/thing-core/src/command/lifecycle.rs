@@ -60,7 +60,7 @@ impl Commands {
         let issuing = self.live[at].issuing.clone();
         let diag_node = self.live[at].diag_node.clone();
         if self.live[at].state.is_terminal() {
-            answered.diagnostics.push(fault(&surface, diag_node.as_ref(), Code::ResultAfterTerminal, "the invocation is already terminal"));
+            answered.diagnostics.push(fault(&surface, diag_node.as_deref(), Code::ResultAfterTerminal, "the invocation is already terminal"));
             return answered;
         }
         let result = match change {
@@ -117,7 +117,7 @@ impl Commands {
                             Some(laid) => target = Some(laid),
                             None => answered.diagnostics.push(fault(
                                 &surface,
-                                diag_node.as_ref(),
+                                diag_node.as_deref(),
                                 Code::MalformedResult,
                                 "denied node not in the surface",
                             )),
@@ -130,7 +130,7 @@ impl Commands {
                 } else {
                     answered.diagnostics.push(fault(
                         &surface,
-                        diag_node.as_ref(),
+                        diag_node.as_deref(),
                         Code::ActivationRefused,
                         denied.reason.clone(),
                     ));
@@ -143,7 +143,7 @@ impl Commands {
                 } else {
                     answered.diagnostics.push(fault(
                         &surface,
-                        diag_node.as_ref(),
+                        diag_node.as_deref(),
                         Code::ActivationRefused,
                         failed.reason.clone(),
                     ));
@@ -164,7 +164,7 @@ impl Commands {
         for at in 0..self.live.len() {
             let live = &self.live[at];
             if !live.state.is_terminal() && live.deadline <= now {
-                diagnostics.push(fault(&live.surface, live.diag_node.as_ref(), Code::InvocationTimedOut, "no result by the deadline"));
+                diagnostics.push(fault(&live.surface, live.diag_node.as_deref(), Code::InvocationTimedOut, "no result by the deadline"));
                 self.settle(at, State::TimedOut, Some(Mark::TimedOut), now, port, ledger);
             }
         }
@@ -179,7 +179,7 @@ impl Commands {
     /// A result core will not take: the invocation is `Malformed`, and nothing it carried runs.
     fn malformed(&mut self, at: usize, detail: &str, now: Timestamp, answered: &mut Answered, port: &mut dyn StatePort, ledger: &mut Ledger) {
         let live = &self.live[at];
-        answered.diagnostics.push(fault(&live.surface, live.diag_node.as_ref(), Code::MalformedResult, detail));
+        answered.diagnostics.push(fault(&live.surface, live.diag_node.as_deref(), Code::MalformedResult, detail));
         self.settle(at, State::Malformed, Some(Mark::Malformed), now, port, ledger);
     }
 

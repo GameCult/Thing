@@ -38,11 +38,15 @@ fn invalid<T>(detail: String) -> Res<T> {
 
 /// The expansion of one composition body: the Use's id and common, and the finished arguments.
 struct Scope {
-    use_id: NodeId,
-    root_id: NodeId,
-    use_visible: BoolSource,
-    use_a11y: Option<TextSource>,
+    use_id: String,
+    root_id: String,
+    use_visible: ValBool,
+    use_opacity: ValOpacity,
+    use_a11y: Option<ValString>,
+    use_tooltip: Option<ValString>,
     use_hit_mode: HitMode,
+    use_cursor: CursorIcon,
+    use_states: Option<InteractionStyles>,
     args: HashMap<String, ArgValue>,
 }
 
@@ -50,13 +54,13 @@ pub(super) struct Expander<'a> {
     port: &'a dyn StatePort,
     limits: &'a Limits,
     surface: String,
-    provider: &'a ProviderId,
-    commands: HashSet<&'a CommandId>,
+    provider: &'a str,
+    commands: HashSet<&'a str>,
     pub diagnostics: Vec<Diagnostic>,
     pub reads: HashSet<Address>,
     nodes: usize,
     stack: Vec<CompositionRef>,
-    current: Option<NodeId>,
+    current: Option<String>,
 }
 
 fn arm_name(value: &ArgValue) -> &'static str {
@@ -68,6 +72,9 @@ fn arm_name(value: &ArgValue) -> &'static str {
         ArgValue::Collection(_) => "Collection",
         ArgValue::Command(_) => "Command",
         ArgValue::Slot(_) => "Slot",
+        ArgValue::Color(_) => "Color",
+        ArgValue::Dimension(_) => "Dimension",
+        ArgValue::Opacity(_) => "Opacity",
     }
 }
 
@@ -80,6 +87,9 @@ fn kind_name(kind: &ParamKind) -> &'static str {
         ParamKind::Collection => "Collection",
         ParamKind::Command => "Command",
         ParamKind::Slot => "Slot",
+        ParamKind::Color => "Color",
+        ParamKind::Dimension => "Dimension",
+        ParamKind::Opacity => "Opacity",
     }
 }
 
@@ -94,7 +104,7 @@ impl<'a> Expander<'a> {
             limits,
             surface: document.record_key(),
             provider: &document.provider_id,
-            commands: document.commands.iter().map(|declared| &declared.id).collect(),
+            commands: document.commands.iter().map(|declared| declared.id.as_str()).collect(),
             diagnostics: Vec::new(),
             reads: HashSet::new(),
             nodes: 0,
@@ -103,7 +113,7 @@ impl<'a> Expander<'a> {
         }
     }
 
-    pub fn diag(&mut self, code: Code, node: Option<NodeId>, detail: impl Into<String>) {
+    pub fn diag(&mut self, code: Code, node: Option<String>, detail: impl Into<String>) {
         self.diagnostics.push(Diagnostic { code, surface: self.surface.clone(), node, detail: detail.into() });
     }
 
@@ -119,16 +129,16 @@ impl<'a> Expander<'a> {
 
     // ---- positions ----------------------------------------------------------------------
 
-    fn id(&self, id: &NodeId, scope: Option<&Scope>) -> NodeId {
+    fn id(&self, id: &str, scope: Option<&Scope>) -> String {
         match scope {
-            None => id.clone(),
-            Some(scope) if *id == scope.root_id => scope.use_id.clone(),
-            Some(scope) => NodeId::new(format!("{}/{}", scope.use_id.as_str(), id.as_str())),
+            None => id.to_string(),
+            Some(scope) if id == scope.root_id => scope.use_id.clone(),
+            Some(scope) => format!("{}/{id}", scope.use_id),
         }
     }
 
-    fn fill(&self, provider: &Option<ProviderId>) -> Option<ProviderId> {
-        Some(provider.clone().unwrap_or_else(|| self.provider.clone()))
+    fn fill(&self, provider: &Option<String>) -> Option<String> {
+        Some(provider.clone().unwrap_or_else(|| self.provider.to_string()))
     }
 
     fn bind(&self, bind: &Bind) -> Bind {
@@ -150,51 +160,228 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn text(&mut self, source: &TextSource, scope: Option<&Scope>) -> Res<TextSource> {
+    fn val_string(&mut self, source: &ValString, scope: Option<&Scope>) -> Res<ValString> {
         Ok(match (source, scope) {
-            (TextSource::Literal(_), _) => source.clone(),
-            (TextSource::Bound(bind), _) => TextSource::Bound(self.bind(bind)),
-            (TextSource::Param(name), None) => {
+            (ValString::Const(_), _) => source.clone(),
+            (ValString::Bind(bind), _) => ValString::Bind(self.bind(bind)),
+            (ValString::Param(name), None) => {
                 self.unbound(&format!("param '{}'", name.name));
                 source.clone()
             }
-            (TextSource::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
-                ArgValue::Text(arg) => TextSource::Literal(TextLiteral { value: arg.value.clone() }),
-                ArgValue::Bind(bind) => TextSource::Bound(bind.clone()),
+            (ValString::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
+                ArgValue::Text(arg) => ValString::Const(ValStringConst { value: arg.value.clone() }),
+                ArgValue::Bind(bind) => ValString::Bind(bind.clone()),
                 other => return wrong_kind(name, other, "text"),
             },
         })
     }
 
-    fn number(&mut self, source: &NumberSource, scope: Option<&Scope>) -> Res<NumberSource> {
+    fn val_f64(&mut self, source: &ValFiniteF64, scope: Option<&Scope>) -> Res<ValFiniteF64> {
         Ok(match (source, scope) {
-            (NumberSource::Literal(_), _) => source.clone(),
-            (NumberSource::Bound(bind), _) => NumberSource::Bound(self.bind(bind)),
-            (NumberSource::Param(name), None) => {
+            (ValFiniteF64::Const(_), _) => source.clone(),
+            (ValFiniteF64::Bind(bind), _) => ValFiniteF64::Bind(self.bind(bind)),
+            (ValFiniteF64::Param(name), None) => {
                 self.unbound(&format!("param '{}'", name.name));
                 source.clone()
             }
-            (NumberSource::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
-                ArgValue::Number(arg) => NumberSource::Literal(NumberLiteral { value: arg.value }),
-                ArgValue::Bind(bind) => NumberSource::Bound(bind.clone()),
+            (ValFiniteF64::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
+                ArgValue::Number(arg) => ValFiniteF64::Const(ValFiniteF64Const { value: arg.value }),
+                ArgValue::Bind(bind) => ValFiniteF64::Bind(bind.clone()),
                 other => return wrong_kind(name, other, "a number"),
             },
         })
     }
 
-    fn boolean(&mut self, source: &BoolSource, scope: Option<&Scope>) -> Res<BoolSource> {
+    fn val_bool(&mut self, source: &ValBool, scope: Option<&Scope>) -> Res<ValBool> {
         Ok(match (source, scope) {
-            (BoolSource::Literal(_), _) => source.clone(),
-            (BoolSource::Bound(bind), _) => BoolSource::Bound(self.bind(bind)),
-            (BoolSource::Param(name), None) => {
+            (ValBool::Const(_), _) => source.clone(),
+            (ValBool::Bind(bind), _) => ValBool::Bind(self.bind(bind)),
+            (ValBool::Param(name), None) => {
                 self.unbound(&format!("param '{}'", name.name));
                 source.clone()
             }
-            (BoolSource::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
-                ArgValue::Bool(arg) => BoolSource::Literal(BoolLiteral { value: arg.value }),
-                ArgValue::Bind(bind) => BoolSource::Bound(bind.clone()),
+            (ValBool::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
+                ArgValue::Bool(arg) => ValBool::Const(ValBoolConst { value: arg.value }),
+                ArgValue::Bind(bind) => ValBool::Bind(bind.clone()),
                 other => return wrong_kind(name, other, "a bool"),
             },
+        })
+    }
+
+    fn val_opacity(&mut self, source: &ValOpacity, scope: Option<&Scope>) -> Res<ValOpacity> {
+        Ok(match (source, scope) {
+            (ValOpacity::Const(_), _) => source.clone(),
+            (ValOpacity::Bind(bind), _) => ValOpacity::Bind(self.bind(bind)),
+            (ValOpacity::Param(name), None) => {
+                self.unbound(&format!("param '{}'", name.name));
+                source.clone()
+            }
+            (ValOpacity::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
+                ArgValue::Opacity(arg) => ValOpacity::Const(ValOpacityConst { value: arg.value }),
+                ArgValue::Bind(bind) => ValOpacity::Bind(bind.clone()),
+                other => return wrong_kind(name, other, "an opacity"),
+            },
+        })
+    }
+
+    fn color_val(&mut self, source: &ColorVal, scope: Option<&Scope>) -> Res<ColorVal> {
+        Ok(match (source, scope) {
+            (ColorVal::Token(_) | ColorVal::Rgba(_), _) => source.clone(),
+            (ColorVal::Bind(bind), _) => ColorVal::Bind(self.bind(bind)),
+            (ColorVal::Param(name), None) => {
+                self.unbound(&format!("param '{}'", name.name));
+                source.clone()
+            }
+            (ColorVal::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
+                ArgValue::Color(arg) => match &arg.value {
+                    ColorRef::Token(t) => ColorVal::Token(t.clone()),
+                    ColorRef::Rgba(r) => ColorVal::Rgba(*r),
+                },
+                ArgValue::Bind(bind) => ColorVal::Bind(bind.clone()),
+                other => return wrong_kind(name, other, "a color"),
+            },
+        })
+    }
+
+    fn dimension(&mut self, dim: &DimensionVal, scope: Option<&Scope>) -> Res<DimensionVal> {
+        Ok(match dim {
+            DimensionVal::Px(p) => DimensionVal::Px(DimensionValPx { value: self.val_f64(&p.value, scope)? }),
+            DimensionVal::Percent(p) => {
+                DimensionVal::Percent(DimensionValPercent { value: self.val_f64(&p.value, scope)? })
+            }
+            DimensionVal::Fr(f) => DimensionVal::Fr(DimensionValFr { value: self.val_f64(&f.value, scope)? }),
+            DimensionVal::Auto => DimensionVal::Auto,
+            DimensionVal::Content => DimensionVal::Content,
+        })
+    }
+
+    fn size2(&mut self, s: &Size2, scope: Option<&Scope>) -> Res<Size2> {
+        Ok(Size2 { width: self.dimension(&s.width, scope)?, height: self.dimension(&s.height, scope)? })
+    }
+
+    fn edges(&mut self, e: &Edges, scope: Option<&Scope>) -> Res<Edges> {
+        Ok(Edges {
+            top: self.dimension(&e.top, scope)?,
+            right: self.dimension(&e.right, scope)?,
+            bottom: self.dimension(&e.bottom, scope)?,
+            left: self.dimension(&e.left, scope)?,
+        })
+    }
+
+    fn inset_val(&mut self, i: &InsetVal, scope: Option<&Scope>) -> Res<InsetVal> {
+        Ok(InsetVal {
+            top: i.top.as_ref().map(|d| self.dimension(d, scope)).transpose()?,
+            right: i.right.as_ref().map(|d| self.dimension(d, scope)).transpose()?,
+            bottom: i.bottom.as_ref().map(|d| self.dimension(d, scope)).transpose()?,
+            left: i.left.as_ref().map(|d| self.dimension(d, scope)).transpose()?,
+        })
+    }
+
+    fn box_style(&mut self, s: &BoxStyle, scope: Option<&Scope>) -> Res<BoxStyle> {
+        Ok(BoxStyle {
+            display: s.display,
+            direction: s.direction,
+            wrap: s.wrap,
+            gap: self.size2(&s.gap, scope)?,
+            padding: self.edges(&s.padding, scope)?,
+            margin: self.edges(&s.margin, scope)?,
+            size: self.size2(&s.size, scope)?,
+            min_size: self.size2(&s.min_size, scope)?,
+            max_size: self.size2(&s.max_size, scope)?,
+            position: s.position,
+            inset: self.inset_val(&s.inset, scope)?,
+            overflow: s.overflow,
+            align_items: s.align_items,
+            align_self: s.align_self,
+            align_content: s.align_content,
+            justify_content: s.justify_content,
+            grow: s.grow,
+            shrink: s.shrink,
+            basis: self.dimension(&s.basis, scope)?,
+            grid_columns: s.grid_columns.iter().map(|d| self.dimension(d, scope)).collect::<Res<_>>()?,
+            grid_rows: s.grid_rows.iter().map(|d| self.dimension(d, scope)).collect::<Res<_>>()?,
+            grid_auto_flow: s.grid_auto_flow,
+            grid_auto_rows: self.dimension(&s.grid_auto_rows, scope)?,
+            grid_auto_fill_min: self.dimension(&s.grid_auto_fill_min, scope)?,
+            grid_column_span: s.grid_column_span,
+            grid_row_span: s.grid_row_span,
+        })
+    }
+
+    fn fill_paint(&mut self, fill: &FillPaint, scope: Option<&Scope>) -> Res<FillPaint> {
+        Ok(match fill {
+            FillPaint::Solid(s) => FillPaint::Solid(SolidFill { color: self.color_val(&s.color, scope)? }),
+            FillPaint::Gradient(g) => FillPaint::Gradient(Gradient {
+                gradient_kind: g.gradient_kind,
+                stops: g
+                    .stops
+                    .iter()
+                    .map(|stop| {
+                        Ok(GradientStop {
+                            offset: stop.offset,
+                            color: self.color_val(&stop.color, scope)?,
+                        })
+                    })
+                    .collect::<Res<_>>()?,
+            }),
+        })
+    }
+
+    fn radii(&mut self, r: &CornerRadii, scope: Option<&Scope>) -> Res<CornerRadii> {
+        Ok(CornerRadii {
+            tl: self.val_f64(&r.tl, scope)?,
+            tr: self.val_f64(&r.tr, scope)?,
+            br: self.val_f64(&r.br, scope)?,
+            bl: self.val_f64(&r.bl, scope)?,
+        })
+    }
+
+    fn shadow(&mut self, s: &DropShadow, scope: Option<&Scope>) -> Res<DropShadow> {
+        Ok(DropShadow {
+            offset_x: self.val_f64(&s.offset_x, scope)?,
+            offset_y: self.val_f64(&s.offset_y, scope)?,
+            blur_px: self.val_f64(&s.blur_px, scope)?,
+            color: self.color_val(&s.color, scope)?,
+        })
+    }
+
+    fn paint(&mut self, p: &Paint, scope: Option<&Scope>) -> Res<Paint> {
+        Ok(Paint {
+            background: p.background.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?,
+            border: p
+                .border
+                .as_ref()
+                .map(|b| {
+                    Ok(Border {
+                        fill: self.fill_paint(&b.fill, scope)?,
+                        width: self.val_f64(&b.width, scope)?,
+                    })
+                })
+                .transpose()?,
+            radii: self.radii(&p.radii, scope)?,
+            shadow: p.shadow.as_ref().map(|s| self.shadow(s, scope)).transpose()?,
+        })
+    }
+
+    fn path_op(&mut self, op: &PathOp, scope: Option<&Scope>) -> Res<PathOp> {
+        Ok(match op {
+            PathOp::RoundedRect(rr) => PathOp::RoundedRect(PathRoundedRect {
+                x: rr.x,
+                y: rr.y,
+                w: rr.w,
+                h: rr.h,
+                radii: self.radii(&rr.radii, scope)?,
+                stroke_width: rr.stroke_width,
+            }),
+            PathOp::Arc(a) => PathOp::Arc(PathArc {
+                cx: a.cx,
+                cy: a.cy,
+                radius: a.radius,
+                start_rad: a.start_rad,
+                end_rad: self.val_f64(&a.end_rad, scope)?,
+                stroke_width: a.stroke_width.as_ref().map(|sw| self.val_f64(sw, scope)).transpose()?,
+            }),
+            other => other.clone(),
         })
     }
 
@@ -229,7 +416,7 @@ impl<'a> Expander<'a> {
             (CommandRef::Id(id), Some(_)) => {
                 return invalid(format!(
                     "the body names command '{}'; a composition takes its commands as params",
-                    id.id.as_str()
+                    id.id
                 ));
             }
             (CommandRef::Param(name), Some(scope)) => match Self::arg_of(name, scope)? {
@@ -243,9 +430,9 @@ impl<'a> Expander<'a> {
     fn command(&mut self, command: &CommandRef, scope: Option<&Scope>) -> Res<CommandRef> {
         let found = self.subst_command(command, scope)?;
         match &found {
-            CommandRef::Id(id) if !self.commands.contains(&id.id) => {
+            CommandRef::Id(id) if !self.commands.contains(id.id.as_str()) => {
                 let node = self.current.clone();
-                self.diag(Code::UndeclaredCommand, node, format!("command '{}' is not declared", id.id.as_str()));
+                self.diag(Code::UndeclaredCommand, node, format!("command '{}' is not declared", id.id));
             }
             CommandRef::Param(name) => self.unbound(&format!("param '{}'", name.name)),
             CommandRef::Id(_) => {}
@@ -259,7 +446,7 @@ impl<'a> Expander<'a> {
         match scope {
             // A body root is the Use: its id, visibility, hit_mode, and label unless the body labels it.
             Some(scope) if root => {
-                if common.visible != BoolSource::Literal(BoolLiteral { value: true }) {
+                if common.visible != ValBool::Const(ValBoolConst { value: true }) {
                     return invalid("the body root's visible is not the literal true; visibility is the Use's".into());
                 }
                 if common.hit_mode != HitMode::Auto {
@@ -267,15 +454,54 @@ impl<'a> Expander<'a> {
                 }
                 let a11y_label = match (&scope.use_a11y, &common.a11y_label) {
                     (Some(label), _) => Some(label.clone()),
-                    (None, Some(label)) => Some(self.text(label, Some(scope))?),
+                    (None, Some(label)) => Some(self.val_string(label, Some(scope))?),
                     (None, None) => None,
                 };
-                Ok(NodeCommon { id, visible: scope.use_visible.clone(), a11y_label, hit_mode: scope.use_hit_mode })
+                let tooltip = match (&scope.use_tooltip, &common.tooltip) {
+                    (Some(tip), _) => Some(tip.clone()),
+                    (None, Some(tip)) => Some(self.val_string(tip, Some(scope))?),
+                    (None, None) => None,
+                };
+                let default_opacity = ValOpacity::Const(ValOpacityConst {
+                    value: Opacity::try_new(1.0).expect("1.0"),
+                });
+                let opacity = if scope.use_opacity != default_opacity {
+                    scope.use_opacity.clone()
+                } else {
+                    self.val_opacity(&common.opacity, Some(scope))?
+                };
+                let cursor = if scope.use_cursor != CursorIcon::Default {
+                    scope.use_cursor
+                } else {
+                    common.cursor
+                };
+                let states = scope.use_states.clone().or_else(|| common.states.clone());
+                Ok(NodeCommon {
+                    id,
+                    visible: scope.use_visible.clone(),
+                    opacity,
+                    a11y_label,
+                    tooltip,
+                    hit_mode: scope.use_hit_mode,
+                    cursor,
+                    states,
+                })
             }
             _ => {
-                let visible = self.boolean(&common.visible, scope)?;
-                let a11y_label = common.a11y_label.as_ref().map(|label| self.text(label, scope)).transpose()?;
-                Ok(NodeCommon { id, visible, a11y_label, hit_mode: common.hit_mode })
+                let visible = self.val_bool(&common.visible, scope)?;
+                let opacity = self.val_opacity(&common.opacity, scope)?;
+                let a11y_label = common.a11y_label.as_ref().map(|label| self.val_string(label, scope)).transpose()?;
+                let tooltip = common.tooltip.as_ref().map(|tip| self.val_string(tip, scope)).transpose()?;
+                Ok(NodeCommon {
+                    id,
+                    visible,
+                    opacity,
+                    a11y_label,
+                    tooltip,
+                    hit_mode: common.hit_mode,
+                    cursor: common.cursor,
+                    states: common.states.clone(),
+                })
             }
         }
     }
@@ -337,14 +563,16 @@ impl<'a> Expander<'a> {
             Node::Use(used) => self.expand_use(used, scope, depth, root)?,
             Node::Box(b) => {
                 let common = self.common(&b.common, scope, root)?;
+                let style = self.box_style(&b.style, scope)?;
+                let paint = self.paint(&b.paint, scope)?;
                 let on_pointer = b.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = b.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let children = self.children(&b.children, scope, depth + 1)?;
                 Node::Box(BoxNode {
                     common,
-                    style: b.style.clone(),
-                    paint: b.paint.clone(),
-                    role: b.role.clone(),
+                    style,
+                    paint,
+                    role: b.role,
                     children,
                     on_pointer,
                     on_wheel,
@@ -352,38 +580,38 @@ impl<'a> Expander<'a> {
             }
             Node::Text(t) => {
                 let common = self.common(&t.common, scope, root)?;
-                let content = self.text(&t.content, scope)?;
+                let content = self.val_string(&t.content, scope)?;
                 Node::Text(TextNode { common, content, ..t.clone() })
             }
             Node::Image(i) => {
                 let common = self.common(&i.common, scope, root)?;
-                let alt = self.text(&i.alt, scope)?;
+                let alt = self.val_string(&i.alt, scope)?;
                 Node::Image(ImageNode { common, alt, ..i.clone() })
             }
             Node::Button(b) => {
                 let common = self.common(&b.common, scope, root)?;
                 let on_activate = self.command(&b.on_activate, scope)?;
-                let enabled = self.boolean(&b.enabled, scope)?;
-                let active = b.active.as_ref().map(|a| self.boolean(a, scope)).transpose()?;
+                let enabled = self.val_bool(&b.enabled, scope)?;
+                let active = b.active.as_ref().map(|a| self.val_bool(a, scope)).transpose()?;
                 let content = self.children(&b.content, scope, depth + 1)?;
                 Node::Button(ButtonNode { common, content, on_activate, enabled, active })
             }
             Node::Toggle(t) => {
                 let common = self.common(&t.common, scope, root)?;
-                let checked = self.boolean(&t.checked, scope)?;
+                let checked = self.val_bool(&t.checked, scope)?;
                 let on_change = self.command(&t.on_change, scope)?;
                 Node::Toggle(ToggleNode { common, checked, on_change })
             }
             Node::Slider(s) => {
                 let common = self.common(&s.common, scope, root)?;
-                let value = self.number(&s.value, scope)?;
+                let value = self.val_f64(&s.value, scope)?;
                 let commit = self.command(&s.commit, scope)?;
                 Node::Slider(SliderNode { common, value, commit, ..s.clone() })
             }
             Node::TextInput(t) => {
                 let common = self.common(&t.common, scope, root)?;
-                let placeholder = self.text(&t.placeholder, scope)?;
-                let initial = self.text(&t.initial, scope)?;
+                let placeholder = self.val_string(&t.placeholder, scope)?;
+                let initial = self.val_string(&t.initial, scope)?;
                 let submit = self.command(&t.submit, scope)?;
                 Node::TextInput(TextInputNode { common, placeholder, initial, submit, ..t.clone() })
             }
@@ -420,18 +648,20 @@ impl<'a> Expander<'a> {
             Node::Plot(p) => {
                 let common = self.common(&p.common, scope, root)?;
                 let series = self.bind(&p.series);
+                let width = p.width.as_ref().map(|d| self.dimension(d, scope)).transpose()?;
+                let height = p.height.as_ref().map(|d| self.dimension(d, scope)).transpose()?;
                 let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 Node::Plot(PlotNode {
                     common,
                     series,
-                    mark: p.mark.clone(),
+                    mark: p.mark,
                     x_min: p.x_min,
                     x_max: p.x_max,
                     y_min: p.y_min,
                     y_max: p.y_max,
-                    width: p.width.clone(),
-                    height: p.height.clone(),
+                    width,
+                    height,
                     on_pointer,
                     on_wheel,
                 })
@@ -442,17 +672,28 @@ impl<'a> Expander<'a> {
             }
             Node::Path(p) => {
                 let common = self.common(&p.common, scope, root)?;
+                let ops = p.ops.iter().map(|op| self.path_op(op, scope)).collect::<Res<_>>()?;
+                let cache_key = if p.cache_key.is_some() && path_ops_has_param(&p.ops) {
+                    self.diag(Code::StyleValueInvalid, Some(common.id.clone()), "cache_key");
+                    None
+                } else {
+                    p.cache_key
+                };
+                let fill = p.fill.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?;
+                let stroke_paint = p.stroke_paint.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?;
+                let shadow = p.shadow.as_ref().map(|s| self.shadow(s, scope)).transpose()?;
                 let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 Node::Path(PathNode {
                     common,
                     width: p.width,
                     height: p.height,
-                    ops: p.ops.clone(),
-                    cache_key: p.cache_key,
-                    fill: p.fill.clone(),
-                    stroke: p.stroke.clone(),
-                    shadow: p.shadow.clone(),
+                    ops,
+                    cache_key,
+                    fill,
+                    stroke: p.stroke,
+                    stroke_paint,
+                    shadow,
                     on_pointer,
                     on_wheel,
                 })
@@ -469,9 +710,9 @@ impl<'a> Expander<'a> {
                 .ok_or((Code::UnresolvedUse, format!("no compiled-in composition {name}")));
         }
         let address = Address {
-            provider: ProviderId::new(reference.publisher.clone()),
-            schema: SchemaId::new(CompositionDocument::SCHEMA_NAME),
-            key: RecordKey::new(reference.record_key()),
+            provider: reference.publisher.clone(),
+            schema: CompositionDocument::SCHEMA_NAME.into(),
+            key: reference.record_key(),
         };
         self.reads.insert(address.clone());
         match self.port.read(&address) {
@@ -526,7 +767,12 @@ impl<'a> Expander<'a> {
     /// An argument in the caller's scope: the form the body will place.
     fn arg(&mut self, value: &ArgValue, scope: Option<&Scope>, depth: usize) -> Res<ArgValue> {
         Ok(match value {
-            ArgValue::Text(_) | ArgValue::Number(_) | ArgValue::Bool(_) => value.clone(),
+            ArgValue::Text(_) | ArgValue::Number(_) | ArgValue::Bool(_) | ArgValue::Color(_) | ArgValue::Opacity(_) => {
+                value.clone()
+            }
+            ArgValue::Dimension(arg) => {
+                ArgValue::Dimension(DimensionArg { value: self.dimension(&arg.value, scope)? })
+            }
             ArgValue::Bind(bind) => ArgValue::Bind(self.bind(bind)),
             ArgValue::Collection(arg) => {
                 ArgValue::Collection(CollectionArg { source: self.subst_collection(&arg.source, scope)? })
@@ -569,8 +815,12 @@ impl<'a> Expander<'a> {
             use_id: here.clone(),
             root_id: body_id(&composition.body),
             use_visible: common.visible.clone(),
+            use_opacity: common.opacity.clone(),
             use_a11y: common.a11y_label.clone(),
+            use_tooltip: common.tooltip.clone(),
             use_hit_mode: common.hit_mode,
+            use_cursor: common.cursor,
+            use_states: common.states.clone(),
             args,
         };
         self.stack.push(reference.clone());
@@ -628,7 +878,18 @@ fn clone_deep(node: &Node) -> Node {
     })
 }
 
-fn body_id(node: &Node) -> NodeId {
+fn path_ops_has_param(ops: &[PathOp]) -> bool {
+    let is_param = |v: &ValFiniteF64| matches!(v, ValFiniteF64::Param(_));
+    ops.iter().any(|op| match op {
+        PathOp::RoundedRect(rr) => {
+            is_param(&rr.radii.tl) || is_param(&rr.radii.tr) || is_param(&rr.radii.br) || is_param(&rr.radii.bl)
+        }
+        PathOp::Arc(a) => is_param(&a.end_rad) || a.stroke_width.as_ref().is_some_and(is_param),
+        _ => false,
+    })
+}
+
+fn body_id(node: &Node) -> String {
     match node {
         Node::Box(n) => n.common.id.clone(),
         Node::Text(n) => n.common.id.clone(),
@@ -644,6 +905,6 @@ fn body_id(node: &Node) -> NodeId {
         Node::Embed(n) => n.common.id.clone(),
         Node::Use(n) => n.common.id.clone(),
         Node::Path(n) => n.common.id.clone(),
-        Node::Slot(_) => NodeId::new(""),
+        Node::Slot(_) => String::new(),
     }
 }

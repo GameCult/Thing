@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use thing_contract::{Node, NodeId};
+use thing_contract::Node;
 
 use super::walk::{children, common};
 use super::BoundTree;
@@ -14,7 +14,7 @@ use crate::resolve::grow;
 pub struct Located<'a> {
     pub node: &'a Node,
     /// The id the author declared: the laid id with its instance prefixes removed.
-    pub declared: NodeId,
+    pub declared: String,
     /// The prefix of each enclosing instance, innermost first. An id declared at the top of the
     /// document, reached from here, is these joined in order followed by it.
     pub prefixes: Vec<String>,
@@ -35,7 +35,7 @@ impl<'a> Walk<'a, '_> {
         grow(|| {
             let Some(common) = common(node) else { return false };
             let skip: usize = self.prefixes.iter().map(|prefix| prefix.len()).sum();
-            let declared = NodeId::new(common.id.as_str().get(skip..).unwrap_or(common.id.as_str()));
+            let declared = common.id.get(skip..).unwrap_or(&common.id).to_string();
             let located = Located {
                 node,
                 declared,
@@ -66,7 +66,7 @@ impl<'a> Walk<'a, '_> {
 impl BoundTree {
     /// Every node of the document by laid id, Repeat instances included (ids are unique after
     /// resolve). The one index render, hit-test and commands share.
-    pub fn index(&self) -> HashMap<&NodeId, &Node> {
+    pub fn index(&self) -> HashMap<&String, &Node> {
         let mut found = HashMap::new();
         self.walk(&mut |located| {
             if let Some(common) = common(located.node) {
@@ -78,10 +78,10 @@ impl BoundTree {
     }
 
     /// The node with laid id `id`, and where it sits.
-    pub fn locate(&self, id: &NodeId) -> Option<Located<'_>> {
+    pub fn locate(&self, id: &str) -> Option<Located<'_>> {
         let mut found = None;
         self.walk(&mut |located| {
-            let hit = common(located.node).is_some_and(|common| &common.id == id);
+            let hit = common(located.node).is_some_and(|common| common.id == id);
             if hit {
                 found = Some(located);
             }
@@ -91,10 +91,10 @@ impl BoundTree {
     }
 
     /// The first node declared as `declared` inside the instances keyed `items` (outermost first).
-    pub fn locate_source(&self, declared: &NodeId, items: &[String]) -> Option<Located<'_>> {
+    pub fn locate_source(&self, declared: &str, items: &[String]) -> Option<Located<'_>> {
         let mut found = None;
         self.walk(&mut |located| {
-            let hit = &located.declared == declared && located.items == items;
+            let hit = located.declared == declared && located.items == items;
             if hit {
                 found = Some(located);
             }
@@ -103,8 +103,8 @@ impl BoundTree {
         found
     }
 
-    pub(crate) fn session_ids(&self) -> std::collections::HashSet<&NodeId> {
-        fn visit<'a>(node: &'a Node, out: &mut std::collections::HashSet<&'a NodeId>) {
+    pub(crate) fn session_ids(&self) -> std::collections::HashSet<&String> {
+        fn visit<'a>(node: &'a Node, out: &mut std::collections::HashSet<&'a String>) {
             grow(|| {
                 if let Some(common) = common(node) {
                     out.insert(&common.id);

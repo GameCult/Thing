@@ -1,7 +1,7 @@
 //! The walk: a `BoundTree` becomes a Taffy tree, one Taffy node per laid node, Repeats spliced.
 
 use taffy::{Style, TaffyTree};
-use thing_contract::{Direction, Node, NodeId, Overflow, OverlayNode};
+use thing_contract::{Direction, Node, Overflow, OverlayNode};
 
 use super::measure::{Axis, Device, Leaf, MAX_DEVICE, intrinsic_ratio};
 use super::style::{Invalid, box_style, embed_style, plot_style};
@@ -13,7 +13,7 @@ static ABSENT: Bound = Bound::Absent;
 
 /// One laid node, in document order. `parent` is the entry of the nearest laid ancestor.
 pub(super) struct Entry<'a> {
-    pub(super) id: &'a NodeId,
+    pub(super) id: &'a String,
     pub(super) node: taffy::NodeId,
     pub(super) parent: Option<usize>,
     pub(super) clip: bool,
@@ -140,33 +140,33 @@ pub(super) fn build<'a>(
 }
 
 impl<'a> Builder<'a, '_> {
-    fn hidden(&self, id: &NodeId) -> bool {
+    fn hidden(&self, id: &str) -> bool {
         matches!(self.tree.value(id, Field::Visible), Some(Bound::Bool(false)))
     }
 
-    fn value(&self, id: &NodeId, field: Field) -> &'a Bound {
+    fn value(&self, id: &str, field: Field) -> &'a Bound {
         self.tree.value(id, field).unwrap_or(&ABSENT)
     }
 
-    fn report(&mut self, id: &NodeId, invalid: Invalid) {
+    fn report(&mut self, id: &str, invalid: Invalid) {
         for field in invalid {
             self.diagnostics.push(Diagnostic {
                 code: Code::StyleValueInvalid,
                 surface: self.surface.clone(),
-                node: Some(id.clone()),
+                node: Some(id.to_string()),
                 detail: field.to_string(),
             });
         }
     }
 
-    fn entry(&mut self, id: &'a NodeId, parent: Option<usize>, overflow: &Overflow) -> usize {
+    fn entry(&mut self, id: &'a String, parent: Option<usize>, overflow: &Overflow) -> usize {
         let clip = !matches!(overflow, Overflow::Visible);
         let scroll = matches!(overflow, Overflow::Scroll);
         self.entries.push(Entry { id, node: taffy::NodeId::from(0u64), parent, clip, scroll, control: None });
         self.entries.len() - 1
     }
 
-    fn leaf(&mut self, id: &'a NodeId, parent: Option<usize>, leaf: Leaf<'a>, out: &mut Vec<taffy::NodeId>) {
+    fn leaf(&mut self, id: &'a String, parent: Option<usize>, leaf: Leaf<'a>, out: &mut Vec<taffy::NodeId>) {
         let mut style = Style::default();
         if matches!(leaf, Leaf::Image { .. }) {
             // A stretched image keeps its shape: the ratio is what the measure says it is unconstrained.
@@ -196,7 +196,7 @@ impl<'a> Builder<'a, '_> {
 
     fn container(
         &mut self,
-        id: &'a NodeId,
+        id: &'a String,
         parent: Option<usize>,
         style: (Style, Option<f32>, Invalid),
         overflow: &Overflow,
@@ -212,7 +212,7 @@ impl<'a> Builder<'a, '_> {
     /// The entry and Taffy node of a container, its children visited; the caller seats the node.
     fn contain(
         &mut self,
-        id: &'a NodeId,
+        id: &'a String,
         parent: Option<usize>,
         (style, auto_fill_min, invalid): (Style, Option<f32>, Invalid),
         overflow: &Overflow,
@@ -275,7 +275,7 @@ impl<'a> Builder<'a, '_> {
         grow(|| match node {
             Node::Box(b) => {
                 if !self.hidden(&b.common.id) {
-                    let style = box_style(&b.style, &b.paint, self.dev);
+                    let style = box_style(self.tree, &b.common.id, &b.style, &b.paint, self.dev);
                     let main = match b.style.direction {
                         Direction::Row | Direction::RowReverse => Axis::X,
                         Direction::Column | Direction::ColumnReverse => Axis::Y,
@@ -330,7 +330,7 @@ impl<'a> Builder<'a, '_> {
             Node::Slot(_) => debug_assert!(false, "resolve expands Slot"),
             Node::Embed(e) => {
                 if !self.hidden(&e.common.id) {
-                    let (style, invalid) = embed_style(e.width, e.height, self.dev);
+                    let (style, invalid) = embed_style(e.width.get(), e.height.get(), self.dev);
                     self.report(&e.common.id, invalid);
                     let index = self.entry(&e.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");
@@ -390,7 +390,8 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Plot(n) => {
                 if !self.hidden(&n.common.id) {
-                    let (style, invalid) = plot_style(n.width.as_ref(), n.height.as_ref(), self.dev, self.main);
+                    let (style, invalid) =
+                        plot_style(self.tree, &n.common.id, n.width.as_ref(), n.height.as_ref(), self.dev, self.main);
                     self.report(&n.common.id, invalid);
                     let index = self.entry(&n.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");
@@ -400,7 +401,7 @@ impl<'a> Builder<'a, '_> {
             }
             Node::Path(p) => {
                 if !self.hidden(&p.common.id) {
-                    let (style, invalid) = embed_style(p.width, p.height, self.dev);
+                    let (style, invalid) = embed_style(p.width.get(), p.height.get(), self.dev);
                     self.report(&p.common.id, invalid);
                     let index = self.entry(&p.common.id, parent, &Overflow::Visible);
                     let id = self.taffy.new_leaf(style).expect("taffy: insert");

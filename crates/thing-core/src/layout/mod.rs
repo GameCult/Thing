@@ -16,7 +16,7 @@ mod tree;
 
 use taffy::{AvailableSpace, Size, compute_leaf_layout};
 use measure::Device;
-use thing_contract::{NodeId, OverlayNode};
+use thing_contract::OverlayNode;
 
 pub use measure::{Avail, Constraint, FontAxis, FontFeature, FontId, FontTag, Glyph, Leaf, Measure, Run, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan, merge_axes_slice};
 pub(crate) use measure::MAX_DEVICE;
@@ -53,7 +53,7 @@ pub struct Rect {
 /// of a Clip or Scroll node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaidNode {
-    pub id: NodeId,
+    pub id: String,
     pub parent: Option<u32>,
     pub rect: Rect,
     pub content: Option<(f32, f32)>,

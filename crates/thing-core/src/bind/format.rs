@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     fn fmt(precision: i32, percent: bool, unit: Option<&str>) -> NumberFormat {
-        NumberFormat { precision: Count::new(precision).unwrap(), percent, unit: unit.map(Into::into) }
+        NumberFormat { precision: Count::try_new(precision).unwrap(), percent, unit: unit.map(Into::into) }
     }
 
     #[test]

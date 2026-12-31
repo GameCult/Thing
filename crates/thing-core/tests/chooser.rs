@@ -95,7 +95,7 @@ impl Host {
     fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        core.show(document.provider_id.clone(), document.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, vp: VIEWPORT, now: 0 };
         host.frame(vec![]);
         host
@@ -379,7 +379,7 @@ fn keys_open_move_highlight_choose_and_close_without_activating() {
             assert!(tabbed.outbound.is_empty(), "{mode:?}");
             // Pressing Enter now activates "next" (proving focus moved to "next").
             let next_act = host.frame(vec![key(Key::Enter)]);
-            assert_eq!(next_act.outbound[0].command, CommandId::new("other"), "{mode:?}");
+            assert_eq!(next_act.outbound[0].command, "other", "{mode:?}");
         }
     }
 }
@@ -391,9 +391,9 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
     let opt_refs: Vec<_> = opts.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
     let slider = Node::Slider(SliderNode {
         common: common("level"),
-        min: 0.0,
-        max: 100.0,
-        step: 10.0,
+        min: fin(0.0),
+        max: fin(100.0),
+        step: non_neg(10.0),
         value: lit_number(0.0),
         commit: command("set"),
     });
@@ -445,7 +445,7 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
         // Complete the invocation (keeping draft) so "pick" is idle again; reopening immediately
         // reveals the pre-selected row (which is past the first page when scroll starts at 0).
         let res = CommandResult::completed(&pgup_chosen.outbound[0], seq(1), None, false, None);
-        host.state.put(&ProviderId::new(PROVIDER), &res);
+        host.state.put(PROVIDER, &res);
         host.frame(vec![]);
         let reopened = host.frame(vec![key(Key::Enter)]);
         assert_eq!(surface_fills(&reopened).len(), 1, "{mode:?}: reopened after completion");
@@ -563,8 +563,8 @@ fn busy_confirming_and_invalid_option_refusals() {
         vec![
             decl("choose", &["pick"]),
             CommandDecl {
-                id: CommandId::new("ask"),
-                payload_schema: SchemaId::new("gamecult.thing.test.ask.v1"),
+                id: "ask".into(),
+                payload_schema: "gamecult.thing3.test.ask.v1".into(),
                 captures: vec![],
                 confirm: Some("Really?".into()),
             },
@@ -606,7 +606,7 @@ fn busy_confirming_and_invalid_option_refusals() {
 
     // Complete invocation so Select is idle again.
     let res = CommandResult::completed(&invocation, seq(1), None, true, None);
-    host.state.put(&ProviderId::new(PROVIDER), &res);
+    host.state.put(PROVIDER, &res);
     host.frame(vec![]);
 
     // 2. Confirming blocks opening (pointer and key).
@@ -674,12 +674,12 @@ fn empty_options_never_opens_and_surface_switch_or_removal_closes_cleanly() {
     host.state.put(&doc_b.provider_id, &doc_b);
     assert_eq!(surface_fills(&host.click(inside(pick_rect))).len(), 1);
 
-    host.core.show(doc_b.provider_id.clone(), RecordKey::new(doc_b.record_key()));
+    host.core.show(doc_b.provider_id.clone(), doc_b.record_key());
     let switched = host.frame(vec![]);
     assert!(switched.diagnostics.is_empty());
     assert!(surface_fills(&switched).is_empty());
 
-    host.core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+    host.core.show(doc_a.provider_id.clone(), doc_a.record_key());
     let back = host.frame(vec![]);
     assert!(back.diagnostics.is_empty());
     assert!(surface_fills(&back).is_empty());

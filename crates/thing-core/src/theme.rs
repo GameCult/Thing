@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use thing_contract::{ColorRef, Rgba};
+use thing_contract::{Channel, ColorRef, Rgba};
 
 use crate::layout::{FontAxis, FontFeature, FontId};
 use crate::render::DropShadow;
@@ -32,11 +32,20 @@ pub struct Theme {
 
 /// The colour a token the theme does not hold draws as, so the fault is visible.
 pub fn fallback() -> Rgba {
-    Rgba { r: 0xff, g: 0x00, b: 0xff, a: 0xff }
+    rgba(0xff00ffff)
+}
+
+fn ch(v: u8) -> Channel {
+    Channel::try_new(v).expect("u8 fits Channel")
 }
 
 fn rgba(hex: u32) -> Rgba {
-    Rgba { r: (hex >> 24) as u8, g: (hex >> 16) as u8, b: (hex >> 8) as u8, a: hex as u8 }
+    Rgba {
+        r: ch((hex >> 24) as u8),
+        g: ch((hex >> 16) as u8),
+        b: ch((hex >> 8) as u8),
+        a: ch(hex as u8),
+    }
 }
 
 impl Theme {

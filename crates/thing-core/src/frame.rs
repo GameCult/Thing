@@ -3,7 +3,7 @@
 //! `StatePort::drain`; it reads no clock, sleeps nowhere and never awaits. Later cuts extend
 //! `frame` in place with their own step; there is no second entry.
 
-use thing_contract::{CommandInvocation, DatabaseEntry, ProviderId, RecordKey, SchemaId, SurfaceDocument};
+use thing_contract::{CommandInvocation, DatabaseEntry, SurfaceDocument};
 
 use std::collections::HashSet;
 
@@ -142,8 +142,8 @@ impl Core {
     }
 
     /// Name the one surface displayed. It takes effect at the next frame.
-    pub fn show(&mut self, provider: ProviderId, key: RecordKey) {
-        self.wanted = Some(Address { provider, schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key });
+    pub fn show(&mut self, provider: String, key: String) {
+        self.wanted = Some(Address { provider, schema: SurfaceDocument::SCHEMA_NAME.into(), key });
     }
 
     /// Clear the displayed surface. It takes effect at the next frame.
@@ -605,8 +605,8 @@ mod tests {
         fn put_surface(&mut self, doc: &SurfaceDocument) {
             let addr = Address {
                 provider: doc.provider_id.clone(),
-                schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-                key: RecordKey::new(doc.record_key()),
+                schema: SurfaceDocument::SCHEMA_NAME.into(),
+                key: doc.record_key(),
             };
             self.records.insert(addr.clone(), Entry { address: addr, record: Record::Surface(doc.clone()) });
         }
@@ -615,17 +615,17 @@ mod tests {
             self.put_surface(doc);
             let addr = Address {
                 provider: doc.provider_id.clone(),
-                schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-                key: RecordKey::new(doc.record_key()),
+                schema: SurfaceDocument::SCHEMA_NAME.into(),
+                key: doc.record_key(),
             };
             self.queue.push(Change::Upsert(Entry { address: addr, record: Record::Surface(doc.clone()) }));
         }
 
         fn put_flag(&mut self, key: &str, field: &str, value: bool) {
             let addr = Address {
-                provider: ProviderId::new(PROVIDER),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new(key),
+                provider: PROVIDER.into(),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: key.into(),
             };
             let entry = Entry {
                 address: addr.clone(),
@@ -697,9 +697,18 @@ mod tests {
         }
     }
 
-    fn select_node(id: &str, visible: BoolSource) -> Node {
+    fn select_node(id: &str, visible: ValBool) -> Node {
         Node::Select(SelectNode {
-            common: NodeCommon { id: nid(id), visible, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+            common: NodeCommon {
+                id: id.into(),
+                visible,
+                opacity: lit_opacity(1.0),
+                a11y_label: None,
+                tooltip: None,
+                hit_mode: thing_contract::HitMode::Auto,
+                cursor: CursorIcon::Default,
+                states: None,
+            },
             options: OptionList::Literal(LiteralOptions {
                 options: vec![
                     SelectOption { value: "a".into(), label: "Alpha".into() },
@@ -711,12 +720,12 @@ mod tests {
         })
     }
 
-    fn flag_bind(key: &str, field: &str) -> BoolSource {
-        BoolSource::Bound(Bind {
+    fn flag_bind(key: &str, field: &str) -> ValBool {
+        ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new(key),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: key.into(),
             }),
             member: path(&[field]),
             format: None,
@@ -725,7 +734,7 @@ mod tests {
 
     fn doc(label: &str, version: i64, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
         SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: PROVIDER.into(),
             label: seg(label),
             version: ver(version),
             title: "session-frame".into(),
@@ -737,8 +746,8 @@ mod tests {
 
     fn decl(id: &str) -> CommandDecl {
         CommandDecl {
-            id: CommandId::new(id),
-            payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+            id: id.into(),
+            payload_schema: format!("gamecult.thing3.test.{id}.v1"),
             captures: vec![],
             confirm: None,
         }
@@ -773,7 +782,7 @@ mod tests {
 
         let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
-        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
 
         // With no session overlay open, Core.last stores None for the spliced tree.
@@ -799,7 +808,7 @@ mod tests {
             Ports { state: &mut port, ids: &mut ids },
         );
         assert_eq!(out.outbound.len(), 1);
-        assert_eq!(out.outbound[0].command, CommandId::new("choose"));
+        assert_eq!(out.outbound[0].command, "choose");
         assert!(core.input.session().is_none());
         assert!(core.last.as_ref().expect("drawn").0.is_none());
 
@@ -811,7 +820,7 @@ mod tests {
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
         assert!(core.input.session().is_some());
 
-        core.show(doc_b.provider_id.clone(), RecordKey::new(doc_b.record_key()));
+        core.show(doc_b.provider_id.clone(), doc_b.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
         assert!(core.input.session().is_none());
         assert!(core.last.as_ref().expect("drawn").0.is_none());
@@ -826,7 +835,7 @@ mod tests {
 
         let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
-        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
 
         core.input.open_session(SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into())]));
@@ -846,7 +855,16 @@ mod tests {
     #[test]
     fn session_overlay_closes_cleanly_on_modal_trap_owner_hide_and_owner_leave() {
         let modal = Node::Overlay(OverlayNode {
-            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+            common: NodeCommon {
+                id: nid("modal"),
+                visible: flag_bind("modal", "Open"),
+                opacity: lit_opacity(1.0),
+                a11y_label: None,
+                tooltip: None,
+                hit_mode: thing_contract::HitMode::Auto,
+                cursor: CursorIcon::Default,
+                states: None,
+            },
             anchor: Anchor::Viewport,
             modal: true,
             dismiss: command("dismiss"),
@@ -861,7 +879,7 @@ mod tests {
 
         let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
-        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
 
         // 1. Modal opens and traps owner: session closes cleanly without OverlayAnchorMissing or dead overlay.
@@ -908,7 +926,16 @@ mod tests {
     #[test]
     fn clear_focus_preserves_traps_and_reset_drafts_purges_before_frame() {
         let modal = Node::Overlay(OverlayNode {
-            common: NodeCommon { id: nid("modal"), visible: flag_bind("modal", "Open"), a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+            common: NodeCommon {
+                id: nid("modal"),
+                visible: flag_bind("modal", "Open"),
+                opacity: lit_opacity(1.0),
+                a11y_label: None,
+                tooltip: None,
+                hit_mode: thing_contract::HitMode::Auto,
+                cursor: CursorIcon::Default,
+                states: None,
+            },
             anchor: Anchor::Viewport,
             modal: true,
             dismiss: command("dismiss"),
@@ -934,7 +961,7 @@ mod tests {
 
         let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
-        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
 
         // Focus opener, then open modal -> Focus.traps records (modal, Some(opener)).
@@ -999,8 +1026,8 @@ mod tests {
         };
         canvas.on_pointer = Some(command("ptr"));
         let ptr_decl = CommandDecl {
-            id: CommandId::new("ptr"),
-            payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+            id: "ptr".into(),
+            payload_schema: PointerEventPayload::SCHEMA_NAME.into(),
             captures: vec![],
             confirm: None,
         };
@@ -1009,7 +1036,7 @@ mod tests {
         port.put_surface(&doc_a);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
         let mut ids = Counter::default();
-        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
         core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
 
         let make_cancel = |surface_key: &str| crate::command::QueuedCancel {
@@ -1018,23 +1045,22 @@ mod tests {
             laid_node: nid("canvas"),
             declared_source: nid("canvas"),
             items: vec![],
-            command_id: CommandId::new("ptr"),
-            payload: PointerEventPayload::new(
-                PointerPhase::Cancel,
-                thing_contract::PointerButton::Primary,
-                0.5,
-                0.5,
-                10.0,
-                10.0,
-                20.0,
-                20.0,
-                KeyModifiers::NONE,
-                0.0,
-                0.0,
-                false,
-                None,
-            )
-            .unwrap(),
+            command_id: "ptr".into(),
+            payload: PointerEventPayload {
+                phase: PointerPhase::Cancel,
+                button: thing_contract::PointerButton::Primary,
+                x: crate::command::fin(0.5),
+                y: crate::command::fin(0.5),
+                local_x: crate::command::fin(10.0),
+                local_y: crate::command::fin(10.0),
+                width: crate::command::fin(20.0),
+                height: crate::command::fin(20.0),
+                modifiers: KeyModifiers::NONE,
+                surface_x: crate::command::fin(0.0),
+                surface_y: crate::command::fin(0.0),
+                over_surface: false,
+                target: None,
+            },
         };
 
         // clear_focus drops queued cancels for the shown surface only.

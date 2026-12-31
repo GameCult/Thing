@@ -1,11 +1,16 @@
 enabled visible bool true
+enabled opacity number 1
 enabled checked bool true
 port visible bool true
+port opacity number 1
 port placeholder text "port"
 port initial text "8080"
 root visible bool true
+root opacity number 1
 theme visible bool true
+theme opacity number 1
 theme selected text "dark"
 theme options options [dark=Dark, light=Light]
 volume visible bool true
+volume opacity number 1
 volume value number 40

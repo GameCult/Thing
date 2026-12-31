@@ -1,7 +1,7 @@
 //! What core will run for a provider's result: the closed effects, judged before any is emitted.
 //! A provider decides what to ask; core decides whether it is allowed.
 
-use thing_contract::{CommandDecl, CommandId, CommandRef, Effect, PointerEventPayload, WheelEventPayload};
+use thing_contract::{CommandDecl, CommandRef, Effect, PointerEventPayload, WheelEventPayload};
 
 use super::{HostEffect, Live, Resume};
 use crate::bind::BoundTree;
@@ -55,7 +55,7 @@ pub(super) fn effect(effect: &Effect, tree: Option<&BoundTree>, live: &Live) -> 
     }
 }
 
-fn declaration<'a>(tree: &'a BoundTree, command: &CommandId) -> Option<&'a CommandDecl> {
-    tree.resolved().document().commands.iter().find(|decl| &decl.id == command)
+fn declaration<'a>(tree: &'a BoundTree, command: &str) -> Option<&'a CommandDecl> {
+    tree.resolved().document().commands.iter().find(|decl| decl.id == command)
 }
 

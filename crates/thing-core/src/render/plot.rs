@@ -96,8 +96,18 @@ impl Painter<'_> {
         let high = finite().fold(f64::NEG_INFINITY, f64::max);
         let data_y = if low <= high { (low, high) } else { (0.0, 0.0) };
         let mut invalid = Vec::new();
-        let x = domain((n.x_min, n.x_max), (0.0, (values.len() - 1) as f64), ("x_min", "x_max"), &mut invalid);
-        let y = domain((n.y_min, n.y_max), data_y, ("y_min", "y_max"), &mut invalid);
+        let x = domain(
+            (n.x_min.map(|v| v.get()), n.x_max.map(|v| v.get())),
+            (0.0, (values.len() - 1) as f64),
+            ("x_min", "x_max"),
+            &mut invalid,
+        );
+        let y = domain(
+            (n.y_min.map(|v| v.get()), n.y_max.map(|v| v.get())),
+            data_y,
+            ("y_min", "y_max"),
+            &mut invalid,
+        );
         for name in invalid {
             self.out.diagnostics.push(Diagnostic {
                 code: Code::StyleValueInvalid,

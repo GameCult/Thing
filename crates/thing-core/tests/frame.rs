@@ -34,7 +34,7 @@ fn run(core: &mut Core, state: &mut MemState, input: FrameInput) -> FrameOutput 
 }
 
 fn show(core: &mut Core, document: &SurfaceDocument) {
-    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    core.show(document.provider_id.clone(), document.record_key());
 }
 
 fn world(fixture: Fixture) -> MemState {
@@ -60,7 +60,7 @@ fn staged(document: &SurfaceDocument, state: &mut MemState, viewport: (f32, f32)
 
 fn inline(version: i64, root: Node) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("main"),
         version: ver(version),
         title: "frame".into(),
@@ -77,8 +77,8 @@ fn say(version: i64, words: &str) -> SurfaceDocument {
 fn surface_address(document: &SurfaceDocument) -> Address {
     Address {
         provider: document.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(document.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: document.record_key(),
     }
 }
 
@@ -193,10 +193,10 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     let before = run(&mut core, &mut state, input(at, 1.0));
 
     let summary = Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.93 };
-    state.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    state.put_state("provider.swarm", "summary", &summary);
     let after = run(&mut core, &mut state, input(at, 1.0));
     let mut moved = world(Fixture::F01SwarmDashboard);
-    moved.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    moved.put_state("provider.swarm", "summary", &summary);
     assert_eq!(after.ir, staged(&document, &mut moved, at, 1.0));
     assert_ne!(after.ir, before.ir);
 
@@ -206,19 +206,19 @@ fn a_changed_state_record_draws_and_a_late_composition_rebinds() {
     let mut state = MemState::new();
     state.put(&surface.provider_id, &surface);
     for (key, record) in state::swarm_records() {
-        state.put_state(&ProviderId::new("provider.stack"), key, &record);
+        state.put_state("provider.stack", key, &record);
     }
     let mut late = fresh();
     show(&mut late, &surface);
     let placeholder = run(&mut late, &mut state, input(at, 1.0));
     assert!(codes(&placeholder).contains(&Code::UnresolvedUse), "{:?}", codes(&placeholder));
     for composition in &stack.compositions {
-        state.put(&ProviderId::new(composition.publisher.clone()), composition);
+        state.put(&composition.publisher, composition);
     }
     let resolved = run(&mut late, &mut state, input(at, 1.0));
     let mut full = MemState::from_fixture(Fixture::F09CompositionStack);
     for (key, record) in state::swarm_records() {
-        full.put_state(&ProviderId::new("provider.stack"), key, &record);
+        full.put_state("provider.stack", key, &record);
     }
     assert_eq!(resolved.ir, staged(&surface, &mut full, at, 1.0));
     assert_ne!(resolved.ir, placeholder.ir);
@@ -276,7 +276,7 @@ fn every_event() -> Vec<InputEvent> {
         InputEvent::Text("hi".into()),
         InputEvent::Compose { text: "か".into(), cursor: Some((0, 3)) },
         InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers },
-        InputEvent::PointerMove { at, modifiers },
+        InputEvent::PointerMove { at, buttons: 0, modifiers },
         InputEvent::PointerUp { at, button: PointerButton::Primary, modifiers },
         InputEvent::PointerCancel,
         InputEvent::Wheel { at, delta: (0.0, 1.0), unit: WheelUnit::Lines, modifiers },
@@ -326,7 +326,7 @@ fn showing_another_surface_releases_the_first() {
 /// A random box tree: sizes from a hostile list (zero, negative, NaN, past the bound), scroll and
 /// clip boxes, texts.
 fn random_node(next: &mut dyn FnMut() -> u64, id: &mut u32, depth: u32) -> Node {
-    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, f64::NAN];
+    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, 1e12];
     *id += 1;
     let name = format!("n{id}");
     if depth == 0 || next() % 4 == 0 {
@@ -477,7 +477,7 @@ fn a_switch_leaves_the_old_surface_holding_no_interest() {
     assert_eq!(subscribes - unsubscribes, 1, "only the shown surface's own record is held");
     // A record the old surface read now changes nothing and costs no read.
     let summary = Swarm { id: "summary".into(), name: "Swarm".into(), load: 0.5 };
-    state.put_state(&ProviderId::new("provider.swarm"), "summary", &summary);
+    state.put_state("provider.swarm", "summary", &summary);
     let before = state.calls().len();
     run(&mut core, &mut state, input(at, 1.0));
     assert_eq!(state.calls()[before..], [Call::Drain]);
@@ -489,7 +489,7 @@ fn sized_box(id: &str, w: f64, h: f64, paint: Paint, overflow: Overflow, childre
     s.margin = edges(px(0.0));
     s.padding = edges(px(0.0));
     s.gap = size2(px(0.0), px(0.0));
-    s.grow = 0.0;
+    s.grow = non_neg(0.0);
     s.align_items = ItemAlign::Start;
     s.justify_content = ContentAlign::Start;
     s.overflow = overflow;
@@ -533,17 +533,17 @@ fn clear_surface_drops_shown_interest_and_last_frame() {
 
 #[test]
 fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
-    let modal_flag = BoolSource::Bound(Bind {
+    let modal_flag = ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-            key: RecordKey::new("modal"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "modal".into(),
         }),
         member: path(&["Open"]),
         format: None,
     });
     let painted = Paint {
-        background: Some(solid(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 30, a: 255 }))),
+        background: Some(solid(ColorVal::Rgba(rgba_u8(20, 20, 30, 255)))),
         border: None,
         radii: radii(0.0),
         shadow: None,
@@ -591,10 +591,10 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
-                min: 0.0,
-                max: 10.0,
-                step: 1.0,
-                value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                min: fin(0.0),
+                max: fin(10.0),
+                step: non_neg(1.0),
+                value: val_f64(5.0),
                 commit: command("slide"),
             }),
             Node::Select(SelectNode {
@@ -658,11 +658,11 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 common: common("emb"),
                 slot_kind: "canvas".into(),
                 slot_id: "c1".into(),
-                width: 40.0,
-                height: 20.0,
+                width: non_neg(40.0),
+                height: non_neg(20.0),
             }),
             Node::Overlay(OverlayNode {
-                common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+                common: NodeCommon { visible: modal_flag, ..common("modal") },
                 anchor: Anchor::Viewport,
                 modal: true,
                 dismiss: command("dismiss"),
@@ -680,13 +680,13 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     });
 
     let decl = |id: &str| CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("gamecult.thing3.test.{id}.v1"),
         captures: vec![],
         confirm: None,
     };
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("hints"),
         version: ver(1),
         title: "hints".into(),
@@ -696,9 +696,9 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
     };
 
     let flag_addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-        key: RecordKey::new("modal"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "modal".into(),
     };
 
     let mut state = MemState::new();
@@ -713,7 +713,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         now: Timestamp(1),
         viewport: (400.0, 400.0),
         scale: 1.0,
-        events: vec![InputEvent::PointerMove { at: (50.0, 10.0), modifiers: Modifiers::default() }],
+        events: vec![InputEvent::PointerMove { at: (50.0, 10.0), buttons: 0, modifiers: Modifiers::default() }],
     };
     let first = run(&mut core, &mut state, pre);
 
@@ -1031,20 +1031,21 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
 fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
     let border_paint = |width: f64| Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 200, g: 120, b: 40, a: 255 })), width }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(200, 120, 40, 255))), width: val_f64(width) }),
         radii: radii(0.0),
         shadow: None,
     };
+    assert!(FiniteF64::try_new(f64::NAN).is_err());
     let series_addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.series.v1"),
-        key: RecordKey::new("s1"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.series.v1".into(),
+        key: "s1".into(),
     };
     let series_bind = Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.series.v1"),
-            key: RecordKey::new("s1"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.series.v1".into(),
+            key: "s1".into(),
         }),
         member: path(&["Series"]),
         format: None,
@@ -1066,7 +1067,6 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             sized_box("b-vis", 100.0, 20.0, border_paint(1.0), Overflow::Visible, vec![]),
             sized_box("b-zero", 100.0, 20.0, border_paint(0.0), Overflow::Visible, vec![]),
             sized_box("b-neg", 100.0, 20.0, border_paint(-1.0), Overflow::Visible, vec![]),
-            sized_box("b-nan", 100.0, 20.0, border_paint(f64::NAN), Overflow::Visible, vec![]),
             sized_box("b-huge", 100.0, 20.0, border_paint(2_097_153.0), Overflow::Visible, vec![]),
             Node::Image(ImageNode {
                 common: common("img"),
@@ -1100,10 +1100,10 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             }),
             Node::Slider(SliderNode {
                 common: common("sld"),
-                min: 0.0,
-                max: 10.0,
-                step: 1.0,
-                value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                min: fin(0.0),
+                max: fin(10.0),
+                step: non_neg(1.0),
+                value: val_f64(5.0),
                 commit: command("slide"),
             }),
             Node::Select(SelectNode {
@@ -1122,13 +1122,13 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         on_wheel: None,
     });
     let decl = |id: &str| CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("gamecult.thing3.test.{id}.v1"),
         captures: vec![],
         confirm: None,
     };
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("cov"),
         version: ver(1),
         title: "cov".into(),
@@ -1137,7 +1137,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         shortcuts: vec![],
     };
     let catalog = AssetCatalog {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         catalog_id: seg("icons"),
         version: ver(1),
         assets: vec![AssetEntry {
@@ -1203,7 +1203,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         core.host_hints(Some(mid(vis_rect))),
         HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true }
     );
-    for (idx, label) in [(1, "zero"), (2, "neg"), (3, "nan"), (4, "huge")] {
+    for (idx, label) in [(1, "zero"), (2, "neg"), (3, "huge")] {
         let y = 20.0 * idx as f32 + 10.0;
         assert_eq!(
             core.host_hints(Some((20.0, y))),
@@ -1263,7 +1263,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
             scale: 1.0,
             events: vec![
                 InputEvent::PointerDown { at: sld_pt, button: PointerButton::Primary, modifiers: Modifiers::default() },
-                InputEvent::PointerMove { at: (sld_pt.0 + 30.0, sld_pt.1), modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_pt.0 + 30.0, sld_pt.1), buttons: 0, modifiers: Modifiers::default() },
                 InputEvent::PointerUp { at: (sld_pt.0 + 30.0, sld_pt.1), button: PointerButton::Primary, modifiers: Modifiers::default() },
             ],
         },
@@ -1337,14 +1337,14 @@ fn host_hints_reset_on_frame_error_and_recover() {
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(300.0) };
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("err"),
         version: ver(1),
         title: "err".into(),
         root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()], on_pointer: None, on_wheel: None }),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: "go".into(),
+            payload_schema: "gamecult.thing3.test.go.v1".into(),
             captures: vec![],
             confirm: None,
         }],
@@ -1411,19 +1411,19 @@ fn host_hints_reset_on_frame_error_and_recover() {
 
 #[test]
 fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghost_session_hits() {
-    let modal_flag = BoolSource::Bound(Bind {
+    let modal_flag = ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-            key: RecordKey::new("modal"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "modal".into(),
         }),
         member: path(&["Open"]),
         format: None,
     });
     let flag_addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-        key: RecordKey::new("modal"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "modal".into(),
     };
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(400.0) };
@@ -1434,7 +1434,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
     root_style.justify_content = ContentAlign::Start;
 
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("blur"),
         version: ver(1),
         title: "blur".into(),
@@ -1475,10 +1475,10 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                 ),
                 Node::Slider(SliderNode {
                     common: common("sld"),
-                    min: 0.0,
-                    max: 10.0,
-                    step: 1.0,
-                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    min: fin(0.0),
+                    max: fin(10.0),
+                    step: non_neg(1.0),
+                    value: val_f64(5.0),
                     commit: command("slide"),
                 }),
                 Node::TextInput(TextInputNode {
@@ -1497,7 +1497,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     active: None,
                 }),
                 Node::Overlay(OverlayNode {
-                    common: NodeCommon { id: nid("modal"), visible: modal_flag, a11y_label: None, hit_mode: thing_contract::HitMode::Auto },
+                    common: NodeCommon { visible: modal_flag, ..common("modal") },
                     anchor: Anchor::Viewport,
                     modal: true,
                     dismiss: command("dismiss"),
@@ -1516,8 +1516,8 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
         commands: vec!["pick", "under", "slide", "submit", "open", "dismiss", "modal_cmd"]
             .into_iter()
             .map(|id| CommandDecl {
-                id: CommandId::new(id),
-                payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                id: id.into(),
+                payload_schema: format!("gamecult.thing3.test.{id}.v1"),
                 captures: vec![nid("ti"), nid("sld")],
                 confirm: None,
             })
@@ -1612,7 +1612,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
         },
     );
     assert_eq!(after_blur.outbound.len(), 1);
-    assert_eq!(after_blur.outbound[0].command, CommandId::new("under"));
+    assert_eq!(after_blur.outbound[0].command, "under");
     let scrolled_under_btn = after_blur
         .ir
         .ops
@@ -1635,7 +1635,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
             scale: 1.0,
             events: vec![
                 InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
-                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), buttons: 0, modifiers: Modifiers::default() },
             ],
         },
     );
@@ -1741,7 +1741,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
         },
     );
     assert_eq!(activate_opener.outbound.len(), 1);
-    assert_eq!(activate_opener.outbound[0].command, CommandId::new("open"));
+    assert_eq!(activate_opener.outbound[0].command, "open");
 }
 
 #[test]
@@ -1755,7 +1755,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
         root_style.align_items = ItemAlign::Start;
         root_style.justify_content = ContentAlign::Start;
         SurfaceDocument {
-            provider_id: ProviderId::new(PROVIDER),
+            provider_id: PROVIDER.into(),
             label: seg(label),
             version: ver(1),
             title: label.into(),
@@ -1775,10 +1775,10 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                     }),
                     Node::Slider(SliderNode {
                         common: common("sld"),
-                        min: 0.0,
-                        max: 10.0,
-                        step: 1.0,
-                        value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                        min: fin(0.0),
+                        max: fin(10.0),
+                        step: non_neg(1.0),
+                        value: val_f64(5.0),
                         commit: command("slide"),
                     }),
                     Node::Select(SelectNode {
@@ -1803,8 +1803,8 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
             commands: vec!["submit", "slide", "pick", "check"]
                 .into_iter()
                 .map(|id| CommandDecl {
-                    id: CommandId::new(id),
-                    payload_schema: SchemaId::new(format!("gamecult.thing.test.{id}.v1")),
+                    id: id.into(),
+                    payload_schema: format!("gamecult.thing3.test.{id}.v1"),
                     captures: vec![nid("ti")],
                     confirm: None,
                 })
@@ -1898,7 +1898,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
             scale: 1.0,
             events: vec![
                 InputEvent::PointerDown { at: mid(sld_a), button: PointerButton::Primary, modifiers: Modifiers::default() },
-                InputEvent::PointerMove { at: (sld_a.x + sld_a.w * 0.9, mid(sld_a).1), modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_a.x + sld_a.w * 0.9, mid(sld_a).1), buttons: 0, modifiers: Modifiers::default() },
             ],
         },
     );
@@ -1977,7 +1977,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
     root_style.align_items = ItemAlign::Start;
     root_style.justify_content = ContentAlign::Start;
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         label: seg("clear-drafts"),
         version: ver(1),
         title: "clear-drafts".into(),
@@ -1997,10 +1997,10 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                 }),
                 Node::Slider(SliderNode {
                     common: common("sld"),
-                    min: 0.0,
-                    max: 10.0,
-                    step: 1.0,
-                    value: NumberSource::Literal(NumberLiteral { value: 5.0 }),
+                    min: fin(0.0),
+                    max: fin(10.0),
+                    step: non_neg(1.0),
+                    value: val_f64(5.0),
                     commit: command("slide"),
                 }),
                 Node::Button(ButtonNode {
@@ -2016,20 +2016,20 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
         }),
         commands: vec![
             CommandDecl {
-                id: CommandId::new("submit"),
-                payload_schema: SchemaId::new("gamecult.thing.test.submit.v1"),
+                id: "submit".into(),
+                payload_schema: "gamecult.thing3.test.submit.v1".into(),
                 captures: vec![nid("ti")],
                 confirm: None,
             },
             CommandDecl {
-                id: CommandId::new("slide"),
-                payload_schema: SchemaId::new("gamecult.thing.test.slide.v1"),
+                id: "slide".into(),
+                payload_schema: "gamecult.thing3.test.slide.v1".into(),
                 captures: vec![nid("sld")],
                 confirm: None,
             },
             CommandDecl {
-                id: CommandId::new("check"),
-                payload_schema: SchemaId::new("gamecult.thing.test.check.v1"),
+                id: "check".into(),
+                payload_schema: "gamecult.thing3.test.check.v1".into(),
                 captures: vec![nid("ti")],
                 confirm: None,
             },
@@ -2061,7 +2061,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                 InputEvent::PointerUp { at: mid(ti_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
                 InputEvent::Text("!".into()),
                 InputEvent::PointerDown { at: mid(sld_rect), button: PointerButton::Primary, modifiers: Modifiers::default() },
-                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (sld_rect.x + sld_rect.w * 0.9, mid(sld_rect).1), buttons: 0, modifiers: Modifiers::default() },
             ],
         },
     );
@@ -2136,7 +2136,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
 #[test]
 fn has_active_press_tracks_pointer_press_and_release() {
     let doc = SurfaceDocument {
-        provider_id: ProviderId::new("provider.a"),
+        provider_id: "provider.a".into(),
         label: seg("press"),
         version: ver(1),
         title: "Press".into(),
@@ -2151,8 +2151,8 @@ fn has_active_press_tracks_pointer_press_and_release() {
             })],
         ),
         commands: vec![CommandDecl {
-            id: CommandId::new("go"),
-            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            id: "go".into(),
+            payload_schema: "gamecult.thing3.test.go.v1".into(),
             captures: vec![],
             confirm: None,
         }],
@@ -2207,5 +2207,5 @@ fn has_active_press_tracks_pointer_press_and_release() {
     );
     assert!(!core.has_active_press());
     assert_eq!(released.outbound.len(), 1);
-    assert_eq!(released.outbound[0].command, CommandId::new("go"));
+    assert_eq!(released.outbound[0].command, "go");
 }

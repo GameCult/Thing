@@ -1,7 +1,5 @@
 SurfaceDocument {
-    provider_id: ProviderId(
-        "provider.stack",
-    ),
+    provider_id: "provider.stack",
     label: Segment(
         "stack",
     ),
@@ -12,16 +10,24 @@ SurfaceDocument {
     root: Box(
         BoxNode {
             common: NodeCommon {
-                id: NodeId(
-                    "root",
-                ),
-                visible: Literal(
-                    BoolLiteral {
+                id: "root",
+                visible: Const(
+                    ValBoolConst {
                         value: true,
                     },
                 ),
+                opacity: Const(
+                    ValOpacityConst {
+                        value: Opacity(
+                            1.0,
+                        ),
+                    },
+                ),
                 a11y_label: None,
+                tooltip: None,
                 hit_mode: Auto,
+                cursor: Default,
+                states: None,
             },
             style: BoxStyle {
                 display: Flex,
@@ -29,35 +35,71 @@ SurfaceDocument {
                 wrap: NoWrap,
                 gap: Size2 {
                     width: Px(
-                        Scalar {
-                            value: 4.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        4.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     height: Px(
-                        Scalar {
-                            value: 8.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        8.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                 },
                 padding: Edges {
                     top: Px(
-                        Scalar {
-                            value: 2.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        2.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     right: Px(
-                        Scalar {
-                            value: 2.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        2.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     bottom: Px(
-                        Scalar {
-                            value: 2.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        2.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     left: Px(
-                        Scalar {
-                            value: 2.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        2.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                 },
@@ -69,21 +111,39 @@ SurfaceDocument {
                 },
                 size: Size2 {
                     width: Percent(
-                        Scalar {
-                            value: 100.0,
+                        DimensionValPercent {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        100.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     height: Content,
                 },
                 min_size: Size2 {
                     width: Px(
-                        Scalar {
-                            value: 0.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        0.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                     height: Px(
-                        Scalar {
-                            value: 0.0,
+                        DimensionValPx {
+                            value: Const(
+                                ValFiniteF64Const {
+                                    value: FiniteF64(
+                                        0.0,
+                                    ),
+                                },
+                            ),
                         },
                     ),
                 },
@@ -92,19 +152,23 @@ SurfaceDocument {
                     height: Auto,
                 },
                 position: Relative,
-                inset: Edges {
-                    top: Auto,
-                    right: Auto,
-                    bottom: Auto,
-                    left: Auto,
+                inset: InsetVal {
+                    top: None,
+                    right: None,
+                    bottom: None,
+                    left: None,
                 },
                 overflow: Visible,
                 align_items: Stretch,
                 align_self: Auto,
                 align_content: Start,
                 justify_content: SpaceBetween,
-                grow: 1.0,
-                shrink: 0.0,
+                grow: NonNegF64(
+                    1.0,
+                ),
+                shrink: NonNegF64(
+                    0.0,
+                ),
                 basis: Auto,
                 grid_columns: [],
                 grid_rows: [],
@@ -122,10 +186,34 @@ SurfaceDocument {
                 background: None,
                 border: None,
                 radii: CornerRadii {
-                    tl: 0.0,
-                    tr: 0.0,
-                    br: 0.0,
-                    bl: 0.0,
+                    tl: Const(
+                        ValFiniteF64Const {
+                            value: FiniteF64(
+                                0.0,
+                            ),
+                        },
+                    ),
+                    tr: Const(
+                        ValFiniteF64Const {
+                            value: FiniteF64(
+                                0.0,
+                            ),
+                        },
+                    ),
+                    br: Const(
+                        ValFiniteF64Const {
+                            value: FiniteF64(
+                                0.0,
+                            ),
+                        },
+                    ),
+                    bl: Const(
+                        ValFiniteF64Const {
+                            value: FiniteF64(
+                                0.0,
+                            ),
+                        },
+                    ),
                 },
                 shadow: None,
             },
@@ -134,16 +222,24 @@ SurfaceDocument {
                 Box(
                     BoxNode {
                         common: NodeCommon {
-                            id: NodeId(
-                                "std-stat",
-                            ),
-                            visible: Literal(
-                                BoolLiteral {
+                            id: "std-stat",
+                            visible: Const(
+                                ValBoolConst {
                                     value: true,
                                 },
                             ),
+                            opacity: Const(
+                                ValOpacityConst {
+                                    value: Opacity(
+                                        1.0,
+                                    ),
+                                },
+                            ),
                             a11y_label: None,
+                            tooltip: None,
                             hit_mode: Auto,
+                            cursor: Default,
+                            states: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -151,57 +247,117 @@ SurfaceDocument {
                             wrap: NoWrap,
                             gap: Size2 {
                                 width: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 height: Px(
-                                    Scalar {
-                                        value: 4.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    4.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
                             padding: Edges {
                                 top: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 right: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 bottom: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 left: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
                             margin: Edges {
                                 top: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 right: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 bottom: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 left: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
@@ -211,13 +367,25 @@ SurfaceDocument {
                             },
                             min_size: Size2 {
                                 width: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 height: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
@@ -226,19 +394,23 @@ SurfaceDocument {
                                 height: Auto,
                             },
                             position: Relative,
-                            inset: Edges {
-                                top: Auto,
-                                right: Auto,
-                                bottom: Auto,
-                                left: Auto,
+                            inset: InsetVal {
+                                top: None,
+                                right: None,
+                                bottom: None,
+                                left: None,
                             },
                             overflow: Visible,
                             align_items: Stretch,
                             align_self: Auto,
                             align_content: Start,
                             justify_content: Start,
-                            grow: 0.0,
-                            shrink: 1.0,
+                            grow: NonNegF64(
+                                0.0,
+                            ),
+                            shrink: NonNegF64(
+                                1.0,
+                            ),
                             basis: Auto,
                             grid_columns: [],
                             grid_rows: [],
@@ -256,10 +428,34 @@ SurfaceDocument {
                             background: None,
                             border: None,
                             radii: CornerRadii {
-                                tl: 0.0,
-                                tr: 0.0,
-                                br: 0.0,
-                                bl: 0.0,
+                                tl: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                tr: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                br: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                bl: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
                             },
                             shadow: None,
                         },
@@ -268,19 +464,27 @@ SurfaceDocument {
                             Text(
                                 TextNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "std-stat/stat-label",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "std-stat/stat-label",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
-                                    content: Literal(
-                                        TextLiteral {
+                                    content: Const(
+                                        ValStringConst {
                                             value: "Load",
                                         },
                                     ),
@@ -296,32 +500,34 @@ SurfaceDocument {
                             Text(
                                 TextNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "std-stat/stat-value",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "std-stat/stat-value",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
-                                    content: Bound(
+                                    content: Bind(
                                         Bind {
                                             source: Record(
                                                 StateRef {
                                                     provider: Some(
-                                                        ProviderId(
-                                                            "provider.swarm",
-                                                        ),
+                                                        "provider.swarm",
                                                     ),
-                                                    schema: SchemaId(
-                                                        "gamecult.thing.test.swarm.v1",
-                                                    ),
-                                                    key: RecordKey(
-                                                        "summary",
-                                                    ),
+                                                    schema: "gamecult.thing3.test.swarm.v1",
+                                                    key: "summary",
                                                 },
                                             ),
                                             member: MemberPath {
@@ -353,16 +559,24 @@ SurfaceDocument {
                 Box(
                     BoxNode {
                         common: NodeCommon {
-                            id: NodeId(
-                                "outer-card",
-                            ),
-                            visible: Literal(
-                                BoolLiteral {
+                            id: "outer-card",
+                            visible: Const(
+                                ValBoolConst {
                                     value: true,
                                 },
                             ),
+                            opacity: Const(
+                                ValOpacityConst {
+                                    value: Opacity(
+                                        1.0,
+                                    ),
+                                },
+                            ),
                             a11y_label: None,
+                            tooltip: None,
                             hit_mode: Auto,
+                            cursor: Default,
+                            states: None,
                         },
                         style: BoxStyle {
                             display: Flex,
@@ -370,35 +584,71 @@ SurfaceDocument {
                             wrap: NoWrap,
                             gap: Size2 {
                                 width: Px(
-                                    Scalar {
-                                        value: 4.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    4.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 height: Px(
-                                    Scalar {
-                                        value: 8.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    8.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
                             padding: Edges {
                                 top: Px(
-                                    Scalar {
-                                        value: 2.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    2.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 right: Px(
-                                    Scalar {
-                                        value: 2.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    2.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 bottom: Px(
-                                    Scalar {
-                                        value: 2.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    2.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 left: Px(
-                                    Scalar {
-                                        value: 2.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    2.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
@@ -410,21 +660,39 @@ SurfaceDocument {
                             },
                             size: Size2 {
                                 width: Percent(
-                                    Scalar {
-                                        value: 100.0,
+                                    DimensionValPercent {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    100.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 height: Content,
                             },
                             min_size: Size2 {
                                 width: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                                 height: Px(
-                                    Scalar {
-                                        value: 0.0,
+                                    DimensionValPx {
+                                        value: Const(
+                                            ValFiniteF64Const {
+                                                value: FiniteF64(
+                                                    0.0,
+                                                ),
+                                            },
+                                        ),
                                     },
                                 ),
                             },
@@ -433,19 +701,23 @@ SurfaceDocument {
                                 height: Auto,
                             },
                             position: Relative,
-                            inset: Edges {
-                                top: Auto,
-                                right: Auto,
-                                bottom: Auto,
-                                left: Auto,
+                            inset: InsetVal {
+                                top: None,
+                                right: None,
+                                bottom: None,
+                                left: None,
                             },
                             overflow: Visible,
                             align_items: Stretch,
                             align_self: Auto,
                             align_content: Start,
                             justify_content: SpaceBetween,
-                            grow: 1.0,
-                            shrink: 0.0,
+                            grow: NonNegF64(
+                                1.0,
+                            ),
+                            shrink: NonNegF64(
+                                0.0,
+                            ),
                             basis: Auto,
                             grid_columns: [],
                             grid_rows: [],
@@ -463,10 +735,34 @@ SurfaceDocument {
                             background: None,
                             border: None,
                             radii: CornerRadii {
-                                tl: 0.0,
-                                tr: 0.0,
-                                br: 0.0,
-                                bl: 0.0,
+                                tl: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                tr: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                br: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
+                                bl: Const(
+                                    ValFiniteF64Const {
+                                        value: FiniteF64(
+                                            0.0,
+                                        ),
+                                    },
+                                ),
                             },
                             shadow: None,
                         },
@@ -475,19 +771,27 @@ SurfaceDocument {
                             Text(
                                 TextNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "outer-card/card-title",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "outer-card/card-title",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
-                                    content: Literal(
-                                        TextLiteral {
+                                    content: Const(
+                                        ValStringConst {
                                             value: "Card",
                                         },
                                     ),
@@ -503,27 +807,31 @@ SurfaceDocument {
                             Repeat(
                                 RepeatNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "outer-card/card-rows",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "outer-card/card-rows",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
                                     collection: Records(
                                         RecordsSource {
                                             provider: Some(
-                                                ProviderId(
-                                                    "provider.stack",
-                                                ),
+                                                "provider.stack",
                                             ),
-                                            schema: SchemaId(
-                                                "gamecult.thing.test.swarm.v1",
-                                            ),
+                                            schema: "gamecult.thing3.test.swarm.v1",
                                             key_prefix: "mind-",
                                         },
                                     ),
@@ -539,18 +847,26 @@ SurfaceDocument {
                                     template: Text(
                                         TextNode {
                                             common: NodeCommon {
-                                                id: NodeId(
-                                                    "outer-card/card-row",
-                                                ),
-                                                visible: Literal(
-                                                    BoolLiteral {
+                                                id: "outer-card/card-row",
+                                                visible: Const(
+                                                    ValBoolConst {
                                                         value: true,
                                                     },
                                                 ),
+                                                opacity: Const(
+                                                    ValOpacityConst {
+                                                        value: Opacity(
+                                                            1.0,
+                                                        ),
+                                                    },
+                                                ),
                                                 a11y_label: None,
+                                                tooltip: None,
                                                 hit_mode: Auto,
+                                                cursor: Default,
+                                                states: None,
                                             },
-                                            content: Bound(
+                                            content: Bind(
                                                 Bind {
                                                     source: Item,
                                                     member: MemberPath {
@@ -579,34 +895,50 @@ SurfaceDocument {
                             Button(
                                 ButtonNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "outer-card/card-act",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "outer-card/card-act",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
                                     content: [
                                         Text(
                                             TextNode {
                                                 common: NodeCommon {
-                                                    id: NodeId(
-                                                        "outer-card/card-act-label",
-                                                    ),
-                                                    visible: Literal(
-                                                        BoolLiteral {
+                                                    id: "outer-card/card-act-label",
+                                                    visible: Const(
+                                                        ValBoolConst {
                                                             value: true,
                                                         },
                                                     ),
+                                                    opacity: Const(
+                                                        ValOpacityConst {
+                                                            value: Opacity(
+                                                                1.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                     a11y_label: None,
+                                                    tooltip: None,
                                                     hit_mode: Auto,
+                                                    cursor: Default,
+                                                    states: None,
                                                 },
-                                                content: Literal(
-                                                    TextLiteral {
+                                                content: Const(
+                                                    ValStringConst {
                                                         value: "Open",
                                                     },
                                                 ),
@@ -622,13 +954,11 @@ SurfaceDocument {
                                     ],
                                     on_activate: Id(
                                         CommandIdRef {
-                                            id: CommandId(
-                                                "open",
-                                            ),
+                                            id: "open",
                                         },
                                     ),
-                                    enabled: Literal(
-                                        BoolLiteral {
+                                    enabled: Const(
+                                        ValBoolConst {
                                             value: true,
                                         },
                                     ),
@@ -638,16 +968,24 @@ SurfaceDocument {
                             Box(
                                 BoxNode {
                                     common: NodeCommon {
-                                        id: NodeId(
-                                            "inner-card",
-                                        ),
-                                        visible: Literal(
-                                            BoolLiteral {
+                                        id: "inner-card",
+                                        visible: Const(
+                                            ValBoolConst {
                                                 value: true,
                                             },
                                         ),
+                                        opacity: Const(
+                                            ValOpacityConst {
+                                                value: Opacity(
+                                                    1.0,
+                                                ),
+                                            },
+                                        ),
                                         a11y_label: None,
+                                        tooltip: None,
                                         hit_mode: Auto,
+                                        cursor: Default,
+                                        states: None,
                                     },
                                     style: BoxStyle {
                                         display: Flex,
@@ -655,35 +993,71 @@ SurfaceDocument {
                                         wrap: NoWrap,
                                         gap: Size2 {
                                             width: Px(
-                                                Scalar {
-                                                    value: 4.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                4.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             height: Px(
-                                                Scalar {
-                                                    value: 8.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                8.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                         },
                                         padding: Edges {
                                             top: Px(
-                                                Scalar {
-                                                    value: 2.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                2.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             right: Px(
-                                                Scalar {
-                                                    value: 2.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                2.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             bottom: Px(
-                                                Scalar {
-                                                    value: 2.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                2.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             left: Px(
-                                                Scalar {
-                                                    value: 2.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                2.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                         },
@@ -695,21 +1069,39 @@ SurfaceDocument {
                                         },
                                         size: Size2 {
                                             width: Percent(
-                                                Scalar {
-                                                    value: 100.0,
+                                                DimensionValPercent {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                100.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             height: Content,
                                         },
                                         min_size: Size2 {
                                             width: Px(
-                                                Scalar {
-                                                    value: 0.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                0.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                             height: Px(
-                                                Scalar {
-                                                    value: 0.0,
+                                                DimensionValPx {
+                                                    value: Const(
+                                                        ValFiniteF64Const {
+                                                            value: FiniteF64(
+                                                                0.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                 },
                                             ),
                                         },
@@ -718,19 +1110,23 @@ SurfaceDocument {
                                             height: Auto,
                                         },
                                         position: Relative,
-                                        inset: Edges {
-                                            top: Auto,
-                                            right: Auto,
-                                            bottom: Auto,
-                                            left: Auto,
+                                        inset: InsetVal {
+                                            top: None,
+                                            right: None,
+                                            bottom: None,
+                                            left: None,
                                         },
                                         overflow: Visible,
                                         align_items: Stretch,
                                         align_self: Auto,
                                         align_content: Start,
                                         justify_content: SpaceBetween,
-                                        grow: 1.0,
-                                        shrink: 0.0,
+                                        grow: NonNegF64(
+                                            1.0,
+                                        ),
+                                        shrink: NonNegF64(
+                                            0.0,
+                                        ),
                                         basis: Auto,
                                         grid_columns: [],
                                         grid_rows: [],
@@ -748,10 +1144,34 @@ SurfaceDocument {
                                         background: None,
                                         border: None,
                                         radii: CornerRadii {
-                                            tl: 0.0,
-                                            tr: 0.0,
-                                            br: 0.0,
-                                            bl: 0.0,
+                                            tl: Const(
+                                                ValFiniteF64Const {
+                                                    value: FiniteF64(
+                                                        0.0,
+                                                    ),
+                                                },
+                                            ),
+                                            tr: Const(
+                                                ValFiniteF64Const {
+                                                    value: FiniteF64(
+                                                        0.0,
+                                                    ),
+                                                },
+                                            ),
+                                            br: Const(
+                                                ValFiniteF64Const {
+                                                    value: FiniteF64(
+                                                        0.0,
+                                                    ),
+                                                },
+                                            ),
+                                            bl: Const(
+                                                ValFiniteF64Const {
+                                                    value: FiniteF64(
+                                                        0.0,
+                                                    ),
+                                                },
+                                            ),
                                         },
                                         shadow: None,
                                     },
@@ -760,19 +1180,27 @@ SurfaceDocument {
                                         Text(
                                             TextNode {
                                                 common: NodeCommon {
-                                                    id: NodeId(
-                                                        "inner-card/card-title",
-                                                    ),
-                                                    visible: Literal(
-                                                        BoolLiteral {
+                                                    id: "inner-card/card-title",
+                                                    visible: Const(
+                                                        ValBoolConst {
                                                             value: true,
                                                         },
                                                     ),
+                                                    opacity: Const(
+                                                        ValOpacityConst {
+                                                            value: Opacity(
+                                                                1.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                     a11y_label: None,
+                                                    tooltip: None,
                                                     hit_mode: Auto,
+                                                    cursor: Default,
+                                                    states: None,
                                                 },
-                                                content: Literal(
-                                                    TextLiteral {
+                                                content: Const(
+                                                    ValStringConst {
                                                         value: "Card",
                                                     },
                                                 ),
@@ -788,27 +1216,31 @@ SurfaceDocument {
                                         Repeat(
                                             RepeatNode {
                                                 common: NodeCommon {
-                                                    id: NodeId(
-                                                        "inner-card/card-rows",
-                                                    ),
-                                                    visible: Literal(
-                                                        BoolLiteral {
+                                                    id: "inner-card/card-rows",
+                                                    visible: Const(
+                                                        ValBoolConst {
                                                             value: true,
                                                         },
                                                     ),
+                                                    opacity: Const(
+                                                        ValOpacityConst {
+                                                            value: Opacity(
+                                                                1.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                     a11y_label: None,
+                                                    tooltip: None,
                                                     hit_mode: Auto,
+                                                    cursor: Default,
+                                                    states: None,
                                                 },
                                                 collection: Records(
                                                     RecordsSource {
                                                         provider: Some(
-                                                            ProviderId(
-                                                                "provider.stack",
-                                                            ),
+                                                            "provider.stack",
                                                         ),
-                                                        schema: SchemaId(
-                                                            "gamecult.thing.test.swarm.v1",
-                                                        ),
+                                                        schema: "gamecult.thing3.test.swarm.v1",
                                                         key_prefix: "mind-",
                                                     },
                                                 ),
@@ -824,18 +1256,26 @@ SurfaceDocument {
                                                 template: Text(
                                                     TextNode {
                                                         common: NodeCommon {
-                                                            id: NodeId(
-                                                                "inner-card/card-row",
-                                                            ),
-                                                            visible: Literal(
-                                                                BoolLiteral {
+                                                            id: "inner-card/card-row",
+                                                            visible: Const(
+                                                                ValBoolConst {
                                                                     value: true,
                                                                 },
                                                             ),
+                                                            opacity: Const(
+                                                                ValOpacityConst {
+                                                                    value: Opacity(
+                                                                        1.0,
+                                                                    ),
+                                                                },
+                                                            ),
                                                             a11y_label: None,
+                                                            tooltip: None,
                                                             hit_mode: Auto,
+                                                            cursor: Default,
+                                                            states: None,
                                                         },
-                                                        content: Bound(
+                                                        content: Bind(
                                                             Bind {
                                                                 source: Item,
                                                                 member: MemberPath {
@@ -864,34 +1304,50 @@ SurfaceDocument {
                                         Button(
                                             ButtonNode {
                                                 common: NodeCommon {
-                                                    id: NodeId(
-                                                        "inner-card/card-act",
-                                                    ),
-                                                    visible: Literal(
-                                                        BoolLiteral {
+                                                    id: "inner-card/card-act",
+                                                    visible: Const(
+                                                        ValBoolConst {
                                                             value: true,
                                                         },
                                                     ),
+                                                    opacity: Const(
+                                                        ValOpacityConst {
+                                                            value: Opacity(
+                                                                1.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                     a11y_label: None,
+                                                    tooltip: None,
                                                     hit_mode: Auto,
+                                                    cursor: Default,
+                                                    states: None,
                                                 },
                                                 content: [
                                                     Text(
                                                         TextNode {
                                                             common: NodeCommon {
-                                                                id: NodeId(
-                                                                    "inner-card/card-act-label",
-                                                                ),
-                                                                visible: Literal(
-                                                                    BoolLiteral {
+                                                                id: "inner-card/card-act-label",
+                                                                visible: Const(
+                                                                    ValBoolConst {
                                                                         value: true,
                                                                     },
                                                                 ),
+                                                                opacity: Const(
+                                                                    ValOpacityConst {
+                                                                        value: Opacity(
+                                                                            1.0,
+                                                                        ),
+                                                                    },
+                                                                ),
                                                                 a11y_label: None,
+                                                                tooltip: None,
                                                                 hit_mode: Auto,
+                                                                cursor: Default,
+                                                                states: None,
                                                             },
-                                                            content: Literal(
-                                                                TextLiteral {
+                                                            content: Const(
+                                                                ValStringConst {
                                                                     value: "Open",
                                                                 },
                                                             ),
@@ -907,13 +1363,11 @@ SurfaceDocument {
                                                 ],
                                                 on_activate: Id(
                                                     CommandIdRef {
-                                                        id: CommandId(
-                                                            "open",
-                                                        ),
+                                                        id: "open",
                                                     },
                                                 ),
-                                                enabled: Literal(
-                                                    BoolLiteral {
+                                                enabled: Const(
+                                                    ValBoolConst {
                                                         value: true,
                                                     },
                                                 ),
@@ -923,19 +1377,27 @@ SurfaceDocument {
                                         Text(
                                             TextNode {
                                                 common: NodeCommon {
-                                                    id: NodeId(
-                                                        "inner-note",
-                                                    ),
-                                                    visible: Literal(
-                                                        BoolLiteral {
+                                                    id: "inner-note",
+                                                    visible: Const(
+                                                        ValBoolConst {
                                                             value: true,
                                                         },
                                                     ),
+                                                    opacity: Const(
+                                                        ValOpacityConst {
+                                                            value: Opacity(
+                                                                1.0,
+                                                            ),
+                                                        },
+                                                    ),
                                                     a11y_label: None,
+                                                    tooltip: None,
                                                     hit_mode: Auto,
+                                                    cursor: Default,
+                                                    states: None,
                                                 },
-                                                content: Literal(
-                                                    TextLiteral {
+                                                content: Const(
+                                                    ValStringConst {
                                                         value: "nested",
                                                     },
                                                 ),
@@ -965,12 +1427,8 @@ SurfaceDocument {
     ),
     commands: [
         CommandDecl {
-            id: CommandId(
-                "open",
-            ),
-            payload_schema: SchemaId(
-                "gamecult.thing.test.open.v1",
-            ),
+            id: "open",
+            payload_schema: "gamecult.thing3.test.open.v1",
             captures: [],
             confirm: None,
         },

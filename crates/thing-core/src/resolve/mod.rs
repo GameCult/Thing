@@ -8,7 +8,7 @@ mod intake;
 pub mod std;
 mod validate;
 
-use thing_contract::{CharKey, ShortcutKey, SurfaceDocument};
+use thing_contract::{CharKey, ShortcutKey, ShortcutKeyChar, SurfaceDocument};
 
 pub use intake::{Intake, Resolver};
 
@@ -16,10 +16,10 @@ pub use intake::{Intake, Resolver};
 /// ASCII-lowercase `ShortcutKey::Char` so `'z'` and `'Z'` share one key identity.
 pub(crate) fn canonical_shortcut_key(key: &ShortcutKey) -> ShortcutKey {
     match key {
-        ShortcutKey::Char(ch) => ShortcutKey::Char(
-            CharKey::new(ch.as_str().to_ascii_lowercase())
+        ShortcutKey::Char(ch) => ShortcutKey::Char(ShortcutKeyChar {
+            ch: CharKey::try_new(ch.ch.as_str().to_ascii_lowercase())
                 .expect("ASCII-lowercasing a valid CharKey remains a single non-control non-space scalar"),
-        ),
+        }),
         other => other.clone(),
     }
 }
@@ -31,9 +31,9 @@ use crate::port::{Address, StatePort};
 /// cultcache-rs uses for decode. Every recursion over a tree runs through `grow`, so a tree as deep
 /// as `STACK_BOUND` resolves on a default thread.
 #[cfg(not(target_arch = "wasm32"))]
-const RED_ZONE: usize = 512 * 1024;
+const RED_ZONE: usize = 1024 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
-const SEGMENT: usize = 2 * 1024 * 1024;
+const SEGMENT: usize = 4 * 1024 * 1024;
 
 /// Runs one recursive step with room for the next, growing the stack when it is nearly spent.
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,10 +109,7 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
     };
     let mut diagnostics = ::std::mem::take(&mut expander.diagnostics);
     let mut reads: Vec<Address> = ::std::mem::take(&mut expander.reads).into_iter().collect();
-    reads.sort_by(|a, b| {
-        let key = |address: &Address| (address.provider.as_str().to_string(), address.schema.as_str().to_string(), address.key.as_str().to_string());
-        key(a).cmp(&key(b))
-    });
+    reads.sort_by(|a, b| (&a.provider, &a.schema, &a.key).cmp(&(&b.provider, &b.schema, &b.key)));
     let tree = root.and_then(|root| {
         diagnostics.extend(validate::check(
             &root,

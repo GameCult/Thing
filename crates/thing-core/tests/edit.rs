@@ -89,7 +89,7 @@ impl Host {
     fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        core.show(document.provider_id.clone(), document.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
@@ -166,7 +166,7 @@ fn first_text_y(output: &FrameOutput) -> f32 {
 
 fn complete_latest(host: &mut Host, sent: &CommandInvocation, clear_drafts: bool) {
     let result = CommandResult::completed(sent, seq(1), None, clear_drafts, None);
-    host.state.put(&ProviderId::new(PROVIDER), &result);
+    host.state.put(PROVIDER, &result);
 }
 
 #[test]
@@ -265,12 +265,12 @@ fn insert_sanitization_and_number_kind_text_draft() {
     assert!(bad_sub.outbound.is_empty());
     assert_eq!(bad_sub.diagnostics.len(), 1);
     assert_eq!(bad_sub.diagnostics[0].code, Code::CaptureUnavailable);
-    assert_eq!(bad_sub.diagnostics[0].node.as_ref().map(NodeId::as_str), Some("num"));
+    assert_eq!(bad_sub.diagnostics[0].node.as_deref(), Some("num"));
 
     // Replacing with a valid number parses and submits
     num_host.frame(vec![key_mod(Key::Char('a'), Modifiers { ctrl: true, ..mods() }), InputEvent::Text("42.5".into())]);
     let ok_sub = num_host.frame(vec![key(Key::Enter)]);
-    assert_eq!(ok_sub.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: 42.5 }));
+    assert_eq!(ok_sub.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: fin(42.5) }));
 }
 
 #[test]
@@ -643,10 +643,10 @@ fn focus_loss_ends_composition_and_pointer_cancel_keeps_it() {
     let mut other = single_input_doc("other", "zzz", false, InputKind::Text);
     other.label = seg("other");
     host.state.put(&other.provider_id, &other);
-    host.core.show(other.provider_id.clone(), RecordKey::new(other.record_key()));
+    host.core.show(other.provider_id.clone(), other.record_key());
     host.frame(vec![]);
     // Switch back to first surface; focus is cleared, click first and Backspace -> deletes 'i' because compose was ended
-    host.core.show(ProviderId::new(PROVIDER), RecordKey::new(two_inputs_and_button_doc().record_key()));
+    host.core.show(PROVIDER.into(), two_inputs_and_button_doc().record_key());
     host.frame(vec![]);
     let back = host.frame(vec![down((rect_first.x + rect_first.w - 4.0, rect_first.y + 2.0)), key(Key::Backspace)]);
     assert_eq!(drawn_texts(&back), vec!["h".to_string(), "two".to_string()]);
@@ -761,8 +761,8 @@ fn surface_delete_and_republish_clears_draft_focus_and_compose() {
     // Delete the shown surface
     let addr = Address {
         provider: doc1.provider_id.clone(),
-        schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
-        key: RecordKey::new(doc1.record_key()),
+        schema: SurfaceDocument::SCHEMA_NAME.into(),
+        key: doc1.record_key(),
     };
     host.state.delete(&addr);
     let deleted = host.frame(vec![]);
@@ -826,7 +826,7 @@ fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f6
         padding: edges(px(0.0)),
         margin: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
-        grow: 0.0,
+        grow: non_neg(0.0),
         align_items: ItemAlign::Stretch,
         justify_content: ContentAlign::Start,
         ..style()
@@ -1020,7 +1020,7 @@ fn sized_input_with_submit_doc(id: &str, initial: &str, multiline: bool, w_px: f
         padding: edges(px(0.0)),
         margin: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
-        grow: 0.0,
+        grow: non_neg(0.0),
         align_items: ItemAlign::Stretch,
         justify_content: ContentAlign::Start,
         ..style()
@@ -1051,19 +1051,19 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
         submit: command("go"),
     });
     let (container_dir, container_h, root_h) = if multiline {
-        (Direction::Row, Dimension::Percent(Scalar { value: 100.0 }), Dimension::Percent(Scalar { value: 100.0 }))
+        (Direction::Row, pct(100.0), pct(100.0))
     } else {
-        (Direction::Column, Dimension::Content, Dimension::Content)
+        (Direction::Column, DimensionVal::Content, DimensionVal::Content)
     };
     let wrap_style = BoxStyle {
         display: Display::Flex,
         direction: container_dir,
-        size: size2(Dimension::Percent(Scalar { value: 100.0 }), container_h),
+        size: size2(pct(100.0), container_h),
         overflow: Overflow::Visible,
         padding: edges(px(0.0)),
         margin: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
-        grow: if multiline { 1.0 } else { 0.0 },
+        grow: non_neg(if multiline { 1.0 } else { 0.0 }),
         align_items: ItemAlign::Stretch,
         justify_content: ContentAlign::Start,
         ..style()
@@ -1078,11 +1078,11 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
         on_wheel: None,
     });
     let root_style = BoxStyle {
-        size: size2(Dimension::Percent(Scalar { value: 100.0 }), root_h),
+        size: size2(pct(100.0), root_h),
         overflow: Overflow::Visible,
         padding: edges(px(0.0)),
         gap: size2(px(0.0), px(0.0)),
-        grow: 0.0,
+        grow: non_neg(0.0),
         justify_content: ContentAlign::Start,
         ..style()
     };
@@ -1160,14 +1160,14 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_a1 = MemState::new();
     st_a1.put(&doc_a1.provider_id, &doc_a1);
     let mut core_a1 = Core::new(Config::new("renderer.test"), make_measure());
-    core_a1.show(doc_a1.provider_id.clone(), RecordKey::new(doc_a1.record_key()));
+    core_a1.show(doc_a1.provider_id.clone(), doc_a1.record_key());
     step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![]);
     let long = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let typed_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![key(Key::Tab), InputEvent::Text(long.into())]);
     assert!(text_origin_for(&typed_a1, &format!("OK{long}")).0 < content_a1.x);
     let sub_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![key(Key::Tab), key(Key::Enter)]);
     assert_eq!(sub_a1.outbound.len(), 1);
-    st_a1.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a1.outbound[0], seq(1), None, true, None));
+    st_a1.put(PROVIDER, &CommandResult::completed(&sub_a1.outbound[0], seq(1), None, true, None));
     let cleared_a1 = step_vp(&mut core_a1, &mut st_a1, &mut ids, vp, vec![]);
     let orig_a1 = text_origin_for(&cleared_a1, "OK");
     assert!(
@@ -1183,11 +1183,11 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_a2 = MemState::new();
     st_a2.put(&doc_a2.provider_id, &doc_a2);
     let mut core_a2 = Core::new(Config::new("renderer.test"), make_measure());
-    core_a2.show(doc_a2.provider_id.clone(), RecordKey::new(doc_a2.record_key()));
+    core_a2.show(doc_a2.provider_id.clone(), doc_a2.record_key());
     step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![]);
     step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![key(Key::Tab), InputEvent::Text("\nl1\nl2\nl3\nl4\nl5".into())]);
     let sub_a2 = step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![key(Key::Tab), key(Key::Enter)]);
-    st_a2.put(&ProviderId::new(PROVIDER), &CommandResult::completed(&sub_a2.outbound[0], seq(2), None, true, None));
+    st_a2.put(PROVIDER, &CommandResult::completed(&sub_a2.outbound[0], seq(2), None, true, None));
     let cleared_a2 = step_vp(&mut core_a2, &mut st_a2, &mut ids, vp, vec![]);
     let orig_a2 = text_origin_for(&cleared_a2, "top");
     assert!(
@@ -1203,7 +1203,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_b1 = MemState::new();
     st_b1.put(&doc_b1.provider_id, &doc_b1);
     let mut core_b1 = Core::new(Config::new("renderer.test"), make_measure());
-    core_b1.show(doc_b1.provider_id.clone(), RecordKey::new(doc_b1.record_key()));
+    core_b1.show(doc_b1.provider_id.clone(), doc_b1.record_key());
     step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![]);
     let foc_b1 = step_vp(&mut core_b1, &mut st_b1, &mut ids, vp, vec![key(Key::Tab)]);
     assert!(text_origin_for(&foc_b1, long).0 < content_b1.x);
@@ -1238,7 +1238,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_b2 = MemState::new();
     st_b2.put(&doc_b2.provider_id, &doc_b2);
     let mut core_b2 = Core::new(Config::new("renderer.test"), make_measure());
-    core_b2.show(doc_b2.provider_id.clone(), RecordKey::new(doc_b2.record_key()));
+    core_b2.show(doc_b2.provider_id.clone(), doc_b2.record_key());
     step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![]);
     // Tab to field (scrolls to l5), then Tab to submit (unfocused), then shrink Initial to "ok"
     step_vp(&mut core_b2, &mut st_b2, &mut ids, vp, vec![key(Key::Tab), key(Key::Tab)]);
@@ -1263,7 +1263,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_c1 = MemState::new();
     st_c1.put(&doc_c1.provider_id, &doc_c1);
     let mut core_c1 = Core::new(Config::new("renderer.test"), make_measure());
-    core_c1.show(doc_c1.provider_id.clone(), RecordKey::new(doc_c1.record_key()));
+    core_c1.show(doc_c1.provider_id.clone(), doc_c1.record_key());
     step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![]);
     let foc_c1 = step_vp(&mut core_c1, &mut st_c1, &mut ids, narrow_sl, vec![key(Key::Tab)]);
     assert!(text_origin_for(&foc_c1, "0123456789ABCDEF").0 < narrow_content_c1.x);
@@ -1284,7 +1284,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_c2 = MemState::new();
     st_c2.put(&doc_c2.provider_id, &doc_c2);
     let mut core_c2 = Core::new(Config::new("renderer.test"), make_measure());
-    core_c2.show(doc_c2.provider_id.clone(), RecordKey::new(doc_c2.record_key()));
+    core_c2.show(doc_c2.provider_id.clone(), doc_c2.record_key());
     step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![]);
     let foc_c2 = step_vp(&mut core_c2, &mut st_c2, &mut ids, narrow_ml, vec![key(Key::Tab)]);
     assert!(!drawn_texts(&foc_c2).iter().any(|t| t == "l0"), "@{scale}: l0 should be scrolled off at narrow height");
@@ -1303,7 +1303,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_d1 = MemState::new();
     st_d1.put(&doc_d1.provider_id, &doc_d1);
     let mut core_d1 = Core::new(Config::new("renderer.test"), make_measure());
-    core_d1.show(doc_d1.provider_id.clone(), RecordKey::new(doc_d1.record_key()));
+    core_d1.show(doc_d1.provider_id.clone(), doc_d1.record_key());
     step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![]);
     let foc_d1 = step_vp(&mut core_d1, &mut st_d1, &mut ids, vp, vec![key(Key::Tab)]);
     assert!(text_origin_for(&foc_d1, long).0 < content_d1.x, "@{scale}: focused long text must overflow first");
@@ -1321,7 +1321,7 @@ fn run_unfocused_shrink_for(scale: f32, make_measure: fn() -> Box<dyn thing_core
     let mut st_d2 = MemState::new();
     st_d2.put(&doc_d2.provider_id, &doc_d2);
     let mut core_d2 = Core::new(Config::new("renderer.test"), make_measure());
-    core_d2.show(doc_d2.provider_id.clone(), RecordKey::new(doc_d2.record_key()));
+    core_d2.show(doc_d2.provider_id.clone(), doc_d2.record_key());
     step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![]);
     step_vp(&mut core_d2, &mut st_d2, &mut ids, vp, vec![key(Key::Tab)]);
     // Delete all 6 lines down to just "l0" -> view.1 must snap back to 0 so "l0" sits at content.y
@@ -1372,7 +1372,7 @@ fn single_line_short_height_keeps_view_y_zero_and_draw_rerenders_only_when_view_
         Config::new("renderer.test"),
         Box::new(CountingMeasure { inner: FixedMeasure::pixels(), text_calls: calls.clone() }),
     );
-    core.show(doc.provider_id.clone(), RecordKey::new(doc.record_key()));
+    core.show(doc.provider_id.clone(), doc.record_key());
     let mut ids = SeqIds::new();
 
     // Frame 1: unfocused, no Edit row -> 1 render (1 text call)

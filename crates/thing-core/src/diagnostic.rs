@@ -1,8 +1,6 @@
 //! What core says about a document it could not take whole. The code set is closed: a later
 //! cut adds its codes as reviewed changes, never as free strings.
 
-use thing_contract::NodeId;
-
 /// Why a document, or one node of it, was not taken as authored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Code {
@@ -99,6 +97,6 @@ pub struct Diagnostic {
     pub code: Code,
     /// The record key of the surface the fault is in.
     pub surface: String,
-    pub node: Option<NodeId>,
+    pub node: Option<String>,
     pub detail: String,
 }

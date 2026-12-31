@@ -29,15 +29,15 @@ const MODES: [f32; 2] = [1.0, 1.5];
 
 const VIEWPORT: (f32, f32) = (400.0, 320.0);
 
-fn row_id(item: &str, node: &str) -> NodeId {
-    NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
+fn row_id(item: &str, node: &str) -> String {
+    format!("{}{node}", Instance::scope_prefix("rows", item, false))
 }
 
 fn feed() -> MemState {
     let mut state = MemState::new();
     for n in 0..20 {
         let id = format!("item-{n:04}");
-        state.put_state(&ProviderId::new(FEED), &id, &Item { id: id.clone(), title: id.clone() });
+        state.put_state(FEED, &id, &Item { id: id.clone(), title: id.clone() });
     }
     state
 }
@@ -104,7 +104,7 @@ impl Host {
     fn new(mut state: MemState, document: &SurfaceDocument, scale: f32) -> Self {
         state.put(&document.provider_id, document);
         let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-        core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+        core.show(document.provider_id.clone(), document.record_key());
         let mut host = Self { core, state, ids: SeqIds::new(), scale, now: 0 };
         host.frame(vec![]);
         host
@@ -166,7 +166,7 @@ fn a_click_is_judged_against_the_values_the_user_saw_not_the_ones_the_provider_w
         let toggle = inside(placement(seen, &document, mode).rect("enabled"));
         let mut host = Host::new(state, &document, mode);
         // The user saw `enabled` checked. In the frame they click it the provider writes it unchecked.
-        host.state.put_state(&ProviderId::new("provider.settings"), "current", &Settings { enabled: false, volume: 40.0, theme: "dark".into() });
+        host.state.put_state("provider.settings", "current", &Settings { enabled: false, volume: 40.0, theme: "dark".into() });
         let output = host.frame(vec![down(toggle), up(toggle)]);
         assert_eq!(output.outbound.len(), 1, "{mode:?}");
         assert_eq!(output.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: false }), "{mode:?}: they unchecked what they saw checked");
@@ -185,7 +185,7 @@ fn a_surface_left_mid_press_drops_the_press_and_a_stray_up_does_nothing() {
     let mut host = Host::new(state, &one, mode);
     let track = rig.rect("level");
     host.frame(vec![down((track.x + 0.5 * track.w, track.y + 0.5))]);
-    host.core.show(two.provider_id.clone(), RecordKey::new(two.record_key()));
+    host.core.show(two.provider_id.clone(), two.record_key());
     host.frame(vec![]);
     let output = host.frame(vec![up((track.x + 0.5 * track.w, track.y + 0.5))]);
     assert!(output.outbound.is_empty());

@@ -15,9 +15,9 @@ mod validate;
 use std::collections::HashMap;
 
 use thing_contract::{
-    CapturedInput, CommandDecl, CommandId, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, InputValue,
-    KeyModifiers, Node, NodeId, PointerButton, PointerEventPayload, PointerHitTarget, PointerPhase, ProviderId,
-    RecordPayload, SchemaId, Seq, Version, WheelEventPayload, WheelUnit, wire,
+    CapturedInput, CommandDecl, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, FiniteF64,
+    InputValue, KeyModifiers, Node, PointerButton, PointerEventPayload, PointerHitTarget, PointerPhase,
+    RecordPayload, Seq, Version, WheelEventPayload, WheelUnit, wire,
 };
 
 use crate::bind::{Bound, BoundTree, Field, Located};
@@ -51,21 +51,21 @@ pub(crate) enum StreamKind {
 
 /// One in-flight / pending stream slot per `(surface_key, laid_node_id, stream_kind)` so `Repeat`
 /// instances never collide.
-pub(crate) type StreamKey = (String, NodeId, StreamKind);
+pub(crate) type StreamKey = (String, String, StreamKind);
 
 /// Latest pending raw sample waiting for its in-flight stream invocation to settle before post-draw flush.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PendingStream {
     Move {
-        laid_node: NodeId,
-        command_id: CommandId,
+        laid_node: String,
+        command_id: String,
         at: (f32, f32),
         button: PointerButton,
         modifiers: KeyModifiers,
     },
     Wheel {
-        laid_node: NodeId,
-        command_id: CommandId,
+        laid_node: String,
+        command_id: String,
         at: (f32, f32),
         delta_x: f64,
         delta_y: f64,
@@ -79,11 +79,15 @@ pub(crate) enum PendingStream {
 pub(crate) struct QueuedCancel {
     pub surface_key: String,
     pub surface_version: Version,
-    pub laid_node: NodeId,
-    pub declared_source: NodeId,
+    pub laid_node: String,
+    pub declared_source: String,
     pub items: Vec<String>,
-    pub command_id: CommandId,
+    pub command_id: String,
     pub payload: PointerEventPayload,
+}
+
+pub(crate) fn fin(v: f64) -> FiniteF64 {
+    FiniteF64::try_new(v).expect("expected finite f64")
 }
 
 /// Sanitize raw logical surface coordinates `at` into finite `f64` values, falling back to `0.0`
@@ -132,7 +136,7 @@ pub(crate) fn compute_local_coords(at: (f32, f32), rect: Rect) -> (f64, f64, f64
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activation {
     /// The laid id, instance ids included.
-    pub node: NodeId,
+    pub node: String,
     pub kind: ActivationKind,
 }
 
@@ -159,8 +163,8 @@ pub enum HostEffect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resume {
     pub surface_key: String,
-    pub command: CommandId,
-    pub source: NodeId,
+    pub command: String,
+    pub source: String,
     pub items: Vec<String>,
 }
 
@@ -186,12 +190,12 @@ pub struct NodeState {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeStates {
-    nodes: HashMap<NodeId, NodeState>,
+    nodes: HashMap<String, NodeState>,
 }
 
 impl NodeStates {
     /// The state of a laid node; a node nothing happened to is the default.
-    pub fn get(&self, node: &NodeId) -> NodeState {
+    pub fn get(&self, node: &str) -> NodeState {
         self.nodes.get(node).cloned().unwrap_or_default()
     }
 }
@@ -200,8 +204,8 @@ impl NodeStates {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirming {
     pub surface: String,
-    pub node: NodeId,
-    pub command: CommandId,
+    pub node: String,
+    pub command: String,
     pub text: String,
     prepared: Prepared,
 }
@@ -216,19 +220,19 @@ impl Confirming {
 #[derive(Clone, Debug, PartialEq)]
 struct Prepared {
     surface: String,
-    provider: ProviderId,
+    provider: String,
     version: Version,
-    command: CommandId,
+    command: String,
     payload: RecordPayload,
     captured: Vec<CapturedInput>,
-    held: Vec<(NodeId, InputValue)>,
-    source: NodeId,
+    held: Vec<(String, InputValue)>,
+    source: String,
     items: Vec<String>,
     lane: Lane,
     stream_key: Option<StreamKey>,
-    diag_node: Option<NodeId>,
+    diag_node: Option<String>,
     /// The laid node the user acted on; `Some` only for `Lane::Control` node activations.
-    issuing: Option<NodeId>,
+    issuing: Option<String>,
     /// The instance prefixes around the issuing node, innermost first.
     scope: Vec<String>,
 }
@@ -239,18 +243,18 @@ struct Live {
     surface: String,
     lane: Lane,
     stream_key: Option<StreamKey>,
-    diag_node: Option<NodeId>,
-    issuing: Option<NodeId>,
+    diag_node: Option<String>,
+    issuing: Option<String>,
     state: State,
     /// The highest result `seq` taken.
     highest: i32,
     deadline: Timestamp,
     /// When it went terminal; `None` while it waits.
     done: Option<Timestamp>,
-    held: Vec<(NodeId, InputValue)>,
+    held: Vec<(String, InputValue)>,
     scope: Vec<String>,
     interest: Interest,
-    source: NodeId,
+    source: String,
     items: Vec<String>,
 }
 
@@ -276,7 +280,7 @@ pub struct Commands {
     timeout_ms: u32,
     stream_timeout_ms: u32,
     live: Vec<Live>,
-    marks: HashMap<(String, NodeId), Mark>,
+    marks: HashMap<(String, String), Mark>,
     confirming: Option<Confirming>,
     outbound: Vec<CommandInvocation>,
     pending_streams: HashMap<StreamKey, PendingStream>,
@@ -284,20 +288,20 @@ pub struct Commands {
     queued_cancels: Vec<QueuedCancel>,
 }
 
-fn fault(surface: &str, node: Option<&NodeId>, code: Code, detail: impl Into<String>) -> Diagnostic {
-    Diagnostic { code, surface: surface.to_string(), node: node.cloned(), detail: detail.into() }
+fn fault(surface: &str, node: Option<&str>, code: Code, detail: impl Into<String>) -> Diagnostic {
+    Diagnostic { code, surface: surface.to_string(), node: node.map(str::to_string), detail: detail.into() }
 }
 
 /// An activation core did not act on because the caller asked for something invalid; nothing was
 /// minted and no draft was written. A host treats it as a bug in itself.
-fn refused(surface: &str, node: &NodeId, detail: &str) -> Diagnostic {
+fn refused(surface: &str, node: &str, detail: &str) -> Diagnostic {
     fault(surface, Some(node), Code::ActivationRefused, detail)
 }
 
 /// An otherwise valid activation a user state stopped (a command waits for confirmation, or the control
 /// is disabled or waits for its result); nothing was minted and no draft was written. A host may show
 /// or drop it and never treats it as a bug.
-fn blocked(surface: &str, node: &NodeId, detail: &str) -> Diagnostic {
+fn blocked(surface: &str, node: &str, detail: &str) -> Diagnostic {
     fault(surface, Some(node), Code::ActivationBlocked, detail)
 }
 
@@ -315,7 +319,7 @@ fn uuid(ids: &mut dyn IdSource) -> String {
 /// The key prefix every result of `invocation` shares, derived from the contract's one key
 /// scheme: a result's key is this followed by its `seq`.
 fn result_prefix(invocation: &CommandInvocation) -> String {
-    let key = CommandResult::pending(invocation, Seq::FIRST, "").record_key();
+    let key = CommandResult::pending(invocation, Seq::first(), "").record_key();
     key[..key.rfind('.').map_or(key.len(), |dot| dot + 1)].to_string()
 }
 
@@ -350,7 +354,7 @@ pub(crate) fn node_on_wheel(node: &Node) -> Option<&CommandRef> {
     }
 }
 
-fn root_node_id(node: &Node) -> NodeId {
+fn root_node_id(node: &Node) -> String {
     match node {
         Node::Box(n) => n.common.id.clone(),
         Node::Text(n) => n.common.id.clone(),
@@ -366,7 +370,7 @@ fn root_node_id(node: &Node) -> NodeId {
         Node::Embed(n) => n.common.id.clone(),
         Node::Use(n) => n.common.id.clone(),
         Node::Path(n) => n.common.id.clone(),
-        Node::Slot(_) => NodeId::new(""),
+        Node::Slot(_) => String::new(),
     }
 }
 
@@ -376,8 +380,8 @@ fn is_interaction_schema(schema: &str) -> bool {
 
 /// Where a command is fired from: the declared id of its source, and the instances around it.
 struct Origin {
-    issuing: Option<NodeId>,
-    source: NodeId,
+    issuing: Option<String>,
+    source: String,
     scope: Vec<String>,
     items: Vec<String>,
 }
@@ -469,7 +473,7 @@ impl Commands {
     /// or its own invocation waits for a result. A change that is blocked writes no draft, so a busy
     /// control never holds a value that was not sent. A press on a disabled or busy button stays silent
     /// (`activate`); a change is an edit the user made and is told.
-    pub(crate) fn refuses_change(&self, tree: &BoundTree, node: &NodeId) -> Option<Diagnostic> {
+    pub(crate) fn refuses_change(&self, tree: &BoundTree, node: &str) -> Option<Diagnostic> {
         let surface = tree.resolved().document().record_key();
         if let Some(waiting) = self.confirming_refusal(&surface, node) {
             return Some(waiting);
@@ -477,12 +481,12 @@ impl Commands {
         self.holds(tree, node).then(|| blocked(&surface, node, "the control is waiting for a result"))
     }
 
-    fn confirming_refusal(&self, surface: &str, node: &NodeId) -> Option<Diagnostic> {
+    fn confirming_refusal(&self, surface: &str, node: &str) -> Option<Diagnostic> {
         self.confirming.is_some().then(|| blocked(surface, node, "a command is waiting for confirmation"))
     }
 
     /// Whether `node` is a disabled Button or has an invocation waiting for its result.
-    fn holds(&self, tree: &BoundTree, node: &NodeId) -> bool {
+    fn holds(&self, tree: &BoundTree, node: &str) -> bool {
         let disabled = tree.value(node, Field::Enabled) == Some(&Bound::Bool(false));
         disabled || self.busy(&tree.resolved().document().record_key(), node)
     }
@@ -542,7 +546,7 @@ impl Commands {
 
     /// What render and accessibility read for `surface`.
     pub fn view(&self, surface: &str) -> NodeStates {
-        let mut nodes: HashMap<NodeId, NodeState> = HashMap::new();
+        let mut nodes: HashMap<String, NodeState> = HashMap::new();
         for ((held, node), mark) in &self.marks {
             if held == surface {
                 nodes.entry(node.clone()).or_default().mark = Some(mark.clone());
@@ -579,12 +583,12 @@ impl Commands {
         }
     }
 
-    pub(crate) fn busy(&self, surface: &str, node: &NodeId) -> bool {
+    pub(crate) fn busy(&self, surface: &str, node: &str) -> bool {
         self.live.iter().any(|live| {
             matches!(live.lane, Lane::Control)
                 && !live.state.is_terminal()
                 && live.surface == surface
-                && live.issuing.as_ref() == Some(node)
+                && live.issuing.as_deref() == Some(node)
         })
     }
 
@@ -594,8 +598,8 @@ impl Commands {
 
     /// Drop any queued `PointerMove` sample for `(surface, laid_node)` from both `pending_streams`
     /// and `ready_streams` so a stale move can never flush after `Up` or `Cancel`.
-    pub(crate) fn drop_pending_move(&mut self, surface: &str, laid_node: &NodeId) {
-        let key = (surface.to_string(), laid_node.clone(), StreamKind::Move);
+    pub(crate) fn drop_pending_move(&mut self, surface: &str, laid_node: &str) {
+        let key = (surface.to_string(), laid_node.to_string(), StreamKind::Move);
         self.pending_streams.remove(&key);
         self.ready_streams.retain(|k| k != &key);
     }
@@ -621,8 +625,8 @@ impl Commands {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_pointer_discrete(
         &mut self,
-        laid_node: &NodeId,
-        command_id: &CommandId,
+        laid_node: &str,
+        command_id: &str,
         payload: PointerEventPayload,
         tree: &BoundTree,
         drafts: &Drafts,
@@ -633,10 +637,10 @@ impl Commands {
     ) -> Vec<Diagnostic> {
         let document = tree.resolved().document();
         let surface = document.record_key();
-        if matches!(payload.phase(), PointerPhase::Move) {
+        if matches!(payload.phase, PointerPhase::Move) {
             return vec![refused(&surface, laid_node, "pointer move must use activate_pointer_move")];
         }
-        if matches!(payload.phase(), PointerPhase::Down)
+        if matches!(payload.phase, PointerPhase::Down)
             && let Some(waiting) = self.confirming_refusal(&surface, laid_node)
         {
             return vec![waiting];
@@ -645,10 +649,10 @@ impl Commands {
         let Some(located) = tree.locate(laid_node) else {
             return vec![refused(&surface, laid_node, "the node is not in the surface")];
         };
-        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
             return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
         };
-        if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+        if decl.confirm.is_some() || decl.payload_schema != PointerEventPayload::SCHEMA_NAME {
             return vec![refused(&surface, laid_node, "command is not a valid on_pointer handler")];
         }
         let encoded = match wire::encode_pointer_event(&payload) {
@@ -678,8 +682,8 @@ impl Commands {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_pointer_move(
         &mut self,
-        laid_node: &NodeId,
-        command_id: &CommandId,
+        laid_node: &str,
+        command_id: &str,
         at: (f32, f32),
         payload: PointerEventPayload,
         tree: &BoundTree,
@@ -691,19 +695,19 @@ impl Commands {
     ) -> Vec<Diagnostic> {
         let document = tree.resolved().document();
         let surface = document.record_key();
-        if !matches!(payload.phase(), PointerPhase::Move) {
+        if !matches!(payload.phase, PointerPhase::Move) {
             return vec![refused(&surface, laid_node, "pointer move requires PointerPhase::Move")];
         }
-        let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Move);
+        let key: StreamKey = (surface.clone(), laid_node.to_string(), StreamKind::Move);
         if self.has_in_flight(&key) {
             self.pending_streams.insert(
                 key,
                 PendingStream::Move {
-                    laid_node: laid_node.clone(),
-                    command_id: command_id.clone(),
+                    laid_node: laid_node.to_string(),
+                    command_id: command_id.to_string(),
                     at,
-                    button: payload.button(),
-                    modifiers: payload.modifiers(),
+                    button: payload.button,
+                    modifiers: payload.modifiers,
                 },
             );
             return Vec::new();
@@ -713,10 +717,10 @@ impl Commands {
         let Some(located) = tree.locate(laid_node) else {
             return vec![refused(&surface, laid_node, "the node is not in the surface")];
         };
-        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
             return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
         };
-        if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+        if decl.confirm.is_some() || decl.payload_schema != PointerEventPayload::SCHEMA_NAME {
             return vec![refused(&surface, laid_node, "command is not a valid on_pointer handler")];
         }
         let encoded = match wire::encode_pointer_event(&payload) {
@@ -746,8 +750,8 @@ impl Commands {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_wheel(
         &mut self,
-        laid_node: &NodeId,
-        command_id: &CommandId,
+        laid_node: &str,
+        command_id: &str,
         at: (f32, f32),
         rect: Rect,
         delta_x: f64,
@@ -769,7 +773,7 @@ impl Commands {
         if !delta_x.is_finite() || !delta_y.is_finite() {
             return Vec::new();
         }
-        let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Wheel);
+        let key: StreamKey = (surface.clone(), laid_node.to_string(), StreamKind::Wheel);
         if self.has_in_flight(&key) {
             if delta_x == 0.0 && delta_y == 0.0 {
                 return Vec::new();
@@ -786,8 +790,8 @@ impl Commands {
                 }) if *cur_unit == unit && *cur_mods == modifiers => {
                     let next_dx = *cur_dx + delta_x;
                     let next_dy = *cur_dy + delta_y;
-                    *cur_node = laid_node.clone();
-                    *cur_cmd = command_id.clone();
+                    *cur_node = laid_node.to_string();
+                    *cur_cmd = command_id.to_string();
                     *cur_at = at;
                     if next_dx.is_finite() && next_dy.is_finite() {
                         *cur_dx = next_dx;
@@ -801,8 +805,8 @@ impl Commands {
                     self.pending_streams.insert(
                         key,
                         PendingStream::Wheel {
-                            laid_node: laid_node.clone(),
-                            command_id: command_id.clone(),
+                            laid_node: laid_node.to_string(),
+                            command_id: command_id.to_string(),
                             at,
                             delta_x,
                             delta_y,
@@ -822,26 +826,25 @@ impl Commands {
         let Some(located) = tree.locate(laid_node) else {
             return vec![refused(&surface, laid_node, "the node is not in the surface")];
         };
-        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
             return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
         };
-        if decl.confirm.is_some() || decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+        if decl.confirm.is_some() || decl.payload_schema != WheelEventPayload::SCHEMA_NAME {
             return vec![refused(&surface, laid_node, "command is not a valid on_wheel handler")];
         }
         let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
-        let payload = WheelEventPayload::new(
-            x,
-            y,
-            local_x,
-            local_y,
-            width,
-            height,
-            delta_x,
-            delta_y,
+        let payload = WheelEventPayload {
+            x: fin(x),
+            y: fin(y),
+            local_x: fin(local_x),
+            local_y: fin(local_y),
+            width: fin(width),
+            height: fin(height),
+            delta_x: fin(delta_x),
+            delta_y: fin(delta_y),
             unit,
             modifiers,
-        )
-        .expect("compute_local_coords and finite guard guarantee finite wheel payload");
+        };
         let encoded = match wire::encode_wheel_event(&payload) {
             Ok(encoded) => encoded,
             Err(_) => return vec![refused(&surface, laid_node, "failed to encode wheel event payload")],
@@ -868,7 +871,7 @@ impl Commands {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_shortcut(
         &mut self,
-        command_id: &CommandId,
+        command_id: &str,
         tree: &BoundTree,
         drafts: &Drafts,
         now: Timestamp,
@@ -882,10 +885,10 @@ impl Commands {
         if let Some(waiting) = self.confirming_refusal(&surface, &root_id) {
             return vec![waiting];
         }
-        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+        let Some(decl) = document.commands.iter().find(|decl| decl.id == command_id) else {
             return vec![fault(&surface, None, Code::UndeclaredCommand, "the shortcut command is not declared")];
         };
-        if is_interaction_schema(decl.payload_schema.as_str()) {
+        if is_interaction_schema(&decl.payload_schema) {
             return vec![refused(&surface, &root_id, "shortcut command cannot use an interaction payload schema")];
         }
         let origin = Origin { issuing: None, source: root_id.clone(), scope: Vec::new(), items: Vec::new() };
@@ -910,7 +913,7 @@ impl Commands {
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
         pointer_hit_at: impl Fn((f32, f32)) -> (bool, Option<PointerHitTarget>),
-        wheel_still_hits: impl Fn((f32, f32), f64, f64, WheelUnit, &NodeId) -> bool,
+        wheel_still_hits: impl Fn((f32, f32), f64, f64, WheelUnit, &str) -> bool,
     ) -> Vec<Diagnostic> {
         let document = shown_tree.resolved().document();
         let surface = document.record_key();
@@ -1010,22 +1013,21 @@ impl Commands {
                     let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
                     let (surface_x, surface_y) = sanitize_surface_coords(at);
                     let (over_surface, target) = pointer_hit_at(at);
-                    let payload = PointerEventPayload::new(
-                        PointerPhase::Move,
+                    let payload = PointerEventPayload {
+                        phase: PointerPhase::Move,
                         button,
-                        x,
-                        y,
-                        local_x,
-                        local_y,
-                        width,
-                        height,
+                        x: fin(x),
+                        y: fin(y),
+                        local_x: fin(local_x),
+                        local_y: fin(local_y),
+                        width: fin(width),
+                        height: fin(height),
                         modifiers,
-                        surface_x,
-                        surface_y,
+                        surface_x: fin(surface_x),
+                        surface_y: fin(surface_y),
                         over_surface,
                         target,
-                    )
-                    .expect("compute_local_coords and sanitize_surface_coords guarantee finite coordinates");
+                    };
                     let Ok(encoded) = wire::encode_pointer_event(&payload) else {
                         continue;
                     };
@@ -1062,23 +1064,22 @@ impl Commands {
                     let Some(decl) = document.commands.iter().find(|d| d.id == command_id) else {
                         continue;
                     };
-                    if decl.confirm.is_some() || decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+                    if decl.confirm.is_some() || decl.payload_schema != WheelEventPayload::SCHEMA_NAME {
                         continue;
                     }
                     let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
-                    let payload = WheelEventPayload::new(
-                        x,
-                        y,
-                        local_x,
-                        local_y,
-                        width,
-                        height,
-                        delta_x,
-                        delta_y,
+                    let payload = WheelEventPayload {
+                        x: fin(x),
+                        y: fin(y),
+                        local_x: fin(local_x),
+                        local_y: fin(local_y),
+                        width: fin(width),
+                        height: fin(height),
+                        delta_x: fin(delta_x),
+                        delta_y: fin(delta_y),
                         unit,
                         modifiers,
-                    )
-                    .expect("compute_local_coords and finite guard guarantee finite wheel payload");
+                    };
                     let Ok(encoded) = wire::encode_wheel_event(&payload) else {
                         continue;
                     };
@@ -1106,7 +1107,7 @@ impl Commands {
     fn prepare_interaction(
         tree: &BoundTree,
         drafts: &Drafts,
-        laid_node: &NodeId,
+        laid_node: &str,
         decl: &CommandDecl,
         located: Located<'_>,
         payload: RecordPayload,
@@ -1130,7 +1131,7 @@ impl Commands {
             items: located.items,
             lane,
             stream_key,
-            diag_node: Some(laid_node.clone()),
+            diag_node: Some(laid_node.to_string()),
             issuing: None,
             scope: located.prefixes,
         })
@@ -1167,7 +1168,7 @@ impl Commands {
     fn begin(
         &mut self,
         prepared: Prepared,
-        node: NodeId,
+        node: String,
         confirm: Option<&String>,
         now: Timestamp,
         ids: &mut dyn IdSource,
@@ -1203,7 +1204,7 @@ impl Commands {
         };
         let interest = Interest::Prefix(Prefix {
             provider: prepared.provider,
-            schema: SchemaId::new(CommandResult::SCHEMA_NAME),
+            schema: CommandResult::SCHEMA_NAME.into(),
             key_prefix: result_prefix(&invocation),
         });
         ledger.hold(port, &interest);

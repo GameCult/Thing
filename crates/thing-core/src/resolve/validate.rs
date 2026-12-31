@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use thing_contract::{
-    CommandDecl, CommandId, CommandRef, HitMode, KeyModifiers, Node, NodeId, PointerEventPayload, ShortcutDecl,
+    CommandDecl, CommandRef, HitMode, KeyModifiers, Node, PointerEventPayload, ShortcutDecl,
     ShortcutKey, WheelEventPayload,
 };
 
@@ -28,24 +28,24 @@ fn children(node: &Node) -> &[Node] {
     }
 }
 
-fn id(node: &Node) -> Option<&NodeId> {
-    match node {
-        Node::Box(n) => Some(&n.common.id),
-        Node::Text(n) => Some(&n.common.id),
-        Node::Image(n) => Some(&n.common.id),
-        Node::Button(n) => Some(&n.common.id),
-        Node::Toggle(n) => Some(&n.common.id),
-        Node::Slider(n) => Some(&n.common.id),
-        Node::TextInput(n) => Some(&n.common.id),
-        Node::Select(n) => Some(&n.common.id),
-        Node::Repeat(n) => Some(&n.common.id),
-        Node::Overlay(n) => Some(&n.common.id),
-        Node::Plot(n) => Some(&n.common.id),
-        Node::Embed(n) => Some(&n.common.id),
-        Node::Use(n) => Some(&n.common.id),
-        Node::Path(n) => Some(&n.common.id),
-        Node::Slot(_) => None,
-    }
+fn id(node: &Node) -> Option<&str> {
+    Some(match node {
+        Node::Box(n) => &n.common.id,
+        Node::Text(n) => &n.common.id,
+        Node::Image(n) => &n.common.id,
+        Node::Button(n) => &n.common.id,
+        Node::Toggle(n) => &n.common.id,
+        Node::Slider(n) => &n.common.id,
+        Node::TextInput(n) => &n.common.id,
+        Node::Select(n) => &n.common.id,
+        Node::Repeat(n) => &n.common.id,
+        Node::Overlay(n) => &n.common.id,
+        Node::Plot(n) => &n.common.id,
+        Node::Embed(n) => &n.common.id,
+        Node::Use(n) => &n.common.id,
+        Node::Path(n) => &n.common.id,
+        Node::Slot(_) => return None,
+    })
 }
 
 fn pointer_wheel_refs(node: &Node) -> (Option<&CommandRef>, Option<&CommandRef>) {
@@ -85,15 +85,15 @@ pub(super) fn check(
     surface: &str,
 ) -> Vec<Diagnostic> {
     let mut found = Vec::new();
-    let fault = |code, node: Option<&NodeId>, detail: String| Diagnostic {
+    let fault = |code, node: Option<&str>, detail: String| Diagnostic {
         code,
         surface: surface.to_string(),
-        node: node.cloned(),
+        node: node.map(str::to_string),
         detail,
     };
-    let decls: HashMap<&CommandId, &CommandDecl> = commands.iter().map(|decl| (&decl.id, decl)).collect();
-    let mut seen: HashSet<&NodeId> = HashSet::new();
-    let mut inputs: HashSet<&NodeId> = HashSet::new();
+    let decls: HashMap<&str, &CommandDecl> = commands.iter().map(|decl| (decl.id.as_str(), decl)).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut inputs: HashSet<&str> = HashSet::new();
     let mut too_deep = false;
     let mut stack = vec![(root, 1usize, false)];
     while let Some((node, depth, in_ignored)) = stack.pop() {
@@ -107,7 +107,7 @@ pub(super) fn check(
                 inputs.insert(id);
             }
             if !seen.insert(id) {
-                found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{}' occurs twice", id.as_str())));
+                found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{id}' occurs twice")));
             }
         }
         match node {
@@ -145,62 +145,62 @@ pub(super) fn check(
         }
         let (on_pointer, on_wheel) = pointer_wheel_refs(node);
         if let Some(CommandRef::Id(cmd)) = on_pointer
-            && let Some(decl) = decls.get(&cmd.id)
+            && let Some(decl) = decls.get(cmd.id.as_str())
         {
             if decl.confirm.is_some() {
                 found.push(fault(
                     Code::InvalidInteraction,
                     node_id,
-                    format!("on_pointer command '{}' must not declare confirm", cmd.id.as_str()),
+                    format!("on_pointer command '{}' must not declare confirm", cmd.id),
                 ));
             }
-            if decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+            if decl.payload_schema != PointerEventPayload::SCHEMA_NAME {
                 found.push(fault(
                     Code::InvalidInteraction,
                     node_id,
                     format!(
                         "on_pointer command '{}' must use payload schema '{}', got '{}'",
-                        cmd.id.as_str(),
+                        cmd.id,
                         PointerEventPayload::SCHEMA_NAME,
-                        decl.payload_schema.as_str(),
+                        decl.payload_schema,
                     ),
                 ));
             }
         }
         if let Some(CommandRef::Id(cmd)) = on_wheel
-            && let Some(decl) = decls.get(&cmd.id)
+            && let Some(decl) = decls.get(cmd.id.as_str())
         {
             if decl.confirm.is_some() {
                 found.push(fault(
                     Code::InvalidInteraction,
                     node_id,
-                    format!("on_wheel command '{}' must not declare confirm", cmd.id.as_str()),
+                    format!("on_wheel command '{}' must not declare confirm", cmd.id),
                 ));
             }
-            if decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+            if decl.payload_schema != WheelEventPayload::SCHEMA_NAME {
                 found.push(fault(
                     Code::InvalidInteraction,
                     node_id,
                     format!(
                         "on_wheel command '{}' must use payload schema '{}', got '{}'",
-                        cmd.id.as_str(),
+                        cmd.id,
                         WheelEventPayload::SCHEMA_NAME,
-                        decl.payload_schema.as_str(),
+                        decl.payload_schema,
                     ),
                 ));
             }
         }
         if let Some(CommandRef::Id(cmd)) = control_command_ref(node)
-            && let Some(decl) = decls.get(&cmd.id)
-            && is_interaction_schema(decl.payload_schema.as_str())
+            && let Some(decl) = decls.get(cmd.id.as_str())
+            && is_interaction_schema(&decl.payload_schema)
         {
             found.push(fault(
                 Code::InvalidInteraction,
                 node_id,
                 format!(
                     "command '{}' uses interaction payload schema '{}' on a non-pointer/wheel site",
-                    cmd.id.as_str(),
-                    decl.payload_schema.as_str(),
+                    cmd.id,
+                    decl.payload_schema,
                 ),
             ));
         }
@@ -212,8 +212,8 @@ pub(super) fn check(
         found.push(fault(Code::ExpansionLimit, None, format!("the tree is deeper than {} levels", limits.max_tree_depth)));
     }
     for capture in commands.iter().flat_map(|decl| &decl.captures) {
-        if !inputs.contains(capture) {
-            found.push(fault(Code::CaptureUndeclared, Some(capture), format!("capture '{}' is not an input node of the surface", capture.as_str())));
+        if !inputs.contains(capture.as_str()) {
+            found.push(fault(Code::CaptureUndeclared, Some(capture), format!("capture '{}' is not an input node of the surface", capture)));
         }
     }
     let mut seen_shortcuts: HashSet<(ShortcutKey, KeyModifiers)> = HashSet::new();
@@ -234,22 +234,22 @@ pub(super) fn check(
             found.push(fault(
                 Code::DuplicateShortcut,
                 None,
-                format!("duplicate shortcut for command '{}'", shortcut.command.as_str()),
+                format!("duplicate shortcut for command '{}'", shortcut.command),
             ));
         }
-        match decls.get(&shortcut.command) {
+        match decls.get(shortcut.command.as_str()) {
             None => found.push(fault(
                 Code::UndeclaredCommand,
                 None,
-                format!("shortcut command '{}' is not declared", shortcut.command.as_str()),
+                format!("shortcut command '{}' is not declared", shortcut.command),
             )),
-            Some(decl) if is_interaction_schema(decl.payload_schema.as_str()) => found.push(fault(
+            Some(decl) if is_interaction_schema(&decl.payload_schema) => found.push(fault(
                 Code::InvalidInteraction,
                 None,
                 format!(
                     "shortcut command '{}' must not use interaction payload schema '{}'",
-                    shortcut.command.as_str(),
-                    decl.payload_schema.as_str(),
+                    shortcut.command,
+                    decl.payload_schema,
                 ),
             )),
             Some(_) => {}

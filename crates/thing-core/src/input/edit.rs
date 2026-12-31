@@ -2,7 +2,7 @@
 //! No text copy lives here: `shown` reads `Drafts` over bound `Initial`, and `apply` mutates an
 //! `Edit` row (selection and composition) while returning any replacement text for `Drafts`.
 
-use thing_contract::{InputValue, Node, NodeId, TextValue};
+use thing_contract::{InputValue, Node, TextValue};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::caret;
@@ -27,7 +27,7 @@ pub struct ImeWindow {
 /// (or cells) and a bounded UTF-8 window around the caret, selection, and composition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImeRequest {
-    pub node: NodeId,
+    pub node: String,
     pub multiline: bool,
     pub caret: Rect,
     pub window: ImeWindow,
@@ -71,7 +71,7 @@ pub(crate) enum Op<'a> {
 }
 
 /// The one reader of what a `TextInput` currently holds: its `Drafts` value over its bound `Initial`.
-pub(crate) fn shown(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) -> String {
+pub(crate) fn shown(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> String {
     match current(tree, drafts, node, Field::Initial).as_deref() {
         Some(Bound::Text(text)) => text.clone(),
         _ => String::new(),
@@ -291,15 +291,15 @@ pub(crate) fn apply(text: &str, edit: &mut Edit, op: Op<'_>) -> Option<String> {
     }
 }
 
-fn draft_string(drafts: &Drafts, surface: &str, node: &NodeId) -> Option<String> {
+fn draft_string(drafts: &Drafts, surface: &str, node: &str) -> Option<String> {
     match drafts.get(surface, node) {
         Some(InputValue::Text(t)) => Some(t.value.clone()),
-        Some(InputValue::Number(n)) => Some(n.value.to_string()),
+        Some(InputValue::Number(n)) => Some(n.value.get().to_string()),
         _ => None,
     }
 }
 
-pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, op: Op<'_>) {
+pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &str, op: Op<'_>) {
     let surface = tree.resolved().document().record_key();
     let text = shown(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node).cloned().unwrap_or_else(|| Edit::at_end(&text));
@@ -332,14 +332,14 @@ pub(crate) fn apply_on_node(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId
     drafts.set_edit(&surface, node, Some(edit));
 }
 
-pub(crate) fn break_run(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+pub(crate) fn break_run(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
     let surface = tree.resolved().document().record_key();
     if let Some(edit) = drafts.edit_mut(&surface, node) {
         edit.history.break_run();
     }
 }
 
-pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &NodeId) -> Option<String> {
+pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &str) -> Option<String> {
     let text = shown(tree, Some(drafts), node);
     let surface = tree.resolved().document().record_key();
     let edit = drafts.edit(&surface, node)?;
@@ -349,7 +349,7 @@ pub(crate) fn copy(tree: &BoundTree, drafts: &Drafts, node: &NodeId) -> Option<S
     (sel_start != sel_end).then(|| text[sel_start..sel_end].to_string())
 }
 
-pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) -> Option<String> {
+pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &str) -> Option<String> {
     let surface = tree.resolved().document().record_key();
     let text = shown(tree, Some(drafts), node);
     let mut edit = drafts.edit(&surface, node)?.clone();
@@ -375,7 +375,7 @@ pub(crate) fn cut(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) -> Optio
     Some(copied)
 }
 
-fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, redo: bool) {
+fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &str, redo: bool) {
     let surface = tree.resolved().document().record_key();
     let Some(mut edit) = drafts.edit(&surface, node).cloned() else { return };
     let snap = if redo { edit.history.redo.pop_back() } else { edit.history.undo.pop_back() };
@@ -401,20 +401,20 @@ fn step_history(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, redo: bool
     drafts.set_edit(&surface, node, Some(edit));
 }
 
-pub(crate) fn undo(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+pub(crate) fn undo(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
     step_history(tree, drafts, node, false);
 }
 
-pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId) {
+pub(crate) fn redo(tree: &BoundTree, drafts: &mut Drafts, node: &str) {
     step_history(tree, drafts, node, true);
 }
 
-pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, multiline: bool, raw: &str) {
+pub(crate) fn insert_text(tree: &BoundTree, drafts: &mut Drafts, node: &str, multiline: bool, raw: &str) {
     let clean = sanitize(raw, multiline);
     apply_on_node(tree, drafts, node, Op::Insert(&clean));
 }
 
-pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, raw: &str, cursor: Option<(u32, u32)>) {
+pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &str, raw: &str, cursor: Option<(u32, u32)>) {
     let surface = tree.resolved().document().record_key();
     if raw.is_empty() {
         drafts.end_compose(&surface, node);
@@ -435,7 +435,7 @@ pub(crate) fn compose(tree: &BoundTree, drafts: &mut Drafts, node: &NodeId, raw:
 /// The single display builder for `TextInput`: reads `shown`, splices active `Edit.compose` at
 /// `sel_start`, and maps `Edit` offsets into display byte offsets so selection and composition spans
 /// never collide.
-pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) -> Display {
+pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> Display {
     let text = shown(tree, drafts, node);
     let surface = tree.resolved().document().record_key();
     let edit = drafts.and_then(|d| d.edit(&surface, node)).cloned().unwrap_or_else(|| Edit::at_end(&text));
@@ -462,13 +462,13 @@ pub(crate) fn display(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) 
     }
 }
 
-pub(crate) fn view(tree: &BoundTree, drafts: Option<&Drafts>, node: &NodeId) -> (f32, f32) {
+pub(crate) fn view(tree: &BoundTree, drafts: Option<&Drafts>, node: &str) -> (f32, f32) {
     let surface = tree.resolved().document().record_key();
     drafts.and_then(|d| d.edit(&surface, node)).map_or((0.0, 0.0), |e| e.view)
 }
 
 /// The single `TextRequest` builder for `TextInput` rendering, reveal, and visual key moves.
-pub(crate) fn request<'a>(node: &'a NodeId, multiline: bool, disp: &'a Display) -> TextRequest<'a> {
+pub(crate) fn request<'a>(node: &'a str, multiline: bool, disp: &'a Display) -> TextRequest<'a> {
     TextRequest {
         node,
         text: &disp.text,
@@ -486,13 +486,13 @@ pub(crate) fn move_visual(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &mut Drafts,
-    node: &NodeId,
+    node: &str,
     multiline: bool,
     mv: VisualMove,
     extend: bool,
     measure: &mut dyn Measure,
 ) {
-    let Some(content) = rendered.placed.iter().find(|p| &p.id == node).and_then(|p| p.content) else {
+    let Some(content) = rendered.placed.iter().find(|p| p.id == node).and_then(|p| p.content) else {
         return;
     };
     let surface = tree.resolved().document().record_key();
@@ -538,13 +538,13 @@ fn byte_at(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &Drafts,
-    node: &NodeId,
+    node: &str,
     multiline: bool,
     at: (f32, f32),
     view: (f32, f32),
     measure: &mut dyn Measure,
 ) -> Option<usize> {
-    let content = rendered.placed.iter().find(|p| &p.id == node).and_then(|p| p.content)?;
+    let content = rendered.placed.iter().find(|p| p.id == node).and_then(|p| p.content)?;
     let text = shown(tree, Some(drafts), node);
     let disp = display(tree, Some(drafts), node);
     let req = request(node, multiline, &disp);
@@ -560,7 +560,7 @@ pub(crate) fn place_at(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &mut Drafts,
-    node: &NodeId,
+    node: &str,
     multiline: bool,
     at: (f32, f32),
     extend: bool,
@@ -595,7 +595,7 @@ pub(crate) fn drag_to(
     tree: &BoundTree,
     rendered: &Rendered,
     drafts: &mut Drafts,
-    node: &NodeId,
+    node: &str,
     multiline: bool,
     anchor: u32,
     at: (f32, f32),
@@ -735,7 +735,7 @@ pub(crate) fn reconcile_views(
 mod tests {
     use std::collections::HashSet;
 
-    use thing_contract::{InputValue, NodeId, TextValue};
+    use thing_contract::{InputValue, TextValue};
 
     use super::*;
 
@@ -891,11 +891,10 @@ mod tests {
         use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
         use crate::resolve::{Limits, resolve};
         use thing_contract::{
-            BoxNode, CommandDecl, CommandId, CommandIdRef, CommandRef, InputKind, Node,
-            NodeCommon, Paint, ProviderId, Role, SchemaId, SurfaceDocument, TextInputNode,
-            TextLiteral, TextSource,
+            BoxNode, CommandDecl, CommandIdRef, CommandRef, InputKind, Node, NodeCommon,
+            Role, SurfaceDocument, TextInputNode, ValString, ValStringConst,
         };
-        use thing_testkit::build::{lit_bool, seg, style, ver};
+        use thing_testkit::build::{lit_bool, lit_opacity, plain_paint, seg, style, ver};
 
         struct EmptyPort;
         impl StatePort for EmptyPort {
@@ -906,37 +905,41 @@ mod tests {
             fn drain(&mut self) -> Vec<Change> { Vec::new() }
         }
 
-        let nid = NodeId::new("field");
-        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None, hit_mode: thing_contract::HitMode::Auto };
+        let nid = "field".to_string();
+        let common_of = |id: String| NodeCommon {
+            id,
+            visible: lit_bool(true),
+            opacity: lit_opacity(1.0),
+            a11y_label: None,
+            tooltip: None,
+            hit_mode: thing_contract::HitMode::Auto,
+            cursor: thing_contract::CursorIcon::Default,
+            states: None,
+        };
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("p.disp"),
+            provider_id: "p.disp".into(),
             label: seg("s"),
             version: ver(1),
             title: "t".into(),
             root: Node::Box(BoxNode {
-                common: common_of(NodeId::new("root")),
+                common: common_of("root".into()),
                 style: style(),
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radii: thing_contract::CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
-                    shadow: None,
-                },
+                paint: plain_paint(),
                 role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
                     common: common_of(nid.clone()),
                     multiline: false,
                     input_kind: InputKind::Text,
-                    placeholder: TextSource::Literal(TextLiteral { value: String::new() }),
-                    initial: TextSource::Literal(TextLiteral { value: "abcd".into() }),
-                    submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
+                    placeholder: ValString::Const(ValStringConst { value: String::new() }),
+                    initial: ValString::Const(ValStringConst { value: "abcd".into() }),
+                    submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
                 })],
                 on_pointer: None,
                 on_wheel: None,
             }),
             commands: vec![CommandDecl {
-                id: CommandId::new("go"),
-                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                id: "go".into(),
+                payload_schema: "gamecult.thing3.test.go.v1".into(),
                 captures: vec![],
                 confirm: None,
             }],
@@ -1017,8 +1020,8 @@ mod tests {
     #[test]
     fn drafts_rows_keep_len_is_empty_and_preserve_edit_on_clear_held() {
         let mut drafts = Drafts::new();
-        let node = NodeId::new("field");
-        let other = NodeId::new("other");
+        let node = "field".to_string();
+        let other = "other".to_string();
         let val = InputValue::Text(TextValue { value: "hello".into() });
 
         // Edit-only row keeps len == 0 and is_empty == true
@@ -1048,7 +1051,7 @@ mod tests {
         // retain drops whole rows including edit-only rows
         drafts.set_edit("s", &node, Some(Edit::at_end("x")));
         drafts.set("s", &other, InputValue::Text(TextValue { value: "keep".into() }));
-        let live: HashSet<NodeId> = [other.clone()].into_iter().collect();
+        let live: HashSet<String> = [other.clone()].into_iter().collect();
         drafts.retain("s", &live);
         assert_eq!(drafts.edit("s", &node), None);
         assert_eq!(drafts.len(), 1);
@@ -1125,15 +1128,15 @@ mod tests {
         }
     }
 
-    fn bound_single_input(initial: &str) -> (BoundTree, NodeId, String) {
+    fn bound_single_input(initial: &str) -> (BoundTree, String, String) {
         use crate::bind::Binder;
         use crate::port::{Address, Change, Interest, Ledger, Lookup, Prefix, StatePort, SubscriptionId};
         use crate::resolve::{Limits, resolve};
         use thing_contract::{
-            BoxNode, CommandDecl, CommandId, CommandIdRef, CommandRef, InputKind, Node, NodeCommon, Paint, ProviderId, Role, SchemaId,
-            SurfaceDocument, TextInputNode, TextLiteral, TextSource,
+            BoxNode, CommandDecl, CommandIdRef, CommandRef, InputKind, Node, NodeCommon,
+            Role, SurfaceDocument, TextInputNode, ValString, ValStringConst,
         };
-        use thing_testkit::build::{lit_bool, seg, style, ver};
+        use thing_testkit::build::{lit_bool, lit_opacity, plain_paint, seg, style, ver};
 
         struct EmptyPort;
         impl StatePort for EmptyPort {
@@ -1144,37 +1147,41 @@ mod tests {
             fn drain(&mut self) -> Vec<Change> { Vec::new() }
         }
 
-        let nid = NodeId::new("field");
-        let common_of = |id: NodeId| NodeCommon { id, visible: lit_bool(true), a11y_label: None, hit_mode: thing_contract::HitMode::Auto };
+        let nid = "field".to_string();
+        let common_of = |id: String| NodeCommon {
+            id,
+            visible: lit_bool(true),
+            opacity: lit_opacity(1.0),
+            a11y_label: None,
+            tooltip: None,
+            hit_mode: thing_contract::HitMode::Auto,
+            cursor: thing_contract::CursorIcon::Default,
+            states: None,
+        };
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("p.hist"),
+            provider_id: "p.hist".into(),
             label: seg("s"),
             version: ver(1),
             title: "t".into(),
             root: Node::Box(BoxNode {
-                common: common_of(NodeId::new("root")),
+                common: common_of("root".into()),
                 style: style(),
-                paint: Paint {
-                    background: None,
-                    border: None,
-                    radii: thing_contract::CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
-                    shadow: None,
-                },
+                paint: plain_paint(),
                 role: Role::Group,
                 children: vec![Node::TextInput(TextInputNode {
                     common: common_of(nid.clone()),
                     multiline: false,
                     input_kind: InputKind::Text,
-                    placeholder: TextSource::Literal(TextLiteral { value: String::new() }),
-                    initial: TextSource::Literal(TextLiteral { value: initial.into() }),
-                    submit: CommandRef::Id(CommandIdRef { id: CommandId::new("go") }),
+                    placeholder: ValString::Const(ValStringConst { value: String::new() }),
+                    initial: ValString::Const(ValStringConst { value: initial.into() }),
+                    submit: CommandRef::Id(CommandIdRef { id: "go".into() }),
                 })],
                 on_pointer: None,
                 on_wheel: None,
             }),
             commands: vec![CommandDecl {
-                id: CommandId::new("go"),
-                payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+                id: "go".into(),
+                payload_schema: "gamecult.thing3.test.go.v1".into(),
                 captures: vec![],
                 confirm: None,
             }],
@@ -1295,7 +1302,7 @@ mod tests {
 
         // Pre-existing Number draft in Drafts is snapshotted as String and restored on undo
         let mut d_num = Drafts::new();
-        d_num.set(&surface, &nid, InputValue::Number(NumberValue { value: 42.0 }));
+        d_num.set(&surface, &nid, InputValue::Number(NumberValue { value: crate::command::fin(42.0) }));
         apply_on_node(&tree, &mut d_num, &nid, Op::Insert("x"));
         assert_eq!(shown(&tree, Some(&d_num), &nid), "42x");
         undo(&tree, &mut d_num, &nid);
@@ -1327,7 +1334,7 @@ mod tests {
         assert_eq!(edit.history.run, None);
 
         // retain_edits drops Edit + history for non-TextInput rows while preserving kept rows
-        let other = NodeId::new("other");
+        let other = "other".to_string();
         drafts.set(&surface, &other, InputValue::Text(TextValue { value: "keep-val".into() }));
         drafts.set_edit(&surface, &other, Some(Edit::at_end("keep-val")));
         drafts.retain_edits(&surface, |id| id == &nid);

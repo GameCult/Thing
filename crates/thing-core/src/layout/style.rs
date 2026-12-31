@@ -15,81 +15,128 @@ use taffy::{
 use thing_contract as c;
 
 use super::measure::{Axis, Device, MAX_DEVICE};
+use crate::bind::{BoundTree, ResolvedVal};
 
 /// Field names of the slots that took their initial value.
 pub(super) type Invalid = Vec<&'static str>;
+
+enum SlotVal<T> {
+    Valid(T),
+    Invalid,
+    Missing,
+}
+
+impl<T> SlotVal<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> SlotVal<U> {
+        match self {
+            Self::Valid(v) => SlotVal::Valid(f(v)),
+            Self::Invalid => SlotVal::Invalid,
+            Self::Missing => SlotVal::Missing,
+        }
+    }
+
+    fn and_then<U>(self, f: impl FnOnce(T) -> SlotVal<U>) -> SlotVal<U> {
+        match self {
+            Self::Valid(v) => f(v),
+            Self::Invalid => SlotVal::Invalid,
+            Self::Missing => SlotVal::Missing,
+        }
+    }
+}
 
 fn number(value: f64, negative: bool) -> Option<f32> {
     let fits = value.is_finite() && value.abs() <= f64::from(MAX_DEVICE) && (negative || value >= 0.0);
     fits.then_some(value as f32)
 }
 
-fn length(scalar: &c::Scalar, dev: Device, negative: bool) -> Option<f32> {
-    number(scalar.value, negative).map(|v| dev.px(v)).filter(|v| v.abs() <= MAX_DEVICE)
-}
-
-fn percent(scalar: &c::Scalar, negative: bool) -> Option<f32> {
-    number(scalar.value, negative).map(|v| v / 100.0)
-}
-
-fn lp(d: &c::Dimension, dev: Device) -> Option<LengthPercentage> {
-    match d {
-        c::Dimension::Px(s) => length(s, dev, false).map(LengthPercentage::length),
-        c::Dimension::Percent(s) => percent(s, false).map(LengthPercentage::percent),
-        _ => None,
+fn val_number(tree: &BoundTree, id: &str, v: &c::ValFiniteF64, negative: bool) -> SlotVal<f32> {
+    match tree.resolve_f64(id, v) {
+        ResolvedVal::Missing => SlotVal::Missing,
+        ResolvedVal::Value(n) => match number(n, negative) {
+            Some(f) => SlotVal::Valid(f),
+            None => SlotVal::Invalid,
+        },
     }
 }
 
-fn lpa(d: &c::Dimension, dev: Device, negative: bool) -> Option<LengthPercentageAuto> {
+fn length(tree: &BoundTree, id: &str, v: &c::ValFiniteF64, dev: Device, negative: bool) -> SlotVal<f32> {
+    val_number(tree, id, v, negative).and_then(|f| {
+        let px = dev.px(f);
+        if px.is_finite() && px.abs() <= MAX_DEVICE {
+            SlotVal::Valid(px)
+        } else {
+            SlotVal::Invalid
+        }
+    })
+}
+
+fn percent(tree: &BoundTree, id: &str, v: &c::ValFiniteF64, negative: bool) -> SlotVal<f32> {
+    val_number(tree, id, v, negative).map(|f| f / 100.0)
+}
+
+fn lp(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<LengthPercentage> {
     match d {
-        c::Dimension::Px(s) => length(s, dev, negative).map(LengthPercentageAuto::length),
-        c::Dimension::Percent(s) => percent(s, negative).map(LengthPercentageAuto::percent),
-        c::Dimension::Auto => Some(LengthPercentageAuto::auto()),
-        _ => None,
+        c::DimensionVal::Px(s) => length(tree, id, &s.value, dev, false).map(LengthPercentage::length),
+        c::DimensionVal::Percent(s) => percent(tree, id, &s.value, false).map(LengthPercentage::percent),
+        _ => SlotVal::Invalid,
     }
 }
 
-fn size_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
+fn lpa(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device, negative: bool) -> SlotVal<LengthPercentageAuto> {
     match d {
-        c::Dimension::Px(s) => length(s, dev, false).map(Dimension::length),
-        c::Dimension::Percent(s) => percent(s, false).map(Dimension::percent),
-        c::Dimension::Auto => Some(Dimension::auto()),
-        c::Dimension::Content => Some(Dimension::fit_content()),
-        c::Dimension::Fr(_) => None,
+        c::DimensionVal::Px(s) => length(tree, id, &s.value, dev, negative).map(LengthPercentageAuto::length),
+        c::DimensionVal::Percent(s) => percent(tree, id, &s.value, negative).map(LengthPercentageAuto::percent),
+        c::DimensionVal::Auto => SlotVal::Valid(LengthPercentageAuto::auto()),
+        _ => SlotVal::Invalid,
     }
 }
 
-fn basis_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
+fn inset_side(tree: &BoundTree, id: &str, d: &Option<c::DimensionVal>, dev: Device) -> SlotVal<LengthPercentageAuto> {
     match d {
-        c::Dimension::Content => Some(Dimension::content()),
-        c::Dimension::Fr(_) => None,
-        other => size_dim(other, dev),
+        None => SlotVal::Valid(LengthPercentageAuto::auto()),
+        Some(c::DimensionVal::Px(s)) => length(tree, id, &s.value, dev, true).map(LengthPercentageAuto::length),
+        Some(c::DimensionVal::Percent(s)) => percent(tree, id, &s.value, true).map(LengthPercentageAuto::percent),
+        Some(c::DimensionVal::Auto | c::DimensionVal::Content | c::DimensionVal::Fr(_)) => SlotVal::Invalid,
+    }
+}
+
+fn size_dim(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<Dimension> {
+    match d {
+        c::DimensionVal::Px(s) => length(tree, id, &s.value, dev, false).map(Dimension::length),
+        c::DimensionVal::Percent(s) => percent(tree, id, &s.value, false).map(Dimension::percent),
+        c::DimensionVal::Auto => SlotVal::Valid(Dimension::auto()),
+        c::DimensionVal::Content => SlotVal::Valid(Dimension::fit_content()),
+        c::DimensionVal::Fr(_) => SlotVal::Invalid,
+    }
+}
+
+fn basis_dim(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<Dimension> {
+    match d {
+        c::DimensionVal::Content => SlotVal::Valid(Dimension::content()),
+        c::DimensionVal::Fr(_) => SlotVal::Invalid,
+        other => size_dim(tree, id, other, dev),
     }
 }
 
 pub(super) const MAX_GRID_SPAN: i32 = 64;
 
-fn track_sizing(d: &c::Dimension, dev: Device) -> Option<TrackSizingFunction> {
+fn track_sizing(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<TrackSizingFunction> {
     use MaxTrackSizingFunction as Max;
     use MinTrackSizingFunction as Min;
-    let (min, max) = match d {
-        c::Dimension::Px(s) => {
-            let v = length(s, dev, false)?;
-            (Min::length(v), Max::length(v))
-        }
-        c::Dimension::Percent(s) => {
-            let v = percent(s, false)?;
-            (Min::percent(v), Max::percent(v))
-        }
-        c::Dimension::Fr(s) => (Min::auto(), Max::fr(number(s.value, false)?)),
-        c::Dimension::Auto => (Min::auto(), Max::auto()),
-        c::Dimension::Content => (Min::max_content(), Max::max_content()),
-    };
-    Some(TrackSizingFunction { min, max })
+    match d {
+        c::DimensionVal::Px(s) => length(tree, id, &s.value, dev, false)
+            .map(|v| TrackSizingFunction { min: Min::length(v), max: Max::length(v) }),
+        c::DimensionVal::Percent(s) => percent(tree, id, &s.value, false)
+            .map(|v| TrackSizingFunction { min: Min::percent(v), max: Max::percent(v) }),
+        c::DimensionVal::Fr(s) => val_number(tree, id, &s.value, false)
+            .map(|v| TrackSizingFunction { min: Min::auto(), max: Max::fr(v) }),
+        c::DimensionVal::Auto => SlotVal::Valid(TrackSizingFunction { min: Min::auto(), max: Max::auto() }),
+        c::DimensionVal::Content => SlotVal::Valid(TrackSizingFunction { min: Min::max_content(), max: Max::max_content() }),
+    }
 }
 
-fn track(d: &c::Dimension, dev: Device) -> Option<GridTemplateComponent<String>> {
-    track_sizing(d, dev).map(GridTemplateComponent::Single)
+fn track(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<GridTemplateComponent<String>> {
+    track_sizing(tree, id, d, dev).map(GridTemplateComponent::Single)
 }
 
 pub(super) fn auto_fill_columns(min_col_dev: f32) -> GridTemplateComponent<String> {
@@ -100,7 +147,7 @@ pub(super) fn single_zero_fr_column() -> GridTemplateComponent<String> {
     GridTemplateComponent::Single(minmax(taffy_length(0.0), fr(1.0)))
 }
 
-fn span_line(span: &c::Count) -> Option<Line<GridPlacement<String>>> {
+fn span_line(span: c::Count) -> Option<Line<GridPlacement<String>>> {
     let n = span.get();
     if n == 0 {
         Some(Line { start: GridPlacement::Auto, end: GridPlacement::Auto })
@@ -111,34 +158,49 @@ fn span_line(span: &c::Count) -> Option<Line<GridPlacement<String>>> {
     }
 }
 
-struct Slots {
+struct Slots<'a> {
+    tree: &'a BoundTree,
+    id: &'a str,
     dev: Device,
     invalid: Invalid,
 }
 
-impl Slots {
+impl Slots<'_> {
+    fn flag(&mut self, field: &'static str) {
+        if !self.invalid.contains(&field) {
+            self.invalid.push(field);
+        }
+    }
+
     fn take<T>(&mut self, field: &'static str, value: Option<T>, initial: T) -> T {
         value.unwrap_or_else(|| {
-            if !self.invalid.contains(&field) {
-                self.invalid.push(field);
-            }
+            self.flag(field);
             initial
         })
     }
 
+    fn take_slot<T>(&mut self, field: &'static str, value: SlotVal<T>, initial: T) -> T {
+        match value {
+            SlotVal::Valid(v) => v,
+            SlotVal::Invalid => {
+                self.flag(field);
+                initial
+            }
+            SlotVal::Missing => initial,
+        }
+    }
+
     fn size2(&mut self, field: &'static str, s: &c::Size2) -> Size<Dimension> {
-        let dev = self.dev;
         Size {
-            width: self.take(field, size_dim(&s.width, dev), Dimension::auto()),
-            height: self.take(field, size_dim(&s.height, dev), Dimension::auto()),
+            width: self.take_slot(field, size_dim(self.tree, self.id, &s.width, self.dev), Dimension::auto()),
+            height: self.take_slot(field, size_dim(self.tree, self.id, &s.height, self.dev), Dimension::auto()),
         }
     }
 
     fn size2_lpa(&mut self, field: &'static str, s: &c::Size2) -> Size<LengthPercentageAuto> {
-        let dev = self.dev;
         Size {
-            width: self.take(field, lpa(&s.width, dev, false), LengthPercentageAuto::auto()),
-            height: self.take(field, lpa(&s.height, dev, false), LengthPercentageAuto::auto()),
+            width: self.take_slot(field, lpa(self.tree, self.id, &s.width, self.dev, false), LengthPercentageAuto::auto()),
+            height: self.take_slot(field, lpa(self.tree, self.id, &s.height, self.dev, false), LengthPercentageAuto::auto()),
         }
     }
 
@@ -149,30 +211,47 @@ impl Slots {
         negative: bool,
         initial: LengthPercentageAuto,
     ) -> Rect<LengthPercentageAuto> {
-        let dev = self.dev;
         Rect {
-            left: self.take(field, lpa(&e.left, dev, negative), initial),
-            right: self.take(field, lpa(&e.right, dev, negative), initial),
-            top: self.take(field, lpa(&e.top, dev, negative), initial),
-            bottom: self.take(field, lpa(&e.bottom, dev, negative), initial),
+            left: self.take_slot(field, lpa(self.tree, self.id, &e.left, self.dev, negative), initial),
+            right: self.take_slot(field, lpa(self.tree, self.id, &e.right, self.dev, negative), initial),
+            top: self.take_slot(field, lpa(self.tree, self.id, &e.top, self.dev, negative), initial),
+            bottom: self.take_slot(field, lpa(self.tree, self.id, &e.bottom, self.dev, negative), initial),
+        }
+    }
+
+    fn inset(&mut self, i: &c::InsetVal) -> Rect<LengthPercentageAuto> {
+        let initial = LengthPercentageAuto::auto();
+        Rect {
+            left: self.take_slot("inset", inset_side(self.tree, self.id, &i.left, self.dev), initial),
+            right: self.take_slot("inset", inset_side(self.tree, self.id, &i.right, self.dev), initial),
+            top: self.take_slot("inset", inset_side(self.tree, self.id, &i.top, self.dev), initial),
+            bottom: self.take_slot("inset", inset_side(self.tree, self.id, &i.bottom, self.dev), initial),
         }
     }
 
     fn edges_lp(&mut self, field: &'static str, e: &c::Edges) -> Rect<LengthPercentage> {
-        let dev = self.dev;
         let zero = LengthPercentage::ZERO;
         Rect {
-            left: self.take(field, lp(&e.left, dev), zero),
-            right: self.take(field, lp(&e.right, dev), zero),
-            top: self.take(field, lp(&e.top, dev), zero),
-            bottom: self.take(field, lp(&e.bottom, dev), zero),
+            left: self.take_slot(field, lp(self.tree, self.id, &e.left, self.dev), zero),
+            right: self.take_slot(field, lp(self.tree, self.id, &e.right, self.dev), zero),
+            top: self.take_slot(field, lp(self.tree, self.id, &e.top, self.dev), zero),
+            bottom: self.take_slot(field, lp(self.tree, self.id, &e.bottom, self.dev), zero),
         }
     }
 
-    fn tracks(&mut self, field: &'static str, dims: &[c::Dimension]) -> Vec<GridTemplateComponent<String>> {
-        let dev = self.dev;
-        let tracks: Option<Vec<_>> = dims.iter().map(|d| track(d, dev)).collect();
-        self.take(field, tracks, Vec::new())
+    fn tracks(&mut self, field: &'static str, dims: &[c::DimensionVal]) -> Vec<GridTemplateComponent<String>> {
+        let mut out = Vec::with_capacity(dims.len());
+        for d in dims {
+            match track(self.tree, self.id, d, self.dev) {
+                SlotVal::Valid(t) => out.push(t),
+                SlotVal::Invalid => {
+                    self.flag(field);
+                    return Vec::new();
+                }
+                SlotVal::Missing => return Vec::new(),
+            }
+        }
+        out
     }
 
     fn weight(&mut self, field: &'static str, value: f64, initial: f32) -> f32 {
@@ -208,7 +287,13 @@ fn content(align: &c::ContentAlign, auto: AlignContent) -> AlignContent {
 /// value carries the validated positive `grid_auto_fill_min` device width when auto-fill is active
 /// (`display == Grid` and `grid_columns` is empty), and the slots that were not legal are named in
 /// the third value.
-pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Style, Option<f32>, Invalid) {
+pub(super) fn box_style(
+    tree: &BoundTree,
+    id: &str,
+    s: &c::BoxStyle,
+    paint: &c::Paint,
+    dev: Device,
+) -> (Style, Option<f32>, Invalid) {
     let c::BoxStyle {
         display,
         direction,
@@ -237,12 +322,12 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
         grid_column_span,
         grid_row_span,
     } = s;
-    let mut slots = Slots { dev, invalid: Vec::new() };
+    let mut slots = Slots { tree, id, dev, invalid: Vec::new() };
     let border = match &paint.border {
         None => LengthPercentage::ZERO,
         Some(b) => {
-            let side = number(b.width, false).map(|v| dev.px(v)).filter(|v| v.abs() <= MAX_DEVICE);
-            LengthPercentage::length(slots.take("border", side, 0.0))
+            let side = length(tree, id, &b.width, dev, false);
+            LengthPercentage::length(slots.take_slot("border", side, 0.0))
         }
     };
     let overflow = match overflow {
@@ -251,22 +336,32 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
         c::Overflow::Scroll => TOverflow::Scroll,
     };
     let gap = {
-        let width = slots.take("gap", lp(&gap.width, dev), LengthPercentage::ZERO);
-        let height = slots.take("gap", lp(&gap.height, dev), LengthPercentage::ZERO);
+        let width = slots.take_slot("gap", lp(tree, id, &gap.width, dev), LengthPercentage::ZERO);
+        let height = slots.take_slot("gap", lp(tree, id, &gap.height, dev), LengthPercentage::ZERO);
         Size { width, height }
     };
     let explicit_columns = slots.tracks("grid_columns", grid_columns);
     let validated_auto_fill_min = match grid_auto_fill_min {
-        c::Dimension::Auto => None,
-        c::Dimension::Px(scalar) => slots.take(
-            "grid_auto_fill_min",
-            (scalar.value >= 1.0)
-                .then(|| length(scalar, dev, false))
-                .flatten()
-                .map(Some),
-            None,
-        ),
-        _ => slots.take("grid_auto_fill_min", None, None),
+        c::DimensionVal::Auto => None,
+        c::DimensionVal::Px(scalar) => {
+            let px = val_number(tree, id, &scalar.value, false).and_then(|v| {
+                if v >= 1.0 {
+                    let scaled = dev.px(v);
+                    if scaled.is_finite() && scaled.abs() <= MAX_DEVICE {
+                        SlotVal::Valid(Some(scaled))
+                    } else {
+                        SlotVal::Invalid
+                    }
+                } else {
+                    SlotVal::Invalid
+                }
+            });
+            slots.take_slot("grid_auto_fill_min", px, None)
+        }
+        _ => {
+            slots.flag("grid_auto_fill_min");
+            None
+        }
     };
     let auto_fill_min = (*display == c::Display::Grid && grid_columns.is_empty()).then_some(validated_auto_fill_min).flatten();
     let grid_template_columns = if let Some(min_col_dev) = auto_fill_min {
@@ -275,8 +370,12 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
         explicit_columns.into_iter().collect()
     };
     let grid_auto_rows = match grid_auto_rows {
-        c::Dimension::Auto => Vec::new(),
-        other => slots.take("grid_auto_rows", track_sizing(other, dev).map(|ts| vec![ts]), Vec::new()),
+        c::DimensionVal::Auto => Vec::new(),
+        other => slots.take_slot(
+            "grid_auto_rows",
+            track_sizing(tree, id, other, dev).map(|ts| vec![ts]),
+            Vec::new(),
+        ),
     };
     let auto_span = Line { start: GridPlacement::Auto, end: GridPlacement::Auto };
     let style = Style {
@@ -292,9 +391,9 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
             c::Direction::ColumnReverse => FlexDirection::ColumnReverse,
         },
         flex_wrap: match wrap {
-            c::Wrap::NoWrap => FlexWrap::NoWrap,
-            c::Wrap::Wrap => FlexWrap::Wrap,
-            c::Wrap::WrapReverse => FlexWrap::WrapReverse,
+            c::FlexWrap::NoWrap => FlexWrap::NoWrap,
+            c::FlexWrap::Wrap => FlexWrap::Wrap,
+            c::FlexWrap::WrapReverse => FlexWrap::WrapReverse,
         },
         gap,
         padding: slots.edges_lp("padding", padding),
@@ -307,18 +406,18 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
             c::Position::Relative => TPosition::Relative,
             c::Position::Absolute => TPosition::Absolute,
         },
-        inset: slots.edges_lpa("inset", inset, true, LengthPercentageAuto::auto()),
+        inset: slots.inset(inset),
         overflow: Point { x: overflow, y: overflow },
         scrollbar_width: 0.0,
         align_items: item(align_items).unwrap_or(AlignItems::STRETCH),
         align_self: item(align_self),
         align_content: content(align_content, AlignContent::STRETCH),
         justify_content: content(justify_content, AlignContent::FLEX_START),
-        flex_grow: slots.weight("grow", *grow, 0.0),
-        flex_shrink: slots.weight("shrink", *shrink, 1.0),
+        flex_grow: slots.weight("grow", grow.get(), 0.0),
+        flex_shrink: slots.weight("shrink", shrink.get(), 1.0),
         flex_basis: {
-            let basis = basis_dim(basis, dev);
-            slots.take("basis", basis, Dimension::auto())
+            let basis = basis_dim(tree, id, basis, dev);
+            slots.take_slot("basis", basis, Dimension::auto())
         },
         grid_template_columns,
         grid_template_rows: slots.tracks("grid_rows", grid_rows).into_iter().collect(),
@@ -328,22 +427,23 @@ pub(super) fn box_style(s: &c::BoxStyle, paint: &c::Paint, dev: Device) -> (Styl
             c::GridAutoFlow::Column if auto_fill_min.is_none() => TGridAutoFlow::Column,
             c::GridAutoFlow::ColumnDense if auto_fill_min.is_none() => TGridAutoFlow::ColumnDense,
             c::GridAutoFlow::Column | c::GridAutoFlow::ColumnDense => {
-                slots.take("grid_auto_flow", None, TGridAutoFlow::Row)
+                slots.flag("grid_auto_flow");
+                TGridAutoFlow::Row
             }
         },
         grid_auto_rows: grid_auto_rows.into_iter().collect(),
-        grid_column: slots.take("grid_column_span", span_line(grid_column_span), auto_span.clone()),
-        grid_row: slots.take("grid_row_span", span_line(grid_row_span), auto_span),
+        grid_column: slots.take("grid_column_span", span_line(*grid_column_span), auto_span.clone()),
+        grid_row: slots.take("grid_row_span", span_line(*grid_row_span), auto_span),
         ..Style::default()
     };
     (style, auto_fill_min, slots.invalid)
 }
 
-fn plot_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
+fn plot_dim(tree: &BoundTree, id: &str, d: &c::DimensionVal, dev: Device) -> SlotVal<Dimension> {
     match d {
-        c::Dimension::Px(s) => length(s, dev, false).map(Dimension::length),
-        c::Dimension::Percent(s) => percent(s, false).map(Dimension::percent),
-        c::Dimension::Auto | c::Dimension::Content | c::Dimension::Fr(_) => None,
+        c::DimensionVal::Px(s) => length(tree, id, &s.value, dev, false).map(Dimension::length),
+        c::DimensionVal::Percent(s) => percent(tree, id, &s.value, false).map(Dimension::percent),
+        c::DimensionVal::Auto | c::DimensionVal::Content | c::DimensionVal::Fr(_) => SlotVal::Invalid,
     }
 }
 
@@ -353,25 +453,45 @@ fn plot_dim(d: &c::Dimension, dev: Device) -> Option<Dimension> {
 /// valid `Px` sides keep `max_size: auto` (and `flex_shrink: 0.0` for `Px` height in a vertical
 /// parent) so tall plots and stacked timelines keep their authored extent and scroll cleanly.
 pub(super) fn plot_style(
-    width: Option<&c::Dimension>,
-    height: Option<&c::Dimension>,
+    tree: &BoundTree,
+    id: &str,
+    width: Option<&c::DimensionVal>,
+    height: Option<&c::DimensionVal>,
     dev: Device,
     main: Axis,
 ) -> (Style, Invalid) {
-    let mut slots = Slots { dev, invalid: Vec::new() };
+    let mut slots = Slots { tree, id, dev, invalid: Vec::new() };
     let (def_w, def_h) = dev.plot();
-    let valid_w = width.and_then(|dim| plot_dim(dim, dev));
-    let w = match width {
+    let valid_w = width.map(|dim| plot_dim(tree, id, dim, dev));
+    let mut is_valid_w = false;
+    let w = match valid_w {
         None => Dimension::length(def_w),
-        Some(_) => slots.take("width", valid_w, Dimension::length(def_w)),
+        Some(SlotVal::Valid(dim)) => {
+            is_valid_w = true;
+            dim
+        }
+        Some(SlotVal::Invalid) => {
+            slots.flag("width");
+            Dimension::length(def_w)
+        }
+        Some(SlotVal::Missing) => Dimension::length(def_w),
     };
-    let valid_h = height.and_then(|dim| plot_dim(dim, dev));
-    let h = match height {
+    let valid_h = height.map(|dim| plot_dim(tree, id, dim, dev));
+    let mut is_valid_h = false;
+    let h = match valid_h {
         None => Dimension::length(def_h),
-        Some(_) => slots.take("height", valid_h, Dimension::length(def_h)),
+        Some(SlotVal::Valid(dim)) => {
+            is_valid_h = true;
+            dim
+        }
+        Some(SlotVal::Invalid) => {
+            slots.flag("height");
+            Dimension::length(def_h)
+        }
+        Some(SlotVal::Missing) => Dimension::length(def_h),
     };
-    let explicit_px_w = valid_w.is_some() && matches!(width, Some(c::Dimension::Px(_)));
-    let explicit_px_h = valid_h.is_some() && matches!(height, Some(c::Dimension::Px(_)));
+    let explicit_px_w = is_valid_w && matches!(width, Some(c::DimensionVal::Px(_)));
+    let explicit_px_h = is_valid_h && matches!(height, Some(c::DimensionVal::Px(_)));
     let style = Style {
         size: Size { width: w, height: h },
         max_size: Size {
@@ -386,13 +506,19 @@ pub(super) fn plot_style(
 
 /// An Embed's style: exactly its declared size, never shrunk.
 pub(super) fn embed_style(width: f64, height: f64, dev: Device) -> (Style, Invalid) {
-    let mut slots = Slots { dev, invalid: Vec::new() };
-    let side = |slots: &mut Slots, value: f64| {
-        let v = slots.take("size", length(&c::Scalar { value }, dev, false), 0.0);
+    let mut invalid = Vec::new();
+    let mut side = |value: f64| {
+        let valid = number(value, false).map(|v| dev.px(v)).filter(|v| v.abs() <= MAX_DEVICE);
+        let v = valid.unwrap_or_else(|| {
+            if !invalid.contains(&"size") {
+                invalid.push("size");
+            }
+            0.0
+        });
         (Dimension::length(v), LengthPercentageAuto::length(v))
     };
-    let (w, wa) = side(&mut slots, width);
-    let (h, ha) = side(&mut slots, height);
+    let (w, wa) = side(width);
+    let (h, ha) = side(height);
     let style = Style {
         size: Size { width: w, height: h },
         min_size: Size { width: wa, height: ha },
@@ -400,5 +526,5 @@ pub(super) fn embed_style(width: f64, height: f64, dev: Device) -> (Style, Inval
         flex_shrink: 0.0,
         ..Style::default()
     };
-    (style, slots.invalid)
+    (style, invalid)
 }

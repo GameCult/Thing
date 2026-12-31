@@ -16,7 +16,7 @@ use thing_testkit::mem_state::{Call, MemState};
 use thing_testkit::state::{self, Inner, Item, Mixed, Series, Swarm, SwarmRenamed};
 
 const SWARM: &str = "provider.swarm";
-const SWARM_SCHEMA: &str = "gamecult.thing.test.swarm.v1";
+const SWARM_SCHEMA: &str = "gamecult.thing3.test.swarm.v1";
 
 struct Rig {
     state: MemState,
@@ -76,6 +76,7 @@ fn show(bound: &Bound) -> String {
         Bound::Text(text) => format!("text {text:?}"),
         Bound::Number(n) => format!("number {n}"),
         Bound::Bool(b) => format!("bool {b}"),
+        Bound::Color(c) => format!("color rgba({}, {}, {}, {})", c.r.get(), c.g.get(), c.b.get(), c.a.get()),
         Bound::Series(series) => format!("series {series:?}"),
         Bound::Options(options) => {
             format!("options [{}]", options.iter().map(|o| format!("{}={}", o.value, o.label)).collect::<Vec<_>>().join(", "))
@@ -107,7 +108,7 @@ fn code(bound: &Bound) -> Code {
 }
 
 fn address(key: &str) -> Address {
-    Address { provider: ProviderId::new(SWARM), schema: SchemaId::new(SWARM_SCHEMA), key: RecordKey::new(key) }
+    Address { provider: SWARM.into(), schema: SWARM_SCHEMA.into(), key: key.into() }
 }
 
 fn swarm_bind(key: &str, steps: Vec<MemberStep>, format: Option<Format>) -> Bind {
@@ -115,15 +116,15 @@ fn swarm_bind(key: &str, steps: Vec<MemberStep>, format: Option<Format>) -> Bind
 }
 
 fn prices_bind(steps: Vec<MemberStep>, format: Option<Format>) -> Bind {
-    bind_at("gamecult.thing.test.series.v1", "prices", steps, format)
+    bind_at("gamecult.thing3.test.series.v1", "prices", steps, format)
 }
 
 fn bind_at(schema: &str, key: &str, steps: Vec<MemberStep>, format: Option<Format>) -> Bind {
     Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(SWARM)),
-            schema: SchemaId::new(schema),
-            key: RecordKey::new(key),
+            provider: Some(SWARM.into()),
+            schema: schema.into(),
+            key: key.into(),
         }),
         member: MemberPath { steps },
         format,
@@ -141,7 +142,7 @@ fn index(at: i32) -> MemberStep {
 fn bound_text(id: &str, bind: Bind) -> Node {
     Node::Text(TextNode {
         common: common(id),
-        content: TextSource::Bound(bind),
+        content: ValString::Bind(bind),
         style_token: "body".into(),
         wrap: false,
         max_lines: None,
@@ -154,7 +155,7 @@ fn bound_text(id: &str, bind: Bind) -> Node {
 
 fn page(label: &str, children: Vec<Node>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(SWARM),
+        provider_id: SWARM.into(),
         label: seg(label),
         version: ver(1),
         title: label.into(),
@@ -181,7 +182,7 @@ fn swarm(id: &str, name: &str, load: f64) -> Swarm {
 #[test]
 fn f01_by_name_store() {
     let mut state = MemState::new();
-    state.load_store(&ProviderId::new(SWARM), &Fixture::dir().join(state::SWARM_STORE));
+    state.load_store(SWARM, &Fixture::dir().join(state::SWARM_STORE));
     let mut rig = Rig::new(state);
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let applied = rig.bind(&document);
@@ -200,7 +201,7 @@ fn f01_by_name_store() {
 #[test]
 fn members_empty_store_refuses_every_record() {
     let mut state = MemState::new();
-    state.load_store(&ProviderId::new(SWARM), &Fixture::dir().join(state::SWARM_STORE_MEMBERS_EMPTY));
+    state.load_store(SWARM, &Fixture::dir().join(state::SWARM_STORE_MEMBERS_EMPTY));
     let mut rig = Rig::new(state);
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let applied = rig.bind(&document);
@@ -236,7 +237,7 @@ fn schema_mismatch_missing_member_and_absence() {
 
     // f01 with Load renamed in the record: a member that is not there is loud.
     let mut state = MemState::new();
-    state.put_state(&ProviderId::new(SWARM), "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.42 });
+    state.put_state(SWARM, "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.42 });
     let mut rig = Rig::new(state);
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let applied = rig.bind(&document);
@@ -247,7 +248,7 @@ fn schema_mismatch_missing_member_and_absence() {
 #[test]
 fn no_value_is_coerced() {
     let mut state = swarm_state();
-    state.put_state(&ProviderId::new(SWARM), "prices", &Series { values: vec![3.0, 5.5] });
+    state.put_state(SWARM, "prices", &Series { values: vec![3.0, 5.5] });
     let mut rig = Rig::new(state);
     let document = page(
         "coerce",
@@ -259,23 +260,23 @@ fn no_value_is_coerced() {
             bound_text("affix-on-number", swarm_bind("summary", vec![name("Load")], Some(Format::Affix(AffixFormat { prefix: "<".into(), suffix: ">".into() })))),
             Node::Toggle(ToggleNode {
                 common: common("number-as-bool"),
-                checked: BoolSource::Bound(swarm_bind("summary", vec![name("Load")], None)),
+                checked: ValBool::Bind(swarm_bind("summary", vec![name("Load")], None)),
                 on_change: command("x"),
             }),
             Node::Slider(SliderNode {
                 common: common("text-as-slider"),
-                min: 0.0,
-                max: 1.0,
-                step: 0.1,
-                value: NumberSource::Bound(swarm_bind("summary", vec![name("Name")], None)),
+                min: fin(0.0),
+                max: fin(1.0),
+                step: non_neg(0.1),
+                value: ValFiniteF64::Bind(swarm_bind("summary", vec![name("Name")], None)),
                 commit: command("x"),
             }),
             Node::Slider(SliderNode {
                 common: common("formatted-slider"),
-                min: 0.0,
-                max: 1.0,
-                step: 0.1,
-                value: NumberSource::Bound(swarm_bind("summary", vec![name("Load")], Some(Format::Duration))),
+                min: fin(0.0),
+                max: fin(1.0),
+                step: non_neg(0.1),
+                value: ValFiniteF64::Bind(swarm_bind("summary", vec![name("Load")], Some(Format::Duration))),
                 commit: command("x"),
             }),
         ],
@@ -283,7 +284,7 @@ fn no_value_is_coerced() {
     let mut document = document;
     document.commands = ["x"]
         .iter()
-        .map(|id| CommandDecl { id: CommandId::new(*id), payload_schema: SchemaId::new("gamecult.thing.test.x.v1"), captures: vec![], confirm: None })
+        .map(|id| CommandDecl { id: (*id).into(), payload_schema: "gamecult.thing3.test.x.v1".into(), captures: vec![], confirm: None })
         .collect();
     rig.bind(&document);
     let tree = rig.tree(&document);
@@ -304,7 +305,7 @@ fn no_value_is_coerced() {
 #[test]
 fn formats_and_indexes_through_the_walk() {
     let mut state = swarm_state();
-    state.put_state(&ProviderId::new(SWARM), "prices", &Series { values: vec![3.0, 5.5, 3_605.0] });
+    state.put_state(SWARM, "prices", &Series { values: vec![3.0, 5.5, 3_605.0] });
     let mut rig = Rig::new(state);
     let document = page(
         "formats",
@@ -350,8 +351,8 @@ fn f07_series_and_f06_options() {
         common: common("pick"),
         options: OptionList::Bound(BoundOptions {
             collection: CollectionSource::Records(RecordsSource {
-                provider: Some(ProviderId::new("provider.feed")),
-                schema: SchemaId::new("gamecult.thing.test.item.v1"),
+                provider: Some("provider.feed".into()),
+                schema: "gamecult.thing3.test.item.v1".into(),
                 key_prefix: "item-000".into(),
             }),
             value_member: path(&["Id"]),
@@ -361,7 +362,7 @@ fn f07_series_and_f06_options() {
         on_change: command("x"),
     });
     let mut document = page("options", vec![select]);
-    document.commands = vec![CommandDecl { id: CommandId::new("x"), payload_schema: SchemaId::new("gamecult.thing.test.x.v1"), captures: vec![], confirm: None }];
+    document.commands = vec![CommandDecl { id: "x".into(), payload_schema: "gamecult.thing3.test.x.v1".into(), captures: vec![], confirm: None }];
     let mut rig = Rig::new(state);
     rig.bind(&document);
     let Bound::Options(options) = value(rig.tree(&document), "pick", Field::Options) else { panic!("not options") };
@@ -374,7 +375,7 @@ fn f07_series_and_f06_options() {
 fn repeat_identity_follows_the_key() {
     let (mut rig, document) = Rig::fixture(Fixture::F06ScrollList);
     rig.bind(&document);
-    let feed = ProviderId::new("provider.feed");
+    let feed = "provider.feed";
     let ids = |rig: &Rig| -> Vec<String> {
         let mut ids: Vec<String> = rig.tree(&document).instances(&nid("items")).iter().map(|i| format!("{:?}", i.root)).collect();
         ids.sort();
@@ -389,8 +390,8 @@ fn repeat_identity_follows_the_key() {
     assert!(rig.tree(&document).value(&nid(&"items#9:item-0042/item-title".to_string()), Field::Content).is_some());
 
     // Reorder: two records swap which Id they hold. The instance id set is the same.
-    rig.state.put_state(&feed, "item-0000", &Item { id: "item-0001".into(), title: "Item 1".into() });
-    rig.state.put_state(&feed, "item-0001", &Item { id: "item-0000".into(), title: "Item 0".into() });
+    rig.state.put_state(feed, "item-0000", &Item { id: "item-0001".into(), title: "Item 1".into() });
+    rig.state.put_state(feed, "item-0001", &Item { id: "item-0000".into(), title: "Item 0".into() });
     let applied = rig.settle();
     assert_eq!(ids(&rig), before_ids);
     let after = keys(&rig);
@@ -398,14 +399,14 @@ fn repeat_identity_follows_the_key() {
     assert!(nodes(&applied, &document).contains(&"items".to_string()));
 
     // Insert one.
-    rig.state.put_state(&feed, "item-0500a", &Item { id: "extra".into(), title: "Extra".into() });
+    rig.state.put_state(feed, "item-0500a", &Item { id: "extra".into(), title: "Extra".into() });
     let applied = rig.settle();
     assert_eq!(keys(&rig).len(), 1001);
     assert!(nodes(&applied, &document).contains(&"items".to_string()));
     assert!(rig.tree(&document).value(&nid(&id_of("extra")), Field::Visible).is_some());
 
     // Remove one.
-    rig.state.delete(&Address { provider: feed, schema: SchemaId::new("gamecult.thing.test.item.v1"), key: RecordKey::new("item-0500a") });
+    rig.state.delete(&Address { provider: feed.into(), schema: "gamecult.thing3.test.item.v1".into(), key: "item-0500a".into() });
     let applied = rig.settle();
     assert_eq!(keys(&rig).len(), 1000);
     assert!(nodes(&applied, &document).contains(&"items".to_string()));
@@ -415,7 +416,7 @@ fn repeat_identity_follows_the_key() {
 #[test]
 fn a_duplicate_key_is_local_to_its_repeat() {
     let mut state = swarm_state();
-    state.put_state(&ProviderId::new(SWARM), "mind-2", &swarm("mind-1", "Twin", 0.0));
+    state.put_state(SWARM, "mind-2", &swarm("mind-1", "Twin", 0.0));
     let mut rig = Rig::new(state);
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     let applied = rig.bind(&document);
@@ -431,7 +432,7 @@ fn an_instance_id_that_is_already_an_id_refuses_that_repeat() {
     // The authored id is exactly the id the first instance would derive.
     let items = Node::Repeat(RepeatNode {
         common: common("rows"),
-        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-".into() }),
+        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "mind-".into() }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(text("t", "row")),
     });
@@ -447,7 +448,7 @@ fn an_instance_id_that_is_already_an_id_refuses_that_repeat() {
     let mut ledger = Ledger::new();
     let roomy = page("limit", vec![Node::Repeat(RepeatNode {
         common: common("rows"),
-        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-".into() }),
+        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "mind-".into() }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(text("t", "row")),
     })]);
@@ -462,11 +463,11 @@ fn nested_repeats_derive_ids_from_ids() {
     // Rows of swarm records, and under each a Repeat over the same records.
     let inner = Node::Repeat(RepeatNode {
         common: common("inner"),
-        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-1".into() }),
+        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "mind-1".into() }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("cell"),
-            content: TextSource::Bound(item_bind(path(&["Name"]))),
+            content: ValString::Bind(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: None,
@@ -478,7 +479,7 @@ fn nested_repeats_derive_ids_from_ids() {
     });
     let outer = Node::Repeat(RepeatNode {
         common: common("outer"),
-        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-".into() }),
+        collection: CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "mind-".into() }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(boxed("row", vec![inner])),
     });
@@ -499,7 +500,7 @@ fn dirty_is_only_what_changed() {
     let (mut rig, document) = Rig::fixture(Fixture::F01SwarmDashboard);
     rig.bind(&document);
     let before = rig.state.calls().len();
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &swarm("summary", "Swarm", 0.5));
+    rig.state.put_state(SWARM, "summary", &swarm("summary", "Swarm", 0.5));
     let applied = rig.settle();
     assert_eq!(nodes(&applied, &document), ["load"]);
     assert_eq!(value(rig.tree(&document), "load", Field::Content), &Bound::Text("50.0%".into()));
@@ -507,7 +508,7 @@ fn dirty_is_only_what_changed() {
     assert_eq!(calls, [Call::Read(address("summary"))]);
 
     // A record nothing holds an interest in is never queued, and a change handed over anyway reads nothing.
-    rig.state.put_state(&ProviderId::new(SWARM), "zzz", &swarm("zzz", "Nobody", 0.0));
+    rig.state.put_state(SWARM, "zzz", &swarm("zzz", "Nobody", 0.0));
     assert!(rig.state.drain().is_empty());
     let calls_before = rig.state.calls().len();
     let applied = rig.binder.apply(&Change::Delete(address("zzz")), &mut rig.state, &mut rig.ledger);
@@ -515,7 +516,7 @@ fn dirty_is_only_what_changed() {
     assert_eq!(rig.state.calls().len(), calls_before);
 
     // A mind changing re-lists its Repeat only.
-    rig.state.put_state(&ProviderId::new(SWARM), "mind-3", &swarm("mind-3", "Renamed", 0.0));
+    rig.state.put_state(SWARM, "mind-3", &swarm("mind-3", "Renamed", 0.0));
     let applied = rig.settle();
     assert_eq!(nodes(&applied, &document), ["minds#6:mind-3/mind-name"]);
 }
@@ -523,13 +524,13 @@ fn dirty_is_only_what_changed() {
 #[test]
 fn a_fault_is_said_once() {
     let mut state = swarm_state();
-    state.put_state(&ProviderId::new(SWARM), "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.4 });
+    state.put_state(SWARM, "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.4 });
     let mut rig = Rig::new(state);
     let document = Fixture::F01SwarmDashboard.load().surfaces.remove(0);
     assert_eq!(rig.bind(&document).diagnostics.len(), 1);
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.5 });
+    rig.state.put_state(SWARM, "summary", &SwarmRenamed { id: "summary".into(), name: "Swarm".into(), burden: 0.5 });
     assert_eq!(rig.settle().diagnostics, vec![]);
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &swarm("summary", "Swarm", 0.5));
+    rig.state.put_state(SWARM, "summary", &swarm("summary", "Swarm", 0.5));
     let applied = rig.settle();
     assert_eq!(applied.diagnostics, vec![]);
     assert_eq!(value(rig.tree(&document), "load", Field::Content), &Bound::Text("50.0%".into()));
@@ -543,13 +544,13 @@ fn interests_follow_the_tree() {
     rig.bind(&document);
     assert_eq!(subscribes(&rig), 2);
     let summary = Interest::Record(address("summary"));
-    let minds = Interest::Prefix(Prefix { provider: ProviderId::new(SWARM), schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-".into() });
+    let minds = Interest::Prefix(Prefix { provider: SWARM.into(), schema: SWARM_SCHEMA.into(), key_prefix: "mind-".into() });
     assert_eq!((rig.ledger.readers(&summary), rig.ledger.readers(&minds)), (1, 1));
 
     // Applies do not resubscribe.
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &swarm("summary", "Swarm", 0.1));
+    rig.state.put_state(SWARM, "summary", &swarm("summary", "Swarm", 0.1));
     rig.settle();
-    rig.state.put_state(&ProviderId::new(SWARM), "mind-1", &swarm("mind-1", "Eureka", 0.1));
+    rig.state.put_state(SWARM, "mind-1", &swarm("mind-1", "Eureka", 0.1));
     rig.settle();
     assert_eq!((subscribes(&rig), unsubscribes(&rig)), (2, 0));
 
@@ -562,7 +563,7 @@ fn interests_follow_the_tree() {
     assert_eq!((rig.ledger.readers(&summary), rig.ledger.readers(&minds)), (1, 0));
 
     // An unsubscribed record's arrival changes nothing.
-    rig.state.put_state(&ProviderId::new(SWARM), "mind-9", &swarm("mind-9", "Late", 0.0));
+    rig.state.put_state(SWARM, "mind-9", &swarm("mind-9", "Late", 0.0));
     assert_eq!(rig.settle(), Applied::default());
 }
 
@@ -586,7 +587,7 @@ fn two_surfaces_share_one_subscription() {
     let mut rig = Rig::new(swarm_state());
     rig.bind(&one);
     rig.bind(&two);
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &swarm("summary", "Moved", 0.0));
+    rig.state.put_state(SWARM, "summary", &swarm("summary", "Moved", 0.0));
     let applied = rig.settle();
     assert_eq!(nodes(&applied, &one), ["a"]);
     assert_eq!(nodes(&applied, &two), ["b"]);
@@ -611,7 +612,7 @@ fn pipeline_smoke_f09() {
     state::script(Fixture::F01SwarmDashboard, &mut state);
     // The card's rows are the surface provider's records.
     for (key, record) in state::swarm_records() {
-        state.put_state(&ProviderId::new("provider.stack"), key, &record);
+        state.put_state("provider.stack", key, &record);
     }
     let mut rig = Rig::new(state);
     let document = Fixture::F09CompositionStack.load().surfaces.remove(0);
@@ -627,7 +628,7 @@ fn pipeline_smoke_f09() {
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-const MIXED: &str = "gamecult.thing.test.mixed.v1";
+const MIXED: &str = "gamecult.thing3.test.mixed.v1";
 
 fn mixed(id: &str, count: i64, maybe: Option<&str>) -> Mixed {
     Mixed {
@@ -649,7 +650,7 @@ fn mixed_state(records: &[(&str, Mixed)]) -> MemState {
     let path = dir.join("mixed.cc");
     std::fs::write(&path, state::mixed_store(records)).unwrap();
     let mut state = MemState::new();
-    state.load_store(&ProviderId::new(SWARM), &path);
+    state.load_store(SWARM, &path);
     let _ = std::fs::remove_dir_all(&dir);
     state
 }
@@ -659,7 +660,7 @@ fn mixed_bind(key: &str, steps: Vec<MemberStep>, format: Option<Format>) -> Bind
 }
 
 fn mixed_records(prefix: &str) -> CollectionSource {
-    CollectionSource::Records(RecordsSource { provider: Some(ProviderId::new(SWARM)), schema: SchemaId::new(MIXED), key_prefix: prefix.into() })
+    CollectionSource::Records(RecordsSource { provider: Some(SWARM.into()), schema: MIXED.into(), key_prefix: prefix.into() })
 }
 
 fn repeat_over(id: &str, collection: CollectionSource, key: &[&str], template: Node) -> Node {
@@ -667,15 +668,15 @@ fn repeat_over(id: &str, collection: CollectionSource, key: &[&str], template: N
 }
 
 fn with_x(mut document: SurfaceDocument) -> SurfaceDocument {
-    document.commands = vec![CommandDecl { id: CommandId::new("x"), payload_schema: SchemaId::new("gamecult.thing.test.x.v1"), captures: vec![], confirm: None }];
+    document.commands = vec![CommandDecl { id: "x".into(), payload_schema: "gamecult.thing3.test.x.v1".into(), captures: vec![], confirm: None }];
     document
 }
 
 fn site_of(kind: &str, bind: Bind) -> Node {
     match kind {
         "text" => bound_text(kind, bind),
-        "number" => Node::Slider(SliderNode { common: common(kind), min: 0.0, max: 1.0, step: 0.1, value: NumberSource::Bound(bind), commit: command("x") }),
-        "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: BoolSource::Bound(bind), on_change: command("x") }),
+        "number" => Node::Slider(SliderNode { common: common(kind), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: ValFiniteF64::Bind(bind), commit: command("x") }),
+        "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: ValBool::Bind(bind), on_change: command("x") }),
         "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
         _ => unreachable!(),
     }
@@ -836,7 +837,7 @@ fn a_refusal_reaches_the_site_and_marks_it_dirty() {
     assert_eq!(code(value(rig.tree(&document), "minds!6:mind-2/mind-name", Field::Content)), Code::DecodeRefused);
 
     // The record coming back replaces the refusal.
-    rig.state.put_state(&ProviderId::new(SWARM), "summary", &swarm("summary", "Swarm", 0.1));
+    rig.state.put_state(SWARM, "summary", &swarm("summary", "Swarm", 0.1));
     let applied = rig.settle();
     assert_eq!(value(rig.tree(&document), "load", Field::Content), &Bound::Text("10.0%".into()));
     assert_eq!(nodes(&applied, &document), ["load"]);
@@ -864,7 +865,7 @@ fn what_a_rebind_drops_is_dirty() {
 
 #[test]
 fn instance_budget_edge_and_the_ids_of_other_templates() {
-    let source = || CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "mind-".into() });
+    let source = || CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "mind-".into() });
     let document = page("budget", vec![repeat_over("rows", source(), &["Id"], text("t", "row"))]);
     let tree = resolve(&document, &swarm_state(), &Limits::default()).tree.unwrap();
     for (max_nodes, fine) in [(3, true), (2, false)] {
@@ -878,7 +879,7 @@ fn instance_budget_edge_and_the_ids_of_other_templates() {
     // An id inside another Repeat's template is an id of the tree too.
     let hidden = repeat_over(
         "other",
-        CollectionSource::Records(RecordsSource { provider: None, schema: SchemaId::new(SWARM_SCHEMA), key_prefix: "zzz".into() }),
+        CollectionSource::Records(RecordsSource { provider: None, schema: SWARM_SCHEMA.into(), key_prefix: "zzz".into() }),
         &["Id"],
         text("rows#6:mind-1/t", "taken"),
     );
@@ -888,10 +889,10 @@ fn instance_budget_edge_and_the_ids_of_other_templates() {
     assert_eq!(rig.tree(&document).repeat_error(&nid("rows")).map(|e| e.code), Some(Code::DuplicateNodeId));
 }
 
-const RAW: &str = "gamecult.thing.test.raw.v1";
+const RAW: &str = "gamecult.thing3.test.raw.v1";
 
 fn raw_address(key: &str) -> Address {
-    Address { provider: ProviderId::new(SWARM), schema: SchemaId::new(RAW), key: RecordKey::new(key) }
+    Address { provider: SWARM.into(), schema: RAW.into(), key: key.into() }
 }
 
 fn raw_record(members: Vec<(&str, StateValue)>) -> StateValue {
@@ -961,7 +962,7 @@ fn options_and_keys_take_text_and_int_only() {
         ];
         state.put_value(raw_address(key), raw_record(members));
     }
-    let records = || CollectionSource::Records(RecordsSource { provider: Some(ProviderId::new(SWARM)), schema: SchemaId::new(RAW), key_prefix: "r".into() });
+    let records = || CollectionSource::Records(RecordsSource { provider: Some(SWARM.into()), schema: RAW.into(), key_prefix: "r".into() });
     let select = |id: &str, value_member: &str, label_member: &str| {
         Node::Select(SelectNode {
             common: common(id),
@@ -1007,9 +1008,9 @@ impl StatePort for Odd {
     fn list(&self, prefix: &Prefix) -> Vec<thing_core::port::Lookup> {
         let mut found = self.0.list(prefix);
         found.push(thing_core::port::Lookup::Present(thing_core::port::Entry {
-            address: Address { provider: prefix.provider.clone(), schema: prefix.schema.clone(), key: RecordKey::new("mind-9") },
+            address: Address { provider: prefix.provider.clone(), schema: prefix.schema.clone(), key: "mind-9".into() },
             record: thing_core::port::Record::State {
-                schema: SchemaId::new("gamecult.thing.test.other.v1"),
+                schema: "gamecult.thing3.test.other.v1".into(),
                 value: StateValue::Record(vec![("Name".into(), StateValue::Text("Intruder".into()))]),
             },
         }));
@@ -1052,19 +1053,19 @@ fn icons(width: i32, assets: &[&str]) -> AssetCatalog {
         width: count(width),
         height: count(width / 2),
     };
-    AssetCatalog { provider_id: ProviderId::new(SWARM), catalog_id: seg("icons"), version: ver(1), assets: assets.iter().map(|id| entry(id)).collect() }
+    AssetCatalog { provider_id: SWARM.into(), catalog_id: seg("icons"), version: ver(1), assets: assets.iter().map(|id| entry(id)).collect() }
 }
 
 #[test]
 fn an_image_binds_its_catalog_entry_and_a_republish_dirties_it() {
     let mut state = MemState::new();
-    state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    state.put(SWARM, &icons(64, &["logo"]));
     let mut rig = Rig::new(state);
     let document = page("pictures", vec![picture("icons", "logo")]);
     assert_eq!(rig.bind(&document).diagnostics, vec![]);
     assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 64x32");
     rig.settle();
-    rig.state.put(&ProviderId::new(SWARM), &icons(128, &["logo"]));
+    rig.state.put(SWARM, &icons(128, &["logo"]));
     let applied = rig.settle();
     assert_eq!(nodes(&applied, &document), ["pic"]);
     assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 128x64");
@@ -1077,7 +1078,7 @@ fn an_image_whose_catalog_is_not_published_is_absent_until_it_is() {
     assert_eq!(rig.bind(&document).diagnostics, vec![]);
     assert_eq!(value(rig.tree(&document), "pic", Field::Asset), &Bound::Absent);
     rig.settle();
-    rig.state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    rig.state.put(SWARM, &icons(64, &["logo"]));
     assert_eq!(nodes(&rig.settle(), &document), ["pic"]);
     assert_eq!(show(value(rig.tree(&document), "pic", Field::Asset)), "asset logo 64x32");
 }
@@ -1085,7 +1086,7 @@ fn an_image_whose_catalog_is_not_published_is_absent_until_it_is() {
 #[test]
 fn an_image_naming_what_the_catalog_lacks_or_a_bad_catalog_id_is_asset_missing() {
     let mut state = MemState::new();
-    state.put(&ProviderId::new(SWARM), &icons(64, &["logo"]));
+    state.put(SWARM, &icons(64, &["logo"]));
     let mut rig = Rig::new(state);
     let document = page("pictures", vec![picture("icons", "other")]);
     rig.bind(&document);
@@ -1108,28 +1109,28 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
             max_lines: None,
             selectable: false,
             axes: vec![
-                FontAxis { tag: FontTag::new("wght").unwrap(), value: 700.0 },
+                FontAxis { tag: FontTag::try_new("wght").unwrap(), value: fin(700.0) },
                 // Overflows signed 28.4 fixed-point (i32::MAX / 16 ~= 134_217_727.9375)
-                FontAxis { tag: FontTag::new("wdth").unwrap(), value: 200_000_000.0 },
-                FontAxis { tag: FontTag::new("slnt").unwrap(), value: f64::NAN },
+                FontAxis { tag: FontTag::try_new("wdth").unwrap(), value: fin(200_000_000.0) },
             ],
             features: vec![
-                FontFeature { tag: FontTag::new("liga").unwrap(), value: count(1), start: count(0), end: None },
-                FontFeature { tag: FontTag::new("kern").unwrap(), value: count(1), start: count(5), end: Some(count(2)) },
+                FontFeature { tag: FontTag::try_new("liga").unwrap(), value: count(1), start: count(0), end: None },
+                FontFeature { tag: FontTag::try_new("kern").unwrap(), value: count(1), start: count(5), end: Some(count(2)) },
             ],
             palette: Some(count(3)),
         })
     };
+    assert!(FiniteF64::try_new(f64::NAN).is_err());
 
     let repeat_tpl = Node::Text(TextNode {
         common: common("row-txt"),
-        content: TextSource::Bound(item_bind(path(&["Id"]))),
+        content: ValString::Bind(item_bind(path(&["Id"]))),
         style_token: "body".into(),
         wrap: false,
         max_lines: None,
         selectable: false,
-        axes: vec![FontAxis { tag: FontTag::new("wght").unwrap(), value: 600.0 }],
-        features: vec![FontFeature { tag: FontTag::new("smcp").unwrap(), value: count(1), start: count(0), end: Some(count(1)) }],
+        axes: vec![FontAxis { tag: FontTag::try_new("wght").unwrap(), value: fin(600.0) }],
+        features: vec![FontFeature { tag: FontTag::try_new("smcp").unwrap(), value: count(1), start: count(0), end: Some(count(1)) }],
         palette: Some(count(1)),
     });
 
@@ -1153,7 +1154,7 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
     assert_eq!(top_ov.features[0].end, u32::MAX);
     assert_eq!(top_ov.palette, Some(3));
 
-    let inst_ids: Vec<NodeId> = bound
+    let inst_ids: Vec<String> = bound
         .instances(&nid("rows"))
         .iter()
         .map(|inst| match &inst.root {
@@ -1170,9 +1171,9 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
 
     // Deleting m2 retires its Repeat instance text_overrides key via Owned in Surface::run.
     rig.state.delete(&Address {
-        provider: ProviderId::new(SWARM),
-        schema: SchemaId::new(MIXED),
-        key: RecordKey::new("m2"),
+        provider: SWARM.into(),
+        schema: MIXED.into(),
+        key: "m2".into(),
     });
     rig.settle();
     let bound_after_delete = rig.tree(&doc1);
@@ -1197,7 +1198,7 @@ fn button_active_site_rebinds_dynamically_on_state_update() {
         content: vec![text("btn-lbl", "Filter")],
         on_activate: command("x"),
         enabled: lit_bool(true),
-        active: Some(BoolSource::Bound(active_bind)),
+        active: Some(ValBool::Bind(active_bind)),
     });
     let doc = with_x(page("active-btn", vec![btn]));
     rig.bind(&doc);
@@ -1206,7 +1207,7 @@ fn button_active_site_rebinds_dynamically_on_state_update() {
     // Flip Flag from true -> false without rebuilding SurfaceDocument.
     let mut off_record = mixed("m1", 1, None);
     off_record.flag = false;
-    rig.state.put_state(&ProviderId::new(SWARM), "m1", &off_record);
+    rig.state.put_state(SWARM, "m1", &off_record);
     rig.settle();
     assert_eq!(value(rig.tree(&doc), "btn", Field::Active), &Bound::Bool(false));
 }

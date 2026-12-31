@@ -67,12 +67,12 @@ fn draw(tree: &BoundTree, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidT
 
 fn surface_of(root: Node) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new("provider.render"),
+        provider_id: "provider.render".into(),
         label: seg("inline"),
         version: ver(1),
         title: "inline".into(),
         root,
-        commands: vec![CommandDecl { id: CommandId::new("dismiss"), payload_schema: SchemaId::new("gamecult.thing.test.dismiss.v1"), captures: vec![], confirm: None }],
+        commands: vec![CommandDecl { id: "dismiss".into(), payload_schema: "gamecult.thing3.test.dismiss.v1".into(), captures: vec![], confirm: None }],
         shortcuts: vec![],
     }
 }
@@ -85,7 +85,7 @@ fn inline(root: Node, frame: &LayoutFrame, scroll: &ScrollOffsets) -> (LaidTree,
 // ---- the text form -----------------------------------------------------------------------
 
 fn hex(c: &Rgba) -> String {
-    format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r.get(), c.g.get(), c.b.get(), c.a.get())
 }
 
 fn rect_text(r: &thing_core::layout::Rect) -> String {
@@ -146,13 +146,15 @@ fn text_form(rendered: &Rendered) -> String {
 
 /// Every surface of a fixture, bound under the fixture's state script and rendered.
 fn fixture_runs(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> Vec<(String, Result<Rendered, Code>)> {
-    let set = fixture.load();
-    let mut state = MemState::from_fixture(fixture);
-    state::script(fixture, &mut state);
-    set.surfaces
-        .iter()
-        .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw(&tree, frame, scroll).1)))
-        .collect()
+    stacker::grow(16 * 1024 * 1024, || {
+        let set = fixture.load();
+        let mut state = MemState::from_fixture(fixture);
+        state::script(fixture, &mut state);
+        set.surfaces
+            .iter()
+            .map(|document| (document.record_key(), bind(&mut state, document).map(|tree| draw(&tree, frame, scroll).1)))
+            .collect()
+    })
 }
 
 fn fixture_text(fixture: Fixture, frame: &LayoutFrame, scroll: &ScrollOffsets) -> String {
@@ -219,11 +221,11 @@ fn determinism() {
 
 fn plain() -> BoxStyle {
     let zero = || px(0.0);
-    let auto = || size2(Dimension::Auto, Dimension::Auto);
+    let auto = || size2(DimensionVal::Auto, DimensionVal::Auto);
     BoxStyle {
         display: Display::Flex,
         direction: Direction::Row,
-        wrap: Wrap::NoWrap,
+        wrap: FlexWrap::NoWrap,
         gap: size2(zero(), zero()),
         padding: edges(zero()),
         margin: edges(zero()),
@@ -231,20 +233,20 @@ fn plain() -> BoxStyle {
         min_size: auto(),
         max_size: auto(),
         position: Position::Relative,
-        inset: edges(Dimension::Auto),
+        inset: inset_none(),
         overflow: Overflow::Visible,
         align_items: ItemAlign::Stretch,
         align_self: ItemAlign::Auto,
         align_content: ContentAlign::Auto,
         justify_content: ContentAlign::Auto,
-        grow: 0.0,
-        shrink: 1.0,
-        basis: Dimension::Auto,
+        grow: non_neg(0.0),
+        shrink: non_neg(1.0),
+        basis: DimensionVal::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
         grid_auto_flow: GridAutoFlow::Row,
-        grid_auto_rows: Dimension::Auto,
-        grid_auto_fill_min: Dimension::Auto,
+        grid_auto_rows: DimensionVal::Auto,
+        grid_auto_fill_min: DimensionVal::Auto,
         grid_column_span: count(0),
         grid_row_span: count(0),
     }
@@ -264,7 +266,7 @@ fn flat(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
 
 fn filled(color: &str) -> Paint {
     Paint {
-        background: Some(solid(ColorRef::Token(ThemeToken { name: color.into() }))),
+        background: Some(solid(ColorVal::Token(ThemeToken { name: color.into() }))),
         border: None,
         radii: radii(0.0),
         shadow: None,
@@ -272,7 +274,7 @@ fn filled(color: &str) -> Paint {
 }
 
 fn embed(id: &str, w: f64, h: f64) -> Node {
-    Node::Embed(EmbedNode { common: common(id), slot_kind: "k".into(), slot_id: id.into(), width: w, height: h })
+    Node::Embed(EmbedNode { common: common(id), slot_kind: "k".into(), slot_id: id.into(), width: non_neg(w), height: non_neg(h) })
 }
 
 fn overlay(id: &str, anchor: Anchor, modal: bool, children: Vec<Node>) -> Node {
@@ -482,7 +484,7 @@ fn overlays_paint_after_the_main_tree_and_the_scrim_precedes_its_content() {
 #[test]
 fn diagnostics_inside_an_overlay_reach_the_frame() {
     let bad = Paint {
-        background: Some(solid(ColorRef::Token(ThemeToken { name: "nope".into() }))),
+        background: Some(solid(ColorVal::Token(ThemeToken { name: "nope".into() }))),
         border: None,
         radii: radii(0.0),
         shadow: None,
@@ -524,7 +526,7 @@ fn an_unknown_token_is_the_visible_fallback_and_named_once() {
         Node::Text(TextNode { common: common("t"), content: lit_text("hi"), style_token: "nope-style".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None }),
     ]);
     let (_, rendered) = inline(root, &pixels(1.0), &ScrollOffsets::default());
-    let magenta = Rgba { r: 255, g: 0, b: 255, a: 255 };
+    let magenta = rgba_u8(255, 0, 255, 255);
     assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::FillRect { fill: FillPaint::Solid(color), .. } if *color == magenta)));
     assert!(rendered.ir.ops.iter().any(|c| matches!(c, RenderOp::Text { color, .. } if *color == magenta)));
     let named: Vec<(&str, &str)> = rendered.diagnostics.iter().map(|d| (d.node.as_ref().unwrap().as_str(), d.detail.as_str())).collect();
@@ -545,7 +547,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
         features: vec![],
         palette: None,
     })]);
-    let width = BoxStyle { size: size2(px(34.0), Dimension::Auto), ..plain() };
+    let width = BoxStyle { size: size2(px(34.0), DimensionVal::Auto), ..plain() };
     let root = if let Node::Box(mut b) = root { b.style.size = width.size; Node::Box(b) } else { unreachable!() };
     let (_, rendered) = inline(root.clone(), &pixels(1.0), &ScrollOffsets::default());
     let t = xywh(placed(&rendered, "t"));
@@ -564,7 +566,7 @@ fn wrapping_text_is_one_command_per_engine_line_at_the_node_origin() {
 
 #[test]
 fn leaves_draw_what_this_cut_owns() {
-    let error_text = Node::Text(TextNode { common: common("e"), content: TextSource::Bound(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None });
+    let error_text = Node::Text(TextNode { common: common("e"), content: ValString::Bind(item_bind(path(&["Nope"]))), style_token: "body".into(), wrap: false, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None });
     let use_node = Node::Use(UseNode {
         common: common("u"),
         composition: CompositionRef { publisher: "nobody".into(), name: seg("missing"), version: ver(1) },
@@ -618,7 +620,7 @@ fn a_control_layout_states_no_form_for_paints_the_placeholder() {
 
 #[test]
 fn an_oversize_asset_extent_through_bind_is_an_invalid_measure_and_renders() {
-    let provider = ProviderId::new("provider.render");
+    let provider = "provider.render".to_string();
     let catalog = AssetCatalog {
         provider_id: provider.clone(),
         catalog_id: seg("icons"),
@@ -646,7 +648,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
         seed ^= seed << 17;
         seed
     };
-    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, f64::NAN];
+    let sizes = [0.0, 1.0, 7.5, 40.0, 100.0, 5000.0, 1e6, 1e7, -4.0, 1e12];
     let overflows = [Overflow::Visible, Overflow::Clip, Overflow::Scroll];
     let tokens = ["thing.surface", "thing.error", "unknown", "thing.scrim"];
     let mut refused = 0u32;
@@ -661,14 +663,14 @@ fn random_documents_render_without_panic_balanced_and_equal() {
             generated.push(id.clone());
             let pick = next();
             match (pick % 13, depth) {
-                (0, _) => embed(&id, sizes[(next() % 10) as usize], sizes[(next() % 10) as usize]),
+                (0, _) => embed(&id, sizes[(next() % 10) as usize].max(0.0), sizes[(next() % 10) as usize].max(0.0)),
                 (1, _) => Node::Text(TextNode { common: common(&id), content: lit_text("some wrapping words"), style_token: tokens[(next() % 4) as usize].into(), wrap: next() % 2 == 0, max_lines: None, selectable: false, axes: vec![], features: vec![], palette: None }),
                 (3, _) => Node::Toggle(ToggleNode { common: common(&id), checked: lit_bool(next() % 2 == 0), on_change: command("dismiss") }),
                 (4, _) => Node::Slider(SliderNode {
                     common: common(&id),
-                    min: sizes[(next() % 10) as usize],
-                    max: sizes[(next() % 10) as usize],
-                    step: 1.0,
+                    min: fin(sizes[(next() % 10) as usize]),
+                    max: fin(sizes[(next() % 10) as usize]),
+                    step: non_neg(1.0),
                     value: lit_number(sizes[(next() % 10) as usize]),
                     commit: command("dismiss"),
                 }),
@@ -694,8 +696,8 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     style.padding = edges(px(sizes[(next() % 10) as usize].min(40.0)));
                     style.direction = if next() % 2 == 0 { Direction::Row } else { Direction::Column };
                     let paint = Paint {
-                        background: (next() % 2 == 0).then(|| solid(ColorRef::Token(ThemeToken { name: tokens[(next() % 4) as usize].into() }))),
-                        border: (next() % 3 == 0).then(|| Border { fill: solid(ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 4 })), width: sizes[(next() % 10) as usize] }),
+                        background: (next() % 2 == 0).then(|| solid(ColorVal::Token(ThemeToken { name: tokens[(next() % 4) as usize].into() }))),
+                        border: (next() % 3 == 0).then(|| Border { fill: solid(ColorVal::Rgba(rgba_u8(1, 2, 3, 4))), width: val_f64(sizes[(next() % 10) as usize]) }),
                         radii: radii(sizes[(next() % 10) as usize]),
                         shadow: None,
                     };
@@ -718,7 +720,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
         // Every round binds an asset entry and a series (NaN and infinities among its values), so
         // Image fit and Plot lowering run wherever the document holds them.
         let mut state = MemState::new();
-        state.put(&ProviderId::new(PROVIDER), &catalog(&[("x", 50, 20)]));
+        state.put(PROVIDER, &catalog(&[("x", 50, 20)]));
         let values: Vec<f64> = (0..2 + next() % 8)
             .map(|_| match next() % 7 {
                 0 => f64::NAN,
@@ -726,7 +728,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                 _ => (next() % 100) as f64 - 50.0,
             })
             .collect();
-        state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values });
+        state.put_state(PROVIDER, "s", &Series { values });
         let Ok(tree) = bind(&mut state, &surface_of(root)) else {
             refused += 1;
             continue;
@@ -755,7 +757,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
 fn a_clip_is_the_padding_box_and_its_radius_the_radius_less_the_border() {
     let paint = Paint {
         background: None,
-        border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 9, g: 8, b: 7, a: 6 })), width: 3.0 }),
+        border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(9, 8, 7, 6))), width: val_f64(3.0) }),
         radii: radii(10.0),
         shadow: None,
     };
@@ -780,8 +782,8 @@ impl Literal for Border {
     fn color_literal(&self) -> Rgba {
         match &self.fill {
             thing_contract::FillPaint::Solid(s) => match &s.color {
-                ColorRef::Rgba(rgba) => rgba.clone(),
-                ColorRef::Token(_) => unreachable!(),
+                ColorVal::Rgba(rgba) => rgba.clone(),
+                ColorVal::Token(_) | ColorVal::Bind(_) | ColorVal::Param(_) => unreachable!(),
             },
             thing_contract::FillPaint::Gradient(_) => unreachable!(),
         }
@@ -813,7 +815,7 @@ fn color(token: &str) -> Rgba {
 
 fn catalog(assets: &[(&str, i32, i32)]) -> AssetCatalog {
     AssetCatalog {
-        provider_id: ProviderId::new(PROVIDER),
+        provider_id: PROVIDER.into(),
         catalog_id: seg("icons"),
         version: ver(1),
         assets: assets
@@ -838,20 +840,20 @@ fn rendered(root: Node) -> Rendered {
 
 fn series_bind(key: &str) -> Bind {
     Bind {
-        source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.series.v1"), key: RecordKey::new(key) }),
+        source: StateSource::Record(StateRef { provider: Some(PROVIDER.into()), schema: "gamecult.thing3.test.series.v1".into(), key: key.into() }),
         member: path(&["Values"]),
         format: None,
     }
 }
 
 fn plot_node(mark: PlotMark, bounds: [Option<f64>; 4]) -> Node {
-    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0], x_max: bounds[1], y_min: bounds[2], y_max: bounds[3], width: None, height: None, on_pointer: None, on_wheel: None })
+    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0].map(fin), x_max: bounds[1].map(fin), y_min: bounds[2].map(fin), y_max: bounds[3].map(fin), width: None, height: None, on_pointer: None, on_wheel: None })
 }
 
 /// A plot over `values` in a root that is exactly the plot: its rect is (0, 0, 300, 150).
 fn plotted(values: &[f64], mark: PlotMark, bounds: [Option<f64>; 4]) -> Rendered {
     let mut state = MemState::new();
-    state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: values.to_vec() });
+    state.put_state(PROVIDER, "s", &Series { values: values.to_vec() });
     with_state(&mut state, flat("root", plain(), vec![plot_node(mark, bounds)]), &pixels(1.0))
 }
 
@@ -900,7 +902,7 @@ fn fills_of(rendered: &Rendered, token: &str) -> Vec<Rect> {
 
 #[test]
 fn fit_table() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     // A row 100 high stretches an image to 100 high and leaves it its extent's width, so the rect
     // is the ratio of none of the assets: wide 400x100, tall 100x100, small 100x100.
     let run = |asset: &str, fit: ImageFit, at: Rect| {
@@ -942,7 +944,7 @@ fn fit_table() {
 
 #[test]
 fn a_missing_asset_is_one_placeholder_and_no_image_command() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let mut state = MemState::new();
     // No catalog (Absent), an entry the catalog lacks (Error), and a 0x0 entry.
     state.put(&provider, &catalog(&[("empty", 0, 0), ("sliver", 0, 10)]));
@@ -995,11 +997,7 @@ fn explicit_bounds_clip_and_a_bad_bound_takes_the_data_and_is_named() {
     assert!(matches!(clipped.ir.ops.first(), Some(RenderOp::ClipPush { rect: r, .. }) if *r == rect(0.0, 0.0, 300.0, 150.0)));
     assert!(matches!(clipped.ir.ops.last(), Some(RenderOp::ClipPop)));
     assert_eq!(invalid(&clipped), Vec::<&str>::new());
-    let nan = plotted(&[1.0, 3.0], PlotMark::Line, [None, None, None, Some(f64::NAN)]);
-    assert_eq!(invalid(&nan), ["y_max"]);
-    assert_eq!(polylines(&nan), [vec![(0.0, 150.0), (300.0, 0.0)]], "the data's own max");
-    let nan_min = plotted(&[1.0, 3.0], PlotMark::Line, [Some(f64::NAN), None, Some(f64::NEG_INFINITY), None]);
-    assert_eq!(invalid(&nan_min), ["x_min", "y_min"]);
+    assert!(FiniteF64::try_new(f64::NAN).is_err() && FiniteF64::try_new(f64::NEG_INFINITY).is_err());
     let crossed = plotted(&[1.0, 3.0], PlotMark::Line, [None, None, Some(9.0), Some(2.0)]);
     assert_eq!(invalid(&crossed), ["y_min", "y_max"]);
     assert_eq!(polylines(&crossed), [vec![(0.0, 150.0), (300.0, 0.0)]]);
@@ -1061,11 +1059,11 @@ fn a_plot_without_a_series_draws_nothing_and_a_refused_series_is_the_placeholder
     assert_eq!(absent.ir, RenderIr::default());
     // The record is there but holds no Values: an Error site.
     let mut state = MemState::new();
-    state.put_state(&ProviderId::new(PROVIDER), "s", &Swarm { id: "s".into(), name: "n".into(), load: 0.0 });
+    state.put_state(PROVIDER, "s", &Swarm { id: "s".into(), name: "n".into(), load: 0.0 });
     let mut node = plot_node(PlotMark::Line, [None; 4]);
     if let Node::Plot(p) = &mut node {
         if let StateSource::Record(r) = &mut p.series.source {
-            r.schema = SchemaId::new("gamecult.thing.test.swarm.v1");
+            r.schema = "gamecult.thing3.test.swarm.v1".into();
         }
     }
     let out = with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0));
@@ -1102,16 +1100,17 @@ fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
     assert_eq!(knob(&toggle(false)), rect(2.0, 2.0, 16.0, 16.0));
     assert_eq!(knob(&toggle(true)), rect(22.0, 2.0, 16.0, 16.0));
     let slider = |min: f64, max: f64, value: f64| {
-        let node = Node::Slider(SliderNode { common: common("s"), min, max, step: 1.0, value: lit_number(value), commit: command("dismiss") });
+        let node = Node::Slider(SliderNode { common: common("s"), min: fin(min), max: fin(max), step: non_neg(1.0), value: lit_number(value), commit: command("dismiss") });
         rendered(flat("root", plain(), vec![node]))
     };
     // A 160x20 slider: the thumb is 20 wide and travels 140.
-    for (value, x) in [(5.0, 70.0), (-5.0, 0.0), (99.0, 140.0), (f64::NAN, 0.0)] {
+    for (value, x) in [(5.0, 70.0), (-5.0, 0.0), (99.0, 140.0)] {
         let out = slider(0.0, 10.0, value);
         assert_eq!(knob(&out), rect(x, 0.0, 20.0, 20.0), "value {value}");
         assert_eq!(invalid(&out), Vec::<&str>::new());
     }
-    for (min, max) in [(3.0, 3.0), (5.0, 1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
+    assert!(FiniteF64::try_new(f64::NAN).is_err() && FiniteF64::try_new(f64::INFINITY).is_err());
+    for (min, max) in [(3.0, 3.0), (5.0, 1.0)] {
         let out = slider(min, max, 2.0);
         assert_eq!(knob(&out).x, 0.0, "{min}..{max}: the thumb is at the start");
         assert_eq!(invalid(&out), ["max"]);
@@ -1160,12 +1159,12 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
 
     let select = |value: &str| {
         let mut state = MemState::new();
-        state.put_state(&ProviderId::new(PROVIDER), "row", &Swarm { id: "row".into(), name: value.into(), load: 0.0 });
+        state.put_state(PROVIDER, "row", &Swarm { id: "row".into(), name: value.into(), load: 0.0 });
         let options = OptionList::Literal(LiteralOptions {
             options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }, SelectOption { value: "b".into(), label: "Beta".into() }],
         });
         let value = Bind {
-            source: StateSource::Record(StateRef { provider: Some(ProviderId::new(PROVIDER)), schema: SchemaId::new("gamecult.thing.test.swarm.v1"), key: RecordKey::new("row") }),
+            source: StateSource::Record(StateRef { provider: Some(PROVIDER.into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }),
             member: path(&["Name"]),
             format: None,
         };
@@ -1222,7 +1221,7 @@ fn every_emitted_plot_coordinate_is_a_finite_f32() {
 fn a_polyline_is_two_px_wide() {
     let width = |frame: &LayoutFrame| {
         let mut state = MemState::new();
-        state.put_state(&ProviderId::new(PROVIDER), "s", &Series { values: vec![1.0, 2.0] });
+        state.put_state(PROVIDER, "s", &Series { values: vec![1.0, 2.0] });
         let out = with_state(&mut state, flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]), frame);
         out.ir.ops.iter().find_map(|c| if let RenderOp::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
     };
@@ -1231,7 +1230,7 @@ fn a_polyline_is_two_px_wide() {
 
 #[test]
 fn the_alt_line_of_a_placeholder_draws_only_when_it_fits() {
-    let provider = ProviderId::new(PROVIDER);
+    let provider = PROVIDER.to_string();
     let in_grid = |height: f64| {
         let mut state = MemState::new();
         // A 100x0 entry is no extent and an invalid measure, so a row stretches it to the row's height.
@@ -1297,9 +1296,9 @@ fn drafts_draw_over_the_bound_values_of_a_form() {
     let chosen = options.expect("literal options").last().expect("an option").value.clone();
     let mut drafts = Drafts::new();
     drafts.set(&surface, &nid("enabled"), InputValue::Bool(BoolValue { value: false }));
-    drafts.set(&surface, &nid("volume"), InputValue::Number(NumberValue { value: min + (max - min) * 0.25 }));
+    drafts.set(&surface, &nid("volume"), InputValue::Number(NumberValue { value: fin(min.get() + (max.get() - min.get()) * 0.25) }));
     drafts.set(&surface, &nid("theme"), InputValue::Choice(ChoiceValue { value: chosen }));
-    drafts.set(&surface, &nid("port"), InputValue::Number(NumberValue { value: 9999.0 }));
+    drafts.set(&surface, &nid("port"), InputValue::Number(NumberValue { value: fin(9999.0) }));
     let (text, drawn) = session_text(Fixture::F04Form, &drafts, &NodeStates::default());
     golden::check(&golden_dir(), "render-f04-form-session.txt", text.as_bytes());
     // A number input's draft is its number or the text typed: both are drawn as the text they are.
@@ -1362,7 +1361,7 @@ fn a_denied_mark_draws_one_error_stroke_over_the_marked_node() {
     let mut world = pressed();
     let result = CommandResult::denied(&world.invocation, seq(1), "no", None);
     let provider = world.binder.tree(&world.surface).unwrap().resolved().document().provider_id.clone();
-    let address = Address { provider, schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(result.record_key()) };
+    let address = Address { provider, schema: CommandResult::SCHEMA_NAME.into(), key: result.record_key() };
     let change = Change::Upsert(Entry { address, record: Record::Result(result) });
     let binder = &world.binder;
     world.commands.apply(&change, Timestamp(1), &|key| binder.tree(key), &mut world.drafts, &mut world.state, &mut world.ledger);
@@ -1433,7 +1432,7 @@ fn f04_chooser_open_golden() {
     state.put(&document.provider_id, document);
 
     let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    core.show(document.provider_id.clone(), document.record_key());
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
 
@@ -1464,7 +1463,7 @@ fn f02_edit_golden() {
     state.put(&document.provider_id, document);
 
     let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    core.show(document.provider_id.clone(), document.record_key());
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
 
@@ -1499,7 +1498,7 @@ fn f04_edit_golden() {
     state.put(&document.provider_id, document);
 
     let mut core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-    core.show(document.provider_id.clone(), RecordKey::new(document.record_key()));
+    core.show(document.provider_id.clone(), document.record_key());
     let mut ids = SeqIds::new();
     core.frame(FrameInput { now: Timestamp(1), viewport: (800.0, 600.0), scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
 
@@ -1528,8 +1527,8 @@ fn text_input_caret_selection_and_composition_decorations() {
     let comp_color = theme.color("thing.composition").unwrap();
     let sel_color = theme.color("thing.selection").unwrap();
     let focus_color = theme.color("thing.focus").unwrap();
-    assert!(caret_color.a < 255, "thing.caret must be translucent so paint::tint preserves glyphs");
-    assert!(comp_color.a < 255, "thing.composition must be translucent so paint::tint preserves glyphs");
+    assert!(caret_color.a.get() < 255, "thing.caret must be translucent so paint::tint preserves glyphs");
+    assert!(comp_color.a.get() < 255, "thing.composition must be translucent so paint::tint preserves glyphs");
 
     // 1. Caret draws on pointer focus (visible=false, window=true), hides on window=false and unfocused
     let set = Fixture::F04Form.load();
@@ -1571,7 +1570,7 @@ fn text_input_caret_selection_and_composition_decorations() {
     let ml_doc = surface_of(flat("root", ml_style, vec![ml_node]));
     let mut ml_state = MemState::new();
     ml_state.put(&ml_doc.provider_id, &ml_doc);
-    ml_core.show(ml_doc.provider_id.clone(), RecordKey::new(ml_doc.record_key()));
+    ml_core.show(ml_doc.provider_id.clone(), ml_doc.record_key());
     let mut ids = SeqIds::new();
     ml_core.frame(FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] }, Ports { state: &mut ml_state, ids: &mut ids });
     let sel_out = ml_core.frame(
@@ -1642,7 +1641,7 @@ fn text_input_caret_selection_and_composition_decorations() {
     let mut sc_state = MemState::new();
     sc_state.put(&sc_doc.provider_id, &sc_doc);
     let mut sc_core = Core::new(Config::new("renderer.test"), Box::new(FixedMeasure::pixels()));
-    sc_core.show(sc_doc.provider_id.clone(), RecordKey::new(sc_doc.record_key()));
+    sc_core.show(sc_doc.provider_id.clone(), sc_doc.record_key());
     let mut sc_ids = SeqIds::new();
     sc_core.frame(FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] }, Ports { state: &mut sc_state, ids: &mut sc_ids });
     // Tab focuses `sc` at end (l4) -> view.1 scrolls to 48px (showing lines l3 and l4, culling l0..l2)
@@ -1840,7 +1839,7 @@ fn render_ir_lifo_span_bounds_debug_and_affine_then() {
     assert!(matches!(validate(&empty_oob), Err(RenderIrError::InvalidSpan { table: "strings", .. })));
 
     let mut overflow_span = span_ir.clone();
-    overflow_span.push_op(RenderOp::Polyline { points: IrSpan::new(u32::MAX, 2), width: 1.0, cap: StrokeCap::Butt, join: StrokeJoin::Miter, color: Rgba { r: 1, g: 2, b: 3, a: 255 } });
+    overflow_span.push_op(RenderOp::Polyline { points: IrSpan::new(u32::MAX, 2), width: 1.0, cap: StrokeCap::Butt, join: StrokeJoin::Miter, color: rgba_u8(1, 2, 3, 255) });
     assert!(matches!(validate(&overflow_span), Err(RenderIrError::InvalidSpan { table: "points", .. })));
 
     let mut bad_utf8 = span_ir;
@@ -1861,8 +1860,8 @@ fn render_ir_lifo_span_bounds_debug_and_affine_then() {
 
 #[test]
 fn render_ir_validate_sweeps_side_tables_and_rejects_invalid_ops() {
-    let white = Rgba { r: 255, g: 255, b: 255, a: 255 };
-    let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+    let white = rgba_u8(255, 255, 255, 255);
+    let black = rgba_u8(0, 0, 0, 255);
 
     // Unreferenced poison side-table entries fail unconditional sweep.
     let mut poison_glyph = RenderIr::default();
@@ -1947,6 +1946,7 @@ fn render_ir_validate_sweeps_side_tables_and_rejects_invalid_ops() {
             cache_key: None,
             fill: Some(FillPaint::Solid(white)),
             stroke: Some(StrokeStyle::default()),
+            stroke_paint: Some(FillPaint::Solid(black)),
             shadow: None,
         });
         assert_eq!(validate(&ir), Err(RenderIrError::DoubleStroke));
@@ -1962,6 +1962,7 @@ fn render_ir_validate_sweeps_side_tables_and_rejects_invalid_ops() {
             cache_key: None,
             fill: None,
             stroke: Some(StrokeStyle { miter_limit: bad_miter, ..StrokeStyle::default() }),
+            stroke_paint: Some(FillPaint::Solid(black)),
             shadow: None,
         });
         assert!(validate(&ir).is_err());
@@ -1971,13 +1972,13 @@ fn render_ir_validate_sweeps_side_tables_and_rejects_invalid_ops() {
 #[test]
 fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
     let mut theme = Theme::std();
-    let shadow = DropShadow { offset: (1.0, 2.0), blur_px: 3.0, color: Rgba { r: 0, g: 0, b: 0, a: 180 } };
+    let shadow = DropShadow { offset: (1.0, 2.0), blur_px: 3.0, color: rgba_u8(0, 0, 0, 180) };
     let axes = vec![FontAxis { tag: FontTag::WGHT, value: 650.0 }];
     let features = vec![FontFeature { tag: FontTag::CALT, value: 1, start: 0, end: 10 }];
     theme.text.insert(
         "hud".into(),
         TextStyle {
-            color: Rgba { r: 240, g: 245, b: 255, a: 255 },
+            color: rgba_u8(240, 245, 255, 255),
             font: Some(FontId(0)),
             size: 18.0,
             axes: axes.clone(),
@@ -2021,8 +2022,8 @@ fn border_exceeding_laid_size_clamps_clip_and_skips_zero_scrollbar_thumbs() {
         let mut style = BoxStyle { overflow: Overflow::Scroll, ..sized(20.0, 20.0) };
         style.min_size = size2(px(0.0), px(0.0));
         let paint = Paint {
-            background: Some(solid(ColorRef::Token(ThemeToken { name: "thing.surface".into() }))),
-            border: Some(Border { fill: solid(ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 })), width: border_w }),
+            background: Some(solid(ColorVal::Token(ThemeToken { name: "thing.surface".into() }))),
+            border: Some(Border { fill: solid(ColorVal::Rgba(rgba_u8(1, 2, 3, 255))), width: val_f64(border_w) }),
             radii: radii(0.0),
             shadow: None,
         };
@@ -2095,12 +2096,12 @@ fn border_exceeding_laid_size_clamps_clip_and_skips_zero_scrollbar_thumbs() {
 #[test]
 fn asymmetric_radii_clip_inset_and_invalid_radii_single_diagnostic() {
     let paint = Paint {
-        background: Some(solid(ColorRef::Rgba(Rgba { r: 10, g: 20, b: 30, a: 255 }))),
+        background: Some(solid(ColorVal::Rgba(rgba_u8(10, 20, 30, 255)))),
         border: Some(Border {
-            fill: solid(ColorRef::Rgba(Rgba { r: 40, g: 50, b: 60, a: 255 })),
-            width: 3.0,
+            fill: solid(ColorVal::Rgba(rgba_u8(40, 50, 60, 255))),
+            width: val_f64(3.0),
         }),
-        radii: thing_contract::CornerRadii { tl: 10.0, tr: 4.0, br: 12.0, bl: 2.0 },
+        radii: thing_contract::CornerRadii { tl: val_f64(10.0), tr: val_f64(4.0), br: val_f64(12.0), bl: val_f64(2.0) },
         shadow: None,
     };
     let root = flat(
@@ -2122,9 +2123,9 @@ fn asymmetric_radii_clip_inset_and_invalid_radii_single_diagnostic() {
 
     // Invalid corner radius on a clipped BoxNode emits StyleValueInvalid ONCE (not twice for Fill+Clip).
     let bad_paint = Paint {
-        background: Some(solid(ColorRef::Rgba(Rgba { r: 10, g: 20, b: 30, a: 255 }))),
+        background: Some(solid(ColorVal::Rgba(rgba_u8(10, 20, 30, 255)))),
         border: None,
-        radii: thing_contract::CornerRadii { tl: -2.0, tr: 8.0, br: f64::NAN, bl: 4.0 },
+        radii: thing_contract::CornerRadii { tl: val_f64(-2.0), tr: val_f64(8.0), br: val_f64(-1.0), bl: val_f64(4.0) },
         shadow: None,
     };
     let bad_root = flat(
@@ -2149,15 +2150,15 @@ fn asymmetric_radii_clip_inset_and_invalid_radii_single_diagnostic() {
 #[test]
 fn box_drop_shadow_emits_at_most_once_and_drops_invalid() {
     let sh = thing_contract::DropShadow {
-        offset_x: 1.0,
-        offset_y: 2.0,
-        blur_px: 4.0,
-        color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+        offset_x: val_f64(1.0),
+        offset_y: val_f64(2.0),
+        blur_px: val_f64(4.0),
+        color: ColorVal::Rgba(rgba_u8(0, 0, 0, 128)),
     };
-    let bg = solid(ColorRef::Rgba(Rgba { r: 10, g: 10, b: 10, a: 255 }));
+    let bg = solid(ColorVal::Rgba(rgba_u8(10, 10, 10, 255)));
     let border = Border {
-        fill: solid(ColorRef::Rgba(Rgba { r: 20, g: 20, b: 20, a: 255 })),
-        width: 2.0,
+        fill: solid(ColorVal::Rgba(rgba_u8(20, 20, 20, 255))),
+        width: val_f64(2.0),
     };
 
     // bg + border: shadow on FillRect only.
@@ -2211,37 +2212,37 @@ fn box_drop_shadow_emits_at_most_once_and_drops_invalid() {
 fn gradient_lowering_and_invalid_gradient_rejection() {
     let lin = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
         gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
-            start_x: 0.0,
-            start_y: 0.0,
-            end_x: 40.0,
-            end_y: 40.0,
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(40.0),
+            end_y: fin(40.0),
         }),
         stops: vec![
-            thing_contract::GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 255, g: 0, b: 0, a: 255 }) },
-            thing_contract::GradientStop { offset: 1.0, color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 255, a: 255 }) },
+            thing_contract::GradientStop { offset: fin(0.0), color: ColorVal::Rgba(rgba_u8(255, 0, 0, 255)) },
+            thing_contract::GradientStop { offset: fin(1.0), color: ColorVal::Rgba(rgba_u8(0, 0, 255, 255)) },
         ],
     });
     let rad_bad_radius = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
         gradient_kind: thing_contract::GradientKind::Radial(thing_contract::RadialGradient {
-            cx: 10.0,
-            cy: 10.0,
-            radius: 0.0,
+            cx: fin(10.0),
+            cy: fin(10.0),
+            radius: non_neg(0.0),
         }),
         stops: vec![thing_contract::GradientStop {
-            offset: 0.0,
-            color: ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+            offset: fin(0.0),
+            color: ColorVal::Rgba(rgba_u8(255, 255, 255, 255)),
         }],
     });
     let non_monotonic_stops = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
         gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
-            start_x: 0.0,
-            start_y: 0.0,
-            end_x: 10.0,
-            end_y: 10.0,
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(10.0),
+            end_y: fin(10.0),
         }),
         stops: vec![
-            thing_contract::GradientStop { offset: 0.8, color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }) },
-            thing_contract::GradientStop { offset: 0.2, color: ColorRef::Rgba(Rgba { r: 4, g: 5, b: 6, a: 255 }) },
+            thing_contract::GradientStop { offset: fin(0.8), color: ColorVal::Rgba(rgba_u8(1, 2, 3, 255)) },
+            thing_contract::GradientStop { offset: fin(0.2), color: ColorVal::Rgba(rgba_u8(4, 5, 6, 255)) },
         ],
     });
     let root = flat(
@@ -2269,41 +2270,43 @@ fn gradient_lowering_and_invalid_gradient_rejection() {
 
 #[test]
 fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
-    let ok_fill = solid(ColorRef::Rgba(Rgba { r: 20, g: 200, b: 80, a: 255 }));
+    let ok_fill = solid(ColorVal::Rgba(rgba_u8(20, 200, 80, 255)));
+    let stroke_paint = solid(ColorVal::Rgba(rgba_u8(200, 40, 40, 255)));
     let sh = thing_contract::DropShadow {
-        offset_x: 1.0,
-        offset_y: 1.0,
-        blur_px: 2.0,
-        color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+        offset_x: val_f64(1.0),
+        offset_y: val_f64(1.0),
+        blur_px: val_f64(2.0),
+        color: ColorVal::Rgba(rgba_u8(0, 0, 0, 128)),
     };
 
-    // Valid Path 1: bezier + Close + StrokeStyle + cache_key
+    // Valid Path 1: bezier + Close + StrokeStyle + stroke_paint + cache_key
     let p_bezier = path_node(
         "p-bezier",
         30.0,
         30.0,
         vec![
-            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 0.0, y: 0.0 }),
-            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 10.0, y: 0.0 }),
-            thing_contract::PathOp::QuadTo(thing_contract::PathQuadTo { cx: 15.0, cy: 5.0, x: 10.0, y: 10.0 }),
+            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: fin(0.0), y: fin(0.0) }),
+            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: fin(10.0), y: fin(0.0) }),
+            thing_contract::PathOp::QuadTo(thing_contract::PathQuadTo { cx: fin(15.0), cy: fin(5.0), x: fin(10.0), y: fin(10.0) }),
             thing_contract::PathOp::CubicTo(thing_contract::PathCubicTo {
-                c1x: 8.0,
-                c1y: 12.0,
-                c2x: 4.0,
-                c2y: 12.0,
-                x: 0.0,
-                y: 10.0,
+                c1x: fin(8.0),
+                c1y: fin(12.0),
+                c2x: fin(4.0),
+                c2y: fin(12.0),
+                x: fin(0.0),
+                y: fin(10.0),
             }),
             thing_contract::PathOp::Close,
         ],
         Some(0xfeed_beef_cafe_babe_u64 as i64),
         Some(ok_fill.clone()),
         Some(thing_contract::StrokeStyle {
-            width: 2.0,
+            width: non_neg(2.0),
             cap: thing_contract::StrokeCap::Round,
             join: thing_contract::StrokeJoin::Round,
-            miter_limit: 4.0,
+            miter_limit: fin(4.0),
         }),
+        Some(stroke_paint.clone()),
         Some(sh.clone()),
     );
 
@@ -2314,35 +2317,36 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         40.0,
         vec![
             thing_contract::PathOp::Line(thing_contract::PathLine {
-                x0: 0.0,
-                y0: 0.0,
-                w0: 2.0,
-                x1: 10.0,
-                y1: 0.0,
-                w1: 2.0,
+                x0: fin(0.0),
+                y0: fin(0.0),
+                w0: non_neg(2.0),
+                x1: fin(10.0),
+                y1: fin(0.0),
+                w1: non_neg(2.0),
                 cap: thing_contract::StrokeCap::Butt,
             }),
-            thing_contract::PathOp::Rect(thing_contract::PathRect { x: 2.0, y: 2.0, w: 8.0, h: 6.0, stroke_width: Some(1.0) }),
-            thing_contract::PathOp::Circle(thing_contract::PathCircle { cx: 20.0, cy: 20.0, r: 5.0, stroke_width: None }),
+            thing_contract::PathOp::Rect(thing_contract::PathRect { x: fin(2.0), y: fin(2.0), w: non_neg(8.0), h: non_neg(6.0), stroke_width: Some(non_neg(1.0)) }),
+            thing_contract::PathOp::Circle(thing_contract::PathCircle { cx: fin(20.0), cy: fin(20.0), r: non_neg(5.0), stroke_width: None }),
             thing_contract::PathOp::RoundedRect(thing_contract::PathRoundedRect {
-                x: 4.0,
-                y: 10.0,
-                w: 12.0,
-                h: 8.0,
-                radii: thing_contract::CornerRadii { tl: 1.0, tr: 2.0, br: 3.0, bl: 4.0 },
-                stroke_width: Some(1.0),
+                x: fin(4.0),
+                y: fin(10.0),
+                w: non_neg(12.0),
+                h: non_neg(8.0),
+                radii: thing_contract::CornerRadii { tl: val_f64(1.0), tr: val_f64(2.0), br: val_f64(3.0), bl: val_f64(4.0) },
+                stroke_width: Some(non_neg(1.0)),
             }),
             thing_contract::PathOp::Arc(thing_contract::PathArc {
-                cx: 30.0,
-                cy: 30.0,
-                radius: 8.0,
-                start_rad: 0.0,
-                end_rad: 1.5,
-                stroke_width: 2.0,
+                cx: fin(30.0),
+                cy: fin(30.0),
+                radius: non_neg(8.0),
+                start_rad: fin(0.0),
+                end_rad: val_f64(1.5),
+                stroke_width: Some(val_f64(2.0)),
             }),
         ],
         None,
         Some(ok_fill.clone()),
+        None,
         None,
         None,
     );
@@ -2353,32 +2357,33 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         20.0,
         20.0,
         vec![thing_contract::PathOp::Arc(thing_contract::PathArc {
-            cx: 10.0,
-            cy: 10.0,
-            radius: 5.0,
-            start_rad: 0.0,
-            end_rad: 1.0,
-            stroke_width: 2.0,
+            cx: fin(10.0),
+            cy: fin(10.0),
+            radius: non_neg(5.0),
+            start_rad: fin(0.0),
+            end_rad: val_f64(1.0),
+            stroke_width: Some(val_f64(2.0)),
         })],
         None,
         Some(thing_contract::FillPaint::Gradient(thing_contract::Gradient {
             gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
-                start_x: 0.0,
-                start_y: 0.0,
-                end_x: 10.0,
-                end_y: 10.0,
+                start_x: fin(0.0),
+                start_y: fin(0.0),
+                end_x: fin(10.0),
+                end_y: fin(10.0),
             }),
             stops: vec![thing_contract::GradientStop {
-                offset: 0.0,
-                color: ColorRef::Rgba(Rgba { r: 1, g: 2, b: 3, a: 255 }),
+                offset: fin(0.0),
+                color: ColorVal::Rgba(rgba_u8(1, 2, 3, 255)),
             }],
         })),
         Some(thing_contract::StrokeStyle {
-            width: 1.0,
+            width: non_neg(1.0),
             cap: thing_contract::StrokeCap::Butt,
             join: thing_contract::StrokeJoin::Miter,
-            miter_limit: 4.0,
+            miter_limit: fin(4.0),
         }),
+        Some(stroke_paint),
         Some(sh.clone()),
     );
 
@@ -2388,28 +2393,37 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
         20.0,
         20.0,
         vec![thing_contract::PathOp::Line(thing_contract::PathLine {
-            x0: 0.0,
-            y0: 0.0,
-            w0: 2.0,
-            x1: 10.0,
-            y1: 0.0,
-            w1: 2.0,
+            x0: fin(0.0),
+            y0: fin(0.0),
+            w0: non_neg(2.0),
+            x1: fin(10.0),
+            y1: fin(0.0),
+            w1: non_neg(2.0),
             cap: thing_contract::StrokeCap::Round,
         })],
         None,
         Some(ok_fill.clone()),
         None,
         None,
+        None,
     );
 
-    // Invalid Path 5: NaN MoveTo coordinate
+    // Invalid Path 5: zero-radius PathArc (M6: radius > 0.0)
     let p_bad_op = path_node(
         "p-bad-op",
         20.0,
         20.0,
-        vec![thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: f64::NAN, y: 0.0 })],
+        vec![thing_contract::PathOp::Arc(thing_contract::PathArc {
+            cx: fin(0.0),
+            cy: fin(0.0),
+            radius: non_neg(0.0),
+            start_rad: fin(0.0),
+            end_rad: val_f64(1.0),
+            stroke_width: None,
+        })],
         None,
         Some(ok_fill),
+        None,
         None,
         None,
     );
@@ -2446,12 +2460,12 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
 fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
     let mut state = MemState::new();
     state.put_state(
-        &ProviderId::new(PROVIDER),
+        PROVIDER,
         "r1",
         &thing_testkit::state::Swarm { id: "alpha".into(), name: "Alpha".into(), load: 0.5 },
     );
     state.put_state(
-        &ProviderId::new(PROVIDER),
+        PROVIDER,
         "r2",
         &thing_testkit::state::Swarm { id: "beta".into(), name: "Beta".into(), load: 0.7 },
     );
@@ -2459,19 +2473,19 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
     let repeat = Node::Repeat(RepeatNode {
         common: common("rows"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
             key_prefix: "r".into(),
         }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("row-txt"),
-            content: TextSource::Bound(item_bind(path(&["Name"]))),
+            content: ValString::Bind(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: None,
             selectable: false,
-            axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::new("wght").unwrap(), value: 650.0 }],
+            axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::try_new("wght").unwrap(), value: fin(650.0) }],
             features: vec![],
             palette: Some(count(4)),
         })),
@@ -2485,7 +2499,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
         wrap: false,
         max_lines: None,
         selectable: false,
-        axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::new("wght").unwrap(), value: f64::NAN }],
+        axes: vec![thing_contract::FontAxis { tag: thing_contract::FontTag::try_new("wght").unwrap(), value: fin(200_000_000.0) }],
         features: vec![],
         palette: None,
     });
@@ -2498,7 +2512,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
         selectable: false,
         axes: vec![],
         features: vec![thing_contract::FontFeature {
-            tag: thing_contract::FontTag::new("liga").unwrap(),
+            tag: thing_contract::FontTag::try_new("liga").unwrap(),
             value: count(1),
             start: count(5),
             end: Some(count(1)),
@@ -2555,7 +2569,7 @@ fn repeat_text_overrides_and_had_invalid_outside_line_loop() {
 
 #[test]
 fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
-    let make_btn = |enabled: bool, active: Option<BoolSource>| {
+    let make_btn = |enabled: bool, active: Option<ValBool>| {
         Node::Button(ButtonNode {
             common: common("b"),
             content: vec![text("label", "Go")],
@@ -2570,12 +2584,12 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     let std_theme = Theme::std();
     let fill = std_theme.color("thing.control.fill").unwrap();
     let accent = std_theme.color("thing.control.accent").unwrap();
-    let expected_blend = Rgba {
-        r: ((u16::from(fill.r) * 78 + u16::from(accent.r) * 22 + 50) / 100) as u8,
-        g: ((u16::from(fill.g) * 78 + u16::from(accent.g) * 22 + 50) / 100) as u8,
-        b: ((u16::from(fill.b) * 78 + u16::from(accent.b) * 22 + 50) / 100) as u8,
-        a: fill.a.max(accent.a),
-    };
+    let expected_blend = rgba_u8(
+        ((u16::from(fill.r.get()) * 78 + u16::from(accent.r.get()) * 22 + 50) / 100) as u8,
+        ((u16::from(fill.g.get()) * 78 + u16::from(accent.g.get()) * 22 + 50) / 100) as u8,
+        ((u16::from(fill.b.get()) * 78 + u16::from(accent.b.get()) * 22 + 50) / 100) as u8,
+        fill.a.get().max(accent.a.get()),
+    );
 
     let active_std = rendered(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]));
     assert!(active_std.diagnostics.is_empty(), "{:?}", active_std.diagnostics);
@@ -2590,7 +2604,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
 
     // 2. Theme WITH "thing.control.active" uses that exact fill color + 1.5px accent border.
     let mut custom_theme = Theme::std();
-    let custom_active = Rgba { r: 12, g: 34, b: 56, a: 255 };
+    let custom_active = rgba_u8(12, 34, 56, 255);
     custom_theme.colors.insert("thing.control.active".into(), custom_active.clone());
     let custom_tree = bind(&mut MemState::new(), &surface_of(flat("root", plain(), vec![make_btn(true, Some(lit_bool(true)))]))).unwrap();
     let custom_frame = pixels(1.0);
@@ -2625,15 +2639,15 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     let mut port = MemState::new();
     let mut ids = SeqIds::new();
     let addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
-        key: RecordKey::new("flag"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.swarm.v1".into(),
+        key: "flag".into(),
     };
-    let active_bind = BoolSource::Bound(Bind {
+    let active_bind = ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
-            key: RecordKey::new("flag"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
+            key: "flag".into(),
         }),
         member: path(&["Active"]),
         format: None,
@@ -2644,7 +2658,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
         addr.clone(),
         thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Bool(false))]),
     );
-    core.show(dyn_doc.provider_id.clone(), RecordKey::new(dyn_doc.record_key()));
+    core.show(dyn_doc.provider_id.clone(), dyn_doc.record_key());
 
     let frame_off = core.frame(
         FrameInput { now: Timestamp(1), viewport: (400.0, 200.0), scale: 1.0, events: vec![] },
@@ -2718,10 +2732,10 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
 
     // 6. Repeat Item-bound ButtonNode.active renders one active and one inactive button.
     let mut rep_state = MemState::new();
-    let rep_schema = SchemaId::new("gamecult.thing.test.filter.v1");
+    let rep_schema = "gamecult.thing3.test.filter.v1".to_string();
     for (key, id, is_active) in [("f1", "a", true), ("f2", "b", false)] {
         rep_state.put_value(
-            Address { provider: ProviderId::new(PROVIDER), schema: rep_schema.clone(), key: RecordKey::new(key) },
+            Address { provider: PROVIDER.into(), schema: rep_schema.clone(), key: key.into() },
             thing_core::port::StateValue::Record(vec![
                 ("Id".into(), thing_core::port::StateValue::Text(id.into())),
                 ("Active".into(), thing_core::port::StateValue::Bool(is_active)),
@@ -2731,7 +2745,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     let rep_node = Node::Repeat(RepeatNode {
         common: common("filters"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(PROVIDER)),
+            provider: Some(PROVIDER.into()),
             schema: rep_schema,
             key_prefix: "f".into(),
         }),
@@ -2741,7 +2755,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             content: vec![text("lbl", "F")],
             on_activate: command("dismiss"),
             enabled: lit_bool(true),
-            active: Some(BoolSource::Bound(item_bind(path(&["Active"])))),
+            active: Some(ValBool::Bind(item_bind(path(&["Active"])))),
         })),
     });
     let rep_rendered = with_state(&mut rep_state, flat("root", plain(), vec![rep_node]), &pixels(1.0));
@@ -2760,11 +2774,11 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     assert_eq!((active_fills, inactive_fills), (1, 1));
 
     // 7. Absent & type-mismatched active binding renders inactive cleanly.
-    let missing_bind = BoolSource::Bound(Bind {
+    let missing_bind = ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
-            key: RecordKey::new("missing"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
+            key: "missing".into(),
         }),
         member: path(&["Active"]),
         format: None,
@@ -2782,17 +2796,17 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     let mut bad_type_state = MemState::new();
     bad_type_state.put_value(
         Address {
-            provider: ProviderId::new(PROVIDER),
-            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
-            key: RecordKey::new("wrong-type"),
+            provider: PROVIDER.into(),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
+            key: "wrong-type".into(),
         },
         thing_core::port::StateValue::Record(vec![("Active".into(), thing_core::port::StateValue::Text("yes".into()))]),
     );
-    let wrong_type_bind = BoolSource::Bound(Bind {
+    let wrong_type_bind = ValBool::Bind(Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(PROVIDER)),
-            schema: SchemaId::new("gamecult.thing.test.swarm.v1"),
-            key: RecordKey::new("wrong-type"),
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
+            key: "wrong-type".into(),
         }),
         member: path(&["Active"]),
         format: None,
@@ -2809,7 +2823,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
 
     // 8. Transparent accent (accent.a == 0) produces zero RGB bleed into base fill.
     let mut transparent_theme = Theme::std();
-    let transparent_accent = Rgba { r: 255, g: 0, b: 255, a: 0 };
+    let transparent_accent = rgba_u8(255, 0, 255, 0);
     transparent_theme.colors.insert("thing.control.accent".into(), transparent_accent.clone());
     let transparent_rendered = render(&custom_tree, &custom_laid, &input(&custom_frame, &scroll, &transparent_theme), &mut *measure(&custom_frame));
     assert!(transparent_rendered.diagnostics.is_empty());

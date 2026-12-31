@@ -27,8 +27,10 @@ pub enum InputEvent {
     /// cell by, so a hit and a drawn cell agree.
     PointerDown { at: (f32, f32), button: PointerButton, modifiers: Modifiers },
     /// Sent with or without a button held.
-    PointerMove { at: (f32, f32), modifiers: Modifiers },
+    PointerMove { at: (f32, f32), buttons: u32, modifiers: Modifiers },
     PointerUp { at: (f32, f32), button: PointerButton, modifiers: Modifiers },
+    /// Pointer left the surface bounds.
+    CursorLeft,
     /// The platform took the pointer (DOM pointercancel; the web host uses setPointerCapture so
     /// an up outside the canvas still arrives): a pending press is dropped and no up follows.
     PointerCancel,

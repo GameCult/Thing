@@ -12,18 +12,26 @@ use crate::layout::{FontAxis as LayoutFontAxis, FontFeature as LayoutFontFeature
 use crate::port::{Address, Entry, Interest, Lookup, Record, StatePort, StateValue};
 use crate::resolve::{Limits, grow};
 
-/// What a surface's values are re-evaluated by: one site, or one outermost Repeat (`None`).
-pub(super) type Unit = (NodeId, Option<Field>);
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum UnitKey {
+    Field(Field),
+    Repeat,
+    Reactive(Want, Bind),
+}
 
-/// What one unit bound: its values, its instance lists, its Repeat faults, the ids and node count
-/// its instances take, and the interests it read.
+/// What a surface's values are re-evaluated by: one site, one reactive style/paint/path bind, or one outermost Repeat.
+pub(super) type Unit = (String, UnitKey);
+
+/// What one unit bound: its values, reactive style/paint/path values, its instance lists, its Repeat faults,
+/// the ids and node count its instances take, and the interests it read.
 #[derive(Default)]
 pub(super) struct Part {
-    pub values: Vec<((NodeId, Field), Bound)>,
-    pub instances: Vec<(NodeId, Vec<Instance>)>,
-    pub errors: Vec<(NodeId, BindError)>,
-    pub text_overrides: Vec<(NodeId, TextOverrides)>,
-    pub ids: Vec<NodeId>,
+    pub values: Vec<((String, Field), Bound)>,
+    pub reactive: Vec<((String, Want, Bind), Bound)>,
+    pub instances: Vec<(String, Vec<Instance>)>,
+    pub errors: Vec<(String, BindError)>,
+    pub text_overrides: Vec<(String, TextOverrides)>,
+    pub ids: Vec<String>,
     pub nodes: usize,
     pub interests: HashSet<Interest>,
 }
@@ -38,18 +46,20 @@ pub(super) fn fault(code: Code, detail: impl Into<String>) -> BindError {
     BindError { code, detail: detail.into() }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Want {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Want {
     Text,
     Number,
     Bool,
     Series,
+    Color,
 }
 
 enum Site<'n> {
-    Bool(&'n BoolSource),
-    Text(&'n TextSource),
-    Number(&'n NumberSource),
+    Bool(&'n ValBool),
+    Text(&'n ValString),
+    Number(&'n ValFiniteF64),
+    Opacity(&'n ValOpacity),
     Bind(&'n Bind, Want),
     Options(&'n OptionList),
     Asset(&'n ImageNode),
@@ -74,6 +84,68 @@ fn number_of(value: &StateValue) -> Option<f64> {
         StateValue::Float(n) => Some(*n),
         _ => None,
     }
+}
+
+fn parse_hex_color(s: &str) -> Option<Rgba> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'#') {
+        return None;
+    }
+    let hex = &bytes[1..];
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&s[1 + i * 2..1 + i * 2 + 2], 16).ok();
+    let r = byte(0)?;
+    let g = byte(1)?;
+    let b = byte(2)?;
+    let a = if hex.len() == 8 { byte(3)? } else { 255 };
+    Some(Rgba {
+        r: Channel::try_new(r).ok()?,
+        g: Channel::try_new(g).ok()?,
+        b: Channel::try_new(b).ok()?,
+        a: Channel::try_new(a).ok()?,
+    })
+}
+
+fn parse_channel(value: &StateValue) -> Option<Channel> {
+    let StateValue::Int(n) = value else { return None };
+    let byte = u8::try_from(*n).ok()?;
+    Channel::try_new(byte).ok()
+}
+
+fn parse_rgba_list(items: &[StateValue]) -> Option<Rgba> {
+    let [r, g, b, a] = items else { return None };
+    Some(Rgba {
+        r: parse_channel(r)?,
+        g: parse_channel(g)?,
+        b: parse_channel(b)?,
+        a: parse_channel(a)?,
+    })
+}
+
+fn parse_rgba_record(members: &[(String, StateValue)]) -> Option<Rgba> {
+    if members.len() != 4 {
+        return None;
+    }
+    let mut r = None;
+    let mut g = None;
+    let mut b = None;
+    let mut a = None;
+    for (name, val) in members {
+        let ch = parse_channel(val)?;
+        match name.as_str() {
+            "r" if r.is_none() => r = Some(ch),
+            "g" if g.is_none() => g = Some(ch),
+            "b" if b.is_none() => b = Some(ch),
+            "a" if a.is_none() => a = Some(ch),
+            _ => return None,
+        }
+    }
+    Some(Rgba { r: r?, g: g?, b: b?, a: a? })
 }
 
 /// Walk `path` from `value`. `Ok(None)` is a Nil reached, which is absence.
@@ -123,6 +195,18 @@ fn terminal(value: &StateValue, want: Want, format: Option<&Format>) -> Result<B
             },
             _ => mismatch("a series site"),
         },
+        Want::Color => match value {
+            StateValue::Text(s) => parse_hex_color(s)
+                .map(Bound::Color)
+                .ok_or_else(|| fault(Code::BindTypeMismatch, "a color site requires #RRGGBB or #RRGGBBAA hex")),
+            StateValue::List(items) => parse_rgba_list(items)
+                .map(Bound::Color)
+                .ok_or_else(|| fault(Code::BindTypeMismatch, "a color site requires 4 byte channels [r, g, b, a]")),
+            StateValue::Record(members) => parse_rgba_record(members)
+                .map(Bound::Color)
+                .ok_or_else(|| fault(Code::BindTypeMismatch, "a color site requires 4 byte channels {r, g, b, a}")),
+            _ => mismatch("a color site"),
+        },
         Want::Text => {
             let text = match (value, format) {
                 (StateValue::Text(text), None) => Ok(text.clone()),
@@ -158,8 +242,12 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
     let mut found = Vec::new();
     let Some(common) = common(node) else { return found };
     found.push((Field::Visible, Site::Bool(&common.visible)));
+    found.push((Field::Opacity, Site::Opacity(&common.opacity)));
     if let Some(label) = &common.a11y_label {
         found.push((Field::A11yLabel, Site::Text(label)));
+    }
+    if let Some(tip) = &common.tooltip {
+        found.push((Field::Tooltip, Site::Text(tip)));
     }
     match node {
         Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
@@ -187,6 +275,145 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
         _ => {}
     }
     found
+}
+
+fn push_val_f64_bind<'n>(v: &'n ValFiniteF64, out: &mut Vec<(Want, &'n Bind)>) {
+    if let ValFiniteF64::Bind(b) = v {
+        out.push((Want::Number, b));
+    }
+}
+
+fn push_dim_bind<'n>(d: &'n DimensionVal, out: &mut Vec<(Want, &'n Bind)>) {
+    match d {
+        DimensionVal::Px(p) => push_val_f64_bind(&p.value, out),
+        DimensionVal::Percent(p) => push_val_f64_bind(&p.value, out),
+        DimensionVal::Fr(f) => push_val_f64_bind(&f.value, out),
+        DimensionVal::Auto | DimensionVal::Content => {}
+    }
+}
+
+fn push_color_bind<'n>(c: &'n ColorVal, out: &mut Vec<(Want, &'n Bind)>) {
+    if let ColorVal::Bind(b) = c {
+        out.push((Want::Color, b));
+    }
+}
+
+fn push_fill_bind<'n>(fill: &'n FillPaint, out: &mut Vec<(Want, &'n Bind)>) {
+    match fill {
+        FillPaint::Solid(s) => push_color_bind(&s.color, out),
+        FillPaint::Gradient(g) => {
+            for stop in &g.stops {
+                push_color_bind(&stop.color, out);
+            }
+        }
+    }
+}
+
+fn push_radii_bind<'n>(r: &'n CornerRadii, out: &mut Vec<(Want, &'n Bind)>) {
+    push_val_f64_bind(&r.tl, out);
+    push_val_f64_bind(&r.tr, out);
+    push_val_f64_bind(&r.br, out);
+    push_val_f64_bind(&r.bl, out);
+}
+
+fn push_shadow_bind<'n>(s: &'n DropShadow, out: &mut Vec<(Want, &'n Bind)>) {
+    push_val_f64_bind(&s.offset_x, out);
+    push_val_f64_bind(&s.offset_y, out);
+    push_val_f64_bind(&s.blur_px, out);
+    push_color_bind(&s.color, out);
+}
+
+/// Every reactive `Bind` in style/paint/dimension/path positions on `node`, deduplicated per `(Want, Bind)`.
+fn reactive_binds(node: &Node) -> Vec<(Want, &Bind)> {
+    let mut raw = Vec::new();
+    match node {
+        Node::Box(b) => {
+            push_dim_bind(&b.style.gap.width, &mut raw);
+            push_dim_bind(&b.style.gap.height, &mut raw);
+            push_dim_bind(&b.style.padding.top, &mut raw);
+            push_dim_bind(&b.style.padding.right, &mut raw);
+            push_dim_bind(&b.style.padding.bottom, &mut raw);
+            push_dim_bind(&b.style.padding.left, &mut raw);
+            push_dim_bind(&b.style.margin.top, &mut raw);
+            push_dim_bind(&b.style.margin.right, &mut raw);
+            push_dim_bind(&b.style.margin.bottom, &mut raw);
+            push_dim_bind(&b.style.margin.left, &mut raw);
+            push_dim_bind(&b.style.size.width, &mut raw);
+            push_dim_bind(&b.style.size.height, &mut raw);
+            push_dim_bind(&b.style.min_size.width, &mut raw);
+            push_dim_bind(&b.style.min_size.height, &mut raw);
+            push_dim_bind(&b.style.max_size.width, &mut raw);
+            push_dim_bind(&b.style.max_size.height, &mut raw);
+            if let Some(d) = &b.style.inset.top {
+                push_dim_bind(d, &mut raw);
+            }
+            if let Some(d) = &b.style.inset.right {
+                push_dim_bind(d, &mut raw);
+            }
+            if let Some(d) = &b.style.inset.bottom {
+                push_dim_bind(d, &mut raw);
+            }
+            if let Some(d) = &b.style.inset.left {
+                push_dim_bind(d, &mut raw);
+            }
+            push_dim_bind(&b.style.basis, &mut raw);
+            for d in &b.style.grid_columns {
+                push_dim_bind(d, &mut raw);
+            }
+            for d in &b.style.grid_rows {
+                push_dim_bind(d, &mut raw);
+            }
+            push_dim_bind(&b.style.grid_auto_rows, &mut raw);
+            push_dim_bind(&b.style.grid_auto_fill_min, &mut raw);
+
+            if let Some(bg) = &b.paint.background {
+                push_fill_bind(bg, &mut raw);
+            }
+            if let Some(border) = &b.paint.border {
+                push_fill_bind(&border.fill, &mut raw);
+                push_val_f64_bind(&border.width, &mut raw);
+            }
+            push_radii_bind(&b.paint.radii, &mut raw);
+            if let Some(shadow) = &b.paint.shadow {
+                push_shadow_bind(shadow, &mut raw);
+            }
+        }
+        Node::Plot(p) => {
+            if let Some(w) = &p.width {
+                push_dim_bind(w, &mut raw);
+            }
+            if let Some(h) = &p.height {
+                push_dim_bind(h, &mut raw);
+            }
+        }
+        Node::Path(p) => {
+            for op in &p.ops {
+                match op {
+                    PathOp::RoundedRect(rr) => push_radii_bind(&rr.radii, &mut raw),
+                    PathOp::Arc(a) => {
+                        push_val_f64_bind(&a.end_rad, &mut raw);
+                        if let Some(sw) = &a.stroke_width {
+                            push_val_f64_bind(sw, &mut raw);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(fill) = &p.fill {
+                push_fill_bind(fill, &mut raw);
+            }
+            if let Some(sp) = &p.stroke_paint {
+                push_fill_bind(sp, &mut raw);
+            }
+            if let Some(shadow) = &p.shadow {
+                push_shadow_bind(shadow, &mut raw);
+            }
+        }
+        _ => {}
+    }
+    let mut seen = HashSet::new();
+    raw.retain(|&(want, bind)| seen.insert((want, bind)));
+    raw
 }
 
 pub(crate) fn common(node: &Node) -> Option<&NodeCommon> {
@@ -221,10 +448,10 @@ pub(super) fn children(node: &Node) -> &[Node] {
 
 pub(super) struct Walker<'a> {
     pub(super) port: &'a dyn StatePort,
-    pub(super) provider: &'a ProviderId,
+    pub(super) provider: &'a str,
     pub(super) limits: &'a Limits,
     /// Every id of the bound tree outside the units being walked, and the ones walked so far.
-    pub(super) taken: HashSet<NodeId>,
+    pub(super) taken: HashSet<String>,
     /// Instance nodes still allowed.
     pub(super) budget: usize,
     only: Option<&'a HashSet<Unit>>,
@@ -235,9 +462,9 @@ pub(super) struct Walker<'a> {
 impl<'a> Walker<'a> {
     pub(super) fn new(
         port: &'a dyn StatePort,
-        provider: &'a ProviderId,
+        provider: &'a str,
         limits: &'a Limits,
-        taken: HashSet<NodeId>,
+        taken: HashSet<String>,
         budget: usize,
         only: Option<&'a HashSet<Unit>>,
     ) -> Self {
@@ -263,7 +490,7 @@ impl<'a> Walker<'a> {
         grow(|| {
             let Some(id) = common(node).map(|common| common.id.clone()) else { return };
             for (field, site) in sites(node) {
-                let unit = (id.clone(), Some(field));
+                let unit = (id.clone(), UnitKey::Field(field));
                 if self.selects(&unit) {
                     let value = self.eval(site, None);
                     self.part.values.push(((id.clone(), field), value));
@@ -275,8 +502,16 @@ impl<'a> Walker<'a> {
                     self.end(unit);
                 }
             }
+            for (want, bind) in reactive_binds(node) {
+                let unit = (id.clone(), UnitKey::Reactive(want, bind.clone()));
+                if self.selects(&unit) {
+                    let value = self.bind(bind, want, None);
+                    self.part.reactive.push(((id.clone(), want, bind.clone()), value));
+                    self.end(unit);
+                }
+            }
             if let Node::Repeat(repeat) = node {
-                let unit = (id, None);
+                let unit = (id, UnitKey::Repeat);
                 if self.selects(&unit) {
                     self.repeat(repeat, None);
                     self.end(unit);
@@ -295,6 +530,10 @@ impl<'a> Walker<'a> {
                 let value = self.eval(site, Some(item));
                 self.part.values.push(((id.clone(), field), value));
             }
+            for (want, bind) in reactive_binds(node) {
+                let value = self.bind(bind, want, Some(item));
+                self.part.reactive.push(((id.clone(), want, bind.clone()), value));
+            }
             if let Node::Text(text_node) = node {
                 self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));
             }
@@ -309,15 +548,18 @@ impl<'a> Walker<'a> {
     fn eval(&mut self, site: Site<'_>, item: Option<&Item>) -> Bound {
         let unresolved = || Bound::Error(fault(Code::BindTypeMismatch, "a parameter that resolve left in the tree"));
         match site {
-            Site::Bool(BoolSource::Literal(literal)) => Bound::Bool(literal.value),
-            Site::Bool(BoolSource::Bound(bind)) => self.bind(bind, Want::Bool, item),
-            Site::Text(TextSource::Literal(literal)) => Bound::Text(literal.value.clone()),
-            Site::Text(TextSource::Bound(bind)) => self.bind(bind, Want::Text, item),
-            Site::Number(NumberSource::Literal(literal)) => Bound::Number(literal.value),
-            Site::Number(NumberSource::Bound(bind)) => self.bind(bind, Want::Number, item),
-            Site::Bool(BoolSource::Param(_)) | Site::Text(TextSource::Param(_)) | Site::Number(NumberSource::Param(_)) => {
-                unresolved()
-            }
+            Site::Bool(ValBool::Const(literal)) => Bound::Bool(literal.value),
+            Site::Bool(ValBool::Bind(bind)) => self.bind(bind, Want::Bool, item),
+            Site::Text(ValString::Const(literal)) => Bound::Text(literal.value.clone()),
+            Site::Text(ValString::Bind(bind)) => self.bind(bind, Want::Text, item),
+            Site::Number(ValFiniteF64::Const(literal)) => Bound::Number(literal.value.get()),
+            Site::Number(ValFiniteF64::Bind(bind)) => self.bind(bind, Want::Number, item),
+            Site::Opacity(ValOpacity::Const(literal)) => Bound::Number(literal.value.get()),
+            Site::Opacity(ValOpacity::Bind(bind)) => self.bind(bind, Want::Number, item),
+            Site::Bool(ValBool::Param(_))
+            | Site::Text(ValString::Param(_))
+            | Site::Number(ValFiniteF64::Param(_))
+            | Site::Opacity(ValOpacity::Param(_)) => unresolved(),
             Site::Bind(bind, want) => self.bind(bind, want, item),
             Site::Options(OptionList::Literal(literal)) => Bound::Options(literal.options.clone()),
             Site::Options(OptionList::Bound(bound)) => self.options(bound, item),
@@ -340,7 +582,7 @@ impl<'a> Walker<'a> {
                 None => then(Err(fault(Code::BindTypeMismatch, "an Item source outside a Repeat"))),
             },
             StateSource::Record(reference) => {
-                let provider = reference.provider.clone().unwrap_or_else(|| self.provider.clone());
+                let provider = reference.provider.clone().unwrap_or_else(|| self.provider.to_string());
                 let address = Address { provider, schema: reference.schema.clone(), key: reference.key.clone() };
                 self.part.interests.insert(Interest::Record(address.clone()));
                 match self.port.read(&address) {
@@ -349,7 +591,7 @@ impl<'a> Walker<'a> {
                     }
                     Lookup::Present(_) => then(Err(fault(
                         Code::BindSchemaMismatch,
-                        format!("the record is not held under {}", reference.schema.as_str()),
+                        format!("the record is not held under {}", reference.schema),
                     ))),
                     Lookup::Absent => then(Ok(None)),
                     Lookup::Refused(refusal) => then(Err(fault(Code::DecodeRefused, refusal.detail))),
@@ -372,13 +614,13 @@ impl<'a> Walker<'a> {
 
     /// The catalog entry an Image names: the catalog record is one more interest of the Image.
     fn asset(&mut self, image: &ImageNode) -> Bound {
-        let Ok(catalog) = Segment::new(image.catalog.as_str()) else {
+        let Ok(catalog) = Segment::try_new(image.catalog.as_str()) else {
             return Bound::Error(fault(Code::AssetMissing, "catalog id is not one segment"));
         };
         let address = Address {
-            provider: self.provider.clone(),
-            schema: SchemaId::new(AssetCatalog::SCHEMA_NAME),
-            key: RecordKey::new(asset_catalog_key(self.provider, &catalog)),
+            provider: self.provider.to_string(),
+            schema: AssetCatalog::SCHEMA_NAME.into(),
+            key: asset_catalog_key(self.provider, &catalog),
         };
         self.part.interests.insert(Interest::Record(address.clone()));
         match self.port.read(&address) {
@@ -422,13 +664,15 @@ fn convert_text_overrides(node: &TextNode) -> TextOverrides {
     let mut features = Vec::with_capacity(node.features.len());
     let mut had_invalid = false;
     for axis in &node.axes {
-        let v = axis.value as f32;
+        let raw = axis.value.get();
+        let v = raw as f32;
         let v = if v == 0.0 { 0.0 } else { v };
         let scaled = (v as f64 * 16.0).round();
-        if !axis.value.is_finite() || !v.is_finite() || scaled < (i32::MIN as f64) || scaled > (i32::MAX as f64) {
+        if !raw.is_finite() || !v.is_finite() || scaled < (i32::MIN as f64) || scaled > (i32::MAX as f64) {
             had_invalid = true;
         } else {
-            axes.push(LayoutFontAxis { tag: LayoutFontTag(axis.tag.to_bytes()), value: v });
+            let tag: [u8; 4] = axis.tag.as_bytes().try_into().expect("FontTag is 4 bytes");
+            axes.push(LayoutFontAxis { tag: LayoutFontTag(tag), value: v });
         }
     }
     for feat in &node.features {
@@ -437,8 +681,9 @@ fn convert_text_overrides(node: &TextNode) -> TextOverrides {
         if start > end {
             had_invalid = true;
         } else {
+            let tag: [u8; 4] = feat.tag.as_bytes().try_into().expect("FontTag is 4 bytes");
             features.push(LayoutFontFeature {
-                tag: LayoutFontTag(feat.tag.to_bytes()),
+                tag: LayoutFontTag(tag),
                 value: feat.value.get() as u32,
                 start,
                 end,

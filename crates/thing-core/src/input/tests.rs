@@ -41,13 +41,13 @@ impl Port {
         Self::default()
     }
 
-    fn put(&mut self, provider: &ProviderId, document: &SurfaceDocument) {
-        let address = Address { provider: provider.clone(), schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME), key: RecordKey::new(document.record_key()) };
+    fn put(&mut self, provider: &str, document: &SurfaceDocument) {
+        let address = Address { provider: provider.into(), schema: SurfaceDocument::SCHEMA_NAME.into(), key: document.record_key() };
         self.records.insert(address.clone(), Entry { address, record: Record::Surface(document.clone()) });
     }
 
-    fn put_item(&mut self, provider: &ProviderId, id: &str, title: &str) {
-        let address = Address { provider: provider.clone(), schema: SchemaId::new("gamecult.thing.test.item.v1"), key: RecordKey::new(id) };
+    fn put_item(&mut self, provider: &str, id: &str, title: &str) {
+        let address = Address { provider: provider.into(), schema: "gamecult.thing3.test.item.v1".into(), key: id.into() };
         let value = StateValue::Record(vec![("Id".into(), StateValue::Text(id.into())), ("Title".into(), StateValue::Text(title.into()))]);
         let record = Record::State { schema: address.schema.clone(), value };
         self.records.insert(address.clone(), Entry { address, record });
@@ -115,15 +115,15 @@ const MODES: [f32; 2] = [1.0, 1.5];
 
 const VIEWPORT: (f32, f32) = (400.0, 320.0);
 
-fn row_id(item: &str, node: &str) -> NodeId {
-    NodeId::new(format!("{}{node}", Instance::scope_prefix("rows", item, false)))
+fn row_id(item: &str, node: &str) -> String {
+    format!("{}{node}", Instance::scope_prefix("rows", item, false))
 }
 
 fn feed() -> Port {
     let mut state = Port::new();
     for n in 0..20 {
         let id = format!("item-{n:04}");
-        state.put_item(&ProviderId::new(FEED), &id, &id);
+        state.put_item(FEED, &id, &id);
     }
     state
 }
@@ -252,7 +252,7 @@ fn up(at: (f32, f32)) -> InputEvent {
 }
 
 fn mv(at: (f32, f32)) -> InputEvent {
-    InputEvent::PointerMove { at, modifiers: mods() }
+    InputEvent::PointerMove { at, buttons: 0, modifiers: mods() }
 }
 
 fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit) -> InputEvent {
@@ -268,7 +268,7 @@ fn commands_of(invocations: &[CommandInvocation]) -> Vec<&str> {
     invocations.iter().map(|invocation| invocation.command.as_str()).collect()
 }
 
-fn index_of(rig: &Rig) -> std::collections::HashMap<&NodeId, &Node> {
+fn index_of(rig: &Rig) -> std::collections::HashMap<&String, &Node> {
     rig.tree.index()
 }
 
@@ -279,13 +279,13 @@ fn device_k(rig: &Rig) -> f32 {
 
 /// The node, or the modal whose scrim it is, that a point reaches.
 fn hit_node(rig: &Rig, at: (f32, f32)) -> Option<String> {
-    match reach(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))? {
+    match reach(&rig.rendered, &rig.laid, &rig.tree, &index_of(rig), None, at, device_k(rig))? {
         Reach::Node(i) | Reach::Scrim(i) => Some(rig.laid.nodes[i].id.as_str().to_string()),
     }
 }
 
 fn rig_target(rig: &Rig, at: (f32, f32)) -> Option<Target> {
-    target(&rig.rendered, &rig.laid, &index_of(rig), None, at, device_k(rig))
+    target(&rig.rendered, &rig.laid, &rig.tree, &index_of(rig), None, at, device_k(rig))
 }
 
 // ----- hit-testing agrees with the laid geometry -----
@@ -356,7 +356,7 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                     assert!(
                         is_transparent_overlay
                             || super::hit::in_ignored_subtree(&rig.laid, &index, i)
-                            || !super::hit::node_claims_surface(laid_node, node, device_k(&rig)),
+                            || !super::hit::node_claims_surface(&rig.tree, laid_node, node, device_k(&rig)),
                         "{mode:?} {}: claimed node {} was not hit at {at:?}",
                         document.label.as_str(),
                         placed.id.as_str()
@@ -392,7 +392,7 @@ fn seam_surface() -> SurfaceDocument {
         let mut row = column(id, None, Overflow::Visible, widths.iter().enumerate().map(|(i, w)| painted(&format!("{id}-{i}"), *w, h)).collect());
         if let Node::Box(b) = &mut row {
             b.style.direction = Direction::Row;
-            b.style.size = size2(Dimension::Percent(Scalar { value: 100.0 }), px(h));
+            b.style.size = size2(pct(100.0), px(h));
             b.style.justify_content = ContentAlign::Start;
         }
         row
@@ -672,7 +672,7 @@ fn a_toggle_flips_its_draft_and_fires_on_change_once_per_press() {
         // A second press is a change to a control with an invocation waiting: it is refused and says so, it
         // fires nothing more, and it leaves the draft that was sent (a busy control holds no unsent value).
         let said = rig.click(flag);
-        assert_eq!(said.iter().map(|d| (d.code, d.node.as_ref().map(NodeId::as_str))).collect::<Vec<_>>(), vec![(Code::ActivationBlocked, Some("flag"))], "{mode:?}");
+        assert_eq!(said.iter().map(|d| (d.code, d.node.as_deref())).collect::<Vec<_>>(), vec![(Code::ActivationBlocked, Some("flag"))], "{mode:?}");
         assert_eq!(rig.minted(), vec![], "{mode:?}");
         assert_eq!(rig.draft("flag"), Some(InputValue::Bool(BoolValue { value: true })), "{mode:?}");
     }
@@ -684,7 +684,7 @@ fn a_slider_drag_writes_snapped_drafts_and_commits_once_wherever_it_is_released(
         let mut rig = Rig::new(Port::new(), &controls_surface(), mode);
         let track = rig.rect("level");
         let along = |fraction: f32| (track.x + fraction * track.w, track.y + 0.5);
-        let value = |v: f64| Some(InputValue::Number(NumberValue { value: v }));
+        let value = |v: f64| Some(InputValue::Number(NumberValue { value: fin(v) }));
         rig.send(down(along(0.34)));
         assert_eq!(rig.draft("level"), value(30.0), "{mode:?}: 34 snaps to the step from min");
         rig.send(mv(along(0.76)));
@@ -702,7 +702,7 @@ fn a_slider_drag_writes_snapped_drafts_and_commits_once_wherever_it_is_released(
         rig.send(up((track.x - 900.0, track.y - 900.0)));
         let minted = rig.minted();
         assert_eq!(commands_of(&minted), ["set"], "{mode:?}");
-        assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: 100.0 }), "{mode:?}");
+        assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: fin(100.0) }), "{mode:?}");
         // Moving after the up changes nothing.
         rig.send(mv(along(0.1)));
         assert_eq!(rig.draft("level"), value(100.0), "{mode:?}");
@@ -739,8 +739,8 @@ fn a_press_on_a_text_input_focuses_and_writes_edit_caret_without_minting() {
         let mut rig = Rig::new(Port::new(), &fields_surface(), mode);
         assert_eq!(rig.click(inside(rig.rect("field"))), vec![], "{mode:?} field");
         assert!(rig.input.session().is_none(), "{mode:?}");
-        assert_eq!(rig.input.focus().node().map(NodeId::as_str), Some("field"), "{mode:?}");
-        let edit = rig.drafts.edit(&rig.surface, &NodeId::new("field")).expect("edit row");
+        assert_eq!(rig.input.focus().node().map(String::as_str), Some("field"), "{mode:?}");
+        let edit = rig.drafts.edit(&rig.surface, "field").expect("edit row");
         assert_eq!((edit.anchor, edit.focus, edit.compose.as_ref()), (0, 0, None), "{mode:?}");
         assert_eq!((rig.minted(), rig.drafts.is_empty()), (vec![], true), "{mode:?}");
     }
@@ -756,7 +756,7 @@ fn a_click_while_a_command_waits_for_confirmation_is_a_refusal_the_event_returns
         assert!(rig.commands.confirming().is_some() && rig.minted().is_empty(), "{mode:?}");
         let said = rig.click(inside(rig.rect("b")));
         assert_eq!(said.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationBlocked], "{mode:?}");
-        assert_eq!(said[0].node.as_ref().map(NodeId::as_str), Some("b"));
+        assert_eq!(said[0].node.as_deref(), Some("b"));
     }
 }
 
@@ -764,12 +764,12 @@ fn a_click_while_a_command_waits_for_confirmation_is_a_refusal_the_event_returns
 
 fn result_change(sent: &CommandInvocation, clear: bool) -> Change {
     let result = CommandResult::completed(sent, seq(1), None, clear, None);
-    let address = Address { provider: ProviderId::new(PROVIDER), schema: SchemaId::new(CommandResult::SCHEMA_NAME), key: RecordKey::new(result.record_key()) };
+    let address = Address { provider: PROVIDER.into(), schema: CommandResult::SCHEMA_NAME.into(), key: result.record_key() };
     Change::Upsert(Entry { address, record: Record::Result(result) })
 }
 
 fn refusals(said: &[Diagnostic]) -> Vec<(Code, Option<&str>)> {
-    said.iter().map(|d| (d.code, d.node.as_ref().map(NodeId::as_str))).collect()
+    said.iter().map(|d| (d.code, d.node.as_deref())).collect()
 }
 
 #[test]
@@ -778,7 +778,7 @@ fn a_slider_that_waits_for_its_result_takes_no_press_or_drag_and_a_completion_le
         let mut rig = Rig::new(Port::new(), &controls_surface(), mode);
         let track = rig.rect("level");
         let along = |fraction: f32| (track.x + fraction * track.w, track.y + 0.5);
-        let value = |v: f64| Some(InputValue::Number(NumberValue { value: v }));
+        let value = |v: f64| Some(InputValue::Number(NumberValue { value: fin(v) }));
         rig.send(down(along(0.3)));
         rig.send(up(along(0.3)));
         let sent = rig.minted().remove(0);
@@ -848,7 +848,7 @@ fn a_slider_snaps_from_its_own_minimum_and_follows_its_own_track() {
         let track = rig.rect("level");
         assert!(track.x > 0.0, "{mode:?}: the track does not start at the root's edge");
         let along = |fraction: f32| (track.x + fraction * track.w, track.y + 0.5);
-        let value = |v: f64| Some(InputValue::Number(NumberValue { value: v }));
+        let value = |v: f64| Some(InputValue::Number(NumberValue { value: fin(v) }));
         rig.send(down(along(0.0)));
         assert_eq!(rig.draft("level"), value(20.0), "{mode:?}: the track's left edge is the minimum");
         rig.send(mv(along(0.47)));
@@ -866,7 +866,7 @@ fn a_track_that_shrinks_to_nothing_mid_drag_leaves_the_draft_as_it_was() {
     for mode in MODES {
         let mut rig = Rig::new(Port::new(), &controls_surface(), mode);
         let track = rig.rect("level");
-        let value = |v: f64| Some(InputValue::Number(NumberValue { value: v }));
+        let value = |v: f64| Some(InputValue::Number(NumberValue { value: fin(v) }));
         rig.send(down((track.x + 0.5 * track.w, track.y + 0.5)));
         assert_eq!(rig.draft("level"), value(50.0), "{mode:?}");
         // The surface shrinks under the pointer: the slider's rect is now zero wide.
@@ -881,24 +881,25 @@ fn a_track_that_shrinks_to_nothing_mid_drag_leaves_the_draft_as_it_was() {
         rig.send(up((track.x, track.y)));
         let minted = rig.minted();
         assert_eq!(minted.len(), 1, "{mode:?}");
-        assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: 50.0 }), "{mode:?}");
+        assert_eq!(minted[0].captured[0].value, InputValue::Number(NumberValue { value: fin(50.0) }), "{mode:?}");
     }
 }
 
 #[test]
 fn a_slider_with_no_range_or_a_step_of_zero_is_handled_by_what_it_declares() {
     for mode in MODES {
-        for (min, max) in [(5.0, 5.0), (0.0, f64::INFINITY), (9.0, 3.0)] {
+        for (min, max) in [(5.0, 5.0), (9.0, 3.0)] {
             let mut rig = Rig::new(Port::new(), &lone_slider(min, max, 1.0), mode);
             let at = inside(rig.rect("level"));
             rig.click(at);
             assert_eq!((rig.draft("level"), rig.minted()), (None, vec![]), "{mode:?} {min}..{max}");
         }
+        assert!(FiniteF64::try_new(f64::INFINITY).is_err());
         // No step: the raw position, unsnapped.
         let mut rig = Rig::new(Port::new(), &lone_slider(0.0, 100.0, 0.0), mode);
         let track = rig.rect("level");
         rig.send(down((track.x + 0.25 * track.w, track.y + 0.5)));
-        assert_eq!(rig.draft("level"), Some(InputValue::Number(NumberValue { value: 25.0 })), "{mode:?}");
+        assert_eq!(rig.draft("level"), Some(InputValue::Number(NumberValue { value: fin(25.0) })), "{mode:?}");
     }
 }
 
@@ -1025,11 +1026,11 @@ fn focus_order_follows_laid_order_respects_modal_floor_and_includes_empty_scroll
 fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
     let mut b_disabled = button("b", "go", 160.0, 48.0);
     if let Node::Button(btn) = &mut b_disabled {
-        btn.enabled = BoolSource::Bound(Bind {
+        btn.enabled = ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new("flag"),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: "flag".into(),
             }),
             member: path(&["Enabled"]),
             format: None,
@@ -1041,9 +1042,9 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
     );
     let mut port = Port::new();
     let flag_addr = Address {
-        provider: ProviderId::new(PROVIDER),
-        schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-        key: RecordKey::new("flag"),
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "flag".into(),
     };
     let put_enabled = |port: &mut Port, enabled: bool| {
         let value = StateValue::Record(vec![("Enabled".into(), StateValue::Bool(enabled))]);
@@ -1099,11 +1100,11 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
     // Disabled first button ("a") wrapping backward on Shift+Tab lands on last ("c").
     let mut a_disabled = button("a", "go", 160.0, 48.0);
     if let Node::Button(btn) = &mut a_disabled {
-        btn.enabled = BoolSource::Bound(Bind {
+        btn.enabled = ValBool::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(PROVIDER)),
-                schema: SchemaId::new("gamecult.thing.test.flag.v1"),
-                key: RecordKey::new("flag"),
+                provider: Some(PROVIDER.into()),
+                schema: "gamecult.thing3.test.flag.v1".into(),
+                key: "flag".into(),
             }),
             member: path(&["Enabled"]),
             format: None,
@@ -1130,7 +1131,7 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
 
 #[test]
 fn slider_press_ignores_zero_width_track_and_nan_x() {
-    let slider = Node::Slider(SliderNode { common: common("level"), min: 0.0, max: 100.0, step: 10.0, value: lit_number(0.0), commit: command("set") });
+    let slider = Node::Slider(SliderNode { common: common("level"), min: fin(0.0), max: fin(100.0), step: non_neg(10.0), value: lit_number(0.0), commit: command("set") });
     let zero_doc = surface(column("root", Some((0.0, 40.0)), Overflow::Visible, vec![slider]), vec![decl("set", &["level"])]);
     let mut zero_rig = Rig::new(Port::new(), &zero_doc, MODES[0]);
     zero_rig.click((0.0, 5.0));
@@ -1298,14 +1299,14 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
         column("root", None, Overflow::Visible, vec![scroller]),
         vec![
             CommandDecl {
-                id: CommandId::new("ptr"),
-                payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                id: "ptr".into(),
+                payload_schema: PointerEventPayload::SCHEMA_NAME.into(),
                 captures: vec![],
                 confirm: None,
             },
             CommandDecl {
-                id: CommandId::new("whl"),
-                payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+                id: "whl".into(),
+                payload_schema: WheelEventPayload::SCHEMA_NAME.into(),
                 captures: vec![],
                 confirm: None,
             },
@@ -1364,7 +1365,7 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
         assert_eq!(minted.len(), 1, "{mode:?}");
         let payload = wire::decode_pointer_event(&minted[0].payload).unwrap();
         assert!(
-            (payload.x() - expected_x).abs() < 1e-3 && (payload.y() - expected_y).abs() < 1e-3,
+            (payload.x.get() - expected_x).abs() < 1e-3 && (payload.y.get() - expected_y).abs() < 1e-3,
             "{mode:?}: {payload:?} vs ({expected_x}, {expected_y})"
         );
 
@@ -1411,8 +1412,8 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
     outer_box.on_wheel = Some(command("whl1"));
 
     let whl_decl = |id: &str| CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+        id: id.into(),
+        payload_schema: WheelEventPayload::SCHEMA_NAME.into(),
         captures: vec![],
         confirm: None,
     };
@@ -1495,7 +1496,7 @@ fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defens
     // Ghost session (session = None before redraw): ignores ghost overlay and hits under-drop!
     let (over_ghost, target_ghost) = super::hit::pointer_hit(&rig.rendered, &rig.laid, &rig.tree, 1.0, row_pt, None);
     assert!(over_ghost);
-    assert_eq!(target_ghost.expect("under-drop visible when session closed").node(), &nid("under-drop"));
+    assert_eq!(target_ghost.expect("under-drop visible when session closed").node, "under-drop");
 
     // 2. modal_floor skips Overlay { modal: true, hit_mode: Ignore } (defense-in-depth).
     let mut modal_ign = overlay("modal-ign", true, vec![]);

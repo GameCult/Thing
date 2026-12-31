@@ -3,7 +3,6 @@
 //! this file: `Leaf` and `Constraint` are plain data.
 
 use taffy::{AvailableSpace, Size};
-use thing_contract::NodeId;
 
 use crate::bind::Bound;
 
@@ -27,7 +26,7 @@ pub struct Constraint {
 #[derive(Clone, Copy, Debug)]
 pub enum Leaf<'a> {
     Text {
-        node: &'a NodeId,
+        node: &'a String,
         content: &'a Bound,
         style_token: &'a str,
         wrap: bool,
@@ -35,11 +34,11 @@ pub enum Leaf<'a> {
         axes: &'a [FontAxis],
         features: &'a [FontFeature],
     },
-    TextInput { node: &'a NodeId, multiline: bool, placeholder: &'a Bound, value: &'a Bound },
-    Toggle { node: &'a NodeId },
-    Slider { node: &'a NodeId },
-    Select { node: &'a NodeId, selected: &'a Bound },
-    Image { node: &'a NodeId, asset: &'a Bound },
+    TextInput { node: &'a String, multiline: bool, placeholder: &'a Bound, value: &'a Bound },
+    Toggle { node: &'a String },
+    Slider { node: &'a String },
+    Select { node: &'a String, selected: &'a Bound },
+    Image { node: &'a String, asset: &'a Bound },
 }
 
 /// A face the text engine drew with. Opaque to core: the backend maps it to its own font.
@@ -112,7 +111,7 @@ pub fn merge_axes_slice(base: &[FontAxis], overrides: &[FontAxis]) -> Vec<FontAx
 /// The Text leaf a line breaker is asked to lay out.
 #[derive(Clone, Copy, Debug)]
 pub struct TextRequest<'a> {
-    pub node: &'a NodeId,
+    pub node: &'a str,
     pub text: &'a str,
     pub style_token: &'a str,
     pub wrap: bool,

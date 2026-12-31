@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use thing_contract::{Anchor, NodeId, OverlayNode};
+use thing_contract::{Anchor, OverlayNode};
 
 use super::measure::Device;
 use super::tree::Top;
@@ -25,7 +25,7 @@ pub(super) fn place_all<'a>(
     nodes: &mut Vec<LaidNode>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), LayoutError> {
-    let mut rects: HashMap<NodeId, Rect> = nodes.iter().map(|n| (n.id.clone(), n.rect)).collect();
+    let mut rects: HashMap<String, Rect> = nodes.iter().map(|n| (n.id.clone(), n.rect)).collect();
     let mut pending: Vec<&OverlayNode> = first;
     pending.reverse();
     while let Some(overlay) = pending.pop() {

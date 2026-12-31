@@ -16,18 +16,20 @@ pub(crate) use walk::common;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use thing_contract::{AssetEntry, NodeId, SelectOption};
+use thing_contract::{AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, ValFiniteF64, ValOpacity};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
 use crate::resolve::{Limits, ResolvedTree};
-use walk::{Unit, Walker};
+use walk::{Unit, Walker, Want};
 
 /// Every source site a node can carry. Closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Visible,
+    Opacity,
     A11yLabel,
+    Tooltip,
     Content,
     Alt,
     Enabled,
@@ -46,7 +48,9 @@ impl Field {
     pub fn name(self) -> &'static str {
         match self {
             Field::Visible => "visible",
+            Field::Opacity => "opacity",
             Field::A11yLabel => "a11y_label",
+            Field::Tooltip => "tooltip",
             Field::Content => "content",
             Field::Alt => "alt",
             Field::Enabled => "enabled",
@@ -76,6 +80,7 @@ pub enum Bound {
     Text(String),
     Number(f64),
     Bool(bool),
+    Color(Rgba),
     Series(Vec<f64>),
     Options(Vec<SelectOption>),
     /// The catalog entry an Image names.
@@ -83,6 +88,14 @@ pub enum Bound {
     /// The record or the member is not there (or is nil).
     Absent,
     Error(BindError),
+}
+
+/// Outcome of reading a reactive `Val*` slot on a node: either a concrete value (`Value`) or
+/// `Missing` (unbound/absent/bind-error — falls back to initial without double-reporting `StyleValueInvalid`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResolvedVal<T> {
+    Value(T),
+    Missing,
 }
 
 /// One instance of a Repeat's template: its key, and the template with derived ids, whose sites
@@ -111,10 +124,11 @@ pub struct TextOverrides {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundTree {
     tree: ResolvedTree,
-    values: HashMap<(NodeId, Field), Bound>,
-    instances: HashMap<NodeId, Vec<Instance>>,
-    repeat_errors: HashMap<NodeId, BindError>,
-    text_overrides: HashMap<NodeId, TextOverrides>,
+    values: HashMap<(String, Field), Bound>,
+    reactive: HashMap<(String, Want, Bind), Bound>,
+    instances: HashMap<String, Vec<Instance>>,
+    repeat_errors: HashMap<String, BindError>,
+    text_overrides: HashMap<String, TextOverrides>,
     session_overlay: Option<thing_contract::Node>,
 }
 
@@ -123,27 +137,65 @@ impl BoundTree {
         &self.tree
     }
 
-    pub fn value(&self, node: &NodeId, field: Field) -> Option<&Bound> {
-        self.values.get(&(node.clone(), field))
+    pub fn value(&self, node: &str, field: Field) -> Option<&Bound> {
+        self.values.get(&(node.to_string(), field))
+    }
+
+    pub(crate) fn reactive(&self, node: &str, want: Want, bind: &Bind) -> Option<&Bound> {
+        self.reactive.get(&(node.to_string(), want, bind.clone()))
+    }
+
+    pub(crate) fn resolve_f64(&self, node: &str, value: &ValFiniteF64) -> ResolvedVal<f64> {
+        match value {
+            ValFiniteF64::Const(c) => ResolvedVal::Value(c.value.get()),
+            ValFiniteF64::Bind(b) => match self.reactive(node, Want::Number, b) {
+                Some(Bound::Number(n)) => ResolvedVal::Value(*n),
+                _ => ResolvedVal::Missing,
+            },
+            ValFiniteF64::Param(_) => ResolvedVal::Missing,
+        }
+    }
+
+    pub(crate) fn resolve_opacity(&self, node: &str, value: &ValOpacity) -> ResolvedVal<f64> {
+        match value {
+            ValOpacity::Const(c) => ResolvedVal::Value(c.value.get()),
+            ValOpacity::Bind(_) => match self.value(node, Field::Opacity) {
+                Some(Bound::Number(n)) => ResolvedVal::Value(*n),
+                _ => ResolvedVal::Missing,
+            },
+            ValOpacity::Param(_) => ResolvedVal::Missing,
+        }
+    }
+
+    pub(crate) fn resolve_color<'a>(&self, node: &str, color: &'a ColorVal) -> Result<Option<Rgba>, &'a str> {
+        match color {
+            ColorVal::Token(token) => Err(&token.name),
+            ColorVal::Rgba(rgba) => Ok(Some(*rgba)),
+            ColorVal::Bind(bind) => Ok(match self.reactive(node, Want::Color, bind) {
+                Some(Bound::Color(rgba)) => Some(*rgba),
+                _ => None,
+            }),
+            ColorVal::Param(_) => Ok(None),
+        }
     }
 
     /// The instances of a Repeat, in collection order; none when the Repeat is in error.
-    pub fn instances(&self, repeat: &NodeId) -> &[Instance] {
+    pub fn instances(&self, repeat: &str) -> &[Instance] {
         self.instances.get(repeat).map_or(&[], Vec::as_slice)
     }
 
     /// Why a Repeat has no instances, when it is in error.
-    pub fn repeat_error(&self, repeat: &NodeId) -> Option<&BindError> {
+    pub fn repeat_error(&self, repeat: &str) -> Option<&BindError> {
         self.repeat_errors.get(repeat)
     }
 
     /// Typography overrides converted once from wire `TextNode` fields.
-    pub fn text_overrides(&self, node: &NodeId) -> Option<&TextOverrides> {
+    pub fn text_overrides(&self, node: &str) -> Option<&TextOverrides> {
         self.text_overrides.get(node)
     }
 
     /// Every bound site, instances' included, sorted by node id and field.
-    pub fn sites(&self) -> Vec<(&NodeId, Field, &Bound)> {
+    pub fn sites(&self) -> Vec<(&String, Field, &Bound)> {
         let mut sites: Vec<_> = self.values.iter().map(|((node, field), bound)| (node, *field, bound)).collect();
         sites.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
         sites
@@ -160,12 +212,12 @@ impl BoundTree {
     /// Return a copy of this tree with one core-owned session overlay spliced in and its text
     /// content values populated. Fails with the first colliding or duplicate node id without
     /// modifying `self`.
-    pub fn with_overlay(&self, overlay: thing_contract::OverlayNode, texts: Vec<(NodeId, String)>) -> Result<BoundTree, NodeId> {
+    pub fn with_overlay(&self, overlay: thing_contract::OverlayNode, texts: Vec<(String, String)>) -> Result<BoundTree, String> {
         fn check(
             node: &thing_contract::Node,
-            existing: &HashMap<&NodeId, &thing_contract::Node>,
-            seen: &mut HashSet<NodeId>,
-        ) -> Result<(), NodeId> {
+            existing: &HashMap<&String, &thing_contract::Node>,
+            seen: &mut HashSet<String>,
+        ) -> Result<(), String> {
             crate::resolve::grow(|| {
                 if let Some(common) = walk::common(node)
                     && (existing.contains_key(&common.id) || !seen.insert(common.id.clone()))
@@ -187,6 +239,19 @@ impl BoundTree {
         check(&overlay_node, &existing, &mut seen)?;
         let mut next = self.clone();
         next.session_overlay = Some(overlay_node);
+        let one = Opacity::try_new(1.0).expect("1.0");
+        fn fill_overlay_defaults(node: &thing_contract::Node, values: &mut HashMap<(String, Field), Bound>, one: Opacity) {
+            if let Some(common) = walk::common(node) {
+                values.entry((common.id.clone(), Field::Visible)).or_insert(Bound::Bool(true));
+                values.entry((common.id.clone(), Field::Opacity)).or_insert(Bound::Number(one.get()));
+            }
+            for child in walk::children(node) {
+                fill_overlay_defaults(child, values, one);
+            }
+        }
+        if let Some(overlay_node) = &next.session_overlay {
+            fill_overlay_defaults(overlay_node, &mut next.values, one);
+        }
         for (node, text) in texts {
             next.values.insert((node, Field::Content), Bound::Text(text));
         }
@@ -199,16 +264,17 @@ impl BoundTree {
 /// entered an error or changed error code.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Applied {
-    pub dirty: BTreeMap<String, Vec<NodeId>>,
+    pub dirty: BTreeMap<String, Vec<String>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 /// What a surface's unit read and owns, so a unit can be replaced alone.
 struct Owned {
-    values: Vec<(NodeId, Field)>,
-    repeats: Vec<NodeId>,
-    text_overrides: Vec<NodeId>,
-    ids: Vec<NodeId>,
+    values: Vec<(String, Field)>,
+    reactive: Vec<(String, Want, Bind)>,
+    repeats: Vec<String>,
+    text_overrides: Vec<String>,
+    ids: Vec<String>,
     nodes: usize,
     interests: HashSet<Interest>,
 }
@@ -216,7 +282,7 @@ struct Owned {
 struct Surface {
     key: String,
     bound: BoundTree,
-    tree_ids: HashSet<NodeId>,
+    tree_ids: HashSet<String>,
     parts: HashMap<Unit, Owned>,
 }
 
@@ -225,8 +291,8 @@ pub struct Binder {
     surfaces: HashMap<String, Surface>,
 }
 
-fn tree_ids(tree: &ResolvedTree) -> HashSet<NodeId> {
-    fn visit(node: &thing_contract::Node, out: &mut HashSet<NodeId>) {
+fn tree_ids(tree: &ResolvedTree) -> HashSet<String> {
+    fn visit(node: &thing_contract::Node, out: &mut HashSet<String>) {
         crate::resolve::grow(|| {
             out.extend(walk::common(node).map(|common| common.id.clone()));
             if let thing_contract::Node::Repeat(repeat) = node {
@@ -253,11 +319,12 @@ impl Surface {
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
         only: Option<&HashSet<Unit>>,
-    ) -> (Vec<NodeId>, Vec<Diagnostic>) {
+    ) -> (Vec<String>, Vec<Diagnostic>) {
         let before = self.interests();
-        let mut old_values: HashMap<(NodeId, Field), Bound> = HashMap::new();
-        let mut old_keys: HashMap<NodeId, Vec<String>> = HashMap::new();
-        let mut old_errors: HashMap<NodeId, Code> = HashMap::new();
+        let mut old_values: HashMap<(String, Field), Bound> = HashMap::new();
+        let mut old_reactive: HashMap<(String, Want, Bind), Bound> = HashMap::new();
+        let mut old_keys: HashMap<String, Vec<String>> = HashMap::new();
+        let mut old_errors: HashMap<String, Code> = HashMap::new();
         let retired: Vec<Unit> = match only {
             None => self.parts.keys().cloned().collect(),
             Some(only) => only.iter().filter(|unit| self.parts.contains_key(*unit)).cloned().collect(),
@@ -267,6 +334,11 @@ impl Surface {
             for key in owned.values {
                 if let Some(bound) = self.bound.values.remove(&key) {
                     old_values.insert(key, bound);
+                }
+            }
+            for key in owned.reactive {
+                if let Some(bound) = self.bound.reactive.remove(&key) {
+                    old_reactive.insert(key, bound);
                 }
             }
             for repeat in owned.repeats {
@@ -293,15 +365,16 @@ impl Surface {
             .run(&self.bound.tree.document().root);
 
         let mut diagnostics = Vec::new();
-        let mut dirty: Vec<NodeId> = Vec::new();
-        let mut note = |node: &NodeId, code: Code, detail: &str, was: Option<Code>| {
+        let mut dirty: Vec<String> = Vec::new();
+        let mut note = |node: &str, code: Code, detail: &str, was: Option<Code>| {
             if was != Some(code) {
-                diagnostics.push(Diagnostic { code, surface: self.key.clone(), node: Some(node.clone()), detail: detail.to_string() });
+                diagnostics.push(Diagnostic { code, surface: self.key.clone(), node: Some(node.to_string()), detail: detail.to_string() });
             }
         };
         for (unit, part) in parts {
             let mut owned = Owned {
                 values: Vec::new(),
+                reactive: Vec::new(),
                 repeats: Vec::new(),
                 text_overrides: Vec::new(),
                 ids: part.ids,
@@ -321,6 +394,20 @@ impl Surface {
                 }
                 owned.values.push(key.clone());
                 self.bound.values.insert(key, bound);
+            }
+            for (key, bound) in part.reactive {
+                let old = old_reactive.remove(&key);
+                if old.as_ref() != Some(&bound) {
+                    dirty.push(key.0.clone());
+                }
+                if let Bound::Error(error) = &bound {
+                    note(&key.0, error.code, &error.detail, match &old {
+                        Some(Bound::Error(was)) => Some(was.code),
+                        _ => None,
+                    });
+                }
+                owned.reactive.push(key.clone());
+                self.bound.reactive.insert(key, bound);
             }
             for (repeat, error) in part.errors {
                 note(&repeat, error.code, &error.detail, old_errors.get(&repeat).copied());
@@ -342,12 +429,13 @@ impl Surface {
         }
         // What the retired units held and the new ones no longer do has vanished.
         dirty.extend(old_values.into_keys().map(|(node, _)| node));
+        dirty.extend(old_reactive.into_keys().map(|(node, _, _)| node));
         dirty.extend(old_keys.into_keys());
 
         ledger.diff(port, &before, &self.interests());
         let mut seen = HashSet::new();
         dirty.retain(|node| seen.insert(node.clone()));
-        dirty.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        dirty.sort();
         (dirty, diagnostics)
     }
 
@@ -375,6 +463,7 @@ impl Binder {
             bound: BoundTree {
                 tree: tree.clone(),
                 values: HashMap::new(),
+                reactive: HashMap::new(),
                 instances: HashMap::new(),
                 repeat_errors: HashMap::new(),
                 text_overrides: HashMap::new(),

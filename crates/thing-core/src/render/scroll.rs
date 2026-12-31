@@ -3,8 +3,6 @@
 
 use std::collections::HashMap;
 
-use thing_contract::NodeId;
-
 use crate::layout::LaidNode;
 
 /// `offset` held within `[0, max_scroll]` on each axis; a NaN offset is 0, and an axis that
@@ -16,14 +14,14 @@ pub fn clamp(offset: (f32, f32), max_scroll: (f32, f32)) -> (f32, f32) {
 
 /// Where each scroll node is scrolled to, in device px (Pixels) or cells (Cells), as written.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ScrollOffsets(HashMap<NodeId, (f32, f32)>);
+pub struct ScrollOffsets(HashMap<String, (f32, f32)>);
 
 impl ScrollOffsets {
-    pub fn set(&mut self, node: NodeId, offset: (f32, f32)) {
+    pub fn set(&mut self, node: String, offset: (f32, f32)) {
         self.0.insert(node, offset);
     }
 
-    pub fn get(&self, node: &NodeId) -> Option<(f32, f32)> {
+    pub fn get(&self, node: &str) -> Option<(f32, f32)> {
         self.0.get(node).copied()
     }
 

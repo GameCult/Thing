@@ -30,7 +30,7 @@ fn key_of(value: &StateValue, path: &MemberPath) -> Result<String, BindError> {
     }
 }
 
-fn collect_ids(node: &Node, out: &mut Vec<NodeId>) {
+fn collect_ids(node: &Node, out: &mut Vec<String>) {
     grow(|| {
         out.extend(common(node).map(|common| common.id.clone()));
         if let Node::Repeat(repeat) = node {
@@ -41,9 +41,9 @@ fn collect_ids(node: &Node, out: &mut Vec<NodeId>) {
 }
 
 /// Give every id of the template, and every anchor that names one of them, the instance prefix.
-fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<NodeId>) {
+fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<String>) {
     grow(|| {
-        let derive = |id: &mut NodeId| *id = NodeId::new(format!("{prefix}{}", id.as_str()));
+        let derive = |id: &mut String| *id = format!("{prefix}{id}");
         match node {
             Node::Box(n) => {
                 derive(&mut n.common.id);
@@ -87,7 +87,7 @@ impl Walker<'_> {
     pub(super) fn collection(&mut self, source: &CollectionSource, item: Option<&Item>) -> Result<Vec<Entry>, BindError> {
         match source {
             CollectionSource::Records(records) => {
-                let provider = records.provider.clone().unwrap_or_else(|| self.provider.clone());
+                let provider = records.provider.clone().unwrap_or_else(|| self.provider.to_string());
                 let prefix = Prefix { provider, schema: records.schema.clone(), key_prefix: records.key_prefix.clone() };
                 self.part.interests.insert(crate::port::Interest::Prefix(prefix.clone()));
                 Ok(self
@@ -96,7 +96,7 @@ impl Walker<'_> {
                     .into_iter()
                     .filter_map(|lookup| match lookup {
                         Lookup::Present(entry) => {
-                            let record_key = Some(entry.address.key.as_str().to_string());
+                            let record_key = Some(entry.address.key.clone());
                             Some(match entry.record {
                                 Record::State { schema, value } if schema == records.schema => {
                                     Entry { record_key, item: Item::Value(value) }
@@ -105,13 +105,13 @@ impl Walker<'_> {
                                     record_key,
                                     item: Item::Fault(fault(
                                         Code::BindSchemaMismatch,
-                                        format!("the record is not held under {}", records.schema.as_str()),
+                                        format!("the record is not held under {}", records.schema),
                                     )),
                                 },
                             })
                         }
                         Lookup::Refused(refusal) => Some(Entry {
-                            record_key: Some(refusal.address.key.as_str().to_string()),
+                            record_key: Some(refusal.address.key),
                             item: Item::Fault(fault(Code::DecodeRefused, refusal.detail)),
                         }),
                         Lookup::Absent => None,
@@ -152,7 +152,7 @@ impl Walker<'_> {
         let id = repeat.common.id.as_str();
         let mut template_ids = Vec::new();
         collect_ids(&repeat.template, &mut template_ids);
-        let inside: HashSet<NodeId> = template_ids.into_iter().collect();
+        let inside: HashSet<String> = template_ids.into_iter().collect();
 
         let mut keys = HashSet::new();
         let mut built: Vec<(Instance, Item)> = Vec::with_capacity(entries.len());
