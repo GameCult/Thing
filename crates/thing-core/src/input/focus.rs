@@ -57,6 +57,10 @@ impl Focus {
         self.node.as_ref()
     }
 
+    pub(super) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     #[cfg(test)]
     pub(super) fn order(&self) -> &[NodeId] {
         &self.order

@@ -75,7 +75,6 @@ pub(crate) enum PendingStream {
 }
 
 /// A deferred pointer-cancel invocation queued during reconcile/modal-trap and drained on post-draw flush.
-#[allow(dead_code)] // Wired by Cut 3 input/frame
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct QueuedCancel {
     pub surface_key: String,
@@ -91,7 +90,6 @@ pub(crate) struct QueuedCancel {
 /// node's scrolled logical `Placed::rect`. `local_x`/`local_y` are node-relative logical px;
 /// `x`/`y` are normalized by `width`/`height` (unclamped during drag, `0.0` when `w <= 0`/`h <= 0`
 /// or non-finite). Every returned component is guaranteed finite.
-#[allow(dead_code)] // Wired by Cut 3 input/pointer
 pub(crate) fn compute_local_coords(at: (f32, f32), rect: Rect) -> (f64, f64, f64, f64, f64, f64) {
     let width = if rect.w.is_finite() && rect.w > 0.0 { f64::from(rect.w) } else { 0.0 };
     let height = if rect.h.is_finite() && rect.h > 0.0 { f64::from(rect.h) } else { 0.0 };
@@ -326,8 +324,7 @@ fn command_of<'a>(node: &'a Node, kind: &ActivationKind) -> Option<&'a CommandRe
     }
 }
 
-#[allow(dead_code)] // Wired by Cut 3 input/frame
-fn node_on_pointer(node: &Node) -> Option<&CommandRef> {
+pub(crate) fn node_on_pointer(node: &Node) -> Option<&CommandRef> {
     match node {
         Node::Box(n) => n.on_pointer.as_ref(),
         Node::Path(n) => n.on_pointer.as_ref(),
@@ -336,8 +333,7 @@ fn node_on_pointer(node: &Node) -> Option<&CommandRef> {
     }
 }
 
-#[allow(dead_code)] // Wired by Cut 3 input/frame
-fn node_on_wheel(node: &Node) -> Option<&CommandRef> {
+pub(crate) fn node_on_wheel(node: &Node) -> Option<&CommandRef> {
     match node {
         Node::Box(n) => n.on_wheel.as_ref(),
         Node::Path(n) => n.on_wheel.as_ref(),
@@ -346,7 +342,6 @@ fn node_on_wheel(node: &Node) -> Option<&CommandRef> {
     }
 }
 
-#[allow(dead_code)] // Wired by Cut 3 input/keys
 fn root_node_id(node: &Node) -> NodeId {
     match node {
         Node::Box(n) => n.common.id.clone(),
@@ -585,14 +580,12 @@ impl Commands {
         })
     }
 
-    #[allow(dead_code)] // Wired by Cut 3 input/pointer
     fn has_in_flight(&self, key: &StreamKey) -> bool {
         self.live.iter().any(|live| !live.state.is_terminal() && live.stream_key.as_ref() == Some(key))
     }
 
     /// Drop any queued `PointerMove` sample for `(surface, laid_node)` from both `pending_streams`
     /// and `ready_streams` so a stale move can never flush after `Up` or `Cancel`.
-    #[allow(dead_code)] // Wired by Cut 3 input/pointer
     pub(crate) fn drop_pending_move(&mut self, surface: &str, laid_node: &NodeId) {
         let key = (surface.to_string(), laid_node.clone(), StreamKind::Move);
         self.pending_streams.remove(&key);
@@ -601,7 +594,6 @@ impl Commands {
 
     /// Queue a deferred `PointerPhase::Cancel` (e.g. when a modal traps an active interactive press)
     /// and drop any pending `Move` sample for that node.
-    #[allow(dead_code)] // Wired by Cut 3 input/pointer
     pub(crate) fn queue_cancel(&mut self, cancel: QueuedCancel) {
         self.drop_pending_move(&cancel.surface_key, &cancel.laid_node);
         self.queued_cancels.push(cancel);
@@ -610,7 +602,7 @@ impl Commands {
     /// Discrete pointer lifecycle event (`Down`, `Up`, `Cancel`). Drops any pending `Move` for the
     /// node before minting, never blocks on `busy`, and blocks on `confirming` only for `Down`
     /// (`Up`/`Cancel` bypass `confirming` so pointer cleanup never deadlocks).
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_pointer_discrete(
         &mut self,
         laid_node: &NodeId,
@@ -667,7 +659,7 @@ impl Commands {
     /// Continuous `PointerMove` event keyed by `(surface, laid_node, StreamKind::Move)`.
     /// Mints immediately when no invocation for that stream key is in-flight; otherwise overwrites
     /// the single pending slot with the latest raw sample.
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_pointer_move(
         &mut self,
         laid_node: &NodeId,
@@ -747,7 +739,7 @@ impl Commands {
     /// Continuous `Wheel` event keyed by `(surface, laid_node, StreamKind::Wheel)`.
     /// Mints immediately when idle; when in-flight, accumulates finite deltas on matching
     /// `(unit, modifiers)` (updating `at` to latest) and overwrites on mismatch.
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_wheel(
         &mut self,
         laid_node: &NodeId,
@@ -765,11 +757,14 @@ impl Commands {
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
     ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        if let Some(waiting) = self.confirming_refusal(&surface, laid_node) {
+            return vec![waiting];
+        }
         if !delta_x.is_finite() || !delta_y.is_finite() {
             return Vec::new();
         }
-        let document = tree.resolved().document();
-        let surface = document.record_key();
         let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Wheel);
         if self.has_in_flight(&key) {
             if delta_x == 0.0 && delta_y == 0.0 {
@@ -866,7 +861,7 @@ impl Commands {
 
     /// Surface-level keyboard shortcut invocation: `source = surface root declared NodeId`,
     /// `items = vec![]`, `issuing = None`, respecting `decl.confirm` and `confirming`.
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/keys
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_shortcut(
         &mut self,
         command_id: &CommandId,
@@ -900,7 +895,7 @@ impl Commands {
     /// Post-draw flush: drains `queued_cancels` and `ready_streams` for the shown `BoundTree` +
     /// `Rendered`, re-verifying node presence, command binding, wheel hit-test, and recomputing
     /// coordinates against fresh `Placed::rect` with `shown_tree.resolved().document().version`.
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 frame::draw
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn flush_pending(
         &mut self,
         shown_tree: &BoundTree,
@@ -928,6 +923,7 @@ impl Commands {
         self.queued_cancels = other_cancels;
 
         for cancel in cancels {
+            self.drop_pending_move(&cancel.surface_key, &cancel.laid_node);
             let Ok(encoded) = wire::encode_pointer_event(&cancel.payload) else {
                 continue;
             };
@@ -1016,6 +1012,9 @@ impl Commands {
                     }
                 }
                 PendingStream::Wheel { laid_node, command_id, at, delta_x, delta_y, unit, modifiers } => {
+                    if self.confirming.is_some() {
+                        continue;
+                    }
                     if !delta_x.is_finite() || !delta_y.is_finite() || (delta_x == 0.0 && delta_y == 0.0) {
                         continue;
                     }
@@ -1074,7 +1073,7 @@ impl Commands {
         diagnostics
     }
 
-    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/frame
+    #[allow(clippy::too_many_arguments)]
     fn prepare_interaction(
         tree: &BoundTree,
         drafts: &Drafts,

@@ -530,20 +530,21 @@ fn one_insert_per_typed_char_never_from_key_char() {
 }
 
 #[test]
-fn submit_pending_edit_keeps_newer_draft_and_confirming_does_not_block_typing() {
+fn submit_pending_edit_keeps_newer_draft_and_confirming_blocks_typing_and_keys() {
     let mut doc = single_input_doc("field", "v1", false, InputKind::Text);
     doc.commands[0].confirm = Some("Send?".into());
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
     host.frame(vec![key(Key::Tab)]);
 
-    // Confirming command: typing stays open, Submit is blocked with ActivationBlocked
+    // Confirming command: Text and Key are swallowed without mutating drafts or minting.
     let ask = host.frame(vec![key(Key::Enter)]);
     assert!(ask.outbound.is_empty());
     assert!(host.core.confirming().is_some());
 
     let while_confirming = host.frame(vec![InputEvent::Text("!".into()), key(Key::Enter)]);
-    assert!(while_confirming.diagnostics.iter().any(|d| d.code == Code::ActivationBlocked));
-    assert_eq!(drawn_texts(&while_confirming), vec!["v1!".to_string()]);
+    assert!(while_confirming.outbound.is_empty());
+    assert!(while_confirming.diagnostics.is_empty());
+    assert_eq!(drawn_texts(&while_confirming), vec!["v1".to_string()]);
 
     // Cancel confirmation and replace with non-confirming doc to test pending edit + clear_held
     host.core.confirm(false, Timestamp(10), Ports { state: &mut host.state, ids: &mut host.ids });
@@ -551,6 +552,8 @@ fn submit_pending_edit_keeps_newer_draft_and_confirming_does_not_block_typing() 
     plain_doc.version = ver(2);
     host.state.put(&plain_doc.provider_id, &plain_doc);
     host.frame(vec![]);
+    let typed = host.frame(vec![InputEvent::Text("!".into())]);
+    assert_eq!(drawn_texts(&typed), vec!["v1!".to_string()]);
 
     // Submit "v1!" -> pending; user types "2" while pending -> Completed(clear_drafts: true) must keep "v1!2"
     let sub = host.frame(vec![key(Key::Enter)]);

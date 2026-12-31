@@ -195,7 +195,7 @@ impl Rig {
     /// The frame the user sees: layout, then render over the scroll offsets, drafts and node states.
     fn draw(&mut self) {
         self.laid = layout(&self.tree, &self.frame(), &mut measure(self.metrics)).expect("lays out");
-        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts);
+        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
         let states = self.commands.view(&self.surface);
         let theme = Theme::std();
         let input = RenderInput {
@@ -1281,4 +1281,119 @@ fn session_overlay_escape_closes_before_modal_floor_and_tab_closes_when_owner_is
     sole.send(tab(false));
     assert!(sole.input.session().is_none(), "Tab must close session even when owner is sole stop");
     assert_eq!(sole.input.focus().node(), Some(&nid("pick")));
+}
+
+#[test]
+fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_modes() {
+    let mut canvas_box = match fixed("canvas", 160.0, 80.0) {
+        Node::Box(b) => b,
+        _ => unreachable!(),
+    };
+    canvas_box.on_pointer = Some(command("ptr"));
+    canvas_box.on_wheel = Some(command("whl"));
+    let spacer = fixed("top-spacer", 160.0, 60.0);
+    let tail = fixed("tail", 160.0, 200.0);
+    let scroller = column("scroller", Some((200.0, 100.0)), Overflow::Scroll, vec![spacer, Node::Box(canvas_box), tail]);
+    let mut document = surface(
+        column("root", None, Overflow::Visible, vec![scroller]),
+        vec![
+            CommandDecl {
+                id: CommandId::new("ptr"),
+                payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            },
+            CommandDecl {
+                id: CommandId::new("whl"),
+                payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            },
+        ],
+    );
+    document.shortcuts = vec![];
+
+    for mode in MODES {
+        let mut rig = Rig::new(Port::new(), &document, mode);
+        // Scroll scroller down partially so canvas shifts upward inside scroller while remaining visible.
+        let k = if mode.0 == Metrics::Pixels { mode.1 } else { 1.0 };
+        let scroll_step = if mode.0 == Metrics::Cells { 2.0 } else { 40.0 };
+        let top_pt = inside(rig.rect("top-spacer"));
+        rig.send(wheel(top_pt, (0.0, scroll_step), WheelUnit::Units));
+        rig.draw();
+        let scrolled_rect = rig.rect("canvas");
+        let visible_rect = rig.rendered.placed.iter().find(|p| p.id == nid("canvas")).and_then(|p| p.visible).expect("canvas visible");
+        let click_at = (visible_rect.x + visible_rect.w * 0.25, visible_rect.y + visible_rect.h * 0.5);
+        let expected_x = f64::from(click_at.0 - scrolled_rect.x) / f64::from(scrolled_rect.w);
+        let expected_y = f64::from(click_at.1 - scrolled_rect.y) / f64::from(scrolled_rect.h);
+
+        assert!(
+            super::hit::would_start_pointer_press(
+                &rig.rendered,
+                &rig.laid,
+                &rig.tree,
+                k,
+                click_at,
+                PointerButton::Primary,
+                rig.input.session(),
+                false,
+            ),
+            "{mode:?}"
+        );
+        assert!(
+            super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, k, click_at, &nid("canvas"), rig.input.session()),
+            "{mode:?}"
+        );
+
+        rig.send(down(click_at));
+        assert!(rig.input.has_active_pointer_press(), "{mode:?}");
+        let minted = rig.minted();
+        assert_eq!(minted.len(), 1, "{mode:?}");
+        let payload = wire::decode_pointer_event(&minted[0].payload).unwrap();
+        assert!(
+            (payload.x() - expected_x).abs() < 1e-3 && (payload.y() - expected_y).abs() < 1e-3,
+            "{mode:?}: {payload:?} vs ({expected_x}, {expected_y})"
+        );
+
+        // Silent drop clears active Press::Pointer without emitting Cancel.
+        let surface_key = rig.surface.clone();
+        rig.input.drop_press_silently(Some(&surface_key), &mut rig.drafts, &mut rig.commands);
+        assert!(!rig.input.has_active_pointer_press(), "{mode:?}");
+        assert!(rig.minted().is_empty(), "{mode:?}: drop_press_silently must not emit Cancel");
+
+        // Scroll canvas completely out of scroller clip -> wheel_hits_node becomes false!
+        rig.scroll.set(nid("scroller"), (0.0, 200.0 * k));
+        rig.draw();
+        assert!(
+            !super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, k, click_at, &nid("canvas"), rig.input.session()),
+            "{mode:?}: scrolled out of Placed::visible must fail wheel_hits_node"
+        );
+    }
+}
+
+#[test]
+fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
+    let mut inner_box = match fixed("inner", 80.0, 40.0) {
+        Node::Box(b) => b,
+        _ => unreachable!(),
+    };
+    inner_box.on_wheel = Some(command("whl2"));
+    let mut outer_box = match column("outer", Some((160.0, 80.0)), Overflow::Visible, vec![Node::Box(inner_box)]) {
+        Node::Box(b) => b,
+        _ => unreachable!(),
+    };
+    outer_box.on_wheel = Some(command("whl1"));
+
+    let whl_decl = |id: &str| CommandDecl {
+        id: CommandId::new(id),
+        payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+        captures: vec![],
+        confirm: None,
+    };
+    let doc_nested = surface(column("root", None, Overflow::Visible, vec![Node::Box(outer_box)]), vec![whl_decl("whl1"), whl_decl("whl2")]);
+    let rig = Rig::new(Port::new(), &doc_nested, MODES[0]);
+    let inner_pt = inside(rig.rect("inner"));
+    // Nearer child on_wheel shadows parent on_wheel at inner_pt.
+    assert!(super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, 1.0, inner_pt, &nid("inner"), None));
+    assert!(!super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, 1.0, inner_pt, &nid("outer"), None));
 }

@@ -483,7 +483,7 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     assert_eq!(tog2.outbound[0].captured[0].value, InputValue::Bool(BoolValue { value: false }));
     complete_latest(&mut host, &tog2.outbound[0]);
 
-    // Tab to "level": Enter/other key does not activate Slider; Tab to "ask-btn", Enter -> confirms; Space on "a" yields ActivationBlocked.
+    // Tab to "level": Enter/other key does not activate Slider; Tab to "ask-btn", Enter -> confirms; keys are swallowed while confirming.
     host.frame(vec![key(Key::Tab)]);
     assert!(host.frame(vec![key(Key::Enter), key(Key::Char('x'))]).outbound.is_empty());
     host.frame(vec![key(Key::Tab)]);
@@ -491,10 +491,9 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     assert!(ask.outbound.is_empty());
     assert!(host.core.confirming().is_some());
 
-    host.frame(vec![key(Key::Tab)]); // wraps to "a"
-    let blocked = host.frame(vec![key(Key::Char(' '))]);
+    let blocked = host.frame(vec![key(Key::Tab), key(Key::Char(' '))]);
     assert!(blocked.outbound.is_empty());
-    assert_eq!(blocked.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), [Code::ActivationBlocked]);
+    assert!(blocked.diagnostics.is_empty());
 
     // TextInput single-line submits on Enter; multiline does not.
     let fields_doc = fields_surface();

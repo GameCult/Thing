@@ -1741,6 +1741,8 @@ impl AnsuzHost {
             if rect_contains(modal_close_button_rect(m_rect), pos) {
                 return HostHints {
                     wants_pointer: true,
+                    wants_wheel: false,
+                    wants_pointer_handler: false,
                     wants_keyboard: false,
                     cursor_shape: CursorShape::Pointer,
                 };

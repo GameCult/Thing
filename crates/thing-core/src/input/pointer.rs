@@ -2,23 +2,60 @@
 //! to `Drafts` (a Slider drag) and to `ScrollOffsets` (the wheel). Input decides which node an
 //! event reaches and nothing about what a command does: every commit ends in `Commands::activate`.
 
-use thing_contract::{BoolValue, ChoiceValue, InputValue, Node, NodeId, NumberValue, SliderNode};
+use thing_contract::{
+    BoolValue, ChoiceValue, CommandId, CommandRef, InputValue, KeyModifiers, Node, NodeId, NumberValue,
+    PointerEventPayload, PointerPhase, SliderNode,
+};
 
 use super::chooser;
 use super::drafts::{Drafts, current};
 use super::edit;
 use super::event::{InputEvent, Modifiers, PointerButton, WheelUnit};
 use super::focus::Focus;
-use super::hit::{self, Control, HostHints, Reach, Target, reach, target};
+use super::hit::{self, Control, DownHit, HostHints, Reach, Target, reach, resolve_down_hit, target};
 use super::keys;
 use super::session::{SessionKind, SessionOverlay};
 use crate::bind::{Bound, BoundTree, Field};
-use crate::command::{Activation, ActivationKind, Commands};
-use crate::diagnostic::Diagnostic;
-use crate::layout::{LaidTree, Measure, Metrics, Rect};
+use crate::command::{Activation, ActivationKind, Commands, QueuedCancel, compute_local_coords, node_on_pointer, node_on_wheel};
+use crate::diagnostic::{Code, Diagnostic};
+use crate::layout::{LaidNode, LaidTree, Measure, Metrics, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
 use crate::render::{FocusView, Rendered, ScrollOffsets, clamp, device_scale};
 use crate::time::Timestamp;
+
+pub(super) fn to_contract_modifiers(m: Modifiers) -> KeyModifiers {
+    KeyModifiers { shift: m.shift, ctrl: m.ctrl, alt: m.alt, meta: m.meta }
+}
+
+pub(super) fn to_contract_button(b: PointerButton) -> thing_contract::PointerButton {
+    match b {
+        PointerButton::Primary => thing_contract::PointerButton::Primary,
+        PointerButton::Secondary => thing_contract::PointerButton::Secondary,
+        PointerButton::Middle => thing_contract::PointerButton::Middle,
+    }
+}
+
+pub(super) fn to_contract_wheel_unit(u: WheelUnit) -> thing_contract::WheelUnit {
+    match u {
+        WheelUnit::Units => thing_contract::WheelUnit::Units,
+        WheelUnit::Lines => thing_contract::WheelUnit::Lines,
+    }
+}
+
+fn cancel_payload_of(last: &PointerEventPayload) -> PointerEventPayload {
+    PointerEventPayload::new(
+        PointerPhase::Cancel,
+        last.button(),
+        last.x(),
+        last.y(),
+        last.local_x(),
+        last.local_y(),
+        last.width(),
+        last.height(),
+        last.modifiers(),
+    )
+    .expect("last_payload is already finite")
+}
 
 /// The last good frame and how it was drawn: what every event is judged against.
 pub(crate) struct Seen<'a> {
@@ -60,12 +97,29 @@ pub(super) enum Press {
     Drag { node: NodeId, prior: Option<InputValue> },
     Select { node: NodeId, anchor: u32 },
     SessionRow(NodeId),
+    Pointer {
+        node: NodeId,
+        button: PointerButton,
+        command: CommandId,
+        last_at: (f32, f32),
+        last_modifiers: Modifiers,
+        last_payload: PointerEventPayload,
+    },
 }
 
 /// The owner of press state. No node holds a pressed or hover flag.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Pointer {
     press: Option<Press>,
+}
+
+impl Pointer {
+    fn active_button(&self) -> Option<PointerButton> {
+        match self.press.as_ref()? {
+            Press::Pointer { button, .. } => Some(*button),
+            Press::Target(_) | Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_) => Some(PointerButton::Primary),
+        }
+    }
 }
 
 /// The routes every pointer, wheel, key and window-focus event takes; it owns `Pointer`, `Focus`,
@@ -126,6 +180,10 @@ impl Input {
         self.pointer.press.is_some()
     }
 
+    pub(crate) fn has_active_pointer_press(&self) -> bool {
+        matches!(self.pointer.press, Some(Press::Pointer { .. }))
+    }
+
     pub(crate) fn track_pointer(&mut self, events: &[InputEvent]) {
         for event in events {
             self.record_pointer(event);
@@ -167,22 +225,30 @@ impl Input {
         }
     }
 
-    pub(crate) fn blur(&mut self, surface: Option<&str>, drafts: &mut Drafts) {
-        if let Some(surface) = surface {
-            self.cancel(surface, drafts);
-            if let Some(focused) = self.focus.node() {
-                drafts.end_compose(surface, focused);
-            }
-        } else {
-            self.pointer.press = None;
+    pub(crate) fn blur(&mut self, surface: Option<&str>, drafts: &mut Drafts, commands: &mut Commands) {
+        self.drop_press_silently(surface, drafts, commands);
+        if let Some(surface) = surface
+            && let Some(focused) = self.focus.node()
+        {
+            drafts.end_compose(surface, focused);
         }
         self.focus.set(None, false);
         self.session = None;
     }
 
-    pub(crate) fn drop_draft_state(&mut self, close_session: bool) {
-        if matches!(self.pointer.press, Some(Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_))) {
-            self.pointer.press = None;
+    pub(crate) fn drop_draft_state(&mut self, surface: Option<&str>, close_session: bool, commands: &mut Commands) {
+        match &self.pointer.press {
+            Some(Press::Pointer { node, .. }) => {
+                let node = node.clone();
+                self.pointer.press = None;
+                if let Some(surface) = surface {
+                    commands.drop_pending_move(surface, &node);
+                }
+            }
+            Some(Press::Drag { .. } | Press::Select { .. } | Press::SessionRow(_)) => {
+                self.pointer.press = None;
+            }
+            _ => {}
         }
         if close_session {
             self.session = None;
@@ -218,7 +284,14 @@ impl Input {
         }
     }
 
-    pub(crate) fn reconcile(&mut self, tree: &BoundTree, laid: &LaidTree, scroll: &mut ScrollOffsets, drafts: &mut Drafts) {
+    pub(crate) fn reconcile(
+        &mut self,
+        tree: &BoundTree,
+        laid: &LaidTree,
+        scroll: &mut ScrollOffsets,
+        drafts: &mut Drafts,
+        commands: &mut Commands,
+    ) {
         let surface = tree.resolved().document().record_key();
         if let Some(old) = self.focus.reconcile(tree, laid, scroll) {
             drafts.end_compose(&surface, &old);
@@ -233,6 +306,38 @@ impl Input {
             }
         }
         self.drop_stale_select(tree);
+        if let Some(Press::Pointer { node, command, .. }) = &self.pointer.press {
+            let floor = hit::modal_floor(laid, &index);
+            let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
+            let still_valid = laid_pos.is_some()
+                && index
+                    .get(node)
+                    .copied()
+                    .and_then(node_on_pointer)
+                    .is_some_and(|cmd_ref| matches!(cmd_ref, CommandRef::Id(r) if &r.id == command));
+            if !still_valid {
+                let node = node.clone();
+                self.pointer.press = None;
+                commands.drop_pending_move(&surface, &node);
+            } else if let Some(pos) = laid_pos
+                && pos < floor
+                && let Some(Press::Pointer { node, command, last_payload, .. }) = self.pointer.press.take()
+            {
+                if let Some(located) = tree.locate(&node) {
+                    commands.queue_cancel(QueuedCancel {
+                        surface_key: surface,
+                        surface_version: tree.resolved().document().version,
+                        laid_node: node,
+                        declared_source: located.declared,
+                        items: located.items,
+                        command_id: command,
+                        payload: cancel_payload_of(&last_payload),
+                    });
+                } else {
+                    commands.drop_pending_move(&surface, &node);
+                }
+            }
+        }
     }
 
     pub(crate) fn focus_view(&self) -> Option<FocusView<'_>> {
@@ -244,26 +349,66 @@ impl Input {
         &self.focus
     }
 
-    /// Drop the press in progress, as the platform taking the pointer does, and as leaving the
-    /// surface does: a Slider draft the press wrote goes back to what it was, and any `Press::Select`
-    /// is dropped without changing selection.
-    pub(crate) fn cancel(&mut self, surface: &str, drafts: &mut Drafts) {
-        if let Some(Press::Drag { node, prior }) = self.pointer.press.take() {
-            drafts.restore(surface, &node, prior);
+    /// Drop the press in progress silently without emitting `PointerPhase::Cancel`: restores any
+    /// Slider prior draft and drops any pending `PointerMove` sample for `Press::Pointer`.
+    pub(crate) fn drop_press_silently(&mut self, surface: Option<&str>, drafts: &mut Drafts, commands: &mut Commands) {
+        match self.pointer.press.take() {
+            Some(Press::Drag { node, prior }) => {
+                if let Some(surface) = surface {
+                    drafts.restore(surface, &node, prior);
+                }
+            }
+            Some(Press::Pointer { node, .. }) => {
+                if let Some(surface) = surface {
+                    commands.drop_pending_move(surface, &node);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Cancel the press in progress, emitting `PointerPhase::Cancel` once when `Press::Pointer`
+    /// was active. Takes `self.pointer.press` first so a subsequent `Focus(false)` after
+    /// `PointerCancel` never double-emits `Cancel`.
+    pub(crate) fn cancel_emitting(&mut self, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
+        let surface = seen.tree.resolved().document().record_key();
+        match self.pointer.press.take() {
+            Some(Press::Drag { node, prior }) => {
+                owners.drafts.restore(&surface, &node, prior);
+                Vec::new()
+            }
+            Some(Press::Pointer { node, command, last_payload, .. }) => {
+                owners.commands.drop_pending_move(&surface, &node);
+                let payload = cancel_payload_of(&last_payload);
+                owners.commands.activate_pointer_discrete(
+                    &node,
+                    &command,
+                    payload,
+                    seen.tree,
+                    owners.drafts,
+                    now,
+                    owners.ids,
+                    owners.port,
+                    owners.ledger,
+                )
+            }
+            _ => Vec::new(),
         }
     }
 
     /// Route one event: pointer, wheel, key, window-focus, committed text and IME composition.
-    /// Only the primary button presses. The diagnostics are the activations' refusals.
+    /// The diagnostics are the activations' refusals or blocks.
     pub(crate) fn event(&mut self, event: &InputEvent, seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp) -> Vec<Diagnostic> {
         self.record_pointer(event);
         let surface = seen.tree.resolved().document().record_key();
         match event {
-            InputEvent::PointerDown { at, button: PointerButton::Primary, modifiers } => return self.down(*at, *modifiers, seen, owners, &surface),
-            InputEvent::PointerMove { at, .. } => return self.drag(*at, seen, owners, &surface),
-            InputEvent::PointerUp { at, button: PointerButton::Primary, .. } => return self.up(*at, seen, owners, now, &surface),
-            InputEvent::PointerCancel => self.cancel(&surface, owners.drafts),
-            InputEvent::Wheel { at, delta, unit, .. } => wheel(*at, *delta, *unit, self.session.as_ref(), seen, owners.scroll),
+            InputEvent::PointerDown { at, button, modifiers } => return self.down(*at, *button, *modifiers, seen, owners, now, &surface),
+            InputEvent::PointerMove { at, modifiers } => return self.drag(*at, *modifiers, seen, owners, now, &surface),
+            InputEvent::PointerUp { at, button, modifiers } => return self.up(*at, *button, *modifiers, seen, owners, now, &surface),
+            InputEvent::PointerCancel => return self.cancel_emitting(seen, owners, now),
+            InputEvent::Wheel { at, delta, unit, modifiers } => {
+                return wheel(*at, *delta, *unit, *modifiers, self.session.as_ref(), seen, owners, now, &surface);
+            }
             InputEvent::Key { key, modifiers, repeat } => {
                 let said = keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now);
                 self.drop_stale_select(seen.tree);
@@ -272,15 +417,23 @@ impl Input {
             InputEvent::Focus(window) => {
                 self.focus.set_window(*window);
                 if !window {
-                    self.cancel(&surface, owners.drafts);
+                    let said = self.cancel_emitting(seen, owners, now);
                     if let Some(focused) = self.focus.node() {
                         owners.drafts.end_compose(&surface, focused);
                     }
+                    return said;
                 }
             }
-            InputEvent::Text(text) => self.text(text, seen, owners),
-            InputEvent::Compose { text, cursor } => self.compose(text, *cursor, seen, owners),
-            InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. } => {}
+            InputEvent::Text(text) => {
+                if owners.commands.confirming().is_none() {
+                    self.text(text, seen, owners);
+                }
+            }
+            InputEvent::Compose { text, cursor } => {
+                if owners.commands.confirming().is_none() {
+                    self.compose(text, *cursor, seen, owners);
+                }
+            }
         }
         Vec::new()
     }
@@ -299,73 +452,217 @@ impl Input {
         edit::compose(seen.tree, owners.drafts, focused, text, cursor);
     }
 
-    fn down(&mut self, at: (f32, f32), modifiers: Modifiers, seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
-        // A press never starts over another: the one in progress ends first.
-        self.cancel(surface, owners.drafts);
+    #[allow(clippy::too_many_arguments)]
+    fn down(
+        &mut self,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+        seen: &Seen<'_>,
+        owners: &mut Owners<'_>,
+        now: Timestamp,
+        surface: &str,
+    ) -> Vec<Diagnostic> {
+        // Multi-button chord rule: while any press is active, a different button is ignored.
+        if let Some(active_button) = self.pointer.active_button()
+            && active_button != button
+        {
+            return Vec::new();
+        }
+        // Same-button recovery: end any prior active press (emitting Cancel if Press::Pointer).
+        let mut said = self.cancel_emitting(seen, owners, now);
+
+        if owners.commands.confirming().is_some() {
+            let index = seen.tree.index();
+            let ignored = self.session.is_none().then(|| seen.tree.session_ids());
+            let node = match resolve_down_hit(seen.rendered, seen.laid, &index, ignored.as_ref(), at, button, seen.k()) {
+                Some(DownHit::Pointer { node, .. }) => Some(node),
+                Some(DownHit::Control(t)) => Some(t.node),
+                None => match reach(seen.rendered, seen.laid, &index, ignored.as_ref(), at, seen.k()) {
+                    Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
+                    None => None,
+                },
+            };
+            said.push(Diagnostic {
+                code: Code::ActivationBlocked,
+                surface: surface.to_string(),
+                node,
+                detail: "a command is waiting for confirmation".into(),
+            });
+            return said;
+        }
+
         let index = seen.tree.index();
         if let Some(session) = &mut self.session {
             if let Some(Reach::Node(i)) = reach(seen.rendered, seen.laid, &index, None, at, seen.k())
                 && session.contains(seen.laid, i)
             {
-                if let Some(idx) = session.row_index(seen.laid, i) {
+                if button == PointerButton::Primary
+                    && let Some(idx) = session.row_index(seen.laid, i)
+                {
                     session.highlight = idx;
                     session.reveal = false;
                     let row_id = session.rows[idx].0.clone();
                     self.pointer.press = Some(Press::SessionRow(row_id));
                 }
-                return Vec::new();
+                return said;
             }
             self.session = None;
-            return Vec::new();
+            return said;
         }
-        let mut said = Vec::new();
+
         let ignored = seen.tree.session_ids();
-        let hit = target(seen.rendered, seen.laid, &index, Some(&ignored), at, seen.k());
-        let was_focused = hit.as_ref().is_some_and(|t| self.focus.node() == Some(&t.node));
-        let old_focus = self.focus.node().cloned();
-        match &hit {
-            Some(t) if t.control == Control::Scrim => {}
-            Some(t) => self.focus.set(Some(t.node.clone()), false),
-            None => self.focus.set(None, false),
-        }
-        if let Some(old) = old_focus
-            && self.focus.node() != Some(&old)
-        {
-            owners.drafts.end_compose(surface, &old);
-        }
-        self.pointer.press = hit.and_then(|hit| match (hit.control, index.get(&hit.node)) {
-            (Control::Slider, Some(Node::Slider(slider))) => {
-                let value = placed_rect(seen.rendered, &hit.node).and_then(|rect| slider_value(slider, rect, at.0))?;
-                // A slider that takes no change takes no press: nothing is drafted, so nothing is left unsent.
-                if let Some(held) = owners.commands.refuses_change(seen.tree, &hit.node) {
-                    said.push(held);
-                    return None;
+        match resolve_down_hit(seen.rendered, seen.laid, &index, Some(&ignored), at, button, seen.k()) {
+            Some(DownHit::Pointer { node, command }) => {
+                let old_focus = self.focus.node().cloned();
+                self.focus.set(None, false);
+                if let Some(old) = old_focus {
+                    owners.drafts.end_compose(surface, &old);
                 }
-                let prior = owners.drafts.get(surface, &hit.node).cloned();
-                owners.drafts.set(surface, &hit.node, InputValue::Number(NumberValue { value }));
-                Some(Press::Drag { node: hit.node, prior })
-            }
-            (Control::TextInput, Some(Node::TextInput(ti))) => {
-                let anchor = edit::place_at(
+                let Some(rect) = placed_rect(seen.rendered, &node) else {
+                    return said;
+                };
+                let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                let payload = PointerEventPayload::new(
+                    PointerPhase::Down,
+                    to_contract_button(button),
+                    x,
+                    y,
+                    local_x,
+                    local_y,
+                    width,
+                    height,
+                    to_contract_modifiers(modifiers),
+                )
+                .expect("compute_local_coords guarantees finite coordinates");
+                let down_said = owners.commands.activate_pointer_discrete(
+                    &node,
+                    &command,
+                    payload,
                     seen.tree,
-                    seen.rendered,
                     owners.drafts,
-                    &hit.node,
-                    ti.multiline,
-                    at,
-                    was_focused && modifiers.shift,
-                    owners.measure,
-                )?;
-                Some(Press::Select { node: hit.node, anchor })
+                    now,
+                    owners.ids,
+                    owners.port,
+                    owners.ledger,
+                );
+                if down_said.is_empty() {
+                    self.pointer.press = Some(Press::Pointer {
+                        node,
+                        button,
+                        command,
+                        last_at: at,
+                        last_modifiers: modifiers,
+                        last_payload: payload,
+                    });
+                } else {
+                    said.extend(down_said);
+                }
+                said
             }
-            _ => Some(Press::Target(hit)),
-        });
-        said
+            Some(DownHit::Control(hit)) => {
+                let was_focused = self.focus.node() == Some(&hit.node);
+                let old_focus = self.focus.node().cloned();
+                if hit.control != Control::Scrim {
+                    self.focus.set(Some(hit.node.clone()), false);
+                }
+                if let Some(old) = old_focus
+                    && self.focus.node() != Some(&old)
+                {
+                    owners.drafts.end_compose(surface, &old);
+                }
+                self.pointer.press = match (hit.control, index.get(&hit.node)) {
+                    (Control::Slider, Some(Node::Slider(slider))) => {
+                        let value = placed_rect(seen.rendered, &hit.node).and_then(|rect| slider_value(slider, rect, at.0));
+                        value.and_then(|value| {
+                            if let Some(held) = owners.commands.refuses_change(seen.tree, &hit.node) {
+                                said.push(held);
+                                return None;
+                            }
+                            let prior = owners.drafts.get(surface, &hit.node).cloned();
+                            owners.drafts.set(surface, &hit.node, InputValue::Number(NumberValue { value }));
+                            Some(Press::Drag { node: hit.node, prior })
+                        })
+                    }
+                    (Control::TextInput, Some(Node::TextInput(ti))) => edit::place_at(
+                        seen.tree,
+                        seen.rendered,
+                        owners.drafts,
+                        &hit.node,
+                        ti.multiline,
+                        at,
+                        was_focused && modifiers.shift,
+                        owners.measure,
+                    )
+                    .map(|anchor| Press::Select { node: hit.node, anchor }),
+                    _ => Some(Press::Target(hit)),
+                };
+                said
+            }
+            None => {
+                if button == PointerButton::Primary {
+                    let old_focus = self.focus.node().cloned();
+                    self.focus.set(None, false);
+                    if let Some(old) = old_focus {
+                        owners.drafts.end_compose(surface, &old);
+                    }
+                }
+                said
+            }
+        }
     }
 
-    fn drag(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, surface: &str) -> Vec<Diagnostic> {
+    fn drag(
+        &mut self,
+        at: (f32, f32),
+        modifiers: Modifiers,
+        seen: &Seen<'_>,
+        owners: &mut Owners<'_>,
+        now: Timestamp,
+        surface: &str,
+    ) -> Vec<Diagnostic> {
+        if owners.commands.confirming().is_some() {
+            return Vec::new();
+        }
         let index = seen.tree.index();
-        match &self.pointer.press {
+        match &mut self.pointer.press {
+            Some(Press::Pointer { node, button, command, last_at, last_modifiers, last_payload }) => {
+                let Some(rect) = placed_rect(seen.rendered, node) else {
+                    return Vec::new();
+                };
+                let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                let c_button = to_contract_button(*button);
+                let c_mods = to_contract_modifiers(modifiers);
+                let payload = PointerEventPayload::new(
+                    PointerPhase::Move,
+                    c_button,
+                    x,
+                    y,
+                    local_x,
+                    local_y,
+                    width,
+                    height,
+                    c_mods,
+                )
+                .expect("compute_local_coords guarantees finite coordinates");
+                *last_at = at;
+                *last_modifiers = modifiers;
+                *last_payload = payload;
+                return owners.commands.activate_pointer_move(
+                    node,
+                    command,
+                    at,
+                    rect,
+                    c_button,
+                    c_mods,
+                    seen.tree,
+                    owners.drafts,
+                    now,
+                    owners.ids,
+                    owners.port,
+                    owners.ledger,
+                );
+            }
             Some(Press::Drag { node, .. }) => {
                 let Some(Node::Slider(slider)) = index.get(node) else { return Vec::new() };
                 if let Some(held) = owners.commands.refuses_change(seen.tree, node) {
@@ -376,7 +673,8 @@ impl Input {
                 }
             }
             Some(Press::Select { node, anchor }) => {
-                if self.session.is_none() && self.focus.node() == Some(node)
+                if self.session.is_none()
+                    && self.focus.node() == Some(node)
                     && let Some(Node::TextInput(ti)) = index.get(node).copied()
                 {
                     edit::drag_to(seen.tree, seen.rendered, owners.drafts, node, ti.multiline, *anchor, at, owners.measure);
@@ -389,9 +687,80 @@ impl Input {
         Vec::new()
     }
 
-    fn up(&mut self, at: (f32, f32), seen: &Seen<'_>, owners: &mut Owners<'_>, now: Timestamp, surface: &str) -> Vec<Diagnostic> {
+    #[allow(clippy::too_many_arguments)]
+    fn up(
+        &mut self,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+        seen: &Seen<'_>,
+        owners: &mut Owners<'_>,
+        now: Timestamp,
+        surface: &str,
+    ) -> Vec<Diagnostic> {
+        if let Some(active_button) = self.pointer.active_button()
+            && active_button != button
+        {
+            return Vec::new();
+        }
+        // Active Press::Pointer Up runs even while confirming is open so release never deadlocks.
+        if matches!(&self.pointer.press, Some(Press::Pointer { button: b, .. }) if *b == button) {
+            let Some(Press::Pointer { node, button, command, last_payload, .. }) = self.pointer.press.take() else {
+                unreachable!();
+            };
+            let c_button = to_contract_button(button);
+            let c_mods = to_contract_modifiers(modifiers);
+            let payload = match placed_rect(seen.rendered, &node) {
+                Some(rect) => {
+                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    PointerEventPayload::new(
+                        PointerPhase::Up,
+                        c_button,
+                        x,
+                        y,
+                        local_x,
+                        local_y,
+                        width,
+                        height,
+                        c_mods,
+                    )
+                    .expect("compute_local_coords guarantees finite coordinates")
+                }
+                None => PointerEventPayload::new(
+                    PointerPhase::Up,
+                    c_button,
+                    last_payload.x(),
+                    last_payload.y(),
+                    last_payload.local_x(),
+                    last_payload.local_y(),
+                    last_payload.width(),
+                    last_payload.height(),
+                    c_mods,
+                )
+                .expect("last_payload is already finite"),
+            };
+            return owners.commands.activate_pointer_discrete(
+                &node,
+                &command,
+                payload,
+                seen.tree,
+                owners.drafts,
+                now,
+                owners.ids,
+                owners.port,
+                owners.ledger,
+            );
+        }
+        if button != PointerButton::Primary {
+            return Vec::new();
+        }
+        // Active non-pointer press clears cleanly on Up while confirming is open without emitting activation.
+        if owners.commands.confirming().is_some() {
+            self.drop_press_silently(Some(surface), owners.drafts, owners.commands);
+            return Vec::new();
+        }
         let activation = match self.pointer.press.take() {
-            None | Some(Press::Select { .. }) => return Vec::new(),
+            None | Some(Press::Select { .. }) | Some(Press::Pointer { .. }) => return Vec::new(),
             // A drag commits the draft it wrote, wherever the pointer is let go.
             Some(Press::Drag { node, .. }) => match owners.drafts.get(surface, &node) {
                 Some(value) => Activation { node, kind: ActivationKind::Change(value.clone()) },
@@ -436,6 +805,7 @@ impl Input {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ScrollMove {
     Delta(f32),
     Page(f32),
@@ -451,6 +821,40 @@ pub(super) fn line_px(seen: &Seen<'_>) -> f32 {
     line * seen.k()
 }
 
+fn try_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &mut ScrollOffsets) -> bool {
+    if let ScrollMove::Delta(d) = mv
+        && (!d.is_finite() || d == 0.0)
+    {
+        return false;
+    }
+    let Some(max) = node.max_scroll else {
+        return false;
+    };
+    let held = scroll.of(node);
+    let cur = if axis == 0 { held.0 } else { held.1 };
+    let axis_max = if axis == 0 { max.0 } else { max.1 };
+    let target = match mv {
+        ScrollMove::Delta(d) => cur + d,
+        ScrollMove::Page(sign) => {
+            let page = node.clip.map_or_else(
+                || if axis == 0 { node.rect.w } else { node.rect.h },
+                |clip| if axis == 0 { clip.w } else { clip.h },
+            );
+            cur + sign * page
+        }
+        ScrollMove::Start => 0.0,
+        ScrollMove::End => axis_max,
+    };
+    let want = if axis == 0 { (target, held.1) } else { (held.0, target) };
+    let next = clamp(want, max);
+    if next != held {
+        scroll.set(node.id.clone(), next);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &LaidTree, scroll: &mut ScrollOffsets) {
     if let ScrollMove::Delta(d) = mv
         && (!d.is_finite() || d == 0.0)
@@ -460,51 +864,94 @@ pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &Lai
     let mut over = Some(start);
     while let Some(i) = over {
         let node = &laid.nodes[i];
-        if let Some(max) = node.max_scroll {
-            let held = scroll.of(node);
-            let cur = if axis == 0 { held.0 } else { held.1 };
-            let axis_max = if axis == 0 { max.0 } else { max.1 };
-            let target = match mv {
-                ScrollMove::Delta(d) => cur + d,
-                ScrollMove::Page(sign) => {
-                    let page = node.clip.map_or_else(
-                        || if axis == 0 { node.rect.w } else { node.rect.h },
-                        |clip| if axis == 0 { clip.w } else { clip.h },
-                    );
-                    cur + sign * page
-                }
-                ScrollMove::Start => 0.0,
-                ScrollMove::End => axis_max,
-            };
-            let want = if axis == 0 { (target, held.1) } else { (held.0, target) };
-            let next = clamp(want, max);
-            if next != held {
-                scroll.set(node.id.clone(), next);
-                break;
-            }
+        if try_scroll_axis(node, axis, mv, scroll) {
+            break;
         }
         over = node.parent.map(|parent| parent as usize);
     }
 }
 
-/// The wheel moves the nearest scroll node at or above what it is over, on the wheel's axis, that
-/// has room to move that way; at the end of its travel the next scroll ancestor takes it. Under a
-/// modal only the modal's own subtree is reachable. Offsets are held in device px (Pixels) or cells.
-fn wheel(at: (f32, f32), delta: (f32, f32), unit: WheelUnit, session: Option<&SessionOverlay>, seen: &Seen<'_>, scroll: &mut ScrollOffsets) {
+/// Axis-aware wheel routing: walks up from `hit::reach` stopping at `modal_floor`:
+/// - On `on_wheel`: stops immediately and invokes `Commands::activate_wheel` (consumes both axes;
+///   ancestor `Overflow::Scroll` never scrolls).
+/// - On `max_scroll`: attempts `try_scroll_axis` on requested `dx`/`dy`; if scroll offset actually
+///   changed (remaining travel > 0), stops; else bubbles to any ancestor `on_wheel` or outer scroller.
+#[allow(clippy::too_many_arguments)]
+fn wheel(
+    at: (f32, f32),
+    delta: (f32, f32),
+    unit: WheelUnit,
+    modifiers: Modifiers,
+    session: Option<&SessionOverlay>,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+    surface: &str,
+) -> Vec<Diagnostic> {
     let index = seen.tree.index();
     let ignored = session.is_none().then(|| seen.tree.session_ids());
-    let Some(Reach::Node(start) | Reach::Scrim(start)) = reach(seen.rendered, seen.laid, &index, ignored.as_ref(), at, seen.k()) else { return };
+    if owners.commands.confirming().is_some() {
+        let node = match reach(seen.rendered, seen.laid, &index, ignored.as_ref(), at, seen.k()) {
+            Some(Reach::Node(i) | Reach::Scrim(i)) => Some(seen.laid.nodes[i].id.clone()),
+            None => None,
+        };
+        return vec![Diagnostic {
+            code: Code::ActivationBlocked,
+            surface: surface.to_string(),
+            node,
+            detail: "a command is waiting for confirmation".into(),
+        }];
+    }
+    let floor = hit::modal_floor(seen.laid, &index);
+    let Some(Reach::Node(start)) = reach(seen.rendered, seen.laid, &index, ignored.as_ref(), at, seen.k()) else {
+        return Vec::new();
+    };
     if let Some(session) = session
         && !session.contains(seen.laid, start)
     {
-        return;
+        return Vec::new();
     }
     let per = match unit {
         WheelUnit::Units => seen.k(),
         WheelUnit::Lines => line_px(seen),
     };
-    for axis in [0usize, 1] {
-        let amount = [delta.0, delta.1][axis] * per;
-        scroll_along(start, axis, ScrollMove::Delta(amount), seen.laid, scroll);
+    let mut cur = Some(start);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let laid_node = &seen.laid.nodes[idx];
+        if let Some(node) = index.get(&laid_node.id).copied()
+            && let Some(CommandRef::Id(cmd)) = node_on_wheel(node)
+        {
+            let Some(rect) = placed_rect(seen.rendered, &laid_node.id) else {
+                return Vec::new();
+            };
+            return owners.commands.activate_wheel(
+                &laid_node.id,
+                &cmd.id,
+                at,
+                rect,
+                f64::from(delta.0),
+                f64::from(delta.1),
+                to_contract_wheel_unit(unit),
+                to_contract_modifiers(modifiers),
+                seen.tree,
+                owners.drafts,
+                now,
+                owners.ids,
+                owners.port,
+                owners.ledger,
+            );
+        }
+        if laid_node.max_scroll.is_some() {
+            let moved_x = try_scroll_axis(laid_node, 0, ScrollMove::Delta(delta.0 * per), owners.scroll);
+            let moved_y = try_scroll_axis(laid_node, 1, ScrollMove::Delta(delta.1 * per), owners.scroll);
+            if moved_x || moved_y {
+                return Vec::new();
+            }
+        }
+        cur = laid_node.parent.map(|parent| parent as usize);
     }
+    Vec::new()
 }

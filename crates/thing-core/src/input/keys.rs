@@ -1,7 +1,8 @@
-//! Keyboard routing against the seen frame: Tab traversal, Escape dismissal, key activation on
-//! the focused control, Slider stepping and key scrolling through `ScrollOffsets`.
+//! Keyboard routing against the seen frame: Option C 9-step precedence covering IME compose,
+//! confirmation gating, session chooser, modal Escape dismissal, Tab traversal, TextInput editing,
+//! surface-level keyboard shortcuts, focused control activation, Slider stepping, and key scrolling.
 
-use thing_contract::{InputValue, Node, NodeId, NumberValue};
+use thing_contract::{CharKey, FunctionKey, InputValue, Node, NodeId, NumberValue, ShortcutKey};
 
 use super::chooser;
 use super::drafts::current;
@@ -9,12 +10,143 @@ use super::edit::{self, Dir, Op, Unit, VisualMove};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
-use super::pointer::{Owners, ScrollMove, Seen, line_px, scroll_along, snap_slider, toggle_activation};
+use super::pointer::{Owners, ScrollMove, Seen, line_px, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
 use crate::command::{Activation, ActivationKind};
 use crate::diagnostic::Diagnostic;
+use crate::resolve::canonical_shortcut_key;
 use crate::time::Timestamp;
+
+fn to_shortcut_key(key: Key) -> Option<ShortcutKey> {
+    match key {
+        Key::Char(' ') => Some(ShortcutKey::Space),
+        Key::Char(c) => CharKey::from_char(c.to_ascii_lowercase()).ok().map(ShortcutKey::Char),
+        Key::Enter => Some(ShortcutKey::Enter),
+        Key::Tab => Some(ShortcutKey::Tab),
+        Key::Backspace => Some(ShortcutKey::Backspace),
+        Key::Delete => Some(ShortcutKey::Delete),
+        Key::Escape => Some(ShortcutKey::Escape),
+        Key::Left => Some(ShortcutKey::Left),
+        Key::Right => Some(ShortcutKey::Right),
+        Key::Up => Some(ShortcutKey::Up),
+        Key::Down => Some(ShortcutKey::Down),
+        Key::Home => Some(ShortcutKey::Home),
+        Key::End => Some(ShortcutKey::End),
+        Key::PageUp => Some(ShortcutKey::PageUp),
+        Key::PageDown => Some(ShortcutKey::PageDown),
+        Key::Insert => Some(ShortcutKey::Insert),
+        Key::F(n) => FunctionKey::from_number(i32::from(n)).ok().map(ShortcutKey::F),
+    }
+}
+
+fn try_shortcut(
+    key: Key,
+    modifiers: Modifiers,
+    repeat: bool,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+) -> Option<Vec<Diagnostic>> {
+    let target_key = to_shortcut_key(key)?;
+    let target_mods = to_contract_modifiers(modifiers);
+    let shortcut = seen
+        .tree
+        .resolved()
+        .document()
+        .shortcuts
+        .iter()
+        .find(|s| s.modifiers == target_mods && canonical_shortcut_key(&s.key) == target_key)?;
+    if repeat && !shortcut.allow_repeat {
+        return Some(Vec::new());
+    }
+    Some(owners.commands.activate_shortcut(
+        &shortcut.command,
+        seen.tree,
+        owners.drafts,
+        now,
+        owners.ids,
+        owners.port,
+        owners.ledger,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_control_key(
+    node: &Node,
+    focused: &NodeId,
+    session: &mut Option<SessionOverlay>,
+    key: Key,
+    modifiers: Modifiers,
+    repeat: bool,
+    seen: &Seen<'_>,
+    owners: &mut Owners<'_>,
+    now: Timestamp,
+) -> Option<Vec<Diagnostic>> {
+    let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
+    match node {
+        Node::Button(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
+            if repeat {
+                return Some(Vec::new());
+            }
+            let act = Activation { node: focused.clone(), kind: ActivationKind::Press };
+            Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
+        }
+        Node::Toggle(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
+            if repeat {
+                return Some(Vec::new());
+            }
+            let act = toggle_activation(seen.tree, owners.drafts, focused.clone());
+            Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
+        }
+        Node::Slider(slider)
+            if !has_cmd_mod
+                && matches!(
+                    key,
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
+                ) =>
+        {
+            if repeat {
+                return Some(Vec::new());
+            }
+            let step = if slider.step.is_finite() && slider.step > 0.0 {
+                slider.step
+            } else {
+                (slider.max - slider.min) / 100.0
+            };
+            let base = match current(seen.tree, Some(owners.drafts), focused, Field::Value).as_deref() {
+                Some(Bound::Number(v)) if v.is_finite() => *v,
+                _ => slider.min,
+            };
+            let raw = match key {
+                Key::Left | Key::Down => base - step,
+                Key::Right | Key::Up => base + step,
+                Key::PageDown => base - 10.0 * step,
+                Key::PageUp => base + 10.0 * step,
+                Key::Home => slider.min,
+                Key::End => slider.max,
+                _ => unreachable!(),
+            };
+            let Some(value) = snap_slider(slider, raw) else {
+                return Some(Vec::new());
+            };
+            let act = Activation { node: focused.clone(), kind: ActivationKind::Change(InputValue::Number(NumberValue { value })) };
+            Some(owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger))
+        }
+        Node::Select(_)
+            if !modifiers.ctrl
+                && !modifiers.meta
+                && ((!modifiers.alt && matches!(key, Key::Enter | Key::Char(' ') | Key::Down))
+                    || (modifiers.alt && !modifiers.shift && key == Key::Down)) =>
+        {
+            if repeat {
+                return Some(Vec::new());
+            }
+            Some(chooser::open(session, focused.clone(), seen, owners))
+        }
+        _ => None,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn key(
@@ -29,32 +161,62 @@ pub(super) fn key(
 ) -> Vec<Diagnostic> {
     let surface = seen.tree.resolved().document().record_key();
     let index = seen.tree.index();
+
+    // 1. Active IME compose on focused TextInput -> swallow.
     if let Some(focused) = focus.node()
         && matches!(index.get(focused).copied(), Some(Node::TextInput(_)))
         && owners.drafts.edit(&surface, focused).is_some_and(|e| e.compose.is_some())
     {
         return Vec::new();
     }
+
+    // 2. Command waiting for confirmation -> swallow.
+    if owners.commands.confirming().is_some() {
+        return Vec::new();
+    }
+
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let floor = hit::modal_floor(seen.laid, &index);
-    if !has_cmd_mod && key == Key::Escape {
-        if session.is_some() {
+
+    // 3. Open SessionOverlay -> chooser scope (Escape/Tab close chooser, other keys to chooser::key).
+    if session.is_some() {
+        if !has_cmd_mod && key == Key::Escape {
             if !repeat {
                 *session = None;
             }
             return Vec::new();
         }
-        if let Some(m) = floor.checked_sub(1) {
-            if repeat {
-                return Vec::new();
+        if !has_cmd_mod && key == Key::Tab {
+            *session = None;
+            let old = focus.node().cloned();
+            focus.step(modifiers.shift, seen.laid);
+            if let Some(old) = old
+                && focus.node() != Some(&old)
+            {
+                owners.drafts.end_compose(&surface, &old);
             }
-            let act = Activation { node: seen.laid.nodes[m].id.clone(), kind: ActivationKind::Press };
-            return owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger);
+            return Vec::new();
         }
-        return Vec::new();
+        if has_cmd_mod {
+            return Vec::new();
+        }
+        return chooser::key(session, key, repeat, seen, owners, now);
     }
+
+    // 4. Escape with modal open (floor > 0) -> dismiss modal.
+    if !has_cmd_mod
+        && key == Key::Escape
+        && let Some(m) = floor.checked_sub(1)
+    {
+        if repeat {
+            return Vec::new();
+        }
+        let act = Activation { node: seen.laid.nodes[m].id.clone(), kind: ActivationKind::Press };
+        return owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger);
+    }
+
+    // 5. Unmodified Tab / Shift+Tab -> focus traversal.
     if !has_cmd_mod && key == Key::Tab {
-        *session = None;
         let old = focus.node().cloned();
         focus.step(modifiers.shift, seen.laid);
         if let Some(old) = old
@@ -64,94 +226,75 @@ pub(super) fn key(
         }
         return Vec::new();
     }
-    if session.is_some() {
+
+    let focused_pair = focus
+        .node()
+        .cloned()
+        .and_then(|id| index.get(&id).copied().map(|node| (id, node)));
+
+    // 6. Focused TextInput: edit first; unconsumed non-AltGr Ctrl/Meta/F-key chord falls through
+    // to document.shortcuts ONLY when floor == 0.
+    if let Some((focused, Node::TextInput(input))) = focused_pair {
+        if let Some(said) = text_input_key(focus, key, modifiers, repeat, input.multiline, &focused, seen, owners, now) {
+            return said;
+        }
+        let is_altgr = modifiers.ctrl && modifiers.alt;
+        let allowed_chord = !is_altgr && (modifiers.ctrl || modifiers.meta || matches!(key, Key::F(_)));
+        if floor == 0
+            && allowed_chord
+            && let Some(said) = try_shortcut(key, modifiers, repeat, seen, owners, now)
+        {
+            return said;
+        }
         if has_cmd_mod {
             return Vec::new();
         }
-        return chooser::key(session, key, repeat, seen, owners, now);
+        return scroll_focused(key, floor, &focused, seen, owners);
     }
-    let Some(focused) = focus.node().cloned() else {
-        return Vec::new();
-    };
-    let Some(node) = index.get(&focused).copied() else {
-        return Vec::new();
-    };
-    match node {
-        Node::Button(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
-            if repeat {
-                return Vec::new();
-            }
-            let act = Activation { node: focused, kind: ActivationKind::Press };
-            owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
-        }
-        Node::Toggle(_) if !has_cmd_mod && matches!(key, Key::Enter | Key::Char(' ')) => {
-            if repeat {
-                return Vec::new();
-            }
-            let act = toggle_activation(seen.tree, owners.drafts, focused);
-            owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
-        }
-        Node::Slider(slider)
-            if !has_cmd_mod
-                && matches!(
-                    key,
-                    Key::Left | Key::Right | Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
-                ) =>
-        {
-            if repeat {
-                return Vec::new();
-            }
-            let step = if slider.step.is_finite() && slider.step > 0.0 {
-                slider.step
-            } else {
-                (slider.max - slider.min) / 100.0
-            };
-            let base = match current(seen.tree, Some(owners.drafts), &focused, Field::Value).as_deref() {
-                Some(Bound::Number(v)) if v.is_finite() => *v,
-                _ => slider.min,
-            };
-            let raw = match key {
-                Key::Left | Key::Down => base - step,
-                Key::Right | Key::Up => base + step,
-                Key::PageDown => base - 10.0 * step,
-                Key::PageUp => base + 10.0 * step,
-                Key::Home => slider.min,
-                Key::End => slider.max,
-                _ => unreachable!(),
-            };
-            let Some(value) = snap_slider(slider, raw) else {
-                return Vec::new();
-            };
-            let act = Activation { node: focused, kind: ActivationKind::Change(InputValue::Number(NumberValue { value })) };
-            owners.commands.activate(act, seen.tree, owners.drafts, now, owners.ids, owners.port, owners.ledger)
-        }
-        Node::Select(_)
-            if !modifiers.ctrl
-                && !modifiers.meta
-                && ((!modifiers.alt && matches!(key, Key::Enter | Key::Char(' ') | Key::Down))
-                    || (modifiers.alt && !modifiers.shift && key == Key::Down)) =>
-        {
-            if repeat {
-                return Vec::new();
-            }
-            chooser::open(session, focused, seen, owners)
-        }
-        Node::TextInput(input) => {
-            if let Some(said) = text_input_key(focus, key, modifiers, repeat, input.multiline, &focused, seen, owners, now) {
+
+    // 7. Modal open (floor > 0) -> block document.shortcuts; focused control / scroll inside modal still runs.
+    if floor > 0 {
+        if let Some((focused, node)) = focused_pair {
+            if let Some(said) = try_control_key(node, &focused, session, key, modifiers, repeat, seen, owners, now) {
                 return said;
             }
-            if has_cmd_mod {
-                return Vec::new();
+            if !has_cmd_mod {
+                return scroll_focused(key, floor, &focused, seen, owners);
             }
-            scroll_focused(key, floor, &focused, seen, owners)
         }
-        _ => {
-            if has_cmd_mod {
-                return Vec::new();
+        return Vec::new();
+    }
+
+    // 8. Non-text control with focus.visible == true: control tries first; unhandled falls through to shortcuts.
+    if focus.is_visible() {
+        if let Some((focused, node)) = focused_pair {
+            if let Some(said) = try_control_key(node, &focused, session, key, modifiers, repeat, seen, owners, now) {
+                return said;
             }
-            scroll_focused(key, floor, &focused, seen, owners)
+            if let Some(said) = try_shortcut(key, modifiers, repeat, seen, owners, now) {
+                return said;
+            }
+            if !has_cmd_mod {
+                return scroll_focused(key, floor, &focused, seen, owners);
+            }
+            return Vec::new();
         }
     }
+
+    // 9. Non-text control with focus.visible == false (or no focused control): shortcuts try first;
+    // unhandled falls through to control, then scroll_focused.
+    if let Some(said) = try_shortcut(key, modifiers, repeat, seen, owners, now) {
+        return said;
+    }
+    if let Some((focused, node)) = focused_pair {
+        if let Some(said) = try_control_key(node, &focused, session, key, modifiers, repeat, seen, owners, now) {
+            return said;
+        }
+        if !has_cmd_mod {
+            return scroll_focused(key, floor, &focused, seen, owners);
+        }
+    }
+    Vec::new()
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -7,12 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use thing_contract::{Node, NodeId};
+use thing_contract::{CommandId, CommandRef, Node, NodeId};
 
+use super::event::PointerButton;
 use super::pointer::Press;
 use super::session::SessionOverlay;
 use crate::bind::{Bound, BoundTree, Field};
-use crate::command::Commands;
+use crate::command::{Commands, node_on_pointer, node_on_wheel};
 use crate::layout::{LaidTree, Rect};
 use crate::render::{FocusView, Rendered};
 
@@ -32,6 +33,8 @@ pub enum CursorShape {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostHints {
     pub wants_pointer: bool,
+    pub wants_wheel: bool,
+    pub wants_pointer_handler: bool,
     pub wants_keyboard: bool,
     pub cursor_shape: CursorShape,
 }
@@ -51,6 +54,14 @@ pub(super) enum Control {
 pub(super) struct Target {
     pub(super) node: NodeId,
     pub(super) control: Control,
+}
+
+/// What a `PointerDown` reaches: either a semantic control/scrim (Primary only) or an
+/// interactive `on_pointer` node (Primary, Middle, or Secondary).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DownHit {
+    Control(Target),
+    Pointer { node: NodeId, command: CommandId },
 }
 
 /// Where a point lands before any node is asked what it takes: the topmost node under it, or the
@@ -154,6 +165,177 @@ pub(super) fn target(
     }
 }
 
+/// Resolve a `PointerDown` at `point` for `button`, respecting `modal_floor` and `Control::Scrim`.
+/// - `Primary`: stops at the nearest `Control` OR `on_pointer` node (inner `Button` beats enclosing
+///   `Box.on_pointer`); hits `Control::Scrim` outside a modal.
+/// - `Middle` / `Secondary`: skips non-handling `Control`s (never skipping `Control::Scrim` or
+///   crossing `modal_floor`) to reach the nearest `on_pointer` node.
+pub(super) fn resolve_down_hit(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    index: &HashMap<&NodeId, &Node>,
+    ignore: Option<&HashSet<&NodeId>>,
+    point: (f32, f32),
+    button: PointerButton,
+    k: f32,
+) -> Option<DownHit> {
+    let floor = modal_floor(laid, index);
+    match reach(rendered, laid, index, ignore, point, k)? {
+        Reach::Scrim(m) => match button {
+            PointerButton::Primary => Some(DownHit::Control(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim })),
+            PointerButton::Middle | PointerButton::Secondary => None,
+        },
+        Reach::Node(i) => {
+            let mut cur = Some(i);
+            while let Some(idx) = cur {
+                if idx < floor {
+                    break;
+                }
+                let laid_node = laid.nodes.get(idx)?;
+                if let Some(node) = index.get(&laid_node.id).copied() {
+                    if button == PointerButton::Primary
+                        && let Some(control) = control_of(node)
+                    {
+                        return Some(DownHit::Control(Target { node: laid_node.id.clone(), control }));
+                    }
+                    if let Some(CommandRef::Id(cmd)) = node_on_pointer(node) {
+                        return Some(DownHit::Pointer { node: laid_node.id.clone(), command: cmd.id.clone() });
+                    }
+                }
+                cur = laid_node.parent.map(|parent| parent as usize);
+            }
+            None
+        }
+    }
+}
+
+/// Whether `PointerDown(at, button)` would enter `Press::Pointer` (not a `Control`, `Scrim`,
+/// `SessionOverlay`, or blocked by `confirming`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn would_start_pointer_press(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    tree: &BoundTree,
+    k: f32,
+    at: (f32, f32),
+    button: PointerButton,
+    session: Option<&SessionOverlay>,
+    confirming: bool,
+) -> bool {
+    if confirming || session.is_some() {
+        return false;
+    }
+    let index = tree.index();
+    let ignored = tree.session_ids();
+    matches!(
+        resolve_down_hit(rendered, laid, &index, Some(&ignored), at, button, k),
+        Some(DownHit::Pointer { .. })
+    )
+}
+
+/// Verify that `target_laid_node` is still the live `on_wheel` target at `at` against the freshly
+/// drawn frame, re-running `reach` (`Placed::visible` + `modal_floor` + `covers(..., k)`) and
+/// walking ancestors identically to immediate `Wheel` (stopping at nearest `on_wheel` or `modal_floor`).
+pub(crate) fn wheel_hits_node(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    tree: &BoundTree,
+    k: f32,
+    at: (f32, f32),
+    target_laid_node: &NodeId,
+    session: Option<&SessionOverlay>,
+) -> bool {
+    let index = tree.index();
+    let floor = modal_floor(laid, &index);
+    let ignored = session.is_none().then(|| tree.session_ids());
+    let Some(Reach::Node(start)) = reach(rendered, laid, &index, ignored.as_ref(), at, k) else {
+        return false;
+    };
+    if let Some(session) = session
+        && !session.contains(laid, start)
+    {
+        return false;
+    }
+    let mut cur = Some(start);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if let Some(node) = index.get(&laid_node.id).copied()
+            && matches!(node_on_wheel(node), Some(CommandRef::Id(_)))
+        {
+            return &laid_node.id == target_laid_node;
+        }
+        cur = laid_node.parent.map(|parent| parent as usize);
+    }
+    false
+}
+
+fn nearest_cursor(
+    laid: &LaidTree,
+    index: &HashMap<&NodeId, &Node>,
+    start: usize,
+    floor: usize,
+    tree: &BoundTree,
+    surface: &str,
+    commands: &Commands,
+) -> CursorShape {
+    let mut at = Some(start);
+    while let Some(idx) = at {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if let Some(node) = index.get(&laid_node.id).copied() {
+            if let Some(control) = control_of(node) {
+                return control_cursor(control, &laid_node.id, tree, surface, commands);
+            }
+            if node_on_pointer(node).is_some() {
+                return CursorShape::Pointer;
+            }
+        }
+        at = laid_node.parent.map(|parent| parent as usize);
+    }
+    CursorShape::Default
+}
+
+fn ancestor_interactive_handlers(
+    laid: &LaidTree,
+    index: &HashMap<&NodeId, &Node>,
+    start: usize,
+    floor: usize,
+) -> (bool, bool) {
+    let mut has_pointer = false;
+    let mut has_wheel = false;
+    let mut cur = Some(start);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if let Some(node) = index.get(&laid_node.id).copied() {
+            if node_on_pointer(node).is_some() {
+                has_pointer = true;
+            }
+            if node_on_wheel(node).is_some() {
+                has_wheel = true;
+            }
+            if has_pointer && has_wheel {
+                break;
+            }
+        }
+        cur = laid_node.parent.map(|parent| parent as usize);
+    }
+    (has_pointer, has_wheel)
+}
+
 fn control_cursor(control: Control, node: &NodeId, tree: &BoundTree, surface: &str, commands: &Commands) -> CursorShape {
     match control {
         Control::TextInput => CursorShape::Text,
@@ -177,7 +359,7 @@ fn control_cursor(control: Control, node: &NodeId, tree: &BoundTree, surface: &s
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn hints(
+pub(super) fn hints(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
@@ -193,12 +375,25 @@ pub(crate) fn hints(
     let floor = modal_floor(laid, &index);
     let wants_keyboard = session.is_some()
         || floor > 0
+        || !tree.resolved().document().shortcuts.is_empty()
         || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
+
+    let (point_has_pointer_handler, point_has_wheel) = if session.is_none() {
+        match point.and_then(|at| reach(rendered, laid, &index, Some(&tree.session_ids()), at, k)) {
+            Some(Reach::Node(i)) => ancestor_interactive_handlers(laid, &index, i, floor),
+            _ => (false, false),
+        }
+    } else {
+        (false, false)
+    };
+
+    let wants_wheel = point_has_wheel;
+    let wants_pointer_handler = matches!(press, Some(Press::Pointer { .. })) || point_has_pointer_handler;
 
     let (wants_pointer, cursor_shape) = if let Some(press) = press {
         let cursor = match press {
             Press::Select { .. } => CursorShape::Text,
-            Press::Drag { .. } | Press::SessionRow(_) => CursorShape::Pointer,
+            Press::Drag { .. } | Press::SessionRow(_) | Press::Pointer { .. } => CursorShape::Pointer,
             Press::Target(t) => control_cursor(t.control, &t.node, tree, surface, commands),
         };
         (true, cursor)
@@ -225,6 +420,8 @@ pub(crate) fn hints(
                         let scrollable = laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0);
                         let node_wants = index.get(&laid_node.id).copied().is_some_and(|node| {
                             control_of(node).is_some()
+                                || node_on_pointer(node).is_some()
+                                || node_on_wheel(node).is_some()
                                 || match node {
                                     Node::Box(b) => {
                                         b.paint.background.is_some()
@@ -242,13 +439,12 @@ pub(crate) fn hints(
                         }
                         cur = laid_node.parent.map(|p| p as usize);
                     }
-                    let cursor = nearest_control(laid, &index, i)
-                        .map_or(CursorShape::Default, |t| control_cursor(t.control, &t.node, tree, surface, commands));
+                    let cursor = nearest_cursor(laid, &index, i, floor, tree, surface, commands);
                     (wants, cursor)
                 }
             },
         }
     };
 
-    HostHints { wants_pointer, wants_keyboard, cursor_shape }
+    HostHints { wants_pointer, wants_wheel, wants_pointer_handler, wants_keyboard, cursor_shape }
 }

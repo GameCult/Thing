@@ -555,11 +555,15 @@ mod tests {
 
         let scroll_root_hints = HostHints {
             wants_pointer: true,
+            wants_wheel: false,
+            wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
         };
         let button_hints = HostHints {
             wants_pointer: true,
+            wants_wheel: false,
+            wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Pointer,
         };

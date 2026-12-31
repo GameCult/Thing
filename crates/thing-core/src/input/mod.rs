@@ -9,7 +9,7 @@ pub mod drafts;
 pub(crate) mod edit;
 pub mod event;
 mod focus;
-mod hit;
+pub(crate) mod hit;
 mod keys;
 mod pointer;
 mod session;

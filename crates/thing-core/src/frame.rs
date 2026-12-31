@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::bind::{Binder, BoundTree};
 use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
 use crate::diagnostic::{Code, Diagnostic};
-use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, Seen, edit};
+use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, edit, hit};
 pub use crate::input::{CursorShape, HostHints};
 use crate::layout::{CELL_PX, LaidTree, LayoutError, LayoutFrame, Measure, Metrics, layout};
 use crate::port::{Address, Change, IdSource, Interest, Ledger, Lookup, StatePort};
@@ -161,28 +161,59 @@ impl Core {
         self.input.has_active_press()
     }
 
+    /// Whether an interactive `on_pointer` press (`Press::Pointer`) is currently active.
+    pub fn has_active_pointer_press(&self) -> bool {
+        self.input.has_active_pointer_press()
+    }
+
+    /// Whether `PointerDown(at, button)` against the last drawn frame would enter `Press::Pointer`
+    /// (not a semantic `Control`, `Scrim`, `SessionOverlay`, or blocked by `confirming`).
+    pub fn would_start_pointer_press(&self, at: (f32, f32), button: PointerButton) -> bool {
+        if !self.last_drawn {
+            return false;
+        }
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
+            return false;
+        };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
+            return false;
+        };
+        let k = device_scale(self.metrics, self.last_scale);
+        hit::would_start_pointer_press(
+            rendered,
+            laid,
+            tree,
+            k,
+            at,
+            button,
+            self.input.session(),
+            self.commands.confirming().is_some(),
+        )
+    }
+
     /// Release keyboard focus (cancelling any open press/compose/chooser) without wiping
     /// `Focus.traps`, `order`, or `prev_scope`.
     pub fn clear_focus(&mut self) {
         let surface = self.shown.as_ref().map(|address| address.key.as_str());
-        self.input.blur(surface, &mut self.drafts);
+        self.input.blur(surface, &mut self.drafts, &mut self.commands);
     }
 
     /// Purge unsent drafts immediately for `surface` (`SurfaceDocument::record_key()`), or across
-    /// all surfaces when `None`, dropping active drag/select/session state on the shown surface
-    /// without restoring prior values while preserving keyboard focus.
+    /// all surfaces when `None`, dropping active drag/select/session/pointer state on the shown
+    /// surface without restoring prior values while preserving keyboard focus.
     pub fn reset_drafts(&mut self, surface: Option<&str>) {
         match surface {
             Some(key) => self.drafts.retain(key, &HashSet::new()),
             None => self.drafts.clear(),
         }
-        let affects_shown = match (surface, &self.shown) {
+        let shown_key = self.shown.as_ref().map(|shown| shown.key.as_str());
+        let affects_shown = match (surface, shown_key) {
             (None, _) => true,
-            (Some(key), Some(shown)) => shown.key.as_str() == key,
+            (Some(key), Some(shown)) => shown == key,
             (Some(_), None) => false,
         };
         if affects_shown {
-            self.input.drop_draft_state(true);
+            self.input.drop_draft_state(shown_key, true, &mut self.commands);
         }
     }
 
@@ -253,7 +284,8 @@ impl Core {
                     }
                 } else {
                     self.binder.forget(&key, port, &mut self.ledger);
-                    self.input.cancel(&key, &mut self.drafts);
+                    self.commands.forget(&key, port, &mut self.ledger);
+                    self.input.drop_press_silently(Some(&key), &mut self.drafts, &mut self.commands);
                     self.input.clear_focus(&key, &mut self.drafts);
                     self.input.clear_session();
                     self.scroll = ScrollOffsets::default();
@@ -284,7 +316,25 @@ impl Core {
         // already queued wins over the timeout.
         diagnostics.extend(self.commands.tick(now, port, &mut self.ledger));
 
-        let (ir, ime) = self.draw(viewport, scale, &mut diagnostics);
+        let (ir, ime, drawn_fresh) = self.draw(viewport, scale, &mut diagnostics);
+        if drawn_fresh
+            && let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last)
+            && let Some(shown_tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str()))
+        {
+            let k = device_scale(self.metrics, self.last_scale);
+            let session = self.input.session();
+            let flushed = self.commands.flush_pending(
+                shown_tree,
+                rendered,
+                &self.drafts,
+                now,
+                ports.ids,
+                port,
+                &mut self.ledger,
+                |at, laid_id| hit::wheel_hits_node(rendered, laid, shown_tree, k, at, laid_id, session),
+            );
+            diagnostics.extend(flushed);
+        }
         FrameOutput {
             ir,
             diagnostics,
@@ -384,7 +434,7 @@ impl Core {
             }
         }
         if let Some(old) = self.shown.take() {
-            self.input.cancel(old.key.as_str(), &mut self.drafts);
+            self.input.drop_press_silently(Some(old.key.as_str()), &mut self.drafts, &mut self.commands);
             self.input.clear_focus(old.key.as_str(), &mut self.drafts);
             self.input.clear_session();
             self.resolver.forget(old.key.as_str(), port, &mut self.ledger);
@@ -406,16 +456,16 @@ impl Core {
         self.shown = self.wanted.clone();
     }
 
-    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>) {
+    fn draw(&mut self, viewport: (f32, f32), scale: f32, diagnostics: &mut Vec<Diagnostic>) -> (RenderIr, Option<ImeRequest>, bool) {
         let Some(address) = &self.shown else {
             self.last = None;
             self.last_drawn = false;
-            return (RenderIr::default(), None);
+            return (RenderIr::default(), None, false);
         };
         let Some(bound) = self.binder.tree(address.key.as_str()) else {
             self.last = None;
             self.last_drawn = false;
-            return (RenderIr::default(), None);
+            return (RenderIr::default(), None, false);
         };
         let mut spliced = None;
         if let Some(session) = self.input.session() {
@@ -451,7 +501,7 @@ impl Core {
             let candidate = spliced.as_ref().unwrap_or(bound);
             match layout(candidate, &frame, self.measure.as_mut()) {
                 Ok(laid) => {
-                    self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts);
+                    self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
                     if spliced.is_some() && self.input.session().is_none() {
                         spliced = None;
                         continue;
@@ -461,12 +511,12 @@ impl Core {
                 Err(LayoutError::OutOfRange(diagnostic)) => {
                     diagnostics.push(diagnostic);
                     self.last_drawn = self.last.is_some();
-                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None);
+                    return (self.last.as_ref().map(|(_, _, rendered)| rendered.ir.clone()).unwrap_or_default(), None, false);
                 }
                 // The host's room, not a document fault: nothing is drawn and the last good frame stays.
                 Err(LayoutError::Frame(_)) => {
                     self.last_drawn = false;
-                    return (RenderIr::default(), None);
+                    return (RenderIr::default(), None, false);
                 }
             }
         };
@@ -494,7 +544,7 @@ impl Core {
         self.last = Some((drawn_tree, laid, rendered));
         self.last_scale = scale;
         self.last_drawn = true;
-        (ir, ime)
+        (ir, ime, true)
     }
 }
 

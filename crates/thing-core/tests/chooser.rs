@@ -653,7 +653,7 @@ fn busy_confirming_and_invalid_option_refusals() {
     let conf_key = host.frame(vec![key(Key::Down)]);
     assert!(surface_fills(&conf_key).is_empty());
 
-    // Confirming while already open: reject/clear confirm, open chooser, trigger confirm via Core::activate, then choose by key.
+    // Confirming while already open: reject/clear confirm, open chooser, trigger confirm via Core::activate, then verify keys are swallowed.
     host.core.confirm(false, Timestamp(20), Ports { state: &mut host.state, ids: &mut host.ids });
     host.frame(vec![]);
     host.click(inside(select_rect));
@@ -663,8 +663,9 @@ fn busy_confirming_and_invalid_option_refusals() {
         Ports { state: &mut host.state, ids: &mut host.ids },
     );
     let blocked_by_confirm = host.frame(vec![key(Key::Down), key(Key::Enter)]);
-    assert_eq!(blocked_by_confirm.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::ActivationBlocked]);
+    assert!(blocked_by_confirm.diagnostics.is_empty());
     assert!(blocked_by_confirm.outbound.is_empty());
+    assert!(!surface_fills(&blocked_by_confirm).is_empty(), "chooser stays open while confirming swallows keys");
     host.core.confirm(false, Timestamp(22), Ports { state: &mut host.state, ids: &mut host.ids });
 
     // 3. Value outside declared options is Refused.
