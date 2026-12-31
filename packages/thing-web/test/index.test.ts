@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  cursorCss,
   mountThingWeb,
   RENDER_IR_VERSION,
   setTheme,
@@ -11,6 +12,20 @@ import {
   type ThingWebLike,
   type WebFrameLike,
 } from "../src/index.js";
+import {
+  CURSOR_CROSSHAIR,
+  CURSOR_DEFAULT,
+  CURSOR_EW_RESIZE,
+  CURSOR_GRAB,
+  CURSOR_GRABBING,
+  CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NOT_ALLOWED,
+  CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
+  CURSOR_POINTER,
+  CURSOR_TEXT,
+} from "../src/wasm.js";
 
 type Listener = (ev: unknown) => void;
 
@@ -380,6 +395,7 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
       push_pointer_move: () => {},
       push_pointer_up: () => {},
       push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
       push_wheel: () => {},
       push_focus: (f) => ops.push({ op: "push_focus", args: [f] }),
       confirm: () => {},
@@ -511,9 +527,10 @@ test("mountThingWeb pointer capture tracks button/pointerId, handles synchronous
       push_text: () => {},
       push_compose: () => {},
       push_pointer_down: (x, y, b, m) => ops.push({ op: "down", args: [x, y, b, m] }),
-      push_pointer_move: (x, y, m) => ops.push({ op: "move", args: [x, y, m] }),
+      push_pointer_move: (x, y, btns, m) => ops.push({ op: "move", args: [x, y, btns, m] }),
       push_pointer_up: (x, y, b, m) => ops.push({ op: "up", args: [x, y, b, m] }),
       push_pointer_cancel: () => ops.push({ op: "cancel", args: [] }),
+      push_cursor_left: () => ops.push({ op: "cursor_left", args: [] }),
       push_wheel: () => {},
       push_focus: () => {},
       confirm: () => {},
@@ -680,9 +697,10 @@ test("mountThingWeb does not strand capturedPointer when setPointerCapture throw
       push_text: () => {},
       push_compose: () => {},
       push_pointer_down: (x, y, b, m) => ops.push({ op: "down", args: [x, y, b, m] }),
-      push_pointer_move: (x, y, m) => ops.push({ op: "move", args: [x, y, m] }),
+      push_pointer_move: (x, y, btns, m) => ops.push({ op: "move", args: [x, y, btns, m] }),
       push_pointer_up: (x, y, b, m) => ops.push({ op: "up", args: [x, y, b, m] }),
       push_pointer_cancel: () => ops.push({ op: "cancel", args: [] }),
+      push_cursor_left: () => ops.push({ op: "cursor_left", args: [] }),
       push_wheel: () => {},
       push_focus: () => {},
       confirm: () => {},
@@ -751,6 +769,120 @@ test("mountThingWeb does not strand capturedPointer when setPointerCapture throw
     assert.equal(canvas.hasPointerCapture(8), true);
 
     mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});
+
+test("cursorCss maps all 12 CursorIcon shapes and mountThingWeb forwards pointermove buttons + pointerleave", () => {
+  const expected: Array<[number, string]> = [
+    [CURSOR_DEFAULT, "default"],
+    [CURSOR_POINTER, "pointer"],
+    [CURSOR_TEXT, "text"],
+    [CURSOR_EW_RESIZE, "ew-resize"],
+    [CURSOR_NS_RESIZE, "ns-resize"],
+    [CURSOR_GRAB, "grab"],
+    [CURSOR_GRABBING, "grabbing"],
+    [CURSOR_MOVE, "move"],
+    [CURSOR_NOT_ALLOWED, "not-allowed"],
+    [CURSOR_CROSSHAIR, "crosshair"],
+    [CURSOR_NESW_RESIZE, "nesw-resize"],
+    [CURSOR_NWSE_RESIZE, "nwse-resize"],
+  ];
+  for (const [shape, css] of expected) {
+    assert.equal(cursorCss(shape), css, `cursor shape ${shape} must map to ${css}`);
+  }
+
+  const prevRO = (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver;
+  const prevWS = (globalThis as unknown as { WebSocket?: unknown }).WebSocket;
+  class NoopWs {
+    binaryType = "";
+    readyState = 0;
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    onclose: ((ev: unknown) => void) | null = null;
+    send(): void {}
+    close(): void { this.readyState = 3; }
+  }
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = NoopWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    let currentCursor = CURSOR_GRAB;
+    const ops: Array<{ op: string; args: unknown[] }> = [];
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: (x, y, btns, m) => ops.push({ op: "move", args: [x, y, btns, m] }),
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => ops.push({ op: "cursor_left", args: [] }),
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => ({
+        ...emptyFrame(),
+        cursor_shape: () => currentCursor,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+    assert.equal(canvas.style.cursor, "grab");
+
+    currentCursor = CURSOR_NESW_RESIZE;
+    canvas.dispatch("pointermove", {
+      pointerId: 1,
+      clientX: 42,
+      clientY: 24,
+      buttons: 5,
+      shiftKey: true,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    }, false);
+    assert.equal(win.rafs.size, 1);
+    win.flushRaf();
+    assert.equal(canvas.style.cursor, "nesw-resize");
+
+    canvas.dispatch("pointerleave", { pointerId: 1 }, false);
+    assert.equal(win.rafs.size, 1);
+    win.flushRaf();
+
+    assert.deepEqual(ops, [
+      { op: "move", args: [42, 24, 5, 1] },
+      { op: "cursor_left", args: [] },
+    ]);
+
+    mounted.dispose();
+    assert.equal(canvas.listeners.get("pointerleave")?.size ?? 0, 0);
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;

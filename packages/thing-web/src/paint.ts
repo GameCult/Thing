@@ -832,13 +832,6 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
           ctx.lineJoin = canvasJoin(a4);
           ctx.miterLimit = miterLimit;
           ctx.stroke();
-        } else if (hasStroke) {
-          ctx.strokeStyle = "rgb(255, 255, 255)";
-          ctx.lineWidth = strokeWidth;
-          ctx.lineCap = canvasCap(a3);
-          ctx.lineJoin = canvasJoin(a4);
-          ctx.miterLimit = miterLimit;
-          ctx.stroke();
         }
         if (hasShadow) clearShadow(ctx);
         ctx.restore();

@@ -51,6 +51,17 @@ export const CURSOR_POINTER = 1;
 export const CURSOR_TEXT = 2;
 export const CURSOR_EW_RESIZE = 3;
 export const CURSOR_NS_RESIZE = 4;
+export const CURSOR_GRAB = 5;
+export const CURSOR_GRABBING = 6;
+export const CURSOR_MOVE = 7;
+export const CURSOR_NOT_ALLOWED = 8;
+export const CURSOR_CROSSHAIR = 9;
+export const CURSOR_NESW_RESIZE = 10;
+export const CURSOR_NWSE_RESIZE = 11;
+
+export const BUTTON_MASK_PRIMARY = 1;
+export const BUTTON_MASK_SECONDARY = 2;
+export const BUTTON_MASK_MIDDLE = 4;
 
 export const MOD_SHIFT = 1;
 export const MOD_CTRL = 2;
@@ -264,9 +275,10 @@ export interface ThingWebLike extends GlyphSource {
   push_text(text: string): void;
   push_compose(text: string, has_cursor: boolean, cursor_start_utf16: number, cursor_end_utf16: number): void;
   push_pointer_down(x: number, y: number, button: number, modifiers: number): void;
-  push_pointer_move(x: number, y: number, modifiers: number): void;
+  push_pointer_move(x: number, y: number, buttons: number, modifiers: number): void;
   push_pointer_up(x: number, y: number, button: number, modifiers: number): void;
   push_pointer_cancel(): void;
+  push_cursor_left(): void;
   push_wheel(x: number, y: number, dx: number, dy: number, wheel_unit: number, modifiers: number): void;
   push_focus(focused: boolean): void;
   host_hints_at?(x: number, y: number): WebHostHintsLike;

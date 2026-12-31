@@ -4,9 +4,16 @@ import {
   BUTTON_MIDDLE,
   BUTTON_PRIMARY,
   BUTTON_SECONDARY,
+  CURSOR_CROSSHAIR,
   CURSOR_DEFAULT,
   CURSOR_EW_RESIZE,
+  CURSOR_GRAB,
+  CURSOR_GRABBING,
+  CURSOR_MOVE,
+  CURSOR_NESW_RESIZE,
+  CURSOR_NOT_ALLOWED,
   CURSOR_NS_RESIZE,
+  CURSOR_NWSE_RESIZE,
   CURSOR_POINTER,
   CURSOR_TEXT,
   EFFECT_OPEN_EXTERNAL,
@@ -63,7 +70,7 @@ export interface MountedThingWeb {
   dispose(): void;
 }
 
-function cursorCss(shape: number): string {
+export function cursorCss(shape: number): string {
   switch (shape) {
     case CURSOR_POINTER:
       return "pointer";
@@ -73,6 +80,20 @@ function cursorCss(shape: number): string {
       return "ew-resize";
     case CURSOR_NS_RESIZE:
       return "ns-resize";
+    case CURSOR_GRAB:
+      return "grab";
+    case CURSOR_GRABBING:
+      return "grabbing";
+    case CURSOR_MOVE:
+      return "move";
+    case CURSOR_NOT_ALLOWED:
+      return "not-allowed";
+    case CURSOR_CROSSHAIR:
+      return "crosshair";
+    case CURSOR_NESW_RESIZE:
+      return "nesw-resize";
+    case CURSOR_NWSE_RESIZE:
+      return "nwse-resize";
     case CURSOR_DEFAULT:
     default:
       return "default";
@@ -345,7 +366,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
 
   const onPointerMove = (ev: PointerEvent): void => {
     const [x, y] = localPoint(ev);
-    host.push_pointer_move(x, y, encodeModifiers(ev));
+    host.push_pointer_move(x, y, ev.buttons ?? 0, encodeModifiers(ev));
     scheduleFrame();
   };
 
@@ -385,6 +406,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       host.push_pointer_cancel();
       scheduleFrame();
     }
+  };
+
+  const onPointerLeave = (): void => {
+    host.push_cursor_left();
+    scheduleFrame();
   };
 
   const onMouseDown = (ev: MouseEvent): void => {
@@ -468,6 +494,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("pointercancel", onPointerCancel);
+  canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("lostpointercapture", onLostPointerCapture);
   canvas.addEventListener("mousedown", onMouseDown);
   canvas.addEventListener("wheel", onWheel, { passive: false });
@@ -505,6 +532,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
       canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
       canvas.removeEventListener("mousedown", onMouseDown);
       canvas.removeEventListener("wheel", onWheel);

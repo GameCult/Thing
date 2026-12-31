@@ -27,7 +27,7 @@ test("encodeWsFrame / decodeWsFrame round-trips all 6 frame tags", () => {
     {
       tag: TAG_ADMIT_CONTRACT,
       providerId: "ygg.dash",
-      schemaName: "gamecult.thing.surface.v1",
+      schemaName: "gamecult.thing3.surface.v1",
       recordKey: "thing:surface:ygg.dash.main",
       storedAt: "2026-12-28T00:00:00Z",
       payload: new Uint8Array([0x91, 0x01]),

@@ -111,6 +111,7 @@ function makeFakeHost(): { host: ThingWebLike; calls: HostCall[] } {
     push_pointer_move: () => {},
     push_pointer_up: () => {},
     push_pointer_cancel: () => {},
+    push_cursor_left: () => {},
     push_wheel: () => {},
     push_focus: (f) => calls.push({ op: "push_focus", args: [f] }),
     confirm: () => {},

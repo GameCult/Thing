@@ -12,12 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use cultcache_rs::check_payload_depth;
 use thing_contract::wire::ws;
-use thing_contract::{
-    CommandId, NodeId, ProviderId, RecordKey, Rgba, SchemaId, provider_of_surface_key,
-};
+use thing_contract::{Channel, Rgba, provider_of_surface_key};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
-use thing_core::input::{InputEvent, Key, Modifiers, PointerButton, WheelUnit};
+use thing_core::input::{CursorShape, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
 use thing_core::layout::{
     Constraint, FontAxis, FontId, FontTag, Leaf, Measure, TextLayout, TextRequest,
 };
@@ -88,6 +86,34 @@ pub const CURSOR_POINTER: u32 = 1;
 pub const CURSOR_TEXT: u32 = 2;
 pub const CURSOR_EW_RESIZE: u32 = 3;
 pub const CURSOR_NS_RESIZE: u32 = 4;
+pub const CURSOR_GRAB: u32 = 5;
+pub const CURSOR_GRABBING: u32 = 6;
+pub const CURSOR_MOVE: u32 = 7;
+pub const CURSOR_NOT_ALLOWED: u32 = 8;
+pub const CURSOR_CROSSHAIR: u32 = 9;
+pub const CURSOR_NESW_RESIZE: u32 = 10;
+pub const CURSOR_NWSE_RESIZE: u32 = 11;
+
+pub const BUTTON_MASK_PRIMARY: u32 = 1;
+pub const BUTTON_MASK_SECONDARY: u32 = 2;
+pub const BUTTON_MASK_MIDDLE: u32 = 4;
+
+fn encode_cursor(shape: CursorShape) -> u32 {
+    match shape {
+        CursorShape::Default => CURSOR_DEFAULT,
+        CursorShape::Pointer => CURSOR_POINTER,
+        CursorShape::Text => CURSOR_TEXT,
+        CursorShape::EwResize => CURSOR_EW_RESIZE,
+        CursorShape::NsResize => CURSOR_NS_RESIZE,
+        CursorShape::Grab => CURSOR_GRAB,
+        CursorShape::Grabbing => CURSOR_GRABBING,
+        CursorShape::Move => CURSOR_MOVE,
+        CursorShape::NotAllowed => CURSOR_NOT_ALLOWED,
+        CursorShape::Crosshair => CURSOR_CROSSHAIR,
+        CursorShape::NeswResize => CURSOR_NESW_RESIZE,
+        CursorShape::NwseResize => CURSOR_NWSE_RESIZE,
+    }
+}
 
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;
@@ -145,16 +171,23 @@ impl IdSource for SeqIds {
     }
 }
 
+fn ch(v: u8) -> Channel {
+    Channel::try_new(v).expect("u8 fits Channel 0..=255")
+}
+
 fn pack_rgba(c: Rgba) -> u32 {
-    (u32::from(c.r) << 24) | (u32::from(c.g) << 16) | (u32::from(c.b) << 8) | u32::from(c.a)
+    (u32::from(c.r.get()) << 24)
+        | (u32::from(c.g.get()) << 16)
+        | (u32::from(c.b.get()) << 8)
+        | u32::from(c.a.get())
 }
 
 fn unpack_rgba(packed: u32) -> Rgba {
     Rgba {
-        r: (packed >> 24) as u8,
-        g: (packed >> 16) as u8,
-        b: (packed >> 8) as u8,
-        a: packed as u8,
+        r: ch((packed >> 24) as u8),
+        g: ch((packed >> 16) as u8),
+        b: ch((packed >> 8) as u8),
+        a: ch(packed as u8),
     }
 }
 
@@ -960,7 +993,7 @@ impl WebHost {
         match frame {
             ws::Frame::SchemaCatalog { schema_name, members } => self
                 .store
-                .register_schema(SchemaId::new(schema_name), members)
+                .register_schema(schema_name, members)
                 .map_err(|e| e.to_string()),
             ws::Frame::AdmitContract {
                 provider_id,
@@ -970,9 +1003,9 @@ impl WebHost {
                 payload,
             } => {
                 let address = Address {
-                    provider: ProviderId::new(&provider_id),
-                    schema: SchemaId::new(&schema_name),
-                    key: RecordKey::new(&record_key),
+                    provider: provider_id.clone(),
+                    schema: schema_name,
+                    key: record_key.clone(),
                 };
                 self.store.admit_contract(address, payload, &stored_at, |record| {
                     verify_contract_record(&provider_id, &record_key, record)
@@ -986,9 +1019,9 @@ impl WebHost {
                 payload,
             } => {
                 let address = Address {
-                    provider: ProviderId::new(provider_id),
-                    schema: SchemaId::new(schema_name),
-                    key: RecordKey::new(record_key),
+                    provider: provider_id,
+                    schema: schema_name,
+                    key: record_key,
                 };
                 self.store.admit_registered_state(address, payload);
                 Ok(true)
@@ -999,9 +1032,9 @@ impl WebHost {
                 record_key,
             } => {
                 let address = Address {
-                    provider: ProviderId::new(provider_id),
-                    schema: SchemaId::new(schema_name),
-                    key: RecordKey::new(record_key),
+                    provider: provider_id,
+                    schema: schema_name,
+                    key: record_key,
                 };
                 self.store.remove(&address);
                 Ok(true)
@@ -1018,7 +1051,7 @@ impl WebHost {
                         "surface key provider {key_provider:?} does not match frame provider {provider_id:?}"
                     ));
                 }
-                self.core.show(ProviderId::new(provider_id), RecordKey::new(surface_key));
+                self.core.show(provider_id, surface_key);
                 Ok(true)
             }
             ws::Frame::CommandInvocation { .. } => {
@@ -1045,7 +1078,7 @@ impl WebHost {
         let Some(provider) = provider_of_surface_key(key) else {
             return Err(format!("invalid surface key {key:?}"));
         };
-        self.core.show(ProviderId::new(provider), RecordKey::new(key));
+        self.core.show(provider.to_owned(), key.to_owned());
         Ok(())
     }
 
@@ -1107,12 +1140,19 @@ impl WebHost {
         Ok(())
     }
 
-    pub fn push_pointer_move(&mut self, x: f32, y: f32, modifiers: u32) -> Result<(), String> {
+    pub fn push_pointer_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        buttons: u32,
+        modifiers: u32,
+    ) -> Result<(), String> {
         if !x.is_finite() || !y.is_finite() {
             return Err("pointer coordinates must be finite".into());
         }
         let event = InputEvent::PointerMove {
             at: (x, y),
+            buttons,
             modifiers: decode_modifiers(modifiers)?,
         };
         if let Some(last @ InputEvent::PointerMove { .. }) = self.pending.last_mut() {
@@ -1143,6 +1183,10 @@ impl WebHost {
 
     pub fn push_pointer_cancel(&mut self) {
         self.pending.push(InputEvent::PointerCancel);
+    }
+
+    pub fn push_cursor_left(&mut self) {
+        self.pending.push(InputEvent::CursorLeft);
     }
 
     pub fn push_wheel(
@@ -1181,7 +1225,7 @@ impl WebHost {
             wants_pointer_handler: hints.wants_pointer_handler,
             over_surface: hints.over_surface,
             wants_keyboard: hints.wants_keyboard,
-            cursor_shape: hints.cursor_shape as u32,
+            cursor_shape: encode_cursor(hints.cursor_shape),
         })
     }
 
@@ -1217,8 +1261,8 @@ impl WebHost {
         }
         let resume = Resume {
             surface_key,
-            command: CommandId::new(command),
-            source: NodeId::new(source),
+            command,
+            source,
             items,
         };
         self.core.resume(
@@ -1359,19 +1403,22 @@ impl WebHost {
                     ]);
                     frame.op_floats.extend_from_slice(&[0.0; 9]);
                 }
-                RenderOp::Path { origin, ops, cache_key: _, fill, stroke, shadow } => {
-                    if fill.is_none() && stroke.is_some() {
-                        continue;
-                    }
-                    let (pk, pd) = encode_fill(fill);
+                RenderOp::Path { origin, ops, cache_key: _, fill, stroke, stroke_paint, shadow } => {
                     let sh = shadow.map_or(NO_INDEX, |s| s.index);
-                    let (off, len) = match stroke {
-                        Some(s) => {
-                            let path_ops = ir.path_ops(ops).ok_or("invalid Path ops span")?;
-                            let expanded = expand_stroke(path_ops, s);
-                            if expanded.is_empty() {
-                                continue;
-                            }
+                    if let Some(fill_paint) = fill {
+                        let (pk, pd) = encode_fill(Some(fill_paint));
+                        frame.op_kinds.push(OP_PATH);
+                        frame.op_data.extend_from_slice(&[
+                            pk, pd, sh, ops.off, ops.len, 0, CAP_BUTT, JOIN_MITER,
+                        ]);
+                        frame.op_floats.extend_from_slice(&[
+                            origin.0, origin.1, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        ]);
+                    }
+                    if let (Some(s), Some(s_paint)) = (stroke, stroke_paint) {
+                        let path_ops = ir.path_ops(ops).ok_or("invalid Path ops span")?;
+                        let expanded = expand_stroke(path_ops, s);
+                        if !expanded.is_empty() {
                             let off = u32::try_from(frame.path_kinds.len())
                                 .map_err(|_| "path_kinds overflow")?;
                             let len = u32::try_from(expanded.len())
@@ -1379,17 +1426,17 @@ impl WebHost {
                             for pop in &expanded {
                                 push_web_path_op(&mut frame, pop);
                             }
-                            (off, len)
+                            let (spk, spd) = encode_fill(Some(s_paint));
+                            let s_sh = if fill.is_none() { sh } else { NO_INDEX };
+                            frame.op_kinds.push(OP_PATH);
+                            frame.op_data.extend_from_slice(&[
+                                spk, spd, s_sh, off, len, 0, CAP_BUTT, JOIN_MITER,
+                            ]);
+                            frame.op_floats.extend_from_slice(&[
+                                origin.0, origin.1, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                            ]);
                         }
-                        None => (ops.off, ops.len),
-                    };
-                    frame.op_kinds.push(OP_PATH);
-                    frame.op_data.extend_from_slice(&[
-                        pk, pd, sh, off, len, 0, CAP_BUTT, JOIN_MITER,
-                    ]);
-                    frame.op_floats.extend_from_slice(&[
-                        origin.0, origin.1, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                    ]);
+                    }
                 }
                 RenderOp::Text { origin, run, color, shadow } => match run {
                     TextRunRef::Glyphs { font, size, glyphs, axes, palette: _ } => {
@@ -1557,7 +1604,7 @@ impl WebHost {
         frame.wants_pointer_handler = hints.wants_pointer_handler;
         frame.over_surface = hints.over_surface;
         frame.wants_keyboard = hints.wants_keyboard;
-        frame.cursor_shape = hints.cursor_shape as u32;
+        frame.cursor_shape = encode_cursor(hints.cursor_shape);
         frame.is_confirming = self.core.confirming().is_some();
 
         Ok(frame)
@@ -1699,9 +1746,15 @@ impl ThingWeb {
             .map_err(|e| JsError::new(&e))
     }
 
-    pub fn push_pointer_move(&mut self, x: f32, y: f32, modifiers: u32) -> Result<(), JsError> {
+    pub fn push_pointer_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        buttons: u32,
+        modifiers: u32,
+    ) -> Result<(), JsError> {
         self.0
-            .push_pointer_move(x, y, modifiers)
+            .push_pointer_move(x, y, buttons, modifiers)
             .map_err(|e| JsError::new(&e))
     }
 
@@ -1719,6 +1772,10 @@ impl ThingWeb {
 
     pub fn push_pointer_cancel(&mut self) {
         self.0.push_pointer_cancel();
+    }
+
+    pub fn push_cursor_left(&mut self) {
+        self.0.push_cursor_left();
     }
 
     pub fn push_wheel(
@@ -1809,11 +1866,12 @@ mod tests {
     use cultcache_rs::{DatabaseEntry, SchemaCatalogMember};
     use skrifa::MetadataProvider;
     use thing_contract::{
-        BoxNode, ButtonNode, ColorRef, CommandDecl, CommandId, CommandInvocation, CornerRadii,
-        DropShadow, Gradient, GradientKind, GradientStop, LinearGradient, Node, NodeCommon, Paint,
-        PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathOp as ContractPathOp,
-        PathQuadTo, PathRect, PathRoundedRect, ProviderId, Role, Segment, StrokeCap as ContractCap,
-        StrokeJoin as ContractJoin, StrokeStyle, SurfaceDocument, Version, wire,
+        BoxNode, ButtonNode, ColorVal, CommandDecl, CommandInvocation, Count, DropShadow,
+        EMPTY_PAYLOAD_SCHEMA, Gradient, GradientKind, GradientStop, LinearGradient, Node, Paint,
+        PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo,
+        PathOp as ContractPathOp, PathQuadTo, PathRect, PathRoundedRect, Role, Segment,
+        StrokeCap as ContractCap, StrokeJoin as ContractJoin, StrokeStyle, SurfaceDocument,
+        Version, wire,
     };
     use thing_testkit::{build, store};
 
@@ -1824,35 +1882,25 @@ mod tests {
     fn simple_surface(provider: &str, label: &str) -> SurfaceDocument {
         let style = build::style();
         let btn = Node::Button(ButtonNode {
-            common: NodeCommon {
-                id: NodeId::new("go"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common("go"),
             content: vec![build::text("go-label", "Go")],
             on_activate: build::command("run"),
             enabled: build::lit_bool(true),
             active: None,
         });
         SurfaceDocument {
-            provider_id: ProviderId::new(provider),
-            label: Segment::new(label).unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from(provider),
+            label: Segment::try_new(label).unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Home".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("run"),
-                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                id: String::from("run"),
+                payload_schema: String::from(EMPTY_PAYLOAD_SCHEMA),
                 captures: vec![],
                 confirm: None,
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common("root"),
                 style,
                 paint: build::plain_paint(),
                 role: Role::Region,
@@ -1940,7 +1988,7 @@ mod tests {
                 assert_eq!(provider_id, "ygg.dash");
                 let inv: CommandInvocation = wire::decode_invocation(&payload).unwrap();
                 assert_eq!(inv.surface_key, key);
-                assert_eq!(inv.command, CommandId::new("run"));
+                assert_eq!(inv.command, "run");
             }
             other => panic!("unexpected frame {other:?}"),
         }
@@ -2078,24 +2126,14 @@ mod tests {
 
         let style = build::style();
         let btn = Node::Button(ButtonNode {
-            common: NodeCommon {
-                id: NodeId::new("go"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common("go"),
             content: vec![build::text("go-label", "Go")],
             on_activate: build::command("ask"),
             enabled: build::lit_bool(true),
             active: None,
         });
         let input = Node::TextInput(thing_contract::TextInputNode {
-            common: NodeCommon {
-                id: NodeId::new("box-in"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common("box-in"),
             multiline: false,
             input_kind: thing_contract::InputKind::Text,
             placeholder: build::lit_text(""),
@@ -2103,23 +2141,18 @@ mod tests {
             submit: build::command("ask"),
         });
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("ime").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("ime").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "IME".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("ask"),
-                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                id: String::from("ask"),
+                payload_schema: String::from(EMPTY_PAYLOAD_SCHEMA),
                 captures: vec![],
                 confirm: Some("Proceed?".into()),
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common("root"),
                 style,
                 paint: build::plain_paint(),
                 role: Role::Region,
@@ -2175,7 +2208,7 @@ mod tests {
         valid_resume.push(0x00);
         assert!(host.resume(&valid_resume, 1_767_225_600_060).is_err());
         host.push_wheel(10.0, 10.0, 0.0, 12.0, WHEEL_UNITS, 0).unwrap();
-        host.push_pointer_move(12.0, 12.0, 0).unwrap();
+        host.push_pointer_move(12.0, 12.0, 0, 0).unwrap();
         host.push_pointer_cancel();
         host.clear_surface();
         let f_cleared = host.frame(1_767_225_600_070, 400.0, 200.0, 1.0).unwrap();
@@ -2188,7 +2221,7 @@ mod tests {
         assert_eq!(glyphs::parse_upem(&font_bytes), Some(1000));
         assert_eq!(glyphs::parse_upem(&[]), None);
 
-        let rgba = Rgba { r: 0x12, g: 0x34, b: 0x56, a: 0x78 };
+        let rgba = build::rgba_u8(0x12, 0x34, 0x56, 0x78);
         assert_eq!(unpack_rgba(pack_rgba(rgba.clone())), rgba);
         assert_eq!(
             decode_modifiers(MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_META).unwrap(),
@@ -2276,7 +2309,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.scrollbar, 9.0);
-        assert_eq!(t.colors.get("accent").unwrap().a, 0x80);
+        assert_eq!(t.colors.get("accent").unwrap().a.get(), 0x80);
         let bs = t.text.get("body").unwrap();
         assert_eq!(bs.font, Some(FontId(2)));
         assert_eq!(bs.size, 18.0);
@@ -2519,15 +2552,15 @@ mod tests {
         let font_id = host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
 
         let catalog = thing_contract::AssetCatalog {
-            provider_id: ProviderId::new("ygg.dash"),
-            catalog_id: Segment::new("icons").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            catalog_id: Segment::try_new("icons").unwrap(),
+            version: Version::try_new(1).unwrap(),
             assets: vec![thing_contract::AssetEntry {
                 id: "logo".into(),
                 media_type: "image/png".into(),
                 uri: "asset://ygg.dash/logo.png".into(),
-                width: thing_contract::Count::new(32).unwrap(),
-                height: thing_contract::Count::new(32).unwrap(),
+                width: Count::try_new(32).unwrap(),
+                height: Count::try_new(32).unwrap(),
             }],
         };
         let (cat_key, cat_payload) = wire::encode_asset_catalog(&catalog).unwrap();
@@ -2544,19 +2577,11 @@ mod tests {
         .unwrap();
 
         let mut root_style = build::style();
-        root_style.size = thing_contract::Size2 {
-            width: build::px(320.0),
-            height: build::px(240.0),
-        };
+        root_style.size = build::size2(build::px(320.0), build::px(240.0));
         root_style.overflow = thing_contract::Overflow::Clip;
 
         let btn = Node::Button(ButtonNode {
-            common: NodeCommon {
-                id: NodeId::new("go"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common("go"),
             content: vec![Node::Text(thing_contract::TextNode {
                 common: build::common("go-label"),
                 content: build::lit_text("Go"),
@@ -2565,8 +2590,8 @@ mod tests {
                 max_lines: None,
                 selectable: false,
                 axes: vec![thing_contract::FontAxis {
-                    tag: thing_contract::FontTag::new("wght").unwrap(),
-                    value: 700.0,
+                    tag: thing_contract::FontTag::try_new("wght").unwrap(),
+                    value: build::fin(700.0),
                 }],
                 features: vec![],
                 palette: None,
@@ -2576,12 +2601,7 @@ mod tests {
             active: None,
         });
         let img = Node::Image(thing_contract::ImageNode {
-            common: NodeCommon {
-                id: NodeId::new("logo"),
-                visible: build::lit_bool(true),
-                a11y_label: None,
-                hit_mode: thing_contract::HitMode::Auto,
-            },
+            common: build::common("logo"),
             catalog: "icons".into(),
             asset: "logo".into(),
             fit: thing_contract::ImageFit::Contain,
@@ -2593,52 +2613,58 @@ mod tests {
             40.0,
             vec![
                 ContractPathOp::Line(PathLine {
-                    x0: 2.0,
-                    y0: 2.0,
-                    w0: 2.0,
-                    x1: 18.0,
-                    y1: 2.0,
-                    w1: 3.0,
+                    x0: build::fin(2.0),
+                    y0: build::fin(2.0),
+                    w0: build::non_neg(2.0),
+                    x1: build::fin(18.0),
+                    y1: build::fin(2.0),
+                    w1: build::non_neg(3.0),
                     cap: ContractCap::Square,
                 }),
                 ContractPathOp::Rect(PathRect {
-                    x: 4.0,
-                    y: 6.0,
-                    w: 10.0,
-                    h: 8.0,
+                    x: build::fin(4.0),
+                    y: build::fin(6.0),
+                    w: build::non_neg(10.0),
+                    h: build::non_neg(8.0),
                     stroke_width: None,
                 }),
                 ContractPathOp::Circle(PathCircle {
-                    cx: 28.0,
-                    cy: 12.0,
-                    r: 6.0,
-                    stroke_width: Some(2.0),
+                    cx: build::fin(28.0),
+                    cy: build::fin(12.0),
+                    r: build::non_neg(6.0),
+                    stroke_width: Some(build::non_neg(2.0)),
                 }),
                 ContractPathOp::RoundedRect(PathRoundedRect {
-                    x: 2.0,
-                    y: 20.0,
-                    w: 16.0,
-                    h: 12.0,
-                    radii: CornerRadii { tl: 2.0, tr: 4.0, br: 3.0, bl: 1.0 },
+                    x: build::fin(2.0),
+                    y: build::fin(20.0),
+                    w: build::non_neg(16.0),
+                    h: build::non_neg(12.0),
+                    radii: thing_contract::CornerRadii {
+                        tl: build::val_f64(2.0),
+                        tr: build::val_f64(4.0),
+                        br: build::val_f64(3.0),
+                        bl: build::val_f64(1.0),
+                    },
                     stroke_width: None,
                 }),
                 ContractPathOp::Arc(PathArc {
-                    cx: 30.0,
-                    cy: 28.0,
-                    radius: 6.0,
-                    start_rad: 0.0,
-                    end_rad: 1.5,
-                    stroke_width: 2.0,
+                    cx: build::fin(30.0),
+                    cy: build::fin(28.0),
+                    radius: build::non_neg(6.0),
+                    start_rad: build::fin(0.0),
+                    end_rad: build::val_f64(1.5),
+                    stroke_width: Some(build::val_f64(2.0)),
                 }),
             ],
             None,
-            Some(build::solid(ColorRef::Rgba(Rgba { r: 80, g: 200, b: 120, a: 255 }))),
+            Some(build::solid(ColorVal::Rgba(build::rgba_u8(80, 200, 120, 255)))),
+            None,
             None,
             Some(DropShadow {
-                offset_x: 1.0,
-                offset_y: 2.0,
-                blur_px: 3.0,
-                color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 128 }),
+                offset_x: build::val_f64(1.0),
+                offset_y: build::val_f64(2.0),
+                blur_px: build::val_f64(3.0),
+                color: ColorVal::Rgba(build::rgba_u8(0, 0, 0, 128)),
             }),
         );
         let p_stroked = build::path_node(
@@ -2646,77 +2672,83 @@ mod tests {
             40.0,
             24.0,
             vec![
-                ContractPathOp::MoveTo(PathMoveTo { x: 2.0, y: 20.0 }),
-                ContractPathOp::LineTo(PathLineTo { x: 10.0, y: 4.0 }),
-                ContractPathOp::QuadTo(PathQuadTo { cx: 18.0, cy: 2.0, x: 24.0, y: 12.0 }),
+                ContractPathOp::MoveTo(PathMoveTo { x: build::fin(2.0), y: build::fin(20.0) }),
+                ContractPathOp::LineTo(PathLineTo { x: build::fin(10.0), y: build::fin(4.0) }),
+                ContractPathOp::QuadTo(PathQuadTo {
+                    cx: build::fin(18.0),
+                    cy: build::fin(2.0),
+                    x: build::fin(24.0),
+                    y: build::fin(12.0),
+                }),
                 ContractPathOp::CubicTo(PathCubicTo {
-                    c1x: 28.0,
-                    c1y: 18.0,
-                    c2x: 32.0,
-                    c2y: 6.0,
-                    x: 38.0,
-                    y: 20.0,
+                    c1x: build::fin(28.0),
+                    c1y: build::fin(18.0),
+                    c2x: build::fin(32.0),
+                    c2y: build::fin(6.0),
+                    x: build::fin(38.0),
+                    y: build::fin(20.0),
                 }),
                 ContractPathOp::Close,
             ],
             None,
-            Some(build::solid(ColorRef::Rgba(Rgba { r: 240, g: 180, b: 40, a: 255 }))),
+            None,
             Some(StrokeStyle {
-                width: 2.0,
+                width: build::non_neg(2.0),
                 cap: ContractCap::Round,
                 join: ContractJoin::Round,
-                miter_limit: 4.0,
+                miter_limit: build::fin(4.0),
             }),
+            Some(build::solid(ColorVal::Rgba(build::rgba_u8(240, 180, 40, 255)))),
             None,
         );
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("parity").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("parity").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Parity".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("run"),
-                payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                id: String::from("run"),
+                payload_schema: String::from(EMPTY_PAYLOAD_SCHEMA),
                 captures: vec![],
                 confirm: None,
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common("root"),
                 style: root_style,
                 paint: Paint {
                     background: Some(thing_contract::FillPaint::Gradient(Gradient {
                         gradient_kind: GradientKind::Linear(LinearGradient {
-                            start_x: 0.0,
-                            start_y: 0.0,
-                            end_x: 320.0,
-                            end_y: 240.0,
+                            start_x: build::fin(0.0),
+                            start_y: build::fin(0.0),
+                            end_x: build::fin(320.0),
+                            end_y: build::fin(240.0),
                         }),
                         stops: vec![
                             GradientStop {
-                                offset: 0.0,
-                                color: ColorRef::Rgba(Rgba { r: 16, g: 24, b: 32, a: 255 }),
+                                offset: build::fin(0.0),
+                                color: ColorVal::Rgba(build::rgba_u8(16, 24, 32, 255)),
                             },
                             GradientStop {
-                                offset: 1.0,
-                                color: ColorRef::Rgba(Rgba { r: 32, g: 48, b: 72, a: 255 }),
+                                offset: build::fin(1.0),
+                                color: ColorVal::Rgba(build::rgba_u8(32, 48, 72, 255)),
                             },
                         ],
                     })),
                     border: Some(thing_contract::Border {
-                        fill: build::solid(ColorRef::Rgba(Rgba { r: 64, g: 128, b: 255, a: 255 })),
-                        width: 2.0,
+                        fill: build::solid(ColorVal::Rgba(build::rgba_u8(64, 128, 255, 255))),
+                        width: build::val_f64(2.0),
                     }),
-                    radii: CornerRadii { tl: 4.0, tr: 8.0, br: 12.0, bl: 16.0 },
+                    radii: thing_contract::CornerRadii {
+                        tl: build::val_f64(4.0),
+                        tr: build::val_f64(8.0),
+                        br: build::val_f64(12.0),
+                        bl: build::val_f64(16.0),
+                    },
                     shadow: Some(DropShadow {
-                        offset_x: 2.0,
-                        offset_y: 4.0,
-                        blur_px: 6.0,
-                        color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 160 }),
+                        offset_x: build::val_f64(2.0),
+                        offset_y: build::val_f64(4.0),
+                        blur_px: build::val_f64(6.0),
+                        color: ColorVal::Rgba(build::rgba_u8(0, 0, 0, 160)),
                     }),
                 },
                 role: Role::Region,
@@ -2774,13 +2806,15 @@ mod tests {
     #[test]
     fn push_pointer_move_coalesces_consecutive_moves_only() {
         let mut host = WebHost::new("renderer.web", 15_000);
-        host.push_pointer_move(1.0, 2.0, 0).unwrap();
-        host.push_pointer_move(3.0, 4.0, MOD_SHIFT).unwrap();
-        host.push_pointer_move(5.0, 6.0, MOD_CTRL).unwrap();
+        host.push_pointer_move(1.0, 2.0, 0, 0).unwrap();
+        host.push_pointer_move(3.0, 4.0, BUTTON_MASK_PRIMARY, MOD_SHIFT).unwrap();
+        host.push_pointer_move(5.0, 6.0, BUTTON_MASK_PRIMARY | BUTTON_MASK_SECONDARY, MOD_CTRL)
+            .unwrap();
         assert_eq!(
             host.pending,
             vec![InputEvent::PointerMove {
                 at: (5.0, 6.0),
+                buttons: BUTTON_MASK_PRIMARY | BUTTON_MASK_SECONDARY,
                 modifiers: Modifiers {
                     ctrl: true,
                     ..Default::default()
@@ -2790,23 +2824,27 @@ mod tests {
 
         // Non-consecutive moves separated by PointerDown do NOT coalesce.
         host.push_pointer_down(5.0, 6.0, BUTTON_PRIMARY, 0).unwrap();
-        host.push_pointer_move(10.0, 12.0, 0).unwrap();
-        host.push_pointer_move(20.0, 24.0, 0).unwrap();
-        assert_eq!(host.pending.len(), 3);
+        host.push_pointer_move(10.0, 12.0, BUTTON_MASK_PRIMARY, 0).unwrap();
+        host.push_pointer_move(20.0, 24.0, BUTTON_MASK_PRIMARY, 0).unwrap();
+        host.push_cursor_left();
+        assert_eq!(host.pending.len(), 4);
         assert_eq!(
             host.pending[2],
             InputEvent::PointerMove {
                 at: (20.0, 24.0),
+                buttons: BUTTON_MASK_PRIMARY,
                 modifiers: Modifiers::default(),
             }
         );
+        assert_eq!(host.pending[3], InputEvent::CursorLeft);
 
         // Non-finite coords fail without clobbering the previous pending move.
-        assert!(host.push_pointer_move(f32::NAN, 1.0, 0).is_err());
+        assert!(host.push_pointer_move(f32::NAN, 1.0, 0, 0).is_err());
         assert_eq!(
             host.pending[2],
             InputEvent::PointerMove {
                 at: (20.0, 24.0),
+                buttons: BUTTON_MASK_PRIMARY,
                 modifiers: Modifiers::default(),
             }
         );
@@ -2818,64 +2856,34 @@ mod tests {
         host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
 
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("interactive").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("interactive").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Interactive".into(),
             commands: vec![
                 CommandDecl {
-                    id: CommandId::new("ptr"),
-                    payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                    id: String::from("ptr"),
+                    payload_schema: String::from(thing_contract::PointerEventPayload::SCHEMA_NAME),
                     captures: vec![],
                     confirm: None,
                 },
                 CommandDecl {
-                    id: CommandId::new("whl"),
-                    payload_schema: SchemaId::new(thing_contract::WheelEventPayload::SCHEMA_NAME),
+                    id: String::from("whl"),
+                    payload_schema: String::from(thing_contract::WheelEventPayload::SCHEMA_NAME),
                     captures: vec![],
                     confirm: None,
                 },
             ],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common("root"),
                 style: build::style(),
                 paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![Node::Box(BoxNode {
-                    common: NodeCommon {
-                        id: NodeId::new("canvas"),
-                        visible: build::lit_bool(true),
-                        a11y_label: None,
-                        hit_mode: thing_contract::HitMode::Auto,
-                    },
+                    common: build::common("canvas"),
                     style: thing_contract::BoxStyle {
-                        margin: thing_contract::Edges {
-                            top: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 0.0,
-                            }),
-                            right: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 0.0,
-                            }),
-                            bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 0.0,
-                            }),
-                            left: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 0.0,
-                            }),
-                        },
-                        size: thing_contract::Size2 {
-                            width: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 100.0,
-                            }),
-                            height: thing_contract::Dimension::Px(thing_contract::Scalar {
-                                value: 80.0,
-                            }),
-                        },
+                        margin: build::edges(build::px(0.0)),
+                        size: build::size2(build::px(100.0), build::px(80.0)),
                         ..build::style()
                     },
                     paint: build::plain_paint(),
@@ -2915,7 +2923,7 @@ mod tests {
         assert!(!outside.wants_pointer_handler());
 
         // Frame snapshot also reflects wants_wheel / wants_pointer_handler at current pointer_at.
-        host.push_pointer_move(20.0, 20.0, 0).unwrap();
+        host.push_pointer_move(20.0, 20.0, 0, 0).unwrap();
         let frame_over = host.frame(1_767_225_600_010, 400.0, 200.0, 1.0).unwrap();
         assert!(frame_over.wants_wheel());
         assert!(frame_over.wants_pointer_handler());
@@ -2937,29 +2945,23 @@ mod tests {
                        bg: Option<Rgba>,
                        hit_mode: thing_contract::HitMode,
                        on_pointer: Option<&str>| {
+            let mut common = build::common(id);
+            common.hit_mode = hit_mode;
             Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new(id),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode,
-                },
+                common,
                 style: thing_contract::BoxStyle {
                     position: thing_contract::Position::Absolute,
-                    inset: thing_contract::Edges {
-                        top: build::px(y),
-                        right: thing_contract::Dimension::Auto,
-                        bottom: thing_contract::Dimension::Auto,
-                        left: build::px(x),
+                    inset: thing_contract::InsetVal {
+                        top: Some(build::px(y)),
+                        right: None,
+                        bottom: None,
+                        left: Some(build::px(x)),
                     },
-                    size: thing_contract::Size2 {
-                        width: build::px(w),
-                        height: build::px(h),
-                    },
+                    size: build::size2(build::px(w), build::px(h)),
                     ..build::style()
                 },
                 paint: Paint {
-                    background: bg.map(|c| build::solid(ColorRef::Rgba(c))),
+                    background: bg.map(|c| build::solid(ColorVal::Rgba(c))),
                     ..build::plain_paint()
                 },
                 role: Role::Region,
@@ -2969,31 +2971,23 @@ mod tests {
             })
         };
 
-        let solid_bg = Some(Rgba { r: 64, g: 96, b: 140, a: 255 });
-        let ghost_bg = Some(Rgba { r: 200, g: 120, b: 40, a: 220 });
+        let solid_bg = Some(build::rgba_u8(64, 96, 140, 255));
+        let ghost_bg = Some(build::rgba_u8(200, 120, 40, 220));
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("dnd_hints").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("dnd_hints").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "DnD Hints".into(),
             commands: vec![CommandDecl {
-                id: CommandId::new("drag"),
-                payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                id: String::from("drag"),
+                payload_schema: String::from(thing_contract::PointerEventPayload::SCHEMA_NAME),
                 captures: vec![],
                 confirm: None,
             }],
             root: Node::Box(BoxNode {
-                common: NodeCommon {
-                    id: NodeId::new("root"),
-                    visible: build::lit_bool(true),
-                    a11y_label: None,
-                    hit_mode: thing_contract::HitMode::Auto,
-                },
+                common: build::common("root"),
                 style: thing_contract::BoxStyle {
-                    size: thing_contract::Size2 {
-                        width: build::px(400.0),
-                        height: build::px(200.0),
-                    },
+                    size: build::size2(build::px(400.0), build::px(200.0)),
                     ..build::style()
                 },
                 paint: build::plain_paint(),
@@ -3056,13 +3050,13 @@ mod tests {
         assert!(drag_ghost_drop.over_surface());
 
         // WebFrame::over_surface tracks current pointer_at during active drag as well.
-        host.push_pointer_move(360.0, 150.0, 0).unwrap();
+        host.push_pointer_move(360.0, 150.0, BUTTON_MASK_PRIMARY, 0).unwrap();
         let f_empty = host.frame(1_767_225_600_020, 400.0, 200.0, 1.0).unwrap();
         assert!(f_empty.wants_pointer());
         assert!(f_empty.wants_pointer_handler());
         assert!(!f_empty.over_surface());
 
-        host.push_pointer_move(140.0, 40.0, 0).unwrap();
+        host.push_pointer_move(140.0, 40.0, BUTTON_MASK_PRIMARY, 0).unwrap();
         let f_drop = host.frame(1_767_225_600_030, 400.0, 200.0, 1.0).unwrap();
         assert!(f_drop.wants_pointer());
         assert!(f_drop.wants_pointer_handler());
@@ -3192,9 +3186,9 @@ mod tests {
         host.set_font_fallback(&[fb_reg_id], false).unwrap();
 
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("fb").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("fb").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Fallback".into(),
             commands: vec![],
             root: Node::Box(BoxNode {
@@ -3293,23 +3287,29 @@ mod tests {
     }
 
     #[test]
-    fn stroked_path_lowers_via_expand_stroke_with_has_stroke_zero() {
+    fn stroked_and_simultaneous_path_lowers_to_two_op_paths_with_single_shadow() {
         let mut host = WebHost::new("renderer.web", 15_000);
         let raw_ops = vec![
-            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 10.0, y: 20.0 }),
-            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 50.0, y: 20.0 }),
-            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 50.0, y: 60.0 }),
+            ContractPathOp::MoveTo(PathMoveTo { x: build::fin(10.0), y: build::fin(20.0) }),
+            ContractPathOp::LineTo(PathLineTo { x: build::fin(50.0), y: build::fin(20.0) }),
+            ContractPathOp::LineTo(PathLineTo { x: build::fin(50.0), y: build::fin(60.0) }),
         ];
-        let stroke_cfg = thing_contract::StrokeStyle {
-            width: 4.0,
-            cap: thing_contract::StrokeCap::Round,
-            join: thing_contract::StrokeJoin::Round,
-            miter_limit: 4.0,
+        let stroke_cfg = StrokeStyle {
+            width: build::non_neg(4.0),
+            cap: ContractCap::Round,
+            join: ContractJoin::Round,
+            miter_limit: build::fin(4.0),
+        };
+        let shadow = DropShadow {
+            offset_x: build::val_f64(2.0),
+            offset_y: build::val_f64(2.0),
+            blur_px: build::val_f64(4.0),
+            color: ColorVal::Rgba(build::rgba_u8(0, 0, 0, 128)),
         };
         let doc = SurfaceDocument {
-            provider_id: ProviderId::new("ygg.dash"),
-            label: Segment::new("stroked").unwrap(),
-            version: Version::new(1).unwrap(),
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("stroked").unwrap(),
+            version: Version::try_new(1).unwrap(),
             title: "Stroked".into(),
             commands: vec![],
             root: Node::Box(BoxNode {
@@ -3318,35 +3318,45 @@ mod tests {
                 paint: build::plain_paint(),
                 role: Role::Region,
                 children: vec![
-                    Node::Path(thing_contract::PathNode {
-                        common: build::common("stroked"),
-                        width: 80.0,
-                        height: 80.0,
-                        ops: raw_ops,
-                        cache_key: None,
-                        fill: Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
-                            color: thing_contract::ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }),
-                        })),
-                        stroke: Some(stroke_cfg),
-                        shadow: None,
-                        on_pointer: None,
-                        on_wheel: None,
-                    }),
-                    Node::Path(thing_contract::PathNode {
-                        common: build::common("no-fill"),
-                        width: 40.0,
-                        height: 40.0,
-                        ops: vec![
-                            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 0.0, y: 0.0 }),
-                            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 10.0, y: 10.0 }),
+                    build::path_node(
+                        "both",
+                        80.0,
+                        80.0,
+                        raw_ops,
+                        None,
+                        Some(build::solid(ColorVal::Rgba(build::rgba_u8(0, 0, 255, 255)))),
+                        Some(stroke_cfg.clone()),
+                        Some(build::solid(ColorVal::Rgba(build::rgba_u8(255, 0, 0, 255)))),
+                        Some(shadow.clone()),
+                    ),
+                    build::path_node(
+                        "stroke-only",
+                        40.0,
+                        40.0,
+                        vec![
+                            ContractPathOp::MoveTo(PathMoveTo { x: build::fin(0.0), y: build::fin(0.0) }),
+                            ContractPathOp::LineTo(PathLineTo { x: build::fin(10.0), y: build::fin(10.0) }),
                         ],
-                        cache_key: None,
-                        fill: None,
-                        stroke: Some(stroke_cfg),
-                        shadow: None,
-                        on_pointer: None,
-                        on_wheel: None,
-                    }),
+                        None,
+                        None,
+                        Some(stroke_cfg),
+                        Some(build::solid(ColorVal::Rgba(build::rgba_u8(0, 255, 0, 255)))),
+                        Some(shadow),
+                    ),
+                    build::path_node(
+                        "empty",
+                        20.0,
+                        20.0,
+                        vec![
+                            ContractPathOp::MoveTo(PathMoveTo { x: build::fin(0.0), y: build::fin(0.0) }),
+                            ContractPathOp::LineTo(PathLineTo { x: build::fin(5.0), y: build::fin(5.0) }),
+                        ],
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ),
                 ],
                 on_pointer: None,
                 on_wheel: None,
@@ -3372,12 +3382,22 @@ mod tests {
         let path_ops_indices: Vec<usize> = (0..frame.op_kinds.len())
             .filter(|&i| frame.op_kinds[i] == OP_PATH)
             .collect();
-        assert_eq!(path_ops_indices.len(), 1, "fill: None stroked path must skip cleanly");
-        let idx = path_ops_indices[0];
-        let d = &frame.op_data[idx * 8..idx * 8 + 8];
-        let (off, len, has_stroke) = (d[3] as usize, d[4] as usize, d[5]);
-        assert_eq!(has_stroke, 0, "stroked OP_PATH must emit has_stroke == 0");
+        assert_eq!(path_ops_indices.len(), 3, "both(fill+stroke) + stroke-only + empty(skipped) == 3");
 
+        let d0 = &frame.op_data[path_ops_indices[0] * 8..path_ops_indices[0] * 8 + 8];
+        let d1 = &frame.op_data[path_ops_indices[1] * 8..path_ops_indices[1] * 8 + 8];
+        let d2 = &frame.op_data[path_ops_indices[2] * 8..path_ops_indices[2] * 8 + 8];
+
+        // 1st OP_PATH: blue fill carrying shadow.
+        assert_eq!(d0[1], pack_rgba(build::rgba_u8(0, 0, 255, 255)));
+        assert_ne!(d0[2], NO_INDEX, "fill pass must carry shadow when fill is Some");
+        assert_eq!(d0[5], 0);
+
+        // 2nd OP_PATH: red stroke expanded via expand_stroke with NO_INDEX shadow.
+        assert_eq!(d1[1], pack_rgba(build::rgba_u8(255, 0, 0, 255)));
+        assert_eq!(d1[2], NO_INDEX, "stroke pass must NOT duplicate shadow when fill is Some");
+        assert_eq!(d1[5], 0);
+        let (off, len) = (d1[3] as usize, d1[4] as usize);
         let expected = expand_stroke(
             &[
                 PathOp::MoveTo { x: 10.0, y: 20.0 },
@@ -3403,5 +3423,32 @@ mod tests {
             })
             .collect();
         assert_eq!(&frame.path_kinds[off..off + len], expected_kinds.as_slice());
+
+        // 3rd OP_PATH: green stroke-only carrying shadow because fill is None.
+        assert_eq!(d2[1], pack_rgba(build::rgba_u8(0, 255, 0, 255)));
+        assert_ne!(d2[2], NO_INDEX, "stroke-only pass must carry shadow when fill is None");
+        assert_eq!(d2[5], 0);
+    }
+
+    #[test]
+    fn encode_cursor_maps_all_12_variants() {
+        let pairs = [
+            (CursorShape::Default, CURSOR_DEFAULT),
+            (CursorShape::Pointer, CURSOR_POINTER),
+            (CursorShape::Text, CURSOR_TEXT),
+            (CursorShape::EwResize, CURSOR_EW_RESIZE),
+            (CursorShape::NsResize, CURSOR_NS_RESIZE),
+            (CursorShape::Grab, CURSOR_GRAB),
+            (CursorShape::Grabbing, CURSOR_GRABBING),
+            (CursorShape::Move, CURSOR_MOVE),
+            (CursorShape::NotAllowed, CURSOR_NOT_ALLOWED),
+            (CursorShape::Crosshair, CURSOR_CROSSHAIR),
+            (CursorShape::NeswResize, CURSOR_NESW_RESIZE),
+            (CursorShape::NwseResize, CURSOR_NWSE_RESIZE),
+        ];
+        for (i, (shape, expected)) in pairs.into_iter().enumerate() {
+            assert_eq!(expected, i as u32);
+            assert_eq!(encode_cursor(shape), expected);
+        }
     }
 }

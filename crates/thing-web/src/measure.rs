@@ -338,7 +338,6 @@ impl Measure for WebMeasure {
 
 #[cfg(test)]
 mod tests {
-    use thing_contract::NodeId;
     use thing_core::layout::Run;
 
     use super::*;
@@ -373,7 +372,7 @@ mod tests {
         theme.text.get_mut("body").unwrap().font = Some(fid);
         m.set_theme(&theme);
 
-        let node = NodeId::new("txt");
+        let node = String::from("txt");
         let light = [FontAxis { tag: FontTag::WGHT, value: 300.0 }];
         let heavy = [FontAxis { tag: FontTag::WGHT, value: 800.0 }];
         let req_light = TextRequest {
@@ -409,7 +408,7 @@ mod tests {
         theme.text.get_mut("body").unwrap().font = Some(fid);
         m.set_theme(&theme);
 
-        let node = NodeId::new("lig");
+        let node = String::from("lig");
         let liga_on = [FontFeature { tag: FontTag::LIGA, value: 1, start: 0, end: u32::MAX }];
         let liga_off = [FontFeature { tag: FontTag::LIGA, value: 0, start: 0, end: u32::MAX }];
 
@@ -441,7 +440,7 @@ mod tests {
         theme.text.get_mut("body").unwrap().font = Some(fid);
         m.set_theme(&theme);
 
-        let node = NodeId::new("bidi");
+        let node = String::from("bidi");
         let wrapped = m.text(
             &TextRequest {
                 node: &node,
@@ -490,7 +489,7 @@ mod tests {
         theme.text.get_mut("body").unwrap().font = Some(fid);
         m.set_theme(&theme);
 
-        let node = NodeId::new("var-cap");
+        let node = String::from("var-cap");
         let total = MAX_VARIED_ENTRIES + 64;
         for i in 0..total {
             let axes = [FontAxis { tag: FontTag::WGHT, value: 100.0 + (i as f32) }];

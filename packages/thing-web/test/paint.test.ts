@@ -1110,3 +1110,27 @@ test("axesCacheKey rounds half away from zero and skips out-of-i32-range values 
   );
   assert.equal(preserved, `${wght}=6400`, "out-of-i32-range axis values must be skipped before last-writer-wins deduplication");
 });
+
+test("two-OP_PATH blue fill + red stroke paints distinct fills and PAINT_NONE hasStroke never invents white", () => {
+  const frame = buildFrame({
+    ops: [
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(0, 0, 255, 255), a0: 0, a1: 1 },
+      { kind: OP_PATH, paintKind: PAINT_SOLID, paintData: packRgba(255, 0, 0, 255), a0: 1, a1: 1 },
+      { kind: OP_PATH, paintKind: PAINT_NONE, paintData: 0, a0: 0, a1: 1, a2: 1, floats: [0, 0, 4, 4] },
+    ],
+    paths: [
+      { kind: PATH_RECT, flags: 0, floats: [10, 10, 40, 20] },
+      { kind: PATH_LINE, flags: CAP_BUTT, floats: [10, 10, 50, 10, 2, 0] },
+    ],
+  });
+  const ctx = new RecordingContext();
+  paintFrame(ctx, frame, { font_upem: () => 0, glyph_outline: () => undefined }, new PainterResources<FakeImage>(), {
+    dpr: 1,
+    cssWidth: 100,
+    cssHeight: 100,
+  });
+
+  const fills = ctx.log.filter((e) => e.op === "fill").map((e) => e.args[0]);
+  assert.deepEqual(fills, ["rgb(0, 0, 255)", "rgb(255, 0, 0)"]);
+  assert.equal(ctx.log.filter((e) => e.op === "stroke").length, 0);
+});
