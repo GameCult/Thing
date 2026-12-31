@@ -225,23 +225,14 @@ impl Drop for ActiveConnGuard {
     }
 }
 
-/// Running Thing 3 widget server handle.
-pub struct WidgetServer {
-    addr: SocketAddr,
+/// Cloneable state-publishing handle for pushing `0x03 AdmitState` updates from inside
+/// [`serve_widget_with_state`] command handlers or background collector threads.
+#[derive(Clone)]
+pub struct StateHandle {
     state: Arc<Mutex<ServerState>>,
-    shutdown: Arc<AtomicBool>,
-    accept_thread: Option<JoinHandle<()>>,
 }
 
-impl WidgetServer {
-    pub fn local_addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    pub fn client_count(&self) -> usize {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clients.len()
-    }
-
+impl StateHandle {
     /// Encode `value` and emit `0x03 AdmitState` only if its encoded bytes differ from the last
     /// sent payload for `(T::SCHEMA_NAME, key)`. Returns `Ok(true)` if an update was emitted,
     /// `Ok(false)` if unchanged (0 frames emitted).
@@ -285,6 +276,35 @@ impl WidgetServer {
         guard.broadcast(&outbound);
         Ok(true)
     }
+}
+
+/// Running Thing 3 widget server handle.
+pub struct WidgetServer {
+    addr: SocketAddr,
+    publisher: StateHandle,
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl WidgetServer {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn client_count(&self) -> usize {
+        self.publisher.state.lock().unwrap_or_else(|e| e.into_inner()).clients.len()
+    }
+
+    pub fn state_handle(&self) -> StateHandle {
+        self.publisher.clone()
+    }
+
+    /// Encode `value` and emit `0x03 AdmitState` only if its encoded bytes differ from the last
+    /// sent payload for `(T::SCHEMA_NAME, key)`. Returns `Ok(true)` if an update was emitted,
+    /// `Ok(false)` if unchanged (0 frames emitted).
+    pub fn push_state<T: DatabaseEntry>(&self, key: impl Into<String>, value: &T) -> Result<bool> {
+        self.publisher.push_state(key, value)
+    }
 
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
@@ -308,9 +328,18 @@ impl Drop for WidgetServer {
 }
 
 /// Start serving a Thing 3 widget provider on `config.bind`.
-pub fn serve_widget<F>(config: ServeConfig, on_command: F) -> Result<WidgetServer>
+pub fn serve_widget<F>(config: ServeConfig, mut on_command: F) -> Result<WidgetServer>
 where
     F: FnMut(&CommandInvocation) -> CommandResult + Send + 'static,
+{
+    serve_widget_with_state(config, move |inv, _| on_command(inv))
+}
+
+/// Start serving a Thing 3 widget provider on `config.bind`, passing a [`StateHandle`] to
+/// `on_command` so handlers can push updated `0x03 AdmitState` records immediately.
+pub fn serve_widget_with_state<F>(config: ServeConfig, on_command: F) -> Result<WidgetServer>
+where
+    F: FnMut(&CommandInvocation, &StateHandle) -> CommandResult + Send + 'static,
 {
     if !config.bind.ip().is_loopback() && config.connection_guard.is_none() {
         bail!(
@@ -366,6 +395,7 @@ where
     let active_conns = Arc::new(AtomicUsize::new(0));
     let client_seq = Arc::new(AtomicU64::new(1));
 
+    let publisher = StateHandle { state: Arc::clone(&state) };
     let state_bg = Arc::clone(&state);
     let shutdown_bg = Arc::clone(&shutdown);
     let accept_thread = thread::Builder::new()
@@ -388,12 +418,13 @@ where
                         let state = Arc::clone(&state_bg);
                         let shutdown = Arc::clone(&shutdown_bg);
                         let handler = Arc::clone(&handler);
+                        let publisher = StateHandle { state: Arc::clone(&state) };
                         let n = client_seq.fetch_add(1, Ordering::Relaxed);
                         let _ = thread::Builder::new()
                             .name(format!("thing-ws-{n}"))
                             .spawn(move || {
                                 let _conn_slot = conn_slot;
-                                handle_client(stream, state, shutdown, handler);
+                                handle_client(stream, state, shutdown, handler, publisher);
                             });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -411,7 +442,7 @@ where
 
     Ok(WidgetServer {
         addr,
-        state,
+        publisher,
         shutdown,
         accept_thread: Some(accept_thread),
     })
@@ -430,8 +461,9 @@ fn handle_client<F>(
     state: Arc<Mutex<ServerState>>,
     shutdown: Arc<AtomicBool>,
     handler: Arc<Mutex<F>>,
+    publisher: StateHandle,
 ) where
-    F: FnMut(&CommandInvocation) -> CommandResult + Send + 'static,
+    F: FnMut(&CommandInvocation, &StateHandle) -> CommandResult + Send + 'static,
 {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -510,7 +542,7 @@ fn handle_client<F>(
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
                     let mut h = handler.lock().unwrap_or_else(|e| e.into_inner());
-                    h(&inv)
+                    h(&inv, &publisher)
                 };
                 if let Ok((record_key, res_bytes)) = encode_result(&result)
                     && let Ok(reply_frame) = ws::encode(&Frame::AdmitContract {
@@ -863,6 +895,82 @@ mod tests {
             Frame::AdmitState { record_key, .. } if record_key == "blob1"
         ));
 
+        drop(client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_with_state_pushes_updated_state_from_on_command() {
+        let host_state = StateRef::<HostMetrics>::new("main");
+        let surface = Ui::surface("demo.cmdstate", "card", 1, "Cmd State")
+            .command("bump", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text(host_state.field(HostMetrics::LABEL))))
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.cmdstate", "Cmd State")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let initial = HostMetrics { cpu_pct: 10.0, label: "initial".into() };
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.clone().into_document()],
+        )
+        .with_state("main", &initial)
+        .unwrap();
+
+        let server = serve_widget_with_state(cfg, |inv, state| {
+            let next = HostMetrics { cpu_pct: 95.0, label: "bumped".into() };
+            state.push_state("main", &next).expect("push_state inside on_command");
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start serve_widget_with_state");
+
+        let url = format!("ws://{}", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        for _ in 0..5 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        let inv = CommandInvocation {
+            invocation_id: "inv-bump-1".into(),
+            surface_key: surface.surface_key(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "bump".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.cmdstate".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        client.send(Message::Binary(inv_bytes.into())).unwrap();
+
+        // Both the CommandResult and the pushed AdmitState arrive cleanly without deadlock.
+        let mut saw_result = false;
+        let mut saw_state = false;
+        for _ in 0..2 {
+            match read_ws_frame(&mut client) {
+                Frame::AdmitContract { schema_name, .. } if schema_name == CommandResult::SCHEMA_NAME => {
+                    saw_result = true;
+                }
+                Frame::AdmitState { record_key, payload, .. } if record_key == "main" => {
+                    let decoded: HostMetrics = decode_payload(&payload).unwrap();
+                    assert_eq!(decoded.label, "bumped");
+                    assert_eq!(decoded.cpu_pct, 95.0);
+                    saw_state = true;
+                }
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+        assert!(saw_result && saw_state);
         drop(client);
         server.join();
     }

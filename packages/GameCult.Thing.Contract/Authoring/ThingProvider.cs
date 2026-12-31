@@ -314,10 +314,10 @@ namespace GameCult.Thing.Contract.Authoring
         /// </summary>
         public async Task ServeAsync(string httpPrefix, CancellationToken ct = default)
         {
-            ValidateLoopbackPrefix(httpPrefix);
+            var normalizedPrefix = NormalizeAndValidateLoopbackPrefix(httpPrefix);
 
             using var listener = new HttpListener();
-            listener.Prefixes.Add(httpPrefix);
+            listener.Prefixes.Add(normalizedPrefix);
             listener.Start();
 
             using var reg = ct.Register(() =>
@@ -447,6 +447,17 @@ namespace GameCult.Thing.Contract.Authoring
 
         internal async Task<CommandResult> DispatchCommandAsync(CommandInvocation invocation, CancellationToken ct)
         {
+            bool ownsSurface;
+            lock (_gate)
+            {
+                ownsSurface = string.Equals(ProviderOfSurfaceKey(invocation.SurfaceKey), ProviderId, StringComparison.Ordinal)
+                    && (_surfacePayloads.Count == 0 || _surfacePayloads.ContainsKey(invocation.SurfaceKey));
+            }
+            if (!ownsSurface)
+            {
+                return CommandResult.Denied(invocation, 1, "surface not owned by provider", null);
+            }
+
             var handler = _commandHandler;
             if (handler is null)
             {
@@ -588,19 +599,29 @@ namespace GameCult.Thing.Contract.Authoring
             return type.FullName ?? type.Name;
         }
 
-        private static void ValidateLoopbackPrefix(string httpPrefix)
+        private static string? ProviderOfSurfaceKey(string? key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
+            const string prefix = "thing:surface:";
+            if (!key.StartsWith(prefix, StringComparison.Ordinal)) return null;
+            var rest = key.Substring(prefix.Length);
+            var lastDot = rest.LastIndexOf('.');
+            if (lastDot <= 0 || lastDot >= rest.Length - 1) return null;
+            var provider = rest.Substring(0, lastDot);
+            var label = rest.Substring(lastDot + 1);
+            if (string.IsNullOrWhiteSpace(provider) || string.IsNullOrWhiteSpace(label)) return null;
+            return provider;
+        }
+
+        private static string NormalizeAndValidateLoopbackPrefix(string httpPrefix)
         {
             if (string.IsNullOrWhiteSpace(httpPrefix))
             {
                 throw new ArgumentException("HTTP listener prefix must be non-empty.", nameof(httpPrefix));
             }
 
-            if (!httpPrefix.EndsWith("/", StringComparison.Ordinal))
-            {
-                throw new ArgumentException("HTTP listener prefix must end with '/'.", nameof(httpPrefix));
-            }
-
-            if (!Uri.TryCreate(httpPrefix, UriKind.Absolute, out var uri) ||
+            var normalized = httpPrefix.EndsWith("/", StringComparison.Ordinal) ? httpPrefix : httpPrefix + "/";
+            if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ||
                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             {
                 throw new ArgumentException(
@@ -617,6 +638,8 @@ namespace GameCult.Thing.Contract.Authoring
                     $"ThingProvider loopback ServeAsync refuses non-loopback or wildcard prefix '{httpPrefix}'.",
                     nameof(httpPrefix));
             }
+
+            return normalized;
         }
     }
 

@@ -28,7 +28,7 @@ import {
   type SurfaceDocument,
   type WidgetManifest,
 } from "../gen/index";
-import { assetCatalogKey, compositionKey, resultKey, surfaceKey } from "../keys";
+import { assetCatalogKey, compositionKey, providerOfSurfaceKey, resultKey, surfaceKey } from "../keys";
 import { encodeStateValues, encodeWsFrame, decodeWsFrame, MAX_WS_FRAME_BYTES } from "../ws";
 import type { TypedStateRef } from "./state";
 
@@ -48,6 +48,8 @@ export interface ServeWidgetOptions {
   readonly providerId: string;
   readonly bind: ServeWidgetBind;
   readonly allowNonLoopback?: boolean;
+  readonly maxClients?: number;
+  readonly allowedOrigins?: readonly string[];
   readonly path?: string;
   readonly surface?: SurfaceDocument;
   readonly surfaces?: readonly SurfaceDocument[];
@@ -184,6 +186,22 @@ function isLoopbackHost(host: string): boolean {
   return false;
 }
 
+function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly string[]): boolean {
+  if (origin === undefined) return true;
+  if (allowedOrigins !== undefined) {
+    return allowedOrigins.includes(origin);
+  }
+  if (origin.length === 0 || origin === "null") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return isLoopbackHost(parsed.hostname);
+}
+
 function buildCloseFrame(code: number, reason = ""): Buffer {
   const reasonBytes = Buffer.from(reason, "utf8").subarray(0, 123);
   const payload = Buffer.allocUnsafe(2 + reasonBytes.length);
@@ -211,16 +229,22 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   if (!Number.isInteger(options.bind.port) || options.bind.port < 0 || options.bind.port > 65535) {
     throw new Error("bind.port must be an integer in 0..=65535.");
   }
+  const maxClients = options.maxClients ?? 64;
+  if (!Number.isInteger(maxClients) || maxClients < 1) {
+    throw new Error("maxClients must be a positive integer.");
+  }
 
   const wsPath = options.path ?? "/";
   const surfaces: SurfaceDocument[] = [
     ...(options.surface ? [options.surface] : []),
     ...(options.surfaces ?? []),
   ];
+  const publishedSurfaceKeys = new Set<string>();
   for (const s of surfaces) {
     if (s.providerId !== options.providerId) {
       throw new Error(`Surface providerId '${s.providerId}' does not match '${options.providerId}'.`);
     }
+    publishedSurfaceKeys.add(surfaceKey(s.providerId, s.label));
   }
 
   const encodedContracts: { schemaName: string; recordKey: string; payload: Uint8Array }[] = [];
@@ -279,8 +303,13 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   const dispatchInvocation = async (socket: Duplex, payloadBytes: Uint8Array): Promise<void> => {
     const invocation = decodeDocumentPayload(commandInvocationDocument, documentPayloadFromBytes(payloadBytes));
+    const ownsSurface =
+      providerOfSurfaceKey(invocation.surfaceKey) === options.providerId &&
+      (publishedSurfaceKeys.size === 0 || publishedSurfaceKeys.has(invocation.surfaceKey));
     let result: CommandResult;
-    if (!options.onCommand) {
+    if (!ownsSurface) {
+      result = CommandResult.denied(invocation, 1, "surface not owned by provider", null);
+    } else if (!options.onCommand) {
       result = CommandResult.denied(invocation, 1, "No command handler registered.", null);
     } else {
       try {
@@ -536,21 +565,26 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           fragChunks = [];
           fragBytes = 0;
 
-          if (msgOpcode === 0x02) {
-            let frame;
-            try {
-              frame = decodeWsFrame(new Uint8Array(full.buffer, full.byteOffset, full.byteLength));
-            } catch {
-              failSocket(1002, "Malformed Thing WS frame");
-              return;
-            }
-            if (frame.kind === "CommandInvocation") {
-              if (frame.providerId !== options.providerId) {
-                continue;
-              }
-              void dispatchInvocation(socket, frame.payload).catch(() => failSocket(1002, "Invalid CommandInvocation"));
-            }
+          if (msgOpcode !== 0x02) {
+            failSocket(1002, "Binary frames only");
+            return;
           }
+          let frame;
+          try {
+            frame = decodeWsFrame(new Uint8Array(full.buffer, full.byteOffset, full.byteLength));
+          } catch {
+            failSocket(1002, "Malformed Thing WS frame");
+            return;
+          }
+          if (frame.kind !== "CommandInvocation") {
+            failSocket(1002, "Unexpected client frame tag");
+            return;
+          }
+          if (frame.providerId !== options.providerId) {
+            failSocket(1002, "providerId mismatch");
+            return;
+          }
+          void dispatchInvocation(socket, frame.payload).catch(() => failSocket(1002, "Invalid CommandInvocation"));
         }
       }
     };
@@ -585,6 +619,16 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     const wsKey = req.headers["sec-websocket-key"];
     if (upgradeHeader !== "websocket" || typeof wsKey !== "string" || pathname !== wsPath) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (!isAllowedOrigin(req.headers.origin, options.allowedOrigins)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (clients.size >= maxClients) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }
@@ -668,7 +712,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
         try {
           await options.poll!.tick(emit);
         } catch (err) {
-          options.onPollError?.(err);
+          if (options.onPollError) {
+            options.onPollError(err);
+          } else {
+            console.error("[thing-contract] serveWidget poll error:", err);
+          }
         } finally {
           polling = false;
         }
