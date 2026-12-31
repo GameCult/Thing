@@ -1,4 +1,4 @@
-// HarfBuzz 15.2.0 GPU text & path shader + Thing 2 SDF rect / gradient / shadow / clip renderer.
+// HarfBuzz 15.2.0 GPU text & path shader + Thing 3 SDF rect / gradient / shadow / clip renderer.
 // Atlas math and curve/COLR decoding match upstream HarfBuzz 15.2.0 (hb-gpu-vertex.wgsl,
 // hb-gpu-fragment.wgsl, hb-gpu-draw-fragment.wgsl, hb-gpu-paint-fragment.wgsl).
 

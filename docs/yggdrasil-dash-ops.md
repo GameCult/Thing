@@ -106,7 +106,7 @@ non-private addresses):
 
 ```ini
 [Unit]
-Description=Yggdrasil Live Dashboard (Thing 2 Private Provider)
+Description=Yggdrasil Live Dashboard (Thing 3 Private Provider)
 After=network-online.target wg-quick@wg-gamecult.service
 Wants=network-online.target
 

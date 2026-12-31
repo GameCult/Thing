@@ -1,4 +1,4 @@
-//! Thing 2 native desktop widget host (`thing-hbgpu` + `wgpu 30` GPU renderer + `winit 0.30.13` + WireGuard WS).
+//! Thing 3 native desktop widget host (`thing-hbgpu` + `wgpu 30` GPU renderer + `winit 0.30.13` + WireGuard WS).
 
 pub mod app;
 pub mod backdrop;

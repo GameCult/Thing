@@ -67,7 +67,7 @@ pub const USAGE: &str = "\
 Usage: thing-native [OPTIONS]
 
 Options:
-  --url <ws://...>     Connect to a Thing 2 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
+  --url <ws://...>     Connect to a Thing 3 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
   --config <path>      Load multi-provider configuration from TOML file
   --demo               Run the offline dense bento showcase (default when --url and --config are omitted)
   --font <path>        Register a font file (repeatable)

@@ -1,7 +1,7 @@
-//! Shared Thing 2 binary WebSocket frame envelope.
+//! Shared Thing 3 binary WebSocket frame envelope.
 //!
 //! Pure Rust with zero WebSocket crate dependency, used by `thing-web` (inside WASM),
-//! future `thing-native`, and Thing 2 WebSocket providers. Every frame is a `u8` tag
+//! `thing-native`, and Thing 3 WebSocket providers. Every frame is a `u8` tag
 //! followed by big-endian `u32` length-prefixed UTF-8 strings and raw byte slices,
 //! capped at [`MAX_FRAME_BYTES`] (16 MiB).
 
@@ -20,7 +20,7 @@ pub const TAG_REMOVE_RECORD: u8 = 0x04;
 pub const TAG_MOUNT_SURFACE: u8 = 0x05;
 pub const TAG_COMMAND_INVOCATION: u8 = 0x10;
 
-/// One binary WebSocket frame carried between a Thing 2 provider and a host.
+/// One binary WebSocket frame carried between a Thing 3 provider and a host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// `0x01`: schema catalog member rows (`members` MessagePack-encoded).

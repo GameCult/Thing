@@ -1,6 +1,6 @@
 # Thing 3 Target Specification & Model Page
 
-> **Status:** Active foundation target on `feat/thing3` (branched from `main` @ `2b4cca4`).
+> **Status:** Active foundation target on `main` (clean-break Thing 3 schema & runtime).
 > **Decision record:** Meta ruled clean-break **Thing 3** teardown + **Option A** (go straight to `contracts/thing3/thing.cult.ron` on `CultLib/tools/cultgen`, `gamecult.thing3.*.v1` namespace, slimmed `#[derive(Fields)]`).
 
 ---

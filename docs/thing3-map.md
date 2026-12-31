@@ -1,6 +1,6 @@
 # Thing 3 Substrate Map
 
-> **Baseline:** `feat/thing3` @ `b9f89c2` (Thing 3 Loud Rebuild: Phase 0a purge, Phase 0b shaping/stroke/atlas, Cuts 1–5a).
+> **Baseline:** `main` @ `d186bd4` (Thing 3 Loud Rebuild: Phase 0a purge, Phase 0b shaping/stroke/atlas, Cuts 1–5a).
 > **Target specification & model page:** [`docs/thing3-target.md`](thing3-target.md).
 
 ---

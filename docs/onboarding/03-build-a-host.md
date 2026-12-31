@@ -10,7 +10,7 @@ Three integration paths are available depending on your target environment:
 
 ## Path A: Native host via `thing-ffi` (ABI v4)
 
-Build the C shared library and pair it with [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h):
+Building `thing-hbgpu`, `thing-ffi`, or `thing-native` requires `cmake` and a C/C++ compiler on your `PATH`. Build the C shared library and pair it with [`crates/thing-ffi/include/thing_ffi.h`](../../crates/thing-ffi/include/thing_ffi.h):
 
 ```sh
 cargo build -p thing-ffi --release --locked

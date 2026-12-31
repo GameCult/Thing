@@ -19,7 +19,7 @@ Add `thing-contract` (with `serve`), `cultcache-rs`, and `serde` to `Cargo.toml`
 anyhow = "1"
 cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4" }
 serde = { version = "1", features = ["derive"] }
-thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3", features = ["serve"] }
+thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "main", features = ["serve"] }
 ```
 
 `#[derive(DatabaseEntry, Fields)]` generates both CultCache MessagePack serialization and compile-time `FieldRef` constants (`HostMetrics::STATUS_LABEL`, `HostMetrics::CPU_PCT`) plus `StateRecord::RECORD_SCHEMA`. Set `#[cultcache(type = "...", schema = "...")]` to the same schema string so `Bind` targets match `thing-state::RecordStore`.

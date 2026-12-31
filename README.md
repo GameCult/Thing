@@ -6,7 +6,7 @@ If you are deciding whether to adopt Thing, read [Should You Use Thing?](docs/wh
 
 ## Run the native demo
 
-Run the built-in `winit` + `wgpu` desktop showcase (requires a current Rust toolchain):
+Run the built-in `winit` + `wgpu` desktop showcase (requires a current Rust toolchain, `cmake`, and a C/C++ compiler for `thing-hbgpu`):
 
 ```sh
 cargo run -p thing-native
@@ -59,10 +59,10 @@ When adding Thing to a separate project:
 - **Rust (`Cargo.toml`):** Providers depend on `thing-contract` (enable `features = ["serve"]` to use `serve_widget`), `cultcache-rs`, and `serde = "1"`. Native hosts add `thing-core`, `thing-state`, and `thing-hbgpu`:
   ```toml
   serde = { version = "1", features = ["derive"] }
-  thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3", features = ["serve"] }
-  thing-core = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }    # for Rust hosts
-  thing-state = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }   # for Rust hosts
-  thing-hbgpu = { git = "https://github.com/GameCult/Thing.git", branch = "feat/thing3" }   # for GPU hosts
+  thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "main", features = ["serve"] }
+  thing-core = { git = "https://github.com/GameCult/Thing.git", branch = "main" }    # for Rust hosts
+  thing-state = { git = "https://github.com/GameCult/Thing.git", branch = "main" }   # for Rust hosts
+  thing-hbgpu = { git = "https://github.com/GameCult/Thing.git", branch = "main" }   # for GPU hosts
   cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4" }
   ```
 - **C# (`.csproj`):** Reference `GameCult.Thing.Contract.csproj` alongside `GameCult.Caching.csproj` and `GameCult.Caching.MessagePack.csproj` from `CultLib`:
@@ -81,6 +81,8 @@ When adding Thing to a separate project:
 ## Building and running tests
 
 ### Rust workspace and C ABI library
+
+Building `thing-hbgpu`, `thing-ffi`, and `thing-native` requires `cmake` and a C/C++ compiler on your `PATH`.
 
 Run the Rust test suite across the workspace:
 

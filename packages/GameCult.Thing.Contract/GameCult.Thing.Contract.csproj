@@ -3,7 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <Description>The gamecult.thing.* wire types, held to the Rust crate's goldens.</Description>
+    <Description>The gamecult.thing3.* wire types, held to the Rust crate's goldens.</Description>
     <PackageId>GameCult.Thing.Contract</PackageId>
     <Version>0.1.0</Version>
     <Authors>GameCult</Authors>

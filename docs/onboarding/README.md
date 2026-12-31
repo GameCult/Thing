@@ -4,7 +4,7 @@ These four guides explain how Thing 3 works and walk through building both a **P
 
 ## Prerequisites
 
-- **Rust examples and native host:** A current Rust toolchain (`cargo` and `rustc` supporting Rust edition 2024 as configured in [`crates/thing-contract/Cargo.toml`](../../crates/thing-contract/Cargo.toml)).
+- **Rust examples and native host:** A current Rust toolchain (`cargo` and `rustc` supporting Rust edition 2024 as configured in [`crates/thing-contract/Cargo.toml`](../../crates/thing-contract/Cargo.toml)), plus `cmake` and a C/C++ compiler on your `PATH` to build `thing-hbgpu`, `thing-ffi`, and `thing-native`.
 - **Running `thing-ffi`'s C99 ABI parity test:** A C99 compiler named `cc` on your `PATH`.
 - **Browser host (`@gamecult/thing-web` + WASM `ThingWeb`):** `wasm-pack` and the `wasm32-unknown-unknown` Rust target (`rustup target add wasm32-unknown-unknown`).
 - **C# providers (optional):** .NET SDK (`netstandard2.1` target for [`GameCult.Thing.Contract`](../../packages/GameCult.Thing.Contract), `net10.0` for tests) and `CultLib` checked out adjacent to `Thing` (`..\CultLib`).

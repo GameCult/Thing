@@ -19,7 +19,7 @@ Defaults:
   if present, else $ANSUZ_URL or ws://10.77.0.1:18890/ws.
 
 Options:
-  --url <ws://...>     Connect to a single Thing 2 WebSocket provider
+  --url <ws://...>     Connect to a single Thing 3 WebSocket provider
   --config <path>      Load multi-provider configuration from TOML file
   --demo               Run the offline dense bento showcase instead of connecting
   --font <path>        Register a font file (repeatable)
