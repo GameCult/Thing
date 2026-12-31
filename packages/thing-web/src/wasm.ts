@@ -213,7 +213,7 @@ export interface WebFrameLike {
   wants_pointer(): boolean;
   wants_wheel?(): boolean;
   wants_pointer_handler?(): boolean;
-  readonly over_surface?: boolean;
+  over_surface?(): boolean;
   wants_keyboard(): boolean;
   cursor_shape(): number;
   is_confirming(): boolean;

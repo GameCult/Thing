@@ -725,7 +725,6 @@ impl WebFrame {
         self.wants_pointer_handler
     }
 
-    #[wasm_bindgen(getter)]
     pub fn over_surface(&self) -> bool {
         self.over_surface
     }
