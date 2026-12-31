@@ -26,7 +26,7 @@ pub trait StateSchema {
 }
 
 pub trait StateRecord: StateSchema {
-    const SCHEMA_NAME: &'static str;
+    const RECORD_SCHEMA: &'static str;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,9 +87,9 @@ impl<S: StateRecord> StateRef<S> {
         }
     }
     pub fn wire_ref(&self) -> crate::StateRef {
-        crate::StateRef { provider: self.provider.clone(), schema: S::SCHEMA_NAME.to_string(), key: self.key.clone() }
+        crate::StateRef { provider: self.provider.clone(), schema: S::RECORD_SCHEMA.to_string(), key: self.key.clone() }
     }
-    pub fn schema(&self) -> &'static str { S::SCHEMA_NAME }
+    pub fn schema(&self) -> &'static str { S::RECORD_SCHEMA }
     pub fn key(&self) -> &str { &self.key }
 }
 
@@ -153,7 +153,7 @@ pub fn item<R, T>(field: FieldRef<R, T>) -> FieldBind<T> {
     FieldBind { bind: Bind { source: StateSource::Item, member: field.member_path(), format: None }, _marker: PhantomData }
 }
 pub fn records<S: StateRecord>(key_prefix: impl Into<String>) -> CollectionSource {
-    CollectionSource::Records(RecordsSource { provider: None, schema: S::SCHEMA_NAME.to_string(), key_prefix: key_prefix.into() })
+    CollectionSource::Records(RecordsSource { provider: None, schema: S::RECORD_SCHEMA.to_string(), key_prefix: key_prefix.into() })
 }
 pub fn command_ref(id: impl Into<String>) -> CommandRef { CommandRef::Id(crate::CommandIdRef { id: id.into() }) }
 
@@ -473,3 +473,34 @@ impl ProviderSurface {
 
 impl From<SurfaceDocument> for ProviderSurface { fn from(document: SurfaceDocument) -> Self { Self::new(document) } }
 impl From<ProviderSurface> for SurfaceDocument { fn from(surface: ProviderSurface) -> Self { surface.document } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DatabaseEntry, Fields};
+
+    #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+    #[cultcache(type = "demo.default_schema.v1")]
+    struct DefaultSchemaRecord {
+        #[cultcache(key = 0)]
+        pub value: i64,
+    }
+
+    #[test]
+    fn database_entry_and_state_record_coexist_with_no_e0034_and_matching_default_schema() {
+        assert_eq!(
+            <DefaultSchemaRecord as DatabaseEntry>::SCHEMA_NAME,
+            <DefaultSchemaRecord as StateRecord>::RECORD_SCHEMA
+        );
+        assert_eq!(DefaultSchemaRecord::RECORD_SCHEMA, "DefaultSchemaRecord");
+        let r = StateRef::<DefaultSchemaRecord>::new("k1");
+        assert_eq!(r.schema(), "DefaultSchemaRecord");
+        let _ = r.field(DefaultSchemaRecord::VALUE);
+    }
+
+    #[test]
+    fn style_override_builder_default_builds_without_panicking() {
+        let ov = StyleOverrideBuilder::default().bg(hex("#112233")).build();
+        assert!(ov.background.is_some());
+    }
+}

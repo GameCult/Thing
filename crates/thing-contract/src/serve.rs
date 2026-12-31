@@ -1,19 +1,23 @@
 //! One-liner Thing 3 WebSocket widget provider (`serve_widget`).
 //!
 //! Security & transport contract:
-//! - Explicit `bind: SocketAddr` (never silently binds `0.0.0.0`), optional connection guard
-//!   (`Fn(SocketAddr) -> bool`), and clean shutdown handle.
+//! - Explicit `bind: SocketAddr` (never silently binds `0.0.0.0`; non-loopback binds require an
+//!   explicit `connection_guard`), optional connection guard (`Fn(SocketAddr) -> bool`), and clean
+//!   shutdown handle.
 //! - On connect: sends `0x01 SchemaCatalog`, `0x02 AdmitContract` (`SurfaceDocument` + `AssetCatalog`),
 //!   and `0x03 AdmitState` (`WidgetManifest` + initial state records) **ONCE**.
-//! - On `push_state`: byte-diffs encoded state bytes per `(schema, record_key)` and emits ONLY
-//!   changed `0x03 AdmitState` frames (0 `0x02` republishes, 0 frames on unchanged ticks).
+//! - On `push_state`: byte-diffs encoded state bytes per `(schema, record_key)`, encodes outbound
+//!   frames before mutating caches, and emits ONLY changed `0x03 AdmitState` frames (0 `0x02`
+//!   republishes, 0 frames on unchanged ticks).
 //! - On `0x10 CommandInvocation`: decodes & depth-checks, verifies surface ownership, dispatches to
-//!   the user handler, and replies with `0x02 AdmitContract` (`CommandResult`).
+//!   the user handler, and replies with `0x02 AdmitContract` (`CommandResult`). Any malformed,
+//!   non-`0x10`, wrong-`provider_id`, or depth->256 binary frame closes the offending client with
+//!   `CloseCode::Protocol`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,7 +26,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use cultcache_rs::DatabaseEntry;
 use tungstenite::Message;
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 
 use crate::keys::provider_of_surface_key;
 use crate::wire::ws::{self, Frame};
@@ -78,6 +83,9 @@ impl ServeConfig {
     }
 
     pub fn with_state<T: DatabaseEntry>(mut self, key: impl Into<String>, value: &T) -> Result<Self> {
+        if T::SCHEMA_NAME == WIDGET_MANIFEST_SCHEMA {
+            bail!("cannot publish WidgetManifest via with_state; pass it in ServeConfig::new");
+        }
         let (record_key, payload) = encode_state(key, value)?;
         let schema = T::SCHEMA_NAME.to_string();
         self.initial_schemas.entry(schema.clone()).or_insert_with(T::schema_members);
@@ -194,6 +202,29 @@ impl ServerState {
     }
 }
 
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl ActiveConnGuard {
+    fn try_acquire(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Relaxed);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(Self(Arc::clone(counter))),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Running Thing 3 widget server handle.
 pub struct WidgetServer {
     addr: SocketAddr,
@@ -215,6 +246,9 @@ impl WidgetServer {
     /// sent payload for `(T::SCHEMA_NAME, key)`. Returns `Ok(true)` if an update was emitted,
     /// `Ok(false)` if unchanged (0 frames emitted).
     pub fn push_state<T: DatabaseEntry>(&self, key: impl Into<String>, value: &T) -> Result<bool> {
+        if T::SCHEMA_NAME == WIDGET_MANIFEST_SCHEMA {
+            bail!("cannot publish WidgetManifest via push_state; pass it in ServeConfig::new");
+        }
         let (record_key, payload) = encode_state(key, value)?;
         let schema_name = T::SCHEMA_NAME.to_string();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,22 +256,32 @@ impl WidgetServer {
         if guard.last_sent.get(&cache_key) == Some(&payload) {
             return Ok(false);
         }
-        let mut outbound = Vec::with_capacity(2);
-        if !guard.schemas.contains_key(&schema_name) {
-            let members = T::schema_members();
-            guard.schemas.insert(schema_name.clone(), members.clone());
+
+        // Encode all outbound frames BEFORE mutating `schemas` or `last_sent` so a failed encode
+        // (e.g. frame exceeding MAX_FRAME_BYTES) never poisons caches.
+        let new_members = if !guard.schemas.contains_key(&schema_name) {
+            Some(T::schema_members())
+        } else {
+            None
+        };
+        let mut outbound = Vec::with_capacity(if new_members.is_some() { 2 } else { 1 });
+        if let Some(ref members) = new_members {
             outbound.push(ws::encode(&Frame::SchemaCatalog {
                 schema_name: schema_name.clone(),
-                members,
+                members: members.clone(),
             })?);
         }
-        guard.last_sent.insert(cache_key, payload.clone());
         outbound.push(ws::encode(&Frame::AdmitState {
             provider_id: guard.manifest.provider_id.clone(),
-            schema_name,
+            schema_name: schema_name.clone(),
             record_key,
-            payload,
+            payload: payload.clone(),
         })?);
+
+        if let Some(members) = new_members {
+            guard.schemas.insert(schema_name, members);
+        }
+        guard.last_sent.insert(cache_key, payload);
         guard.broadcast(&outbound);
         Ok(true)
     }
@@ -268,6 +312,13 @@ pub fn serve_widget<F>(config: ServeConfig, on_command: F) -> Result<WidgetServe
 where
     F: FnMut(&CommandInvocation) -> CommandResult + Send + 'static,
 {
+    if !config.bind.ip().is_loopback() && config.connection_guard.is_none() {
+        bail!(
+            "refusing non-loopback bind {} without an explicit connection_guard",
+            config.bind
+        );
+    }
+
     validate_widget_manifest(
         &config.manifest.provider_id,
         WIDGET_MANIFEST_KEY,
@@ -312,6 +363,7 @@ where
     let shutdown = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Mutex::new(on_command));
     let conn_guard = config.connection_guard;
+    let active_conns = Arc::new(AtomicUsize::new(0));
     let client_seq = Arc::new(AtomicU64::new(1));
 
     let state_bg = Arc::clone(&state);
@@ -328,13 +380,21 @@ where
                             drop(stream);
                             continue;
                         }
+                        let Some(conn_slot) = ActiveConnGuard::try_acquire(&active_conns, MAX_CLIENTS)
+                        else {
+                            drop(stream);
+                            continue;
+                        };
                         let state = Arc::clone(&state_bg);
                         let shutdown = Arc::clone(&shutdown_bg);
                         let handler = Arc::clone(&handler);
                         let n = client_seq.fetch_add(1, Ordering::Relaxed);
                         let _ = thread::Builder::new()
                             .name(format!("thing-ws-{n}"))
-                            .spawn(move || handle_client(stream, state, shutdown, handler));
+                            .spawn(move || {
+                                let _conn_slot = conn_slot;
+                                handle_client(stream, state, shutdown, handler);
+                            });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(ACCEPT_POLL_MS));
@@ -355,6 +415,14 @@ where
         shutdown,
         accept_thread: Some(accept_thread),
     })
+}
+
+fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'static str) {
+    let _ = socket.close(Some(CloseFrame {
+        code: CloseCode::Protocol,
+        reason: reason.into(),
+    }));
+    let _ = socket.flush();
 }
 
 fn handle_client<F>(
@@ -382,9 +450,9 @@ fn handle_client<F>(
     let (client_id, rx, provider_id, initial) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some((id, rx)) = guard.register_client() else {
+            close_protocol(&mut socket, "max websocket clients reached");
             return;
         };
-        while rx.try_recv().is_ok() {}
         let provider_id = guard.manifest.provider_id.clone();
         let initial = match guard.initial_frames() {
             Ok(f) => f,
@@ -422,14 +490,21 @@ fn handle_client<F>(
 
         match socket.read() {
             Ok(Message::Binary(bytes)) => {
-                let Ok(Frame::CommandInvocation { provider_id: frame_pid, payload }) = ws::decode(&bytes) else {
-                    continue;
+                let Ok(frame) = ws::decode(&bytes) else {
+                    close_protocol(&mut socket, "malformed binary frame");
+                    break 'ws_loop;
+                };
+                let Frame::CommandInvocation { provider_id: frame_pid, payload } = frame else {
+                    close_protocol(&mut socket, "unexpected client frame tag");
+                    break 'ws_loop;
                 };
                 if frame_pid != provider_id {
-                    continue;
+                    close_protocol(&mut socket, "provider_id mismatch");
+                    break 'ws_loop;
                 }
                 let Ok(inv) = wire::decode_invocation(&payload) else {
-                    continue;
+                    close_protocol(&mut socket, "malformed command invocation");
+                    break 'ws_loop;
                 };
                 let result = if provider_of_surface_key(&inv.surface_key) != Some(provider_id.as_str()) {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
@@ -457,8 +532,7 @@ fn handle_client<F>(
             }
             Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
-                let _ = socket.close(None);
-                let _ = socket.flush();
+                close_protocol(&mut socket, "binary frames only");
                 break 'ws_loop;
             }
             Ok(Message::Close(_)) => break 'ws_loop,
@@ -479,7 +553,6 @@ fn now_utc_rfc3339() -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let (h, m, s) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
-    // Howard Hinnant civil-from-days (days since 1970-01-01)
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -510,6 +583,13 @@ mod tests {
         cpu_pct: f64,
         #[cultcache(key = 1)]
         label: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+    #[cultcache(type = "demo.blob.v1", schema = "demo.blob.v1")]
+    struct BigBlob {
+        #[cultcache(key = 0, bytes)]
+        data: Vec<u8>,
     }
 
     fn read_ws_frame(
@@ -644,11 +724,20 @@ mod tests {
     }
 
     #[test]
-    fn serve_widget_connection_guard_rejects_unauthorized_peer() {
+    fn serve_widget_connection_guard_and_non_loopback_bind_enforce_security() {
         let surface = Ui::surface("demo.guard", "card", 1, "Guarded").into_provider_surface();
         let manifest = WidgetManifest::new("demo.guard", "Guard")
             .add_card(&surface, WidgetSpan::s1x1())
             .unwrap();
+
+        // Non-loopback bind without connection_guard is refused.
+        let unguarded = ServeConfig::new(
+            "0.0.0.0:0".parse().unwrap(),
+            manifest.clone(),
+            vec![surface.clone().into_document()],
+        );
+        assert!(serve_widget(unguarded, |inv| CommandResult::failed(inv, Seq::first(), "nope")).is_err());
+
         let cfg = ServeConfig::new(
             "127.0.0.1:0".parse().unwrap(),
             manifest,
@@ -661,6 +750,120 @@ mod tests {
         let url = format!("ws://{}", server.local_addr());
         let res = tungstenite::connect(&url);
         assert!(res.is_err(), "guard returning false must reject connection");
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_closes_malformed_client_while_healthy_client_survives() {
+        let surface = Ui::surface("demo.close", "card", 1, "Close Test")
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.close", "Close Test")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        );
+        let server = serve_widget(cfg, |inv| {
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start server");
+        let url = format!("ws://{}", server.local_addr());
+
+        let (mut bad_client, _) = tungstenite::connect(&url).expect("bad client connect");
+        set_read_timeout(&mut bad_client, Some(Duration::from_secs(2)));
+        for _ in 0..3 {
+            let _ = read_ws_frame(&mut bad_client);
+        }
+
+        let (mut healthy_client, _) = tungstenite::connect(&url).expect("healthy client connect");
+        set_read_timeout(&mut healthy_client, Some(Duration::from_secs(2)));
+        for _ in 0..3 {
+            let _ = read_ws_frame(&mut healthy_client);
+        }
+
+        // Send malformed unknown-tag binary frame [0xff] from bad_client -> server closes bad_client with Protocol error.
+        bad_client.send(Message::Binary(vec![0xff].into())).unwrap();
+        match bad_client.read() {
+            Ok(Message::Close(Some(cf))) => assert_eq!(cf.code, CloseCode::Protocol),
+            Ok(Message::Close(None)) | Err(tungstenite::Error::ConnectionClosed) => {}
+            other => panic!("expected bad_client close on [0xff], got {other:?}"),
+        }
+
+        // Healthy client still receives state updates!
+        let next = HostMetrics { cpu_pct: 55.0, label: "alive".into() };
+        assert!(server.push_state("main", &next).unwrap());
+        assert!(matches!(
+            read_ws_frame(&mut healthy_client),
+            Frame::SchemaCatalog { .. }
+        ));
+        assert!(matches!(
+            read_ws_frame(&mut healthy_client),
+            Frame::AdmitState { record_key, .. } if record_key == "main"
+        ));
+
+        drop(bad_client);
+        drop(healthy_client);
+        server.join();
+    }
+
+    #[test]
+    fn push_state_forbids_widget_manifest_and_keeps_caches_unpoisoned_on_encode_failure() {
+        let surface = Ui::surface("demo.atomic", "card", 1, "Atomic").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.atomic", "Atomic")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        assert!(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            )
+            .with_state(WIDGET_MANIFEST_KEY, &manifest)
+            .is_err()
+        );
+
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.into_document()],
+            ),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start server");
+
+        // push_state refuses WIDGET_MANIFEST_SCHEMA.
+        assert!(server.push_state(WIDGET_MANIFEST_KEY, &manifest).is_err());
+
+        // Oversized BigBlob (> MAX_FRAME_BYTES) fails ws::encode WITHOUT poisoning `schemas` or `last_sent`.
+        let too_big = BigBlob { data: vec![0xab; ws::MAX_FRAME_BYTES] };
+        assert!(server.push_state("blob1", &too_big).is_err());
+
+        let url = format!("ws://{}", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        // Only manifest schema, surface contract, manifest state (3 frames) — zero BigBlob schema/state leaked!
+        for _ in 0..3 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        // Subsequent valid BigBlob push MUST emit 0x01 SchemaCatalog + 0x03 AdmitState!
+        let small = BigBlob { data: vec![1, 2, 3] };
+        assert!(server.push_state("blob1", &small).unwrap());
+        assert!(matches!(
+            read_ws_frame(&mut client),
+            Frame::SchemaCatalog { schema_name, .. } if schema_name == BigBlob::SCHEMA_NAME
+        ));
+        assert!(matches!(
+            read_ws_frame(&mut client),
+            Frame::AdmitState { record_key, .. } if record_key == "blob1"
+        ));
+
+        drop(client);
         server.join();
     }
 }

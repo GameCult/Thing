@@ -193,7 +193,7 @@ fn authored_widget_runs_reactive_telemetry_0ms_states_path_and_button_padding_in
     state.put(PROVIDER, surface.document());
     let state_addr = Address {
         provider: PROVIDER.into(),
-        schema: WidgetTelemetry::SCHEMA_NAME.into(),
+        schema: WidgetTelemetry::RECORD_SCHEMA.into(),
         key: "main".into(),
     };
     let initial = WidgetTelemetry {

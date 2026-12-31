@@ -175,11 +175,13 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let struct_cult = parse_struct_cult_attrs(&input.attrs)?;
     let is_db_entry = struct_cult.entry_type.is_some();
-    let schema_name_impl = if let Some(entry_type) = struct_cult.entry_type {
-        let schema_name = struct_cult.schema.unwrap_or(entry_type);
+    let schema_name_impl = if is_db_entry {
+        let schema_name = struct_cult
+            .schema
+            .unwrap_or_else(|| struct_ident.to_string());
         quote! {
             impl ::thing_contract::authoring::StateRecord for #struct_ident {
-                const SCHEMA_NAME: &'static str = #schema_name;
+                const RECORD_SCHEMA: &'static str = #schema_name;
             }
         }
     } else {
@@ -207,7 +209,16 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                     "Fields on a CultSlots struct (without #[cultcache(type = ...)]) requires #[cultcache(key = N)]",
                 ));
             }
-            None => decl_index as u32,
+            None => {
+                let implicit = decl_index as u32;
+                if !seen_slots.insert(implicit) {
+                    return Err(syn::Error::new_spanned(
+                        &field_ident,
+                        format!("duplicate CultSlots implicit key {implicit}"),
+                    ));
+                }
+                implicit
+            }
         };
 
         let member = member_name(&field_ident);
@@ -392,6 +403,30 @@ mod tests {
         assert!(out.contains("pub const CPU_PCT"));
         assert!(out.contains("pub const TYPE_LABEL"));
         assert!(out.contains("pub const MEM_GB"));
+    }
+
+    #[test]
+    fn default_record_schema_matches_struct_ident_and_implicit_slot_collision_rejected() {
+        let default_schema: DeriveInput = parse_quote! {
+            #[cultcache(type = "demo.my_state.v1")]
+            struct MyState {
+                #[cultcache(key = 0)]
+                pub count: i64,
+            }
+        };
+        let out = expand_fields(default_schema).unwrap().to_string();
+        assert!(out.contains("const RECORD_SCHEMA : & 'static str = \"MyState\""), "{out}");
+
+        let mixed_implicit_dup: DeriveInput = parse_quote! {
+            #[cultcache(type = "demo.mixed.v1")]
+            struct MixedCollision {
+                #[cultcache(key = 1)]
+                first: String,
+                second: String,
+            }
+        };
+        let err = expand_fields(mixed_implicit_dup).unwrap_err().to_string();
+        assert!(err.contains("duplicate CultSlots implicit key 1"), "{err}");
     }
 
     #[test]

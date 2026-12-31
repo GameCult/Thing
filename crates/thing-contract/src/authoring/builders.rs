@@ -98,8 +98,14 @@ macro_rules! impl_common_setters {
 // StyleOverrideBuilder (strictly static paint/compositor/cursor overrides)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StyleOverrideBuilder(Option<StyleOverride>);
+
+impl Default for StyleOverrideBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl StyleOverrideBuilder {
     pub fn new() -> Self {
