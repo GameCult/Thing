@@ -6,8 +6,9 @@ These four guides explain how Thing 3 works and walk through building both a **P
 
 - **Rust examples and native host:** A current Rust toolchain (`cargo` and `rustc` supporting Rust edition 2024 as configured in [`crates/thing-contract/Cargo.toml`](../../crates/thing-contract/Cargo.toml)).
 - **Running `thing-ffi`'s C99 ABI parity test:** A C99 compiler named `cc` on your `PATH`.
-- **C# providers (optional):** .NET SDK (`netstandard2.1` target for [`GameCult.Thing.Contract`](../../packages/GameCult.Thing.Contract), `net10.0` for tests) and a sibling `CultLib` checkout at `..\CultLib`.
-- **TypeScript providers and `@gamecult/thing-web` (optional):** Node.js 24+ and a sibling `CultLib` checkout at `..\..\..\CultLib\packages\cultcache-ts`.
+- **Browser host (`@gamecult/thing-web` + WASM `ThingWeb`):** `wasm-pack` and the `wasm32-unknown-unknown` Rust target (`rustup target add wasm32-unknown-unknown`).
+- **C# providers (optional):** .NET SDK (`netstandard2.1` target for [`GameCult.Thing.Contract`](../../packages/GameCult.Thing.Contract), `net10.0` for tests) and `CultLib` checked out adjacent to `Thing` (`..\CultLib`).
+- **TypeScript providers and `@gamecult/thing-web` (optional):** Node.js 24+ and `CultLib` checked out adjacent to `Thing` (`..\..\..\CultLib\packages\cultcache-ts` relative to `packages/thing-contract`).
 
 See [Dependencies and CultLib](../../README.md#dependencies-and-cultlib) for `Cargo.toml`, `.csproj`, and `package.json` configuration in external projects.
 
@@ -19,9 +20,9 @@ Launch the offline `winit` + `wgpu` showcase in `thing-native`:
 cargo run -p thing-native
 ```
 
-Try hovering buttons to trigger `:hover` styles and 450 ms tooltips, clicking controls to inspect `:active` feedback, tabbing with `Tab`/`Shift+Tab` to move focus, and dragging sliders or scrollbars.
+Try hovering buttons to trigger 450 ms tooltips and `:hover` styles, clicking controls to see `:active` feedback, tabbing with `Tab`/`Shift+Tab` to move focus, and dragging sliders or scrollbars.
 
-To launch the undecorated translucent multi-widget shell (`ansuz`) in offline demo mode:
+To launch the multi-widget desktop launcher (`ansuz`) in offline demo mode:
 
 ```sh
 cargo run -p thing-native --bin ansuz -- --demo

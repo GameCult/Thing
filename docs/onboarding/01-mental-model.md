@@ -35,7 +35,7 @@ This guide traces how data, layout, input, and drawing move through Thing 3.
 
 ### Binary WebSocket frame protocol
 
-Every WebSocket message between a provider and a host is a binary frame (capped at `16 MiB`) consisting of a 1-byte tag followed by big-endian `u32` length-prefixed UTF-8 strings and byte payloads:
+Every WebSocket message between a provider and a host is a binary frame capped at `16 MiB` (summarized by role below; [`crates/thing-contract/src/wire/ws.rs`](../../crates/thing-contract/src/wire/ws.rs) defines the exact big-endian `u32` length-prefixed wire layout):
 
 | Tag | Frame | Direction | Purpose |
 | --- | --- | --- | --- |
@@ -52,11 +52,11 @@ On connect, a provider sends its `0x01 SchemaCatalog` frames, its `0x02 AdmitCon
 
 On every subsequent telemetry tick, the provider re-encodes only the updated state struct, compares the encoded bytes against the last payload sent for `(schema_name, record_key)`, and transmits a `0x03 AdmitState` frame only if the bytes changed. Unchanged ticks emit zero frames, and `SurfaceDocument` stays untouched unless the node structure or declared commands actually change (in which case the provider publishes a new `SurfaceDocument` with an incremented `version`).
 
-Reactive properties on nodes use `Val<T>` (`Const`, `Bind`, or `Param`):
+Reactive properties bind to state fields through three generated value forms:
 
-- `DimensionVal` (`Px`, `Percent`, `Fr`, `Auto`, `Content`) binds numeric fields directly into box widths, heights, padding, gaps, and `BoxStyle.inset` offsets (`top`, `right`, `bottom`, `left`).
-- `ColorVal` (`Token`, `Rgba`, `Bind`, `Param`) binds strict `#RRGGBB`/`#RRGGBBAA` hex strings or RGBA colors into fills, borders, shadows, and vector paths.
-- `ValString`, `ValBool`, `ValFiniteF64`, `ValOpacity`, and `PathArc.end_rad` all bind to state fields as well.
+- **`Val<T>` slots (`Const`, `Bind`, or `Param`):** Generated as `ValString`, `ValBool`, `ValFiniteF64`, and `ValOpacity` for text, visibility, flags, opacity, border widths, corner radii, shadows, and `PathArc.end_rad`.
+- **`DimensionVal` (`Px`, `Percent`, `Fr`, `Auto`, `Content`):** `Px`, `Percent`, and `Fr` wrap `ValFiniteF64`, letting box widths, heights, padding, gaps, and `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) read numeric fields directly.
+- **`ColorVal` (`Token`, `Rgba`, `Bind`, `Param`):** Binds `#RRGGBB` / `#RRGGBBAA` hex strings or RGBA colors into fills, borders, shadows, and vector paths.
 
 ### What the renderer owns locally at 0 ms
 
@@ -76,5 +76,5 @@ Imagine a service control card with a `TextInput` (`id: "label-input"`, bound to
 1. **Connect:** The provider sends `0x01 SchemaCatalog`, `0x02 AdmitContract` (`SurfaceDocument`), and `0x03 AdmitState` (`StatusLabel = "healthy"`). The host feeds them into `RecordStore` and calls `Core::frame`, which renders `"healthy"` inside `"label-input"`.
 2. **Edit locally:** The user clicks `"label-input"`, deletes `"healthy"`, and types `"draining"`. `Core` holds `"draining"` in `Drafts` for `"label-input"` and draws `"draining"` immediately while `RecordStore` still holds `"healthy"`.
 3. **Click `"Apply"`:** `Core` reads `"draining"` from `Drafts`, mints a `CommandInvocation` with a fresh `invocation_id`, marks `"apply-btn"` busy (`:disabled` style while in flight), and places the invocation bytes into `FrameOutput.outbound`.
-4. **Provider replies:** The host sends `0x10 CommandInvocation` over WebSocket. The provider validates `"draining"`, updates its state record, emits `0x03 AdmitState` (`StatusLabel = "draining"`), and replies with `0x02 AdmitContract` carrying `CommandResult::completed(..., Seq::first(), Some(version), true, None)`.
-5. **Reconcile:** `Core` admits the `CommandResult`, clears the busy flag on `"apply-btn"`, removes the matching draft for `"label-input"` (preserving any newer keystrokes if the user kept typing while the command was in flight), and renders the updated state. If the provider instead replied with `CommandResult::denied(..., "Invalid label", Some("label-input"))`, `Core` keeps the user's draft intact and outlines `"label-input"` with the `thing.error` color.
+4. **Provider replies:** The host sends `0x10 CommandInvocation` over WebSocket. The provider validates `"draining"`, updates its state record, emits `0x03 AdmitState` (`StatusLabel = "draining"`), and replies with `0x02 AdmitContract` carrying a `Completed` `CommandResult` (`seq: 1`, `source_version` updated, `clear_drafts: true`, `effect: None`).
+5. **Reconcile:** `Core` admits the `CommandResult`, clears the busy flag on `"apply-btn"`, removes the matching draft for `"label-input"` (preserving any newer keystrokes if the user kept typing while the command was in flight), and renders the updated state. If the provider instead replied with a `Denied` result (`reason: "Invalid label"`, `node: "label-input"`), `Core` keeps the user's draft intact and outlines `"label-input"` with the `thing.error` color.

@@ -1,6 +1,6 @@
 # Thing
 
-Thing is a user-interface contract and runtime engine. A service, tool, or game backend (**Provider**) publishes a declarative UI tree (`SurfaceDocument`) and typed data records (`StateRecord`) over a binary WebSocket protocol. Native desktop apps, game engines, and web browsers (**Hosts**) run the shared Rust layout, text-shaping, and interaction engine (`thing-core`) and paint the resulting render commands onto a GPU surface or Canvas 2D.
+Thing is a user-interface contract and runtime engine. A service, tool, or game backend (**Provider**) publishes a declarative UI tree (`SurfaceDocument`) and typed data records (`StateRecord`) over a binary WebSocket protocol. Native desktop apps, game engines, and web browsers (**Hosts**) run the shared Rust layout, text-shaping, and interaction engine (`thing-core`) and paint the resulting render commands onto a GPU framebuffer or Canvas 2D.
 
 If you are deciding whether to adopt Thing, read [Should You Use Thing?](docs/why-thing.md). If you are ready to build a provider or embed a host, start with the [Onboarding Guide](docs/onboarding/README.md).
 
@@ -19,7 +19,7 @@ cargo run -p thing-native --bin ansuz -- --demo
 cargo run -p thing-native -- --url ws://127.0.0.1:18890/ws
 ```
 
-Use `Tab` and `Shift+Tab` to move keyboard focus, click controls or drag sliders with the mouse, hover controls for 450 ms to inspect native tooltips, and press `Escape` to dismiss overlays.
+Use `Tab` and `Shift+Tab` to move keyboard focus, click controls or drag sliders with the mouse, hover controls for 450 ms to see native tooltips, and press `Escape` to dismiss overlays.
 
 ## Repository layout
 
@@ -36,7 +36,7 @@ A single schema file at [`contracts/thing3/thing.cult.ron`](contracts/thing3/thi
 | `thing-state` | [`crates/thing-state`](crates/thing-state) | Positional MessagePack decoder (`decode`) mapping provider arrays by schema catalog member rows into `StateValue` trees, plus `RecordStore`, an in-memory `StatePort`. |
 | `thing-hbgpu` | [`crates/thing-hbgpu`](crates/thing-hbgpu) | HarfBuzz GPU glyph/path encoder, persistent/dynamic atlas (`HbGpuAtlas`), `HbGpuMeasure`, `GpuFrameCompiler`, and GLSL/HLSL/MSL shader sources. |
 | `thing-ffi` | [`crates/thing-ffi`](crates/thing-ffi) | C99/C11 shared library (`cdylib`, ABI v4, [`crates/thing-ffi/include/thing_ffi.h`](crates/thing-ffi/include/thing_ffi.h)) exposing isolated `ThingHost` handles for native and game-engine embedding. |
-| `thing-native` | [`crates/thing-native`](crates/thing-native) | Desktop `winit` + `wgpu` host (`thing-native` and `ansuz` binaries) supporting single-provider `--url` sessions and multi-provider `--config` bento grids (`/ws?mode=widgets`). |
+| `thing-native` | [`crates/thing-native`](crates/thing-native) | Desktop `winit` + `wgpu` host (`thing-native` and the multi-widget desktop launcher `ansuz`) supporting single-provider `--url` sessions and multi-provider `--config` bento grids (`/ws?mode=widgets`). |
 | `thing-web` | [`crates/thing-web`](crates/thing-web) | Rust/WebAssembly (`wasm-bindgen`) host (`ThingWeb`) built with `harfrust` (`WebMeasure`) and `skrifa` glyph outlines. |
 | `thing-testkit` | [`crates/thing-testkit`](crates/thing-testkit) | Test builders, fixtures, `MemState`, and golden comparison helpers. |
 | `thing-starfire-dash`, `thing-yggdrasil-dash` | [`crates/thing-starfire-dash`](crates/thing-starfire-dash), [`crates/thing-yggdrasil-dash`](crates/thing-yggdrasil-dash) | Reference live telemetry providers. |
@@ -52,7 +52,7 @@ A single schema file at [`contracts/thing3/thing.cult.ron`](contracts/thing3/thi
 
 Thing's schema codegen and binary MessagePack archive format build on **CultLib / CultCache** (`cultcache-rs` in Rust, `GameCult.Caching` in C#, and `@gamecult/cultcache-ts` in TypeScript).
 
-When building inside this repository, the C# and TypeScript packages resolve a sibling `CultLib` checkout at `..\CultLib` by default (override MSBuild with `-p:CultLibRoot=/path/to/CultLib`).
+When building inside this repository, the C# and TypeScript packages expect `CultLib` checked out adjacent to `Thing` (`..\CultLib`, or override MSBuild with `-p:CultLibRoot=/path/to/CultLib`).
 
 When adding Thing to a separate project:
 
@@ -98,7 +98,7 @@ cargo build -p thing-ffi --release --locked
 
 ### C#, TypeScript, and schema parity checks
 
-Run the C# contract tests (requires a sibling `CultLib` checkout or `-p:CultLibRoot=...`):
+Run the C# contract tests (requires a sibling `CultLib` checkout adjacent to `Thing`, or `-p:CultLibRoot=...`):
 
 ```sh
 dotnet test tests/GameCult.Thing.Contract.Tests/GameCult.Thing.Contract.Tests.csproj
@@ -116,14 +116,14 @@ Run the TypeScript web host tests:
 
 ```sh
 cd packages/thing-web
-npm ci
+npm install
 npm test
 ```
 
-Verify zero drift between `contracts/thing3/thing.cult.ron` and the generated Rust, C#, and TypeScript wire files using `cultgen` from `CultLib`:
+Verify zero drift between `contracts/thing3/thing.cult.ron` and the generated Rust, C#, and TypeScript wire files in CI or pre-commit using `cultgen` from `CultLib`:
 
 ```sh
-cultgen check --schema contracts/thing3/thing.cult.ron --lock contracts/thing3/thing.lock
+cultgen check contracts/thing3/thing.cult.ron --lock contracts/thing3/thing.lock --rs crates/thing-contract/src/gen --cs packages/GameCult.Thing.Contract/Gen --ts packages/thing-contract/src/gen --parity contracts/thing3/parity
 ```
 
 ## Documentation

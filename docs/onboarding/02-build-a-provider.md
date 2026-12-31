@@ -111,6 +111,11 @@ fn main() -> anyhow::Result<()> {
         &HostMetrics { cpu_pct: 68.0, status_label: "busy".into() },
     )?;
 
+    // `server.join()` signals shutdown and waits for the accept thread to exit.
+    // Wait for operator input before shutting down so the server stays up for clients.
+    println!("Press Enter to stop");
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
     server.join();
     Ok(())
 }
@@ -204,7 +209,7 @@ public static class Program
 
 ## TypeScript (`@gamecult/thing-contract`)
 
-`@gamecult/thing-contract/authoring` includes `ui.state`, `bind`, `ui.surface`, `ui.manifest`, and `serveWidget` implemented directly over Node's built-in `node:http` and `node:crypto` modules with zero external WebSocket dependencies.
+`@gamecult/thing-contract/authoring` includes `ui.state`, `bind`, `ui.surface`, `ui.manifest`, and `serveWidget` implemented directly over Node's built-in `node:http` and `node:crypto` modules with zero external WebSocket dependencies. In `ui.state`, `fields` (`["CpuPct", "StatusLabel"]`) defines the positional MessagePack slot order sent to decoders—reordering entries in `fields` breaks wire compatibility with existing consumers.
 
 ```ts
 import { CommandResult } from "@gamecult/thing-contract";
@@ -286,7 +291,7 @@ Each `WidgetDescriptor` declares:
 - `order`: sort priority inside the provider's section
 - `allowedModalKeys`: surface keys owned by the provider that may promote to modal dialogs via `HostEffect::OpenSurface`
 
-All three server helpers above (`serve_widget`, `ThingProvider`, `serveWidget`) include the `WidgetManifest` automatically on connect. Point `ansuz` at multiple providers with a `providers.toml` file:
+`serve_widget`, `ThingProvider`, and `serveWidget` emit `WidgetManifest` unconditionally regardless of the WebSocket URL query string. Multi-mode providers (such as `thing-yggdrasil-dash` and `thing-starfire-dash`) inspect the `/ws?mode=widgets` query parameter to switch between full-surface mode and widget-card mode. Point `ansuz` at one or more providers with a `providers.toml` file:
 
 ```toml
 [grid]
@@ -308,11 +313,11 @@ Then run:
 cargo run -p thing-native --bin ansuz -- --config providers.toml
 ```
 
-## Reactive properties and interactive nodes
+## Further node types to explore
 
-Beyond `Box`, `Text`, and `Button`, the same `Ui` / `ui` builders provide:
+Beyond `BoxNode`, `TextNode`, and `ButtonNode`, the same `Ui` / `ui` builders expose:
 
-- **Reactive colors and positioning:** Bind `ColorVal` (for `bg`, `border`, or `PathNode` `fill`/`stroke_paint`) to a `#RRGGBB` / `#RRGGBBAA` string field, and bind `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) with `Position::Absolute` or `Relative` for drag ghosts or positioned markers.
-- **Reactive vector `PathNode`:** Combine `fill` and `stroke` (`stroke_paint`) on the same `PathNode`, and bind `Arc` `end_rad` or `RoundedRect` radii to live telemetry. Leave `cache_key` unset (`None`) whenever a `PathNode` contains reactive `Val::Bind` or `Val::Param` ops.
-- **Form controls:** `Toggle`, `Slider`, `TextInput`, and `Select` manage local `Drafts` automatically and send `CommandInvocation`s with `captured` values on submit or change.
-- **Lists (`Repeat`) and reusable templates (`CompositionDocument`):** `Repeat` iterates over a `CollectionSource` (`Records` prefix or `Member` array) keyed by `key_member`, and `UseNode` expands published `CompositionDocument` templates with typed `ParamDecl` arguments and `SlotNode` placeholders.
+- **Reactive colors and positioning:** Bind `ColorVal` (`bg`, `border`, or `PathNode` `fill` / `stroke_paint`) to a `#RRGGBB` or `#RRGGBBAA` string field, and bind `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) paired with `Position::Absolute` or `Position::Relative` for drag ghosts or positioned markers.
+- **Reactive vector `PathNode`:** Combine `fill` and `stroke` (`stroke_paint`) on one `PathNode`, and bind `PathArc.end_rad` or `PathRoundedRect` radii to live telemetry. Leave `cache_key` as `None` whenever `PathNode.ops` contains reactive `Val::Bind` or `Val::Param` slots.
+- **Form controls:** `ToggleNode`, `SliderNode`, `TextInputNode`, and `SelectNode` manage local `Drafts` automatically and send `CommandInvocation`s with `captured` values on submit or change.
+- **Lists (`RepeatNode`) and templates (`CompositionDocument`):** `RepeatNode` iterates over a `CollectionSource` (`Records` prefix or `Member` array) keyed by `key_member`, and `UseNode` expands published `CompositionDocument` templates with typed `ParamDecl` arguments and `SlotNode` placeholders.
