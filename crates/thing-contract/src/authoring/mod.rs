@@ -6,8 +6,6 @@ mod builders;
 
 use std::marker::PhantomData;
 
-use cultcache_rs::DatabaseEntry;
-
 pub use builders::*;
 #[doc(hidden)]
 pub use cultcache_rs as __cultcache;
@@ -25,6 +23,10 @@ use crate::{
 
 pub trait StateSchema {
     fn schema_members() -> Vec<CatalogMember>;
+}
+
+pub trait StateRecord: StateSchema {
+    const SCHEMA_NAME: &'static str;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +73,7 @@ pub struct StateRef<S> {
     _marker: PhantomData<fn() -> S>,
 }
 
-impl<S: DatabaseEntry> StateRef<S> {
+impl<S: StateRecord> StateRef<S> {
     pub fn new(key: impl Into<String>) -> Self {
         Self { provider: None, key: key.into(), _marker: PhantomData }
     }
@@ -146,11 +148,11 @@ impl From<ParamRef> for CommandRef { fn from(p: ParamRef) -> Self { Self::Param(
 impl From<ParamRef> for CollectionSource { fn from(p: ParamRef) -> Self { Self::Param(p.param_name()) } }
 
 pub fn param(name: impl Into<String>) -> ParamRef { ParamRef(name.into()) }
-pub fn bind<S: DatabaseEntry, T>(state: &StateRef<S>, field: FieldRef<S, T>) -> FieldBind<T> { state.field(field) }
+pub fn bind<S: StateRecord, T>(state: &StateRef<S>, field: FieldRef<S, T>) -> FieldBind<T> { state.field(field) }
 pub fn item<R, T>(field: FieldRef<R, T>) -> FieldBind<T> {
     FieldBind { bind: Bind { source: StateSource::Item, member: field.member_path(), format: None }, _marker: PhantomData }
 }
-pub fn records<S: DatabaseEntry>(key_prefix: impl Into<String>) -> CollectionSource {
+pub fn records<S: StateRecord>(key_prefix: impl Into<String>) -> CollectionSource {
     CollectionSource::Records(RecordsSource { provider: None, schema: S::SCHEMA_NAME.to_string(), key_prefix: key_prefix.into() })
 }
 pub fn command_ref(id: impl Into<String>) -> CommandRef { CommandRef::Id(crate::CommandIdRef { id: id.into() }) }

@@ -46,20 +46,29 @@ fn skip_meta_value(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
     Ok(())
 }
 
-fn has_cultcache_type(attrs: &[syn::Attribute]) -> syn::Result<bool> {
-    let mut found = false;
+struct StructCultAttrs {
+    entry_type: Option<String>,
+    schema: Option<String>,
+}
+
+fn parse_struct_cult_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructCultAttrs> {
+    let mut out = StructCultAttrs { entry_type: None, schema: None };
     for attr in attrs.iter().filter(|a| a.path().is_ident("cultcache")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("type") {
-                found = true;
-                let _: LitStr = meta.value()?.parse()?;
+                let lit: LitStr = meta.value()?.parse()?;
+                out.entry_type = Some(lit.value());
+                Ok(())
+            } else if meta.path.is_ident("schema") {
+                let lit: LitStr = meta.value()?.parse()?;
+                out.schema = Some(lit.value());
                 Ok(())
             } else {
                 skip_meta_value(&meta)
             }
         })?;
     }
-    Ok(found)
+    Ok(out)
 }
 
 struct CultFieldAttrs {
@@ -164,7 +173,18 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
     };
 
-    let is_db_entry = has_cultcache_type(&input.attrs)?;
+    let struct_cult = parse_struct_cult_attrs(&input.attrs)?;
+    let is_db_entry = struct_cult.entry_type.is_some();
+    let schema_name_impl = if let Some(entry_type) = struct_cult.entry_type {
+        let schema_name = struct_cult.schema.unwrap_or(entry_type);
+        quote! {
+            impl ::thing_contract::authoring::StateRecord for #struct_ident {
+                const SCHEMA_NAME: &'static str = #schema_name;
+            }
+        }
+    } else {
+        quote! {}
+    };
     let mut seen_slots = HashSet::new();
     let mut parsed = Vec::with_capacity(fields.len());
 
@@ -274,6 +294,8 @@ fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 Self::schema_members()
             }
         }
+
+        #schema_name_impl
     })
 }
 
