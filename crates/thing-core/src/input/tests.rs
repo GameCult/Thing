@@ -354,7 +354,7 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
             let rig = Rig::new(state.clone(), document, mode);
             let index = index_of(&rig);
             let mut checked_claimed = 0usize;
-            for placed in &rig.rendered.placed {
+            for (i, placed) in rig.rendered.placed.iter().enumerate() {
                 let Some(seen) = placed.visible.filter(|r| r.w >= 1.0 && r.h >= 1.0) else { continue };
                 let at = inside(seen);
                 let hit = hit_node(&rig, at);
@@ -366,9 +366,19 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                     let within = reached.visible.is_some_and(|r| at.0 >= r.x && at.0 < r.x + r.w && at.1 >= r.y && at.1 < r.y + r.h);
                     assert!(within, "{mode:?} {}: {hit} reached at {at:?} is not drawn there", document.label.as_str());
                 } else {
-                    // Only unpainted transparent non-scrollable containers/text pass through.
-                    let is_transparent_box = matches!(index.get(&placed.id), Some(Node::Box(b)) if b.paint.background.is_none() && b.paint.border.is_none() && b.on_pointer.is_none() && b.on_wheel.is_none());
-                    assert!(is_transparent_box, "{mode:?} {}: non-transparent node {} was not hit at {at:?}", document.label.as_str(), placed.id.as_str());
+                    // Only transparent overlays, ignored subtrees, or nodes that do not claim a
+                    // surface (unpainted non-scrollable boxes, unselectable text, etc.) pass through.
+                    let laid_node = &rig.laid.nodes[i];
+                    let node = index.get(&placed.id).copied().expect("placed node in bound tree");
+                    let is_transparent_overlay = laid_node.parent.is_none() && matches!(node, Node::Overlay(_));
+                    assert!(
+                        is_transparent_overlay
+                            || super::hit::in_ignored_subtree(&rig.laid, &index, i)
+                            || !super::hit::node_claims_surface(laid_node, node, device_k(&rig)),
+                        "{mode:?} {}: claimed node {} was not hit at {at:?}",
+                        document.label.as_str(),
+                        placed.id.as_str()
+                    );
                 }
             }
             assert!(checked_claimed > 0, "{mode:?} {}: expected at least one claimed hit", document.label.as_str());
@@ -921,7 +931,7 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
     let (input, select) = fields();
     let card = Node::Button(ButtonNode {
         common: common("card"),
-        content: vec![fixed("pad", 160.0, 16.0), input, select],
+        content: vec![fixed("pad", 16.0, 16.0), input, select],
         on_activate: command("go"),
         enabled: lit_bool(true),
         active: None,
@@ -929,6 +939,8 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
     for mode in MODES {
         let document = surface(column("root", None, Overflow::Visible, vec![card.clone()]), vec![decl("go", &[])]);
         let mut rig = Rig::new(Port::new(), &document, mode);
+        let (card_r, pad_r) = (rig.rect("card"), rig.rect("pad"));
+        assert!(pad_r.x >= card_r.x && pad_r.x + pad_r.w <= card_r.x + card_r.w, "{mode:?}: pad {pad_r:?} must lie inside card {card_r:?}");
         for id in ["field", "choice"] {
             let r = rig.rect(id);
             assert!(r.w >= 1.0 && r.h >= 1.0, "{mode:?} {id}");

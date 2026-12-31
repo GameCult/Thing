@@ -151,8 +151,12 @@ impl SessionOverlay {
             let background = (idx == self.highlight).then(|| {
                 FillPaint::Solid(SolidFill { color: ColorRef::Token(ThemeToken { name: "thing.selection".into() }) })
             });
+            // Non-highlighted rows are unpainted interactive chooser rows; mark them as claiming
+            // hits directly so `reach()` resolves the row instead of falling through to `list`.
+            let mut row_common = common(row_id.clone());
+            row_common.hit_mode = thing_contract::HitMode::DropTarget;
             children.push(Node::Box(BoxNode {
-                common: common(row_id.clone()),
+                common: row_common,
                 style: column_style(
                     size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
                     size2(px(0.0), px(ROW_HEIGHT_PX)),

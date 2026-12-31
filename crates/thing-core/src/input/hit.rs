@@ -112,7 +112,7 @@ pub(super) fn in_ignored_subtree(laid: &LaidTree, index: &HashMap<&NodeId, &Node
 
 /// Unified visual/interactive surface-claim predicate shared by `reach()`, `pointer_hit()`, and
 /// idle `HostHints::wants_pointer` / `HostHints::over_surface`.
-fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> bool {
+pub(super) fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> bool {
     if laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0) {
         return true;
     }
@@ -132,30 +132,6 @@ fn node_claims_surface(laid_node: &LaidNode, node: &Node, k: f32) -> bool {
             Node::Text(t) => t.selectable,
             _ => false,
         }
-}
-
-/// Whether `start` or any ancestor down to `floor` satisfies `node_claims_surface`.
-fn in_claimed_ancestor_chain(
-    laid: &LaidTree,
-    index: &HashMap<&NodeId, &Node>,
-    start: usize,
-    floor: usize,
-    k: f32,
-) -> bool {
-    let mut cur = Some(start);
-    while let Some(idx) = cur {
-        if idx < floor {
-            break;
-        }
-        let Some(laid_node) = laid.nodes.get(idx) else {
-            break;
-        };
-        if index.get(&laid_node.id).copied().is_some_and(|node| node_claims_surface(laid_node, node, k)) {
-            return true;
-        }
-        cur = laid_node.parent.map(|p| p as usize);
-    }
-    false
 }
 
 /// First laid index reachable under the last modal overlay (`0` when none); `floor.checked_sub(1)`
@@ -182,6 +158,9 @@ pub(super) fn reach(
     point: (f32, f32),
     k: f32,
 ) -> Option<Reach> {
+    if !point.0.is_finite() || !point.1.is_finite() {
+        return None;
+    }
     let floor = modal_floor(laid, index);
     let modal = floor.checked_sub(1);
     // A non-modal overlay's root is only where its content is anchored: it is the viewport or the
@@ -199,7 +178,7 @@ pub(super) fn reach(
                 && !transparent(*i)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, *i)
-                && in_claimed_ancestor_chain(laid, index, *i, floor, k)
+                && index.get(&laid.nodes[*i].id).copied().is_some_and(|node| node_claims_surface(&laid.nodes[*i], node, k))
         });
     match (top, modal) {
         (Some((i, _)), _) => Some(Reach::Node(i)),

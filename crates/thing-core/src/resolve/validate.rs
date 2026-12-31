@@ -10,6 +10,7 @@ use thing_contract::{
 };
 
 use super::{Limits, canonical_shortcut_key};
+use crate::bind::common;
 use crate::diagnostic::{Code, Diagnostic};
 
 fn is_interaction_schema(schema: &str) -> bool {
@@ -94,8 +95,8 @@ pub(super) fn check(
     let mut seen: HashSet<&NodeId> = HashSet::new();
     let mut inputs: HashSet<&NodeId> = HashSet::new();
     let mut too_deep = false;
-    let mut stack = vec![(root, 1usize)];
-    while let Some((node, depth)) = stack.pop() {
+    let mut stack = vec![(root, 1usize, false)];
+    while let Some((node, depth, in_ignored)) = stack.pop() {
         if depth > limits.max_tree_depth {
             too_deep = true;
             continue;
@@ -109,15 +110,38 @@ pub(super) fn check(
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{}' occurs twice", id.as_str())));
             }
         }
-        if let Node::Overlay(overlay) = node
-            && overlay.modal
-            && overlay.common.hit_mode == HitMode::Ignore
-        {
-            found.push(fault(
-                Code::InvalidInteraction,
-                node_id,
-                "modal overlay must not set hit_mode to Ignore".into(),
-            ));
+        match node {
+            Node::Repeat(repeat) if repeat.common.hit_mode != HitMode::Auto => {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "Repeat must not set hit_mode; put hit_mode on the template root instead".into(),
+                ));
+            }
+            Node::Overlay(overlay) => {
+                if overlay.common.hit_mode == HitMode::DropTarget {
+                    found.push(fault(
+                        Code::InvalidInteraction,
+                        node_id,
+                        "overlay must not set hit_mode to DropTarget; put DropTarget on a child panel instead".into(),
+                    ));
+                }
+                if overlay.modal && overlay.common.hit_mode == HitMode::Ignore {
+                    found.push(fault(
+                        Code::InvalidInteraction,
+                        node_id,
+                        "modal overlay must not set hit_mode to Ignore".into(),
+                    ));
+                }
+                if in_ignored {
+                    found.push(fault(
+                        Code::InvalidInteraction,
+                        node_id,
+                        "overlay must not be nested inside an ancestor with hit_mode Ignore".into(),
+                    ));
+                }
+            }
+            _ => {}
         }
         let (on_pointer, on_wheel) = pointer_wheel_refs(node);
         if let Some(CommandRef::Id(cmd)) = on_pointer
@@ -180,7 +204,9 @@ pub(super) fn check(
                 ),
             ));
         }
-        stack.extend(children(node).iter().rev().map(|child| (child, depth + 1)));
+        let child_ignored = in_ignored
+            || (!matches!(node, Node::Repeat(_)) && common(node).is_some_and(|c| c.hit_mode == HitMode::Ignore));
+        stack.extend(children(node).iter().rev().map(|child| (child, depth + 1, child_ignored)));
     }
     if too_deep {
         found.push(fault(Code::ExpansionLimit, None, format!("the tree is deeper than {} levels", limits.max_tree_depth)));

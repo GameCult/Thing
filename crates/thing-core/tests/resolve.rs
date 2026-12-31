@@ -1520,33 +1520,85 @@ fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow
 }
 
 #[test]
-fn modal_overlay_with_hit_mode_ignore_is_refused_while_non_modal_and_drop_target_are_allowed() {
-    let make_overlay = |id: &str, modal: bool, hit_mode: HitMode| {
+fn overlay_and_repeat_hit_mode_validation_rules() {
+    let make_overlay = |id: &str, modal: bool, hit_mode: HitMode, children: Vec<Node>| {
         Node::Overlay(OverlayNode {
             common: NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None, hit_mode },
             anchor: Anchor::Viewport,
             modal,
             dismiss: command("dismiss"),
-            children: vec![],
+            children,
         })
     };
 
-    // Modal + HitMode::Ignore -> Code::InvalidInteraction.
-    let bad = surface(boxed("root", vec![make_overlay("ov", true, HitMode::Ignore)]), &["dismiss"]);
-    let res = run(&bad, &MemState::new());
+    // 1. Modal + HitMode::Ignore -> Code::InvalidInteraction.
+    let bad_modal_ign = surface(boxed("root", vec![make_overlay("ov", true, HitMode::Ignore, vec![])]), &["dismiss"]);
+    let res = run(&bad_modal_ign, &MemState::new());
     assert!(res.tree.is_none());
-    assert_eq!(res.diagnostics.len(), 1, "{:?}", res.diagnostics);
-    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
-    assert_eq!(res.diagnostics[0].node.as_ref().map(NodeId::as_str), Some("ov"));
+    only(&res, Code::InvalidInteraction, Some("ov"), "Ignore");
 
-    // Non-modal Ignore, modal Auto, and modal DropTarget are all allowed.
-    for (label, modal, hit_mode) in [
-        ("non-modal-ignore", false, HitMode::Ignore),
-        ("modal-auto", true, HitMode::Auto),
-        ("modal-drop-target", true, HitMode::DropTarget),
+    // 2. Any Overlay (modal or non-modal) + HitMode::DropTarget -> Code::InvalidInteraction.
+    for (label, modal) in [("modal-drop-target", true), ("non-modal-drop-target", false)] {
+        let bad = surface(boxed("root", vec![make_overlay("ov", modal, HitMode::DropTarget, vec![])]), &["dismiss"]);
+        let res = run(&bad, &MemState::new());
+        assert!(res.tree.is_none(), "{label}");
+        only(&res, Code::InvalidInteraction, Some("ov"), "DropTarget");
+    }
+
+    // 3. Repeat with non-Auto HitMode (Ignore or DropTarget) -> Code::InvalidInteraction.
+    for mode in [HitMode::Ignore, HitMode::DropTarget] {
+        let mut rep = repeat("rows", boxed("row", vec![]));
+        if let Node::Repeat(r) = &mut rep {
+            r.common.hit_mode = mode;
+        }
+        let bad = surface(boxed("root", vec![rep]), &[]);
+        let res = run(&bad, &MemState::new());
+        assert!(res.tree.is_none(), "repeat mode={mode:?}");
+        only(&res, Code::InvalidInteraction, Some("rows"), "Repeat");
+    }
+
+    // 4. Any Overlay nested inside an ancestor with HitMode::Ignore (direct, transitive, or outer Overlay) -> Code::InvalidInteraction.
+    let mut ign_box = boxed("ign", vec![make_overlay("ov", false, HitMode::Auto, vec![])]);
+    if let Node::Box(b) = &mut ign_box {
+        b.common.hit_mode = HitMode::Ignore;
+    }
+    let res = run(&surface(boxed("root", vec![ign_box]), &["dismiss"]), &MemState::new());
+    assert!(res.tree.is_none());
+    only(&res, Code::InvalidInteraction, Some("ov"), "Ignore");
+
+    let mut deep_ign = boxed("ign", vec![boxed("mid", vec![make_overlay("ov", true, HitMode::Auto, vec![])])]);
+    if let Node::Box(b) = &mut deep_ign {
+        b.common.hit_mode = HitMode::Ignore;
+    }
+    let res = run(&surface(boxed("root", vec![deep_ign]), &["dismiss"]), &MemState::new());
+    assert!(res.tree.is_none());
+    only(&res, Code::InvalidInteraction, Some("ov"), "Ignore");
+
+    let nested_ov = make_overlay(
+        "outer-ov",
+        false,
+        HitMode::Ignore,
+        vec![make_overlay("inner-ov", false, HitMode::Auto, vec![])],
+    );
+    let res = run(&surface(boxed("root", vec![nested_ov]), &["dismiss"]), &MemState::new());
+    assert!(res.tree.is_none());
+    only(&res, Code::InvalidInteraction, Some("inner-ov"), "Ignore");
+
+    // 5. Positive cases: non-modal Ignore, modal Auto with DropTarget child panel, and Repeat(Auto) with template HitMode.
+    let mut drop_panel = boxed("panel", vec![]);
+    if let Node::Box(b) = &mut drop_panel {
+        b.common.hit_mode = HitMode::DropTarget;
+    }
+    let mut rep_tpl = boxed("row", vec![]);
+    if let Node::Box(b) = &mut rep_tpl {
+        b.common.hit_mode = HitMode::DropTarget;
+    }
+    for (label, doc) in [
+        ("non-modal-ignore", surface(boxed("root", vec![make_overlay("ov", false, HitMode::Ignore, vec![boxed("hud", vec![])])]), &["dismiss"])),
+        ("modal-auto-with-drop-child", surface(boxed("root", vec![make_overlay("ov", true, HitMode::Auto, vec![drop_panel])]), &["dismiss"])),
+        ("repeat-auto-template-drop", surface(boxed("root", vec![repeat("rows", rep_tpl)]), &[])),
     ] {
-        let ok = surface(boxed("root", vec![make_overlay("ov", modal, hit_mode)]), &["dismiss"]);
-        let res = run(&ok, &MemState::new());
+        let res = run(&doc, &MemState::new());
         assert!(res.diagnostics.is_empty(), "{label}: {:?}", res.diagnostics);
         assert!(res.tree.is_some(), "{label}");
     }

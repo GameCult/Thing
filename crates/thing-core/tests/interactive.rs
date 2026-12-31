@@ -2241,3 +2241,125 @@ fn dnd_open_session_overlay_reports_over_surface_true_target_none_consistently()
     assert_eq!(p_under.target().unwrap().node(), &nid("under-drop"));
 }
 
+#[test]
+fn dnd_unpainted_absolute_sibling_and_text_under_painted_panel_passes_through_to_drop_target() {
+    // Painted parent panel containing:
+    // - drag source `src` at (0, 0, 60x60)
+    // - `equip-grid` (DropTarget) at (100, 20, 100x80)
+    // - overlapping unpainted Position::Absolute sibling `hud-layer` (bg: None, border: None, HitMode::Auto)
+    //   holding unselectable Text("Overlay") right on top of `equip-grid`
+    // - a Button with unselectable Text("Save") at (100, 120) proving Button still receives clicks through its Text child.
+    let src = abs_box("src", 0.0, 0.0, 60.0, 60.0, Some("thing.surface"), HitMode::Auto, Some("drag"), vec![]);
+    let equip_grid = abs_box(
+        "equip-grid",
+        100.0,
+        20.0,
+        100.0,
+        80.0,
+        Some("thing.surface"),
+        HitMode::DropTarget,
+        None,
+        vec![],
+    );
+    let hud_layer = abs_box(
+        "hud-layer",
+        100.0,
+        20.0,
+        100.0,
+        80.0,
+        None,
+        HitMode::Auto,
+        None,
+        vec![text("hud-lbl", "Overlay")],
+    );
+    let save_btn = btn("save", "do_save", true);
+    let save_wrap = abs_box("save-wrap", 100.0, 120.0, 80.0, 32.0, None, HitMode::Auto, None, vec![save_btn]);
+    let panel = abs_box(
+        "panel",
+        0.0,
+        0.0,
+        300.0,
+        200.0,
+        Some("thing.surface"),
+        HitMode::Auto,
+        None,
+        vec![src, equip_grid, hud_layer, save_wrap],
+    );
+    let d = doc(1, root_col(vec![panel]), vec![ptr_decl("drag"), cmd_decl("do_save", None)], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    // Drag from `src` directly over `hud-layer` / `hud-lbl` overlapping `equip-grid` at (110, 26).
+    let overlap_pt = (110.0, 26.0);
+    host.frame(vec![InputEvent::PointerDown {
+        at: (20.0, 20.0),
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    let mv = host.frame(vec![InputEvent::PointerMove { at: overlap_pt, modifiers: mods() }]);
+    assert_eq!(mv.outbound.len(), 1);
+    let p_mv = decode_ptr(&mv.outbound[0]);
+    assert!(p_mv.over_surface());
+    let t_mv = p_mv.target().expect("unpainted sibling + text under painted panel must pass through to equip-grid");
+    assert_eq!(t_mv.node(), &nid("equip-grid"));
+    assert_eq!((t_mv.local_x(), t_mv.local_y()), (10.0, 6.0));
+    complete(&mut host.state, &mv.outbound[0]);
+
+    let up = host.frame(vec![InputEvent::PointerUp {
+        at: overlap_pt,
+        button: PointerButton::Primary,
+        modifiers: mods(),
+    }]);
+    assert_eq!(up.outbound.len(), 1);
+    let p_up = decode_ptr(&up.outbound[0]);
+    assert!(p_up.over_surface());
+    assert_eq!(p_up.target().expect("equip-grid on up").node(), &nid("equip-grid"));
+
+    // Clicking the unselectable Text child of Button("save") still hits Button("save") directly.
+    let btn_pt = (110.0, 128.0);
+    let click = host.frame(vec![
+        InputEvent::PointerDown { at: btn_pt, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: btn_pt, button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert_eq!(click.outbound.len(), 1);
+    assert_eq!(click.outbound[0].command, CommandId::new("do_save"));
+}
+
+#[test]
+fn non_finite_pointer_over_open_modal_never_claims_surface_or_dismisses_scrim() {
+    let modal = Node::Overlay(OverlayNode {
+        common: common("modal"),
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![abs_box("dialog", 40.0, 40.0, 120.0, 80.0, Some("thing.surface"), HitMode::Auto, None, vec![])],
+    });
+    let d = doc(1, root_col(vec![modal]), vec![cmd_decl("dismiss", None)], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    host.frame(vec![]);
+
+    for bad_pt in [(f32::NAN, 10.0), (10.0, f32::NAN), (f32::INFINITY, 10.0), (10.0, f32::NEG_INFINITY)] {
+        let hints = host.core.host_hints(Some(bad_pt));
+        assert!(!hints.over_surface, "bad_pt={bad_pt:?} must not claim over_surface");
+        assert!(!hints.wants_pointer, "bad_pt={bad_pt:?} must not claim wants_pointer via modal scrim");
+
+        let out = host.frame(vec![
+            InputEvent::PointerDown { at: bad_pt, button: PointerButton::Primary, modifiers: mods() },
+            InputEvent::PointerUp { at: bad_pt, button: PointerButton::Primary, modifiers: mods() },
+        ]);
+        assert!(out.outbound.is_empty(), "bad_pt={bad_pt:?} must not dismiss modal via Reach::Scrim");
+    }
+
+    // Contrast: a finite point on the scrim outside the dialog DOES report over_surface/wants_pointer and dismisses.
+    let scrim_pt = (350.0, 250.0);
+    let hints = host.core.host_hints(Some(scrim_pt));
+    assert!(hints.over_surface);
+    assert!(hints.wants_pointer);
+    let dismissed = host.frame(vec![
+        InputEvent::PointerDown { at: scrim_pt, button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: scrim_pt, button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert_eq!(dismissed.outbound.len(), 1);
+    assert_eq!(dismissed.outbound[0].command, CommandId::new("dismiss"));
+}
+
