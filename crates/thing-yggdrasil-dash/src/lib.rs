@@ -1,4 +1,4 @@
-//! Live private-over-WireGuard Yggdrasil dashboard provider on Thing 2's typed authoring API
+//! Live private-over-WireGuard Yggdrasil dashboard provider on Thing 3's typed authoring API
 //! and dense Tetris bento grid.
 
 pub const PROVIDER_ID: &str = "yggdrasil.dash";

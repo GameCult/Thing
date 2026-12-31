@@ -51,8 +51,10 @@ pub struct HostAndUnitsSnapshot {
     pub load_kpi: String,
     pub ram_kpi: String,
     pub ram_bar: String,
+    pub ram_pct: f64,
     pub disk_kpi: String,
     pub disk_bar: String,
+    pub disk_pct: f64,
     pub uptime_kpi: String,
     pub failed_units: Vec<StatusRow>,
     pub failed_unit_details: Vec<FailedUnitDetail>,
@@ -97,8 +99,10 @@ pub fn collect_host_and_units() -> HostAndUnitsSnapshot {
             load_kpi: "-".to_string(),
             ram_kpi: "-".to_string(),
             ram_bar: format_gauge_bar(0.0),
+            ram_pct: 0.0,
             disk_kpi: "-".to_string(),
             disk_bar: format_gauge_bar(0.0),
+            disk_pct: 0.0,
             uptime_kpi: "-".to_string(),
             failed_units: Vec::new(),
             failed_unit_details: Vec::new(),
@@ -289,27 +293,29 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         })
         .unwrap_or_else(|| (0.0, "-".to_string()));
 
-    let (ram_kpi, ram_bar) = std::fs::read_to_string("/proc/meminfo")
+    let (ram_kpi, ram_bar, ram_pct) = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|s| parse_meminfo_parts(&s))
         .map(|(used, total, pct)| {
             (
                 format!("{used:.1}/{total:.0}G"),
                 format_gauge_bar(pct),
+                pct.clamp(0.0, 100.0),
             )
         })
-        .unwrap_or_else(|| ("-".to_string(), format_gauge_bar(0.0)));
+        .unwrap_or_else(|| ("-".to_string(), format_gauge_bar(0.0), 0.0));
 
-    let (disk_kpi, disk_bar) = run_bounded("df", &["-P", "-k", "/"], 1500)
+    let (disk_kpi, disk_bar, disk_pct) = run_bounded("df", &["-P", "-k", "/"], 1500)
         .ok()
         .and_then(|out| parse_df_pk(&out))
         .map(|(used, total, pct)| {
             (
                 format!("{used:.0}/{total:.0}G"),
                 format_gauge_bar(pct),
+                pct.clamp(0.0, 100.0),
             )
         })
-        .unwrap_or_else(|| ("-".to_string(), format_gauge_bar(0.0)));
+        .unwrap_or_else(|| ("-".to_string(), format_gauge_bar(0.0), 0.0));
 
     let uptime_kpi = std::fs::read_to_string("/proc/uptime")
         .ok()
@@ -453,8 +459,10 @@ fn collect_linux() -> HostAndUnitsSnapshot {
         load_kpi: load_str,
         ram_kpi,
         ram_bar,
+        ram_pct,
         disk_kpi,
         disk_bar,
+        disk_pct,
         uptime_kpi,
         failed_units,
         failed_unit_details,

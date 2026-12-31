@@ -131,7 +131,7 @@ fn parse_args() -> Result<Option<CliArgs>> {
 
 fn print_help() {
     println!(
-        "yggdrasil-dash — private-over-WireGuard Thing 2 Yggdrasil live dashboard\n\
+        "yggdrasil-dash — private-over-WireGuard Thing 3 Yggdrasil live dashboard\n\
          \n\
          USAGE:\n\
          \tyggdrasil-dash [OPTIONS]\n\

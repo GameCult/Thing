@@ -317,9 +317,11 @@ impl DemoGenerator {
         let uptime_kpi = format!("{}d {:02}h", uptime_h / 24, uptime_h % 24);
         let load_kpi = format!("{load1:.2} / {load5:.2} / {load15:.2}");
         let ram_kpi = "18.4/63G".to_string();
-        let ram_bar = format_gauge_bar(29.3);
+        let ram_pct = 29.3;
+        let ram_bar = format_gauge_bar(ram_pct);
         let disk_kpi = "148/460G".to_string();
-        let disk_bar = format_gauge_bar(32.2);
+        let disk_pct = 32.2;
+        let disk_bar = format_gauge_bar(disk_pct);
         let host_headline =
             format!("load {load_kpi} · ram {ram_kpi} · disk {disk_kpi} · up {uptime_kpi}");
 
@@ -460,8 +462,10 @@ impl DemoGenerator {
             load_kpi,
             ram_kpi,
             ram_bar,
+            ram_pct,
             disk_kpi,
             disk_bar,
+            disk_pct,
             uptime_kpi,
             load_series: self.load_series.clone(),
             failed_units,

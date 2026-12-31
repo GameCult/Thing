@@ -435,6 +435,12 @@ pub struct TrafficWidget {
     pub error_paths: Vec<KVRow>,
     #[cultcache(key = 22)]
     pub spike_badges: Vec<BadgeRow>,
+    #[cultcache(key = 23)]
+    pub human_pct: f64,
+    #[cultcache(key = 24)]
+    pub bot_pct: f64,
+    #[cultcache(key = 25)]
+    pub has_human_traffic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -461,6 +467,8 @@ pub struct OriginsWidget {
     pub referers: Vec<KVRow>,
     #[cultcache(key = 9)]
     pub asns: Vec<KVRow>,
+    #[cultcache(key = 10)]
+    pub status_color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -501,6 +509,8 @@ pub struct ForgeWidget {
     pub filter_mode_label: String,
     #[cultcache(key = 16)]
     pub anubis_summary: String,
+    #[cultcache(key = 17)]
+    pub status_color: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -531,6 +541,8 @@ pub struct GamesWidget {
     pub services: Vec<StatusRow>,
     #[cultcache(key = 11)]
     pub incident_badges: Vec<BadgeRow>,
+    #[cultcache(key = 12)]
+    pub incident_pill_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -565,6 +577,8 @@ pub struct MindWidget {
     pub units: Vec<StatusRow>,
     #[cultcache(key = 13)]
     pub alert_badges: Vec<BadgeRow>,
+    #[cultcache(key = 14)]
+    pub alert_pill_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
@@ -601,6 +615,46 @@ pub struct HostWidget {
     pub collectors: Vec<StatusRow>,
     #[cultcache(key = 14)]
     pub failed_badges: Vec<BadgeRow>,
+    #[cultcache(key = 15)]
+    pub ram_pct: f64,
+    #[cultcache(key = 16)]
+    pub ram_arc_end_rad: f64,
+    #[cultcache(key = 17)]
+    pub has_ram_arc: bool,
+    #[cultcache(key = 18)]
+    pub ram_color_hi: String,
+    #[cultcache(key = 19)]
+    pub ram_color_lo: String,
+    #[cultcache(key = 20)]
+    pub ram_glow_color: String,
+    #[cultcache(key = 21)]
+    pub disk_pct: f64,
+    #[cultcache(key = 22)]
+    pub disk_arc_end_rad: f64,
+    #[cultcache(key = 23)]
+    pub has_disk_arc: bool,
+    #[cultcache(key = 24)]
+    pub disk_color_hi: String,
+    #[cultcache(key = 25)]
+    pub disk_color_lo: String,
+    #[cultcache(key = 26)]
+    pub disk_glow_color: String,
+    #[cultcache(key = 27)]
+    pub status_color: String,
+    #[cultcache(key = 28)]
+    pub accent_hi_color: String,
+    #[cultcache(key = 29)]
+    pub accent_lo_color: String,
+    #[cultcache(key = 30)]
+    pub spark_crest_color: String,
+    #[cultcache(key = 31)]
+    pub spark_area_top_color: String,
+    #[cultcache(key = 32)]
+    pub spark_area_bot_color: String,
+    #[cultcache(key = 33)]
+    pub spark_glow_color: String,
+    #[cultcache(key = 34)]
+    pub failed_pill_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DatabaseEntry, ThingFields)]
@@ -623,6 +677,18 @@ pub struct InspectorState {
     pub failed_count: u64,
     #[cultcache(key = 7)]
     pub rows: Vec<InspectorItemRow>,
+    #[cultcache(key = 8)]
+    pub alerts_tab_label: String,
+    #[cultcache(key = 9)]
+    pub incidents_tab_label: String,
+    #[cultcache(key = 10)]
+    pub failed_tab_label: String,
+    #[cultcache(key = 11)]
+    pub has_rows: bool,
+    #[cultcache(key = 12)]
+    pub is_empty: bool,
+    #[cultcache(key = 13)]
+    pub row_badge_color: String,
 }
 
 /// Complete typed snapshot published to the 8 state records.

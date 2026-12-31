@@ -14,6 +14,7 @@ pub mod nginx;
 pub mod systemd;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,8 +99,10 @@ pub struct TelemetrySource {
     pub load_kpi: String,
     pub ram_kpi: String,
     pub ram_bar: String,
+    pub ram_pct: f64,
     pub disk_kpi: String,
     pub disk_bar: String,
+    pub disk_pct: f64,
     pub uptime_kpi: String,
     pub load_series: Vec<f64>,
     pub failed_units: Vec<StatusRow>,
@@ -125,8 +128,13 @@ impl TelemetrySource {
                 (n as f64) * 100.0 / (denom as f64)
             }
         };
-        let human_pct = pct_of(sum.human_requests, sum.total_requests);
-        let bot_pct = pct_of(sum.bot_requests, sum.total_requests);
+        let human_pct = pct_of(sum.human_requests, sum.total_requests).clamp(0.0, 100.0);
+        let bot_pct = if sum.total_requests == 0 {
+            0.0
+        } else {
+            (100.0 - human_pct).clamp(0.0, 100.0)
+        };
+        let has_human_traffic = human_pct > 0.0;
         let err_count = sum.s4xx.saturating_add(sum.s5xx);
         let err_pct = pct_of(err_count, sum.total_requests);
         let mb = (sum.bytes as f64) / (1024.0 * 1024.0);
@@ -308,17 +316,12 @@ impl TelemetrySource {
             "{players_kpi} players · {lobbies_kpi} · {services_kpi}"
         );
         let has_incidents = self.incidents_count > 0;
-        let incident_badges = if has_incidents {
-            vec![BadgeRow {
-                key: "incidents".to_string(),
-                text: if self.incidents_count == 1 {
-                    "1 INCIDENT".to_string()
-                } else {
-                    format!("{} INCIDENTS", self.incidents_count)
-                },
-            }]
+        let incident_pill_label = if self.incidents_count == 1 {
+            "1 INCIDENT \u{203A}".to_string()
+        } else if self.incidents_count > 1 {
+            format!("{} INCIDENTS \u{203A}", self.incidents_count)
         } else {
-            Vec::new()
+            String::new()
         };
         let games_incidents_summary = if self.incidents_count == 1 {
             "1 idunn incident (inspect)".to_string()
@@ -351,14 +354,50 @@ impl TelemetrySource {
         } else {
             format!("{ok_collectors}/{} collectors ok", self.collectors.len())
         };
-        let failed_badges = if has_failed_units {
+        let incident_badges = if has_incidents {
             vec![BadgeRow {
-                key: "failed-units".to_string(),
-                text: format!("{} FAILED", self.failed_units.len()),
+                key: "incidents".to_string(),
+                text: if self.incidents_count == 1 {
+                    "1 INCIDENT".to_string()
+                } else {
+                    format!("{} INCIDENTS", self.incidents_count)
+                },
             }]
         } else {
             Vec::new()
         };
+        let failed_pill_label = if has_failed_units {
+            format!("{} FAILED \u{203A}", self.failed_units.len())
+        } else {
+            String::new()
+        };
+        let ram_pct = self.ram_pct.clamp(0.0, 100.0);
+        let disk_pct = self.disk_pct.clamp(0.0, 100.0);
+        let (ram_color_hi, ram_color_lo, ram_glow_color) = three_tier_ram_colors(ram_pct);
+        let (disk_color_hi, disk_color_lo, disk_glow_color) = three_tier_disk_colors(disk_pct);
+        let geoip_compact = compact_status_token(&self.geoip_status);
+        let forge_compact = compact_status_token(&self.forge_status);
+        let host_compact = compact_status_token(&self.host_status);
+        let (accent_hi_color, accent_lo_color, spark_crest_color, spark_area_top_color, spark_area_bot_color, spark_glow_color) =
+            if has_failed_units {
+                (
+                    "#FB7185FF".to_string(),
+                    "#E11D48FF".to_string(),
+                    "#FB7185FF".to_string(),
+                    "#FB71858C".to_string(),
+                    "#E11D480A".to_string(),
+                    "#FB718591".to_string(),
+                )
+            } else {
+                (
+                    "#34D399FF".to_string(),
+                    "#10B981FF".to_string(),
+                    "#34D399FF".to_string(),
+                    "#34D3998C".to_string(),
+                    "#10B9810A".to_string(),
+                    "#34D39991".to_string(),
+                )
+            };
 
         let hidden_widgets = layout.hidden_rows();
         let meta_summary = format!(
@@ -414,10 +453,13 @@ impl TelemetrySource {
                 vhosts: sum.vhosts.clone(),
                 error_paths: sum.error_paths.clone(),
                 spike_badges,
+                human_pct,
+                bot_pct,
+                has_human_traffic,
             },
             origins: OriginsWidget {
                 headline: origins_headline,
-                geoip_status: compact_status_token(&self.geoip_status),
+                geoip_status: geoip_compact.clone(),
                 top_country_kpi,
                 top_referer_kpi,
                 cloud_share_kpi,
@@ -426,10 +468,11 @@ impl TelemetrySource {
                 countries: sum.countries_bars.iter().take(4).cloned().collect(),
                 referers: sum.referers_bars.iter().take(3).cloned().collect(),
                 asns: sum.asns_bars.iter().take(3).cloned().collect(),
+                status_color: status_tier_color(&geoip_compact),
             },
             forge: ForgeWidget {
                 headline: forge_headline,
-                status: compact_status_token(&self.forge_status),
+                status: forge_compact.clone(),
                 rpm_kpi: format!("{forge_rpm:.1}/m"),
                 scraper_pct_kpi: format!("{forge_scraper_pct:.0}%"),
                 git_ops_kpi: format!("{} git", forge_view.git),
@@ -445,6 +488,7 @@ impl TelemetrySource {
                 scraper_badges,
                 filter_mode_label: forge_filter.as_str().to_string(),
                 anubis_summary,
+                status_color: status_tier_color(&forge_compact),
             },
             games: GamesWidget {
                 headline: games_headline,
@@ -464,12 +508,13 @@ impl TelemetrySource {
                     .map(normalize_game_service_row)
                     .collect(),
                 incident_badges,
+                incident_pill_label,
             },
             mind: mind_proj,
             host: HostWidget {
                 hostname: self.hostname.clone(),
                 headline: self.host_headline.clone(),
-                status: compact_status_token(&self.host_status),
+                status: host_compact.clone(),
                 load_kpi: self.load_kpi.clone(),
                 ram_kpi: self.ram_kpi.clone(),
                 ram_bar: self.ram_bar.clone(),
@@ -481,7 +526,34 @@ impl TelemetrySource {
                 load_series: self.load_series.clone(),
                 failed_units: self.failed_units.clone(),
                 collectors: self.collectors.clone(),
-                failed_badges,
+                failed_badges: if has_failed_units {
+                    vec![BadgeRow {
+                        key: "failed-units".to_string(),
+                        text: format!("{} FAILED", self.failed_units.len()),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ram_pct,
+                ram_arc_end_rad: gauge_end_rad(ram_pct),
+                has_ram_arc: ram_pct > 0.0,
+                ram_color_hi,
+                ram_color_lo,
+                ram_glow_color,
+                disk_pct,
+                disk_arc_end_rad: gauge_end_rad(disk_pct),
+                has_disk_arc: disk_pct > 0.0,
+                disk_color_hi,
+                disk_color_lo,
+                disk_glow_color,
+                status_color: status_tier_color(&host_compact),
+                accent_hi_color,
+                accent_lo_color,
+                spark_crest_color,
+                spark_area_top_color,
+                spark_area_bot_color,
+                spark_glow_color,
+                failed_pill_label,
             },
             inspector,
         }
@@ -729,6 +801,13 @@ fn build_inspector_projection(
         InspectorTab::Failed => failed_rows,
     };
 
+    let has_rows = !rows.is_empty();
+    let is_empty = !has_rows;
+    let row_badge_color = match tab {
+        InspectorTab::Alerts | InspectorTab::Failed => "#E11D48EB".to_string(),
+        InspectorTab::Incidents => "#D97706EB".to_string(),
+    };
+
     InspectorState {
         active_tab: tab.as_str().to_string(),
         title: tab.title().to_string(),
@@ -738,6 +817,44 @@ fn build_inspector_projection(
         incidents_count: inc_count,
         failed_count,
         rows,
+        alerts_tab_label: format!("Alerts ({alerts_count})"),
+        incidents_tab_label: format!("Incidents ({inc_count})"),
+        failed_tab_label: format!("Failed ({failed_count})"),
+        has_rows,
+        is_empty,
+        row_badge_color,
+    }
+}
+
+fn gauge_end_rad(pct: f64) -> f64 {
+    -FRAC_PI_2 + (pct.clamp(0.0, 100.0) / 100.0) * TAU
+}
+
+fn three_tier_ram_colors(pct: f64) -> (String, String, String) {
+    if pct >= 90.0 {
+        ("#FB7185FF".into(), "#E11D48FF".into(), "#FB71858C".into())
+    } else if pct >= 75.0 {
+        ("#FBBF24FF".into(), "#F59E0BFF".into(), "#FBBF248C".into())
+    } else {
+        ("#38BDF8FF".into(), "#3B82F6FF".into(), "#38BDF88C".into())
+    }
+}
+
+fn three_tier_disk_colors(pct: f64) -> (String, String, String) {
+    if pct >= 90.0 {
+        ("#FB7185FF".into(), "#E11D48FF".into(), "#FB71858C".into())
+    } else if pct >= 75.0 {
+        ("#FBBF24FF".into(), "#F59E0BFF".into(), "#FBBF248C".into())
+    } else {
+        ("#34D399FF".into(), "#10B981FF".into(), "#34D3998C".into())
+    }
+}
+
+fn status_tier_color(compact_status: &str) -> String {
+    match compact_status {
+        "down" | "non-linux" => "#E11D48EB".into(),
+        "partial" | "stale" | "degraded" | "no-mmdb" => "#D97706EB".into(),
+        _ => "#2A365CDC".into(),
     }
 }
 
@@ -1125,6 +1242,13 @@ fn build_mind_projection(
             format!("FAILED: {}; SPIN: {}", names.join(", "), spin_only.join(", "))
         }
     };
+    let alert_pill_label = if total_alerts == 1 {
+        "1 ALERT \u{203A}".to_string()
+    } else if total_alerts > 1 {
+        format!("{total_alerts} ALERTS \u{203A}")
+    } else {
+        String::new()
+    };
     let alert_badges = if has_alert {
         vec![BadgeRow {
             key: "mind-alert".to_string(),
@@ -1268,6 +1392,7 @@ fn build_mind_projection(
         recent_launches,
         units: projected_units,
         alert_badges,
+        alert_pill_label,
     }
 }
 
@@ -1638,8 +1763,10 @@ impl LiveCollector {
             load_kpi: self.sys_snap.load_kpi.clone(),
             ram_kpi: self.sys_snap.ram_kpi.clone(),
             ram_bar: self.sys_snap.ram_bar.clone(),
+            ram_pct: self.sys_snap.ram_pct,
             disk_kpi: self.sys_snap.disk_kpi.clone(),
             disk_bar: self.sys_snap.disk_bar.clone(),
+            disk_pct: self.sys_snap.disk_pct,
             uptime_kpi: self.sys_snap.uptime_kpi.clone(),
             load_series,
             failed_units: self.sys_snap.failed_units.clone(),
