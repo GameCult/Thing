@@ -193,7 +193,7 @@ namespace GameCult.Thing.Contract.Authoring
 
         public NodeBuilder Text(
             ValString content,
-            string styleToken = "thing.body",
+            string styleToken = "body",
             bool wrap = false,
             int? maxLines = null,
             bool selectable = false,
@@ -216,7 +216,7 @@ namespace GameCult.Thing.Contract.Authoring
             CommandRef onActivate,
             ValBool? enabled = null,
             ValBool? active = null,
-            string styleToken = "thing.button",
+            string styleToken = "body",
             string? id = null) =>
             Button(b => b.Text(label, styleToken), onActivate, enabled, active, id);
 
@@ -542,7 +542,7 @@ namespace GameCult.Thing.Contract.Authoring
         internal List<NodeBuilder> ChildBuilders = new();
         internal ValString TextContent = "";
         internal ValString TextSecondary = "";
-        internal string TextStyleToken = "thing.body";
+        internal string TextStyleToken = "body";
         internal string TextSecondaryStr = "";
         internal bool TextWrap;
         internal int? TextMaxLines;

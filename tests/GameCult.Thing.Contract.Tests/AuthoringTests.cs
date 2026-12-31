@@ -152,8 +152,15 @@ public sealed class AuthoringTests
 
         var modalSurface = Ui.Surface("ygg.dash", "inspector", 1, "Inspector", ui =>
         {
-            ui.Col(c => c.Text("Details"));
+            ui.Col(c =>
+            {
+                c.Text("Details");
+                c.Button("Ok", "close");
+            });
         });
+        var modalRoot = (BoxNode)modalSurface.Document.Root;
+        Assert.That(((TextNode)modalRoot.Children[0]).StyleToken, Is.EqualTo("body"));
+        Assert.That(((TextNode)((ButtonNode)modalRoot.Children[1]).Content[0]).StyleToken, Is.EqualTo("body"));
 
         var manifest = WidgetManifest.Create("ygg.dash", "Yggdrasil Dashboard")
             .AddCard(surface, WidgetSpan.S2X2)

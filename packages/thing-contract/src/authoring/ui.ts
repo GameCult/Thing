@@ -638,7 +638,7 @@ export const ui = {
       kind: "Text",
       common: buildCommon(opts),
       content: toValString(content),
-      styleToken: opts.styleToken ?? "thing.body",
+      styleToken: opts.styleToken ?? "body",
       wrap: opts.wrap ?? false,
       maxLines: opts.maxLines ?? null,
       selectable: opts.selectable ?? false,
@@ -655,7 +655,7 @@ export const ui = {
   ): Node {
     const content: readonly Node[] = Array.isArray(contentOrLabel)
       ? contentOrLabel
-      : [ui.text(contentOrLabel as ValStringInput, { styleToken: opts.styleToken ?? "thing.button" })];
+      : [ui.text(contentOrLabel as ValStringInput, { styleToken: opts.styleToken ?? "body" })];
     return {
       kind: "Button",
       common: buildCommon(opts),

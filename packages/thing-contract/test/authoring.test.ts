@@ -98,6 +98,25 @@ test("slim TS authoring builds and round-trips live Thing 3 surface and WsFrame 
   const roundTripped = decodeDocumentPayload(surfaceDocumentDocument, payload);
   assert.deepEqual(roundTripped, surface);
 
+  const defaultSurface = ui.surface({
+    providerId: "ygg.dash",
+    label: "defaults",
+    version: 1,
+    title: "Defaults",
+    root: ui.col([ui.text("Details"), ui.button("Ok", "close")]),
+  });
+  assert.equal(defaultSurface.root.kind, "Box");
+  if (defaultSurface.root.kind === "Box") {
+    const t = defaultSurface.root.children[0];
+    const b = defaultSurface.root.children[1];
+    assert.equal(t.kind, "Text");
+    if (t.kind === "Text") assert.equal(t.styleToken, "body");
+    assert.equal(b.kind, "Button");
+    if (b.kind === "Button" && b.content[0].kind === "Text") {
+      assert.equal(b.content[0].styleToken, "body");
+    }
+  }
+
   const manifest = ui.manifest({
     providerId: "ygg.dash",
     displayName: "Yggdrasil",
