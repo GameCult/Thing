@@ -602,6 +602,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         paint,
         role,
         children: childBuilder.materializeChildren(),
+        onPointer: null,
+        onWheel: null,
       }),
     });
     return handle;
@@ -758,6 +760,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         fill,
         stroke,
         shadow,
+        onPointer: null,
+        onWheel: null,
       }),
     });
     return handle;
@@ -811,6 +815,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
         yMax: opts?.yMax ?? null,
         width: opts?.width ?? null,
         height: opts?.height ?? null,
+        onPointer: null,
+        onWheel: null,
       }),
     });
     return handle;
@@ -1272,6 +1278,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
             paint: rowPaint,
             role: rowRole,
             children,
+            onPointer: null,
+            onWheel: null,
           };
         },
       });
@@ -1450,6 +1458,8 @@ export class UiBuilder<TContext = void, TKeys extends readonly string[] = readon
                 paint: wrapperPaint,
                 role: wrapperRole,
                 children,
+                onPointer: null,
+                onWheel: null,
               };
         return {
           kind: "Repeat",

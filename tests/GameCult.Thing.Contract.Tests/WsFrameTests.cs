@@ -50,8 +50,8 @@ public sealed class WsFrameTests
     {
         var cases = new (Type DocType, string DocumentType, string SchemaName, string SchemaVersion, string ExpectedDocType, string ExpectedSchemaName, string ExpectedSchemaVersion)[]
         {
-            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, SurfaceDocument.SchemaVersion, "gamecult.thing.surface", "gamecult.thing.surface", "gamecult.thing.surface.v2"),
-            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, CompositionDocument.SchemaVersion, "gamecult.thing.composition", "gamecult.thing.composition", "gamecult.thing.composition.v2"),
+            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, SurfaceDocument.SchemaVersion, "gamecult.thing.surface", "gamecult.thing.surface", "gamecult.thing.surface.v3"),
+            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, CompositionDocument.SchemaVersion, "gamecult.thing.composition", "gamecult.thing.composition", "gamecult.thing.composition.v3"),
             (typeof(CommandInvocation), CommandInvocation.DocumentType, CommandInvocation.SchemaName, CommandInvocation.SchemaVersion, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1", "gamecult.thing.command_invocation.v1"),
             (typeof(CommandResult), CommandResult.DocumentType, CommandResult.SchemaName, CommandResult.SchemaVersion, "gamecult.thing.command_result", "gamecult.thing.command_result.v1", "gamecult.thing.command_result.v1"),
             (typeof(AssetCatalog), AssetCatalog.DocumentType, AssetCatalog.SchemaName, AssetCatalog.SchemaVersion, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1", "gamecult.thing.asset_catalog.v1"),

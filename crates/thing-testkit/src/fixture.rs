@@ -254,6 +254,8 @@ fn swarm_dashboard() -> SurfaceDocument {
         },
         role: Role::Group,
         children: vec![load_text, minds, restart],
+        on_pointer: None,
+        on_wheel: None,
     });
     SurfaceDocument {
         provider_id: ProviderId::new(SWARM),
@@ -267,6 +269,7 @@ fn swarm_dashboard() -> SurfaceDocument {
             captures: vec![],
             confirm: Some("Restart the swarm?".into()),
         }],
+        shortcuts: vec![],
     }
 }
 
@@ -324,6 +327,7 @@ fn composition_stack() -> SurfaceDocument {
             captures: vec![],
             confirm: None,
         }],
+        shortcuts: vec![],
     }
 }
 
@@ -400,6 +404,7 @@ fn hostile_surface(label: &str, children: Vec<Node>) -> SurfaceDocument {
         title: label.into(),
         root: boxed("root", children),
         commands: vec![],
+        shortcuts: vec![],
     }
 }
 
@@ -489,6 +494,7 @@ fn surface(provider: &str, label: &str, root: Node, commands: Vec<CommandDecl>) 
         title: label.into(),
         root,
         commands,
+        shortcuts: vec![],
     }
 }
 
@@ -608,6 +614,8 @@ fn input_target() -> FixtureSet {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![label],
+        on_pointer: None,
+        on_wheel: None,
     });
     let mut frame = style();
     frame.size = size2(px(640.0), px(360.0));
@@ -617,6 +625,8 @@ fn input_target() -> FixtureSet {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![board, target],
+        on_pointer: None,
+        on_wheel: None,
     });
     let catalog = AssetCatalog {
         provider_id: ProviderId::new(provider),
@@ -701,6 +711,8 @@ fn modal_overlay() -> SurfaceDocument {
             button("confirm", "Delete", command("confirm")),
             button("cancel", "Cancel", command("dismiss")),
         ],
+        on_pointer: None,
+        on_wheel: None,
     });
     let overlay = Node::Overlay(OverlayNode {
         common: common("confirm-overlay"),
@@ -735,6 +747,8 @@ fn scroll_list() -> SurfaceDocument {
             features: vec![],
             palette: None,
         })],
+        on_pointer: None,
+        on_wheel: None,
     });
     let items = Node::Repeat(RepeatNode {
         common: common("items"),
@@ -755,6 +769,8 @@ fn scroll_list() -> SurfaceDocument {
         paint: plain_paint(),
         role: Role::List,
         children: vec![items],
+        on_pointer: None,
+        on_wheel: None,
     });
     surface(provider, "scroll-list", root, vec![])
 }
@@ -773,6 +789,8 @@ fn plot() -> SurfaceDocument {
             y_max: y.1,
             width: None,
             height: None,
+            on_pointer: None,
+            on_wheel: None,
         })
     };
     let root = boxed(
@@ -802,6 +820,8 @@ fn embed_viewport() -> SurfaceDocument {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![text("before", "before"), embed, text("after", "after")],
+        on_pointer: None,
+        on_wheel: None,
     });
     surface("provider.viewport", "embed-viewport", root, vec![])
 }

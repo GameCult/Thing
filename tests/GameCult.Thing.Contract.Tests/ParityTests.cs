@@ -29,8 +29,8 @@ public sealed class ParityTests
     private static (object Value, string Golden, string Key)[] Records(CultCache cache) =>
         new (object, string, string)[]
         {
-            (cache.GetAll<SurfaceDocument>().Single(), "surface-v2-all-arms", "thing:surface:provider.a.main"),
-            (cache.GetAll<CompositionDocument>().Single(), "composition-v2-all-params", "thing:composition:provider.a.panel.v3"),
+            (cache.GetAll<SurfaceDocument>().Single(), "surface-v3-all-arms", "thing:surface:provider.a.main"),
+            (cache.GetAll<CompositionDocument>().Single(), "composition-v3-all-params", "thing:composition:provider.a.panel.v3"),
             (cache.GetAll<CommandInvocation>().Single(), "invocation-all-inputs", "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
             (cache.GetAll<CommandResult>().Single(), "result-pending", "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
             (cache.GetAll<AssetCatalog>().Single(), "asset-catalog", "thing:asset_catalog:provider.a.icons"),
@@ -63,7 +63,7 @@ public sealed class ParityTests
     [Test]
     public void TheStoreTypeScriptWroteOpensToFiveRecordsThatReEncodeToTheGoldens()
     {
-        using var cache = OpenCopy(ParityPath("written-by-ts-v2.cc"), out var scratch);
+        using var cache = OpenCopy(ParityPath("written-by-ts-v3.cc"), out var scratch);
         try
         {
             AssertFiveRecords(cache);
@@ -78,7 +78,7 @@ public sealed class ParityTests
     [Test]
     public void TheStoreRustWroteOpensToFiveRecordsThatReEncodeToTheGoldens()
     {
-        using var cache = OpenCopy(ParityPath("written-by-rs-v2.cc"), out var scratch);
+        using var cache = OpenCopy(ParityPath("written-by-rs-v3.cc"), out var scratch);
         try
         {
             AssertFiveRecords(cache);
@@ -146,7 +146,7 @@ public sealed class ParityTests
                 AssertFiveRecords(reopened);
             }
 
-            if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1") File.Copy(scratch, SourceParityPath("written-by-cs-v2.cc"), overwrite: true);
+            if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1") File.Copy(scratch, SourceParityPath("written-by-cs-v3.cc"), overwrite: true);
         }
         finally
         {
@@ -168,12 +168,12 @@ public sealed class ParityTests
         };
 
     [Test]
-    public void ThingVersionGateAcceptsV2StoresAndRejectsMismatchedOrUnreadableInputs()
+    public void ThingVersionGateAcceptsV3StoresAndRejectsMismatchedOrUnreadableInputs()
     {
-        var rsV2Bytes = File.ReadAllBytes(ParityPath("written-by-rs-v2.cc"));
-        var tsV2Bytes = File.ReadAllBytes(ParityPath("written-by-ts-v2.cc"));
-        var rsCatalog = ThingVersionGate.VerifyStoreCatalog(rsV2Bytes);
-        ThingVersionGate.VerifyStoreCatalog(tsV2Bytes);
+        var rsV3Bytes = File.ReadAllBytes(ParityPath("written-by-rs-v3.cc"));
+        var tsV3Bytes = File.ReadAllBytes(ParityPath("written-by-ts-v3.cc"));
+        var rsCatalog = ThingVersionGate.VerifyStoreCatalog(rsV3Bytes);
+        ThingVersionGate.VerifyStoreCatalog(tsV3Bytes);
 
         ThingVersionGate.VerifyContractVersion<SurfaceDocument>(rsCatalog);
         ThingVersionGate.VerifyContractVersion<CompositionDocument>(rsCatalog);
@@ -181,19 +181,23 @@ public sealed class ParityTests
         ThingVersionGate.VerifyContractVersion<CommandResult>(rsCatalog);
         ThingVersionGate.VerifyContractVersion<AssetCatalog>(rsCatalog);
 
-        // Historical v1 stores fail on surface.v1 != surface.v2 and composition.v1 != composition.v2.
+        // Historical v1 and v2 stores fail on surface/composition schemaVersion != .v3.
         Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-rs.cc"))));
         Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-ts.cc"))));
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-cs.cc"))));
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-rs-v2.cc"))));
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-ts-v2.cc"))));
+        Assert.Throws<InvalidOperationException>(() => ThingVersionGate.VerifyStoreCatalog(File.ReadAllBytes(ParityPath("written-by-cs-v2.cc"))));
 
         // Corrupt, truncated, or legacy envelope-array bytes propagate CultStoreUnreadableException untouched.
         Assert.Throws<CultStoreUnreadableException>(() => ThingVersionGate.VerifyStoreCatalog(Array.Empty<byte>()));
         Assert.Throws<CultStoreUnreadableException>(() => ThingVersionGate.VerifyStoreCatalog(new byte[] { 0x91, 0x91, 0xa1, 0x78 }));
 
-        // Spoofed v99, v1, and literal empty "" are refused across all 5 contract kinds (including sha256:... and compatibleSchemaIds).
+        // Spoofed v99, v1, v2, and literal empty "" are refused across all 5 contract kinds (including sha256:... and compatibleSchemaIds).
         var kinds = new (Type Type, string Kind, string Expected)[]
         {
-            (typeof(SurfaceDocument), "gamecult.thing.surface", "gamecult.thing.surface.v2"),
-            (typeof(CompositionDocument), "gamecult.thing.composition", "gamecult.thing.composition.v2"),
+            (typeof(SurfaceDocument), "gamecult.thing.surface", "gamecult.thing.surface.v3"),
+            (typeof(CompositionDocument), "gamecult.thing.composition", "gamecult.thing.composition.v3"),
             (typeof(CommandInvocation), "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"),
             (typeof(CommandResult), "gamecult.thing.command_result", "gamecult.thing.command_result.v1"),
             (typeof(AssetCatalog), "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"),

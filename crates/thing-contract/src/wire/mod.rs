@@ -3,10 +3,16 @@
 
 pub mod ws;
 
-use anyhow::{Result, bail};
-use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, decode_payload};
+use std::io::Cursor;
 
-use crate::{AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, SurfaceDocument};
+use anyhow::{Result, bail};
+use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, check_payload_depth, decode_payload};
+use serde::Deserialize;
+
+use crate::{
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, PointerEventPayload, RecordPayload,
+    SchemaId, SurfaceDocument, WheelEventPayload,
+};
 
 pub use crate::widget::{
     WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_VERSION, WIDGET_SPAN_MAX, WIDGET_SPAN_MIN,
@@ -74,4 +80,63 @@ pub fn encode_result(result: &CommandResult) -> Result<(String, Vec<u8>)> {
 /// Decode a [`CommandResult`] payload using CultCache's depth-checked decoder.
 pub fn decode_result(payload: &[u8]) -> Result<CommandResult> {
     decode_payload(payload)
+}
+
+fn decode_raw_payload<T: for<'de> Deserialize<'de>>(bytes: &[u8], kind: &str) -> Result<T> {
+    if bytes.is_empty() {
+        bail!("{kind} payload bytes are empty");
+    }
+    check_payload_depth(bytes)?;
+    let mut cursor = Cursor::new(bytes);
+    let mut de = rmp_serde::Deserializer::new(&mut cursor);
+    let decoded = T::deserialize(&mut de)?;
+    let consumed = cursor.position() as usize;
+    if consumed != bytes.len() {
+        bail!("{kind} payload has {} trailing bytes", bytes.len() - consumed);
+    }
+    Ok(decoded)
+}
+
+/// Encode a [`PointerEventPayload`] as a depth-checked raw [`RecordPayload`].
+pub fn encode_pointer_event(payload: &PointerEventPayload) -> Result<RecordPayload> {
+    payload.validate()?;
+    let bytes = rmp_serde::to_vec(payload)?;
+    check_payload_depth(&bytes)?;
+    Ok(RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes })
+}
+
+/// Decode a depth-checked raw [`RecordPayload`] into a [`PointerEventPayload`].
+pub fn decode_pointer_event(payload: &RecordPayload) -> Result<PointerEventPayload> {
+    if payload.schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+        bail!(
+            "pointer event payload schema mismatch: got {:?}, expected {:?}",
+            payload.schema.as_str(),
+            PointerEventPayload::SCHEMA_NAME,
+        );
+    }
+    let decoded: PointerEventPayload = decode_raw_payload(&payload.bytes, "pointer event")?;
+    decoded.validate()?;
+    Ok(decoded)
+}
+
+/// Encode a [`WheelEventPayload`] as a depth-checked raw [`RecordPayload`].
+pub fn encode_wheel_event(payload: &WheelEventPayload) -> Result<RecordPayload> {
+    payload.validate()?;
+    let bytes = rmp_serde::to_vec(payload)?;
+    check_payload_depth(&bytes)?;
+    Ok(RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes })
+}
+
+/// Decode a depth-checked raw [`RecordPayload`] into a [`WheelEventPayload`].
+pub fn decode_wheel_event(payload: &RecordPayload) -> Result<WheelEventPayload> {
+    if payload.schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+        bail!(
+            "wheel event payload schema mismatch: got {:?}, expected {:?}",
+            payload.schema.as_str(),
+            WheelEventPayload::SCHEMA_NAME,
+        );
+    }
+    let decoded: WheelEventPayload = decode_raw_payload(&payload.bytes, "wheel event")?;
+    decoded.validate()?;
+    Ok(decoded)
 }

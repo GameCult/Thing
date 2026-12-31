@@ -173,7 +173,9 @@ internal static class Builders
                 new CornerRadii(4.0, 6.0, 8.0, 2.0),
                 new DropShadow(0.0, 4.0, 8.0, new Rgba(0, 0, 0, 128))),
             new RoleRegion(),
-            new List<Node> { Text("deep-text", "deep") });
+            new List<Node> { Text("deep-text", "deep") },
+            Command("go"),
+            Command("close"));
 
         var repeat = new RepeatNode(
             Common("rows"),
@@ -214,7 +216,9 @@ internal static class Builders
                         new(1.0, new ThemeToken("thing.control.accent")),
                     }),
                 new StrokeStyle(2.0, new StrokeCapRound(), new StrokeJoinBevel(), 4.0),
-                new DropShadow(1.0, 2.0, 3.0, new Rgba(0, 0, 0, 96))),
+                new DropShadow(1.0, 2.0, 3.0, new Rgba(0, 0, 0, 96)),
+                Command("go"),
+                new CommandRefParam("wheel")),
             new PathNode(
                 Common("path-expanded"),
                 64.0,
@@ -250,7 +254,7 @@ internal static class Builders
             repeat,
             new OverlayNode(Common("menu"), new AnchorNode("go"), false, Command("close"), new List<Node> { Text("menu-item", "one") }),
             new OverlayNode(Common("dialog"), new AnchorViewport(), true, Command("close"), new List<Node>()),
-            new PlotNode(Common("trend"), binds[1].ToBind(), new PlotMarkArea(), 0.0, null, null, 100.0, new DimensionPercent(100.0), Px(120.0)),
+            new PlotNode(Common("trend"), binds[1].ToBind(), new PlotMarkArea(), 0.0, null, null, 100.0, new DimensionPercent(100.0), Px(120.0), Command("go"), Command("close")),
             new EmbedNode(Common("viewport"), "world.scene", "main", 640.0, 480.0),
             new UseNode(
                 Common("kv"),
@@ -309,6 +313,26 @@ internal static class Builders
             {
                 new("go", "gamecult.thing.test.go.v1", new List<string> { "name-input", "level" }, "Go now?"),
                 new("close", "gamecult.thing.test.close.v1", new List<string>(), null),
+            },
+            new List<ShortcutDecl>
+            {
+                new(new ShortcutKeySpace(), KeyModifiers.None, "go", false),
+                new(new ShortcutKeyEnter(), new KeyModifiers(true, false, false, false), "go", false),
+                new(new ShortcutKeyEscape(), KeyModifiers.None, "close", false),
+                new(new ShortcutKeyLeft(), new KeyModifiers(false, true, false, false), "go", true),
+                new(new ShortcutKeyRight(), new KeyModifiers(false, false, true, false), "go", true),
+                new(new ShortcutKeyUp(), new KeyModifiers(false, false, false, true), "go", true),
+                new(new ShortcutKeyDown(), KeyModifiers.None, "go", true),
+                new(new ShortcutKeyHome(), KeyModifiers.None, "go", false),
+                new(new ShortcutKeyEnd(), KeyModifiers.None, "go", false),
+                new(new ShortcutKeyPageUp(), KeyModifiers.None, "go", true),
+                new(new ShortcutKeyPageDown(), KeyModifiers.None, "go", true),
+                new(new ShortcutKeyBackspace(), KeyModifiers.None, "close", false),
+                new(new ShortcutKeyDelete(), KeyModifiers.None, "close", false),
+                new(new ShortcutKeyInsert(), KeyModifiers.None, "go", false),
+                new(new ShortcutKeyTab(), new KeyModifiers(true, false, false, false), "go", false),
+                new(new FunctionKey(12), new KeyModifiers(true, true, false, false), "go", false),
+                new(new CharKey("k"), new KeyModifiers(false, true, true, true), "close", false),
             });
     }
 

@@ -43,8 +43,8 @@ const result = CommandResult.pending(answered, 1, "working");
 const catalog = assetCatalogValue();
 
 const records: [key: string, golden: string][] = [
-  [surfaceKey(surface.providerId, surface.label), "surface-v2-all-arms.bin"],
-  [compositionKey(composition.publisher, composition.name, composition.version), "composition-v2-all-params.bin"],
+  [surfaceKey(surface.providerId, surface.label), "surface-v3-all-arms.bin"],
+  [compositionKey(composition.publisher, composition.name, composition.version), "composition-v3-all-params.bin"],
   [invocationKey(answered.invocationId), "invocation-all-inputs.bin"],
   [resultKey(result.invocationId, result.seq), "result-pending.bin"],
   [assetCatalogKey(catalog.providerId, catalog.catalogId), "asset-catalog.bin"],
@@ -86,7 +86,7 @@ function catalogGroups(rows: string[]): string[] {
 }
 
 test("a store the C# package wrote opens to five records that re-encode to the goldens", async () => {
-  const cache = openCache(join(parityDir, "written-by-cs-v2.cc"));
+  const cache = openCache(join(parityDir, "written-by-cs-v3.cc"));
   await cache.pullAllBackingStores();
   assertFiveRecords(cache);
   assert.deepEqual(cache.getRequired(surfaceDocument, records[0][0]), surface);
@@ -96,7 +96,7 @@ test("a store the C# package wrote opens to five records that re-encode to the g
 test("the store this package writes opens to the same five records, and its catalog is the C# catalog", async () => {
   const directory = mkdtempSync(join(tmpdir(), "thing-parity-"));
   try {
-    const file = join(directory, "written-by-ts-v2.cc");
+    const file = join(directory, "written-by-ts-v3.cc");
     await writeStore(file);
     const reopened = openCache(file);
     await reopened.pullAllBackingStores();
@@ -108,26 +108,26 @@ test("the store this package writes opens to the same five records, and its cata
     );
     assert.deepEqual(catalogGroups(mine), catalogGroups(nonEmptyLines(join(parityDir, "catalog-members.tsv"))));
 
-    if (process.env.THING_PARITY_WRITE === "1") writeFileSync(join(parityDir, "written-by-ts-v2.cc"), bytes);
+    if (process.env.THING_PARITY_WRITE === "1") writeFileSync(join(parityDir, "written-by-ts-v3.cc"), bytes);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("the committed written-by-ts-v2.cc opens to the five records", async () => {
-  const cache = openCache(join(parityDir, "written-by-ts-v2.cc"));
+test("the committed written-by-ts-v3.cc opens to the five records", async () => {
+  const cache = openCache(join(parityDir, "written-by-ts-v3.cc"));
   await cache.pullAllBackingStores();
   assertFiveRecords(cache);
 });
 
-test("consumer version gate verifies v2 stores and rejects v1, v99, empty, legacy, and compatibleSchemaIds bypasses", () => {
-  const rsV2Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-rs-v2.cc")));
-  const csV2Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-cs-v2.cc")));
-  const tsV2Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-ts-v2.cc")));
+test("consumer version gate verifies v3 stores and rejects v1, v2, v99, empty, legacy, and compatibleSchemaIds bypasses", () => {
+  const rsV3Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-rs-v3.cc")));
+  const csV3Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-cs-v3.cc")));
+  const tsV3Bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-ts-v3.cc")));
 
-  const rsCatalog = verifyStoreCatalog("written-by-rs-v2.cc", rsV2Bytes);
-  verifyStoreCatalog("written-by-cs-v2.cc", csV2Bytes);
-  verifyStoreCatalog("written-by-ts-v2.cc", tsV2Bytes);
+  const rsCatalog = verifyStoreCatalog("written-by-rs-v3.cc", rsV3Bytes);
+  verifyStoreCatalog("written-by-cs-v3.cc", csV3Bytes);
+  verifyStoreCatalog("written-by-ts-v3.cc", tsV3Bytes);
 
   for (const def of [
     surfaceDocument,
@@ -139,29 +139,36 @@ test("consumer version gate verifies v2 stores and rejects v1, v99, empty, legac
     verifyContractVersion(rsCatalog, def);
   }
 
-  // Historical v1 stores fail on surface.v1 != surface.v2 and composition.v1 != composition.v2.
-  assert.throws(() => verifyStoreCatalog("written-by-rs.cc", new Uint8Array(readFileSync(join(parityDir, "written-by-rs.cc")))), /schemaVersion mismatch/);
-  assert.throws(() => verifyStoreCatalog("written-by-cs.cc", new Uint8Array(readFileSync(join(parityDir, "written-by-cs.cc")))), /schemaVersion mismatch/);
-  assert.throws(() => verifyStoreCatalog("written-by-ts.cc", new Uint8Array(readFileSync(join(parityDir, "written-by-ts.cc")))), /schemaVersion mismatch/);
+  // Historical v1 and v2 stores fail on surface/composition schemaVersion != .v3.
+  for (const hist of [
+    "written-by-rs.cc",
+    "written-by-cs.cc",
+    "written-by-ts.cc",
+    "written-by-rs-v2.cc",
+    "written-by-cs-v2.cc",
+    "written-by-ts-v2.cc",
+  ]) {
+    assert.throws(() => verifyStoreCatalog(hist, new Uint8Array(readFileSync(join(parityDir, hist)))), /schemaVersion mismatch/);
+  }
 
   // legacy.envelope-array is refused.
   assert.throws(() => verifyStoreCatalog("legacy.cc", new Uint8Array([0x90])), /legacy\.envelope-array/);
 
-  // Empty slot 2 on surface/composition (inspector substitutes .v1 != .v2) and spoofed versions on all 5 kinds fail verifyStoreCatalog.
+  // Empty slot 2 on surface/composition (inspector substitutes .v1 != .v3) and spoofed versions on all 5 kinds fail verifyStoreCatalog.
   for (const [kind, version] of [
-    ["gamecult.thing.surface", "gamecult.thing.surface.v2"],
-    ["gamecult.thing.composition", "gamecult.thing.composition.v2"],
+    ["gamecult.thing.surface", "gamecult.thing.surface.v3"],
+    ["gamecult.thing.composition", "gamecult.thing.composition.v3"],
   ] as const) {
     const needle = Buffer.concat([Buffer.from([0xa0 + version.length]), Buffer.from(version, "utf8")]);
-    const idx = Buffer.from(tsV2Bytes).indexOf(needle);
+    const idx = Buffer.from(tsV3Bytes).indexOf(needle);
     assert.ok(idx >= 0, kind);
-    const emptySlot2 = new Uint8Array([...tsV2Bytes.subarray(0, idx), 0xa0, ...tsV2Bytes.subarray(idx + needle.length)]);
+    const emptySlot2 = new Uint8Array([...tsV3Bytes.subarray(0, idx), 0xa0, ...tsV3Bytes.subarray(idx + needle.length)]);
     assert.throws(() => verifyStoreCatalog(`empty-${kind}.cc`, emptySlot2), /schemaVersion mismatch/);
   }
 
   for (const [kind, expected] of [
-    ["gamecult.thing.surface", "gamecult.thing.surface.v2"],
-    ["gamecult.thing.composition", "gamecult.thing.composition.v2"],
+    ["gamecult.thing.surface", "gamecult.thing.surface.v3"],
+    ["gamecult.thing.composition", "gamecult.thing.composition.v3"],
     ["gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"],
     ["gamecult.thing.command_result", "gamecult.thing.command_result.v1"],
     ["gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"],
@@ -183,9 +190,9 @@ test("consumer version gate verifies v2 stores and rejects v1, v99, empty, legac
 
     // Foreign entry claiming a contract kind via compatibleSchemaIds with wrong version is refused by verifyStoreCatalog.
     const spoofedNeedle = Buffer.from(expected, "utf8");
-    const spoofedIdx = Buffer.from(tsV2Bytes).indexOf(spoofedNeedle);
+    const spoofedIdx = Buffer.from(tsV3Bytes).indexOf(spoofedNeedle);
     if (spoofedIdx >= 0) {
-      const spoofedBytes = new Uint8Array(tsV2Bytes);
+      const spoofedBytes = new Uint8Array(tsV3Bytes);
       Buffer.from(`${expected.slice(0, -1)}9`, "utf8").copy(spoofedBytes, spoofedIdx);
       assert.throws(() => verifyStoreCatalog(`spoof-${kind}.cc`, spoofedBytes), /schemaVersion mismatch/);
     }

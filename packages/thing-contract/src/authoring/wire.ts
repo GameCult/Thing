@@ -9,6 +9,12 @@ import {
 } from "@gamecult/cultcache-ts";
 
 import {
+  decodePointerEvent,
+  decodeWheelEvent,
+  encodePointerEvent,
+  encodeWheelEvent,
+} from "../codecs.js";
+import {
   assetCatalogDocument,
   commandInvocationDocument,
   commandResultDocument,
@@ -174,6 +180,10 @@ export const ThingWire = Object.freeze({
   decodeInvocation,
   encodeResult,
   decodeResult,
+  encodePointerEvent,
+  decodePointerEvent,
+  encodeWheelEvent,
+  decodeWheelEvent,
   encodeState,
   decodeState,
   schemaMembersOf,

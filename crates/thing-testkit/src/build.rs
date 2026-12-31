@@ -123,7 +123,15 @@ pub fn radii(r: f64) -> CornerRadii {
 }
 
 pub fn boxed(id: &str, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style: style(), paint: plain_paint(), role: Role::Group, children })
+    Node::Box(BoxNode {
+        common: common(id),
+        style: style(),
+        paint: plain_paint(),
+        role: Role::Group,
+        children,
+        on_pointer: None,
+        on_wheel: None,
+    })
 }
 
 pub fn text(id: &str, content: &str) -> Node {
@@ -159,6 +167,8 @@ pub fn path_node(
         fill,
         stroke,
         shadow,
+        on_pointer: None,
+        on_wheel: None,
     })
 }
 

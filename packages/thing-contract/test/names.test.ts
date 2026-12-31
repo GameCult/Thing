@@ -11,7 +11,9 @@ import { nonEmptyLines, parityDir } from "./builders.js";
 
 const NS = "GameCult.Thing.Contract.";
 const names = new Set(nonEmptyLines(join(parityDir, "type-names.txt")));
-const entries = Object.entries(codecs) as [string, { typeName?: string; members?: readonly { typeName: string }[] }][];
+const entries = Object.entries(codecs).filter(
+  ([, value]) => typeof value === "object" && value !== null && "decode" in value,
+) as [string, { typeName?: string; members?: readonly { typeName: string }[] }][];
 
 test("Scalar is a Rust name the C# package does not have; ParamName is its type for a slot; each Param arm has its own codec", () => {
   assert.equal(names.has(`${NS}Scalar`), false);
@@ -46,7 +48,7 @@ test("a list slot is named ImmutableArray, never List, and the element is a type
       assert.ok(element[1] === "System.String" || names.has(element[1]), `${key}: ${member.typeName}`);
     }
   }
-  assert.equal(lists, 19);
+  assert.equal(lists, 20);
 });
 
 test("TextInputNode's slot 2 is inputKind, and the name set holds no Kind-only spelling", () => {

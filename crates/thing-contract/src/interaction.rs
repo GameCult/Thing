@@ -1,0 +1,384 @@
+//! Interactive input payloads (`PointerEventPayload`, `WheelEventPayload`) and surface-level
+//! keyboard shortcuts (`ShortcutDecl`, `ShortcutKey`, `KeyModifiers`, `CharKey`, `FunctionKey`).
+//!
+//! None of these types is a CultCache `DatabaseEntry`: pointer and wheel payloads travel as raw
+//! MessagePack bytes inside `CommandInvocation.payload` (`RecordPayload`) via the depth-checked
+//! helpers in `wire`, and `ShortcutDecl` travels inside `SurfaceDocument.shortcuts`.
+
+use cultcache_rs::{CultSlots, CultTypeName, CultUnion};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use crate::domain::{Count, DomainError};
+use crate::keys::CommandId;
+
+/// Keyboard modifier flags shared by pointer events, wheel events, and keyboard shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.KeyModifiers")]
+pub struct KeyModifiers {
+    #[cultcache(key = 0)]
+    pub shift: bool,
+    #[cultcache(key = 1)]
+    pub ctrl: bool,
+    #[cultcache(key = 2)]
+    pub alt: bool,
+    #[cultcache(key = 3)]
+    pub meta: bool,
+}
+
+impl KeyModifiers {
+    pub const NONE: Self = Self { shift: false, ctrl: false, alt: false, meta: false };
+}
+
+/// Lifecycle phase of a pointer interaction delivered to `on_pointer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.PointerPhase")]
+pub enum PointerPhase {
+    #[cultcache(key = 0)]
+    Down,
+    #[cultcache(key = 1)]
+    Move,
+    #[cultcache(key = 2)]
+    Up,
+    #[cultcache(key = 3)]
+    Cancel,
+}
+
+/// Pointer button associated with a pointer event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.PointerButton")]
+pub enum PointerButton {
+    #[cultcache(key = 0)]
+    Primary,
+    #[cultcache(key = 1)]
+    Secondary,
+    #[cultcache(key = 2)]
+    Middle,
+}
+
+/// Scroll delta unit reported by a wheel event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.WheelUnit")]
+pub enum WheelUnit {
+    #[cultcache(key = 0)]
+    Units,
+    #[cultcache(key = 1)]
+    Lines,
+}
+
+fn check_finite(value: f64, domain: &'static str) -> Result<f64, DomainError> {
+    if value.is_finite() { Ok(value) } else { Err(DomainError::new(domain, "finite")) }
+}
+
+/// Raw `RecordPayload` body for `on_pointer` command invocations (`gamecult.thing.pointer_event.v1`).
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.PointerEventPayload")]
+pub struct PointerEventPayload {
+    #[cultcache(key = 0)]
+    pub phase: PointerPhase,
+    #[cultcache(key = 1)]
+    pub button: PointerButton,
+    #[cultcache(key = 2)]
+    pub x: f64,
+    #[cultcache(key = 3)]
+    pub y: f64,
+    #[cultcache(key = 4)]
+    pub local_x: f64,
+    #[cultcache(key = 5)]
+    pub local_y: f64,
+    #[cultcache(key = 6)]
+    pub width: f64,
+    #[cultcache(key = 7)]
+    pub height: f64,
+    #[cultcache(key = 8)]
+    pub modifiers: KeyModifiers,
+}
+
+impl PointerEventPayload {
+    pub const SCHEMA_NAME: &'static str = "gamecult.thing.pointer_event.v1";
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        phase: PointerPhase,
+        button: PointerButton,
+        x: f64,
+        y: f64,
+        local_x: f64,
+        local_y: f64,
+        width: f64,
+        height: f64,
+        modifiers: KeyModifiers,
+    ) -> Result<Self, DomainError> {
+        let payload = Self { phase, button, x, y, local_x, local_y, width, height, modifiers };
+        payload.validate()?;
+        Ok(payload)
+    }
+
+    pub fn validate(&self) -> Result<(), DomainError> {
+        check_finite(self.x, "X")?;
+        check_finite(self.y, "Y")?;
+        check_finite(self.local_x, "LocalX")?;
+        check_finite(self.local_y, "LocalY")?;
+        check_finite(self.width, "Width")?;
+        check_finite(self.height, "Height")?;
+        Ok(())
+    }
+}
+
+/// Raw `RecordPayload` body for `on_wheel` command invocations (`gamecult.thing.wheel_event.v1`).
+#[derive(Clone, Copy, Debug, PartialEq, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.WheelEventPayload")]
+pub struct WheelEventPayload {
+    #[cultcache(key = 0)]
+    pub x: f64,
+    #[cultcache(key = 1)]
+    pub y: f64,
+    #[cultcache(key = 2)]
+    pub local_x: f64,
+    #[cultcache(key = 3)]
+    pub local_y: f64,
+    #[cultcache(key = 4)]
+    pub width: f64,
+    #[cultcache(key = 5)]
+    pub height: f64,
+    #[cultcache(key = 6)]
+    pub delta_x: f64,
+    #[cultcache(key = 7)]
+    pub delta_y: f64,
+    #[cultcache(key = 8)]
+    pub unit: WheelUnit,
+    #[cultcache(key = 9)]
+    pub modifiers: KeyModifiers,
+}
+
+impl WheelEventPayload {
+    pub const SCHEMA_NAME: &'static str = "gamecult.thing.wheel_event.v1";
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        x: f64,
+        y: f64,
+        local_x: f64,
+        local_y: f64,
+        width: f64,
+        height: f64,
+        delta_x: f64,
+        delta_y: f64,
+        unit: WheelUnit,
+        modifiers: KeyModifiers,
+    ) -> Result<Self, DomainError> {
+        let payload = Self { x, y, local_x, local_y, width, height, delta_x, delta_y, unit, modifiers };
+        payload.validate()?;
+        Ok(payload)
+    }
+
+    pub fn validate(&self) -> Result<(), DomainError> {
+        check_finite(self.x, "X")?;
+        check_finite(self.y, "Y")?;
+        check_finite(self.local_x, "LocalX")?;
+        check_finite(self.local_y, "LocalY")?;
+        check_finite(self.width, "Width")?;
+        check_finite(self.height, "Height")?;
+        check_finite(self.delta_x, "DeltaX")?;
+        check_finite(self.delta_y, "DeltaY")?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct CharKeyScalar(String);
+
+impl CultTypeName for CharKeyScalar {
+    fn cult_type_name() -> String {
+        "System.String".to_string()
+    }
+}
+
+impl CharKeyScalar {
+    fn new(value: String) -> Result<Self, DomainError> {
+        let mut chars = value.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if !c.is_control() && c != ' ' => Ok(Self(value)),
+            _ => Err(DomainError::new("CharKey", "a single non-control non-space Unicode scalar")),
+        }
+    }
+}
+
+impl Serialize for CharKeyScalar {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for CharKeyScalar {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// A single non-control, non-space Unicode scalar for `ShortcutKey::Char`. `new` is the only door:
+///
+/// ```
+/// use thing_contract::CharKey;
+/// assert!(CharKey::new("a").is_ok());
+/// assert!(CharKey::new(" ").is_err());
+/// assert!(CharKey::new("").is_err());
+/// assert!(CharKey::new("ab").is_err());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use thing_contract::CharKey;
+/// let _ = CharKey { ch: String::from("a") };
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.CharKey")]
+pub struct CharKey {
+    #[cultcache(key = 0)]
+    ch: CharKeyScalar,
+}
+
+impl CharKey {
+    pub fn new(ch: impl Into<String>) -> Result<Self, DomainError> {
+        Ok(Self { ch: CharKeyScalar::new(ch.into())? })
+    }
+
+    pub fn from_char(c: char) -> Result<Self, DomainError> {
+        if !c.is_control() && c != ' ' {
+            Ok(Self { ch: CharKeyScalar(c.to_string()) })
+        } else {
+            Err(DomainError::new("CharKey", "a single non-control non-space Unicode scalar"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.ch.0
+    }
+
+    pub fn as_char(&self) -> char {
+        self.ch.0.chars().next().expect("CharKey holds exactly one Unicode scalar")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct FunctionKeyNumber(Count);
+
+impl CultTypeName for FunctionKeyNumber {
+    fn cult_type_name() -> String {
+        "System.Int32".to_string()
+    }
+    const VALUE_TYPE: bool = true;
+}
+
+impl FunctionKeyNumber {
+    fn new(value: i32) -> Result<Self, DomainError> {
+        if (1..=24).contains(&value) {
+            Ok(Self(Count::new(value).expect("1..=24 is a valid Count")))
+        } else {
+            Err(DomainError::new("FunctionKey", "1 to 24"))
+        }
+    }
+}
+
+impl Serialize for FunctionKeyNumber {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i32(self.0.get())
+    }
+}
+
+impl<'de> Deserialize<'de> for FunctionKeyNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(i32::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// A function key number (`F1`..`F24`, validated `1..=24`). `new` / `from_number` are the only doors:
+///
+/// ```
+/// use thing_contract::{Count, FunctionKey};
+/// assert!(FunctionKey::new(Count::new(1).unwrap()).is_ok());
+/// assert!(FunctionKey::from_number(24).is_ok());
+/// assert!(FunctionKey::from_number(0).is_err());
+/// assert!(FunctionKey::from_number(25).is_err());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use thing_contract::{Count, FunctionKey};
+/// let _ = FunctionKey { number: Count::new(1).unwrap() };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.FunctionKey")]
+pub struct FunctionKey {
+    #[cultcache(key = 0)]
+    number: FunctionKeyNumber,
+}
+
+impl FunctionKey {
+    pub fn new(number: Count) -> Result<Self, DomainError> {
+        Self::from_number(number.get())
+    }
+
+    pub fn from_number(number: i32) -> Result<Self, DomainError> {
+        Ok(Self { number: FunctionKeyNumber::new(number)? })
+    }
+
+    pub fn number(&self) -> Count {
+        self.number.0
+    }
+
+    pub fn get(&self) -> i32 {
+        self.number.0.get()
+    }
+}
+
+/// Closed union of shortcut trigger keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.ShortcutKey")]
+pub enum ShortcutKey {
+    #[cultcache(key = 0)]
+    Space,
+    #[cultcache(key = 1)]
+    Enter,
+    #[cultcache(key = 2)]
+    Escape,
+    #[cultcache(key = 3)]
+    Left,
+    #[cultcache(key = 4)]
+    Right,
+    #[cultcache(key = 5)]
+    Up,
+    #[cultcache(key = 6)]
+    Down,
+    #[cultcache(key = 7)]
+    Home,
+    #[cultcache(key = 8)]
+    End,
+    #[cultcache(key = 9)]
+    PageUp,
+    #[cultcache(key = 10)]
+    PageDown,
+    #[cultcache(key = 11)]
+    Backspace,
+    #[cultcache(key = 12)]
+    Delete,
+    #[cultcache(key = 13)]
+    Insert,
+    #[cultcache(key = 14)]
+    Tab,
+    #[cultcache(key = 15)]
+    F(FunctionKey),
+    #[cultcache(key = 16)]
+    Char(CharKey),
+}
+
+/// A surface-level keyboard shortcut bound to a declared command.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.ShortcutDecl")]
+pub struct ShortcutDecl {
+    #[cultcache(key = 0)]
+    pub key: ShortcutKey,
+    #[cultcache(key = 1)]
+    pub modifiers: KeyModifiers,
+    #[cultcache(key = 2)]
+    pub command: CommandId,
+    #[cultcache(key = 3)]
+    pub allow_repeat: bool,
+}

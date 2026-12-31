@@ -13,7 +13,7 @@ const identity = <TValue>(input: unknown): TValue => input as TValue;
 export const surfaceDocument = defineDocumentType({
   type: "gamecult.thing.surface",
   schemaName: "gamecult.thing.surface",
-  schemaVersion: "gamecult.thing.surface.v2",
+  schemaVersion: "gamecult.thing.surface.v3",
   schema: { parse: identity<SurfaceDocument> },
   codec: surfaceCodec,
 });
@@ -21,7 +21,7 @@ export const surfaceDocument = defineDocumentType({
 export const compositionDocument = defineDocumentType({
   type: "gamecult.thing.composition",
   schemaName: "gamecult.thing.composition",
-  schemaVersion: "gamecult.thing.composition.v2",
+  schemaVersion: "gamecult.thing.composition.v3",
   schema: { parse: identity<CompositionDocument> },
   codec: compositionCodec,
 });

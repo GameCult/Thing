@@ -27,8 +27,8 @@ const rustName: Record<string, string> = {
 };
 
 const definitions = [
-  [surfaceDocument, "gamecult.thing.surface", "gamecult.thing.surface.v2"],
-  [compositionDocument, "gamecult.thing.composition", "gamecult.thing.composition.v2"],
+  [surfaceDocument, "gamecult.thing.surface", "gamecult.thing.surface.v3"],
+  [compositionDocument, "gamecult.thing.composition", "gamecult.thing.composition.v3"],
   [commandInvocationDocument, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1"],
   [commandResultDocument, "gamecult.thing.command_result", "gamecult.thing.command_result.v1"],
   [assetCatalogDocument, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1"],

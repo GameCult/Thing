@@ -95,6 +95,8 @@ fn full_surface() -> SurfaceDocument {
         },
         role: Role::Region,
         children: vec![],
+        on_pointer: Some(command("go")),
+        on_wheel: Some(command("close")),
     };
     painted.style.display = Display::Grid;
     painted.style.grid_columns = vec![Dimension::Fr(Scalar { value: 1.0 }), px(120.0)];
@@ -153,33 +155,35 @@ fn full_surface() -> SurfaceDocument {
             ],
             palette: Some(count(0)),
         }),
-        path_node(
-            "path-bezier",
-            48.0,
-            48.0,
-            vec![
+        Node::Path(PathNode {
+            common: common("path-bezier"),
+            width: 48.0,
+            height: 48.0,
+            ops: vec![
                 PathOp::MoveTo(PathMoveTo { x: 2.0, y: 20.0 }),
                 PathOp::LineTo(PathLineTo { x: 12.0, y: 4.0 }),
                 PathOp::QuadTo(PathQuadTo { cx: 18.0, cy: 2.0, x: 22.0, y: 20.0 }),
                 PathOp::CubicTo(PathCubicTo { c1x: 24.0, c1y: 26.0, c2x: 8.0, c2y: 28.0, x: 2.0, y: 20.0 }),
                 PathOp::Close,
             ],
-            Some(0x1234_5678_9abc_def0_u64 as i64),
-            Some(FillPaint::Gradient(Gradient {
+            cache_key: Some(0x1234_5678_9abc_def0_u64 as i64),
+            fill: Some(FillPaint::Gradient(Gradient {
                 gradient_kind: GradientKind::Radial(RadialGradient { cx: 24.0, cy: 24.0, radius: 20.0 }),
                 stops: vec![
                     GradientStop { offset: 0.0, color: ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }) },
                     GradientStop { offset: 1.0, color: ColorRef::Token(ThemeToken { name: "thing.control.accent".into() }) },
                 ],
             })),
-            Some(StrokeStyle { width: 2.0, cap: StrokeCap::Round, join: StrokeJoin::Bevel, miter_limit: 4.0 }),
-            Some(DropShadow {
+            stroke: Some(StrokeStyle { width: 2.0, cap: StrokeCap::Round, join: StrokeJoin::Bevel, miter_limit: 4.0 }),
+            shadow: Some(DropShadow {
                 offset_x: 1.0,
                 offset_y: 2.0,
                 blur_px: 3.0,
                 color: ColorRef::Rgba(Rgba { r: 0, g: 0, b: 0, a: 96 }),
             }),
-        ),
+            on_pointer: Some(command("go")),
+            on_wheel: Some(CommandRef::Param(param("wheel"))),
+        }),
         path_node(
             "path-expanded",
             64.0,
@@ -300,6 +304,8 @@ fn full_surface() -> SurfaceDocument {
             y_max: Some(100.0),
             width: Some(Dimension::Percent(Scalar { value: 100.0 })),
             height: Some(px(120.0)),
+            on_pointer: Some(command("go")),
+            on_wheel: Some(command("close")),
         }),
         Node::Embed(EmbedNode {
             common: common("viewport"),
@@ -332,6 +338,8 @@ fn full_surface() -> SurfaceDocument {
             y_max: None,
             width: None,
             height: None,
+            on_pointer: None,
+            on_wheel: None,
         }),
         Node::Plot(PlotNode {
             common: common("trend-bar"),
@@ -343,6 +351,8 @@ fn full_surface() -> SurfaceDocument {
             y_max: None,
             width: None,
             height: None,
+            on_pointer: None,
+            on_wheel: None,
         }),
     ] {
         children.push(plot_choice);
@@ -372,6 +382,8 @@ fn full_surface() -> SurfaceDocument {
             paint: plain_paint(),
             role,
             children: vec![],
+            on_pointer: None,
+            on_wheel: None,
         }));
     }
     let mut block = BoxNode {
@@ -380,6 +392,8 @@ fn full_surface() -> SurfaceDocument {
         paint: plain_paint(),
         role: Role::Group,
         children: vec![],
+        on_pointer: None,
+        on_wheel: None,
     };
     block.style.display = Display::Block;
     block.style.direction = Direction::ColumnReverse;
@@ -448,6 +462,60 @@ fn full_surface() -> SurfaceDocument {
                 payload_schema: SchemaId::new("gamecult.thing.test.close.v1"),
                 captures: vec![],
                 confirm: None,
+            },
+        ],
+        shortcuts: vec![
+            ShortcutDecl { key: ShortcutKey::Space, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: false },
+            ShortcutDecl {
+                key: ShortcutKey::Enter,
+                modifiers: KeyModifiers { shift: true, ctrl: false, alt: false, meta: false },
+                command: CommandId::new("go"),
+                allow_repeat: false,
+            },
+            ShortcutDecl { key: ShortcutKey::Escape, modifiers: KeyModifiers::NONE, command: CommandId::new("close"), allow_repeat: false },
+            ShortcutDecl {
+                key: ShortcutKey::Left,
+                modifiers: KeyModifiers { shift: false, ctrl: true, alt: false, meta: false },
+                command: CommandId::new("go"),
+                allow_repeat: true,
+            },
+            ShortcutDecl {
+                key: ShortcutKey::Right,
+                modifiers: KeyModifiers { shift: false, ctrl: false, alt: true, meta: false },
+                command: CommandId::new("go"),
+                allow_repeat: true,
+            },
+            ShortcutDecl {
+                key: ShortcutKey::Up,
+                modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: true },
+                command: CommandId::new("go"),
+                allow_repeat: true,
+            },
+            ShortcutDecl { key: ShortcutKey::Down, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: true },
+            ShortcutDecl { key: ShortcutKey::Home, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::End, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::PageUp, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: true },
+            ShortcutDecl { key: ShortcutKey::PageDown, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: true },
+            ShortcutDecl { key: ShortcutKey::Backspace, modifiers: KeyModifiers::NONE, command: CommandId::new("close"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Delete, modifiers: KeyModifiers::NONE, command: CommandId::new("close"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Insert, modifiers: KeyModifiers::NONE, command: CommandId::new("go"), allow_repeat: false },
+            ShortcutDecl {
+                key: ShortcutKey::Tab,
+                modifiers: KeyModifiers { shift: true, ctrl: false, alt: false, meta: false },
+                command: CommandId::new("go"),
+                allow_repeat: false,
+            },
+            ShortcutDecl {
+                key: ShortcutKey::F(FunctionKey::from_number(12).unwrap()),
+                modifiers: KeyModifiers { shift: true, ctrl: true, alt: false, meta: false },
+                command: CommandId::new("go"),
+                allow_repeat: false,
+            },
+            ShortcutDecl {
+                key: ShortcutKey::Char(CharKey::new("k").unwrap()),
+                modifiers: KeyModifiers { shift: false, ctrl: true, alt: true, meta: true },
+                command: CommandId::new("close"),
+                allow_repeat: false,
             },
         ],
     }
@@ -600,15 +668,17 @@ fn paint_and_border_pin_v2_fields() {
 #[test]
 fn goldens_match() {
     let mut names = BTreeSet::new();
-    // Historical v1 artifacts stay untouched on disk without running through golden::check.
+    // Historical v1 and v2 artifacts stay untouched on disk without running through golden::check.
     names.insert("surface-all-arms".to_string());
     names.insert("composition-all-params".to_string());
     names.insert("node-unknown-arm".to_string());
     names.insert("surface-version-negative".to_string());
     names.insert("surface-label-dotted".to_string());
+    names.insert("surface-v2-all-arms".to_string());
+    names.insert("composition-v2-all-params".to_string());
 
-    names.insert(golden("surface-v2-all-arms", &full_surface()));
-    names.insert(golden("composition-v2-all-params", &full_composition()));
+    names.insert(golden("surface-v3-all-arms", &full_surface()));
+    names.insert(golden("composition-v3-all-params", &full_composition()));
     let invocation = invocation();
     names.insert(golden("invocation-all-inputs", &invocation));
     for (name, result) in results(&invocation) {
@@ -634,24 +704,24 @@ fn goldens_match() {
     let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface.cc");
     write_store(&scratch);
     let parity = parity_dir();
-    let committed = golden::check(&parity, "written-by-rs-v2.cc", &std::fs::read(&scratch).unwrap());
-    let reopened = parity.join("written-by-rs-v2.cc");
+    let committed = golden::check(&parity, "written-by-rs-v3.cc", &std::fs::read(&scratch).unwrap());
+    let reopened = parity.join("written-by-rs-v3.cc");
     assert_eq!(std::fs::read(&reopened).unwrap(), committed);
-    assert_eq!(SurfaceDocument::schema_version(), "gamecult.thing.surface.v2");
-    assert_eq!(CompositionDocument::schema_version(), "gamecult.thing.composition.v2");
+    assert_eq!(SurfaceDocument::schema_version(), "gamecult.thing.surface.v3");
+    assert_eq!(CompositionDocument::schema_version(), "gamecult.thing.composition.v3");
     let reopened_copy = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("goldens-surface-reopened.cc");
     std::fs::copy(&reopened, &reopened_copy).unwrap();
     let catalog = SingleFileMessagePackBackingStore::new(&reopened_copy).pull_schema_catalog().unwrap();
     assert_eq!(
         resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
-        "gamecult.thing.surface.v2"
+        "gamecult.thing.surface.v3"
     );
     assert_eq!(
         resolve_schema_entry(&catalog, CompositionDocument::TYPE).unwrap().schema_version,
-        "gamecult.thing.composition.v2"
+        "gamecult.thing.composition.v3"
     );
-    assert!(committed.windows(b"gamecult.thing.surface.v2".len()).any(|w| w == b"gamecult.thing.surface.v2"));
-    assert!(committed.windows(b"gamecult.thing.composition.v2".len()).any(|w| w == b"gamecult.thing.composition.v2"));
+    assert!(committed.windows(b"gamecult.thing.surface.v3".len()).any(|w| w == b"gamecult.thing.surface.v3"));
+    assert!(committed.windows(b"gamecult.thing.composition.v3".len()).any(|w| w == b"gamecult.thing.composition.v3"));
     let cache = store::open(&scratch);
     let surface = full_surface();
     assert_eq!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap(), Some(surface));
@@ -796,12 +866,18 @@ fn refusal_cases() {
         assert!(!message.contains(CANARY), "{name}: {message}");
     }
 
-    // Historical v1 artifacts are refused by the v2 contract (and CultCache refuses without CANARY).
-    for name in ["surface-all-arms", "composition-all-params", "node-unknown-arm"] {
+    // Historical v1 and v2 artifacts are refused by the v3 contract (and CultCache refuses without CANARY).
+    for name in [
+        "surface-all-arms",
+        "composition-all-params",
+        "node-unknown-arm",
+        "surface-v2-all-arms",
+        "composition-v2-all-params",
+    ] {
         let bytes = committed(name);
         let mut cache = CultCache::new();
         ThingContract.register_entries(&mut cache).unwrap();
-        let err = if name == "composition-all-params" {
+        let err = if name == "composition-all-params" || name == "composition-v2-all-params" {
             assert!(rmp_serde::from_slice::<CompositionDocument>(&bytes).is_err(), "{name}");
             cache
                 .put_envelope::<CompositionDocument>(envelope::<CompositionDocument>(
@@ -866,6 +942,7 @@ fn deep_tree() {
         title: "deep".into(),
         root: chain,
         commands: vec![],
+        shortcuts: vec![],
     };
     // A surface of 1,000 nodes: the root, 998 texts and one box.
     let mut wide_children: Vec<Node> = (0..998).map(|index| text(&format!("t{index}"), "x")).collect();
@@ -877,6 +954,7 @@ fn deep_tree() {
         title: "wide".into(),
         root: boxed("root", wide_children),
         commands: vec![],
+        shortcuts: vec![],
     };
 
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("deep-tree.cc");

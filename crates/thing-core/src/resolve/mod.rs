@@ -113,6 +113,7 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
                 title: document.title.clone(),
                 root,
                 commands: document.commands.clone(),
+                shortcuts: document.shortcuts.clone(),
             },
         })
     });

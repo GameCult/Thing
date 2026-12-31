@@ -64,6 +64,7 @@ fn surface(provider: &str, label: &str) -> SurfaceDocument {
         title: String::new(),
         root: boxed("r", vec![]),
         commands: vec![],
+        shortcuts: vec![],
     }
 }
 

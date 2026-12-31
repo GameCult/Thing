@@ -37,6 +37,8 @@ public sealed class NameSetTests
             .Select(t => t.FullName!)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
+        if (Environment.GetEnvironmentVariable("THING_PARITY_WRITE") == "1")
+            File.WriteAllText(ParityTests.SourceParityPath("type-names.txt"), string.Join("\n", actual) + "\n");
         Assert.That(actual, Is.EqualTo(Lines("type-names.txt")));
         Assert.That(actual, Has.Length.GreaterThan(150));
     }

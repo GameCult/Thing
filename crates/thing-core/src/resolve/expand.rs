@@ -334,7 +334,15 @@ impl<'a> Expander<'a> {
             Node::Box(b) => {
                 let common = self.common(&b.common, scope, root)?;
                 let children = self.children(&b.children, scope, depth + 1)?;
-                Node::Box(BoxNode { common, style: b.style.clone(), paint: b.paint.clone(), role: b.role.clone(), children })
+                Node::Box(BoxNode {
+                    common,
+                    style: b.style.clone(),
+                    paint: b.paint.clone(),
+                    role: b.role.clone(),
+                    children,
+                    on_pointer: b.on_pointer.clone(),
+                    on_wheel: b.on_wheel.clone(),
+                })
             }
             Node::Text(t) => {
                 let common = self.common(&t.common, scope, root)?;
@@ -558,6 +566,8 @@ fn clone_deep(node: &Node) -> Node {
             paint: b.paint.clone(),
             role: b.role.clone(),
             children: b.children.iter().map(clone_deep).collect(),
+            on_pointer: b.on_pointer.clone(),
+            on_wheel: b.on_wheel.clone(),
         }),
         Node::Button(b) => Node::Button(ButtonNode {
             common: b.common.clone(),

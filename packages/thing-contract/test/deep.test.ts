@@ -20,7 +20,7 @@ import { boxNode, boxed, text } from "./builders.js";
 function chain(levels: number): SurfaceDocument {
   let root: Node = text("leaf", "bottom");
   for (let depth = levels - 1; depth >= 0; depth--) root = boxed(`deep-${depth}`, [root]);
-  return { providerId: "provider.a", label: "deep", version: 1, title: "deep", root, commands: [] };
+  return { providerId: "provider.a", label: "deep", version: 1, title: "deep", root, commands: [], shortcuts: [] };
 }
 
 const admits = (levels: number): boolean => {
@@ -70,6 +70,7 @@ test("a wide tree of a thousand nodes round-trips", () => {
     title: "wide",
     root: { kind: "Box", ...boxNode("root", children) },
     commands: [],
+    shortcuts: [],
   };
   const bytes = documentPayloadBytes(encodeDocumentPayload(surfaceDocument, wide));
   assert.deepStrictEqual(decodeDocumentPayload(surfaceDocument, documentPayloadFromBytes(bytes)), wide);

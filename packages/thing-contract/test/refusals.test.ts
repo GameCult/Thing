@@ -49,9 +49,11 @@ test("an unknown Node arm is refused naming the union and the key", () => {
   assert.match(refusal(read(surfaceDocument, "node-v2-unknown-arm.bin")), /Union Node: unknown arm key 15/);
 });
 
-test("historical v1 surface and composition goldens are refused without leaking CANARY", () => {
+test("historical v1 and v2 surface and composition goldens are refused without leaking CANARY", () => {
   refusal(read(surfaceDocument, "surface-all-arms.bin"));
   refusal(read(compositionDocument, "composition-all-params.bin"));
+  refusal(read(surfaceDocument, "surface-v2-all-arms.bin"));
+  refusal(read(compositionDocument, "composition-v2-all-params.bin"));
   refusal(read(surfaceDocument, "node-unknown-arm.bin"));
 });
 

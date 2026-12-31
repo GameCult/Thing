@@ -80,7 +80,7 @@ fn column(id: &str, children: Vec<Node>) -> Node {
         radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 },
         shadow: None,
     };
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
 }
 
 fn composition(name: &str, params: &[(&str, ParamKind)], body: Node) -> CompositionDocument {

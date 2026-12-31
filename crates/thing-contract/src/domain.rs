@@ -20,7 +20,7 @@ pub struct DomainError {
 }
 
 impl DomainError {
-    const fn new(domain: &'static str, bound: &'static str) -> Self {
+    pub(crate) const fn new(domain: &'static str, bound: &'static str) -> Self {
         Self { domain, bound }
     }
 

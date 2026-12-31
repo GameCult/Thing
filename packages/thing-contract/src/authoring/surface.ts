@@ -111,6 +111,8 @@ export class ProviderSurface<TContext = void> {
         paint: defaultPaint(),
         role: { kind: "Group" },
         children,
+        onPointer: null,
+        onWheel: null,
       };
     }
 
@@ -124,6 +126,7 @@ export class ProviderSurface<TContext = void> {
       title: spec.title,
       root,
       commands: decls,
+      shortcuts: [],
     };
 
     // Validate through the authoritative contract codec and keep the decoded/checked document.

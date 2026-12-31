@@ -13,10 +13,28 @@
 //
 // Definition order is dependency order. The one cycle is Node (through Box, Button, Overlay, Repeat and Slot), and it
 // closes at slot level with `lazy`, never inside a union's arm table.
-import { codecs } from "@gamecult/cultcache-ts";
+import {
+  codecs,
+  decodeDocumentPayload,
+  defineDocumentType,
+  documentPayloadBytes,
+  documentPayloadFromBytes,
+  encodeDocumentPayload,
+} from "@gamecult/cultcache-ts";
 import type { Codec } from "@gamecult/cultcache-ts";
 
-import { channel, count, fontTag, present, segment, text, version } from "./domain.js";
+import {
+  channel,
+  charKeyScalar,
+  count,
+  finiteFloat64,
+  fontTag,
+  functionKeyNumber,
+  present,
+  segment,
+  text,
+  version,
+} from "./domain.js";
 import type * as T from "./types.js";
 
 const { string, boolean, float64, int64, bytes, nullable, lazy, unit, list: sequence } = codecs;
@@ -310,9 +328,12 @@ export const commandDecl = present(codecs.slots<T.CommandDecl>(
   named("CommandDecl"),
 ));
 export const commandIdRef = present(codecs.slots<T.CommandIdRef>({ 0: ["id", text] }, named("CommandIdRef")));
-export const commandRef = present(
-  codecs.union<T.CommandRef>("CommandRef", { 0: ["Id", commandIdRef], 1: ["Param", commandRefParam] }, named("CommandRef")),
+const commandRefRaw = codecs.union<T.CommandRef>(
+  "CommandRef",
+  { 0: ["Id", commandIdRef], 1: ["Param", commandRefParam] },
+  named("CommandRef"),
 );
+export const commandRef = present(commandRefRaw);
 export const recordPayload = present(codecs.slots<T.RecordPayload>(
   { 0: ["schema", text], 1: ["bytes", blob] },
   named("RecordPayload"),
@@ -379,6 +400,148 @@ export const outcome = present(
   ),
 );
 
+// interaction.rs
+export const keyModifiers = present(codecs.slots<T.KeyModifiers>(
+  { 0: ["shift", boolean], 1: ["ctrl", boolean], 2: ["alt", boolean], 3: ["meta", boolean] },
+  named("KeyModifiers"),
+));
+export const pointerPhase = present(
+  codecs.union<T.PointerPhase>(
+    "PointerPhase",
+    { 0: ["Down", unit], 1: ["Move", unit], 2: ["Up", unit], 3: ["Cancel", unit] },
+    named("PointerPhase"),
+  ),
+);
+export const pointerButton = present(
+  codecs.union<T.PointerButton>(
+    "PointerButton",
+    { 0: ["Primary", unit], 1: ["Secondary", unit], 2: ["Middle", unit] },
+    named("PointerButton"),
+  ),
+);
+export const wheelUnit = present(
+  codecs.union<T.WheelUnit>("WheelUnit", { 0: ["Units", unit], 1: ["Lines", unit] }, named("WheelUnit")),
+);
+export const pointerEventPayload = present(codecs.slots<T.PointerEventPayload>(
+  {
+    0: ["phase", pointerPhase],
+    1: ["button", pointerButton],
+    2: ["x", finiteFloat64],
+    3: ["y", finiteFloat64],
+    4: ["localX", finiteFloat64],
+    5: ["localY", finiteFloat64],
+    6: ["width", finiteFloat64],
+    7: ["height", finiteFloat64],
+    8: ["modifiers", keyModifiers],
+  },
+  named("PointerEventPayload"),
+));
+export const wheelEventPayload = present(codecs.slots<T.WheelEventPayload>(
+  {
+    0: ["x", finiteFloat64],
+    1: ["y", finiteFloat64],
+    2: ["localX", finiteFloat64],
+    3: ["localY", finiteFloat64],
+    4: ["width", finiteFloat64],
+    5: ["height", finiteFloat64],
+    6: ["deltaX", finiteFloat64],
+    7: ["deltaY", finiteFloat64],
+    8: ["unit", wheelUnit],
+    9: ["modifiers", keyModifiers],
+  },
+  named("WheelEventPayload"),
+));
+export const charKey = present(codecs.slots<T.CharKey>({ 0: ["ch", charKeyScalar] }, named("CharKey")));
+export const functionKey = present(codecs.slots<T.FunctionKey>({ 0: ["number", functionKeyNumber] }, named("FunctionKey")));
+export const shortcutKey = present(
+  codecs.union<T.ShortcutKey>(
+    "ShortcutKey",
+    {
+      0: ["Space", unit],
+      1: ["Enter", unit],
+      2: ["Escape", unit],
+      3: ["Left", unit],
+      4: ["Right", unit],
+      5: ["Up", unit],
+      6: ["Down", unit],
+      7: ["Home", unit],
+      8: ["End", unit],
+      9: ["PageUp", unit],
+      10: ["PageDown", unit],
+      11: ["Backspace", unit],
+      12: ["Delete", unit],
+      13: ["Insert", unit],
+      14: ["Tab", unit],
+      15: ["F", functionKey],
+      16: ["Char", charKey],
+    },
+    named("ShortcutKey"),
+  ),
+);
+export const shortcutDecl = present(codecs.slots<T.ShortcutDecl>(
+  { 0: ["key", shortcutKey], 1: ["modifiers", keyModifiers], 2: ["command", text], 3: ["allowRepeat", boolean] },
+  named("ShortcutDecl"),
+));
+
+export const POINTER_EVENT_SCHEMA = "gamecult.thing.pointer_event.v1";
+export const WHEEL_EVENT_SCHEMA = "gamecult.thing.wheel_event.v1";
+
+const pointerEventRawDef = defineDocumentType({
+  type: POINTER_EVENT_SCHEMA,
+  schemaName: POINTER_EVENT_SCHEMA,
+  schemaVersion: POINTER_EVENT_SCHEMA,
+  schema: { parse: (input: unknown) => input as T.PointerEventPayload },
+  codec: pointerEventPayload,
+});
+
+const wheelEventRawDef = defineDocumentType({
+  type: WHEEL_EVENT_SCHEMA,
+  schemaName: WHEEL_EVENT_SCHEMA,
+  schemaVersion: WHEEL_EVENT_SCHEMA,
+  schema: { parse: (input: unknown) => input as T.WheelEventPayload },
+  codec: wheelEventPayload,
+});
+
+export function encodePointerEvent(payload: T.PointerEventPayload): T.RecordPayload {
+  const bytes = documentPayloadBytes(encodeDocumentPayload(pointerEventRawDef, payload));
+  return { schema: POINTER_EVENT_SCHEMA, bytes };
+}
+
+export function decodePointerEvent(payload: T.RecordPayload): T.PointerEventPayload {
+  if (payload === null || typeof payload !== "object") {
+    throw new Error("PointerEventPayload RecordPayload must be present");
+  }
+  if (payload.schema !== POINTER_EVENT_SCHEMA) {
+    throw new Error(
+      `PointerEventPayload schema mismatch: got ${JSON.stringify(payload.schema)}, expected ${JSON.stringify(POINTER_EVENT_SCHEMA)}`,
+    );
+  }
+  if (!(payload.bytes instanceof Uint8Array) || payload.bytes.length === 0) {
+    throw new Error("PointerEventPayload bytes must be a non-empty Uint8Array");
+  }
+  return decodeDocumentPayload(pointerEventRawDef, documentPayloadFromBytes(payload.bytes));
+}
+
+export function encodeWheelEvent(payload: T.WheelEventPayload): T.RecordPayload {
+  const bytes = documentPayloadBytes(encodeDocumentPayload(wheelEventRawDef, payload));
+  return { schema: WHEEL_EVENT_SCHEMA, bytes };
+}
+
+export function decodeWheelEvent(payload: T.RecordPayload): T.WheelEventPayload {
+  if (payload === null || typeof payload !== "object") {
+    throw new Error("WheelEventPayload RecordPayload must be present");
+  }
+  if (payload.schema !== WHEEL_EVENT_SCHEMA) {
+    throw new Error(
+      `WheelEventPayload schema mismatch: got ${JSON.stringify(payload.schema)}, expected ${JSON.stringify(WHEEL_EVENT_SCHEMA)}`,
+    );
+  }
+  if (!(payload.bytes instanceof Uint8Array) || payload.bytes.length === 0) {
+    throw new Error("WheelEventPayload bytes must be a non-empty Uint8Array");
+  }
+  return decodeDocumentPayload(wheelEventRawDef, documentPayloadFromBytes(payload.bytes));
+}
+
 // node.rs
 export const nodeCommon = present(codecs.slots<T.NodeCommon>(
   { 0: ["id", text], 1: ["visible", boolSource], 2: ["a11yLabel", nullable(textSourceRaw)] },
@@ -389,7 +552,15 @@ export const nodeCommon = present(codecs.slots<T.NodeCommon>(
 export const node: Codec<T.Node> = lazy(() => nodeUnion);
 
 export const boxNode = present(codecs.slots<T.BoxNode>(
-  { 0: ["common", nodeCommon], 1: ["style", boxStyle], 2: ["paint", paint], 3: ["role", role], 4: ["children", readOnlyList(node)] },
+  {
+    0: ["common", nodeCommon],
+    1: ["style", boxStyle],
+    2: ["paint", paint],
+    3: ["role", role],
+    4: ["children", readOnlyList(node)],
+    5: ["onPointer", nullable(commandRefRaw)],
+    6: ["onWheel", nullable(commandRefRaw)],
+  },
   named("BoxNode"),
 ));
 export const textNode = present(codecs.slots<T.TextNode>(
@@ -464,6 +635,8 @@ export const pathNode = present(codecs.slots<T.PathNode>(
     5: ["fill", nullable(fillPaintRaw)],
     6: ["stroke", nullable(strokeStyleRaw)],
     7: ["shadow", nullable(dropShadowRaw)],
+    8: ["onPointer", nullable(commandRefRaw)],
+    9: ["onWheel", nullable(commandRefRaw)],
   },
   named("PathNode"),
 ));
@@ -562,6 +735,8 @@ export const plotNode = present(codecs.slots<T.PlotNode>(
     6: ["yMax", nullable(float64)],
     7: ["width", nullable(dimensionRaw)],
     8: ["height", nullable(dimensionRaw)],
+    9: ["onPointer", nullable(commandRefRaw)],
+    10: ["onWheel", nullable(commandRefRaw)],
   },
   named("PlotNode"),
 ));
@@ -658,6 +833,7 @@ export const surfaceDocument = codecs.slots<T.SurfaceDocument>(
     3: ["title", text],
     4: ["root", node],
     5: ["commands", readOnlyList(commandDecl)],
+    6: ["shortcuts", readOnlyList(shortcutDecl)],
   },
   named("SurfaceDocument"),
 );

@@ -47,6 +47,12 @@ public sealed class DomainTests
         yield return Case("FontFeature.End", "Count must be at least 0", () => new FontFeature("liga", 1, 0, -1));
         yield return Case("MemberIndex.Index", "Count must be at least 0", () => new MemberIndex(-1));
         yield return Case("NumberFormat.Precision", "Count must be at least 0", () => new NumberFormat(-1, false, null));
+        yield return Case("CharKey empty", "CharKey must be a single non-control non-space Unicode scalar", () => new CharKey(""));
+        yield return Case("CharKey space", "CharKey must be a single non-control non-space Unicode scalar", () => new CharKey(" "));
+        yield return Case("CharKey multi", "CharKey must be a single non-control non-space Unicode scalar", () => new CharKey("ab"));
+        yield return Case("CharKey control", "CharKey must be a single non-control non-space Unicode scalar", () => new CharKey("\n"));
+        yield return Case("FunctionKey zero", "FunctionKey must be 1 to 24", () => new FunctionKey(0));
+        yield return Case("FunctionKey twenty-five", "FunctionKey must be 1 to 24", () => new FunctionKey(25));
     }
 
     [TestCaseSource(nameof(OutOfDomain))]

@@ -63,6 +63,50 @@ export const fontTag: Domain<string> = {
 /** One colour channel: a byte. */
 export const channel = bounded(codecs.int32, (value) => (value >= 0 && value <= 255 ? null : "Rgba channel must be 0 to 255"));
 
+/** A single non-control, non-space Unicode scalar for ShortcutKey.Char. */
+export const charKeyScalar: Domain<string> = {
+  ...bounded(codecs.string, (value) => {
+    if (value.length === 0) return "CharKey must be a single non-control non-space Unicode scalar";
+    const cp = value.codePointAt(0);
+    if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) {
+      return "CharKey must be a single non-control non-space Unicode scalar";
+    }
+    const expectedLen = cp > 0xffff ? 2 : 1;
+    if (value.length !== expectedLen) {
+      return "CharKey must be a single non-control non-space Unicode scalar";
+    }
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x20) {
+      return "CharKey must be a single non-control non-space Unicode scalar";
+    }
+    return null;
+  }),
+  valueType: true,
+};
+
+/** A function key number (F1..F24), in 1..=24. */
+export const functionKeyNumber = bounded(codecs.int32, (value) =>
+  value >= 1 && value <= 24 ? null : "FunctionKey must be 1 to 24",
+);
+
+/** A finite IEEE 754 float64 (neither NaN nor infinite). */
+export const finiteFloat64: Codec<number> = {
+  typeName: codecs.float64.typeName,
+  valueType: codecs.float64.valueType,
+  encode(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error("Float must be finite");
+    }
+    return codecs.float64.encode(value);
+  },
+  decode(raw) {
+    const value = codecs.float64.decode(raw);
+    if (!Number.isFinite(value)) {
+      throw new Error("Float must be finite");
+    }
+    return value;
+  },
+};
+
 /**
  * A slot the Rust type does not make optional. cultcache-ts reads nil in a string, bytes, record, list or union slot as
  * null (the reference's leaf rule), so the slot codec is declared a value type, which makes the library hand it the nil,

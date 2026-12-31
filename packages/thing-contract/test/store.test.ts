@@ -28,13 +28,13 @@ import { PINNED_CLOCK, assetCatalogValue, fullComposition, fullSurface, golden, 
 async function open() {
   const cache = CultCache.builder()
     .withRegistry(thingContract)
-    .withGenericStore(new SingleFileMessagePackBackingStore(join(parityDir, "written-by-rs-v2.cc")))
+    .withGenericStore(new SingleFileMessagePackBackingStore(join(parityDir, "written-by-rs-v3.cc")))
     .build();
   await cache.pullAllBackingStores();
   return cache;
 }
 
-test("written-by-rs-v2.cc opens to one record of each of the five kinds", async () => {
+test("written-by-rs-v3.cc opens to one record of each of the five kinds", async () => {
   const cache = await open();
   const snapshot = cache.snapshot();
   assert.equal(snapshot.length, 5);
@@ -72,8 +72,8 @@ test("each record equals its value and re-encodes to its value golden", async ()
   assert.deepStrictEqual(cache.getRequired(assetCatalogDocument, catalogRecordKey), catalog);
 
   const goldenOf: Record<string, string> = {
-    [surfaceRecordKey]: "surface-v2-all-arms.bin",
-    [compositionRecordKey]: "composition-v2-all-params.bin",
+    [surfaceRecordKey]: "surface-v3-all-arms.bin",
+    [compositionRecordKey]: "composition-v3-all-params.bin",
     [invocationRecordKey]: "invocation-all-inputs.bin",
     [resultRecordKey]: "result-pending.bin",
     [catalogRecordKey]: "asset-catalog.bin",
@@ -85,7 +85,9 @@ test("each record equals its value and re-encodes to its value golden", async ()
   }
 });
 
-test("historical written-by-rs.cc fails verifyStoreCatalog on surface/composition .v1 -> .v2", () => {
-  const bytes = new Uint8Array(readFileSync(join(parityDir, "written-by-rs.cc")));
-  assert.throws(() => verifyStoreCatalog("written-by-rs.cc", bytes), /schemaVersion mismatch/);
+test("historical written-by-rs.cc and written-by-rs-v2.cc fail verifyStoreCatalog on .v1/.v2 -> .v3", () => {
+  for (const file of ["written-by-rs.cc", "written-by-rs-v2.cc"]) {
+    const bytes = new Uint8Array(readFileSync(join(parityDir, file)));
+    assert.throws(() => verifyStoreCatalog(file, bytes), /schemaVersion mismatch/);
+  }
 });

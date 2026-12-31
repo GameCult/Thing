@@ -12,12 +12,13 @@ public sealed class GoldenTests
         "result-thing1-flat", "node-unknown-arm", "node-v2-unknown-arm", "outcome-unknown-arm", "result-extra-slot",
         "result-seq-zero", "surface-version-negative", "surface-label-dotted", "font-tag-invalid",
         "asset-extent-negative", "rgba-channel-out-of-range", "surface-all-arms", "composition-all-params",
+        "surface-v2-all-arms", "composition-v2-all-params",
     };
 
     private static IEnumerable<TestCaseData> ValueGoldens()
     {
-        yield return new TestCaseData("surface-v2-all-arms", (Func<object>)FullSurface);
-        yield return new TestCaseData("composition-v2-all-params", (Func<object>)FullComposition);
+        yield return new TestCaseData("surface-v3-all-arms", (Func<object>)FullSurface);
+        yield return new TestCaseData("composition-v3-all-params", (Func<object>)FullComposition);
         yield return new TestCaseData("invocation-all-inputs", (Func<object>)Invocation);
         foreach (var (name, _) in Results(Invocation()))
         {
@@ -73,12 +74,24 @@ public sealed class GoldenTests
 
     [TestCase("surface-all-arms", typeof(SurfaceDocument))]
     [TestCase("composition-all-params", typeof(CompositionDocument))]
+    [TestCase("surface-v2-all-arms", typeof(SurfaceDocument))]
     [TestCase("node-unknown-arm", typeof(SurfaceDocument))]
     [TestCase("surface-version-negative", typeof(SurfaceDocument))]
     [TestCase("surface-label-dotted", typeof(SurfaceDocument))]
-    public void HistoricalV1SurfaceAndCompositionGoldensAreRefusedWithoutCanary(string golden, Type type)
+    public void HistoricalV1AndV2SurfaceAndCompositionGoldensAreRefusedWithoutCanary(string golden, Type type)
     {
         Refused(type, golden);
+    }
+
+    [Test]
+    public void HistoricalV2CompositionRawPayloadHasMissingTrailingOptionalSlotsFilledNullWhileVersionGateRefusesV2Stores()
+    {
+        // CompositionDocument kept 5 top-level slots in v3; BoxNode added two trailing nullable slots
+        // (OnPointer/OnWheel). MessagePack-CSharp defaults missing trailing optional slots to null on raw
+        // decode (upgrading to exact v3 bytes on re-encode), while ThingVersionGate refuses v2 stores.
+        var v2Bytes = Wire.Golden("composition-v2-all-params.bin");
+        var decoded = (CompositionDocument)Wire.Read(typeof(CompositionDocument), v2Bytes);
+        Assert.That(Convert.ToHexString(Wire.Write(decoded)), Is.EqualTo(Convert.ToHexString(Wire.Golden("composition-v3-all-params.bin"))));
     }
 
     [TestCase("result-seq-zero", typeof(CommandResult), "Seq")]
@@ -119,15 +132,15 @@ public sealed class GoldenTests
     public void StoreRead()
     {
         var scratch = Path.Combine(Path.GetTempPath(), $"thing-contract-store-{Guid.NewGuid():N}.cc");
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "parity", "written-by-rs-v2.cc"), scratch);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "parity", "written-by-rs-v3.cc"), scratch);
         try
         {
             using var cache = CultCacheMessagePack.Create(scratch, new CultCacheOpenOptions { Registry = Wire.Registry, ReadOnly = true });
 
             var cases = new (object Value, string Golden, string Key)[]
             {
-                (cache.GetAll<SurfaceDocument>().Single(), "surface-v2-all-arms", "thing:surface:provider.a.main"),
-                (cache.GetAll<CompositionDocument>().Single(), "composition-v2-all-params", "thing:composition:provider.a.panel.v3"),
+                (cache.GetAll<SurfaceDocument>().Single(), "surface-v3-all-arms", "thing:surface:provider.a.main"),
+                (cache.GetAll<CompositionDocument>().Single(), "composition-v3-all-params", "thing:composition:provider.a.panel.v3"),
                 (cache.GetAll<CommandInvocation>().Single(), "invocation-all-inputs", "thing:invocation:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b"),
                 (cache.GetAll<CommandResult>().Single(), "result-pending", "thing:result:3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b.1"),
                 (cache.GetAll<AssetCatalog>().Single(), "asset-catalog", "thing:asset_catalog:provider.a.icons"),

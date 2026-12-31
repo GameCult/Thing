@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using GameCult.Caching;
@@ -33,14 +34,18 @@ public sealed class BoxNode : Node
     [Key(2)] public Paint Paint { get; }
     [Key(3)] public Role Role { get; }
     [Key(4)] public ImmutableArray<Node> Children { get; }
+    [Key(5)] public CommandRef? OnPointer { get; }
+    [Key(6)] public CommandRef? OnWheel { get; }
 
-    public BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, IReadOnlyList<Node> children)
+    public BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, IReadOnlyList<Node> children, CommandRef? onPointer = null, CommandRef? onWheel = null)
     {
         Common = ThingDomain.Present(common, "Common");
         Style = ThingDomain.Present(style, "Style");
         Paint = ThingDomain.Present(paint, "Paint");
         Role = ThingDomain.Present(role, "Role");
         Children = ThingDomain.Items(children, "Children");
+        OnPointer = onPointer;
+        OnWheel = onWheel;
     }
 }
 
@@ -268,8 +273,10 @@ public sealed class PathNode : Node
     [Key(5)] public FillPaint? Fill { get; }
     [Key(6)] public StrokeStyle? Stroke { get; }
     [Key(7)] public DropShadow? Shadow { get; }
+    [Key(8)] public CommandRef? OnPointer { get; }
+    [Key(9)] public CommandRef? OnWheel { get; }
 
-    public PathNode(NodeCommon common, double width, double height, IReadOnlyList<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, DropShadow? shadow)
+    public PathNode(NodeCommon common, double width, double height, IReadOnlyList<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, DropShadow? shadow, CommandRef? onPointer = null, CommandRef? onWheel = null)
     {
         Common = ThingDomain.Present(common, "Common");
         Width = width;
@@ -279,6 +286,8 @@ public sealed class PathNode : Node
         Fill = fill;
         Stroke = stroke;
         Shadow = shadow;
+        OnPointer = onPointer;
+        OnWheel = onWheel;
     }
 }
 
@@ -442,8 +451,10 @@ public sealed class PlotNode : Node
     [Key(6)] public double? YMax { get; }
     [Key(7)] public Dimension? Width { get; }
     [Key(8)] public Dimension? Height { get; }
+    [Key(9)] public CommandRef? OnPointer { get; }
+    [Key(10)] public CommandRef? OnWheel { get; }
 
-    public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, Dimension? width = null, Dimension? height = null)
+    public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, Dimension? width = null, Dimension? height = null, CommandRef? onPointer = null, CommandRef? onWheel = null)
     {
         Common = ThingDomain.Present(common, "Common");
         Series = ThingDomain.Present(series, "Series");
@@ -454,6 +465,8 @@ public sealed class PlotNode : Node
         YMax = yMax;
         Width = width;
         Height = height;
+        OnPointer = onPointer;
+        OnWheel = onWheel;
     }
 }
 
@@ -865,8 +878,8 @@ public sealed class SurfaceDocument
     public const string DocumentType = "gamecult.thing.surface";
     /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>SurfaceDocument::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
     public const string SchemaName = "gamecult.thing.surface";
-    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.surface.v2"</c>).</summary>
-    public const string SchemaVersion = "gamecult.thing.surface.v2";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.surface.v3"</c>).</summary>
+    public const string SchemaVersion = "gamecult.thing.surface.v3";
 
     [Key(0)] public string ProviderId { get; }
     [Key(1)] public string Label { get; }
@@ -874,8 +887,15 @@ public sealed class SurfaceDocument
     [Key(3)] public string Title { get; }
     [Key(4)] public Node Root { get; }
     [Key(5)] public ImmutableArray<CommandDecl> Commands { get; }
+    [Key(6)] public ImmutableArray<ShortcutDecl> Shortcuts { get; }
 
     public SurfaceDocument(string providerId, string label, long version, string title, Node root, IReadOnlyList<CommandDecl> commands)
+        : this(providerId, label, version, title, root, commands, Array.Empty<ShortcutDecl>())
+    {
+    }
+
+    [SerializationConstructor]
+    public SurfaceDocument(string providerId, string label, long version, string title, Node root, IReadOnlyList<CommandDecl> commands, IReadOnlyList<ShortcutDecl> shortcuts)
     {
         ProviderId = ThingDomain.Present(providerId, "ProviderId");
         Label = ThingDomain.Segment(label);
@@ -883,6 +903,7 @@ public sealed class SurfaceDocument
         Title = ThingDomain.Present(title, "Title");
         Root = ThingDomain.Present(root, "Root");
         Commands = ThingDomain.Items(commands, "Commands");
+        Shortcuts = ThingDomain.Items(shortcuts, "Shortcuts");
     }
 
     [IgnoreMember] public string RecordKey => ThingKeys.SurfaceKey(ProviderId, Label);
@@ -895,8 +916,8 @@ public sealed class CompositionDocument
     public const string DocumentType = "gamecult.thing.composition";
     /// <summary>Wire schema ID for <c>AdmitContractWsFrame</c> / <c>RemoveRecordWsFrame</c> (matching Rust <c>CompositionDocument::SCHEMA_NAME</c> and <c>thing-state::RecordStore</c>).</summary>
     public const string SchemaName = "gamecult.thing.composition";
-    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.composition.v2"</c>).</summary>
-    public const string SchemaVersion = "gamecult.thing.composition.v2";
+    /// <summary>CultCache <c>[CultDocument].SchemaVersion</c> (matching Rust <c>version = "gamecult.thing.composition.v3"</c>).</summary>
+    public const string SchemaVersion = "gamecult.thing.composition.v3";
 
     [Key(0)] public string Publisher { get; }
     [Key(1)] public string Name { get; }

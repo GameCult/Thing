@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Reflection;
 using GameCult.Caching;
 using GameCult.Caching.MessagePack;
 using GameCult.Thing.Contract.Wire;
+using MessagePack;
 
 namespace GameCult.Thing.Contract.Authoring;
 
@@ -148,6 +150,140 @@ public sealed class ThingWire
 
     public byte[] EncodeAssetCatalog(AssetCatalog catalog) => Encode(catalog);
     public AssetCatalog DecodeAssetCatalog(byte[] bytes) => Decode<AssetCatalog>(bytes);
+
+    /// <summary>Encodes a <see cref="PointerEventPayload"/> as a depth-checked raw <see cref="RecordPayload"/>.</summary>
+    public RecordPayload EncodePointerEvent(PointerEventPayload payload) =>
+        EncodeRawPayload(payload, PointerEventPayload.SchemaName);
+
+    /// <summary>Decodes a depth-checked raw <see cref="RecordPayload"/> into a <see cref="PointerEventPayload"/>.</summary>
+    public PointerEventPayload DecodePointerEvent(RecordPayload payload) =>
+        DecodeRawPayload<PointerEventPayload>(payload, PointerEventPayload.SchemaName);
+
+    /// <summary>Encodes a <see cref="WheelEventPayload"/> as a depth-checked raw <see cref="RecordPayload"/>.</summary>
+    public RecordPayload EncodeWheelEvent(WheelEventPayload payload) =>
+        EncodeRawPayload(payload, WheelEventPayload.SchemaName);
+
+    /// <summary>Decodes a depth-checked raw <see cref="RecordPayload"/> into a <see cref="WheelEventPayload"/>.</summary>
+    public WheelEventPayload DecodeWheelEvent(RecordPayload payload) =>
+        DecodeRawPayload<WheelEventPayload>(payload, WheelEventPayload.SchemaName);
+
+    private static readonly MessagePackSerializerOptions ContractRawOptions =
+        CultDocumentMessagePackSerialization.OptionsFor(typeof(CommandResult).Assembly);
+
+    private static RecordPayload EncodeRawPayload<T>(T value, string schemaName) where T : class
+    {
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        var bytes = MessagePackSerializer.Serialize(value, ContractRawOptions);
+        CheckRawPayloadDepth(bytes, typeof(T));
+        return new RecordPayload(schemaName, bytes);
+    }
+
+    private static T DecodeRawPayload<T>(RecordPayload payload, string expectedSchema) where T : class
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        if (!string.Equals(payload.Schema, expectedSchema, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{typeof(T).Name} payload schema mismatch: got '{payload.Schema}', expected '{expectedSchema}'.");
+        }
+        if (payload.Bytes.IsEmpty)
+        {
+            throw new MessagePackSerializationException($"{typeof(T).Name} payload bytes are empty.");
+        }
+        CheckRawPayloadDepth(payload.Bytes.Span, typeof(T));
+        var decoded = MessagePackSerializer.Deserialize<T>(payload.Bytes, ContractRawOptions, out var bytesRead);
+        if (bytesRead != payload.Bytes.Length)
+        {
+            throw new MessagePackSerializationException(
+                $"{typeof(T).Name} payload has {payload.Bytes.Length - bytesRead} trailing bytes.");
+        }
+        return decoded ?? throw new MessagePackSerializationException($"{typeof(T).Name} payload decoded to null.");
+    }
+
+    private static void CheckRawPayloadDepth(ReadOnlySpan<byte> bytes, Type type)
+    {
+        const int limit = CultMessagePackSecurity.MaximumPayloadDepth;
+        Span<long> remaining = stackalloc long[limit];
+        var depth = 0;
+        long position = 0;
+        while (position < bytes.Length)
+        {
+            var code = bytes[(int)position];
+            long children = 0;
+            long header = 0;
+            long skip = 0;
+            var container = false;
+            switch (code)
+            {
+                case <= 0x7f or >= 0xe0 or 0xc0 or 0xc1 or 0xc2 or 0xc3: skip = 1; break;
+                case <= 0x8f: container = true; header = 1; children = 2L * (code & 0x0f); break;
+                case <= 0x9f: container = true; header = 1; children = code & 0x0f; break;
+                case <= 0xbf: skip = 1 + (code & 0x1f); break;
+                case 0xc4 or 0xd9: if (!TryReadLength(bytes, position, 1, out var l8)) return; skip = 2 + l8; break;
+                case 0xc5 or 0xda: if (!TryReadLength(bytes, position, 2, out var l16)) return; skip = 3 + l16; break;
+                case 0xc6 or 0xdb: if (!TryReadLength(bytes, position, 4, out var l32)) return; skip = 5 + l32; break;
+                case 0xc7: if (!TryReadLength(bytes, position, 1, out var e8)) return; skip = 3 + e8; break;
+                case 0xc8: if (!TryReadLength(bytes, position, 2, out var e16)) return; skip = 4 + e16; break;
+                case 0xc9: if (!TryReadLength(bytes, position, 4, out var e32)) return; skip = 6 + e32; break;
+                case 0xca or 0xce or 0xd2: skip = 5; break;
+                case 0xcb or 0xcf or 0xd3: skip = 9; break;
+                case 0xcc or 0xd0: skip = 2; break;
+                case 0xcd or 0xd1 or 0xd4: skip = 3; break;
+                case 0xd5: skip = 4; break;
+                case 0xd6: skip = 6; break;
+                case 0xd7: skip = 10; break;
+                case 0xd8: skip = 18; break;
+                case 0xdc: if (!TryReadLength(bytes, position, 2, out var a16)) return; container = true; header = 3; children = a16; break;
+                case 0xdd: if (!TryReadLength(bytes, position, 4, out var a32)) return; container = true; header = 5; children = a32; break;
+                case 0xde: if (!TryReadLength(bytes, position, 2, out var m16)) return; container = true; header = 3; children = 2 * m16; break;
+                default: if (!TryReadLength(bytes, position, 4, out var m32)) return; container = true; header = 5; children = 2 * m32; break;
+            }
+
+            if (container)
+            {
+                if (depth == limit)
+                {
+                    throw new MessagePackSerializationException(
+                        $"{type.FullName} payload nests {limit + 1} MessagePack containers deep; the limit is {limit}.");
+                }
+                position += header;
+                if (children > 0)
+                {
+                    remaining[depth++] = children;
+                    continue;
+                }
+            }
+            else
+            {
+                position += skip;
+            }
+
+            while (depth > 0 && --remaining[depth - 1] == 0) depth--;
+            if (depth == 0)
+            {
+                if (position < bytes.Length)
+                {
+                    throw new MessagePackSerializationException(
+                        $"{type.FullName} payload has {bytes.Length - position} trailing bytes.");
+                }
+                return;
+            }
+        }
+    }
+
+    private static bool TryReadLength(ReadOnlySpan<byte> bytes, long position, int width, out long length)
+    {
+        length = 0;
+        if (position + 1 + width > bytes.Length) return false;
+        var field = bytes.Slice((int)position + 1, width);
+        length = width switch
+        {
+            1 => field[0],
+            2 => BinaryPrimitives.ReadUInt16BigEndian(field),
+            _ => BinaryPrimitives.ReadUInt32BigEndian(field),
+        };
+        return true;
+    }
 
     /// <summary>Encodes a <c>[CultDocument]</c> state record and returns its key alongside the MessagePack payload.</summary>
     public (string Key, byte[] Payload) EncodeState<T>(string key, T value) where T : class

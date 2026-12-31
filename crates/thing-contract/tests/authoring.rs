@@ -1763,6 +1763,8 @@ fn wire_helpers_and_type_invariant() {
             paint: Default::default(),
             role: Role::Group,
             children: vec![],
+            on_pointer: None,
+            on_wheel: None,
         }),
     };
     let (ck, cb) = wire::encode_composition(&comp).unwrap();

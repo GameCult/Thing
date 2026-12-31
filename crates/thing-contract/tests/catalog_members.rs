@@ -50,12 +50,9 @@ fn every_committed_store_carries_the_rows() {
     // store another runtime wrote fails here. A store is copied first: reading it creates a lock
     // file beside it.
     for file in [
-        "written-by-rs.cc",
-        "written-by-rs-v2.cc",
-        "written-by-cs.cc",
-        "written-by-cs-v2.cc",
-        "written-by-ts.cc",
-        "written-by-ts-v2.cc",
+        "written-by-rs-v3.cc",
+        "written-by-cs-v3.cc",
+        "written-by-ts-v3.cc",
     ] {
         let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/thing-contract-parity").join(file);
         let work = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("catalog-members-{file}"));

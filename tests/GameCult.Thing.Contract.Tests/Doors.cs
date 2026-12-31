@@ -29,7 +29,10 @@ internal static class Doors
             }
         }
 
-        public object?[] ValidArgs() => Parameters.Select(p => Make(p.ParameterType)).ToArray();
+        public object?[] ValidArgs() =>
+            Method.DeclaringType == typeof(CharKey)
+                ? new object?[] { "a" }
+                : Parameters.Select(p => Make(p.ParameterType)).ToArray();
     }
 
     public static IReadOnlyList<Door> All()
@@ -55,6 +58,7 @@ internal static class Doors
         if (depth > 40) throw new InvalidOperationException($"no finite valid value of {type.Name}");
         var underlying = Nullable.GetUnderlyingType(type);
         if (underlying != null) return Make(underlying, depth);
+        if (type == typeof(CharKey)) return new CharKey("a");
         if (type == typeof(string)) return "xxxx";
         if (type == typeof(int)) return 1;
         if (type == typeof(long)) return 1L;

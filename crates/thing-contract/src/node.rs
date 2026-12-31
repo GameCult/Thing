@@ -7,6 +7,7 @@ use cultcache_rs::{CultSlots, CultUnion, DatabaseEntry};
 
 use crate::domain::{Count, Segment, Version};
 use crate::command::{CommandDecl, CommandRef};
+use crate::interaction::ShortcutDecl;
 use crate::keys::{NodeId, ProviderId, composition_key, surface_key};
 use crate::source::{Bind, BoolSource, CollectionSource, MemberPath, NumberSource, ParamName, TextSource};
 use crate::style::{
@@ -72,6 +73,10 @@ pub struct BoxNode {
     pub role: Role,
     #[cultcache(key = 4)]
     pub children: Vec<Node>,
+    #[cultcache(key = 5)]
+    pub on_pointer: Option<CommandRef>,
+    #[cultcache(key = 6)]
+    pub on_wheel: Option<CommandRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, CultSlots)]
@@ -260,6 +265,10 @@ pub struct PathNode {
     pub stroke: Option<StrokeStyle>,
     #[cultcache(key = 7)]
     pub shadow: Option<DropShadow>,
+    #[cultcache(key = 8)]
+    pub on_pointer: Option<CommandRef>,
+    #[cultcache(key = 9)]
+    pub on_wheel: Option<CommandRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, CultUnion)]
@@ -472,6 +481,10 @@ pub struct PlotNode {
     pub width: Option<Dimension>,
     #[cultcache(key = 8)]
     pub height: Option<Dimension>,
+    #[cultcache(key = 9)]
+    pub on_pointer: Option<CommandRef>,
+    #[cultcache(key = 10)]
+    pub on_wheel: Option<CommandRef>,
 }
 
 /// A leaf the host draws: `slot_kind` is a name the host declares it supports.
@@ -616,7 +629,7 @@ pub struct ParamDecl {
 /// A provider's surface: a tree of nodes and the commands it declares. A change of structure
 /// republishes the record with a higher `version`.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface", version = "gamecult.thing.surface.v2")]
+#[cultcache(type = "gamecult.thing.surface", schema = "gamecult.thing.surface", version = "gamecult.thing.surface.v3")]
 pub struct SurfaceDocument {
     #[cultcache(key = 0)]
     pub provider_id: ProviderId,
@@ -630,6 +643,8 @@ pub struct SurfaceDocument {
     pub root: Node,
     #[cultcache(key = 5, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.CommandDecl>")]
     pub commands: Vec<CommandDecl>,
+    #[cultcache(key = 6, type_name = "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.ShortcutDecl>")]
+    pub shortcuts: Vec<ShortcutDecl>,
 }
 
 impl SurfaceDocument {
@@ -640,7 +655,7 @@ impl SurfaceDocument {
 
 /// A reusable subtree with typed parameters. Compositions never own commands.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition", version = "gamecult.thing.composition.v2")]
+#[cultcache(type = "gamecult.thing.composition", schema = "gamecult.thing.composition", version = "gamecult.thing.composition.v3")]
 pub struct CompositionDocument {
     #[cultcache(key = 0)]
     pub publisher: String,

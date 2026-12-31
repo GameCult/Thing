@@ -254,6 +254,70 @@ export type Effect = Arm<"OpenSurface", OpenSurfaceEffect> | Arm<"OpenExternal",
 /** A provider's handler for one invocation: the outcome it answers with. */
 export type Handler = (invocation: CommandInvocation) => Outcome | Promise<Outcome>;
 
+// interaction.rs
+export interface KeyModifiers {
+  readonly shift: boolean;
+  readonly ctrl: boolean;
+  readonly alt: boolean;
+  readonly meta: boolean;
+}
+export type PointerPhase = Arm<"Down"> | Arm<"Move"> | Arm<"Up"> | Arm<"Cancel">;
+export type PointerButton = Arm<"Primary"> | Arm<"Secondary"> | Arm<"Middle">;
+export type WheelUnit = Arm<"Units"> | Arm<"Lines">;
+export interface PointerEventPayload {
+  readonly phase: PointerPhase;
+  readonly button: PointerButton;
+  readonly x: number;
+  readonly y: number;
+  readonly localX: number;
+  readonly localY: number;
+  readonly width: number;
+  readonly height: number;
+  readonly modifiers: KeyModifiers;
+}
+export interface WheelEventPayload {
+  readonly x: number;
+  readonly y: number;
+  readonly localX: number;
+  readonly localY: number;
+  readonly width: number;
+  readonly height: number;
+  readonly deltaX: number;
+  readonly deltaY: number;
+  readonly unit: WheelUnit;
+  readonly modifiers: KeyModifiers;
+}
+export interface CharKey {
+  readonly ch: string;
+}
+export interface FunctionKey {
+  readonly number: number;
+}
+export type ShortcutKey =
+  | Arm<"Space">
+  | Arm<"Enter">
+  | Arm<"Escape">
+  | Arm<"Left">
+  | Arm<"Right">
+  | Arm<"Up">
+  | Arm<"Down">
+  | Arm<"Home">
+  | Arm<"End">
+  | Arm<"PageUp">
+  | Arm<"PageDown">
+  | Arm<"Backspace">
+  | Arm<"Delete">
+  | Arm<"Insert">
+  | Arm<"Tab">
+  | Arm<"F", FunctionKey>
+  | Arm<"Char", CharKey>;
+export interface ShortcutDecl {
+  readonly key: ShortcutKey;
+  readonly modifiers: KeyModifiers;
+  readonly command: CommandId;
+  readonly allowRepeat: boolean;
+}
+
 // node.rs
 export interface NodeCommon {
   readonly id: NodeId;
@@ -290,6 +354,8 @@ export interface BoxNode {
   readonly paint: Paint;
   readonly role: Role;
   readonly children: readonly Node[];
+  readonly onPointer: CommandRef | null;
+  readonly onWheel: CommandRef | null;
 }
 /** `maxLines` and `palette` are Count: at least 0. */
 export interface TextNode {
@@ -372,6 +438,8 @@ export interface PathNode {
   readonly fill: FillPaint | null;
   readonly stroke: StrokeStyle | null;
   readonly shadow: DropShadow | null;
+  readonly onPointer: CommandRef | null;
+  readonly onWheel: CommandRef | null;
 }
 export type ImageFit = Arm<"Contain"> | Arm<"Cover"> | Arm<"Fill"> | Arm<"Unscaled">;
 export interface ImageNode {
@@ -454,6 +522,8 @@ export interface PlotNode {
   readonly yMax: number | null;
   readonly width: Dimension | null;
   readonly height: Dimension | null;
+  readonly onPointer: CommandRef | null;
+  readonly onWheel: CommandRef | null;
 }
 export interface EmbedNode {
   readonly common: NodeCommon;
@@ -507,6 +577,7 @@ export interface SurfaceDocument {
   readonly title: string;
   readonly root: Node;
   readonly commands: readonly CommandDecl[];
+  readonly shortcuts: readonly ShortcutDecl[];
 }
 export interface CompositionDocument {
   readonly publisher: string;

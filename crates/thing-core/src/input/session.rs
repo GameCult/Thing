@@ -168,6 +168,8 @@ impl SessionOverlay {
                 },
                 role: Role::ListItem,
                 children: vec![text],
+                on_pointer: None,
+                on_wheel: None,
             }));
         }
         let border_h = match metrics {
@@ -210,6 +212,8 @@ impl SessionOverlay {
             },
             role: Role::List,
             children,
+            on_pointer: None,
+            on_wheel: None,
         });
         let overlay = OverlayNode {
             common: common(self.overlay_id()),

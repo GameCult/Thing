@@ -60,6 +60,43 @@ public static class ThingDomain
         return value;
     }
 
+    /// <summary>A single non-control, non-space Unicode scalar value for a keyboard shortcut character key.</summary>
+    public static string CharKey(string value)
+    {
+        if (string.IsNullOrEmpty(value))
+            throw new ThingDomainException("CharKey", "a single non-control non-space Unicode scalar");
+        int scalar;
+        if (value.Length == 1)
+        {
+            var c = value[0];
+            if (char.IsSurrogate(c))
+                throw new ThingDomainException("CharKey", "a single non-control non-space Unicode scalar");
+            scalar = c;
+        }
+        else if (value.Length == 2 && char.IsHighSurrogate(value[0]) && char.IsLowSurrogate(value[1]))
+        {
+            scalar = char.ConvertToUtf32(value[0], value[1]);
+        }
+        else
+        {
+            throw new ThingDomainException("CharKey", "a single non-control non-space Unicode scalar");
+        }
+
+        // Unicode General Category Cc (C0 0x00..=0x1F, DEL 0x7F, C1 0x80..=0x9F) and ASCII space 0x20.
+        if (scalar <= 0x1F || (scalar >= 0x7F && scalar <= 0x9F) || scalar == 0x20)
+            throw new ThingDomainException("CharKey", "a single non-control non-space Unicode scalar");
+
+        return value;
+    }
+
+    /// <summary>A function key number (F1..F24), in 1..=24.</summary>
+    public static int FunctionKey(int value) =>
+        value is >= 1 and <= 24 ? value : throw new ThingDomainException("FunctionKey", "1 to 24");
+
+    /// <summary>A finite IEEE 754 floating-point number (neither NaN nor infinite).</summary>
+    public static double Finite(double value, string slot) =>
+        !double.IsNaN(value) && !double.IsInfinity(value) ? value : throw new ThingDomainException(slot, "finite");
+
     /// <summary>A required slot: the value, or a refusal naming the slot when it is null.</summary>
     public static T Present<T>(T? value, string slot) where T : class =>
         value ?? throw new ThingDomainException(slot, "present");

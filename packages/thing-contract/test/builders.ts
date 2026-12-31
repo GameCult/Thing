@@ -115,7 +115,7 @@ export function style(): BoxStyle {
 export const plainPaint = (): Paint => ({ background: null, border: null, radii: { tl: 0, tr: 0, br: 0, bl: 0 }, shadow: null });
 
 export function boxNode(id: string, children: readonly Node[]): BoxNode {
-  return { common: common(id), style: style(), paint: plainPaint(), role: { kind: "Group" }, children };
+  return { common: common(id), style: style(), paint: plainPaint(), role: { kind: "Group" }, children, onPointer: null, onWheel: null };
 }
 export const boxed = (id: string, children: readonly Node[]): Node => ({ kind: "Box", ...boxNode(id, children) });
 export const text = (id: string, content: string): Node => ({
@@ -223,6 +223,8 @@ export function fullSurface(): SurfaceDocument {
     },
     role: { kind: "Region" },
     children: [text("deep-text", "deep")],
+    onPointer: command("go"),
+    onWheel: command("close"),
   };
 
   const repeat: Node = {
@@ -286,6 +288,8 @@ export function fullSurface(): SurfaceDocument {
       },
       stroke: { width: 2, cap: { kind: "Round" }, join: { kind: "Bevel" }, miterLimit: 4 },
       shadow: { offsetX: 1, offsetY: 2, blurPx: 3, color: { kind: "Rgba", r: 0, g: 0, b: 0, a: 96 } },
+      onPointer: command("go"),
+      onWheel: param("wheel"),
     },
     {
       kind: "Path",
@@ -303,6 +307,8 @@ export function fullSurface(): SurfaceDocument {
       fill: { kind: "Solid", color: { kind: "Rgba", r: 40, g: 120, b: 200, a: 255 } },
       stroke: null,
       shadow: null,
+      onPointer: null,
+      onWheel: null,
     },
     { kind: "Image", common: common("img"), catalog: "icons", asset: "gear", fit: { kind: "Cover" }, alt: lit("a gear") },
     {
@@ -388,6 +394,8 @@ export function fullSurface(): SurfaceDocument {
       yMax: 100,
       width: { kind: "Percent", value: 100 },
       height: { kind: "Px", value: 120 },
+      onPointer: command("go"),
+      onWheel: command("close"),
     },
     { kind: "Embed", common: common("viewport"), slotKind: "world.scene", slotId: "main", width: 640, height: 480 },
     {
@@ -416,6 +424,8 @@ export function fullSurface(): SurfaceDocument {
       yMax: null,
       width: null,
       height: null,
+      onPointer: null,
+      onWheel: null,
     });
   }
   (["Contain", "Fill", "Unscaled"] as const).forEach((fit, index) => {
@@ -448,6 +458,8 @@ export function fullSurface(): SurfaceDocument {
       paint: plainPaint(),
       role: { kind: role },
       children: [],
+      onPointer: null,
+      onWheel: null,
     });
   });
   children.push({
@@ -468,6 +480,8 @@ export function fullSurface(): SurfaceDocument {
     paint: plainPaint(),
     role: { kind: "Group" },
     children: [],
+    onPointer: null,
+    onWheel: null,
   });
   children.push({
     kind: "Text",
@@ -514,6 +528,7 @@ export function fullSurface(): SurfaceDocument {
     template: text("row-param", "r"),
   });
 
+  const none = { shift: false, ctrl: false, alt: false, meta: false };
   return {
     providerId: "provider.a",
     label: "main",
@@ -523,6 +538,25 @@ export function fullSurface(): SurfaceDocument {
     commands: [
       { id: "go", payloadSchema: "gamecult.thing.test.go.v1", captures: ["name-input", "level"], confirm: "Go now?" },
       { id: "close", payloadSchema: "gamecult.thing.test.close.v1", captures: [], confirm: null },
+    ],
+    shortcuts: [
+      { key: { kind: "Space" }, modifiers: none, command: "go", allowRepeat: false },
+      { key: { kind: "Enter" }, modifiers: { shift: true, ctrl: false, alt: false, meta: false }, command: "go", allowRepeat: false },
+      { key: { kind: "Escape" }, modifiers: none, command: "close", allowRepeat: false },
+      { key: { kind: "Left" }, modifiers: { shift: false, ctrl: true, alt: false, meta: false }, command: "go", allowRepeat: true },
+      { key: { kind: "Right" }, modifiers: { shift: false, ctrl: false, alt: true, meta: false }, command: "go", allowRepeat: true },
+      { key: { kind: "Up" }, modifiers: { shift: false, ctrl: false, alt: false, meta: true }, command: "go", allowRepeat: true },
+      { key: { kind: "Down" }, modifiers: none, command: "go", allowRepeat: true },
+      { key: { kind: "Home" }, modifiers: none, command: "go", allowRepeat: false },
+      { key: { kind: "End" }, modifiers: none, command: "go", allowRepeat: false },
+      { key: { kind: "PageUp" }, modifiers: none, command: "go", allowRepeat: true },
+      { key: { kind: "PageDown" }, modifiers: none, command: "go", allowRepeat: true },
+      { key: { kind: "Backspace" }, modifiers: none, command: "close", allowRepeat: false },
+      { key: { kind: "Delete" }, modifiers: none, command: "close", allowRepeat: false },
+      { key: { kind: "Insert" }, modifiers: none, command: "go", allowRepeat: false },
+      { key: { kind: "Tab" }, modifiers: { shift: true, ctrl: false, alt: false, meta: false }, command: "go", allowRepeat: false },
+      { key: { kind: "F", number: 12 }, modifiers: { shift: true, ctrl: true, alt: false, meta: false }, command: "go", allowRepeat: false },
+      { key: { kind: "Char", ch: "k" }, modifiers: { shift: false, ctrl: true, alt: true, meta: true }, command: "close", allowRepeat: false },
     ],
   };
 }

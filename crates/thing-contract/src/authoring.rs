@@ -1344,6 +1344,8 @@ impl<Ctx> ProviderSurface<Ctx> {
                 paint: Paint::default(),
                 role: Role::Group,
                 children: nodes,
+                on_pointer: None,
+                on_wheel: None,
             })
         };
         if state.has_draft_command {
@@ -1356,7 +1358,15 @@ impl<Ctx> ProviderSurface<Ctx> {
         }
         Self {
             surface_id,
-            document: SurfaceDocument { provider_id, label, version, title: title.into(), root, commands: state.commands },
+            document: SurfaceDocument {
+                provider_id,
+                label,
+                version,
+                title: title.into(),
+                root,
+                commands: state.commands,
+                shortcuts: Vec::new(),
+            },
             interned_nodes: state.interned_nodes,
             handlers: state.handlers,
             has_draft_command: state.has_draft_command,
@@ -1544,7 +1554,15 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     fn push_box(&mut self, slug: &str, style: BoxStyle, paint: Paint, role: Role, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         let depth = self.repeat_depth;
         let (id, _, nested) = self.collect_sub::<S>(slug, depth, build);
-        self.children.push(Node::Box(BoxNode { common: default_common(id), style, paint, role, children: nested }));
+        self.children.push(Node::Box(BoxNode {
+            common: default_common(id),
+            style,
+            paint,
+            role,
+            children: nested,
+            on_pointer: None,
+            on_wheel: None,
+        }));
     }
 
     pub fn slot_nodes(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) -> Vec<Node> {
@@ -1722,6 +1740,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             fill,
             stroke,
             shadow,
+            on_pointer: None,
+            on_wheel: None,
         }));
     }
 
@@ -1785,6 +1805,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             y_max,
             width,
             height,
+            on_pointer: None,
+            on_wheel: None,
         }));
     }
 
@@ -1893,6 +1915,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
                 paint: Paint::default(),
                 role: Role::ListItem,
                 children: template_nodes,
+                on_pointer: None,
+                on_wheel: None,
             })
         };
         self.children.push(Node::Repeat(RepeatNode {
