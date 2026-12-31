@@ -40,7 +40,7 @@ test("pointer event payload round-trips and enforces schema, finite floats, trai
 
   // Trailing bytes refused.
   const trailing = new Uint8Array([...encoded.bytes, 0x00]);
-  assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: trailing }), /bytes after its value/);
+  assert.throws(() => decodePointerEvent({ schema: POINTER_EVENT_SCHEMA, bytes: trailing }), /bytes after its first MessagePack value/);
 
   // Depth 256 passes depth gate (fails schema decode as non-9-slot array, not depth error); depth 257 throws depth error.
   const depth256 = new Uint8Array([...new Array<number>(MAX_PAYLOAD_DEPTH).fill(0x91), 0xc0]);
