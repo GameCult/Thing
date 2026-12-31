@@ -1,0 +1,1568 @@
+(
+    package: "gamecult.thing3",
+    cs_namespace: "GameCult.Thing.Contract",
+    domain_exception: "GameCult.Thing.Contract.ThingDomainException",
+    rust_error_type: "crate::ThingDomainError",
+    list_mode: Immutable,
+    union_tag: "kind",
+    cs_keys_class: Some("ThingKeys"),
+    doc: Some("Thing 3 wire contract schema: single source of truth for Rust, C#, and TypeScript."),
+
+    domains: [
+        (
+            name: "Seq",
+            base: I32,
+            rules: [Min(1.0)],
+            doc: Some("A result's 1-based sequence position for an invocation."),
+        ),
+        (
+            name: "Version",
+            base: I64,
+            rules: [NonNegative],
+            doc: Some("A non-negative document or source version."),
+        ),
+        (
+            name: "Count",
+            base: I32,
+            rules: [NonNegative],
+            doc: Some("A non-negative count, extent, or index."),
+        ),
+        (
+            name: "Segment",
+            base: String,
+            rules: [NonEmpty, Forbid(".")],
+            doc: Some("A non-empty record-key segment containing no '.' characters."),
+        ),
+        (
+            name: "FontTag",
+            base: String,
+            rules: [PrintableAsciiLen(min: 4, max: 4)],
+            doc: Some("A 4-byte printable ASCII OpenType axis or feature tag (0x20..=0x7E)."),
+        ),
+        (
+            name: "CharKey",
+            base: String,
+            rules: [SingleScalar],
+            doc: Some("A single Unicode scalar value for a character shortcut key."),
+        ),
+        (
+            name: "FiniteF64",
+            base: F64,
+            rules: [Finite],
+            doc: Some("A finite IEEE 754 float64 (neither NaN nor infinite)."),
+        ),
+        (
+            name: "NonNegF64",
+            base: F64,
+            rules: [Finite, NonNegative],
+            doc: Some("A finite, non-negative float64 (>= 0.0)."),
+        ),
+        (
+            name: "Opacity",
+            base: F64,
+            rules: [Finite, Range(min: 0.0, max: 1.0)],
+            doc: Some("A finite opacity factor in [0.0, 1.0]."),
+        ),
+        (
+            name: "Channel",
+            base: U8,
+            rules: [],
+            doc: Some("An 8-bit color channel (0..=255)."),
+        ),
+        (
+            name: "SpanDim",
+            base: I32,
+            rules: [Range(min: 1.0, max: 6.0)],
+            doc: Some("A widget bento grid span dimension in 1..=6."),
+        ),
+    ],
+
+    templates: [
+        (
+            name: "Val",
+            params: ["T"],
+            doc: Some("A reactive value slot: constant, state-bound, or composition parameter."),
+            arms: [
+                (
+                    key: 0,
+                    variant_name: "Const",
+                    payload: Some(InlineStruct(slots: [
+                        (key: 0, name: "value", ty: Var("T")),
+                    ])),
+                    doc: Some("A constant inline value."),
+                ),
+                (
+                    key: 1,
+                    variant_name: "Bind",
+                    payload: Some(Ref("Bind")),
+                    doc: Some("A value bound to a state record member."),
+                ),
+                (
+                    key: 2,
+                    variant_name: "Param",
+                    payload: Some(Ref("ParamName")),
+                    doc: Some("A value supplied by a composition parameter."),
+                ),
+            ],
+        ),
+    ],
+
+    instantiations: [
+        (
+            name: "ValString",
+            template: "Val",
+            args: [String],
+            doc: Some("A reactive string value slot."),
+        ),
+        (
+            name: "ValBool",
+            template: "Val",
+            args: [Bool],
+            doc: Some("A reactive boolean value slot."),
+        ),
+        (
+            name: "ValFiniteF64",
+            template: "Val",
+            args: [Named("FiniteF64")],
+            doc: Some("A reactive finite float64 value slot."),
+        ),
+        (
+            name: "ValOpacity",
+            template: "Val",
+            args: [Named("Opacity")],
+            doc: Some("A reactive opacity value slot in [0.0, 1.0]."),
+        ),
+    ],
+
+    records: [
+        // ------------------------------------------------------------------
+        // Source & Binding
+        // ------------------------------------------------------------------
+        (
+            name: "ParamName",
+            doc: Some("A named composition parameter."),
+            slots: [
+                (key: 0, name: "name", ty: String),
+            ],
+        ),
+        (
+            name: "MemberName",
+            slots: [
+                (key: 0, name: "name", ty: String),
+            ],
+        ),
+        (
+            name: "MemberIndex",
+            slots: [
+                (key: 0, name: "index", ty: Named("Count")),
+            ],
+        ),
+        (
+            name: "MemberPath",
+            slots: [
+                (key: 0, name: "steps", ty: ImmutableArray(Named("MemberStep"))),
+            ],
+        ),
+        (
+            name: "NumberFormat",
+            slots: [
+                (key: 0, name: "precision", ty: Named("Count")),
+                (key: 1, name: "percent", ty: Bool),
+                (key: 2, name: "unit", ty: Option(String)),
+            ],
+        ),
+        (
+            name: "AffixFormat",
+            slots: [
+                (key: 0, name: "prefix", ty: String),
+                (key: 1, name: "suffix", ty: String),
+            ],
+        ),
+        (
+            name: "StateRef",
+            doc: Some("Reference to a provider state record."),
+            slots: [
+                (key: 0, name: "provider", ty: Option(String)),
+                (key: 1, name: "schema", ty: String),
+                (key: 2, name: "key", ty: String),
+            ],
+        ),
+        (
+            name: "Bind",
+            doc: Some("One member of a state record or Repeat item, read through a path and optionally formatted."),
+            slots: [
+                (key: 0, name: "source", ty: Named("StateSource")),
+                (key: 1, name: "member", ty: Named("MemberPath")),
+                (key: 2, name: "format", ty: Option(Named("Format"))),
+            ],
+        ),
+        (
+            name: "RecordsSource",
+            slots: [
+                (key: 0, name: "provider", ty: Option(String)),
+                (key: 1, name: "schema", ty: String),
+                (key: 2, name: "key_prefix", ty: String),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Layout & Paint
+        // ------------------------------------------------------------------
+        (
+            name: "Size2",
+            slots: [
+                (key: 0, name: "width", ty: Named("DimensionVal")),
+                (key: 1, name: "height", ty: Named("DimensionVal")),
+            ],
+        ),
+        (
+            name: "Edges",
+            slots: [
+                (key: 0, name: "top", ty: Named("DimensionVal")),
+                (key: 1, name: "right", ty: Named("DimensionVal")),
+                (key: 2, name: "bottom", ty: Named("DimensionVal")),
+                (key: 3, name: "left", ty: Named("DimensionVal")),
+            ],
+        ),
+        (
+            name: "InsetVal",
+            doc: Some("Dynamic layout inset offsets (Px/Percent only; None = auto)."),
+            slots: [
+                (key: 0, name: "top", ty: Option(Named("DimensionVal")), default: Some(Null)),
+                (key: 1, name: "right", ty: Option(Named("DimensionVal")), default: Some(Null)),
+                (key: 2, name: "bottom", ty: Option(Named("DimensionVal")), default: Some(Null)),
+                (key: 3, name: "left", ty: Option(Named("DimensionVal")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "BoxStyle",
+            slots: [
+                (key: 0, name: "display", ty: Named("Display")),
+                (key: 1, name: "direction", ty: Named("Direction")),
+                (key: 2, name: "wrap", ty: Named("FlexWrap")),
+                (key: 3, name: "gap", ty: Named("Size2")),
+                (key: 4, name: "padding", ty: Named("Edges")),
+                (key: 5, name: "margin", ty: Named("Edges")),
+                (key: 6, name: "size", ty: Named("Size2")),
+                (key: 7, name: "min_size", ty: Named("Size2")),
+                (key: 8, name: "max_size", ty: Named("Size2")),
+                (key: 9, name: "position", ty: Named("Position")),
+                (key: 10, name: "inset", ty: Named("InsetVal")),
+                (key: 11, name: "overflow", ty: Named("Overflow")),
+                (key: 12, name: "align_items", ty: Named("ItemAlign")),
+                (key: 13, name: "align_self", ty: Named("ItemAlign")),
+                (key: 14, name: "align_content", ty: Named("ContentAlign")),
+                (key: 15, name: "justify_content", ty: Named("ContentAlign")),
+                (key: 16, name: "grow", ty: Named("NonNegF64")),
+                (key: 17, name: "shrink", ty: Named("NonNegF64")),
+                (key: 18, name: "basis", ty: Named("DimensionVal")),
+                (key: 19, name: "grid_columns", ty: ImmutableArray(Named("DimensionVal"))),
+                (key: 20, name: "grid_rows", ty: ImmutableArray(Named("DimensionVal"))),
+                (key: 21, name: "grid_auto_flow", ty: Named("GridAutoFlow")),
+                (key: 22, name: "grid_auto_rows", ty: Named("DimensionVal")),
+                (key: 23, name: "grid_auto_fill_min", ty: Named("DimensionVal")),
+                (key: 24, name: "grid_column_span", ty: Named("Count")),
+                (key: 25, name: "grid_row_span", ty: Named("Count")),
+            ],
+        ),
+        (
+            name: "ThemeToken",
+            slots: [
+                (key: 0, name: "name", ty: String),
+            ],
+        ),
+        (
+            name: "Rgba",
+            slots: [
+                (key: 0, name: "r", ty: Named("Channel")),
+                (key: 1, name: "g", ty: Named("Channel")),
+                (key: 2, name: "b", ty: Named("Channel")),
+                (key: 3, name: "a", ty: Named("Channel")),
+            ],
+        ),
+        (
+            name: "LinearGradient",
+            slots: [
+                (key: 0, name: "start_x", ty: Named("FiniteF64")),
+                (key: 1, name: "start_y", ty: Named("FiniteF64")),
+                (key: 2, name: "end_x", ty: Named("FiniteF64")),
+                (key: 3, name: "end_y", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "RadialGradient",
+            slots: [
+                (key: 0, name: "cx", ty: Named("FiniteF64")),
+                (key: 1, name: "cy", ty: Named("FiniteF64")),
+                (key: 2, name: "radius", ty: Named("NonNegF64")),
+            ],
+        ),
+        (
+            name: "StrokeStyle",
+            slots: [
+                (key: 0, name: "width", ty: Named("NonNegF64")),
+                (key: 1, name: "cap", ty: Named("StrokeCap")),
+                (key: 2, name: "join", ty: Named("StrokeJoin")),
+                (key: 3, name: "miter_limit", ty: Named("FiniteF64")),
+            ],
+        ),
+
+        // Reactive base paint
+        (
+            name: "GradientStop",
+            slots: [
+                (key: 0, name: "offset", ty: Named("FiniteF64")),
+                (key: 1, name: "color", ty: Named("ColorVal")),
+            ],
+        ),
+        (
+            name: "Gradient",
+            slots: [
+                (key: 0, name: "gradient_kind", ty: Named("GradientKind")),
+                (key: 1, name: "stops", ty: ImmutableArray(Named("GradientStop"))),
+            ],
+        ),
+        (
+            name: "SolidFill",
+            slots: [
+                (key: 0, name: "color", ty: Named("ColorVal")),
+            ],
+        ),
+        (
+            name: "Border",
+            slots: [
+                (key: 0, name: "fill", ty: Named("FillPaint")),
+                (key: 1, name: "width", ty: Named("ValFiniteF64")),
+            ],
+        ),
+        (
+            name: "CornerRadii",
+            slots: [
+                (key: 0, name: "tl", ty: Named("ValFiniteF64")),
+                (key: 1, name: "tr", ty: Named("ValFiniteF64")),
+                (key: 2, name: "br", ty: Named("ValFiniteF64")),
+                (key: 3, name: "bl", ty: Named("ValFiniteF64")),
+            ],
+        ),
+        (
+            name: "DropShadow",
+            slots: [
+                (key: 0, name: "offset_x", ty: Named("ValFiniteF64")),
+                (key: 1, name: "offset_y", ty: Named("ValFiniteF64")),
+                (key: 2, name: "blur_px", ty: Named("ValFiniteF64")),
+                (key: 3, name: "color", ty: Named("ColorVal")),
+            ],
+        ),
+        (
+            name: "Paint",
+            slots: [
+                (key: 0, name: "background", ty: Option(Named("FillPaint"))),
+                (key: 1, name: "border", ty: Option(Named("Border"))),
+                (key: 2, name: "radii", ty: Named("CornerRadii")),
+                (key: 3, name: "shadow", ty: Option(Named("DropShadow"))),
+            ],
+        ),
+
+        // Strictly static override paint
+        (
+            name: "StaticGradientStop",
+            slots: [
+                (key: 0, name: "offset", ty: Named("FiniteF64")),
+                (key: 1, name: "color", ty: Named("ColorRef")),
+            ],
+        ),
+        (
+            name: "StaticGradient",
+            slots: [
+                (key: 0, name: "gradient_kind", ty: Named("GradientKind")),
+                (key: 1, name: "stops", ty: ImmutableArray(Named("StaticGradientStop"))),
+            ],
+        ),
+        (
+            name: "StaticSolidFill",
+            slots: [
+                (key: 0, name: "color", ty: Named("ColorRef")),
+            ],
+        ),
+        (
+            name: "StaticBorder",
+            slots: [
+                (key: 0, name: "fill", ty: Named("StaticFillPaint")),
+                (key: 1, name: "width", ty: Named("NonNegF64")),
+            ],
+        ),
+        (
+            name: "StaticCornerRadii",
+            slots: [
+                (key: 0, name: "tl", ty: Named("NonNegF64")),
+                (key: 1, name: "tr", ty: Named("NonNegF64")),
+                (key: 2, name: "br", ty: Named("NonNegF64")),
+                (key: 3, name: "bl", ty: Named("NonNegF64")),
+            ],
+        ),
+        (
+            name: "StaticDropShadow",
+            slots: [
+                (key: 0, name: "offset_x", ty: Named("FiniteF64")),
+                (key: 1, name: "offset_y", ty: Named("FiniteF64")),
+                (key: 2, name: "blur_px", ty: Named("NonNegF64")),
+                (key: 3, name: "color", ty: Named("ColorRef")),
+            ],
+        ),
+        (
+            name: "StyleOverride",
+            doc: Some("Strictly static paint/compositor/cursor overrides applied during local interaction states."),
+            slots: [
+                (key: 0, name: "background", ty: Option(Named("StaticFillPaint")), default: Some(Null)),
+                (key: 1, name: "border", ty: Option(Named("StaticBorder")), default: Some(Null)),
+                (key: 2, name: "radii", ty: Option(Named("StaticCornerRadii")), default: Some(Null)),
+                (key: 3, name: "shadow", ty: Option(Named("StaticDropShadow")), default: Some(Null)),
+                (key: 4, name: "opacity", ty: Option(Named("Opacity")), default: Some(Null)),
+                (key: 5, name: "text_color", ty: Option(Named("ColorRef")), default: Some(Null)),
+                (key: 6, name: "path_fill", ty: Option(Named("StaticFillPaint")), default: Some(Null)),
+                (key: 7, name: "path_stroke_paint", ty: Option(Named("StaticFillPaint")), default: Some(Null)),
+                (key: 8, name: "cursor", ty: Option(Named("CursorIcon")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "InteractionStyles",
+            doc: Some("Local renderer-owned visual state overrides (precedence: base < focus < hover < active < drag_over < disabled)."),
+            slots: [
+                (key: 0, name: "hover", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 1, name: "active", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 2, name: "focus", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 3, name: "disabled", ty: Option(Named("StyleOverride")), default: Some(Null)),
+                (key: 4, name: "drag_over", ty: Option(Named("StyleOverride")), default: Some(Null)),
+            ],
+        ),
+
+        // Typography
+        (
+            name: "FontAxis",
+            slots: [
+                (key: 0, name: "tag", ty: Named("FontTag")),
+                (key: 1, name: "value", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "FontFeature",
+            slots: [
+                (key: 0, name: "tag", ty: Named("FontTag")),
+                (key: 1, name: "value", ty: Named("Count")),
+                (key: 2, name: "start", ty: Named("Count")),
+                (key: 3, name: "end", ty: Option(Named("Count"))),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Interaction & Auxiliary Payloads
+        // ------------------------------------------------------------------
+        (
+            name: "KeyModifiers",
+            slots: [
+                (key: 0, name: "shift", ty: Bool),
+                (key: 1, name: "ctrl", ty: Bool),
+                (key: 2, name: "alt", ty: Bool),
+                (key: 3, name: "meta", ty: Bool),
+            ],
+        ),
+        (
+            name: "PointerHitTarget",
+            slots: [
+                (key: 0, name: "node", ty: String),
+                (key: 1, name: "items", ty: ImmutableArray(String)),
+                (key: 2, name: "x", ty: Named("FiniteF64")),
+                (key: 3, name: "y", ty: Named("FiniteF64")),
+                (key: 4, name: "local_x", ty: Named("FiniteF64")),
+                (key: 5, name: "local_y", ty: Named("FiniteF64")),
+                (key: 6, name: "width", ty: Named("FiniteF64")),
+                (key: 7, name: "height", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "PointerEventPayload",
+            doc: Some("Raw RecordPayload body for on_pointer command invocations (gamecult.thing3.pointer_event.v1)."),
+            slots: [
+                (key: 0, name: "phase", ty: Named("PointerPhase")),
+                (key: 1, name: "button", ty: Named("PointerButton")),
+                (key: 2, name: "x", ty: Named("FiniteF64")),
+                (key: 3, name: "y", ty: Named("FiniteF64")),
+                (key: 4, name: "local_x", ty: Named("FiniteF64")),
+                (key: 5, name: "local_y", ty: Named("FiniteF64")),
+                (key: 6, name: "width", ty: Named("FiniteF64")),
+                (key: 7, name: "height", ty: Named("FiniteF64")),
+                (key: 8, name: "modifiers", ty: Named("KeyModifiers")),
+                (key: 9, name: "surface_x", ty: Named("FiniteF64")),
+                (key: 10, name: "surface_y", ty: Named("FiniteF64")),
+                (key: 11, name: "over_surface", ty: Bool),
+                (key: 12, name: "target", ty: Option(Named("PointerHitTarget"))),
+            ],
+        ),
+        (
+            name: "WheelEventPayload",
+            doc: Some("Raw RecordPayload body for on_wheel command invocations (gamecult.thing3.wheel_event.v1)."),
+            slots: [
+                (key: 0, name: "x", ty: Named("FiniteF64")),
+                (key: 1, name: "y", ty: Named("FiniteF64")),
+                (key: 2, name: "local_x", ty: Named("FiniteF64")),
+                (key: 3, name: "local_y", ty: Named("FiniteF64")),
+                (key: 4, name: "width", ty: Named("FiniteF64")),
+                (key: 5, name: "height", ty: Named("FiniteF64")),
+                (key: 6, name: "delta_x", ty: Named("FiniteF64")),
+                (key: 7, name: "delta_y", ty: Named("FiniteF64")),
+                (key: 8, name: "unit", ty: Named("WheelUnit")),
+                (key: 9, name: "modifiers", ty: Named("KeyModifiers")),
+            ],
+        ),
+        (
+            name: "FunctionKey",
+            slots: [
+                (key: 0, name: "number", ty: Named("Count")),
+            ],
+        ),
+        (
+            name: "ShortcutDecl",
+            slots: [
+                (key: 0, name: "key", ty: Named("ShortcutKey")),
+                (key: 1, name: "modifiers", ty: Named("KeyModifiers")),
+                (key: 2, name: "command", ty: String),
+                (key: 3, name: "allow_repeat", ty: Bool),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Commands & Results
+        // ------------------------------------------------------------------
+        (
+            name: "CommandDecl",
+            slots: [
+                (key: 0, name: "id", ty: String),
+                (key: 1, name: "payload_schema", ty: String),
+                (key: 2, name: "captures", ty: ImmutableArray(String)),
+                (key: 3, name: "confirm", ty: Option(String)),
+            ],
+        ),
+        (
+            name: "CommandIdRef",
+            slots: [
+                (key: 0, name: "id", ty: String),
+            ],
+        ),
+        (
+            name: "RecordPayload",
+            slots: [
+                (key: 0, name: "schema", ty: String),
+                (key: 1, name: "bytes", ty: Bytes),
+            ],
+        ),
+        (
+            name: "TextValue",
+            slots: [(key: 0, name: "value", ty: String)],
+        ),
+        (
+            name: "NumberValue",
+            slots: [(key: 0, name: "value", ty: Named("FiniteF64"))],
+        ),
+        (
+            name: "BoolValue",
+            slots: [(key: 0, name: "value", ty: Bool)],
+        ),
+        (
+            name: "ChoiceValue",
+            slots: [(key: 0, name: "value", ty: String)],
+        ),
+        (
+            name: "CapturedInput",
+            slots: [
+                (key: 0, name: "node", ty: String),
+                (key: 1, name: "value", ty: Named("InputValue")),
+            ],
+        ),
+        (
+            name: "PendingOutcome",
+            slots: [(key: 0, name: "message", ty: String)],
+        ),
+        (
+            name: "CompletedOutcome",
+            slots: [
+                (key: 0, name: "source_version", ty: Option(Named("Version"))),
+                (key: 1, name: "clear_drafts", ty: Bool),
+                (key: 2, name: "effect", ty: Option(Named("Effect"))),
+            ],
+        ),
+        (
+            name: "DeniedOutcome",
+            slots: [
+                (key: 0, name: "reason", ty: String),
+                (key: 1, name: "node", ty: Option(String)),
+            ],
+        ),
+        (
+            name: "FailedOutcome",
+            slots: [(key: 0, name: "reason", ty: String)],
+        ),
+        (
+            name: "OpenSurfaceEffect",
+            slots: [(key: 0, name: "key", ty: String)],
+        ),
+        (
+            name: "OpenExternalEffect",
+            slots: [
+                (key: 0, name: "url", ty: String),
+                (key: 1, name: "resume", ty: Named("CommandRef")),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Assets & Widgets
+        // ------------------------------------------------------------------
+        (
+            name: "AssetEntry",
+            slots: [
+                (key: 0, name: "id", ty: String),
+                (key: 1, name: "media_type", ty: String),
+                (key: 2, name: "uri", ty: String),
+                (key: 3, name: "width", ty: Named("Count")),
+                (key: 4, name: "height", ty: Named("Count")),
+            ],
+        ),
+        (
+            name: "WidgetSpan",
+            doc: Some("Canonical (cols, rows) bento grid span (1..=6 x 1..=6)."),
+            slots: [
+                (key: 0, name: "cols", ty: Named("SpanDim")),
+                (key: 1, name: "rows", ty: Named("SpanDim")),
+            ],
+        ),
+        (
+            name: "WidgetDescriptor",
+            doc: Some("One card widget entry declared by a provider's WidgetManifest."),
+            slots: [
+                (key: 0, name: "id", ty: String),
+                (key: 1, name: "title", ty: String),
+                (key: 2, name: "surface_key", ty: String),
+                (key: 3, name: "span", ty: Named("WidgetSpan")),
+                (key: 4, name: "order", ty: I32),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Nodes & Compositions
+        // ------------------------------------------------------------------
+        (
+            name: "NodeCommon",
+            slots: [
+                (key: 0, name: "id", ty: String),
+                (key: 1, name: "visible", ty: Named("ValBool")),
+                (key: 2, name: "opacity", ty: Named("ValOpacity")),
+                (key: 3, name: "a11y_label", ty: Option(Named("ValString"))),
+                (key: 4, name: "tooltip", ty: Option(Named("ValString"))),
+                (key: 5, name: "hit_mode", ty: Named("HitMode")),
+                (key: 6, name: "cursor", ty: Named("CursorIcon")),
+                (key: 7, name: "states", ty: Option(Named("InteractionStyles")), default: Some(Null)),
+            ],
+        ),
+        (
+            name: "BoxNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "style", ty: Named("BoxStyle")),
+                (key: 2, name: "paint", ty: Named("Paint")),
+                (key: 3, name: "role", ty: Named("Role")),
+                (key: 4, name: "children", ty: ImmutableArray(Named("Node"))),
+                (key: 5, name: "on_pointer", ty: Option(Named("CommandRef"))),
+                (key: 6, name: "on_wheel", ty: Option(Named("CommandRef"))),
+            ],
+        ),
+        (
+            name: "TextNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "content", ty: Named("ValString")),
+                (key: 2, name: "style_token", ty: String),
+                (key: 3, name: "wrap", ty: Bool),
+                (key: 4, name: "max_lines", ty: Option(Named("Count"))),
+                (key: 5, name: "selectable", ty: Bool),
+                (key: 6, name: "axes", ty: ImmutableArray(Named("FontAxis"))),
+                (key: 7, name: "features", ty: ImmutableArray(Named("FontFeature"))),
+                (key: 8, name: "palette", ty: Option(Named("Count"))),
+            ],
+        ),
+        (
+            name: "PathMoveTo",
+            slots: [
+                (key: 0, name: "x", ty: Named("FiniteF64")),
+                (key: 1, name: "y", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "PathLineTo",
+            slots: [
+                (key: 0, name: "x", ty: Named("FiniteF64")),
+                (key: 1, name: "y", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "PathQuadTo",
+            slots: [
+                (key: 0, name: "cx", ty: Named("FiniteF64")),
+                (key: 1, name: "cy", ty: Named("FiniteF64")),
+                (key: 2, name: "x", ty: Named("FiniteF64")),
+                (key: 3, name: "y", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "PathCubicTo",
+            slots: [
+                (key: 0, name: "c1x", ty: Named("FiniteF64")),
+                (key: 1, name: "c1y", ty: Named("FiniteF64")),
+                (key: 2, name: "c2x", ty: Named("FiniteF64")),
+                (key: 3, name: "c2y", ty: Named("FiniteF64")),
+                (key: 4, name: "x", ty: Named("FiniteF64")),
+                (key: 5, name: "y", ty: Named("FiniteF64")),
+            ],
+        ),
+        (
+            name: "PathLine",
+            slots: [
+                (key: 0, name: "x0", ty: Named("FiniteF64")),
+                (key: 1, name: "y0", ty: Named("FiniteF64")),
+                (key: 2, name: "w0", ty: Named("NonNegF64")),
+                (key: 3, name: "x1", ty: Named("FiniteF64")),
+                (key: 4, name: "y1", ty: Named("FiniteF64")),
+                (key: 5, name: "w1", ty: Named("NonNegF64")),
+                (key: 6, name: "cap", ty: Named("StrokeCap")),
+            ],
+        ),
+        (
+            name: "PathRect",
+            slots: [
+                (key: 0, name: "x", ty: Named("FiniteF64")),
+                (key: 1, name: "y", ty: Named("FiniteF64")),
+                (key: 2, name: "w", ty: Named("NonNegF64")),
+                (key: 3, name: "h", ty: Named("NonNegF64")),
+                (key: 4, name: "stroke_width", ty: Option(Named("NonNegF64"))),
+            ],
+        ),
+        (
+            name: "PathCircle",
+            slots: [
+                (key: 0, name: "cx", ty: Named("FiniteF64")),
+                (key: 1, name: "cy", ty: Named("FiniteF64")),
+                (key: 2, name: "r", ty: Named("NonNegF64")),
+                (key: 3, name: "stroke_width", ty: Option(Named("NonNegF64"))),
+            ],
+        ),
+        (
+            name: "PathRoundedRect",
+            slots: [
+                (key: 0, name: "x", ty: Named("FiniteF64")),
+                (key: 1, name: "y", ty: Named("FiniteF64")),
+                (key: 2, name: "w", ty: Named("NonNegF64")),
+                (key: 3, name: "h", ty: Named("NonNegF64")),
+                (key: 4, name: "radii", ty: Named("CornerRadii")),
+                (key: 5, name: "stroke_width", ty: Option(Named("NonNegF64"))),
+            ],
+        ),
+        (
+            name: "PathArc",
+            doc: Some("Y-down clockwise-positive arc (0 = +X, +pi/2 = +Y down)."),
+            slots: [
+                (key: 0, name: "cx", ty: Named("FiniteF64")),
+                (key: 1, name: "cy", ty: Named("FiniteF64")),
+                (key: 2, name: "radius", ty: Named("NonNegF64")),
+                (key: 3, name: "start_rad", ty: Named("FiniteF64")),
+                (key: 4, name: "end_rad", ty: Named("ValFiniteF64")),
+                (key: 5, name: "stroke_width", ty: Option(Named("ValFiniteF64"))),
+            ],
+        ),
+        (
+            name: "PathNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "width", ty: Named("NonNegF64")),
+                (key: 2, name: "height", ty: Named("NonNegF64")),
+                (key: 3, name: "ops", ty: ImmutableArray(Named("PathOp"))),
+                (key: 4, name: "cache_key", ty: Option(I64Bits)),
+                (key: 5, name: "fill", ty: Option(Named("FillPaint"))),
+                (key: 6, name: "stroke", ty: Option(Named("StrokeStyle"))),
+                (key: 7, name: "stroke_paint", ty: Option(Named("FillPaint"))),
+                (key: 8, name: "shadow", ty: Option(Named("DropShadow"))),
+                (key: 9, name: "on_pointer", ty: Option(Named("CommandRef"))),
+                (key: 10, name: "on_wheel", ty: Option(Named("CommandRef"))),
+            ],
+        ),
+        (
+            name: "ImageNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "catalog", ty: String),
+                (key: 2, name: "asset", ty: String),
+                (key: 3, name: "fit", ty: Named("ImageFit")),
+                (key: 4, name: "alt", ty: Named("ValString")),
+            ],
+        ),
+        (
+            name: "ButtonNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "content", ty: ImmutableArray(Named("Node"))),
+                (key: 2, name: "on_activate", ty: Named("CommandRef")),
+                (key: 3, name: "enabled", ty: Named("ValBool")),
+                (key: 4, name: "active", ty: Option(Named("ValBool"))),
+            ],
+        ),
+        (
+            name: "ToggleNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "checked", ty: Named("ValBool")),
+                (key: 2, name: "on_change", ty: Named("CommandRef")),
+            ],
+        ),
+        (
+            name: "SliderNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "min", ty: Named("FiniteF64")),
+                (key: 2, name: "max", ty: Named("FiniteF64")),
+                (key: 3, name: "step", ty: Named("NonNegF64")),
+                (key: 4, name: "value", ty: Named("ValFiniteF64")),
+                (key: 5, name: "commit", ty: Named("CommandRef")),
+            ],
+        ),
+        (
+            name: "TextInputNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "multiline", ty: Bool),
+                (key: 2, name: "input_kind", ty: Named("InputKind")),
+                (key: 3, name: "placeholder", ty: Named("ValString")),
+                (key: 4, name: "initial", ty: Named("ValString")),
+                (key: 5, name: "submit", ty: Named("CommandRef")),
+            ],
+        ),
+        (
+            name: "SelectOption",
+            slots: [
+                (key: 0, name: "value", ty: String),
+                (key: 1, name: "label", ty: String),
+            ],
+        ),
+        (
+            name: "LiteralOptions",
+            slots: [
+                (key: 0, name: "options", ty: ImmutableArray(Named("SelectOption"))),
+            ],
+        ),
+        (
+            name: "BoundOptions",
+            slots: [
+                (key: 0, name: "collection", ty: Named("CollectionSource")),
+                (key: 1, name: "value_member", ty: Named("MemberPath")),
+                (key: 2, name: "label_member", ty: Named("MemberPath")),
+            ],
+        ),
+        (
+            name: "SelectNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "options", ty: Named("OptionList")),
+                (key: 2, name: "value", ty: Named("Bind")),
+                (key: 3, name: "on_change", ty: Named("CommandRef")),
+            ],
+        ),
+        (
+            name: "RepeatNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "collection", ty: Named("CollectionSource")),
+                (key: 2, name: "key_member", ty: Named("MemberPath")),
+                (key: 3, name: "template", ty: Named("Node")),
+            ],
+        ),
+        (
+            name: "AnchorNode",
+            slots: [
+                (key: 0, name: "node", ty: String),
+            ],
+        ),
+        (
+            name: "OverlayNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "anchor", ty: Named("Anchor")),
+                (key: 2, name: "modal", ty: Bool),
+                (key: 3, name: "dismiss", ty: Named("CommandRef")),
+                (key: 4, name: "children", ty: ImmutableArray(Named("Node"))),
+            ],
+        ),
+        (
+            name: "PlotNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "series", ty: Named("Bind")),
+                (key: 2, name: "mark", ty: Named("PlotMark")),
+                (key: 3, name: "x_min", ty: Option(Named("FiniteF64"))),
+                (key: 4, name: "x_max", ty: Option(Named("FiniteF64"))),
+                (key: 5, name: "y_min", ty: Option(Named("FiniteF64"))),
+                (key: 6, name: "y_max", ty: Option(Named("FiniteF64"))),
+                (key: 7, name: "width", ty: Option(Named("DimensionVal"))),
+                (key: 8, name: "height", ty: Option(Named("DimensionVal"))),
+                (key: 9, name: "on_pointer", ty: Option(Named("CommandRef"))),
+                (key: 10, name: "on_wheel", ty: Option(Named("CommandRef"))),
+            ],
+        ),
+        (
+            name: "EmbedNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "slot_kind", ty: String),
+                (key: 2, name: "slot_id", ty: String),
+                (key: 3, name: "width", ty: Named("NonNegF64")),
+                (key: 4, name: "height", ty: Named("NonNegF64")),
+            ],
+        ),
+        (
+            name: "CompositionRef",
+            slots: [
+                (key: 0, name: "publisher", ty: String),
+                (key: 1, name: "name", ty: Named("Segment")),
+                (key: 2, name: "version", ty: Named("Version")),
+            ],
+        ),
+        (
+            name: "UseNode",
+            slots: [
+                (key: 0, name: "common", ty: Named("NodeCommon")),
+                (key: 1, name: "composition", ty: Named("CompositionRef")),
+                (key: 2, name: "args", ty: ImmutableArray(Named("Arg"))),
+            ],
+        ),
+        (
+            name: "SlotNode",
+            slots: [
+                (key: 0, name: "param", ty: Named("ParamName")),
+            ],
+        ),
+        (
+            name: "Arg",
+            slots: [
+                (key: 0, name: "name", ty: String),
+                (key: 1, name: "value", ty: Named("ArgValue")),
+            ],
+        ),
+        (
+            name: "TextArg",
+            slots: [(key: 0, name: "value", ty: String)],
+        ),
+        (
+            name: "NumberArg",
+            slots: [(key: 0, name: "value", ty: Named("FiniteF64"))],
+        ),
+        (
+            name: "BoolArg",
+            slots: [(key: 0, name: "value", ty: Bool)],
+        ),
+        (
+            name: "CollectionArg",
+            slots: [(key: 0, name: "source", ty: Named("CollectionSource"))],
+        ),
+        (
+            name: "CommandArg",
+            slots: [(key: 0, name: "command", ty: Named("CommandRef"))],
+        ),
+        (
+            name: "SlotArg",
+            slots: [(key: 0, name: "nodes", ty: ImmutableArray(Named("Node")))],
+        ),
+        (
+            name: "ColorArg",
+            slots: [(key: 0, name: "value", ty: Named("ColorRef"))],
+        ),
+        (
+            name: "DimensionArg",
+            slots: [(key: 0, name: "value", ty: Named("DimensionVal"))],
+        ),
+        (
+            name: "OpacityArg",
+            slots: [(key: 0, name: "value", ty: Named("Opacity"))],
+        ),
+        (
+            name: "ParamDecl",
+            slots: [
+                (key: 0, name: "name", ty: String),
+                (key: 1, name: "kind", ty: Named("ParamKind")),
+            ],
+        ),
+    ],
+
+    unions: [
+        // ------------------------------------------------------------------
+        // Source & Binding
+        // ------------------------------------------------------------------
+        (
+            name: "MemberStep",
+            arms: [
+                (key: 0, variant_name: "Name", payload: Some(Ref("MemberName"))),
+                (key: 1, variant_name: "Index", payload: Some(Ref("MemberIndex"))),
+            ],
+        ),
+        (
+            name: "Format",
+            arms: [
+                (key: 0, variant_name: "Number", payload: Some(Ref("NumberFormat"))),
+                (key: 1, variant_name: "Duration"),
+                (key: 2, variant_name: "Timestamp"),
+                (key: 3, variant_name: "Affix", payload: Some(Ref("AffixFormat"))),
+            ],
+        ),
+        (
+            name: "StateSource",
+            arms: [
+                (key: 0, variant_name: "Record", payload: Some(Ref("StateRef"))),
+                (key: 1, variant_name: "Item"),
+            ],
+        ),
+        (
+            name: "CollectionSource",
+            arms: [
+                (key: 0, variant_name: "Records", payload: Some(Ref("RecordsSource"))),
+                (key: 1, variant_name: "Member", payload: Some(Ref("Bind"))),
+                (key: 2, variant_name: "Param", payload: Some(Ref("ParamName"))),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Layout & Paint
+        // ------------------------------------------------------------------
+        (
+            name: "DimensionVal",
+            arms: [
+                (
+                    key: 0,
+                    variant_name: "Px",
+                    payload: Some(InlineStruct(slots: [(key: 0, name: "value", ty: Named("ValFiniteF64"))])),
+                ),
+                (
+                    key: 1,
+                    variant_name: "Percent",
+                    payload: Some(InlineStruct(slots: [(key: 0, name: "value", ty: Named("ValFiniteF64"))])),
+                ),
+                (
+                    key: 2,
+                    variant_name: "Fr",
+                    payload: Some(InlineStruct(slots: [(key: 0, name: "value", ty: Named("ValFiniteF64"))])),
+                ),
+                (key: 3, variant_name: "Auto"),
+                (key: 4, variant_name: "Content"),
+            ],
+        ),
+        (
+            name: "Display",
+            arms: [
+                (key: 0, variant_name: "Flex"),
+                (key: 1, variant_name: "Grid"),
+                (key: 2, variant_name: "Block"),
+            ],
+        ),
+        (
+            name: "Direction",
+            arms: [
+                (key: 0, variant_name: "Row"),
+                (key: 1, variant_name: "Column"),
+                (key: 2, variant_name: "RowReverse"),
+                (key: 3, variant_name: "ColumnReverse"),
+            ],
+        ),
+        (
+            name: "FlexWrap",
+            arms: [
+                (key: 0, variant_name: "NoWrap"),
+                (key: 1, variant_name: "Wrap"),
+                (key: 2, variant_name: "WrapReverse"),
+            ],
+        ),
+        (
+            name: "Position",
+            arms: [
+                (key: 0, variant_name: "Relative"),
+                (key: 1, variant_name: "Absolute"),
+            ],
+        ),
+        (
+            name: "Overflow",
+            arms: [
+                (key: 0, variant_name: "Visible"),
+                (key: 1, variant_name: "Clip"),
+                (key: 2, variant_name: "Scroll"),
+            ],
+        ),
+        (
+            name: "ItemAlign",
+            arms: [
+                (key: 0, variant_name: "Auto"),
+                (key: 1, variant_name: "Start"),
+                (key: 2, variant_name: "End"),
+                (key: 3, variant_name: "Center"),
+                (key: 4, variant_name: "Stretch"),
+                (key: 5, variant_name: "Baseline"),
+            ],
+        ),
+        (
+            name: "ContentAlign",
+            arms: [
+                (key: 0, variant_name: "Auto"),
+                (key: 1, variant_name: "Start"),
+                (key: 2, variant_name: "End"),
+                (key: 3, variant_name: "Center"),
+                (key: 4, variant_name: "Stretch"),
+                (key: 5, variant_name: "SpaceBetween"),
+                (key: 6, variant_name: "SpaceAround"),
+                (key: 7, variant_name: "SpaceEvenly"),
+            ],
+        ),
+        (
+            name: "GridAutoFlow",
+            arms: [
+                (key: 0, variant_name: "Row"),
+                (key: 1, variant_name: "Column"),
+                (key: 2, variant_name: "RowDense"),
+                (key: 3, variant_name: "ColumnDense"),
+            ],
+        ),
+        (
+            name: "ColorRef",
+            arms: [
+                (key: 0, variant_name: "Token", payload: Some(Ref("ThemeToken"))),
+                (key: 1, variant_name: "Rgba", payload: Some(Ref("Rgba"))),
+            ],
+        ),
+        (
+            name: "ColorVal",
+            arms: [
+                (key: 0, variant_name: "Token", payload: Some(Ref("ThemeToken"))),
+                (key: 1, variant_name: "Rgba", payload: Some(Ref("Rgba"))),
+                (key: 2, variant_name: "Bind", payload: Some(Ref("Bind"))),
+                (key: 3, variant_name: "Param", payload: Some(Ref("ParamName"))),
+            ],
+        ),
+        (
+            name: "StrokeCap",
+            arms: [
+                (key: 0, variant_name: "Butt"),
+                (key: 1, variant_name: "Square"),
+                (key: 2, variant_name: "Round"),
+            ],
+        ),
+        (
+            name: "StrokeJoin",
+            arms: [
+                (key: 0, variant_name: "Miter"),
+                (key: 1, variant_name: "Round"),
+                (key: 2, variant_name: "Bevel"),
+            ],
+        ),
+        (
+            name: "GradientKind",
+            arms: [
+                (key: 0, variant_name: "Linear", payload: Some(Ref("LinearGradient"))),
+                (key: 1, variant_name: "Radial", payload: Some(Ref("RadialGradient"))),
+            ],
+        ),
+        (
+            name: "FillPaint",
+            arms: [
+                (key: 0, variant_name: "Solid", payload: Some(Ref("SolidFill"))),
+                (key: 1, variant_name: "Gradient", payload: Some(Ref("Gradient"))),
+            ],
+        ),
+        (
+            name: "StaticFillPaint",
+            arms: [
+                (key: 0, variant_name: "Solid", payload: Some(Ref("StaticSolidFill"))),
+                (key: 1, variant_name: "Gradient", payload: Some(Ref("StaticGradient"))),
+            ],
+        ),
+        (
+            name: "Role",
+            arms: [
+                (key: 0, variant_name: "Group"),
+                (key: 1, variant_name: "Region"),
+                (key: 2, variant_name: "List"),
+                (key: 3, variant_name: "ListItem"),
+                (key: 4, variant_name: "Heading"),
+                (key: 5, variant_name: "Dialog"),
+                (key: 6, variant_name: "Toolbar"),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Interaction
+        // ------------------------------------------------------------------
+        (
+            name: "CursorIcon",
+            doc: Some("Standard pointer cursor shapes propagated via HostHints."),
+            arms: [
+                (key: 0, variant_name: "Default"),
+                (key: 1, variant_name: "Pointer"),
+                (key: 2, variant_name: "Text"),
+                (key: 3, variant_name: "EwResize"),
+                (key: 4, variant_name: "NsResize"),
+                (key: 5, variant_name: "Grab"),
+                (key: 6, variant_name: "Grabbing"),
+                (key: 7, variant_name: "Move"),
+                (key: 8, variant_name: "NotAllowed"),
+                (key: 9, variant_name: "Crosshair"),
+                (key: 10, variant_name: "NeswResize"),
+                (key: 11, variant_name: "NwseResize"),
+            ],
+        ),
+        (
+            name: "HitMode",
+            arms: [
+                (key: 0, variant_name: "Auto"),
+                (key: 1, variant_name: "Ignore"),
+                (key: 2, variant_name: "DropTarget"),
+            ],
+        ),
+        (
+            name: "PointerPhase",
+            arms: [
+                (key: 0, variant_name: "Down"),
+                (key: 1, variant_name: "Move"),
+                (key: 2, variant_name: "Up"),
+                (key: 3, variant_name: "Cancel"),
+            ],
+        ),
+        (
+            name: "PointerButton",
+            arms: [
+                (key: 0, variant_name: "Primary"),
+                (key: 1, variant_name: "Secondary"),
+                (key: 2, variant_name: "Middle"),
+            ],
+        ),
+        (
+            name: "WheelUnit",
+            arms: [
+                (key: 0, variant_name: "Units"),
+                (key: 1, variant_name: "Lines"),
+            ],
+        ),
+        (
+            name: "ShortcutKey",
+            arms: [
+                (key: 0, variant_name: "Space"),
+                (key: 1, variant_name: "Enter"),
+                (key: 2, variant_name: "Escape"),
+                (key: 3, variant_name: "Left"),
+                (key: 4, variant_name: "Right"),
+                (key: 5, variant_name: "Up"),
+                (key: 6, variant_name: "Down"),
+                (key: 7, variant_name: "Home"),
+                (key: 8, variant_name: "End"),
+                (key: 9, variant_name: "PageUp"),
+                (key: 10, variant_name: "PageDown"),
+                (key: 11, variant_name: "Backspace"),
+                (key: 12, variant_name: "Delete"),
+                (key: 13, variant_name: "Insert"),
+                (key: 14, variant_name: "Tab"),
+                (key: 15, variant_name: "F", payload: Some(Ref("FunctionKey"))),
+                (
+                    key: 16,
+                    variant_name: "Char",
+                    payload: Some(InlineStruct(slots: [(key: 0, name: "ch", ty: Named("CharKey"))])),
+                ),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Commands & Results
+        // ------------------------------------------------------------------
+        (
+            name: "CommandRef",
+            arms: [
+                (key: 0, variant_name: "Id", payload: Some(Ref("CommandIdRef"))),
+                (key: 1, variant_name: "Param", payload: Some(Ref("ParamName"))),
+            ],
+        ),
+        (
+            name: "InputValue",
+            arms: [
+                (key: 0, variant_name: "Text", payload: Some(Ref("TextValue"))),
+                (key: 1, variant_name: "Number", payload: Some(Ref("NumberValue"))),
+                (key: 2, variant_name: "Bool", payload: Some(Ref("BoolValue"))),
+                (key: 3, variant_name: "Choice", payload: Some(Ref("ChoiceValue"))),
+            ],
+        ),
+        (
+            name: "Outcome",
+            arms: [
+                (key: 0, variant_name: "Pending", payload: Some(Ref("PendingOutcome"))),
+                (key: 1, variant_name: "Completed", payload: Some(Ref("CompletedOutcome"))),
+                (key: 2, variant_name: "Denied", payload: Some(Ref("DeniedOutcome"))),
+                (key: 3, variant_name: "Failed", payload: Some(Ref("FailedOutcome"))),
+            ],
+        ),
+        (
+            name: "Effect",
+            arms: [
+                (key: 0, variant_name: "OpenSurface", payload: Some(Ref("OpenSurfaceEffect"))),
+                (key: 1, variant_name: "OpenExternal", payload: Some(Ref("OpenExternalEffect"))),
+            ],
+        ),
+
+        // ------------------------------------------------------------------
+        // Nodes & Compositions
+        // ------------------------------------------------------------------
+        (
+            name: "PathOp",
+            arms: [
+                (key: 0, variant_name: "MoveTo", payload: Some(Ref("PathMoveTo"))),
+                (key: 1, variant_name: "LineTo", payload: Some(Ref("PathLineTo"))),
+                (key: 2, variant_name: "QuadTo", payload: Some(Ref("PathQuadTo"))),
+                (key: 3, variant_name: "CubicTo", payload: Some(Ref("PathCubicTo"))),
+                (key: 4, variant_name: "Close"),
+                (key: 5, variant_name: "Line", payload: Some(Ref("PathLine"))),
+                (key: 6, variant_name: "Rect", payload: Some(Ref("PathRect"))),
+                (key: 7, variant_name: "Circle", payload: Some(Ref("PathCircle"))),
+                (key: 8, variant_name: "RoundedRect", payload: Some(Ref("PathRoundedRect"))),
+                (key: 9, variant_name: "Arc", payload: Some(Ref("PathArc"))),
+            ],
+        ),
+        (
+            name: "ImageFit",
+            arms: [
+                (key: 0, variant_name: "Contain"),
+                (key: 1, variant_name: "Cover"),
+                (key: 2, variant_name: "Fill"),
+                (key: 3, variant_name: "Unscaled"),
+            ],
+        ),
+        (
+            name: "InputKind",
+            arms: [
+                (key: 0, variant_name: "Text"),
+                (key: 1, variant_name: "Number"),
+            ],
+        ),
+        (
+            name: "OptionList",
+            arms: [
+                (key: 0, variant_name: "Literal", payload: Some(Ref("LiteralOptions"))),
+                (key: 1, variant_name: "Bound", payload: Some(Ref("BoundOptions"))),
+            ],
+        ),
+        (
+            name: "Anchor",
+            arms: [
+                (key: 0, variant_name: "Viewport"),
+                (key: 1, variant_name: "Node", payload: Some(Ref("AnchorNode"))),
+            ],
+        ),
+        (
+            name: "PlotMark",
+            arms: [
+                (key: 0, variant_name: "Line"),
+                (key: 1, variant_name: "Bar"),
+                (key: 2, variant_name: "Area"),
+            ],
+        ),
+        (
+            name: "ArgValue",
+            arms: [
+                (key: 0, variant_name: "Text", payload: Some(Ref("TextArg"))),
+                (key: 1, variant_name: "Number", payload: Some(Ref("NumberArg"))),
+                (key: 2, variant_name: "Bool", payload: Some(Ref("BoolArg"))),
+                (key: 3, variant_name: "Bind", payload: Some(Ref("Bind"))),
+                (key: 4, variant_name: "Collection", payload: Some(Ref("CollectionArg"))),
+                (key: 5, variant_name: "Command", payload: Some(Ref("CommandArg"))),
+                (key: 6, variant_name: "Slot", payload: Some(Ref("SlotArg"))),
+                (key: 7, variant_name: "Color", payload: Some(Ref("ColorArg"))),
+                (key: 8, variant_name: "Dimension", payload: Some(Ref("DimensionArg"))),
+                (key: 9, variant_name: "Opacity", payload: Some(Ref("OpacityArg"))),
+            ],
+        ),
+        (
+            name: "ParamKind",
+            arms: [
+                (key: 0, variant_name: "Text"),
+                (key: 1, variant_name: "Number"),
+                (key: 2, variant_name: "Bool"),
+                (key: 3, variant_name: "Bind"),
+                (key: 4, variant_name: "Collection"),
+                (key: 5, variant_name: "Command"),
+                (key: 6, variant_name: "Slot"),
+                (key: 7, variant_name: "Color"),
+                (key: 8, variant_name: "Dimension"),
+                (key: 9, variant_name: "Opacity"),
+            ],
+        ),
+        (
+            name: "Node",
+            arms: [
+                (key: 0, variant_name: "Box", payload: Some(Ref("BoxNode"))),
+                (key: 1, variant_name: "Text", payload: Some(Ref("TextNode"))),
+                (key: 2, variant_name: "Image", payload: Some(Ref("ImageNode"))),
+                (key: 3, variant_name: "Button", payload: Some(Ref("ButtonNode"))),
+                (key: 4, variant_name: "Toggle", payload: Some(Ref("ToggleNode"))),
+                (key: 5, variant_name: "Slider", payload: Some(Ref("SliderNode"))),
+                (key: 6, variant_name: "TextInput", payload: Some(Ref("TextInputNode"))),
+                (key: 7, variant_name: "Select", payload: Some(Ref("SelectNode"))),
+                (key: 8, variant_name: "Repeat", payload: Some(Ref("RepeatNode"))),
+                (key: 9, variant_name: "Overlay", payload: Some(Ref("OverlayNode"))),
+                (key: 10, variant_name: "Plot", payload: Some(Ref("PlotNode"))),
+                (key: 11, variant_name: "Embed", payload: Some(Ref("EmbedNode"))),
+                (key: 12, variant_name: "Use", payload: Some(Ref("UseNode"))),
+                (key: 13, variant_name: "Slot", payload: Some(Ref("SlotNode"))),
+                (key: 14, variant_name: "Path", payload: Some(Ref("PathNode"))),
+            ],
+        ),
+    ],
+
+    documents: [
+        (
+            name: "SurfaceDocument",
+            type_id: "gamecult.thing3.surface",
+            schema: "gamecult.thing3.surface",
+            version: "gamecult.thing3.surface.v1",
+            doc: Some("A provider's UI surface: tree of nodes, declared commands, and keyboard shortcuts."),
+            slots: [
+                (key: 0, name: "provider_id", ty: String),
+                (key: 1, name: "label", ty: Named("Segment")),
+                (key: 2, name: "version", ty: Named("Version")),
+                (key: 3, name: "title", ty: String),
+                (key: 4, name: "root", ty: Named("Node")),
+                (key: 5, name: "commands", ty: ImmutableArray(Named("CommandDecl"))),
+                (key: 6, name: "shortcuts", ty: ImmutableArray(Named("ShortcutDecl"))),
+            ],
+        ),
+        (
+            name: "CompositionDocument",
+            type_id: "gamecult.thing3.composition",
+            schema: "gamecult.thing3.composition",
+            version: "gamecult.thing3.composition.v1",
+            doc: Some("A reusable UI subtree with typed parameters. Compositions never own commands."),
+            slots: [
+                (key: 0, name: "publisher", ty: String),
+                (key: 1, name: "name", ty: Named("Segment")),
+                (key: 2, name: "version", ty: Named("Version")),
+                (key: 3, name: "params", ty: ImmutableArray(Named("ParamDecl"))),
+                (key: 4, name: "body", ty: Named("Node")),
+            ],
+        ),
+        (
+            name: "CommandInvocation",
+            type_id: "gamecult.thing3.command_invocation",
+            schema: "gamecult.thing3.command_invocation",
+            version: "gamecult.thing3.command_invocation.v1",
+            doc: Some("A consumer's request that a provider run a declared command."),
+            slots: [
+                (key: 0, name: "invocation_id", ty: String),
+                (key: 1, name: "surface_key", ty: String),
+                (key: 2, name: "surface_version", ty: Named("Version")),
+                (key: 3, name: "command", ty: String),
+                (key: 4, name: "payload", ty: Named("RecordPayload")),
+                (key: 5, name: "captured", ty: ImmutableArray(Named("CapturedInput"))),
+                (key: 6, name: "client", ty: String),
+                (key: 7, name: "issued_at", ty: String),
+                (key: 8, name: "delegation", ty: Option(String)),
+                (key: 9, name: "source", ty: String),
+                (key: 10, name: "items", ty: ImmutableArray(String)),
+            ],
+        ),
+        (
+            name: "CommandResult",
+            type_id: "gamecult.thing3.command_result",
+            schema: "gamecult.thing3.command_result",
+            version: "gamecult.thing3.command_result.v1",
+            doc: Some("A provider's answer to one invocation. Built only via factory constructors."),
+            slots: [
+                (key: 0, name: "invocation_id", ty: String),
+                (key: 1, name: "seq", ty: Named("Seq")),
+                (key: 2, name: "outcome", ty: Named("Outcome")),
+            ],
+            constructor: FactoryOnly((
+                key_helper: Some("result_key"),
+                cs_keys_class: Some("ThingKeys"),
+                factories: [
+                    (
+                        name: "pending",
+                        cs_name: "Pending",
+                        doc: Some("Non-terminal progress result."),
+                        params: [
+                            (name: "invocation", ty: Ref("CommandInvocation"), copy_to: [(slot: 0, field: "invocation_id")]),
+                            (name: "seq", ty: Named("Seq")),
+                            (name: "message", ty: String),
+                        ],
+                        arm: (slot: 2, union: "Outcome", variant: "Pending", args: ["message"]),
+                    ),
+                    (
+                        name: "completed",
+                        cs_name: "Completed",
+                        doc: Some("Terminal success result."),
+                        params: [
+                            (name: "invocation", ty: Ref("CommandInvocation"), copy_to: [(slot: 0, field: "invocation_id")]),
+                            (name: "seq", ty: Named("Seq")),
+                            (name: "source_version", ty: Option(Named("Version"))),
+                            (name: "clear_drafts", ty: Bool),
+                            (name: "effect", ty: Option(Named("Effect"))),
+                        ],
+                        arm: (slot: 2, union: "Outcome", variant: "Completed", args: ["source_version", "clear_drafts", "effect"]),
+                    ),
+                    (
+                        name: "denied",
+                        cs_name: "Denied",
+                        doc: Some("Terminal validation or authorization denial."),
+                        params: [
+                            (name: "invocation", ty: Ref("CommandInvocation"), copy_to: [(slot: 0, field: "invocation_id")]),
+                            (name: "seq", ty: Named("Seq")),
+                            (name: "reason", ty: String),
+                            (name: "node", ty: Option(String)),
+                        ],
+                        arm: (slot: 2, union: "Outcome", variant: "Denied", args: ["reason", "node"]),
+                    ),
+                    (
+                        name: "failed",
+                        cs_name: "Failed",
+                        doc: Some("Terminal execution failure."),
+                        params: [
+                            (name: "invocation", ty: Ref("CommandInvocation"), copy_to: [(slot: 0, field: "invocation_id")]),
+                            (name: "seq", ty: Named("Seq")),
+                            (name: "reason", ty: String),
+                        ],
+                        arm: (slot: 2, union: "Outcome", variant: "Failed", args: ["reason"]),
+                    ),
+                ],
+            )),
+        ),
+        (
+            name: "AssetCatalog",
+            type_id: "gamecult.thing3.asset_catalog",
+            schema: "gamecult.thing3.asset_catalog",
+            version: "gamecult.thing3.asset_catalog.v1",
+            doc: Some("A provider's catalog of image assets referenced by ImageNode."),
+            slots: [
+                (key: 0, name: "provider_id", ty: String),
+                (key: 1, name: "catalog_id", ty: Named("Segment")),
+                (key: 2, name: "version", ty: Named("Version")),
+                (key: 3, name: "assets", ty: ImmutableArray(Named("AssetEntry"))),
+            ],
+        ),
+        (
+            name: "WidgetManifest",
+            type_id: "gamecult.thing3.widget_manifest.v1",
+            schema: "gamecult.thing3.widget_manifest.v1",
+            version: "gamecult.thing3.widget_manifest.v1",
+            doc: Some("Provider-declared widget catalog and modal allowlist published at thing:widgets."),
+            slots: [
+                (key: 0, name: "manifest_version", ty: Named("Count")),
+                (key: 1, name: "provider_id", ty: String),
+                (key: 2, name: "display_name", ty: String),
+                (key: 3, name: "widgets", ty: ImmutableArray(Named("WidgetDescriptor"))),
+                (key: 4, name: "allowed_modal_keys", ty: ImmutableArray(String)),
+            ],
+        ),
+    ],
+)
