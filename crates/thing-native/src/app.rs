@@ -192,10 +192,14 @@ fn merge_demo_followup(first: NativeFrame, updated: NativeFrame) -> NativeFrame 
 
 fn apply_cursor_left(
     widget_mode: bool,
+    mouse_buttons: &mut u32,
     widget_chrome: &mut WidgetChromeInteraction,
     host: &mut AnsuzHost,
     dirty: &mut bool,
 ) {
+    if host.pointer_capture().is_none() {
+        *mouse_buttons = 0;
+    }
     if widget_mode {
         let had_hover = widget_chrome.hovered.take().is_some();
         let had_press = widget_chrome.pressed.take().is_some();
@@ -1166,9 +1170,9 @@ impl ApplicationHandler<NativeEvent> for NativeApp {
                 self.modifiers = translate_modifiers(mods.state());
             }
             WindowEvent::CursorLeft { .. } => {
-                self.mouse_buttons = 0;
                 apply_cursor_left(
                     self.opts.widget,
+                    &mut self.mouse_buttons,
                     &mut self.widget_chrome,
                     &mut self.host,
                     &mut self.dirty,
@@ -2222,8 +2226,9 @@ mod tests {
         assert_eq!(out_down, MouseOutcome::None);
         assert_eq!(chrome.pressed, Some(WidgetControl::Close));
 
+        let mut mouse_buttons = 0u32;
         dirty = false;
-        apply_cursor_left(true, &mut chrome, &mut host, &mut dirty);
+        apply_cursor_left(true, &mut mouse_buttons, &mut chrome, &mut host, &mut dirty);
         assert!(dirty);
         assert_eq!(chrome.hovered, None);
         assert_eq!(chrome.pressed, None);
@@ -2855,5 +2860,65 @@ mod tests {
         assert_eq!(buttons, 4);
         update_mouse_buttons(&mut buttons, ElementState::Released, MouseButton::Middle);
         assert_eq!(buttons, 0);
+    }
+
+    #[test]
+    fn cursor_left_preserves_mouse_buttons_during_capture_and_clears_when_uncaptured() {
+        let mut host = mount_slider_and_button_host();
+        let viewport = (1280.0, 760.0);
+        let mods = thing_core::input::Modifiers::default();
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut cursor_logical = None;
+        let mut last_hints = HostHints::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+        let mut mouse_buttons = 1u32;
+
+        // Uncaptured: CursorLeft clears mouse_buttons.
+        apply_cursor_left(true, &mut mouse_buttons, &mut chrome, &mut host, &mut dirty);
+        assert_eq!(mouse_buttons, 0);
+
+        // Captured drag on slider: CursorLeft preserves mouse_buttons so continued drag keeps buttons=1.
+        update_mouse_buttons(&mut mouse_buttons, ElementState::Pressed, MouseButton::Left);
+        assert_eq!(mouse_buttons, 1);
+        let _ = apply_mouse_input(
+            (40.0, 10.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert!(host.pointer_capture().is_some());
+
+        dirty = false;
+        apply_cursor_left(true, &mut mouse_buttons, &mut chrome, &mut host, &mut dirty);
+        assert_eq!(mouse_buttons, 1, "active pointer capture must preserve mouse_buttons across CursorLeft");
+
+        apply_cursor_move(
+            (120.0, 20.0),
+            viewport,
+            true,
+            mouse_buttons,
+            mods,
+            &mut cursor_logical,
+            &mut chrome,
+            &mut last_hints,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events().last(),
+            Some(&InputEvent::PointerMove {
+                at: (120.0, 20.0),
+                buttons: 1,
+                modifiers: mods,
+            })
+        );
     }
 }

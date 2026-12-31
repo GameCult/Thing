@@ -2033,3 +2033,105 @@ fn simultaneous_path_fill_and_stroke_paint_emits_two_draws_and_single_shadow() {
     assert!((fill_inst.color[2] - 240.0 / 255.0).abs() < 1e-4 && fill_inst.color[0] < 0.2, "fill must be blue: {:?}", fill_inst.color);
     assert!((stroke_inst.color[0] - 240.0 / 255.0).abs() < 1e-4 && stroke_inst.color[2] < 0.2, "stroke must be red: {:?}", stroke_inst.color);
 }
+
+#[test]
+fn path_gradient_stroke_paint_packs_gradient_stops_cleanly() {
+    use thing_contract::{
+        ColorVal, Gradient, GradientKind, GradientStop, LinearGradient, PathLineTo, PathMoveTo,
+        PathOp as ContractPathOp, StrokeCap as ContractCap, StrokeJoin as ContractJoin,
+        StrokeStyle as ContractStrokeStyle, SurfaceDocument,
+    };
+    use thing_testkit::build::{fin, path_node};
+
+    let measure = HbGpuMeasure::new();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    let grad_stroke = thing_contract::FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(0.0),
+            start_y: fin(0.0),
+            end_x: fin(40.0),
+            end_y: fin(40.0),
+        }),
+        stops: vec![
+            GradientStop {
+                offset: fin(0.0),
+                color: ColorVal::Rgba(rgba_u8(255, 40, 40, 255)),
+            },
+            GradientStop {
+                offset: fin(1.0),
+                color: ColorVal::Rgba(rgba_u8(40, 220, 255, 255)),
+            },
+        ],
+    });
+
+    let p = path_node(
+        "grad-stroke",
+        40.0,
+        40.0,
+        vec![
+            ContractPathOp::MoveTo(PathMoveTo { x: fin(4.0), y: fin(4.0) }),
+            ContractPathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(4.0) }),
+            ContractPathOp::LineTo(PathLineTo { x: fin(36.0), y: fin(36.0) }),
+            ContractPathOp::Close,
+        ],
+        Some(0xDEAD_BEEF),
+        None,
+        Some(ContractStrokeStyle {
+            width: non_neg(4.0),
+            cap: ContractCap::Round,
+            join: ContractJoin::Round,
+            miter_limit: fin(4.0),
+        }),
+        Some(grad_stroke),
+        None,
+    );
+
+    let provider_id = "provider.gradstroke".to_string();
+    let doc = SurfaceDocument {
+        provider_id: provider_id.clone(),
+        label: seg("gs"),
+        version: ver(1),
+        title: "gs".into(),
+        root: boxed("root", vec![p]),
+        commands: vec![],
+        shortcuts: vec![],
+    };
+
+    let mut state = MemState::new();
+    state.put(&provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.gs"), Box::new(measure));
+    core.show(provider_id, doc.record_key());
+    let out = core.frame(
+        FrameInput {
+            now: Timestamp(0),
+            viewport: (320.0, 240.0),
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut state,
+            ids: &mut SeqIds::new(),
+        },
+    );
+    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+
+    let mut measure2 = HbGpuMeasure::new();
+    let compiled = compiler
+        .compile(&out.ir, &mut measure2, &mut enc, &mut atlas, 1, 0)
+        .expect("gradient stroke_paint compiles");
+    let draws: Vec<_> = compiled
+        .frame
+        .instances
+        .iter()
+        .filter(|i| (i.flags & GPU_INSTANCE_FLAG_SHADOW) == 0)
+        .collect();
+    assert_eq!(draws.len(), 1);
+    let stroke_inst = draws[0];
+    assert_eq!(stroke_inst.data_len, 2);
+    assert_ne!(stroke_inst.gradient, [0.0; 4], "gradient coords must be populated");
+    let stops = compiled.frame.stops(stroke_inst);
+    assert_eq!(stops.len(), 2, "gradient stroke_paint must pack 2 stops cleanly");
+}

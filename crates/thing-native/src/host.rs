@@ -2275,6 +2275,7 @@ impl AnsuzHost {
                 let next = (self.mosaic_scroll_y + step).clamp(0.0, self.last_max_scroll_y);
                 if (next - self.mosaic_scroll_y).abs() > f32::EPSILON {
                     self.mosaic_scroll_y = next;
+                    self.emit_cursor_left_to_hovered();
                     return true;
                 }
             }
@@ -2297,6 +2298,7 @@ impl AnsuzHost {
 
     pub fn on_window_focus(&mut self, focused: bool) -> bool {
         self.window_focused = focused;
+        let mut dirty = false;
         if !focused {
             self.modal_close_hovered = false;
             self.modal_close_pressed = false;
@@ -2304,16 +2306,20 @@ impl AnsuzHost {
             if let Some((cap, _)) = self.pointer_capture.take() {
                 if let Some(slot) = self.slot_mut(cap) {
                     slot.push_event(InputEvent::PointerCancel);
+                    dirty = true;
                 }
+            }
+            if self.emit_cursor_left_to_hovered() {
+                dirty = true;
             }
         }
         if let Some(owner) = self.ensure_focus_owner() {
             if let Some(slot) = self.slot_mut(owner) {
                 slot.push_event(InputEvent::Focus(focused));
-                return true;
+                dirty = true;
             }
         }
-        false
+        dirty
     }
 
     pub fn on_cursor_left(&mut self) -> bool {
@@ -2521,6 +2527,25 @@ impl AnsuzHost {
             }
         }
 
+        // Flush CursorLeft on stale/disconnected/hidden hovered_target BEFORE stepping cards.
+        if let Some(TileTarget::Card { conn_id, slot_id }) = self.hovered_target {
+            let visible_and_connected = placed.iter().any(|tile| match &tile.payload {
+                TileItem::Card { conn_id: cid, card_idx } => self
+                    .providers
+                    .iter()
+                    .find(|p| p.conn_id == *cid)
+                    .is_some_and(|conn| {
+                        conn.conn_id == conn_id
+                            && conn.is_connected()
+                            && conn.cards[*card_idx].slot_id == slot_id
+                    }),
+                TileItem::Placeholder { .. } => false,
+            });
+            if !visible_and_connected {
+                self.emit_cursor_left_to_hovered();
+            }
+        }
+
         if self.modal.is_none()
             && self
                 .focused_tile
@@ -2661,15 +2686,6 @@ impl AnsuzHost {
             }
         }
         self.last_layout = layout_entries;
-        if let Some(TileTarget::Card { conn_id, slot_id }) = self.hovered_target {
-            let visible_and_connected = self
-                .last_layout
-                .iter()
-                .any(|e| e.conn_id == conn_id && e.slot_id == Some(slot_id) && e.connected);
-            if !visible_and_connected {
-                self.emit_cursor_left_to_hovered();
-            }
-        }
 
         let mut modal_ime: Option<ImeRequest> = None;
         let mut modal_confirming: Option<NativeConfirming> = None;
@@ -5042,5 +5058,158 @@ mod tests {
         assert!(host.hovered_target.is_some());
         host.on_ws_event(1, NativeEventKind::WsDisconnected("lost".into()));
         assert!(host.hovered_target.is_none());
+    }
+
+    #[test]
+    fn cut4a_focus_loss_clears_separate_hovered_card_and_mosaic_scroll_clears_hover() {
+        use thing_contract::{
+            ColorRef, CursorIcon, FillPaint as ContractFill, InteractionStyles, Paint, SolidFill,
+            ColorVal, StaticFillPaint, StaticSolidFill, StyleOverride,
+        };
+
+        let hover_card = |provider: &str, label: &str| -> SurfaceDocument {
+            let mut common = build::common(&build::nid("hover-box"));
+            common.cursor = CursorIcon::Pointer;
+            common.states = Some(InteractionStyles {
+                hover: Some(StyleOverride {
+                    background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                        color: ColorRef::Rgba(build::rgba_u8(200, 50, 50, 255)),
+                    })),
+                    border: None,
+                    radii: None,
+                    shadow: None,
+                    opacity: None,
+                    text_color: None,
+                    path_fill: None,
+                    path_stroke_paint: None,
+                    cursor: None,
+                }),
+                active: None,
+                focus: None,
+                disabled: None,
+                drag_over: None,
+            });
+            SurfaceDocument {
+                provider_id: String::from(provider),
+                label: Segment::try_new(label).unwrap(),
+                version: Version::try_new(1).unwrap(),
+                title: label.into(),
+                commands: vec![],
+                root: Node::Box(BoxNode {
+                    common,
+                    style: thing_contract::BoxStyle {
+                        margin: build::edges(build::px(0.0)),
+                        size: build::size2(build::pct(100.0), build::pct(100.0)),
+                        ..build::style()
+                    },
+                    paint: Paint {
+                        background: Some(ContractFill::Solid(SolidFill {
+                            color: ColorVal::Rgba(build::rgba_u8(20, 20, 20, 255)),
+                        })),
+                        ..build::plain_paint()
+                    },
+                    role: Role::Region,
+                    children: vec![],
+                    on_pointer: None,
+                    on_wheel: None,
+                }),
+                shortcuts: vec![],
+            }
+        };
+
+        let has_hover_fill = |host: &AnsuzHost, conn_id: u64, card_idx: usize| -> bool {
+            let hover_rgb = build::rgba_u8(200, 50, 50, 255);
+            host.provider(conn_id).unwrap().cards[card_idx]
+                .last_ir
+                .ops
+                .iter()
+                .any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if c == &hover_rgb))
+        };
+
+        let viewport = (1280.0, 760.0);
+        let mods = Modifiers::default();
+        let mut host = two_provider_host();
+        let doc_a = hover_card("prov.a", "a");
+        let doc_b = hover_card("prov.b", "b");
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+
+        // Card A is focused (default first tile), Card B is hovered (unclicked).
+        assert_eq!(
+            host.focused_tile(),
+            Some(TileTarget::Card {
+                conn_id: 1,
+                slot_id: host.provider(1).unwrap().cards[0].slot_id,
+            })
+        );
+        let _ = host.on_pointer_move((rect_b.x + 15.0, rect_b.y + 15.0), viewport, 0, mods, false);
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(has_hover_fill(&host, 2, 0));
+
+        // 1. on_window_focus(false) clears Card B hover & emits CursorLeft to Card B.
+        assert!(host.on_window_focus(false));
+        assert!(host.hovered_target.is_none());
+        assert_eq!(host.provider(2).unwrap().cards[0].pending_events(), &[InputEvent::CursorLeft]);
+        host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(!has_hover_fill(&host, 2, 0));
+
+        // 2. Mosaic scroll clears hovered_target & emits CursorLeft.
+        host.on_window_focus(true);
+        let mut big_man = WidgetManifest::new("prov.a", "A");
+        for i in 0..8 {
+            let lbl = format!("t{i}");
+            let doc = hover_card("prov.a", &lbl);
+            let sk = admit_surface(&mut host, 1, &doc);
+            big_man = big_man.add_widget(&lbl, &lbl, &sk, WidgetSpan::s2x1(), i).unwrap();
+        }
+        admit_manifest(&mut host, 1, &big_man);
+        host.frame(130, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.max_scroll_y() > 50.0);
+
+        let rect_first = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let hover_pos = (rect_first.x + 15.0, rect_first.y + 15.0);
+        let _ = host.on_pointer_move(hover_pos, viewport, 0, mods, false);
+        host.frame(140, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.hovered_target.is_some());
+        assert!(has_hover_fill(&host, 1, 0));
+
+        assert!(host.on_wheel(hover_pos, viewport, |at| InputEvent::Wheel {
+            at,
+            delta: (0.0, 200.0),
+            unit: thing_core::input::WheelUnit::Units,
+            modifiers: mods,
+        }));
+        assert!(host.hovered_target.is_none());
+        assert_eq!(host.provider(1).unwrap().cards[0].pending_events(), &[InputEvent::CursorLeft]);
+
+        // 3. Stale hovered_target (disconnected conn with cards still retained in memory) flushes
+        //    BEFORE card step in frame_with_chrome so CursorLeft isn't stranded in pending_events.
+        let _ = host.on_pointer_move(hover_pos, viewport, 0, mods, false);
+        host.frame(150, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.hovered_target.is_some());
+        host.provider_mut(1).unwrap().conn_state = crate::host::ConnState::Reconnecting {
+            since: Instant::now(),
+            last_error: "dropped".into(),
+        };
+        host.frame(160, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.hovered_target.is_none());
+        assert!(host.provider(1).unwrap().cards[0].pending_events().is_empty());
+        assert!(!has_hover_fill(&host, 1, 0));
     }
 }

@@ -3451,4 +3451,85 @@ mod tests {
             assert_eq!(encode_cursor(shape), expected);
         }
     }
+
+    #[test]
+    fn path_gradient_stroke_paint_emits_gradient_op_path() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let grad_stroke = thing_contract::FillPaint::Gradient(Gradient {
+            gradient_kind: GradientKind::Linear(LinearGradient {
+                start_x: build::fin(0.0),
+                start_y: build::fin(0.0),
+                end_x: build::fin(40.0),
+                end_y: build::fin(40.0),
+            }),
+            stops: vec![
+                GradientStop {
+                    offset: build::fin(0.0),
+                    color: ColorVal::Rgba(build::rgba_u8(255, 20, 20, 255)),
+                },
+                GradientStop {
+                    offset: build::fin(1.0),
+                    color: ColorVal::Rgba(build::rgba_u8(20, 200, 255, 255)),
+                },
+            ],
+        });
+        let doc = SurfaceDocument {
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("gradstroke").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "GradStroke".into(),
+            commands: vec![],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![build::path_node(
+                    "gp",
+                    40.0,
+                    40.0,
+                    vec![
+                        ContractPathOp::MoveTo(PathMoveTo { x: build::fin(4.0), y: build::fin(4.0) }),
+                        ContractPathOp::LineTo(PathLineTo { x: build::fin(36.0), y: build::fin(36.0) }),
+                    ],
+                    None,
+                    None,
+                    Some(StrokeStyle {
+                        width: build::non_neg(4.0),
+                        cap: ContractCap::Round,
+                        join: ContractJoin::Round,
+                        miter_limit: build::fin(4.0),
+                    }),
+                    Some(grad_stroke),
+                    None,
+                )],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+        let idx = (0..frame.op_kinds.len())
+            .find(|&i| frame.op_kinds[i] == OP_PATH)
+            .expect("expected OP_PATH for gradient stroke");
+        let d = &frame.op_data[idx * 8..idx * 8 + 8];
+        assert_eq!(d[0], PAINT_GRADIENT, "stroke OP_PATH must use PAINT_GRADIENT");
+        assert_eq!(d[5], 0, "expanded stroke OP_PATH must emit has_stroke == 0");
+        assert_eq!(frame.stop_colors.len(), 2);
+        assert_eq!(frame.stop_offsets, vec![0.0, 1.0]);
+    }
 }
