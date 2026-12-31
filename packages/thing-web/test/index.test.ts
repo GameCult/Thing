@@ -645,3 +645,114 @@ test("mountThingWeb pointer capture tracks button/pointerId, handles synchronous
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }
 });
+
+test("mountThingWeb does not strand capturedPointer when setPointerCapture throws and clears capture on WS reconnect onReset", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevWS = globalThis.WebSocket;
+
+  class FakeRO {
+    observe(): void {}
+    disconnect(): void {}
+  }
+
+  FakeWs.instances = [];
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = FakeRO;
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const ops: Array<{ op: string; args: unknown[] }> = [];
+    const takeOps = (): Array<{ op: string; args: unknown[] }> => ops.splice(0, ops.length);
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => ops.push({ op: "reset_store", args: [] }),
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: (x, y, b, m) => ops.push({ op: "down", args: [x, y, b, m] }),
+      push_pointer_move: (x, y, m) => ops.push({ op: "move", args: [x, y, m] }),
+      push_pointer_up: (x, y, b, m) => ops.push({ op: "up", args: [x, y, b, m] }),
+      push_pointer_cancel: () => ops.push({ op: "cancel", args: [] }),
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+    FakeWs.instances[0].triggerOpen();
+    takeOps();
+
+    const ptrEv = (pointerId: number, button: number, clientX = 10, clientY = 20) => ({
+      pointerId,
+      button,
+      clientX,
+      clientY,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+
+    // 1. Throwing setPointerCapture on a synthetic pointerdown must NOT strand capturedPointer.
+    const origSetCapture = canvas.setPointerCapture.bind(canvas);
+    let throwNext = true;
+    canvas.setPointerCapture = (pointerId: number): void => {
+      if (throwNext) {
+        throwNext = false;
+        throw new Error("InvalidPointerId");
+      }
+      origSetCapture(pointerId);
+    };
+
+    canvas.dispatch("pointerdown", ptrEv(99, 0, 10, 20), false);
+    assert.deepEqual(canvas.setCaptureCalls, []);
+    assert.equal(canvas.hasPointerCapture(99), false);
+
+    // Subsequent real pointerdown (different pointerId/button, no intervening pointerup)
+    // must still acquire capture cleanly!
+    canvas.dispatch("pointerdown", ptrEv(7, 1, 25, 35), false);
+    assert.deepEqual(canvas.setCaptureCalls, [7]);
+    assert.equal(canvas.hasPointerCapture(7), true);
+    takeOps();
+
+    // 2. WS reconnect onReset while pointerId=7 is captured releases capture cleanly without
+    //    emitting a spurious push_pointer_cancel() and clears capturedPointer for future downs.
+    FakeWs.instances[0].triggerOpen();
+    assert.deepEqual(canvas.releaseCaptureCalls, [7]);
+    assert.equal(canvas.hasPointerCapture(7), false);
+    assert.deepEqual(
+      takeOps().map((o) => o.op),
+      ["reset_store"],
+      "onReset releasePointerCapture must not emit spurious cancel before reset_store",
+    );
+
+    // After onReset, a new pointerdown acquires capture cleanly.
+    canvas.dispatch("pointerdown", ptrEv(8, 0, 30, 40), false);
+    assert.deepEqual(canvas.setCaptureCalls, [7, 8]);
+    assert.equal(canvas.hasPointerCapture(8), true);
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});

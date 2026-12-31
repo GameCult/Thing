@@ -168,6 +168,17 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     ? new ThingWsClient({
         url: options.wsUrl,
         onReset: () => {
+          if (capturedPointer !== null) {
+            const prev = capturedPointer;
+            capturedPointer = null;
+            try {
+              if (canvas.hasPointerCapture(prev.pointerId)) {
+                canvas.releasePointerCapture(prev.pointerId);
+              }
+            } catch {
+              // Ignore synthetic or already-released pointer captures.
+            }
+          }
           ime.reset();
           host.reset_store();
           if (hasHostFocus) {
@@ -320,11 +331,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       canvas.focus({ preventScroll: true });
     }
     if (capturedPointer === null) {
-      capturedPointer = { pointerId: ev.pointerId, button: ev.button };
       try {
         canvas.setPointerCapture(ev.pointerId);
+        capturedPointer = { pointerId: ev.pointerId, button: ev.button };
       } catch {
-        // Ignore synthetic events without active pointer ids.
+        capturedPointer = null;
       }
     }
     const [x, y] = localPoint(ev);

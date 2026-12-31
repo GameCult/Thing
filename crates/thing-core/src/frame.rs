@@ -161,6 +161,11 @@ impl Core {
         self.input.has_active_press()
     }
 
+    /// The button of the currently active pointer press in `Core`, if any.
+    pub fn active_press_button(&self) -> Option<PointerButton> {
+        self.input.active_button()
+    }
+
     /// Whether an interactive `on_pointer` press (`Press::Pointer`) is currently active.
     pub fn has_active_pointer_press(&self) -> bool {
         self.input.has_active_pointer_press()
@@ -170,10 +175,28 @@ impl Core {
     /// (not a semantic `Control`, `Scrim`, `SessionOverlay`, blocked by `confirming`, or ignored
     /// while another button press is active).
     pub fn would_start_pointer_press(&self, at: (f32, f32), button: PointerButton) -> bool {
+        self.would_start_pointer_press_inner(at, button, false)
+    }
+
+    /// Same as [`would_start_pointer_press`](Self::would_start_pointer_press), ignoring any
+    /// pre-frame active button press on `Core` (for hosts that have already queued a matching
+    /// release/cancel/blur earlier in the same frame).
+    pub fn would_start_pointer_press_fresh(&self, at: (f32, f32), button: PointerButton) -> bool {
+        self.would_start_pointer_press_inner(at, button, true)
+    }
+
+    fn would_start_pointer_press_inner(
+        &self,
+        at: (f32, f32),
+        button: PointerButton,
+        ignore_active_press: bool,
+    ) -> bool {
         if !self.last_drawn {
             return false;
         }
-        if self.input.active_button().is_some_and(|active| active != button) {
+        if !ignore_active_press
+            && self.input.active_button().is_some_and(|active| active != button)
+        {
             return false;
         }
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {

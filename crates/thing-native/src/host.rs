@@ -305,7 +305,8 @@ pub struct CardSlot {
     pub port_state: CardPortState,
     pending: Vec<InputEvent>,
     captured_button: Option<PointerButton>,
-    pending_pointer_handler_press: Option<PointerButton>,
+    pointer_handler_press: Option<PointerButton>,
+    core_press_ended: bool,
     drawn_once: bool,
     needs_focus_sync: bool,
     window_focused: bool,
@@ -351,7 +352,8 @@ impl CardSlot {
             port_state: CardPortState::default(),
             pending: Vec::new(),
             captured_button: None,
-            pending_pointer_handler_press: None,
+            pointer_handler_press: None,
+            core_press_ended: false,
             drawn_once: false,
             needs_focus_sync: !window_focused,
             window_focused,
@@ -367,29 +369,32 @@ impl CardSlot {
                 self.needs_focus_sync = !self.drawn_once;
                 if !*focused {
                     self.captured_button = None;
-                    self.pending_pointer_handler_press = None;
+                    self.pointer_handler_press = None;
+                    self.core_press_ended = true;
                 }
             }
             InputEvent::PointerDown { at, button, .. } => {
                 if self.captured_button.is_none() || self.captured_button == Some(*button) {
                     self.captured_button = Some(*button);
-                    self.pending_pointer_handler_press = self
-                        .core
-                        .would_start_pointer_press(*at, *button)
-                        .then_some(*button);
+                    let would_start = if self.core_press_ended {
+                        self.core.would_start_pointer_press_fresh(*at, *button)
+                    } else {
+                        self.core.would_start_pointer_press(*at, *button)
+                    };
+                    self.pointer_handler_press = would_start.then_some(*button);
                 }
             }
             InputEvent::PointerUp { button, .. } => {
                 if self.captured_button == Some(*button) {
                     self.captured_button = None;
-                }
-                if self.pending_pointer_handler_press == Some(*button) {
-                    self.pending_pointer_handler_press = None;
+                    self.pointer_handler_press = None;
+                    self.core_press_ended = true;
                 }
             }
             InputEvent::PointerCancel => {
                 self.captured_button = None;
-                self.pending_pointer_handler_press = None;
+                self.pointer_handler_press = None;
+                self.core_press_ended = true;
             }
             _ => {}
         }
@@ -404,10 +409,13 @@ impl CardSlot {
 
     fn clear_pending(&mut self) {
         self.pending.clear();
-        self.pending_pointer_handler_press = None;
-        if !self.core.has_active_press() {
-            self.captured_button = None;
-        }
+        self.core_press_ended = false;
+        self.captured_button = self.core.active_press_button();
+        self.pointer_handler_press = if self.core.has_active_pointer_press() {
+            self.captured_button
+        } else {
+            None
+        };
     }
 
     #[cfg(test)]
@@ -420,7 +428,7 @@ impl CardSlot {
     }
 
     pub fn is_pointer_handler_press(&self) -> bool {
-        self.core.has_active_pointer_press() || self.pending_pointer_handler_press.is_some()
+        self.pointer_handler_press.is_some()
     }
 
     fn frame(
@@ -453,10 +461,13 @@ impl CardSlot {
                 ids,
             },
         );
-        self.pending_pointer_handler_press = None;
-        if !self.core.has_active_press() {
-            self.captured_button = None;
-        }
+        self.core_press_ended = false;
+        self.captured_button = self.core.active_press_button();
+        self.pointer_handler_press = if self.core.has_active_pointer_press() {
+            self.captured_button
+        } else {
+            None
+        };
         if had_drawn {
             self.needs_focus_sync = false;
         }
@@ -1275,6 +1286,9 @@ impl AnsuzHost {
         self.mosaic_scroll_y = 0.0;
         self.last_max_scroll_y = 0.0;
         self.last_layout.clear();
+        self.modal_close_hovered = false;
+        self.modal_close_pressed = false;
+        self.scrim_pressed = false;
         let _ = self.next_conn_id;
     }
 
@@ -2003,17 +2017,23 @@ impl AnsuzHost {
         over_overlay: bool,
     ) -> bool {
         self.last_viewport = viewport;
-        if button == PointerButton::Primary && self.modal_close_pressed {
-            self.modal_close_pressed = false;
-            if self.modal.is_some()
-                && !over_overlay
-                && rect_contains(modal_close_button_rect(modal_rect(viewport.0, viewport.1)), pos)
-            {
-                self.close_modal();
+        if self.modal_close_pressed || self.scrim_pressed {
+            if button != PointerButton::Primary {
+                return false;
             }
-            return true;
-        }
-        if button == PointerButton::Primary && self.scrim_pressed {
+            if self.modal_close_pressed {
+                self.modal_close_pressed = false;
+                if self.modal.is_some()
+                    && !over_overlay
+                    && rect_contains(
+                        modal_close_button_rect(modal_rect(viewport.0, viewport.1)),
+                        pos,
+                    )
+                {
+                    self.close_modal();
+                }
+                return true;
+            }
             self.scrim_pressed = false;
             if self.modal.is_some()
                 && !over_overlay
@@ -4529,5 +4549,262 @@ mod tests {
         assert_eq!(payloads.len(), 1, "expected exactly one Cancel invocation");
         assert_eq!(payloads[0].phase(), PointerPhase::Cancel);
         assert_eq!(payloads[0].button(), WireBtn::Middle);
+    }
+
+    fn pointer_canvas_with_button_surface(provider: &str, label: &str) -> SurfaceDocument {
+        SurfaceDocument {
+            provider_id: ProviderId::new(provider),
+            label: Segment::new(label).unwrap(),
+            version: Version::new(1).unwrap(),
+            title: label.into(),
+            commands: vec![
+                CommandDecl {
+                    id: CommandId::new("ptr"),
+                    payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("btn_cmd"),
+                    payload_schema: SchemaId::new("gamecult.thing.empty.v1"),
+                    captures: vec![],
+                    confirm: None,
+                },
+            ],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("canvas"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: thing_contract::BoxStyle {
+                    margin: thing_contract::Edges {
+                        top: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                        right: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                        bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
+                            value: 0.0,
+                        }),
+                        left: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                    },
+                    size: thing_contract::Size2 {
+                        width: thing_contract::Dimension::Percent(thing_contract::Scalar {
+                            value: 100.0,
+                        }),
+                        height: thing_contract::Dimension::Percent(thing_contract::Scalar {
+                            value: 100.0,
+                        }),
+                    },
+                    ..build::style()
+                },
+                paint: Paint::default(),
+                role: Role::Region,
+                children: vec![Node::Button(ButtonNode {
+                    common: NodeCommon {
+                        id: NodeId::new("inner_btn"),
+                        visible: build::lit_bool(true),
+                        a11y_label: None,
+                    },
+                    content: vec![build::text("btn_lbl", "Click")],
+                    on_activate: build::command("btn_cmd"),
+                    enabled: build::lit_bool(true),
+                    active: None,
+                })],
+                on_pointer: Some(build::command("ptr")),
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        }
+    }
+
+    #[test]
+    fn cut4_fix_same_frame_pointer_up_then_button_down_up_over_overlay_substitutes_off_surface() {
+        let viewport = (1280.0, 760.0);
+        let mods = Modifiers::default();
+
+        for initial_btn in [PointerButton::Primary, PointerButton::Middle] {
+            let mut host = two_provider_host();
+            let doc = pointer_canvas_with_button_surface("prov.a", "mixed");
+            let sk = admit_surface(&mut host, 1, &doc);
+            admit_manifest(
+                &mut host,
+                1,
+                &WidgetManifest::new("prov.a", "A")
+                    .add_widget("a", "A", &sk, WidgetSpan::S2X1, 0)
+                    .unwrap(),
+            );
+            host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+            let rect = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+
+            // Inside the Box.on_pointer, well outside the top-left Button.
+            let canvas_pos = (rect.x + rect.w - 20.0, rect.y + rect.h - 20.0);
+            // Inside the Button at the top-left of the tile.
+            let btn_pos = (rect.x + 12.0, rect.y + 12.0);
+            // Sanity check: canvas_pos starts a pointer press; btn_pos hits the Button (not pointer press).
+            assert!(
+                host.provider(1).unwrap().cards[0]
+                    .core
+                    .would_start_pointer_press((canvas_pos.0 - rect.x, canvas_pos.1 - rect.y), initial_btn)
+            );
+            assert!(
+                !host.provider(1).unwrap().cards[0]
+                    .core
+                    .would_start_pointer_press((btn_pos.0 - rect.x, btn_pos.1 - rect.y), PointerButton::Primary)
+            );
+
+            // Frame 1: press initial_btn on Box.on_pointer and commit into Core.
+            assert!(host.on_pointer_down(canvas_pos, viewport, initial_btn, mods));
+            let f1 = host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+            assert_eq!(decode_pointer_payloads(&f1).len(), 1);
+            assert!(host.provider(1).unwrap().cards[0].core.has_active_pointer_press());
+            assert!(host.provider(1).unwrap().cards[0].is_pointer_handler_press());
+
+            // Frame 2 (same frame): release initial_btn, press Primary on inner Button,
+            // then release Primary over overlay (`over_overlay = true`) at btn_pos!
+            assert!(host.on_pointer_up(canvas_pos, viewport, initial_btn, mods, false));
+            assert!(!host.provider(1).unwrap().cards[0].is_pointer_handler_press());
+
+            assert!(host.on_pointer_down(btn_pos, viewport, PointerButton::Primary, mods));
+            assert!(!host.provider(1).unwrap().cards[0].is_pointer_handler_press());
+
+            assert!(host.on_pointer_up(btn_pos, viewport, PointerButton::Primary, mods, true));
+            let pending = host.provider(1).unwrap().cards[0].pending_events();
+            assert_eq!(
+                pending.last(),
+                Some(&InputEvent::PointerUp {
+                    at: (-1.0, -1.0),
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                }),
+                "Button release over overlay after same-frame {initial_btn:?} release MUST substitute (-1, -1)"
+            );
+
+            let f2 = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+            // Only the initial_btn PointerUp invocation should fire; btn_cmd MUST NOT activate!
+            let emitted_cmds: Vec<String> = f2
+                .outbound_frames
+                .iter()
+                .filter_map(|(_, bytes)| match ws::decode(bytes).ok()? {
+                    ws::Frame::CommandInvocation { payload, .. } => {
+                        Some(wire::decode_invocation(&payload).ok()?.command.as_str().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                emitted_cmds,
+                vec!["ptr".to_owned()],
+                "Button MUST NOT activate when released over overlay after same-frame {initial_btn:?} Up"
+            );
+        }
+    }
+
+    #[test]
+    fn cut4_fix_same_frame_up_btn_a_then_down_btn_b_on_pointer_up_over_overlay_preserves_coords() {
+        use thing_contract::{PointerButton as WireBtn, PointerPhase};
+
+        let viewport = (1280.0, 760.0);
+        let mods = Modifiers::default();
+        let mut host = two_provider_host();
+        let doc = pointer_canvas_with_button_surface("prov.a", "mixed");
+        let sk = admit_surface(&mut host, 1, &doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &sk, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        let rect = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+
+        let canvas_pos = (rect.x + rect.w - 20.0, rect.y + rect.h - 20.0);
+        let overlay_pos = (rect.x + 60.0, rect.y + 45.0);
+        let overlay_local = (overlay_pos.0 - rect.x, overlay_pos.1 - rect.y);
+
+        // Frame 1: Middle Down on Box.on_pointer -> frame() so Core holds active_button == Middle.
+        assert!(host.on_pointer_down(canvas_pos, viewport, PointerButton::Middle, mods));
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.provider(1).unwrap().cards[0].core.has_active_pointer_press());
+
+        // Frame 2 (same frame): Up(Middle) -> Down(Primary on Box.on_pointer) -> Up(Primary over overlay).
+        // Because core_press_ended is true, Down(Primary) queries fresh hit ignoring pre-frame Middle!
+        assert!(host.on_pointer_up(canvas_pos, viewport, PointerButton::Middle, mods, false));
+        assert!(host.on_pointer_down(canvas_pos, viewport, PointerButton::Primary, mods));
+        assert!(
+            host.provider(1).unwrap().cards[0].is_pointer_handler_press(),
+            "same-frame Primary Down on on_pointer after Middle Up must mark pointer_handler_press"
+        );
+        assert!(host.on_pointer_up(overlay_pos, viewport, PointerButton::Primary, mods, true));
+
+        let pending = host.provider(1).unwrap().cards[0].pending_events();
+        assert_eq!(
+            pending.last(),
+            Some(&InputEvent::PointerUp {
+                at: overlay_local,
+                button: PointerButton::Primary,
+                modifiers: mods,
+            }),
+            "Primary on_pointer release over overlay must preserve real coords (not (-1, -1))"
+        );
+
+        let f2 = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        let payloads = decode_pointer_payloads(&f2);
+        assert_eq!(payloads.len(), 3);
+        assert_eq!(payloads[0].phase(), PointerPhase::Up);
+        assert_eq!(payloads[0].button(), WireBtn::Middle);
+        assert_eq!(payloads[1].phase(), PointerPhase::Down);
+        assert_eq!(payloads[1].button(), WireBtn::Primary);
+        assert_eq!(payloads[2].phase(), PointerPhase::Up);
+        assert_eq!(payloads[2].button(), WireBtn::Primary);
+        assert!((payloads[2].local_x() - overlay_local.0 as f64).abs() < 0.01);
+        assert!((payloads[2].local_y() - overlay_local.1 as f64).abs() < 0.01);
+    }
+
+    #[test]
+    fn cut4_fix_modal_close_scrim_ignores_non_primary_up_and_reset_demo_clears_flags() {
+        let viewport = (1280.0, 760.0);
+        let mods = Modifiers::default();
+        let mut host = two_provider_host();
+        let card_doc = button_surface("prov.a", "a0", "A0", None, None);
+        let modal_doc = interactive_surface("prov.a", "modal", true, false);
+        let sk_a = admit_surface(&mut host, 1, &card_doc);
+        let mk_a = admit_surface(&mut host, 1, &modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a0", "A0", &sk_a, WidgetSpan::S2X1, 0)
+                .unwrap()
+                .allow_modal(&mk_a)
+                .unwrap(),
+        );
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        host.open_modal_surface(1, &mk_a).unwrap();
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+
+        let m_rect = modal_rect(viewport.0, viewport.1);
+        let close_rect = modal_close_button_rect(m_rect);
+        let close_center = (
+            close_rect.x + close_rect.w * 0.5,
+            close_rect.y + close_rect.h * 0.5,
+        );
+        let modal_inside = (m_rect.x + 20.0, m_rect.y + 40.0);
+
+        // Press Primary on modal close button -> Middle/Secondary Up inside modal MUST be ignored!
+        assert!(host.on_pointer_down(close_center, viewport, PointerButton::Primary, mods));
+        assert!(host.modal_close_pressed);
+        assert!(!host.on_pointer_up(modal_inside, viewport, PointerButton::Middle, mods, false));
+        assert!(!host.on_pointer_up(modal_inside, viewport, PointerButton::Secondary, mods, false));
+        assert!(host.modal_close_pressed);
+        assert!(host.modal().unwrap().card.pending_events().is_empty());
+
+        // Reset via reset_demo clears modal_close_pressed, scrim_pressed, and modal_close_hovered.
+        host.modal_close_hovered = true;
+        host.scrim_pressed = true;
+        host.reset_demo();
+        assert!(!host.modal_close_hovered);
+        assert!(!host.modal_close_pressed);
+        assert!(!host.scrim_pressed);
+        assert_eq!(host.captured_button(), None);
     }
 }

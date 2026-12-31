@@ -277,35 +277,46 @@ fn apply_mouse_input(
     host: &mut AnsuzHost,
     dirty: &mut bool,
 ) -> MouseOutcome {
+    let captured_button = host.captured_button();
     let releasing_captured = state == ElementState::Released
-        && translate_mouse_button(button).is_some_and(|b| host.captured_button() == Some(b));
+        && translate_mouse_button(button).is_some_and(|b| captured_button == Some(b));
+    let capture_active_non_release = captured_button.is_some() && !releasing_captured;
 
     if widget_mode {
-        if state == ElementState::Pressed
+        if !capture_active_non_release
+            && state == ElementState::Pressed
             && button == MouseButton::Left
             && let Some(dir) = widget_resize_direction(pos, viewport)
         {
             return MouseOutcome::DragResize(dir);
         }
-        let (intercepted, action) = widget_chrome.on_mouse_input(
-            pos,
-            viewport,
-            state,
-            button,
-            always_on_top,
-            releasing_captured,
-        );
-        if intercepted {
-            if let Some(action) = action {
-                if action != WidgetControlAction::Exit {
-                    *dirty = true;
+        if !(capture_active_non_release && state == ElementState::Pressed) {
+            let (intercepted, action) = widget_chrome.on_mouse_input(
+                pos,
+                viewport,
+                state,
+                button,
+                always_on_top,
+                releasing_captured,
+            );
+            if intercepted {
+                if let Some(action) = action {
+                    if action != WidgetControlAction::Exit {
+                        *dirty = true;
+                    }
+                    return MouseOutcome::WidgetAction(action);
                 }
-                return MouseOutcome::WidgetAction(action);
+                *dirty = true;
+                return MouseOutcome::None;
             }
-            *dirty = true;
+        } else if widget_chrome_hit_test(pos, viewport).is_some() {
             return MouseOutcome::None;
         }
-        if state == ElementState::Pressed && button == MouseButton::Left && !host.has_modal() {
+        if !capture_active_non_release
+            && state == ElementState::Pressed
+            && button == MouseButton::Left
+            && !host.has_modal()
+        {
             let hints = host.host_hints(Some(pos));
             let drag_top = if host.show_host_header() {
                 HOST_HEADER_BOTTOM
@@ -2713,5 +2724,78 @@ mod tests {
                 modifiers: mods,
             }]
         );
+
+        // Mid-drag Left Pressed over resize border, widget chrome button, and drag strip MUST NOT
+        // trigger DragResize, widget_chrome.pressed, or DragWindow while capture is active!
+        host.frame(130, viewport.0, viewport.1, 1.0).unwrap();
+        let _ = apply_mouse_input(
+            (120.0, 120.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Middle,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        host.frame(140, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+
+        let resize_pos = (1.0, 1.0);
+        assert!(widget_resize_direction(resize_pos, viewport).is_some());
+        assert_eq!(
+            apply_mouse_input(
+                resize_pos,
+                viewport,
+                ElementState::Pressed,
+                MouseButton::Left,
+                true,
+                false,
+                mods,
+                &mut always_on_top,
+                &mut chrome,
+                &mut host,
+                &mut dirty,
+            ),
+            MouseOutcome::None
+        );
+        assert_eq!(
+            apply_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Pressed,
+                MouseButton::Left,
+                true,
+                false,
+                mods,
+                &mut always_on_top,
+                &mut chrome,
+                &mut host,
+                &mut dirty,
+            ),
+            MouseOutcome::None
+        );
+        assert_eq!(chrome.pressed, None, "widget chrome MUST NOT arm pressed mid-drag");
+        assert_eq!(
+            apply_mouse_input(
+                (400.0, 12.0),
+                viewport,
+                ElementState::Pressed,
+                MouseButton::Left,
+                true,
+                false,
+                mods,
+                &mut always_on_top,
+                &mut chrome,
+                &mut host,
+                &mut dirty,
+            ),
+            MouseOutcome::None
+        );
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
     }
 }
