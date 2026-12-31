@@ -84,6 +84,7 @@ return n;
  */
 export type Seq = number;
 export function assertSeq(value: number): Seq {
+  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("Seq: expected an integer");
   if (!(value >= 1)) throw new Error("Seq: below minimum 1");
   return value;
 }
@@ -104,6 +105,7 @@ export const seqCodec: Codec<Seq> = {
  */
 export type Version = number | bigint;
 export function assertVersion(value: number | bigint): Version {
+  if (typeof value !== "bigint" && (typeof value !== "number" || !Number.isInteger(value))) throw new Error("Version: expected an integer");
   const v = typeof value === "bigint" ? value : BigInt(value);
   if (v < 0n) throw new Error("Version: must be non-negative");
   return value;
@@ -125,6 +127,7 @@ export const versionCodec: Codec<Version> = {
  */
 export type Count = number;
 export function assertCount(value: number): Count {
+  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("Count: expected an integer");
   if (!(value >= 0)) throw new Error("Count: must be non-negative");
   return value;
 }
@@ -184,7 +187,7 @@ export const fontTagCodec: Codec<FontTag> = {
 };
 
 /**
- * A single Unicode scalar value for a character shortcut key.
+ * A single non-control, non-space Unicode scalar value for a character shortcut key.
  */
 export type CharKey = string;
 export function assertCharKey(value: string): CharKey {
@@ -193,6 +196,8 @@ export function assertCharKey(value: string): CharKey {
   if (cps.length !== 1) throw new Error("CharKey: must be a single Unicode scalar");
   const cp = cps[0].codePointAt(0)!;
   if (cp >= 0xd800 && cp <= 0xdfff) throw new Error("CharKey: lone surrogate is not a Unicode scalar");
+  if (/[\u0000-\u001F\u007F-\u009F]/.test(value)) throw new Error("CharKey: must not contain control characters");
+  if (value.includes(" ")) throw new Error("CharKey: contains forbidden substring");
   return value;
 }
 
@@ -204,6 +209,27 @@ export const charKeyCodec: Codec<CharKey> = {
   },
   decode(raw) {
     return assertCharKey(codecs.string.decode(raw));
+  },
+};
+
+/**
+ * A function key number (F1..F24) in 1..=24.
+ */
+export type FunctionKeyNumber = number;
+export function assertFunctionKeyNumber(value: number): FunctionKeyNumber {
+  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("FunctionKeyNumber: expected an integer");
+  if (!(value >= 1 && value <= 24)) throw new Error("FunctionKeyNumber: outside range 1..=24");
+  return value;
+}
+
+export const functionKeyNumberCodec: Codec<FunctionKeyNumber> = {
+  typeName: codecs.int32.typeName,
+  valueType: codecs.int32.valueType,
+  encode(value) {
+    return codecs.int32.encode(assertFunctionKeyNumber(value));
+  },
+  decode(raw) {
+    return assertFunctionKeyNumber(codecs.int32.decode(raw));
   },
 };
 
@@ -294,6 +320,7 @@ export const channelCodec: Codec<Channel> = {
  */
 export type SpanDim = number;
 export function assertSpanDim(value: number): SpanDim {
+  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("SpanDim: expected an integer");
   if (!(value >= 1 && value <= 6)) throw new Error("SpanDim: outside range 1..=6");
   return value;
 }

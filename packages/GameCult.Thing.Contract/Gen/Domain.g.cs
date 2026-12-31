@@ -200,6 +200,16 @@ namespace GameCult.Thing.Contract
             {
                 throw new global::GameCult.Thing.Contract.ThingDomainException("CharKey", "single_scalar");
             }
+            foreach (var c in value)
+            {
+                if (char.IsControl(c)) throw new global::GameCult.Thing.Contract.ThingDomainException("CharKey", "no_control");
+            }
+            if (value.IndexOf(" ", StringComparison.Ordinal) >= 0) throw new global::GameCult.Thing.Contract.ThingDomainException("CharKey", "forbid");
+            return value;
+        }
+        public static int ValidateFunctionKeyNumber(int value)
+        {
+            if (value < 1 || value > 24) throw new global::GameCult.Thing.Contract.ThingDomainException("FunctionKeyNumber", "range");
             return value;
         }
         public static double ValidateFiniteF64(double value)

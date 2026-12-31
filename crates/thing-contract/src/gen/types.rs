@@ -511,7 +511,7 @@ pub struct WheelEventPayload {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]
 pub struct FunctionKey {
     #[cultcache(key = 0)]
-    pub number: super::domain::Count,
+    pub number: super::domain::FunctionKeyNumber,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultSlots)]

@@ -591,7 +591,7 @@ fn canonical_surface() -> SurfaceDocument {
                 allow_repeat: false,
             },
             ShortcutDecl {
-                key: ShortcutKey::F(FunctionKey { number: Count::try_new(12).unwrap() }),
+                key: ShortcutKey::F(FunctionKey { number: FunctionKeyNumber::try_new(12).unwrap() }),
                 modifiers: KeyModifiers { shift: true, ctrl: true, alt: false, meta: false },
                 command: "act".into(),
                 allow_repeat: true,
@@ -833,6 +833,20 @@ fn all_eleven_domains_enforce_bounds_on_new_and_deserialize() {
     assert!(CharKey::try_new("").is_err());
     assert!(CharKey::try_new("ab").is_err());
     assert!(CharKey::try_new("🎉").is_ok());
+    for bad_ch in [" ", "\0", "\n", "\r", "\t", "\x1b", "\x7f", "\u{0085}"] {
+        assert!(CharKey::try_new(bad_ch).is_err(), "CharKey should refuse {bad_ch:?}");
+        assert!(
+            rmp_serde::from_slice::<CharKey>(&rmp_serde::to_vec(&bad_ch).unwrap()).is_err(),
+            "CharKey deserialize should refuse {bad_ch:?}"
+        );
+    }
+
+    assert!(FunctionKeyNumber::try_new(0).is_err());
+    assert!(FunctionKeyNumber::try_new(25).is_err());
+    assert!(FunctionKeyNumber::try_new(1).is_ok());
+    assert!(FunctionKeyNumber::try_new(24).is_ok());
+    assert!(rmp_serde::from_slice::<FunctionKeyNumber>(&rmp_serde::to_vec(&0i32).unwrap()).is_err());
+    assert!(rmp_serde::from_slice::<FunctionKeyNumber>(&rmp_serde::to_vec(&25i32).unwrap()).is_err());
 
     assert!(FiniteF64::try_new(f64::NAN).is_err());
     assert!(FiniteF64::try_new(f64::INFINITY).is_err());
@@ -962,4 +976,49 @@ fn pointer_wheel_result_and_catalog_members_hold_invariants() {
         }
     }
     assert_eq!(rendered, tsv);
+
+    // decode_widget_manifest enforces strict 5/5/2 arity matching C# WidgetManifest.DecodePayload
+    let extra_manifest = rmp_serde::to_vec(&(
+        1i32,
+        "ygg.dash",
+        "Dash",
+        Vec::<(String, String, String, (i32, i32), i32)>::new(),
+        Vec::<String>::new(),
+        "extra",
+    ))
+    .unwrap();
+    assert!(decode_widget_manifest(&extra_manifest).is_err());
+
+    let extra_desc = rmp_serde::to_vec(&(
+        1i32,
+        "ygg.dash",
+        "Dash",
+        vec![("w", "W", "thing:surface:ygg.dash.w", (1i32, 1i32), 0i32, "extra")],
+        Vec::<String>::new(),
+    ))
+    .unwrap();
+    assert!(decode_widget_manifest(&extra_desc).is_err());
+
+    let extra_span = rmp_serde::to_vec(&(
+        1i32,
+        "ygg.dash",
+        "Dash",
+        vec![("w", "W", "thing:surface:ygg.dash.w", (1i32, 1i32, 1i32), 0i32)],
+        Vec::<String>::new(),
+    ))
+    .unwrap();
+    assert!(decode_widget_manifest(&extra_span).is_err());
+
+    let short_manifest = rmp_serde::to_vec(&(
+        1i32,
+        "ygg.dash",
+        "Dash",
+        Vec::<(String, String, String, (i32, i32), i32)>::new(),
+    ))
+    .unwrap();
+    assert!(decode_widget_manifest(&short_manifest).is_err());
+
+    let mut deep_257 = vec![0x91u8; 257];
+    deep_257.push(0xc0);
+    assert!(decode_widget_manifest(&deep_257).is_err());
 }

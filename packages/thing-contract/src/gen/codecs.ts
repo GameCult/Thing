@@ -6,6 +6,7 @@ import {
   countCodec,
   finiteF64Codec,
   fontTagCodec,
+  functionKeyNumberCodec,
   nonNegF64Codec,
   nonNullImmutableArray,
   opacityCodec,
@@ -307,7 +308,7 @@ export const shortcutKeyCodec: Codec<ShortcutKey | null> = codecs.union<Shortcut
   [13]: ["Insert", codecs.unit],
   [14]: ["Tab", codecs.unit],
   [15]: ["F", codecs.slots({
-    0: ["number", present(countCodec)]
+    0: ["number", present(functionKeyNumberCodec)]
   }, "GameCult.Thing.Contract.FunctionKey")],
   [16]: ["Char", codecs.slots({
     0: ["ch", present(charKeyCodec)]
@@ -959,7 +960,7 @@ export const wheelEventPayloadCodec: SlotsCodec<WheelEventPayload> = codecs.slot
 }, "GameCult.Thing.Contract.WheelEventPayload");
 
 export const functionKeyCodec: SlotsCodec<FunctionKey> = codecs.slots<FunctionKey>({
-  0: ["number", present(countCodec)]
+  0: ["number", present(functionKeyNumberCodec)]
 }, "GameCult.Thing.Contract.FunctionKey");
 
 export const shortcutDeclCodec: SlotsCodec<ShortcutDecl> = codecs.slots<ShortcutDecl>({

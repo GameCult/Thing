@@ -2880,10 +2880,15 @@
           "default": null,
           "catalog_type_name": "System.Int32",
           "domain": {
-            "name": "Count",
+            "name": "FunctionKeyNumber",
             "base": "I32",
             "rules": [
-              "NonNegative"
+              {
+                "Range": {
+                  "min": 1.0,
+                  "max": 24.0
+                }
+              }
             ]
           }
         }
@@ -7843,10 +7848,15 @@
                   "default": null,
                   "catalog_type_name": "System.Int32",
                   "domain": {
-                    "name": "Count",
+                    "name": "FunctionKeyNumber",
                     "base": "I32",
                     "rules": [
-                      "NonNegative"
+                      {
+                        "Range": {
+                          "min": 1.0,
+                          "max": 24.0
+                        }
+                      }
                     ]
                   }
                 }
@@ -7871,7 +7881,11 @@
                     "name": "CharKey",
                     "base": "String",
                     "rules": [
-                      "SingleScalar"
+                      "SingleScalar",
+                      "NoControl",
+                      {
+                        "Forbid": " "
+                      }
                     ]
                   }
                 }

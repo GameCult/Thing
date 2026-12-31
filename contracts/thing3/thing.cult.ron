@@ -42,8 +42,14 @@
         (
             name: "CharKey",
             base: String,
-            rules: [SingleScalar],
-            doc: Some("A single Unicode scalar value for a character shortcut key."),
+            rules: [SingleScalar, NoControl, Forbid(" ")],
+            doc: Some("A single non-control, non-space Unicode scalar value for a character shortcut key."),
+        ),
+        (
+            name: "FunctionKeyNumber",
+            base: I32,
+            rules: [Range(min: 1.0, max: 24.0)],
+            doc: Some("A function key number (F1..F24) in 1..=24."),
         ),
         (
             name: "FiniteF64",
@@ -517,7 +523,7 @@
         (
             name: "FunctionKey",
             slots: [
-                (key: 0, name: "number", ty: Named("Count")),
+                (key: 0, name: "number", ty: Named("FunctionKeyNumber")),
             ],
         ),
         (

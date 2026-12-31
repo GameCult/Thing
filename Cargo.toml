@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.dependencies]
 anyhow = "1"
-cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "9be2f27ebfebba13db303a7df7b7c4697c78f7c9", package = "cultcache-rs", default-features = false }
+cultcache-rs = { git = "https://github.com/GameCult/CultLib.git", rev = "a24b1492d143876e34268ae70cf8c563592b42a4", package = "cultcache-rs", default-features = false }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
 unicode-bidi = { version = "=0.3.18", default-features = false, features = ["std", "hardcoded-data"] }

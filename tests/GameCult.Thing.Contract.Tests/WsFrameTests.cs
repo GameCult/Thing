@@ -312,6 +312,12 @@ public sealed class WsFrameTests
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
         // 7b: Exact depth 256 allowed vs 257 containers deep refused via CultPayloadDepth.Check
+        var deep256 = Enumerable.Repeat((byte)0x91, 256).Concat(new byte[] { 0xc0 }).ToArray();
+        Assert.DoesNotThrow(() => CultPayloadDepth.Check(deep256, "members payload", PayloadDirection.Read));
+        var deep256Ex = Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(BuildRawSchemaCatalogFrame("deep256.schema.v1", deep256)))!;
+        Assert.That(deep256Ex.Kind, Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
+        Assert.That(deep256Ex.Message, Does.Not.Contain("nests"));
+
         var deep257 = Enumerable.Repeat((byte)0x91, 257).Concat(new byte[] { 0xc0 }).ToArray();
         var deepPayload = BuildRawSchemaCatalogFrame("deep.schema.v1", deep257);
         var deepEx = Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(deepPayload))!;

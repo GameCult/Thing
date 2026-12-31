@@ -5723,7 +5723,7 @@ namespace GameCult.Thing.Contract
         [SerializationConstructor]
         public FunctionKey(int number)
         {
-            Number = __CultgenDomain.ValidateCount(number);
+            Number = __CultgenDomain.ValidateFunctionKeyNumber(number);
         }
 
         public bool Equals(FunctionKey? other)

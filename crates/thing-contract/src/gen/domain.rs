@@ -267,7 +267,7 @@ impl<'de> ::serde::Deserialize<'de> for FontTag {
     }
 }
 
-/// A single Unicode scalar value for a character shortcut key.
+/// A single non-control, non-space Unicode scalar value for a character shortcut key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CharKey(::std::string::String);
 
@@ -276,6 +276,12 @@ impl CharKey {
         let value = value.into();
         if value.chars().count() != 1 {
             return Err(crate::ThingDomainError::new("CharKey", "single_scalar", "must be a single Unicode scalar"));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(crate::ThingDomainError::new("CharKey", "no_control", "must not contain control characters"));
+        }
+        if value.contains(" ") {
+            return Err(crate::ThingDomainError::new("CharKey", "forbid", "contains forbidden substring"));
         }
         Ok(Self(value))
     }
@@ -323,6 +329,53 @@ impl ::serde::Serialize for CharKey {
 impl<'de> ::serde::Deserialize<'de> for CharKey {
     fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> ::std::result::Result<Self, D::Error> {
         let raw = <::std::string::String as ::serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(::serde::de::Error::custom)
+    }
+}
+
+/// A function key number (F1..F24) in 1..=24.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FunctionKeyNumber(i32);
+
+impl FunctionKeyNumber {
+    pub fn try_new(value: i32) -> ::std::result::Result<Self, crate::ThingDomainError> {
+        if (value as i64) < 1 || (value as i64) > 24 {
+            return Err(crate::ThingDomainError::new("FunctionKeyNumber", "range", "outside range 1..=24"));
+        }
+        Ok(Self(value))
+    }
+
+    pub const fn get(self) -> i32 {
+        self.0
+    }
+}
+
+impl ::std::fmt::Display for FunctionKeyNumber {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl ::cultcache_rs::CultLookupValue for FunctionKeyNumber {
+    fn lookup_value(&self) -> ::std::option::Option<::std::string::String> {
+        ::cultcache_rs::CultLookupValue::lookup_value(&self.0)
+    }
+}
+
+impl ::cultcache_rs::CultTypeName for FunctionKeyNumber {
+    fn cult_type_name() -> ::std::string::String { ::std::string::String::from("System.Int32") }
+    const VALUE_TYPE: bool = true;
+}
+
+impl ::serde::Serialize for FunctionKeyNumber {
+    fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(&self.0, serializer)
+    }
+}
+
+impl<'de> ::serde::Deserialize<'de> for FunctionKeyNumber {
+    fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> ::std::result::Result<Self, D::Error> {
+        let raw = <i32 as ::serde::Deserialize>::deserialize(deserializer)?;
         Self::try_new(raw).map_err(::serde::de::Error::custom)
     }
 }

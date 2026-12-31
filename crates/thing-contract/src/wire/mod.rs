@@ -4,10 +4,12 @@
 pub mod ws;
 
 use std::collections::HashSet;
+use std::fmt;
 use std::io::Cursor;
 
 use anyhow::{Result, bail};
 use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, check_payload_depth, decode_payload};
+use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
 use serde::Deserialize;
 
 use crate::keys::provider_of_surface_key;
@@ -252,7 +254,184 @@ impl WidgetManifest {
     }
 }
 
-/// Depth-check and decode a [`WidgetManifest`] from canonical MessagePack array bytes.
+struct StrictSpanSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictSpanSeed {
+    type Value = WidgetSpan;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictSpanVisitor;
+
+        impl<'de> Visitor<'de> for StrictSpanVisitor {
+            type Value = WidgetSpan;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 2-element [cols, rows] WidgetSpan array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let cols: SpanDim = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let rows: SpanDim = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(3, &self));
+                }
+                Ok(WidgetSpan { cols, rows })
+            }
+        }
+
+        deserializer.deserialize_seq(StrictSpanVisitor)
+    }
+}
+
+struct StrictDescriptorSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictDescriptorSeed {
+    type Value = WidgetDescriptor;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictDescriptorVisitor;
+
+        impl<'de> Visitor<'de> for StrictDescriptorVisitor {
+            type Value = WidgetDescriptor;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 5-element WidgetDescriptor array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let id: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let title: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let surface_key: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                let span: WidgetSpan = seq
+                    .next_element_seed(StrictSpanSeed)?
+                    .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                let order: i32 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(6, &self));
+                }
+                Ok(WidgetDescriptor { id, title, surface_key, span, order })
+            }
+        }
+
+        deserializer.deserialize_seq(StrictDescriptorVisitor)
+    }
+}
+
+struct StrictDescriptorVecSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictDescriptorVecSeed {
+    type Value = Vec<WidgetDescriptor>;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictDescriptorVecVisitor;
+
+        impl<'de> Visitor<'de> for StrictDescriptorVecVisitor {
+            type Value = Vec<WidgetDescriptor>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an array of WidgetDescriptor")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut widgets = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(256));
+                while let Some(descriptor) = seq.next_element_seed(StrictDescriptorSeed)? {
+                    widgets.push(descriptor);
+                }
+                Ok(widgets)
+            }
+        }
+
+        deserializer.deserialize_seq(StrictDescriptorVecVisitor)
+    }
+}
+
+struct StrictManifestSeed;
+
+impl<'de> DeserializeSeed<'de> for StrictManifestSeed {
+    type Value = WidgetManifest;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictManifestVisitor;
+
+        impl<'de> Visitor<'de> for StrictManifestVisitor {
+            type Value = WidgetManifest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a 5-element WidgetManifest array")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let manifest_version: Count = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let provider_id: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let display_name: String = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                let widgets: Vec<WidgetDescriptor> = seq
+                    .next_element_seed(StrictDescriptorVecSeed)?
+                    .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                let allowed_modal_keys: Vec<String> = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(6, &self));
+                }
+                Ok(WidgetManifest {
+                    manifest_version,
+                    provider_id,
+                    display_name,
+                    widgets,
+                    allowed_modal_keys,
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(StrictManifestVisitor)
+    }
+}
+
+/// Depth-check and decode a [`WidgetManifest`] from canonical MessagePack array bytes,
+/// refusing empty, overly deep (> 256 containers), wrong-arity, out-of-range span,
+/// malformed, or trailing-byte payloads.
 pub fn decode_widget_manifest(payload: &[u8]) -> Result<WidgetManifest, String> {
     if payload.is_empty() {
         return Err("widget manifest payload is empty".to_string());
@@ -260,7 +439,8 @@ pub fn decode_widget_manifest(payload: &[u8]) -> Result<WidgetManifest, String> 
     check_payload_depth(payload).map_err(|e| format!("depth refused: {e}"))?;
     let mut cursor = Cursor::new(payload);
     let mut de = rmp_serde::Deserializer::new(&mut cursor);
-    let manifest = WidgetManifest::deserialize(&mut de)
+    let manifest = StrictManifestSeed
+        .deserialize(&mut de)
         .map_err(|e| format!("failed to decode widget manifest: {e}"))?;
     let consumed = cursor.position() as usize;
     if consumed != payload.len() {
