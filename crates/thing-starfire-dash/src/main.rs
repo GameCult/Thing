@@ -75,7 +75,7 @@ fn parse_args() -> Result<Option<CliArgs>> {
 fn print_help() {
     let defaults = CollectorConfig::default();
     println!(
-        "starfire-dash — standalone local Starfire Thing 2.1 widget provider for Ansuz\n\
+        "starfire-dash — standalone local Starfire Thing 3 widget provider for Ansuz\n\
          \n\
          USAGE:\n\
          \tstarfire-dash [OPTIONS]\n\

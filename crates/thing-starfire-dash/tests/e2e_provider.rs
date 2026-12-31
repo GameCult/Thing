@@ -1,11 +1,14 @@
-//! End-to-end integration tests for `thing-starfire-dash`:
+//! End-to-end integration tests for `thing-starfire-dash` on Thing 3:
 //! - `WidgetManifest` schema + ownership + validation
 //! - Binary WebSocket handshake stream decoding into `RecordStore` + `Core`
 //! - Full `thing-core` layout/IR + `thing-hbgpu::GpuFrameCompiler` rendering on all 3 cards
-//! - `Active`/`All` filter toggle (`ButtonNode.active`) & `Hide Done` toggle without rebuilding `SurfaceDocument`
-//! - `Host` vector gauge version bump + stale-click protection across cards
+//! - `Active`/`All` filter toggle (`ButtonNode.active`) & `Hide Done` toggle (`NodeCommon.visible`)
+//! - Zero-`0x02`-rebuild Host telemetry updates across 3-tier threshold crossings (`10% -> 85% -> 95%`)
+//!   and `0%` arc hiding, with reactive `PathArc.end_rad` + `ColorVal::Bind` + `GpuFrameCompiler`
+//! - Native Thing 3 `0ms` `:hover`/`:active`, `CursorIcon::Pointer` -> `HostHints`, and `450ms` `tooltip`
 //! - Live loopback HTTP `/healthz` + WebSocket `/ws` and `/ws?mode=widgets` roundtrip
 
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,18 +16,22 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use thing_contract::widget::{
-    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, decode_widget_manifest, validate_widget_manifest,
-};
 use thing_contract::wire::ws::{self, Frame};
 use thing_contract::{
-    CommandId, CommandInvocation, CommandRef, DatabaseEntry, Node, NodeId, Outcome, ProviderId,
-    RecordKey, RecordPayload, SchemaId, TextSource, Version, wire,
+    Channel, CommandInvocation, CommandRef, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Node, Outcome,
+    RecordPayload, Rgba, ValString, Version, WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA,
+    decode_widget_manifest, validate_widget_manifest, wire,
 };
+use thing_core::diagnostic::Code;
+use thing_core::input::{InputEvent, Modifiers, PointerButton};
 use thing_core::port::{Address, Record};
-use thing_core::render::{RenderIr, RenderOp, TextRunRef, balanced, validate};
+use thing_core::render::{
+    FillPaint as IrFillPaint, PathOp as IrPathOp, RenderIr, RenderOp, TextRunRef, balanced,
+    validate,
+};
+use thing_core::theme::Theme;
 use thing_core::time::Timestamp;
-use thing_core::{Config, Core, FrameInput, Ports};
+use thing_core::{Config, Core, CursorShape, FrameInput, Ports, TOOLTIP_DELAY_MS};
 use thing_hbgpu::{
     AtlasConfig, AtlasLayout, AtlasTexelFormat, GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder,
     HbGpuMeasure,
@@ -53,6 +60,15 @@ fn new_hb_measure() -> HbGpuMeasure {
     measure
 }
 
+fn rgba_lit(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba {
+        r: Channel::try_new(r).unwrap(),
+        g: Channel::try_new(g).unwrap(),
+        b: Channel::try_new(b).unwrap(),
+        a: Channel::try_new(a).unwrap(),
+    }
+}
+
 fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
     let frame = ws::decode(bytes).expect("valid ws frame");
     match frame {
@@ -61,7 +77,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             members,
         } => {
             store
-                .register_schema(SchemaId::new(schema_name), members)
+                .register_schema(schema_name, members)
                 .expect("register schema");
         }
         Frame::AdmitContract {
@@ -72,13 +88,13 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             payload,
         } => {
             let addr = Address {
-                provider: ProviderId::new(&provider_id),
-                schema: SchemaId::new(&schema_name),
-                key: RecordKey::new(&record_key),
+                provider: provider_id.clone(),
+                schema: schema_name,
+                key: record_key.clone(),
             };
             store.admit_contract(addr, payload, &stored_at, |record| match record {
                 Record::Surface(doc) => {
-                    assert_eq!(doc.provider_id.as_str(), provider_id);
+                    assert_eq!(doc.provider_id, provider_id);
                     assert_eq!(doc.record_key(), record_key);
                     Ok(())
                 }
@@ -96,9 +112,9 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             payload,
         } => {
             let addr = Address {
-                provider: ProviderId::new(provider_id),
-                schema: SchemaId::new(schema_name),
-                key: RecordKey::new(record_key),
+                provider: provider_id,
+                schema: schema_name,
+                key: record_key,
             };
             store.admit_registered_state(addr, payload);
         }
@@ -108,9 +124,9 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             record_key,
         } => {
             let addr = Address {
-                provider: ProviderId::new(provider_id),
-                schema: SchemaId::new(schema_name),
-                key: RecordKey::new(record_key),
+                provider: provider_id,
+                schema: schema_name,
+                key: record_key,
             };
             store.remove(&addr);
         }
@@ -118,7 +134,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
             provider_id,
             surface_key,
         } => {
-            core.show(ProviderId::new(provider_id), RecordKey::new(surface_key));
+            core.show(provider_id, surface_key);
         }
         Frame::CommandInvocation { .. } => panic!("unexpected inbound 0x10 frame"),
     }
@@ -126,7 +142,7 @@ fn apply_ws_frame(store: &mut RecordStore, core: &mut Core, bytes: &[u8]) {
 
 fn contains_literal(node: &Node, text: &str) -> bool {
     match node {
-        Node::Text(t) => matches!(&t.content, TextSource::Literal(l) if l.value == text),
+        Node::Text(t) => matches!(&t.content, ValString::Const(l) if l.value == text),
         Node::Box(b) => b.children.iter().any(|c| contains_literal(c, text)),
         Node::Button(b) => b.content.iter().any(|c| contains_literal(c, text)),
         Node::Repeat(r) => contains_literal(&r.template, text),
@@ -135,7 +151,7 @@ fn contains_literal(node: &Node, text: &str) -> bool {
     }
 }
 
-fn find_button_cmd(node: &Node, label: &str) -> Option<CommandId> {
+fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
     match node {
         Node::Button(b) => {
             if contains_literal(node, label) {
@@ -152,21 +168,21 @@ fn find_button_cmd(node: &Node, label: &str) -> Option<CommandId> {
     }
 }
 
-fn make_ws_cmd(surface_key: &str, version: Version, command: CommandId, seq: usize) -> Vec<u8> {
+fn make_ws_cmd(surface_key: &str, version: Version, command: String, seq: usize) -> Vec<u8> {
     let inv = CommandInvocation {
         invocation_id: format!("00000000-0000-4000-8000-{seq:012}"),
         surface_key: surface_key.to_string(),
         surface_version: version,
         command,
         payload: RecordPayload {
-            schema: SchemaId::new("gamecult.thing.empty.v1"),
-            bytes: vec![0x90],
+            schema: EMPTY_PAYLOAD_SCHEMA.to_string(),
+            bytes: vec![],
         },
         captured: Vec::new(),
         client: "renderer.e2e.starfire".to_string(),
         issued_at: "2026-12-30T18:15:00Z".to_string(),
         delegation: None,
-        source: NodeId::new("src"),
+        source: "src".to_string(),
         items: Vec::new(),
     };
     let (_, payload) = wire::encode_invocation(&inv).unwrap();
@@ -175,6 +191,24 @@ fn make_ws_cmd(surface_key: &str, version: Version, command: CommandId, seq: usi
         payload,
     })
     .unwrap()
+}
+
+fn compile_with_hbgpu(card_id: &str, ir: &RenderIr) {
+    let mut gpu_measure = new_hb_measure();
+    let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 131_072,
+        reset_watermark_texels: 114_688,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .expect("HbGpuAtlas");
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
+        .unwrap_or_else(|e| panic!("card {card_id} GpuFrameCompiler failed: {e}"));
+    assert!(!compiled.frame.instances.is_empty());
 }
 
 fn assert_no_glyph_clipping(card_id: &str, ir: &RenderIr, vp: (f32, f32)) {
@@ -257,8 +291,32 @@ fn assert_no_glyph_clipping(card_id: &str, ir: &RenderIr, vp: (f32, f32)) {
     assert!(text_count > 0, "card {card_id} emitted zero text runs");
 }
 
+fn collect_arc_end_rads_and_gradient_colors(ir: &RenderIr) -> Vec<(f32, Vec<Rgba>)> {
+    let mut out = Vec::new();
+    for op in &ir.ops {
+        if let RenderOp::Path { ops, fill, .. } = op {
+            if let Some(slice) = ir.path_ops(ops.clone()) {
+                for p in slice {
+                    if let IrPathOp::Arc { end_rad, .. } = p {
+                        let stop_colors = match fill {
+                            Some(IrFillPaint::Gradient(idx)) => ir
+                                .gradient(*idx)
+                                .and_then(|g| ir.stops(g.stops.clone()))
+                                .map(|stops| stops.iter().map(|s| s.color).collect())
+                                .unwrap_or_default(),
+                            _ => Vec::new(),
+                        };
+                        out.push((*end_rad, stop_colors));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
-fn e2e_manifest_hbgpu_render_and_filter_toggles() {
+fn e2e_manifest_hbgpu_render_and_zero_rebuild_reactive_telemetry() {
     let mut demo = DemoGenerator::new();
     let initial = demo.next_source(1_798_650_000);
     let mut provider = StarfireWidgetProvider::new(initial).unwrap();
@@ -299,15 +357,15 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
     // Render every card at both canonical Ansuz cell size and 1280x760-scaled cell size.
     for desc in &manifest.widgets {
         for (scale_w, scale_h) in [(246.0f32, 219.0f32), (256.0f32, 232.0f32)] {
-            let vp = (f32::from(desc.span.cols) * scale_w, f32::from(desc.span.rows) * scale_h);
+            let vp = (
+                desc.span.cols.get() as f32 * scale_w,
+                desc.span.rows.get() as f32 * scale_h,
+            );
             let mut card_core = Core::new(
                 Config::new("renderer.e2e.starfire.card"),
                 Box::new(new_hb_measure()),
             );
-            card_core.show(
-                ProviderId::new(PROVIDER_ID),
-                RecordKey::new(&desc.surface_key),
-            );
+            card_core.show(PROVIDER_ID.to_string(), desc.surface_key.clone());
             let out = card_core.frame(
                 FrameInput {
                     now: Timestamp(1_798_650_000_000),
@@ -330,30 +388,17 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
             assert_eq!(validate(&out.ir), Ok(()));
             assert!(balanced(&out.ir));
             assert_no_glyph_clipping(&desc.id, &out.ir, vp);
-
-            let mut gpu_measure = new_hb_measure();
-            let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
-            let mut atlas = HbGpuAtlas::new(AtlasConfig {
-                total_texels: 262_144,
-                persistent_texels: 131_072,
-                reset_watermark_texels: 114_688,
-                layout: AtlasLayout::Linear,
-                texel_format: AtlasTexelFormat::Rgba32I,
-            })
-            .expect("HbGpuAtlas");
-            let mut compiler = GpuFrameCompiler::new();
-            let compiled = compiler
-                .compile(&out.ir, &mut gpu_measure, &mut enc, &mut atlas, 1, 0)
-                .unwrap_or_else(|e| panic!("card {} GpuFrameCompiler failed: {e}", desc.id));
-            assert!(!compiled.frame.instances.is_empty());
+            compile_with_hbgpu(&desc.id, &out.ir);
         }
     }
 
     // 1. Agents Active -> All toggle uses ButtonNode.active without rebuilding SurfaceDocument
     let agents_surf = provider.card_surface(WidgetId::Agents);
     let agents_ver = agents_surf.version();
+    let agents_key = agents_surf.surface_key();
     let cmd_all = find_button_cmd(&agents_surf.document().root, "All").expect("All button");
-    let cmd_active = find_button_cmd(&agents_surf.document().root, "Active").expect("Active button");
+    let cmd_active =
+        find_button_cmd(&agents_surf.document().root, "Active").expect("Active button");
 
     assert_eq!(provider.agent_filter(), AgentFilterMode::Active);
     assert!(provider.snapshot().agents.filter_active);
@@ -361,7 +406,7 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
     assert_eq!(provider.snapshot().agents.rows.len(), 4);
 
     let d1 = provider
-        .handle_invocation_frame(&make_ws_cmd(&agents_surf.surface_key(), agents_ver, cmd_all, 1))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all.clone(), 1))
         .unwrap();
     assert_eq!(d1.broadcasts.len(), 1);
     assert!(matches!(
@@ -375,12 +420,7 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
 
     // Toggle back to Active
     let d2 = provider
-        .handle_invocation_frame(&make_ws_cmd(
-            &provider.card_surface(WidgetId::Agents).surface_key(),
-            agents_ver,
-            cmd_active,
-            2,
-        ))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_active, 2))
         .unwrap();
     assert_eq!(provider.agent_filter(), AgentFilterMode::Active);
     assert_eq!(d2.broadcasts.len(), 1);
@@ -388,18 +428,14 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
     // 2. Jobs Hide Done toggle without SurfaceDocument rebuild
     let jobs_surf = provider.card_surface(WidgetId::Jobs);
     let jobs_ver = jobs_surf.version();
+    let jobs_key = jobs_surf.surface_key();
     let cmd_hide_done =
         find_button_cmd(&jobs_surf.document().root, "Hide Done").expect("Hide Done button");
     assert!(!provider.hide_done());
     assert_eq!(provider.snapshot().jobs.rows.len(), 4);
 
     let d3 = provider
-        .handle_invocation_frame(&make_ws_cmd(
-            &jobs_surf.surface_key(),
-            jobs_ver,
-            cmd_hide_done,
-            3,
-        ))
+        .handle_invocation_frame(&make_ws_cmd(&jobs_key, jobs_ver, cmd_hide_done, 3))
         .unwrap();
     assert_eq!(d3.broadcasts.len(), 1);
     assert!(matches!(
@@ -409,31 +445,267 @@ fn e2e_manifest_hbgpu_render_and_filter_toggles() {
     assert!(provider.hide_done());
     assert_eq!(provider.snapshot().jobs.rows.len(), 3);
 
-    // 3. Apply a new source that changes Host RAM % -> bumps Host SurfaceDocument version only,
-    //    while Agents & Jobs remain at version 1 and still accept commands cleanly.
-    let mut updated = demo.next_source(1_798_650_003);
-    updated.host.ram_pct = 88;
-    let host_frames = provider.apply_source(updated).unwrap();
-    assert!(host_frames.iter().any(|b| {
-        matches!(
-            ws::decode(b).unwrap(),
-            Frame::AdmitContract { record_key, .. } if record_key == "thing:surface:starfire.dash.host"
-        )
-    }));
-    assert_eq!(provider.card_surface(WidgetId::Host).version().get(), 2);
-    assert_eq!(provider.card_surface(WidgetId::Agents).version().get(), 1);
+    // 3. Zero-rebuild Host telemetry updates across 3-tier threshold crossings:
+    //    10% (nominal) -> 85% (amber) -> 95% (rose) -> 0% RAM / Disk 91% (GPU->Disk label switch)
+    let mut host_core = Core::new(
+        Config::new("renderer.e2e.starfire.host"),
+        Box::new(new_hb_measure()),
+    );
+    host_core.show(
+        PROVIDER_ID.to_string(),
+        provider.card_surface(WidgetId::Host).surface_key(),
+    );
 
-    // Prior Agents button click at version 1 still succeeds!
+    let expected_end_rad = |pct: u8| (-FRAC_PI_2 + (f64::from(pct) / 100.0) * TAU) as f32;
+    let host_vp = (246.0f32, 219.0f32);
+
+    let scenarios = [
+        (
+            10u8,
+            Some((820u64, 8_192u64)), // 10% VRAM
+            Some(40u8),
+            vec![
+                (expected_end_rad(10), vec![rgba_lit(0x38, 0xbd, 0xf8, 0xff), rgba_lit(0x3b, 0x82, 0xf6, 0xff)]),
+                (expected_end_rad(10), vec![rgba_lit(0x34, 0xd3, 0x99, 0xff), rgba_lit(0x10, 0xb9, 0x81, 0xff)]),
+            ],
+        ),
+        (
+            85u8,
+            Some((6_964u64, 8_192u64)), // 85% VRAM
+            Some(40u8),
+            vec![
+                (expected_end_rad(85), vec![rgba_lit(0xfb, 0xbf, 0x24, 0xff), rgba_lit(0xf5, 0x9e, 0x0b, 0xff)]),
+                (expected_end_rad(85), vec![rgba_lit(0xfb, 0xbf, 0x24, 0xff), rgba_lit(0xf5, 0x9e, 0x0b, 0xff)]),
+            ],
+        ),
+        (
+            95u8,
+            Some((7_783u64, 8_192u64)), // 95% VRAM
+            Some(40u8),
+            vec![
+                (expected_end_rad(95), vec![rgba_lit(0xfb, 0x71, 0x85, 0xff), rgba_lit(0xe1, 0x1d, 0x48, 0xff)]),
+                (expected_end_rad(95), vec![rgba_lit(0xfb, 0x71, 0x85, 0xff), rgba_lit(0xe1, 0x1d, 0x48, 0xff)]),
+            ],
+        ),
+        (
+            0u8,
+            None, // GPU absent -> Disk 91%, RAM arc hidden by visible=false
+            Some(91u8),
+            vec![
+                (expected_end_rad(91), vec![rgba_lit(0xfb, 0x71, 0x85, 0xff), rgba_lit(0xe1, 0x1d, 0x48, 0xff)]),
+            ],
+        ),
+    ];
+
+    for (tick_idx, (ram_pct, gpu_vram, disk_c, expected_arcs)) in scenarios.into_iter().enumerate() {
+        let mut updated = demo.next_source(1_798_650_010 + tick_idx as i64 * 3);
+        updated.host.ram_pct = ram_pct;
+        updated.host.disk_c_pct = disk_c;
+        updated.host.gpu = gpu_vram.map(|(used, total)| GpuInfo {
+            name: "NVIDIA GeForce GTX 1070".to_string(),
+            util_pct: 55,
+            vram_used_mb: used,
+            vram_total_mb: total,
+            temp_c: Some(68),
+        });
+
+        let delta_frames = provider.apply_source(updated).unwrap();
+        assert!(!delta_frames.is_empty());
+        for raw in &delta_frames {
+            match ws::decode(raw).unwrap() {
+                Frame::AdmitState { .. } => {}
+                other => panic!("telemetry tick must emit ONLY 0x03 AdmitState, got {other:?}"),
+            }
+            apply_ws_frame(&mut store, &mut host_core, raw);
+        }
+        assert_eq!(provider.card_surface(WidgetId::Host).version().get(), 1);
+        assert_eq!(provider.card_surface(WidgetId::Agents).version().get(), 1);
+        assert_eq!(provider.card_surface(WidgetId::Jobs).version().get(), 1);
+
+        let out = host_core.frame(
+            FrameInput {
+                now: Timestamp(1_798_650_010_000 + tick_idx as i64 * 3_000),
+                viewport: host_vp,
+                scale: 1.0,
+                events: vec![],
+            },
+            Ports {
+                state: &mut store,
+                ids: &mut ids,
+            },
+        );
+        let style_invalid_count = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == Code::StyleValueInvalid)
+            .count();
+        assert_eq!(style_invalid_count, 0, "diagnostics: {:?}", out.diagnostics);
+        assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
+        assert_eq!(validate(&out.ir), Ok(()));
+        assert!(balanced(&out.ir));
+        assert_no_glyph_clipping("host", &out.ir, host_vp);
+        compile_with_hbgpu("host", &out.ir);
+
+        let actual_arcs = collect_arc_end_rads_and_gradient_colors(&out.ir);
+        assert_eq!(
+            actual_arcs.len(),
+            expected_arcs.len(),
+            "ram_pct={ram_pct} arc count mismatch: {actual_arcs:?}"
+        );
+        for ((actual_end, actual_cols), (exp_end, exp_cols)) in
+            actual_arcs.iter().zip(expected_arcs.iter())
+        {
+            assert!(
+                (actual_end - exp_end).abs() < 1e-4,
+                "ram_pct={ram_pct} end_rad mismatch: got {actual_end}, expected {exp_end}"
+            );
+            assert_eq!(actual_cols, exp_cols);
+        }
+    }
+
+    // 4. Native Thing 3 0ms :hover/:active, CursorIcon::Pointer -> HostHints, and 450ms tooltip
+    let mut agents_core = Core::new(
+        Config::new("renderer.e2e.starfire.agents"),
+        Box::new(new_hb_measure()),
+    );
+    agents_core.show(PROVIDER_ID.to_string(), agents_key.clone());
+    let agents_vp = (492.0f32, 438.0f32);
+    let f0 = agents_core.frame(
+        FrameInput {
+            now: Timestamp(100),
+            viewport: agents_vp,
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert!(f0.diagnostics.is_empty());
+    assert_eq!(agents_core.layout_count(), 1);
+    let all_rect = f0
+        .ir
+        .ops
+        .iter()
+        .enumerate()
+        .find_map(|(idx, op)| match op {
+            RenderOp::Text { .. } => None,
+            _ => {
+                // Find the second button chrome FillRect near the top-right header.
+                if let RenderOp::FillRect { rect, .. } = op {
+                    if rect.y < 40.0 && rect.x > 300.0 && rect.w < 120.0 && rect.h > 14.0 {
+                        // Prefer the rightmost ("All") button by checking subsequent FillRects.
+                        let has_later = f0.ir.ops[idx + 1..].iter().any(|later| {
+                            matches!(
+                                later,
+                                RenderOp::FillRect { rect: r2, .. }
+                                if r2.y < 40.0 && r2.x > rect.x && r2.w < 120.0 && r2.h > 14.0
+                            )
+                        });
+                        if !has_later {
+                            return Some(*rect);
+                        }
+                    }
+                }
+                None
+            }
+        })
+        .expect("All button FillRect");
+
+    let all_center = (all_rect.x + all_rect.w / 2.0, all_rect.y + all_rect.h / 2.0);
+    let f_hover = agents_core.frame(
+        FrameInput {
+            now: Timestamp(110),
+            viewport: agents_vp,
+            scale: 1.0,
+            events: vec![InputEvent::PointerMove {
+                at: all_center,
+                buttons: 0,
+                modifiers: Modifiers::default(),
+            }],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert_eq!(agents_core.layout_count(), 1);
+    assert_eq!(agents_core.host_hints(None).cursor_shape, CursorShape::Pointer);
+    assert!(f_hover.ir.ops.iter().any(|op| matches!(
+        op,
+        RenderOp::FillRect { fill: IrFillPaint::Solid(c), .. } if *c == rgba_lit(0x28, 0x34, 0x58, 0xff)
+    )));
+
+    let f_tip = agents_core.frame(
+        FrameInput {
+            now: Timestamp(110 + TOOLTIP_DELAY_MS as i64),
+            viewport: agents_vp,
+            scale: 1.0,
+            events: vec![],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert_eq!(agents_core.layout_count(), 1);
+    let tip_bg = Theme::std().color("thing.tooltip.bg").unwrap();
+    assert!(f_tip.ir.ops.iter().any(|op| matches!(
+        op,
+        RenderOp::FillRect { fill: IrFillPaint::Solid(c), .. } if *c == tip_bg
+    )));
+
+    let f_down = agents_core.frame(
+        FrameInput {
+            now: Timestamp(600),
+            viewport: agents_vp,
+            scale: 1.0,
+            events: vec![InputEvent::PointerDown {
+                at: all_center,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::default(),
+            }],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert_eq!(agents_core.layout_count(), 1);
+    assert!(f_down.ir.ops.iter().any(|op| matches!(
+        op,
+        RenderOp::FillRect { fill: IrFillPaint::Solid(c), .. } if *c == rgba_lit(0x3b, 0x4a, 0x7a, 0xff)
+    )));
+
+    let f_up = agents_core.frame(
+        FrameInput {
+            now: Timestamp(610),
+            viewport: agents_vp,
+            scale: 1.0,
+            events: vec![InputEvent::PointerUp {
+                at: all_center,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::default(),
+            }],
+        },
+        Ports {
+            state: &mut store,
+            ids: &mut ids,
+        },
+    );
+    assert_eq!(f_up.outbound.len(), 1);
+    assert_eq!(f_up.outbound[0].command, cmd_all);
+
+    // Provider command dispatch at version 1 succeeds
     let d4 = provider
-        .handle_invocation_frame(&make_ws_cmd(
-            &provider.card_surface(WidgetId::Agents).surface_key(),
-            agents_ver,
-            find_button_cmd(&provider.card_surface(WidgetId::Agents).document().root, "All")
-                .unwrap(),
-            4,
-        ))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all, 4))
         .unwrap();
-    let Frame::AdmitContract { payload: res_payload, .. } = ws::decode(&d4.reply).unwrap() else {
+    let Frame::AdmitContract {
+        payload: res_payload,
+        ..
+    } = ws::decode(&d4.reply).unwrap()
+    else {
         panic!("expected CommandResult AdmitContract");
     };
     let decoded_res = wire::decode_result(&res_payload).unwrap();
@@ -506,7 +778,8 @@ fn ws_upgrade(addr: SocketAddr, path: &str) -> TcpStream {
 #[test]
 fn e2e_worst_case_starfire_live_values_zero_clipping() {
     let now_s = 1_798_650_500;
-    let long_note = "compiling workspace crate thing-native-renderer-shader-pipeline-pass-with-extra-long-note";
+    let long_note =
+        "compiling workspace crate thing-native-renderer-shader-pipeline-pass-with-extra-long-note";
     assert!(long_note.len() >= 80);
 
     let worst_case = StarfireSource {
@@ -605,17 +878,14 @@ fn e2e_worst_case_starfire_live_values_zero_clipping() {
 
     for desc in &provider.manifest().widgets {
         let vp = (
-            f32::from(desc.span.cols) * 246.0,
-            f32::from(desc.span.rows) * 219.0,
+            desc.span.cols.get() as f32 * 246.0,
+            desc.span.rows.get() as f32 * 219.0,
         );
         let mut card_core = Core::new(
             Config::new("renderer.e2e.worst_case.card"),
             Box::new(new_hb_measure()),
         );
-        card_core.show(
-            ProviderId::new(PROVIDER_ID),
-            RecordKey::new(&desc.surface_key),
-        );
+        card_core.show(PROVIDER_ID.to_string(), desc.surface_key.clone());
         let out = card_core.frame(
             FrameInput {
                 now: Timestamp(1_798_650_500_000),
@@ -628,9 +898,10 @@ fn e2e_worst_case_starfire_live_values_zero_clipping() {
                 ids: &mut ids,
             },
         );
-        assert!(out.diagnostics.is_empty());
+        assert!(out.diagnostics.is_empty(), "diagnostics: {:?}", out.diagnostics);
         assert_eq!(validate(&out.ir), Ok(()));
         assert!(balanced(&out.ir));
         assert_no_glyph_clipping(&desc.id, &out.ir, vp);
+        compile_with_hbgpu(&desc.id, &out.ir);
     }
 }
