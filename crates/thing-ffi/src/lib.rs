@@ -26,7 +26,7 @@ use thing_hbgpu::{
 };
 use thing_state::RecordStore;
 
-pub const THING_FFI_ABI_VERSION: u32 = 2;
+pub const THING_FFI_ABI_VERSION: u32 = 3;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -609,6 +609,17 @@ pub struct ThingCompileError {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThingHostHints {
+    pub wants_pointer: u32,
+    pub wants_wheel: u32,
+    pub wants_pointer_handler: u32,
+    pub over_surface: u32,
+    pub wants_keyboard: u32,
+    pub cursor_shape: u32,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThingFrameView {
     pub bytes_ptr: *const u8,
@@ -624,10 +635,14 @@ pub struct ThingFrameView {
     pub has_clipboard: u32,
     pub clipboard: ThingSpan,
     pub wants_pointer: u32,
+    pub wants_wheel: u32,
+    pub wants_pointer_handler: u32,
+    pub over_surface: u32,
     pub wants_keyboard: u32,
     pub cursor_shape: u32,
     pub is_confirming: u32,
     pub ime: ThingIme,
+    pub _pad: u32,
 }
 
 impl Default for ThingFrameView {
@@ -646,10 +661,14 @@ impl Default for ThingFrameView {
             has_clipboard: 0,
             clipboard: ThingSpan::EMPTY,
             wants_pointer: 0,
+            wants_wheel: 0,
+            wants_pointer_handler: 0,
+            over_surface: 0,
             wants_keyboard: 0,
             cursor_shape: THING_CURSOR_DEFAULT,
             is_confirming: 0,
             ime: ThingIme::default(),
+            _pad: 0,
         }
     }
 }
@@ -1339,10 +1358,14 @@ impl ThingHost {
             has_clipboard,
             clipboard,
             wants_pointer: u32::from(hints.wants_pointer),
+            wants_wheel: u32::from(hints.wants_wheel),
+            wants_pointer_handler: u32::from(hints.wants_pointer_handler),
+            over_surface: u32::from(hints.over_surface),
             wants_keyboard: u32::from(hints.wants_keyboard),
             cursor_shape: hints.cursor_shape as u32,
             is_confirming: u32::from(self.core.confirming().is_some()),
             ime,
+            _pad: 0,
         };
         Ok(&self.frame_view.0 as *const ThingFrameView)
     }
@@ -2144,6 +2167,41 @@ pub unsafe extern "C" fn thing_host_confirm(host: *mut ThingHost, accept: u32, n
 }
 
 /// # Safety
+/// `host` and `out_hints` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_host_hints_at(
+    host: *mut ThingHost,
+    x: f32,
+    y: f32,
+    out_hints: *mut ThingHostHints,
+) -> i32 {
+    if !out_hints.is_null() {
+        // SAFETY: Non-null `out_hints` checked above.
+        unsafe { *out_hints = ThingHostHints::default() };
+    }
+    ffi_call(host, |host| {
+        if out_hints.is_null() {
+            return Err(FfiError::Null("out_hints is null"));
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err(FfiError::InvalidArg("pointer coordinates must be finite".into()));
+        }
+        let hints = host.core.host_hints(Some((x, y)));
+        let packed = ThingHostHints {
+            wants_pointer: u32::from(hints.wants_pointer),
+            wants_wheel: u32::from(hints.wants_wheel),
+            wants_pointer_handler: u32::from(hints.wants_pointer_handler),
+            over_surface: u32::from(hints.over_surface),
+            wants_keyboard: u32::from(hints.wants_keyboard),
+            cursor_shape: hints.cursor_shape as u32,
+        };
+        // SAFETY: Non-null `out_hints` checked above.
+        unsafe { *out_hints = packed };
+        Ok(())
+    })
+}
+
+/// # Safety
 /// `host` and `out_confirming` must be valid non-null pointers.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thing_host_confirming(host: *mut ThingHost, out_confirming: *mut ThingConfirming) -> i32 {
@@ -2343,7 +2401,7 @@ mod tests {
         assert_eq!(decode_key(THING_KEY_F, 12).unwrap(), Key::F(12));
         assert!(decode_key(THING_KEY_F, 256).is_err());
 
-        // All 27 diagnostic codes.
+        // All 29 diagnostic codes.
         let codes = [
             (Code::DecodeRefused, 0),
             (Code::UnresolvedUse, 1),

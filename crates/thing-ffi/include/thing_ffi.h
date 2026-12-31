@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /*
- * thing-ffi C99/C11 ABI v2.
+ * thing-ffi C99/C11 ABI v3.
  * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
  *
  * View Lifetime (single-threaded per ThingHost):
@@ -22,7 +22,7 @@ extern "C" {
  *   slices valid for the entire process lifetime (out_ptr is NULL when out_len == 0).
  */
 
-#define THING_FFI_ABI_VERSION 2u
+#define THING_FFI_ABI_VERSION 3u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -91,14 +91,14 @@ extern "C" {
 #define THING_EFFECT_OPEN_SURFACE 0u
 #define THING_EFFECT_OPEN_EXTERNAL 1u
 
-/* Host cursor shapes reported in ThingFrameView.cursor_shape. */
+/* Host cursor shapes reported in ThingFrameView.cursor_shape and ThingHostHints.cursor_shape. */
 #define THING_CURSOR_DEFAULT 0u
 #define THING_CURSOR_POINTER 1u
 #define THING_CURSOR_TEXT 2u
 #define THING_CURSOR_EW_RESIZE 3u
 #define THING_CURSOR_NS_RESIZE 4u
 
-/* Diagnostic codes (0..=26) matching thing_core::diagnostic::Code. */
+/* Diagnostic codes (0..=28) matching thing_core::diagnostic::Code. */
 #define THING_DIAG_DECODE_REFUSED 0u
 #define THING_DIAG_UNRESOLVED_USE 1u
 #define THING_DIAG_COMPOSITION_CYCLE 2u
@@ -126,6 +126,8 @@ extern "C" {
 #define THING_DIAG_CAPTURE_UNDECLARED 24u
 #define THING_DIAG_ACTIVATION_REFUSED 25u
 #define THING_DIAG_ACTIVATION_BLOCKED 26u
+#define THING_DIAG_INVALID_INTERACTION 27u
+#define THING_DIAG_DUPLICATE_SHORTCUT 28u
 
 /* Input event kinds for ThingInput.kind. */
 #define THING_INPUT_KEY 0u
@@ -463,6 +465,15 @@ typedef struct ThingCompileError {
     uint32_t total_texels;
 } ThingCompileError;
 
+typedef struct ThingHostHints {
+    uint32_t wants_pointer;
+    uint32_t wants_wheel;
+    uint32_t wants_pointer_handler;
+    uint32_t over_surface;
+    uint32_t wants_keyboard;
+    uint32_t cursor_shape;
+} ThingHostHints;
+
 typedef struct ThingFrameView {
     const uint8_t* bytes_ptr;
     const ThingSpan* outbound_ptr;
@@ -477,10 +488,14 @@ typedef struct ThingFrameView {
     uint32_t has_clipboard;
     ThingSpan clipboard;
     uint32_t wants_pointer;
+    uint32_t wants_wheel;
+    uint32_t wants_pointer_handler;
+    uint32_t over_surface;
     uint32_t wants_keyboard;
     uint32_t cursor_shape;
     uint32_t is_confirming;
     ThingIme ime;
+    uint32_t _pad;
 } ThingFrameView;
 
 uint32_t thing_ffi_abi_version(void);
@@ -618,6 +633,12 @@ int32_t thing_host_reset_drafts(
 int32_t thing_host_push_input(ThingHost* host, const ThingInput* input);
 
 int32_t thing_host_confirm(ThingHost* host, uint32_t accept, int64_t now_ms);
+
+int32_t thing_host_host_hints_at(
+    ThingHost* host,
+    float x,
+    float y,
+    ThingHostHints* out_hints);
 
 int32_t thing_host_confirming(ThingHost* host, ThingConfirming* out_confirming);
 

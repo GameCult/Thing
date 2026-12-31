@@ -498,6 +498,7 @@ pub struct WebHostHints {
     wants_pointer: bool,
     wants_wheel: bool,
     wants_pointer_handler: bool,
+    over_surface: bool,
     wants_keyboard: bool,
     cursor_shape: u32,
 }
@@ -517,6 +518,11 @@ impl WebHostHints {
     #[wasm_bindgen(getter)]
     pub fn wants_pointer_handler(&self) -> bool {
         self.wants_pointer_handler
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn over_surface(&self) -> bool {
+        self.over_surface
     }
 
     #[wasm_bindgen(getter)]
@@ -566,6 +572,7 @@ pub struct WebFrame {
     wants_pointer: bool,
     wants_wheel: bool,
     wants_pointer_handler: bool,
+    over_surface: bool,
     wants_keyboard: bool,
     cursor_shape: u32,
     is_confirming: bool,
@@ -716,6 +723,11 @@ impl WebFrame {
 
     pub fn wants_pointer_handler(&self) -> bool {
         self.wants_pointer_handler
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn over_surface(&self) -> bool {
+        self.over_surface
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -1072,6 +1084,7 @@ impl WebHost {
             wants_pointer: hints.wants_pointer,
             wants_wheel: hints.wants_wheel,
             wants_pointer_handler: hints.wants_pointer_handler,
+            over_surface: hints.over_surface,
             wants_keyboard: hints.wants_keyboard,
             cursor_shape: hints.cursor_shape as u32,
         })
@@ -1524,6 +1537,7 @@ impl WebHost {
         frame.wants_pointer = hints.wants_pointer;
         frame.wants_wheel = hints.wants_wheel;
         frame.wants_pointer_handler = hints.wants_pointer_handler;
+        frame.over_surface = hints.over_surface;
         frame.wants_keyboard = hints.wants_keyboard;
         frame.cursor_shape = hints.cursor_shape as u32;
         frame.is_confirming = self.core.confirming().is_some();
@@ -2879,5 +2893,150 @@ mod tests {
 
         assert!(host.host_hints_at(f32::NAN, 10.0).is_err());
         assert!(host.host_hints_at(10.0, f32::INFINITY).is_err());
+    }
+
+    #[test]
+    fn host_hints_at_over_surface_tracks_drag_ghost_drop_target_and_empty_canvas() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let abs_box = |id: &str,
+                       x: f64,
+                       y: f64,
+                       w: f64,
+                       h: f64,
+                       bg: Option<Rgba>,
+                       hit_mode: thing_contract::HitMode,
+                       on_pointer: Option<&str>| {
+            Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new(id),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                    hit_mode,
+                },
+                style: thing_contract::BoxStyle {
+                    position: thing_contract::Position::Absolute,
+                    inset: thing_contract::Edges {
+                        top: build::px(y),
+                        right: thing_contract::Dimension::Auto,
+                        bottom: thing_contract::Dimension::Auto,
+                        left: build::px(x),
+                    },
+                    size: thing_contract::Size2 {
+                        width: build::px(w),
+                        height: build::px(h),
+                    },
+                    ..build::style()
+                },
+                paint: Paint {
+                    background: bg.map(|c| build::solid(ColorRef::Rgba(c))),
+                    ..build::plain_paint()
+                },
+                role: Role::Region,
+                children: vec![],
+                on_pointer: on_pointer.map(build::command),
+                on_wheel: None,
+            })
+        };
+
+        let solid_bg = Some(Rgba { r: 64, g: 96, b: 140, a: 255 });
+        let ghost_bg = Some(Rgba { r: 200, g: 120, b: 40, a: 220 });
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("dnd_hints").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "DnD Hints".into(),
+            commands: vec![CommandDecl {
+                id: CommandId::new("drag"),
+                payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            }],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                    hit_mode: thing_contract::HitMode::Auto,
+                },
+                style: thing_contract::BoxStyle {
+                    size: thing_contract::Size2 {
+                        width: build::px(400.0),
+                        height: build::px(200.0),
+                    },
+                    ..build::style()
+                },
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    abs_box("src", 0.0, 0.0, 80.0, 80.0, solid_bg, thing_contract::HitMode::Auto, Some("drag")),
+                    abs_box("drop", 100.0, 0.0, 100.0, 80.0, None, thing_contract::HitMode::DropTarget, None),
+                    abs_box("ghost", 100.0, 0.0, 220.0, 80.0, ghost_bg, thing_contract::HitMode::Ignore, None),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+        let _ = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+
+        // Idle: HitMode::Ignore ghost covering DropTarget -> over_surface == true.
+        let idle_ghost_drop = host.host_hints_at(140.0, 40.0).unwrap();
+        assert!(idle_ghost_drop.over_surface());
+        assert!(idle_ghost_drop.wants_pointer());
+        assert!(!idle_ghost_drop.wants_pointer_handler());
+
+        // Idle: HitMode::Ignore ghost covering empty canvas -> over_surface == false, wants_pointer == false.
+        let idle_ghost_empty = host.host_hints_at(260.0, 40.0).unwrap();
+        assert!(!idle_ghost_empty.over_surface());
+        assert!(!idle_ghost_empty.wants_pointer());
+        assert!(!idle_ghost_empty.wants_pointer_handler());
+
+        // Start active Press::Pointer drag on src (20, 20).
+        host.push_pointer_down(20.0, 20.0, BUTTON_PRIMARY, 0).unwrap();
+        let _ = host.frame(1_767_225_600_010, 400.0, 200.0, 1.0).unwrap();
+
+        // Active drag over empty canvas (both uncovered and under HitMode::Ignore ghost):
+        // wants_pointer == true, wants_pointer_handler == true, over_surface == false.
+        for pt in [(360.0, 150.0), (260.0, 40.0)] {
+            let h = host.host_hints_at(pt.0, pt.1).unwrap();
+            assert!(h.wants_pointer());
+            assert!(h.wants_pointer_handler());
+            assert!(!h.over_surface());
+        }
+
+        // Active drag over HitMode::Ignore ghost covering DropTarget -> over_surface == true.
+        let drag_ghost_drop = host.host_hints_at(140.0, 40.0).unwrap();
+        assert!(drag_ghost_drop.wants_pointer());
+        assert!(drag_ghost_drop.wants_pointer_handler());
+        assert!(drag_ghost_drop.over_surface());
+
+        // WebFrame::over_surface tracks current pointer_at during active drag as well.
+        host.push_pointer_move(360.0, 150.0, 0).unwrap();
+        let f_empty = host.frame(1_767_225_600_020, 400.0, 200.0, 1.0).unwrap();
+        assert!(f_empty.wants_pointer());
+        assert!(f_empty.wants_pointer_handler());
+        assert!(!f_empty.over_surface());
+
+        host.push_pointer_move(140.0, 40.0, 0).unwrap();
+        let f_drop = host.frame(1_767_225_600_030, 400.0, 200.0, 1.0).unwrap();
+        assert!(f_drop.wants_pointer());
+        assert!(f_drop.wants_pointer_handler());
+        assert!(f_drop.over_surface());
     }
 }

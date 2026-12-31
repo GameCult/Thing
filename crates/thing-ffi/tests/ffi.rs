@@ -141,7 +141,7 @@ fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> Path
 
 #[test]
 fn abi_layout_and_c99_header_parity() {
-    assert_eq!(thing_ffi_abi_version(), 2);
+    assert_eq!(thing_ffi_abi_version(), 3);
     assert_eq!(THING_OK, 0);
     assert_eq!(THING_ERR_NULL, -1);
     assert_eq!(THING_ERR_INVALID_ARG, -2);
@@ -446,7 +446,16 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingGpuFrameView, _pad), 100);
     assert_eq!(offset_of!(ThingGpuFrameView, atlas_delta), 104);
 
-    assert_eq!(size_of::<ThingFrameView>(), 152);
+    assert_eq!(size_of::<ThingHostHints>(), 24);
+    assert_eq!(align_of::<ThingHostHints>(), 4);
+    assert_eq!(offset_of!(ThingHostHints, wants_pointer), 0);
+    assert_eq!(offset_of!(ThingHostHints, wants_wheel), 4);
+    assert_eq!(offset_of!(ThingHostHints, wants_pointer_handler), 8);
+    assert_eq!(offset_of!(ThingHostHints, over_surface), 12);
+    assert_eq!(offset_of!(ThingHostHints, wants_keyboard), 16);
+    assert_eq!(offset_of!(ThingHostHints, cursor_shape), 20);
+
+    assert_eq!(size_of::<ThingFrameView>(), 168);
     assert_eq!(align_of::<ThingFrameView>(), 8);
     assert_eq!(offset_of!(ThingFrameView, bytes_ptr), 0);
     assert_eq!(offset_of!(ThingFrameView, outbound_ptr), 8);
@@ -461,10 +470,14 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingFrameView, has_clipboard), 60);
     assert_eq!(offset_of!(ThingFrameView, clipboard), 64);
     assert_eq!(offset_of!(ThingFrameView, wants_pointer), 72);
-    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 76);
-    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 80);
-    assert_eq!(offset_of!(ThingFrameView, is_confirming), 84);
-    assert_eq!(offset_of!(ThingFrameView, ime), 88);
+    assert_eq!(offset_of!(ThingFrameView, wants_wheel), 76);
+    assert_eq!(offset_of!(ThingFrameView, wants_pointer_handler), 80);
+    assert_eq!(offset_of!(ThingFrameView, over_surface), 84);
+    assert_eq!(offset_of!(ThingFrameView, wants_keyboard), 88);
+    assert_eq!(offset_of!(ThingFrameView, cursor_shape), 92);
+    assert_eq!(offset_of!(ThingFrameView, is_confirming), 96);
+    assert_eq!(offset_of!(ThingFrameView, ime), 100);
+    assert_eq!(offset_of!(ThingFrameView, _pad), 164);
 
     assert_eq!(size_of::<ThingCompileError>(), 80);
     assert_eq!(align_of::<ThingCompileError>(), 8);
@@ -501,9 +514,10 @@ fn abi_layout_and_c99_header_parity() {
 #define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
 #endif
 
-CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 2u);
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 3u);
 CHECK_ABI(err_codes, THING_ERR_COMPILE == -8 && THING_ERR_NO_FRAME == -9);
 CHECK_ABI(compile_err_consts, THING_COMPILE_ERR_NONE == 0u && THING_COMPILE_ERR_ENCODE == 17u);
+CHECK_ABI(diag_consts, THING_DIAG_INVALID_INTERACTION == 27u && THING_DIAG_DUPLICATE_SHORTCUT == 28u);
 
 CHECK_ABI(rgba, sizeof(ThingRgba) == 4);
 CHECK_ABI(span, sizeof(ThingSpan) == 8 && offsetof(ThingSpan, off) == 0 && offsetof(ThingSpan, len) == 4);
@@ -570,12 +584,18 @@ CHECK_ABI(gpu_frame_view, sizeof(ThingGpuFrameView) == 152 && offsetof(ThingGpuF
       offsetof(ThingGpuFrameView, instances_len) == 76 && offsetof(ThingGpuFrameView, clips_len) == 80 && offsetof(ThingGpuFrameView, stops_len) == 84 &&
       offsetof(ThingGpuFrameView, strings_len) == 88 && offsetof(ThingGpuFrameView, images_len) == 92 && offsetof(ThingGpuFrameView, embeds_len) == 96 &&
       offsetof(ThingGpuFrameView, _pad) == 100 && offsetof(ThingGpuFrameView, atlas_delta) == 104);
-CHECK_ABI(frame_view, sizeof(ThingFrameView) == 152 && offsetof(ThingFrameView, bytes_ptr) == 0 && offsetof(ThingFrameView, outbound_ptr) == 8 &&
+CHECK_ABI(host_hints, sizeof(ThingHostHints) == 24 && offsetof(ThingHostHints, wants_pointer) == 0 &&
+      offsetof(ThingHostHints, wants_wheel) == 4 && offsetof(ThingHostHints, wants_pointer_handler) == 8 &&
+      offsetof(ThingHostHints, over_surface) == 12 && offsetof(ThingHostHints, wants_keyboard) == 16 &&
+      offsetof(ThingHostHints, cursor_shape) == 20);
+CHECK_ABI(frame_view, sizeof(ThingFrameView) == 168 && offsetof(ThingFrameView, bytes_ptr) == 0 && offsetof(ThingFrameView, outbound_ptr) == 8 &&
       offsetof(ThingFrameView, effects_ptr) == 16 && offsetof(ThingFrameView, diagnostics_ptr) == 24 && offsetof(ThingFrameView, next_wake_ms) == 32 &&
       offsetof(ThingFrameView, bytes_len) == 40 && offsetof(ThingFrameView, outbound_len) == 44 && offsetof(ThingFrameView, effects_len) == 48 &&
       offsetof(ThingFrameView, diagnostics_len) == 52 && offsetof(ThingFrameView, has_next_wake) == 56 && offsetof(ThingFrameView, has_clipboard) == 60 &&
-      offsetof(ThingFrameView, clipboard) == 64 && offsetof(ThingFrameView, wants_pointer) == 72 && offsetof(ThingFrameView, wants_keyboard) == 76 &&
-      offsetof(ThingFrameView, cursor_shape) == 80 && offsetof(ThingFrameView, is_confirming) == 84 && offsetof(ThingFrameView, ime) == 88);
+      offsetof(ThingFrameView, clipboard) == 64 && offsetof(ThingFrameView, wants_pointer) == 72 && offsetof(ThingFrameView, wants_wheel) == 76 &&
+      offsetof(ThingFrameView, wants_pointer_handler) == 80 && offsetof(ThingFrameView, over_surface) == 84 && offsetof(ThingFrameView, wants_keyboard) == 88 &&
+      offsetof(ThingFrameView, cursor_shape) == 92 && offsetof(ThingFrameView, is_confirming) == 96 && offsetof(ThingFrameView, ime) == 100 &&
+      offsetof(ThingFrameView, _pad) == 164);
 CHECK_ABI(compile_err, sizeof(ThingCompileError) == 80 && offsetof(ThingCompileError, retiring_epoch) == 0 &&
       offsetof(ThingCompileError, wait_for_frame_id) == 8 && offsetof(ThingCompileError, frame_id) == 16 &&
       offsetof(ThingCompileError, completed_frame_id) == 24 && offsetof(ThingCompileError, prev_id) == 32 &&
@@ -2050,4 +2070,275 @@ fn resolve_on_path_in_handles_stray_quotes_and_trimmed_bare_cc() {
     assert_eq!(resolve_cc_candidate_in(&rel, Some(&path_os)), PathBuf::from(&rel));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_hints_at_and_frame_view_hints_cover_dnd_wheel_pointer_and_errors() {
+    use thing_contract::{
+        Dimension, Edges, HitMode, NodeCommon, NodeId, PointerEventPayload, Position,
+        WheelEventPayload,
+    };
+
+    let sentinel = ThingHostHints {
+        wants_pointer: 9,
+        wants_wheel: 9,
+        wants_pointer_handler: 9,
+        over_surface: 9,
+        wants_keyboard: 9,
+        cursor_shape: 9,
+    };
+
+    unsafe {
+        // Null host with non-null out_hints zeroes out_hints and returns THING_ERR_NULL.
+        let mut hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(ptr::null_mut(), 10.0, 10.0, &mut hints), THING_ERR_NULL);
+        assert_eq!(hints, ThingHostHints::default());
+        assert_eq!(thing_host_host_hints_at(ptr::null_mut(), 10.0, 10.0, ptr::null_mut()), THING_ERR_NULL);
+
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            thing_host_create(&host_cfg("renderer.hints", 5000, default_atlas_cfg()), &mut host),
+            THING_OK
+        );
+
+        // Null out_hints on live host populates last_error and returns THING_ERR_NULL.
+        assert_eq!(thing_host_host_hints_at(host, 10.0, 10.0, ptr::null_mut()), THING_ERR_NULL);
+        assert!(host_err(host).contains("out_hints"), "expected last_error for null out_hints");
+
+        // Non-finite coordinates (NaN, +Inf, -Inf) populate last_error, return THING_ERR_INVALID_ARG, and zero out_hints.
+        for (x, y) in [
+            (f32::NAN, 10.0),
+            (10.0, f32::NAN),
+            (f32::INFINITY, 10.0),
+            (10.0, f32::INFINITY),
+            (f32::NEG_INFINITY, 10.0),
+            (10.0, f32::NEG_INFINITY),
+        ] {
+            hints = sentinel;
+            assert_eq!(thing_host_host_hints_at(host, x, y, &mut hints), THING_ERR_INVALID_ARG);
+            assert_eq!(hints, ThingHostHints::default(), "out_hints must be zeroed on ({x}, {y})");
+            assert!(
+                host_err(host).contains("finite"),
+                "expected finite error for ({x}, {y}), got {:?}",
+                host_err(host)
+            );
+        }
+
+        let abs_box = |id: &str,
+                       x: f64,
+                       y: f64,
+                       w: f64,
+                       h: f64,
+                       bg: Option<Rgba>,
+                       hit_mode: HitMode,
+                       on_pointer: Option<&str>,
+                       on_wheel: Option<&str>| {
+            Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new(id),
+                    visible: lit_bool(true),
+                    a11y_label: None,
+                    hit_mode,
+                },
+                style: BoxStyle {
+                    position: Position::Absolute,
+                    inset: Edges {
+                        top: px(y),
+                        right: Dimension::Auto,
+                        bottom: Dimension::Auto,
+                        left: px(x),
+                    },
+                    size: Size2 { width: px(w), height: px(h) },
+                    ..style()
+                },
+                paint: Paint {
+                    background: bg.map(|c| solid(ColorRef::Rgba(c))),
+                    ..plain_paint()
+                },
+                role: Role::Region,
+                children: vec![],
+                on_pointer: on_pointer.map(command),
+                on_wheel: on_wheel.map(command),
+            })
+        };
+
+        let solid_bg = Some(Rgba { r: 64, g: 96, b: 140, a: 255 });
+        let ghost_bg = Some(Rgba { r: 200, g: 120, b: 40, a: 220 });
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new(PROVIDER),
+            label: seg("dnd_hints"),
+            version: ver(1),
+            title: "dnd hints".into(),
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: lit_bool(true),
+                    a11y_label: None,
+                    hit_mode: HitMode::Auto,
+                },
+                style: BoxStyle {
+                    size: Size2 { width: px(400.0), height: px(240.0) },
+                    ..style()
+                },
+                paint: plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    // Drag source with on_pointer at (0..80, 0..80).
+                    abs_box("drag-src", 0.0, 0.0, 80.0, 80.0, solid_bg, HitMode::Auto, Some("drag"), None),
+                    // Passive DropTarget at (100..200, 0..80).
+                    abs_box("drop-zone", 100.0, 0.0, 100.0, 80.0, None, HitMode::DropTarget, None, None),
+                    // Wheel-only node at (0..80, 100..180).
+                    abs_box("wheel-zone", 0.0, 100.0, 80.0, 80.0, None, HitMode::Auto, None, Some("zoom")),
+                    // Opaque DragGhost (HitMode::Ignore) covering BOTH drop-zone (100..200) and empty 3D scene (200..320).
+                    abs_box("drag-ghost", 100.0, 0.0, 220.0, 80.0, ghost_bg, HitMode::Ignore, None, None),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            commands: vec![
+                CommandDecl {
+                    id: CommandId::new("drag"),
+                    payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("zoom"),
+                    payload_schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+            ],
+            shortcuts: vec![],
+        };
+
+        let doc_bytes = payload(&doc);
+        let doc_key = doc.record_key();
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+            ),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 1000, 400.0, 240.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).diagnostics_len, 0);
+        assert_eq!((*fv)._pad, 0);
+
+        // 1a. Idle: over HitMode::Ignore DragGhost covering DropTarget -> over_surface == 1, wants_pointer == 1.
+        hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(host, 140.0, 40.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 1);
+        assert_eq!(hints.wants_pointer, 1);
+        assert_eq!(hints.wants_pointer_handler, 0);
+        assert_eq!(hints.wants_wheel, 0);
+        assert_eq!(hints.wants_keyboard, 0);
+        assert_eq!(hints.cursor_shape, THING_CURSOR_DEFAULT);
+
+        // 1b. Idle: over HitMode::Ignore DragGhost covering empty 3D scene -> over_surface == 0, wants_pointer == 0.
+        hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(host, 260.0, 40.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 0);
+        assert_eq!(hints.wants_pointer, 0);
+        assert_eq!(hints.wants_pointer_handler, 0);
+        assert_eq!(hints.wants_wheel, 0);
+
+        // 3a. Over on_wheel node -> wants_wheel == 1, over_surface == 1, wants_pointer == 1.
+        hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(host, 40.0, 140.0, &mut hints), THING_OK);
+        assert_eq!(hints.wants_wheel, 1);
+        assert_eq!(hints.wants_pointer, 1);
+        assert_eq!(hints.wants_pointer_handler, 0);
+        assert_eq!(hints.over_surface, 1);
+
+        // 3b. Over on_pointer node -> wants_pointer_handler == 1, over_surface == 1, wants_pointer == 1.
+        hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(host, 40.0, 40.0, &mut hints), THING_OK);
+        assert_eq!(hints.wants_pointer_handler, 1);
+        assert_eq!(hints.wants_pointer, 1);
+        assert_eq!(hints.wants_wheel, 0);
+        assert_eq!(hints.over_surface, 1);
+        assert_eq!(hints.cursor_shape, THING_CURSOR_POINTER);
+
+        // FrameView mirrors wants_wheel when pointer is over on_wheel node.
+        let mut mv_wheel = make_input(THING_INPUT_POINTER_MOVE);
+        mv_wheel.x = 40.0;
+        mv_wheel.y = 140.0;
+        assert_eq!(thing_host_push_input(host, &mv_wheel), THING_OK);
+        assert_eq!(thing_host_step(host, 1005, 400.0, 240.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_pointer, 1);
+        assert_eq!((*fv).wants_wheel, 1);
+        assert_eq!((*fv).wants_pointer_handler, 0);
+        assert_eq!((*fv).over_surface, 1);
+
+        // 2. Start active Press::Pointer drag on drag-src (40, 40).
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = 40.0;
+        down.y = 40.0;
+        down.button = THING_BUTTON_PRIMARY;
+        assert_eq!(thing_host_push_input(host, &down), THING_OK);
+        assert_eq!(thing_host_step(host, 1010, 400.0, 240.0, 1.0, &mut fv), THING_OK);
+
+        // Active drag over empty 3D scene (uncovered and under HitMode::Ignore DragGhost):
+        // wants_pointer == 1 AND wants_pointer_handler == 1 (blocks 3D camera orbit) while over_surface == 0!
+        for (px, py) in [(360.0, 200.0), (260.0, 40.0)] {
+            hints = sentinel;
+            assert_eq!(thing_host_host_hints_at(host, px, py, &mut hints), THING_OK);
+            assert_eq!(hints.wants_pointer, 1, "active drag at ({px}, {py}) keeps wants_pointer=1");
+            assert_eq!(hints.wants_pointer_handler, 1, "active drag at ({px}, {py}) keeps wants_pointer_handler=1");
+            assert_eq!(hints.over_surface, 0, "empty 3D scene at ({px}, {py}) must have over_surface=0");
+        }
+
+        // Active drag over HitMode::Ignore DragGhost covering DropTarget -> over_surface == 1.
+        hints = sentinel;
+        assert_eq!(thing_host_host_hints_at(host, 140.0, 40.0, &mut hints), THING_OK);
+        assert_eq!(hints.wants_pointer, 1);
+        assert_eq!(hints.wants_pointer_handler, 1);
+        assert_eq!(hints.over_surface, 1);
+
+        // Move pointer over empty 3D scene during active drag and verify ThingFrameView fields match.
+        let mut mv_empty = make_input(THING_INPUT_POINTER_MOVE);
+        mv_empty.x = 360.0;
+        mv_empty.y = 200.0;
+        assert_eq!(thing_host_push_input(host, &mv_empty), THING_OK);
+        assert_eq!(thing_host_step(host, 1020, 400.0, 240.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_pointer, 1);
+        assert_eq!((*fv).wants_pointer_handler, 1);
+        assert_eq!((*fv).wants_wheel, 0);
+        assert_eq!((*fv).over_surface, 0);
+        assert_eq!((*fv)._pad, 0);
+
+        // Move pointer over DragGhost covering DropTarget during active drag and verify ThingFrameView.over_surface == 1.
+        let mut mv_drop = make_input(THING_INPUT_POINTER_MOVE);
+        mv_drop.x = 140.0;
+        mv_drop.y = 40.0;
+        assert_eq!(thing_host_push_input(host, &mv_drop), THING_OK);
+        assert_eq!(thing_host_step(host, 1030, 400.0, 240.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_pointer, 1);
+        assert_eq!((*fv).wants_pointer_handler, 1);
+        assert_eq!((*fv).over_surface, 1);
+
+        thing_host_destroy(host);
+    }
 }

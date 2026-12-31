@@ -165,6 +165,7 @@ export interface WebHostHintsLike {
   readonly wants_pointer: boolean;
   readonly wants_wheel: boolean;
   readonly wants_pointer_handler: boolean;
+  readonly over_surface?: boolean;
   readonly wants_keyboard: boolean;
   readonly cursor_shape: number;
   free?(): void;
@@ -212,6 +213,7 @@ export interface WebFrameLike {
   wants_pointer(): boolean;
   wants_wheel?(): boolean;
   wants_pointer_handler?(): boolean;
+  readonly over_surface?: boolean;
   wants_keyboard(): boolean;
   cursor_shape(): number;
   is_confirming(): boolean;
