@@ -291,7 +291,7 @@ Each `WidgetDescriptor` declares:
 - `order`: sort priority inside the provider's section
 - `allowedModalKeys`: surface keys owned by the provider that may promote to modal dialogs via `HostEffect::OpenSurface`
 
-`serve_widget`, `ThingProvider`, and `serveWidget` emit `WidgetManifest` unconditionally regardless of the WebSocket URL query string. Multi-mode providers (such as `thing-yggdrasil-dash` and `thing-starfire-dash`) inspect the `/ws?mode=widgets` query parameter to switch between full-surface mode and widget-card mode. Point `ansuz` at one or more providers with a `providers.toml` file:
+`serve_widget`, `ThingProvider`, `serveWidget`, and `thing-starfire-dash` emit `WidgetManifest` unconditionally regardless of the WebSocket URL query string. Multi-mode providers (such as `thing-yggdrasil-dash`) inspect the `/ws?mode=widgets` query parameter to switch between full-surface mode and widget-card mode. Point `ansuz` at one or more providers with a `providers.toml` file:
 
 ```toml
 [grid]
