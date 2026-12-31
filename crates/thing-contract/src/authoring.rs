@@ -74,7 +74,7 @@
 //! assert_eq!(surface.document().title, "Stats");
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,15 +84,16 @@ use cultcache_rs::DatabaseEntry;
 
 use crate::{
     AffixFormat, Anchor, Arg, ArgValue, Bind, BoolArg, BoolLiteral, BoolSource, Border, BoxNode, BoxStyle, ButtonNode,
-    CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef, CommandInvocation,
-    CommandRef, CommandResult, CompositionRef, ContentAlign, CornerRadii, Count, Dimension, Direction, Display,
-    DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, FontTag, Format, Gradient, GradientKind,
-    GradientStop, GridAutoFlow, ImageFit, ImageNode, InputKind, InputValue, ItemAlign, LinearGradient, MemberIndex,
-    MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg, NumberFormat, NumberSource,
-    OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PathNode, PathOp, PlotMark, PlotNode,
-    Position, ProviderId, RadialGradient, RecordKey, RecordsSource, RepeatNode, Rgba, Role, Scalar, SchemaId, Segment,
-    SelectOption, Seq, Size2, SliderNode, SlotArg, SolidFill, StateRef, StrokeStyle, SurfaceDocument, TextArg,
-    TextInputNode, TextLiteral, TextNode, TextSource, ThemeToken, ToggleNode, UseNode, Version, Wrap, wire,
+    CharKey, CollectionArg, CollectionSource, ColorRef, CommandArg, CommandDecl, CommandId, CommandIdRef,
+    CommandInvocation, CommandRef, CommandResult, CompositionRef, ContentAlign, CornerRadii, Count, Dimension,
+    Direction, Display, DropShadow, Edges, Effect, EmbedNode, FillPaint, FontAxis, FontFeature, FontTag, Format,
+    Gradient, GradientKind, GradientStop, GridAutoFlow, ImageFit, ImageNode, InputKind, InputValue, ItemAlign,
+    KeyModifiers, LinearGradient, MemberIndex, MemberName, MemberPath, MemberStep, Node, NodeCommon, NodeId, NumberArg,
+    NumberFormat, NumberSource, OpenExternalEffect, OpenSurfaceEffect, Overflow, OverlayNode, Paint, PathNode, PathOp,
+    PlotMark, PlotNode, PointerEventPayload, Position, ProviderId, RadialGradient, RecordKey, RecordsSource,
+    RepeatNode, Rgba, Role, Scalar, SchemaId, Segment, SelectOption, Seq, ShortcutDecl, ShortcutKey, Size2, SliderNode,
+    SlotArg, SolidFill, StateRef, StrokeStyle, SurfaceDocument, TextArg, TextInputNode, TextLiteral, TextNode,
+    TextSource, ThemeToken, ToggleNode, UseNode, Version, WheelEventPayload, Wrap, wire,
 };
 
 pub use crate::StateSource;
@@ -1252,6 +1253,48 @@ impl CommandHandle {
     pub fn as_ref(&self) -> CommandRef { CommandRef::Id(CommandIdRef { id: self.id.clone() }) }
 }
 
+/// Handle to a declared pointer event command (`gamecult.thing.pointer_event.v1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointerHandle {
+    surface_id: u64,
+    repeat_depth: usize,
+    id: CommandId,
+}
+
+impl PointerHandle {
+    pub fn id(&self) -> &CommandId { &self.id }
+    pub fn as_ref(&self) -> CommandRef { CommandRef::Id(CommandIdRef { id: self.id.clone() }) }
+}
+
+/// Handle to a declared wheel event command (`gamecult.thing.wheel_event.v1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WheelHandle {
+    surface_id: u64,
+    repeat_depth: usize,
+    id: CommandId,
+}
+
+impl WheelHandle {
+    pub fn id(&self) -> &CommandId { &self.id }
+    pub fn as_ref(&self) -> CommandRef { CommandRef::Id(CommandIdRef { id: self.id.clone() }) }
+}
+
+/// Pointer and wheel event handlers attached to a `Box`, `Path`, or `Plot` node.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeEvents<'a> {
+    pub on_pointer: Option<&'a PointerHandle>,
+    pub on_wheel: Option<&'a WheelHandle>,
+}
+
+impl<'a> NodeEvents<'a> {
+    pub const fn none() -> Self { Self { on_pointer: None, on_wheel: None } }
+    pub const fn pointer(handle: &'a PointerHandle) -> Self { Self { on_pointer: Some(handle), on_wheel: None } }
+    pub const fn wheel(handle: &'a WheelHandle) -> Self { Self { on_pointer: None, on_wheel: Some(handle) } }
+    pub const fn both(pointer: &'a PointerHandle, wheel: &'a WheelHandle) -> Self {
+        Self { on_pointer: Some(pointer), on_wheel: Some(wheel) }
+    }
+}
+
 /// Configuration for [`Ui::button_with`].
 #[derive(Clone, Debug)]
 pub struct ButtonOptions {
@@ -1318,6 +1361,8 @@ impl<Ctx> ProviderSurface<Ctx> {
             surface_id,
             interned_nodes: Vec::new(),
             commands: Vec::new(),
+            shortcuts: Vec::new(),
+            seen_shortcuts: HashSet::new(),
             handlers: HashMap::new(),
             has_draft_command: false,
             cmd_seq: 0,
@@ -1365,7 +1410,7 @@ impl<Ctx> ProviderSurface<Ctx> {
                 title: title.into(),
                 root,
                 commands: state.commands,
-                shortcuts: Vec::new(),
+                shortcuts: state.shortcuts,
             },
             interned_nodes: state.interned_nodes,
             handlers: state.handlers,
@@ -1452,9 +1497,21 @@ struct SurfaceBuilderState<Ctx> {
     surface_id: u64,
     interned_nodes: Vec<NodeId>,
     commands: Vec<CommandDecl>,
+    shortcuts: Vec<ShortcutDecl>,
+    seen_shortcuts: HashSet<(ShortcutKey, KeyModifiers)>,
     handlers: HashMap<String, RegisteredCommand<Ctx>>,
     has_draft_command: bool,
     cmd_seq: usize,
+}
+
+fn canonical_shortcut_key(key: &ShortcutKey) -> ShortcutKey {
+    match key {
+        ShortcutKey::Char(ch) => ShortcutKey::Char(
+            CharKey::new(ch.as_str().to_ascii_lowercase())
+                .expect("ASCII-lowercasing a valid CharKey remains a single non-control non-space scalar"),
+        ),
+        other => other.clone(),
+    }
 }
 
 impl<Ctx> SurfaceBuilderState<Ctx> {
@@ -1473,6 +1530,7 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
         &mut self,
         slug: &str,
         expected_depth: usize,
+        payload_schema: &str,
         captures: Vec<NodeId>,
         confirm: Option<String>,
         handler: HandlerFn<Ctx>,
@@ -1487,12 +1545,39 @@ impl<Ctx> SurfaceBuilderState<Ctx> {
         let id = CommandId::new(id_str.clone());
         self.commands.push(CommandDecl {
             id: id.clone(),
-            payload_schema: SchemaId::new(EMPTY_PAYLOAD_SCHEMA),
+            payload_schema: SchemaId::new(payload_schema),
             captures,
             confirm,
         });
         self.handlers.insert(id_str, RegisteredCommand { expected_depth, handler });
         CommandHandle { id }
+    }
+
+    fn register_shortcut(
+        &mut self,
+        key: ShortcutKey,
+        modifiers: KeyModifiers,
+        allow_repeat: bool,
+        confirm: Option<String>,
+        handler: HandlerFn<Ctx>,
+    ) -> CommandHandle {
+        assert!(
+            !(matches!(key, ShortcutKey::Tab) && !modifiers.ctrl && !modifiers.alt && !modifiers.meta),
+            "unmodified Tab and Shift+Tab are reserved for focus traversal"
+        );
+        let canonical = (canonical_shortcut_key(&key), modifiers);
+        assert!(
+            self.seen_shortcuts.insert(canonical),
+            "duplicate surface shortcut ({key:?}, {modifiers:?})"
+        );
+        let handle = self.register_command("shortcut", 0, EMPTY_PAYLOAD_SCHEMA, Vec::new(), confirm, handler);
+        self.shortcuts.push(ShortcutDecl {
+            key,
+            modifiers,
+            command: handle.id.clone(),
+            allow_repeat,
+        });
+        handle
     }
 }
 
@@ -1551,7 +1636,48 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         (id, child_scope, nested)
     }
 
+    fn resolve_events(&self, events: NodeEvents<'_>) -> (Option<CommandRef>, Option<CommandRef>) {
+        let on_pointer = events.on_pointer.map(|h| {
+            assert_eq!(
+                h.surface_id, self.state.surface_id,
+                "PointerHandle used on a different ProviderSurface than the one that created it"
+            );
+            assert_eq!(
+                h.repeat_depth, self.repeat_depth,
+                "PointerHandle created at repeat depth {} cannot be attached at repeat depth {}",
+                h.repeat_depth, self.repeat_depth
+            );
+            h.as_ref()
+        });
+        let on_wheel = events.on_wheel.map(|h| {
+            assert_eq!(
+                h.surface_id, self.state.surface_id,
+                "WheelHandle used on a different ProviderSurface than the one that created it"
+            );
+            assert_eq!(
+                h.repeat_depth, self.repeat_depth,
+                "WheelHandle created at repeat depth {} cannot be attached at repeat depth {}",
+                h.repeat_depth, self.repeat_depth
+            );
+            h.as_ref()
+        });
+        (on_pointer, on_wheel)
+    }
+
     fn push_box(&mut self, slug: &str, style: BoxStyle, paint: Paint, role: Role, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        self.push_box_events(slug, style, paint, role, NodeEvents::none(), build);
+    }
+
+    fn push_box_events(
+        &mut self,
+        slug: &str,
+        style: BoxStyle,
+        paint: Paint,
+        role: Role,
+        events: NodeEvents<'_>,
+        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
+    ) {
+        let (on_pointer, on_wheel) = self.resolve_events(events);
         let depth = self.repeat_depth;
         let (id, _, nested) = self.collect_sub::<S>(slug, depth, build);
         self.children.push(Node::Box(BoxNode {
@@ -1560,8 +1686,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             paint,
             role,
             children: nested,
-            on_pointer: None,
-            on_wheel: None,
+            on_pointer,
+            on_wheel,
         }));
     }
 
@@ -1572,24 +1698,54 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
 
     // --- Layout & Containers ---
 
+    pub fn box_styled_events(
+        &mut self,
+        style: BoxStyle,
+        paint: Paint,
+        events: NodeEvents<'_>,
+        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
+    ) {
+        self.push_box_events("box", style, paint, Role::Group, events, build);
+    }
+
     pub fn row(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         self.row_styled(BoxStyle { gap: size2(px(8.0), px(0.0)), ..BoxStyle::default() }, Paint::default(), build);
     }
 
-    pub fn row_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+    pub fn row_styled(&mut self, style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        self.row_styled_events(style, paint, NodeEvents::none(), build);
+    }
+
+    pub fn row_styled_events(
+        &mut self,
+        mut style: BoxStyle,
+        paint: Paint,
+        events: NodeEvents<'_>,
+        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
+    ) {
         style.display = Display::Flex;
         style.direction = Direction::Row;
-        self.push_box("row", style, paint, Role::Group, build);
+        self.push_box_events("row", style, paint, Role::Group, events, build);
     }
 
     pub fn column(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
         self.column_styled(BoxStyle { gap: size2(px(0.0), px(4.0)), ..BoxStyle::default() }, Paint::default(), build);
     }
 
-    pub fn column_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+    pub fn column_styled(&mut self, style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        self.column_styled_events(style, paint, NodeEvents::none(), build);
+    }
+
+    pub fn column_styled_events(
+        &mut self,
+        mut style: BoxStyle,
+        paint: Paint,
+        events: NodeEvents<'_>,
+        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
+    ) {
         style.display = Display::Flex;
         style.direction = Direction::Column;
-        self.push_box("col", style, paint, Role::Group, build);
+        self.push_box_events("col", style, paint, Role::Group, events, build);
     }
 
     pub fn grid(&mut self, columns: Vec<Dimension>, rows: Vec<Dimension>, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
@@ -1613,10 +1769,20 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         self.bento_styled(style, Paint::default(), build);
     }
 
-    pub fn bento_styled(&mut self, mut style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+    pub fn bento_styled(&mut self, style: BoxStyle, paint: Paint, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
+        self.bento_styled_events(style, paint, NodeEvents::none(), build);
+    }
+
+    pub fn bento_styled_events(
+        &mut self,
+        mut style: BoxStyle,
+        paint: Paint,
+        events: NodeEvents<'_>,
+        build: impl FnOnce(&mut Ui<'_, Ctx, S>),
+    ) {
         style.display = Display::Grid;
         style.grid_auto_flow = GridAutoFlow::RowDense;
-        self.push_box("bento", style, paint, Role::Group, build);
+        self.push_box_events("bento", style, paint, Role::Group, events, build);
     }
 
     pub fn scroll(&mut self, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
@@ -1730,6 +1896,22 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         stroke: Option<StrokeStyle>,
         shadow: Option<DropShadow>,
     ) {
+        self.path_events(width, height, ops, cache_key, fill, stroke, shadow, NodeEvents::none());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn path_events(
+        &mut self,
+        width: f64,
+        height: f64,
+        ops: Vec<PathOp>,
+        cache_key: Option<i64>,
+        fill: Option<FillPaint>,
+        stroke: Option<StrokeStyle>,
+        shadow: Option<DropShadow>,
+        events: NodeEvents<'_>,
+    ) {
+        let (on_pointer, on_wheel) = self.resolve_events(events);
         let id = self.next_node_id("path");
         self.children.push(Node::Path(PathNode {
             common: default_common(id),
@@ -1740,8 +1922,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             fill,
             stroke,
             shadow,
-            on_pointer: None,
-            on_wheel: None,
+            on_pointer,
+            on_wheel,
         }));
     }
 
@@ -1794,6 +1976,23 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         width: Option<Dimension>,
         height: Option<Dimension>,
     ) {
+        self.plot_events(series, mark, x_min, x_max, y_min, y_max, width, height, NodeEvents::none());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn plot_events(
+        &mut self,
+        series: impl BindSeries,
+        mark: PlotMark,
+        x_min: Option<f64>,
+        x_max: Option<f64>,
+        y_min: Option<f64>,
+        y_max: Option<f64>,
+        width: Option<Dimension>,
+        height: Option<Dimension>,
+        events: NodeEvents<'_>,
+    ) {
+        let (on_pointer, on_wheel) = self.resolve_events(events);
         let id = self.next_node_id("plot");
         self.children.push(Node::Plot(PlotNode {
             common: default_common(id),
@@ -1805,8 +2004,8 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
             y_max,
             width,
             height,
-            on_pointer: None,
-            on_wheel: None,
+            on_pointer,
+            on_wheel,
         }));
     }
 
@@ -1931,7 +2130,7 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
 
     fn add_button_impl<C: CaptureTuple>(&mut self, opts: ButtonOptions, captures: C, handler: HandlerFn<Ctx>) -> CommandHandle {
         let capture_ids = captures.collect_node_ids(self.state.surface_id, &self.state.interned_nodes);
-        let cmd = self.state.register_command(&opts.label, self.repeat_depth, capture_ids, opts.confirm, handler);
+        let cmd = self.state.register_command(&opts.label, self.repeat_depth, EMPTY_PAYLOAD_SCHEMA, capture_ids, opts.confirm, handler);
         let btn_id = self.next_node_id(&format!("btn_{}", opts.label));
         let txt_id = self.next_node_id(&format!("btn_label_{}", opts.label));
         self.children.push(Node::Button(ButtonNode {
@@ -1966,13 +2165,13 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
         let index = self.state.intern_node(node_id.clone());
         let handle = InputHandle { surface_id: self.state.surface_id, index, _marker: PhantomData };
         let handler = make_handler(handle);
-        let cmd = self.state.register_command(&slug, self.repeat_depth, vec![node_id.clone()], None, handler);
+        let cmd = self.state.register_command(&slug, self.repeat_depth, EMPTY_PAYLOAD_SCHEMA, vec![node_id.clone()], None, handler);
         self.children.push(T::build_control(node_id, bind, meta, cmd.as_ref()));
         handle
     }
 
     fn add_modal_impl(&mut self, handler: HandlerFn<Ctx>, build: impl FnOnce(&mut Ui<'_, Ctx, S>)) {
-        let cmd = self.state.register_command("modal_dismiss", self.repeat_depth, Vec::new(), None, handler);
+        let cmd = self.state.register_command("modal_dismiss", self.repeat_depth, EMPTY_PAYLOAD_SCHEMA, Vec::new(), None, handler);
         self.overlay(Anchor::Viewport, true, &cmd, build);
     }
 
@@ -1991,6 +2190,72 @@ impl<'a, Ctx, S: TreeScope> Ui<'a, Ctx, S> {
     }
 }
 
+impl<'a, Ctx: 'static> Ui<'a, Ctx, RootScope> {
+    /// Register a surface-level keyboard shortcut.
+    ///
+    /// Shortcuts are compile-time restricted to [`RootScope`] and cannot be called inside
+    /// [`Ui::repeat`]:
+    ///
+    /// ```compile_fail,E0599
+    /// use thing_contract::{
+    ///     DatabaseEntry, KeyModifiers, ProviderId, Segment, ShortcutKey, ThingFields, Version,
+    /// };
+    /// use thing_contract::authoring::{ProviderSurface, Reply, StateHandle};
+    ///
+    /// #[derive(Clone, Debug, PartialEq, DatabaseEntry, ThingFields)]
+    /// #[cultcache(type = "example.lane.v1", schema = "example.lane.v1")]
+    /// struct Lane {
+    ///     #[cultcache(key = 0)]
+    ///     id: String,
+    /// }
+    ///
+    /// let _surface = ProviderSurface::<()>::build(
+    ///     ProviderId::new("example.p"),
+    ///     Segment::new("main").unwrap(),
+    ///     Version::new(1).unwrap(),
+    ///     "Lanes",
+    ///     |ui| {
+    ///         ui.repeat(StateHandle::<Lane>::records(), Lane::ID, |row, _item| {
+    ///             row.shortcut(ShortcutKey::Space, KeyModifiers::NONE, false, |_| Reply::ok());
+    ///         });
+    ///     },
+    /// );
+    /// ```
+    pub fn shortcut(
+        &mut self,
+        key: ShortcutKey,
+        modifiers: KeyModifiers,
+        allow_repeat: bool,
+        on_trigger: impl Fn(&mut Ctx) -> Reply + Send + Sync + 'static,
+    ) -> CommandHandle {
+        self.state.register_shortcut(
+            key,
+            modifiers,
+            allow_repeat,
+            None,
+            Arc::new(move |ctx, _inv, _interned| on_trigger(ctx)),
+        )
+    }
+
+    /// Register a surface-level keyboard shortcut whose command requires user confirmation.
+    pub fn shortcut_confirmed(
+        &mut self,
+        key: ShortcutKey,
+        modifiers: KeyModifiers,
+        allow_repeat: bool,
+        confirm: impl Into<String>,
+        on_trigger: impl Fn(&mut Ctx) -> Reply + Send + Sync + 'static,
+    ) -> CommandHandle {
+        self.state.register_shortcut(
+            key,
+            modifiers,
+            allow_repeat,
+            Some(confirm.into()),
+            Arc::new(move |ctx, _inv, _interned| on_trigger(ctx)),
+        )
+    }
+}
+
 macro_rules! impl_ui_scope {
     ($scope:ty, [$($arg_pat:ident => $arg_ty:ty : $arg_expr:expr),*]) => {
         impl<'a, Ctx: 'static> Ui<'a, Ctx, $scope> {
@@ -2003,6 +2268,7 @@ macro_rules! impl_ui_scope {
                 self.state.register_command(
                     &name,
                     self.repeat_depth,
+                    EMPTY_PAYLOAD_SCHEMA,
                     Vec::new(),
                     None,
                     Arc::new(move |ctx, _inv, _interned| {
@@ -2010,6 +2276,50 @@ macro_rules! impl_ui_scope {
                         on_invoke(ctx $(, ($arg_expr)(_inv))*)
                     }),
                 )
+            }
+
+            pub fn on_pointer(
+                &mut self,
+                name: impl Into<String>,
+                on_event: impl Fn(&mut Ctx $(, $arg_ty)*, PointerEventPayload) -> Reply + Send + Sync + 'static,
+            ) -> PointerHandle {
+                let name = name.into();
+                let surface_id = self.state.surface_id;
+                let repeat_depth = self.repeat_depth;
+                let cmd = self.state.register_command(
+                    &name,
+                    repeat_depth,
+                    PointerEventPayload::SCHEMA_NAME,
+                    Vec::new(),
+                    None,
+                    Arc::new(move |ctx, inv, _interned| match wire::decode_pointer_event(&inv.payload) {
+                        Ok(event) => on_event(ctx $(, ($arg_expr)(inv))*, event),
+                        Err(err) => Reply::fail(err.to_string()),
+                    }),
+                );
+                PointerHandle { surface_id, repeat_depth, id: cmd.id }
+            }
+
+            pub fn on_wheel(
+                &mut self,
+                name: impl Into<String>,
+                on_event: impl Fn(&mut Ctx $(, $arg_ty)*, WheelEventPayload) -> Reply + Send + Sync + 'static,
+            ) -> WheelHandle {
+                let name = name.into();
+                let surface_id = self.state.surface_id;
+                let repeat_depth = self.repeat_depth;
+                let cmd = self.state.register_command(
+                    &name,
+                    repeat_depth,
+                    WheelEventPayload::SCHEMA_NAME,
+                    Vec::new(),
+                    None,
+                    Arc::new(move |ctx, inv, _interned| match wire::decode_wheel_event(&inv.payload) {
+                        Ok(event) => on_event(ctx $(, ($arg_expr)(inv))*, event),
+                        Err(err) => Reply::fail(err.to_string()),
+                    }),
+                );
+                WheelHandle { surface_id, repeat_depth, id: cmd.id }
             }
 
             pub fn button(
@@ -2143,6 +2453,7 @@ impl<Ctx: 'static, S: TreeScope> InspectSink for InspectUiSink<'_, '_, Ctx, S> {
         let cmd = self.ui.state.register_command(
             &format!("inspect_{slug}"),
             depth,
+            EMPTY_PAYLOAD_SCHEMA,
             vec![node_id],
             None,
             Arc::new(move |ctx, inv, interned| shared(ctx as &mut dyn std::any::Any, inv, interned)),

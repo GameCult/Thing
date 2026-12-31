@@ -106,6 +106,66 @@ public sealed class CommandHandle
         ?? throw new InvalidOperationException("Command ID is not resolved until the surface has finished building.");
 }
 
+/// <summary>Handle to a declared pointer event command (<see cref="PointerEventPayload"/>).</summary>
+public readonly struct PointerCommandHandle : IEquatable<PointerCommandHandle>
+{
+    private readonly CommandSpec? _spec;
+
+    internal PointerCommandHandle(CommandSpec spec)
+    {
+        _spec = spec ?? throw new ArgumentNullException(nameof(spec));
+    }
+
+    internal CommandSpec? Spec => _spec;
+
+    public string Id
+    {
+        get
+        {
+            var spec = _spec ?? throw new InvalidOperationException("Uninitialized PointerCommandHandle.");
+            return spec.ResolvedId
+                ?? spec.ExplicitId
+                ?? throw new InvalidOperationException("Command ID is not resolved until the surface has finished building.");
+        }
+    }
+
+    public bool Equals(PointerCommandHandle other) => ReferenceEquals(_spec, other._spec);
+    public override bool Equals(object? obj) => obj is PointerCommandHandle other && Equals(other);
+    public override int GetHashCode() => _spec is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_spec);
+    public static bool operator ==(PointerCommandHandle left, PointerCommandHandle right) => left.Equals(right);
+    public static bool operator !=(PointerCommandHandle left, PointerCommandHandle right) => !left.Equals(right);
+}
+
+/// <summary>Handle to a declared wheel event command (<see cref="WheelEventPayload"/>).</summary>
+public readonly struct WheelCommandHandle : IEquatable<WheelCommandHandle>
+{
+    private readonly CommandSpec? _spec;
+
+    internal WheelCommandHandle(CommandSpec spec)
+    {
+        _spec = spec ?? throw new ArgumentNullException(nameof(spec));
+    }
+
+    internal CommandSpec? Spec => _spec;
+
+    public string Id
+    {
+        get
+        {
+            var spec = _spec ?? throw new InvalidOperationException("Uninitialized WheelCommandHandle.");
+            return spec.ResolvedId
+                ?? spec.ExplicitId
+                ?? throw new InvalidOperationException("Command ID is not resolved until the surface has finished building.");
+        }
+    }
+
+    public bool Equals(WheelCommandHandle other) => ReferenceEquals(_spec, other._spec);
+    public override bool Equals(object? obj) => obj is WheelCommandHandle other && Equals(other);
+    public override int GetHashCode() => _spec is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_spec);
+    public static bool operator ==(WheelCommandHandle left, WheelCommandHandle right) => left.Equals(right);
+    public static bool operator !=(WheelCommandHandle left, WheelCommandHandle right) => !left.Equals(right);
+}
+
 /// <summary>Typed provider reply lowered into <see cref="CommandResult"/> via its closed factories.</summary>
 public sealed class CommandReply
 {

@@ -18,7 +18,8 @@ internal sealed class CommandSpec
         string? confirm,
         IReadOnlyList<NodeSpec> captures,
         bool isDraft = false,
-        int repeatDepth = 0)
+        int repeatDepth = 0,
+        string payloadSchema = "")
     {
         ExplicitId = explicitId;
         AutoVerb = autoVerb;
@@ -27,6 +28,7 @@ internal sealed class CommandSpec
         Captures = captures;
         IsDraft = isDraft;
         RepeatDepth = repeatDepth;
+        PayloadSchema = payloadSchema;
     }
 
     public string? ExplicitId { get; }
@@ -36,9 +38,29 @@ internal sealed class CommandSpec
     public IReadOnlyList<NodeSpec> Captures { get; }
     public bool IsDraft { get; }
     public int RepeatDepth { get; }
+    public string PayloadSchema { get; }
+    public SurfaceBuildContext? OwnerContext { get; set; }
     public HashSet<int> AttachedRepeatDepths { get; } = new();
     public string? ResolvedId { get; set; }
     public Func<object?, CommandInvocation, int, CommandResult>? Handler { get; set; }
+}
+
+internal sealed class ShortcutSpec
+{
+    public ShortcutSpec(ShortcutKey key, KeyModifiers modifiers, CommandSpec command, bool allowRepeat)
+    {
+        Key = key;
+        Modifiers = modifiers;
+        Command = command;
+        AllowRepeat = allowRepeat;
+    }
+
+    public ShortcutKey Key { get; }
+    public KeyModifiers Modifiers { get; }
+    public CommandSpec Command { get; }
+    public bool AllowRepeat { get; }
+
+    public ShortcutDecl BuildDecl() => new(Key, Modifiers, Command.ResolvedId!, AllowRepeat);
 }
 
 internal abstract class NodeSpec
@@ -99,7 +121,15 @@ internal sealed class BoxSpec : NodeSpec
 {
     private readonly List<NodeSpec> _children;
 
-    public BoxSpec(BoxStyle style, Paint paint, Role role, List<NodeSpec> children, string? explicitId, bool isRootContainer = false)
+    public BoxSpec(
+        BoxStyle style,
+        Paint paint,
+        Role role,
+        List<NodeSpec> children,
+        string? explicitId,
+        bool isRootContainer = false,
+        CommandSpec? onPointer = null,
+        CommandSpec? onWheel = null)
         : base("box", explicitId)
     {
         Style = style;
@@ -107,6 +137,8 @@ internal sealed class BoxSpec : NodeSpec
         Role = role;
         _children = children;
         IsRootContainer = isRootContainer;
+        OnPointerCommand = onPointer;
+        OnWheelCommand = onWheel;
     }
 
     public BoxStyle Style { get; }
@@ -114,6 +146,8 @@ internal sealed class BoxSpec : NodeSpec
     public Role Role { get; }
     public bool IsRootContainer { get; }
     public List<NodeSpec> ChildSpecs => _children;
+    public CommandSpec? OnPointerCommand { get; }
+    public CommandSpec? OnWheelCommand { get; }
 
     public override IEnumerable<NodeSpec> Children() => _children;
 
@@ -125,7 +159,14 @@ internal sealed class BoxSpec : NodeSpec
             built[i] = _children[i].BuildNode();
         }
 
-        return new BoxNode(BuildCommon(), Style, Paint, Role, built);
+        return new BoxNode(
+            BuildCommon(),
+            Style,
+            Paint,
+            Role,
+            built,
+            OnPointerCommand is null ? null : new CommandIdRef(OnPointerCommand.ResolvedId!),
+            OnWheelCommand is null ? null : new CommandIdRef(OnWheelCommand.ResolvedId!));
     }
 }
 
@@ -204,7 +245,9 @@ internal sealed class PathSpec : NodeSpec
         FillPaint? fill,
         StrokeStyle? stroke,
         DropShadow? shadow,
-        string? explicitId)
+        string? explicitId,
+        CommandSpec? onPointer = null,
+        CommandSpec? onWheel = null)
         : base("path", explicitId)
     {
         Width = width;
@@ -214,6 +257,8 @@ internal sealed class PathSpec : NodeSpec
         Fill = fill;
         Stroke = stroke;
         Shadow = shadow;
+        OnPointerCommand = onPointer;
+        OnWheelCommand = onWheel;
     }
 
     public double Width { get; }
@@ -223,8 +268,20 @@ internal sealed class PathSpec : NodeSpec
     public FillPaint? Fill { get; }
     public StrokeStyle? Stroke { get; }
     public DropShadow? Shadow { get; }
+    public CommandSpec? OnPointerCommand { get; }
+    public CommandSpec? OnWheelCommand { get; }
 
-    public override Node BuildNode() => new PathNode(BuildCommon(), Width, Height, Ops, CacheKey, Fill, Stroke, Shadow);
+    public override Node BuildNode() => new PathNode(
+        BuildCommon(),
+        Width,
+        Height,
+        Ops,
+        CacheKey,
+        Fill,
+        Stroke,
+        Shadow,
+        OnPointerCommand is null ? null : new CommandIdRef(OnPointerCommand.ResolvedId!),
+        OnWheelCommand is null ? null : new CommandIdRef(OnWheelCommand.ResolvedId!));
 }
 
 internal sealed class ImageSpec : NodeSpec
@@ -409,7 +466,18 @@ internal sealed class OverlaySpec : NodeSpec
 
 internal sealed class PlotSpec : NodeSpec
 {
-    public PlotSpec(Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, Dimension? width, Dimension? height, string? explicitId)
+    public PlotSpec(
+        Bind series,
+        PlotMark mark,
+        double? xMin,
+        double? xMax,
+        double? yMin,
+        double? yMax,
+        Dimension? width,
+        Dimension? height,
+        string? explicitId,
+        CommandSpec? onPointer = null,
+        CommandSpec? onWheel = null)
         : base("plot", explicitId)
     {
         Series = series;
@@ -420,6 +488,8 @@ internal sealed class PlotSpec : NodeSpec
         YMax = yMax;
         Width = width;
         Height = height;
+        OnPointerCommand = onPointer;
+        OnWheelCommand = onWheel;
     }
 
     public Bind Series { get; }
@@ -430,8 +500,21 @@ internal sealed class PlotSpec : NodeSpec
     public double? YMax { get; }
     public Dimension? Width { get; }
     public Dimension? Height { get; }
+    public CommandSpec? OnPointerCommand { get; }
+    public CommandSpec? OnWheelCommand { get; }
 
-    public override Node BuildNode() => new PlotNode(BuildCommon(), Series, Mark, XMin, XMax, YMin, YMax, Width, Height);
+    public override Node BuildNode() => new PlotNode(
+        BuildCommon(),
+        Series,
+        Mark,
+        XMin,
+        XMax,
+        YMin,
+        YMax,
+        Width,
+        Height,
+        OnPointerCommand is null ? null : new CommandIdRef(OnPointerCommand.ResolvedId!),
+        OnWheelCommand is null ? null : new CommandIdRef(OnWheelCommand.ResolvedId!));
 }
 
 internal sealed class EmbedSpec : NodeSpec
@@ -556,6 +639,18 @@ internal sealed class IdAllocator
 
         switch (node)
         {
+            case BoxSpec box:
+                box.OnPointerCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                box.OnWheelCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case PathSpec path:
+                path.OnPointerCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                path.OnWheelCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                break;
+            case PlotSpec plot:
+                plot.OnPointerCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                plot.OnWheelCommand?.AttachedRepeatDepths.Add(repeatDepth);
+                break;
             case ButtonSpec btn:
                 btn.Command.AttachedRepeatDepths.Add(repeatDepth);
                 break;
@@ -860,6 +955,7 @@ internal sealed class SurfaceBuildContext
 {
     public const string DraftCommandId = "_thing.draft";
 
+    private readonly HashSet<string> _seenShortcuts = new(StringComparer.Ordinal);
     private CommandSpec? _draftCommand;
 
     public SurfaceBuildContext(ThingWire wire)
@@ -869,6 +965,7 @@ internal sealed class SurfaceBuildContext
 
     public ThingWire Wire { get; }
     public List<CommandSpec> Commands { get; } = new();
+    public List<ShortcutSpec> Shortcuts { get; } = new();
 
     public CommandSpec GetOrCreateDraftCommand()
     {
@@ -879,6 +976,7 @@ internal sealed class SurfaceBuildContext
 
         _draftCommand = new CommandSpec(DraftCommandId, "draft", null, null, Array.Empty<NodeSpec>(), isDraft: true, repeatDepth: 0)
         {
+            OwnerContext = this,
             Handler = (_, _, _) => throw new InvalidOperationException("Draft command handler must be bound via surface build."),
         };
         _draftCommand.Handler = (_, invocation, seq) =>
@@ -894,19 +992,44 @@ internal sealed class SurfaceBuildContext
         string? confirm,
         IReadOnlyList<NodeSpec> captures,
         int repeatDepth,
-        Func<object?, CommandInvocation, int, CommandResult> handler)
+        Func<object?, CommandInvocation, int, CommandResult> handler,
+        string payloadSchema = "")
     {
         if (string.Equals(explicitId, DraftCommandId, StringComparison.Ordinal))
         {
             throw new ArgumentException($"Command ID '{DraftCommandId}' is reserved for internal draft acknowledgements.", nameof(explicitId));
         }
 
-        var spec = new CommandSpec(explicitId, autoVerb, ownerNode, confirm, captures, isDraft: false, repeatDepth: repeatDepth)
+        var spec = new CommandSpec(explicitId, autoVerb, ownerNode, confirm, captures, isDraft: false, repeatDepth: repeatDepth, payloadSchema: payloadSchema)
         {
+            OwnerContext = this,
             Handler = handler,
         };
         Commands.Add(spec);
         return spec;
+    }
+
+    public void AddShortcut(ShortcutKey key, KeyModifiers modifiers, CommandSpec command, bool allowRepeat)
+    {
+        var canonical = CanonicalShortcutKey(key, modifiers);
+        if (!_seenShortcuts.Add(canonical))
+        {
+            throw new InvalidOperationException($"Duplicate surface shortcut '{canonical}'.");
+        }
+
+        Shortcuts.Add(new ShortcutSpec(key, modifiers, command, allowRepeat));
+    }
+
+    private static string CanonicalShortcutKey(ShortcutKey key, KeyModifiers mods)
+    {
+        var keyPart = key switch
+        {
+            CharKey ch when ch.Ch.Length == 1 && ch.Ch[0] is >= 'A' and <= 'Z' => $"char:{(char)(ch.Ch[0] + 32)}",
+            CharKey ch => $"char:{ch.Ch}",
+            FunctionKey fn => $"f:{fn.Number.ToString(CultureInfo.InvariantCulture)}",
+            _ => key.GetType().Name,
+        };
+        return $"{keyPart}|{(mods.Shift ? '1' : '0')}{(mods.Ctrl ? '1' : '0')}{(mods.Alt ? '1' : '0')}{(mods.Meta ? '1' : '0')}";
     }
 }
 
@@ -988,9 +1111,110 @@ public sealed class UiBuilder<TContext>
         return new CommandHandle(spec);
     }
 
+    public CommandHandle Shortcut(
+        ShortcutKey key,
+        Func<TContext, CommandCall<TContext>, CommandReply> handler,
+        bool shift = false,
+        bool ctrl = false,
+        bool alt = false,
+        bool meta = false,
+        bool allowRepeat = false,
+        string? confirm = null,
+        string? commandId = null)
+    {
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        if (_repeatDepth > 0)
+        {
+            throw new InvalidOperationException("Surface shortcuts can only be declared at root scope (outside Repeat).");
+        }
+
+        if (key is ShortcutKeyTab && !ctrl && !alt && !meta)
+        {
+            throw new InvalidOperationException("Unmodified Tab and Shift+Tab are reserved for focus traversal.");
+        }
+
+        if (commandId is not null && string.IsNullOrWhiteSpace(commandId))
+        {
+            throw new ArgumentException("Command ID must be non-empty when specified.", nameof(commandId));
+        }
+
+        var modifiers = new KeyModifiers(shift, ctrl, alt, meta);
+        var spec = _context.AddCommand(commandId, "shortcut", null, confirm, Array.Empty<NodeSpec>(), 0, WrapHandler(handler));
+        _context.AddShortcut(key, modifiers, spec, allowRepeat);
+        return new CommandHandle(spec);
+    }
+
+    public PointerCommandHandle OnPointer(
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply> handler,
+        string? commandId = null)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        if (commandId is not null && string.IsNullOrWhiteSpace(commandId))
+        {
+            throw new ArgumentException("Command ID must be non-empty when specified.", nameof(commandId));
+        }
+
+        var spec = _context.AddCommand(
+            commandId,
+            "pointer",
+            null,
+            null,
+            Array.Empty<NodeSpec>(),
+            _repeatDepth,
+            WrapPointerHandler(handler),
+            PointerEventPayload.SchemaName);
+        return new PointerCommandHandle(spec);
+    }
+
+    public WheelCommandHandle OnWheel(
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply> handler,
+        string? commandId = null)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        if (commandId is not null && string.IsNullOrWhiteSpace(commandId))
+        {
+            throw new ArgumentException("Command ID must be non-empty when specified.", nameof(commandId));
+        }
+
+        var spec = _context.AddCommand(
+            commandId,
+            "wheel",
+            null,
+            null,
+            Array.Empty<NodeSpec>(),
+            _repeatDepth,
+            WrapWheelHandler(handler),
+            WheelEventPayload.SchemaName);
+        return new WheelCommandHandle(spec);
+    }
+
     // ---- Containers ---------------------------------------------------------------------
 
-    public NodeHandle Column(Action<UiBuilder<TContext>> build, LayoutStyle? style = null, string? id = null)
+    public NodeHandle Column(
+        Action<UiBuilder<TContext>> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddInteractiveBox(
+            resolved.ToBoxStyle(defaultDirection: new DirectionColumn()),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onPointer,
+            onWheel);
+    }
+
+    public NodeHandle Column(
+        Action<UiBuilder<TContext>> build,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        LayoutStyle? style = null,
+        string? id = null)
     {
         var resolved = style ?? new LayoutStyle();
         return AddNode(new BoxSpec(
@@ -998,10 +1222,51 @@ public sealed class UiBuilder<TContext>
             resolved.ToPaint(),
             resolved.ToRole(),
             BuildChildren(build),
-            id));
+            id,
+            onPointer: ResolvePointerHandle(onPointer),
+            onWheel: onWheel.HasValue ? ResolveWheelHandle(onWheel.Value) : null));
     }
 
-    public NodeHandle Row(Action<UiBuilder<TContext>> build, LayoutStyle? style = null, string? id = null)
+    public NodeHandle Column(
+        Action<UiBuilder<TContext>> build,
+        WheelCommandHandle onWheel,
+        LayoutStyle? style = null,
+        string? id = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddNode(new BoxSpec(
+            resolved.ToBoxStyle(defaultDirection: new DirectionColumn()),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onWheel: ResolveWheelHandle(onWheel)));
+    }
+
+    public NodeHandle Row(
+        Action<UiBuilder<TContext>> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddInteractiveBox(
+            resolved.ToBoxStyle(defaultDirection: new DirectionRow()),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onPointer,
+            onWheel);
+    }
+
+    public NodeHandle Row(
+        Action<UiBuilder<TContext>> build,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        LayoutStyle? style = null,
+        string? id = null)
     {
         var resolved = style ?? new LayoutStyle();
         return AddNode(new BoxSpec(
@@ -1009,7 +1274,25 @@ public sealed class UiBuilder<TContext>
             resolved.ToPaint(),
             resolved.ToRole(),
             BuildChildren(build),
-            id));
+            id,
+            onPointer: ResolvePointerHandle(onPointer),
+            onWheel: onWheel.HasValue ? ResolveWheelHandle(onWheel.Value) : null));
+    }
+
+    public NodeHandle Row(
+        Action<UiBuilder<TContext>> build,
+        WheelCommandHandle onWheel,
+        LayoutStyle? style = null,
+        string? id = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddNode(new BoxSpec(
+            resolved.ToBoxStyle(defaultDirection: new DirectionRow()),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onWheel: ResolveWheelHandle(onWheel)));
     }
 
     public NodeHandle Grid(
@@ -1053,7 +1336,30 @@ public sealed class UiBuilder<TContext>
             id));
     }
 
-    public NodeHandle Box(Action<UiBuilder<TContext>> build, LayoutStyle? style = null, string? id = null)
+    public NodeHandle Box(
+        Action<UiBuilder<TContext>> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddInteractiveBox(
+            resolved.ToBoxStyle(),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onPointer,
+            onWheel);
+    }
+
+    public NodeHandle Box(
+        Action<UiBuilder<TContext>> build,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        LayoutStyle? style = null,
+        string? id = null)
     {
         var resolved = style ?? new LayoutStyle();
         return AddNode(new BoxSpec(
@@ -1061,7 +1367,25 @@ public sealed class UiBuilder<TContext>
             resolved.ToPaint(),
             resolved.ToRole(),
             BuildChildren(build),
-            id));
+            id,
+            onPointer: ResolvePointerHandle(onPointer),
+            onWheel: onWheel.HasValue ? ResolveWheelHandle(onWheel.Value) : null));
+    }
+
+    public NodeHandle Box(
+        Action<UiBuilder<TContext>> build,
+        WheelCommandHandle onWheel,
+        LayoutStyle? style = null,
+        string? id = null)
+    {
+        var resolved = style ?? new LayoutStyle();
+        return AddNode(new BoxSpec(
+            resolved.ToBoxStyle(),
+            resolved.ToPaint(),
+            resolved.ToRole(),
+            BuildChildren(build),
+            id,
+            onWheel: ResolveWheelHandle(onWheel)));
     }
 
     public NodeHandle Card(Action<UiBuilder<TContext>> build, LayoutStyle? style = null, string? id = null)
@@ -1171,10 +1495,67 @@ public sealed class UiBuilder<TContext>
         FillPaint? fill = null,
         StrokeStyle? stroke = null,
         DropShadow? shadow = null,
+        string? id = null,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel = null)
+    {
+        ThingDomain.Items(ops, nameof(ops));
+        var ptrCmd = onPointer is null ? null : AddInlinePointerCommand(onPointer);
+        var wheelCmd = onWheel is null ? null : AddInlineWheelCommand(onWheel);
+        var spec = new PathSpec(width, height, ops, cacheKey, fill, stroke, shadow, id, ptrCmd, wheelCmd);
+        if (ptrCmd is not null) ptrCmd.OwnerNode = spec;
+        if (wheelCmd is not null) wheelCmd.OwnerNode = spec;
+        return AddNode(spec);
+    }
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
         string? id = null)
     {
         ThingDomain.Items(ops, nameof(ops));
-        return AddNode(new PathSpec(width, height, ops, cacheKey, fill, stroke, shadow, id));
+        return AddNode(new PathSpec(
+            width,
+            height,
+            ops,
+            cacheKey,
+            fill,
+            stroke,
+            shadow,
+            id,
+            ResolvePointerHandle(onPointer),
+            onWheel.HasValue ? ResolveWheelHandle(onWheel.Value) : null));
+    }
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        WheelCommandHandle onWheel,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
+        string? id = null)
+    {
+        ThingDomain.Items(ops, nameof(ops));
+        return AddNode(new PathSpec(
+            width,
+            height,
+            ops,
+            cacheKey,
+            fill,
+            stroke,
+            shadow,
+            id,
+            onWheel: ResolveWheelHandle(onWheel)));
     }
 
     public NodeHandle Readout(UiText label, UiText value, TextToken? labelStyle = null, TextToken? valueStyle = null, string? id = null)
@@ -1195,10 +1576,80 @@ public sealed class UiBuilder<TContext>
         return AddNode(new ImageSpec(catalog, asset, fit ?? new ImageFitContain(), (alt ?? (UiText)string.Empty).ToTextSource(), id));
     }
 
-    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null, Dimension? width = null, Dimension? height = null)
+    public NodeHandle Plot(
+        UiSeries series,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel = null)
     {
         if (series is null) throw new ArgumentNullException(nameof(series));
-        return AddNode(new PlotSpec(series.ToBind(), mark ?? new PlotMarkLine(), xMin, xMax, yMin, yMax, width, height, id));
+        var ptrCmd = onPointer is null ? null : AddInlinePointerCommand(onPointer);
+        var wheelCmd = onWheel is null ? null : AddInlineWheelCommand(onWheel);
+        var spec = new PlotSpec(series.ToBind(), mark ?? new PlotMarkLine(), xMin, xMax, yMin, yMax, width, height, id, ptrCmd, wheelCmd);
+        if (ptrCmd is not null) ptrCmd.OwnerNode = spec;
+        if (wheelCmd is not null) wheelCmd.OwnerNode = spec;
+        return AddNode(spec);
+    }
+
+    public NodeHandle Plot(
+        UiSeries series,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null)
+    {
+        if (series is null) throw new ArgumentNullException(nameof(series));
+        return AddNode(new PlotSpec(
+            series.ToBind(),
+            mark ?? new PlotMarkLine(),
+            xMin,
+            xMax,
+            yMin,
+            yMax,
+            width,
+            height,
+            id,
+            ResolvePointerHandle(onPointer),
+            onWheel.HasValue ? ResolveWheelHandle(onWheel.Value) : null));
+    }
+
+    public NodeHandle Plot(
+        UiSeries series,
+        WheelCommandHandle onWheel,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null)
+    {
+        if (series is null) throw new ArgumentNullException(nameof(series));
+        return AddNode(new PlotSpec(
+            series.ToBind(),
+            mark ?? new PlotMarkLine(),
+            xMin,
+            xMax,
+            yMin,
+            yMax,
+            width,
+            height,
+            id,
+            onWheel: ResolveWheelHandle(onWheel)));
     }
 
     public NodeHandle Embed(string slotKind, string slotId, double width, double height, string? id = null)
@@ -2004,6 +2455,67 @@ public sealed class UiBuilder<TContext>
         _nodes.Add(new FieldRowSpec(rowStyle.ToBoxStyle(), rowStyle.ToPaint(), new RoleGroup(), labelSpec, controlSpec, explicitRowId: null));
     }
 
+    private NodeHandle AddInteractiveBox(
+        BoxStyle style,
+        Paint paint,
+        Role role,
+        List<NodeSpec> children,
+        string? id,
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply>? onPointer,
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply>? onWheel)
+    {
+        var ptrCmd = onPointer is null ? null : AddInlinePointerCommand(onPointer);
+        var wheelCmd = onWheel is null ? null : AddInlineWheelCommand(onWheel);
+        var spec = new BoxSpec(style, paint, role, children, id, onPointer: ptrCmd, onWheel: wheelCmd);
+        if (ptrCmd is not null) ptrCmd.OwnerNode = spec;
+        if (wheelCmd is not null) wheelCmd.OwnerNode = spec;
+        return AddNode(spec);
+    }
+
+    private CommandSpec AddInlinePointerCommand(Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply> handler) =>
+        _context.AddCommand(
+            null,
+            "pointer",
+            null,
+            null,
+            Array.Empty<NodeSpec>(),
+            _repeatDepth,
+            WrapPointerHandler(handler),
+            PointerEventPayload.SchemaName);
+
+    private CommandSpec AddInlineWheelCommand(Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply> handler) =>
+        _context.AddCommand(
+            null,
+            "wheel",
+            null,
+            null,
+            Array.Empty<NodeSpec>(),
+            _repeatDepth,
+            WrapWheelHandler(handler),
+            WheelEventPayload.SchemaName);
+
+    private CommandSpec ResolvePointerHandle(PointerCommandHandle handle)
+    {
+        var spec = handle.Spec ?? throw new ArgumentException("Uninitialized PointerCommandHandle.", nameof(handle));
+        if (!ReferenceEquals(spec.OwnerContext, _context))
+        {
+            throw new InvalidOperationException("PointerCommandHandle belongs to a different ProviderSurface.");
+        }
+
+        return spec;
+    }
+
+    private CommandSpec ResolveWheelHandle(WheelCommandHandle handle)
+    {
+        var spec = handle.Spec ?? throw new ArgumentException("Uninitialized WheelCommandHandle.", nameof(handle));
+        if (!ReferenceEquals(spec.OwnerContext, _context))
+        {
+            throw new InvalidOperationException("WheelCommandHandle belongs to a different ProviderSurface.");
+        }
+
+        return spec;
+    }
+
     private Func<object?, CommandInvocation, int, CommandResult> WrapHandler(Func<TContext, CommandCall<TContext>, CommandReply> handler) =>
         (ctx, inv, seq) =>
         {
@@ -2011,6 +2523,32 @@ public sealed class UiBuilder<TContext>
             var call = new CommandCall<TContext>(typedCtx, inv);
             return handler(typedCtx, call).ToResult(inv, seq);
         };
+
+    private Func<object?, CommandInvocation, int, CommandResult> WrapPointerHandler(
+        Func<TContext, CommandCall<TContext>, PointerEventPayload, CommandReply> handler)
+    {
+        var wire = _context.Wire;
+        return (ctx, inv, seq) =>
+        {
+            var payload = wire.DecodePointerEvent(inv.Payload);
+            var typedCtx = (TContext)ctx!;
+            var call = new CommandCall<TContext>(typedCtx, inv);
+            return handler(typedCtx, call, payload).ToResult(inv, seq);
+        };
+    }
+
+    private Func<object?, CommandInvocation, int, CommandResult> WrapWheelHandler(
+        Func<TContext, CommandCall<TContext>, WheelEventPayload, CommandReply> handler)
+    {
+        var wire = _context.Wire;
+        return (ctx, inv, seq) =>
+        {
+            var payload = wire.DecodeWheelEvent(inv.Payload);
+            var typedCtx = (TContext)ctx!;
+            var call = new CommandCall<TContext>(typedCtx, inv);
+            return handler(typedCtx, call, payload).ToResult(inv, seq);
+        };
+    }
 
     private static List<NodeSpec> TextContent(UiText label)
     {
@@ -2068,11 +2606,60 @@ public sealed class UiBuilder
         return _inner.Command((_, call) => handler(call), id, confirm, captures);
     }
 
-    public NodeHandle Column(Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
-        _inner.Column(Wrap(build), style, id);
+    public CommandHandle Shortcut(
+        ShortcutKey key,
+        Func<CommandCall, CommandReply> handler,
+        bool shift = false,
+        bool ctrl = false,
+        bool alt = false,
+        bool meta = false,
+        bool allowRepeat = false,
+        string? confirm = null,
+        string? commandId = null)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        return _inner.Shortcut(key, (_, call) => handler(call), shift, ctrl, alt, meta, allowRepeat, confirm, commandId);
+    }
 
-    public NodeHandle Row(Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
-        _inner.Row(Wrap(build), style, id);
+    public PointerCommandHandle OnPointer(Func<CommandCall, PointerEventPayload, CommandReply> handler, string? commandId = null)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        return _inner.OnPointer((_, call, ev) => handler(call, ev), commandId);
+    }
+
+    public WheelCommandHandle OnWheel(Func<CommandCall, WheelEventPayload, CommandReply> handler, string? commandId = null)
+    {
+        if (handler is null) throw new ArgumentNullException(nameof(handler));
+        return _inner.OnWheel((_, call, ev) => handler(call, ev), commandId);
+    }
+
+    public NodeHandle Column(
+        Action<UiBuilder> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<CommandCall, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<CommandCall, WheelEventPayload, CommandReply>? onWheel = null) =>
+        _inner.Column(Wrap(build), style, id, WrapPointer(onPointer), WrapWheel(onWheel));
+
+    public NodeHandle Column(Action<UiBuilder> build, PointerCommandHandle onPointer, WheelCommandHandle? onWheel = null, LayoutStyle? style = null, string? id = null) =>
+        _inner.Column(Wrap(build), onPointer, onWheel, style, id);
+
+    public NodeHandle Column(Action<UiBuilder> build, WheelCommandHandle onWheel, LayoutStyle? style = null, string? id = null) =>
+        _inner.Column(Wrap(build), onWheel, style, id);
+
+    public NodeHandle Row(
+        Action<UiBuilder> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<CommandCall, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<CommandCall, WheelEventPayload, CommandReply>? onWheel = null) =>
+        _inner.Row(Wrap(build), style, id, WrapPointer(onPointer), WrapWheel(onWheel));
+
+    public NodeHandle Row(Action<UiBuilder> build, PointerCommandHandle onPointer, WheelCommandHandle? onWheel = null, LayoutStyle? style = null, string? id = null) =>
+        _inner.Row(Wrap(build), onPointer, onWheel, style, id);
+
+    public NodeHandle Row(Action<UiBuilder> build, WheelCommandHandle onWheel, LayoutStyle? style = null, string? id = null) =>
+        _inner.Row(Wrap(build), onWheel, style, id);
 
     public NodeHandle Grid(IReadOnlyList<Dimension> columns, Action<UiBuilder> build, IReadOnlyList<Dimension>? rows = null, LayoutStyle? style = null, string? id = null) =>
         _inner.Grid(columns, Wrap(build), rows, style, id);
@@ -2080,8 +2667,19 @@ public sealed class UiBuilder
     public NodeHandle Bento(double minColPx, double rowHeightPx, double gapPx, Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
         _inner.Bento(minColPx, rowHeightPx, gapPx, Wrap(build), style, id);
 
-    public NodeHandle Box(Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
-        _inner.Box(Wrap(build), style, id);
+    public NodeHandle Box(
+        Action<UiBuilder> build,
+        LayoutStyle? style = null,
+        string? id = null,
+        Func<CommandCall, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<CommandCall, WheelEventPayload, CommandReply>? onWheel = null) =>
+        _inner.Box(Wrap(build), style, id, WrapPointer(onPointer), WrapWheel(onWheel));
+
+    public NodeHandle Box(Action<UiBuilder> build, PointerCommandHandle onPointer, WheelCommandHandle? onWheel = null, LayoutStyle? style = null, string? id = null) =>
+        _inner.Box(Wrap(build), onPointer, onWheel, style, id);
+
+    public NodeHandle Box(Action<UiBuilder> build, WheelCommandHandle onWheel, LayoutStyle? style = null, string? id = null) =>
+        _inner.Box(Wrap(build), onWheel, style, id);
 
     public NodeHandle Card(Action<UiBuilder> build, LayoutStyle? style = null, string? id = null) =>
         _inner.Card(Wrap(build), style, id);
@@ -2133,8 +2731,35 @@ public sealed class UiBuilder
         FillPaint? fill = null,
         StrokeStyle? stroke = null,
         DropShadow? shadow = null,
+        string? id = null,
+        Func<CommandCall, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<CommandCall, WheelEventPayload, CommandReply>? onWheel = null) =>
+        _inner.Path(width, height, ops, cacheKey, fill, stroke, shadow, id, WrapPointer(onPointer), WrapWheel(onWheel));
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
         string? id = null) =>
-        _inner.Path(width, height, ops, cacheKey, fill, stroke, shadow, id);
+        _inner.Path(width, height, ops, onPointer, onWheel, cacheKey, fill, stroke, shadow, id);
+
+    public NodeHandle Path(
+        double width,
+        double height,
+        IReadOnlyList<PathOp> ops,
+        WheelCommandHandle onWheel,
+        long? cacheKey = null,
+        FillPaint? fill = null,
+        StrokeStyle? stroke = null,
+        DropShadow? shadow = null,
+        string? id = null) =>
+        _inner.Path(width, height, ops, onWheel, cacheKey, fill, stroke, shadow, id);
 
     public NodeHandle Readout(UiText label, UiText value, TextToken? labelStyle = null, TextToken? valueStyle = null, string? id = null) =>
         _inner.Readout(label, value, labelStyle, valueStyle, id);
@@ -2142,8 +2767,46 @@ public sealed class UiBuilder
     public NodeHandle Image(string catalog, string asset, UiText? alt = null, ImageFit? fit = null, string? id = null) =>
         _inner.Image(catalog, asset, alt, fit, id);
 
-    public NodeHandle Plot(UiSeries series, PlotMark? mark = null, double? xMin = null, double? xMax = null, double? yMin = null, double? yMax = null, string? id = null, Dimension? width = null, Dimension? height = null) =>
-        _inner.Plot(series, mark, xMin, xMax, yMin, yMax, id, width, height);
+    public NodeHandle Plot(
+        UiSeries series,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null,
+        Func<CommandCall, PointerEventPayload, CommandReply>? onPointer = null,
+        Func<CommandCall, WheelEventPayload, CommandReply>? onWheel = null) =>
+        _inner.Plot(series, mark, xMin, xMax, yMin, yMax, id, width, height, WrapPointer(onPointer), WrapWheel(onWheel));
+
+    public NodeHandle Plot(
+        UiSeries series,
+        PointerCommandHandle onPointer,
+        WheelCommandHandle? onWheel = null,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null) =>
+        _inner.Plot(series, onPointer, onWheel, mark, xMin, xMax, yMin, yMax, id, width, height);
+
+    public NodeHandle Plot(
+        UiSeries series,
+        WheelCommandHandle onWheel,
+        PlotMark? mark = null,
+        double? xMin = null,
+        double? xMax = null,
+        double? yMin = null,
+        double? yMax = null,
+        string? id = null,
+        Dimension? width = null,
+        Dimension? height = null) =>
+        _inner.Plot(series, onWheel, mark, xMin, xMax, yMin, yMax, id, width, height);
 
     public NodeHandle Embed(string slotKind, string slotId, double width, double height, string? id = null) =>
         _inner.Embed(slotKind, slotId, width, height, id);
@@ -2360,4 +3023,12 @@ public sealed class UiBuilder
         if (build is null) throw new ArgumentNullException(nameof(build));
         return inner => build(new UiBuilder(inner));
     }
+
+    private static Func<Unit, CommandCall<Unit>, PointerEventPayload, CommandReply>? WrapPointer(
+        Func<CommandCall, PointerEventPayload, CommandReply>? handler) =>
+        handler is null ? null : (_, call, ev) => handler(call, ev);
+
+    private static Func<Unit, CommandCall<Unit>, WheelEventPayload, CommandReply>? WrapWheel(
+        Func<CommandCall, WheelEventPayload, CommandReply>? handler) =>
+        handler is null ? null : (_, call, ev) => handler(call, ev);
 }

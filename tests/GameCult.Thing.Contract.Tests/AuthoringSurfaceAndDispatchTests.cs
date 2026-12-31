@@ -1889,3 +1889,389 @@ public sealed class AuthoringSurfaceDeepAssertionTests
         Assert.That(((BoolLiteral)bZero.Active!).Value, Is.True);
     }
 }
+
+public sealed class AuthoringInteractiveTests
+{
+    private sealed class TimelineContext
+    {
+        public List<string> Events { get; } = new();
+    }
+
+    private static CommandReply OnTimelinePointer(TimelineContext ctx, CommandCall<TimelineContext> call, PointerEventPayload ev)
+    {
+        ctx.Events.Add($"ptr:{call.Source}:{call.ItemKey ?? "-"}:{ev.Phase.GetType().Name}:{ev.LocalX},{ev.LocalY}");
+        return Reply.Complete();
+    }
+
+    private static CommandReply OnTimelineWheel(TimelineContext ctx, CommandCall<TimelineContext> call, WheelEventPayload ev)
+    {
+        ctx.Events.Add($"whl:{call.Source}:{call.ItemKey ?? "-"}:{ev.DeltaX},{ev.DeltaY}");
+        return Reply.Complete();
+    }
+
+    private static CommandInvocation MakeInteractiveInvocation(
+        SurfaceDocument doc,
+        string command,
+        RecordPayload payload,
+        string source = "root",
+        IReadOnlyList<string>? items = null) =>
+        new(
+            "inv-int-1",
+            doc.RecordKey,
+            doc.Version,
+            command,
+            payload,
+            Array.Empty<CapturedInput>(),
+            "client-1",
+            "2026-12-31T00:00:00Z",
+            null,
+            source,
+            items ?? Array.Empty<string>());
+
+    [Test]
+    public void ShortcutKeys_BuildsAllArmsAndValidatesDomain()
+    {
+        Assert.That(ShortcutKeys.Space, Is.TypeOf<ShortcutKeySpace>());
+        Assert.That(ShortcutKeys.Enter, Is.TypeOf<ShortcutKeyEnter>());
+        Assert.That(ShortcutKeys.Escape, Is.TypeOf<ShortcutKeyEscape>());
+        Assert.That(ShortcutKeys.Left, Is.TypeOf<ShortcutKeyLeft>());
+        Assert.That(ShortcutKeys.Right, Is.TypeOf<ShortcutKeyRight>());
+        Assert.That(ShortcutKeys.Up, Is.TypeOf<ShortcutKeyUp>());
+        Assert.That(ShortcutKeys.Down, Is.TypeOf<ShortcutKeyDown>());
+        Assert.That(ShortcutKeys.Home, Is.TypeOf<ShortcutKeyHome>());
+        Assert.That(ShortcutKeys.End, Is.TypeOf<ShortcutKeyEnd>());
+        Assert.That(ShortcutKeys.PageUp, Is.TypeOf<ShortcutKeyPageUp>());
+        Assert.That(ShortcutKeys.PageDown, Is.TypeOf<ShortcutKeyPageDown>());
+        Assert.That(ShortcutKeys.Backspace, Is.TypeOf<ShortcutKeyBackspace>());
+        Assert.That(ShortcutKeys.Delete, Is.TypeOf<ShortcutKeyDelete>());
+        Assert.That(ShortcutKeys.Insert, Is.TypeOf<ShortcutKeyInsert>());
+        Assert.That(ShortcutKeys.Tab, Is.TypeOf<ShortcutKeyTab>());
+
+        var chStr = (CharKey)ShortcutKeys.Char("z");
+        Assert.That(chStr.Ch, Is.EqualTo("z"));
+        var chChar = (CharKey)ShortcutKeys.Char('Z');
+        Assert.That(chChar.Ch, Is.EqualTo("Z"));
+        var fn = (FunctionKey)ShortcutKeys.F(5);
+        Assert.That(fn.Number, Is.EqualTo(5));
+
+        Assert.Throws<ThingDomainException>(() => ShortcutKeys.Char(" "));
+        Assert.Throws<ThingDomainException>(() => ShortcutKeys.Char(""));
+        Assert.Throws<ThingDomainException>(() => ShortcutKeys.F(0));
+        Assert.Throws<ThingDomainException>(() => ShortcutKeys.F(25));
+    }
+
+    [Test]
+    public void Shortcuts_RootOnlyEnforced_DispatchedAtDepthZero_AndGuardsReservedOrDuplicate()
+    {
+        var surface = ProviderSurface<TimelineContext>.Define("game.daw", "shortcuts", 1, "Shortcuts", ui =>
+        {
+            ui.Shortcut(ShortcutKeys.Space, (ctx, _) => { ctx.Events.Add("play"); return Reply.Complete(); }, commandId: "transport.play");
+            ui.Shortcut(ShortcutKeys.Left, (ctx, _) => { ctx.Events.Add("nudge"); return Reply.Complete(); }, allowRepeat: true);
+            ui.Shortcut(ShortcutKeys.Char("z"), (ctx, _) => { ctx.Events.Add("undo"); return Reply.Complete(); }, ctrl: true, confirm: "Undo last edit?");
+            ui.Shortcut(ShortcutKeys.F(5), (ctx, _) => { ctx.Events.Add("render"); return Reply.Complete(); }, shift: true);
+            ui.Shortcut(ShortcutKeys.Tab, (ctx, _) => { ctx.Events.Add("next-tab"); return Reply.Complete(); }, ctrl: true);
+            ui.Text("Timeline");
+        });
+
+        Assert.That(surface.Document.Shortcuts, Has.Length.EqualTo(5));
+        Assert.That(surface.Document.Shortcuts[0].Key, Is.TypeOf<ShortcutKeySpace>());
+        Assert.That(surface.Document.Shortcuts[0].Command, Is.EqualTo("transport.play"));
+        Assert.That(surface.Document.Shortcuts[0].AllowRepeat, Is.False);
+        Assert.That(surface.Document.Shortcuts[1].Key, Is.TypeOf<ShortcutKeyLeft>());
+        Assert.That(surface.Document.Shortcuts[1].AllowRepeat, Is.True);
+        Assert.That(((CharKey)surface.Document.Shortcuts[2].Key).Ch, Is.EqualTo("z"));
+        Assert.That(surface.Document.Shortcuts[2].Modifiers.Ctrl, Is.True);
+        Assert.That(((FunctionKey)surface.Document.Shortcuts[3].Key).Number, Is.EqualTo(5));
+        Assert.That(surface.Document.Shortcuts[3].Modifiers.Shift, Is.True);
+        Assert.That(surface.Document.Shortcuts[4].Key, Is.TypeOf<ShortcutKeyTab>());
+        Assert.That(surface.Document.Shortcuts[4].Modifiers.Ctrl, Is.True);
+
+        var undoDecl = surface.Document.Commands.Single(c => c.Id == surface.Document.Shortcuts[2].Command);
+        Assert.That(undoDecl.PayloadSchema, Is.EqualTo(string.Empty));
+        Assert.That(undoDecl.Confirm, Is.EqualTo("Undo last edit?"));
+
+        var ctx = new TimelineContext();
+        var emptyPayload = new RecordPayload("", Array.Empty<byte>());
+        var okRes = surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "transport.play", emptyPayload));
+        Assert.That(okRes.Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(ctx.Events, Is.EqualTo(new[] { "play" }));
+
+        var badDepthRes = surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "transport.play", emptyPayload, items: new[] { "track-1" }));
+        Assert.That(badDepthRes.Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(((FailedOutcome)badDepthRes.Outcome).Reason, Does.Contain("repeat items depth"));
+
+        // Shortcut inside Repeat throws InvalidOperationException
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderSurface.Define("game.daw", "bad-repeat", 1, "BadRepeat", ui =>
+            {
+                var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>("ord:");
+                ui.Repeat(orders, o => o.OrderId, (row, _) =>
+                {
+                    row.Shortcut(ShortcutKeys.Space, _ => Reply.Complete());
+                    row.Text("Row");
+                });
+            }));
+
+        // Unmodified Tab and Shift+Tab throw InvalidOperationException
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderSurface.Define("game.daw", "bad-tab", 1, "BadTab", ui =>
+            {
+                ui.Shortcut(ShortcutKeys.Tab, _ => Reply.Complete());
+                ui.Text("Body");
+            }));
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderSurface.Define("game.daw", "bad-shift-tab", 1, "BadShiftTab", ui =>
+            {
+                ui.Shortcut(ShortcutKeys.Tab, _ => Reply.Complete(), shift: true);
+                ui.Text("Body");
+            }));
+
+        // Duplicate canonical (ASCII case-insensitive) shortcut throws InvalidOperationException
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderSurface.Define("game.daw", "dup-shortcut", 1, "DupShortcut", ui =>
+            {
+                ui.Shortcut(ShortcutKeys.Char("z"), _ => Reply.Complete(), ctrl: true);
+                ui.Shortcut(ShortcutKeys.Char('Z'), _ => Reply.Complete(), ctrl: true);
+                ui.Text("Body");
+            }));
+    }
+
+    [Test]
+    public void PointerAndWheel_InlineAndSharedHandles_WorkAcrossNodesAndRepeats_WithZeroAmbiguity()
+    {
+        PointerCommandHandle sharedPtr = default;
+        WheelCommandHandle sharedWheel = default;
+
+        var surface = ProviderSurface<TimelineContext>.Define("game.daw", "timeline", 2, "Timeline", ui =>
+        {
+            var form = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("form");
+            var orders = ui.Records<AuthoringSurfaceAndDispatchTests.OrderDoc>("ord:");
+            var style = new LayoutStyle { Padding = Pad.All(4) };
+            var ops = new PathOp[] { new PathMoveTo(0, 0), new PathLineTo(100, 20) };
+
+            sharedPtr = ui.OnPointer((ctx, call, ev) =>
+            {
+                ctx.Events.Add($"shared-ptr:{call.ItemKey ?? "root"}:{ev.X},{ev.Y}");
+                return Reply.Complete();
+            }, commandId: "lane.pointer");
+
+            sharedWheel = ui.OnWheel((ctx, call, ev) =>
+            {
+                ctx.Events.Add($"shared-whl:{call.ItemKey ?? "root"}:{ev.DeltaY}");
+                return Reply.Complete();
+            }, commandId: "lane.wheel");
+
+            ui.Column(col =>
+            {
+                // Verify existing null-argument calls compile with zero overload ambiguity
+                col.Box(b => b.Text("plain-null"), null, "plain-box");
+                col.Plot(form.Bind(x => x.History), null);
+                col.Path(40, 20, ops, null);
+
+                // Inline method-group callbacks on Box, Row, Column, Path, Plot
+                col.Box(well => well.Text("well"), style, onPointer: OnTimelinePointer, onWheel: OnTimelineWheel, id: "timeline-well");
+                col.Row(r => r.Text("row"), style, onPointer: OnTimelinePointer, onWheel: OnTimelineWheel, id: "timeline-row");
+                col.Column(c => c.Text("col"), style, onPointer: OnTimelinePointer, onWheel: OnTimelineWheel, id: "timeline-col");
+                col.Path(200, 40, ops, onPointer: OnTimelinePointer, onWheel: OnTimelineWheel, id: "timeline-path");
+                col.Plot(form.Bind(x => x.History), onPointer: OnTimelinePointer, onWheel: OnTimelineWheel, id: "timeline-plot");
+
+                // Shared handles on root Plot & Path (pointer+wheel and wheel-only overloads)
+                col.Path(120, 30, ops, sharedPtr, sharedWheel, id: "shared-path");
+                col.Plot(form.Bind(x => x.History), sharedWheel, id: "wheel-only-plot");
+
+                // Shared handles attached inside Repeat (depth 1) + inline handler inside Repeat
+                col.Repeat(orders, o => o.OrderId, (lane, order) =>
+                {
+                    lane.Box(well => well.Text(order.Bind(o => o.OrderId)), sharedPtr, sharedWheel, style, id: "track-lane");
+                    lane.Row(r => r.Text("inline-lane"), style, onPointer: OnTimelinePointer, id: "inline-track-row");
+                });
+            });
+        });
+
+        Assert.That(sharedPtr.Id, Is.EqualTo("lane.pointer"));
+        Assert.That(sharedWheel.Id, Is.EqualTo("lane.wheel"));
+
+        // Shared handles produce ONE CommandDecl each with exact interaction PayloadSchema
+        var sharedPtrDecl = surface.Document.Commands.Single(c => c.Id == "lane.pointer");
+        Assert.That(sharedPtrDecl.PayloadSchema, Is.EqualTo(PointerEventPayload.SchemaName));
+        Assert.That(sharedPtrDecl.Confirm, Is.Null);
+        Assert.That(sharedPtrDecl.Captures, Is.Empty);
+
+        var sharedWheelDecl = surface.Document.Commands.Single(c => c.Id == "lane.wheel");
+        Assert.That(sharedWheelDecl.PayloadSchema, Is.EqualTo(WheelEventPayload.SchemaName));
+        Assert.That(sharedWheelDecl.Confirm, Is.Null);
+        Assert.That(sharedWheelDecl.Captures, Is.Empty);
+
+        var wellPtrDecl = surface.Document.Commands.Single(c => c.Id == "timeline-well.pointer");
+        Assert.That(wellPtrDecl.PayloadSchema, Is.EqualTo(PointerEventPayload.SchemaName));
+        var wellWheelDecl = surface.Document.Commands.Single(c => c.Id == "timeline-well.wheel");
+        Assert.That(wellWheelDecl.PayloadSchema, Is.EqualTo(WheelEventPayload.SchemaName));
+
+        var ctx = new TimelineContext();
+        var ptrPayload = surface.Wire.EncodePointerEvent(new PointerEventPayload(
+            new PointerPhaseDown(), new PointerButtonPrimary(), 100, 50, 25, 10, 400, 80, KeyModifiers.None));
+        var whlPayload = surface.Wire.EncodeWheelEvent(new WheelEventPayload(
+            100, 50, 25, 10, 400, 80, 0, -3.5, new WheelUnitLines(), KeyModifiers.None));
+
+        // Dispatch inline root Box pointer + wheel
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "timeline-well.pointer", ptrPayload, "timeline-well")).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "timeline-well.wheel", whlPayload, "timeline-well")).Outcome, Is.TypeOf<CompletedOutcome>());
+
+        // Dispatch shared handle at BOTH depth 0 (shared-path) and depth 1 (track-lane inside Repeat)!
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "lane.pointer", ptrPayload, "shared-path")).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "lane.pointer", ptrPayload, "track-lane", new[] { "track-7" })).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "lane.wheel", whlPayload, "track-lane", new[] { "track-7" })).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(surface.HandleInvocation(ctx, MakeInteractiveInvocation(surface.Document, "inline-track-row.pointer", ptrPayload, "inline-track-row", new[] { "track-7" })).Outcome, Is.TypeOf<CompletedOutcome>());
+
+        Assert.That(ctx.Events, Is.EqualTo(new[]
+        {
+            "ptr:timeline-well:-:PointerPhaseDown:25,10",
+            "whl:timeline-well:-:0,-3.5",
+            "shared-ptr:root:100,50",
+            "shared-ptr:track-7:100,50",
+            "shared-whl:track-7:-3.5",
+            "ptr:inline-track-row:track-7:PointerPhaseDown:25,10",
+        }));
+
+        // Cross-surface handle and uninitialized handle throw
+        Assert.Throws<ArgumentException>(() =>
+            ProviderSurface.Define("game.daw", "default-handle", 1, "DefaultHandle", ui =>
+            {
+                ui.Box(b => b.Text("x"), default(PointerCommandHandle));
+            }));
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderSurface.Define("game.daw", "cross-surface", 1, "CrossSurface", ui =>
+            {
+                ui.Box(b => b.Text("x"), sharedPtr);
+            }));
+    }
+
+    [Test]
+    public void PointerAndWheel_DecodeFailures_FailClosedWithCommandResultFailed()
+    {
+        var handlerCalled = false;
+        var surface = ProviderSurface.Define("game.daw", "decode-fail", 1, "DecodeFail", ui =>
+        {
+            ui.Box(
+                b => b.Text("well"),
+                id: "well",
+                onPointer: (_, _) => { handlerCalled = true; return Reply.Complete(); },
+                onWheel: (_, _) => { handlerCalled = true; return Reply.Complete(); });
+        });
+
+        // 1. Schema mismatch (wheel payload sent to pointer command)
+        var wheelPayload = surface.Wire.EncodeWheelEvent(new WheelEventPayload(
+            0, 0, 0, 0, 10, 10, 0, 1, new WheelUnitUnits(), KeyModifiers.None));
+        var schemaErr = surface.HandleInvocation(MakeInteractiveInvocation(surface.Document, "well.pointer", wheelPayload, "well"));
+        Assert.That(schemaErr.Outcome, Is.TypeOf<FailedOutcome>());
+        Assert.That(((FailedOutcome)schemaErr.Outcome).Reason, Does.Contain("schema mismatch"));
+
+        // 2. Empty bytes
+        var emptyErr = surface.HandleInvocation(MakeInteractiveInvocation(
+            surface.Document, "well.pointer", new RecordPayload(PointerEventPayload.SchemaName, Array.Empty<byte>()), "well"));
+        Assert.That(emptyErr.Outcome, Is.TypeOf<FailedOutcome>());
+
+        // 3. Malformed / truncated MessagePack bytes
+        var malformedErr = surface.HandleInvocation(MakeInteractiveInvocation(
+            surface.Document, "well.wheel", new RecordPayload(WheelEventPayload.SchemaName, new byte[] { 0x9a, 0x01 }), "well"));
+        Assert.That(malformedErr.Outcome, Is.TypeOf<FailedOutcome>());
+
+        // 4. Non-finite float (NaN) in wire bytes
+        var validPtr = surface.Wire.EncodePointerEvent(new PointerEventPayload(
+            new PointerPhaseMove(), new PointerButtonPrimary(), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, KeyModifiers.None));
+        var nanBytes = validPtr.Bytes.ToArray();
+        // Replace the IEEE-754 double 1.0 (0xcb 3f f0 00 00 00 00 00 00) with NaN (0xcb 7f f8 00 00 00 00 00 00)
+        var oneTag = new byte[] { 0xcb, 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        var idx = -1;
+        for (var i = 0; i <= nanBytes.Length - oneTag.Length; i++)
+        {
+            if (nanBytes.AsSpan(i, oneTag.Length).SequenceEqual(oneTag)) { idx = i; break; }
+        }
+        Assert.That(idx, Is.GreaterThanOrEqualTo(0));
+        nanBytes[idx + 1] = 0x7f;
+        nanBytes[idx + 2] = 0xf8;
+        var nanErr = surface.HandleInvocation(MakeInteractiveInvocation(
+            surface.Document, "well.pointer", new RecordPayload(PointerEventPayload.SchemaName, nanBytes), "well"));
+        Assert.That(nanErr.Outcome, Is.TypeOf<FailedOutcome>());
+
+        // 5. Trailing bytes
+        var trailing = validPtr.Bytes.ToArray().Concat(new byte[] { 0x00 }).ToArray();
+        var trailingErr = surface.HandleInvocation(MakeInteractiveInvocation(
+            surface.Document, "well.pointer", new RecordPayload(PointerEventPayload.SchemaName, trailing), "well"));
+        Assert.That(trailingErr.Outcome, Is.TypeOf<FailedOutcome>());
+
+        Assert.That(handlerCalled, Is.False);
+    }
+
+    [Test]
+    public void NonGenericUiBuilder_ParityAndEndToEndResolveValidationRules()
+    {
+        var log = new List<string>();
+        var surface = ProviderSurface.Define("game.daw", "zero-interactive", 1, "ZeroInteractive", ui =>
+        {
+            var form = ui.State<AuthoringSurfaceAndDispatchTests.FormState>("form");
+            var ops = new PathOp[] { new PathRect(0, 0, 100, 40, null) };
+            var ptr = ui.OnPointer((call, ev) => { log.Add($"p:{call.Source}:{ev.LocalX}"); return Reply.Complete(); }, "zero.ptr");
+            var whl = ui.OnWheel((call, ev) => { log.Add($"w:{call.Source}:{ev.DeltaY}"); return Reply.Complete(); }, "zero.whl");
+
+            ui.Shortcut(ShortcutKeys.Space, _ => { log.Add("space"); return Reply.Complete(); }, commandId: "zero.space");
+            ui.Column(col =>
+            {
+                col.Box(b => b.Text("b"), ptr, whl, id: "b1");
+                col.Row(r => r.Text("r"), onPointer: (c, e) => { log.Add($"row:{e.X}"); return Reply.Complete(); }, id: "r1");
+                col.Column(c => c.Text("c"), whl, id: "c1");
+                col.Path(100, 40, ops, ptr, id: "p1");
+                col.Plot(form.Bind(x => x.History), onWheel: (c, e) => { log.Add($"plot:{e.DeltaY}"); return Reply.Complete(); }, id: "pl1");
+                col.Button("Ok", _ => Reply.Complete(), id: "ok");
+            });
+        });
+
+        var (_, bytes) = surface.EncodeSurface();
+        var doc = surface.Wire.DecodeSurface(bytes);
+
+        // End-to-end verification matching thing-core resolve::validate rules
+        var decls = doc.Commands.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+
+        void Walk(Node node)
+        {
+            Assert.That(seenIds.Add(node.Id()), Is.True, $"duplicate node id {node.Id()}");
+            CommandRef? onPtr = node switch { BoxNode b => b.OnPointer, PathNode p => p.OnPointer, PlotNode pl => pl.OnPointer, _ => null };
+            CommandRef? onWhl = node switch { BoxNode b => b.OnWheel, PathNode p => p.OnWheel, PlotNode pl => pl.OnWheel, _ => null };
+
+            if (onPtr is CommandIdRef ptrRef)
+            {
+                Assert.That(decls.TryGetValue(ptrRef.Id, out var decl), Is.True);
+                Assert.That(decl!.PayloadSchema, Is.EqualTo(PointerEventPayload.SchemaName));
+                Assert.That(decl.Confirm, Is.Null);
+            }
+            if (onWhl is CommandIdRef whlRef)
+            {
+                Assert.That(decls.TryGetValue(whlRef.Id, out var decl), Is.True);
+                Assert.That(decl!.PayloadSchema, Is.EqualTo(WheelEventPayload.SchemaName));
+                Assert.That(decl.Confirm, Is.Null);
+            }
+            if (node is ButtonNode btn && btn.OnActivate is CommandIdRef btnRef)
+            {
+                var decl = decls[btnRef.Id];
+                Assert.That(decl.PayloadSchema, Is.Not.EqualTo(PointerEventPayload.SchemaName).And.Not.EqualTo(WheelEventPayload.SchemaName));
+            }
+            if (node is BoxNode box) foreach (var child in box.Children) Walk(child);
+            if (node is ButtonNode button) foreach (var child in button.Content) Walk(child);
+        }
+
+        Walk(doc.Root);
+        Assert.That(doc.Shortcuts, Has.Length.EqualTo(1));
+        Assert.That(decls.ContainsKey(doc.Shortcuts[0].Command), Is.True);
+        Assert.That(decls[doc.Shortcuts[0].Command].PayloadSchema, Is.EqualTo(string.Empty));
+
+        // Dispatch via wire on zero-context surface
+        var ptrBytes = surface.Wire.EncodeInvocation(MakeInteractiveInvocation(
+            doc, "zero.ptr",
+            surface.Wire.EncodePointerEvent(new PointerEventPayload(new PointerPhaseUp(), new PointerButtonPrimary(), 1, 2, 7, 8, 100, 40, KeyModifiers.None)),
+            "b1"));
+        var (_, resBytes) = surface.HandleInvocationWire(ptrBytes);
+        Assert.That(surface.Wire.DecodeResult(resBytes).Outcome, Is.TypeOf<CompletedOutcome>());
+        Assert.That(log, Is.EqualTo(new[] { "p:b1:7" }));
+    }
+}

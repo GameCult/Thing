@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MessagePack;
 
 namespace GameCult.Thing.Contract.Authoring;
 
@@ -76,6 +77,11 @@ public sealed class ProviderSurface<TContext>
         var allocator = new IdAllocator();
         allocator.ReserveExplicitIds(rootSpec, context.Commands);
         allocator.AllocateNodeIds(rootSpec, parentPath: null, siblingIndex: 0, repeatPath: null);
+        foreach (var shortcut in context.Shortcuts)
+        {
+            shortcut.Command.AttachedRepeatDepths.Add(0);
+        }
+
         allocator.AllocateCommandIds(context.Commands);
 
         var root = rootSpec.BuildNode();
@@ -91,7 +97,7 @@ public sealed class ProviderSurface<TContext>
                 captureIds[i] = cmd.Captures[i].ResolvedId!;
             }
 
-            decls.Add(new CommandDecl(resolvedId, string.Empty, captureIds, cmd.Confirm));
+            decls.Add(new CommandDecl(resolvedId, cmd.PayloadSchema, captureIds, cmd.Confirm));
             var allowedDepths = cmd.AttachedRepeatDepths.Count > 0
                 ? cmd.AttachedRepeatDepths
                 : new HashSet<int> { cmd.RepeatDepth };
@@ -100,7 +106,13 @@ public sealed class ProviderSurface<TContext>
                 allowedDepths);
         }
 
-        var document = new SurfaceDocument(providerId, label, version, title, root, decls);
+        var shortcuts = new ShortcutDecl[context.Shortcuts.Count];
+        for (var i = 0; i < context.Shortcuts.Count; i++)
+        {
+            shortcuts[i] = context.Shortcuts[i].BuildDecl();
+        }
+
+        var document = new SurfaceDocument(providerId, label, version, title, root, decls, shortcuts);
         return new ProviderSurface<TContext>(document, resolvedWire, handlers);
     }
 
@@ -145,6 +157,10 @@ public sealed class ProviderSurface<TContext>
             return CommandResult.Failed(invocation, seq, ex.Message);
         }
         catch (InvalidOperationException ex)
+        {
+            return CommandResult.Failed(invocation, seq, ex.Message);
+        }
+        catch (MessagePackSerializationException ex)
         {
             return CommandResult.Failed(invocation, seq, ex.Message);
         }

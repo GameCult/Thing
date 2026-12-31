@@ -7,18 +7,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cultcache_rs::{CultSlots, CultTypeName, DatabaseEntry};
 use thing_contract::authoring::{
-    ButtonOptions, ColorToken, CommandHandle, FieldStep, ProviderSurface, Reply, StateHandle, TextToken, ThingChoice,
-    arg_bind, arg_bind_formatted, arg_bool, arg_collection, arg_command, arg_number, arg_slot,
-    arg_text, auto, border_fill, border_solid, content, drop_shadow, edges, edges_xy, font_axis,
-    font_feature, fr, linear_gradient, pct, px, radial_gradient, rgba, size2, solid_fill,
+    ButtonOptions, ColorToken, CommandHandle, FieldStep, NodeEvents, PointerHandle, ProviderSurface, Reply,
+    StateHandle, TextToken, ThingChoice, WheelHandle, arg_bind, arg_bind_formatted, arg_bool, arg_collection,
+    arg_command, arg_number, arg_slot, arg_text, auto, border_fill, border_solid, content, drop_shadow, edges,
+    edges_xy, font_axis, font_feature, fr, linear_gradient, pct, px, radial_gradient, rgba, size2, solid_fill,
 };
 use thing_contract::{
-    Anchor, AssetCatalog, AssetEntry, BoxStyle, CapturedInput, ChoiceValue, CommandId,
-    CommandInvocation, CommandRef, CommandResult, CompositionDocument, CompositionRef, Count,
-    Effect, Format, ImageFit, InputKind, InputValue, MemberName, MemberPath, MemberStep, Node, NodeId, NumberFormat,
-    NumberValue, OptionList, Outcome, ParamDecl, ParamKind, PlotMark, ProviderId, RecordPayload,
-    Role, SchemaId, Segment, Seq, SurfaceDocument, TextSource, TextValue, ThingChoice as DeriveThingChoice,
-    ThingFields as DeriveThingFields, Version, wire,
+    Anchor, AssetCatalog, AssetEntry, BoxStyle, CapturedInput, CharKey, ChoiceValue, CommandId, CommandInvocation,
+    CommandRef, CommandResult, CompositionDocument, CompositionRef, Count, Effect, Format, FunctionKey, ImageFit,
+    InputKind, InputValue, KeyModifiers, MemberName, MemberPath, MemberStep, Node, NodeId, NumberFormat, NumberValue,
+    OptionList, Outcome, Paint, ParamDecl, ParamKind, PathLineTo, PathMoveTo, PathOp, PlotMark, PointerButton,
+    PointerEventPayload, PointerPhase, ProviderId, RecordPayload, Role, SchemaId, Segment, Seq, ShortcutKey,
+    SurfaceDocument, TextSource, TextValue, ThingChoice as DeriveThingChoice, ThingFields as DeriveThingFields,
+    Version, WheelEventPayload, WheelUnit, wire,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeriveThingChoice)]
@@ -2054,5 +2055,365 @@ fn plot_sized_and_button_active_authoring() {
         b2.active,
         Some(thing_contract::BoolSource::Literal(thing_contract::BoolLiteral { value: true }))
     );
+}
+
+#[test]
+fn shortcuts_populate_document_and_dispatch_at_root() {
+    #[derive(Default)]
+    struct Ctx {
+        log: Vec<&'static str>,
+    }
+
+    let mut play_cmd = None;
+    let mut undo_cmd = None;
+    let surface = ProviderSurface::<Ctx>::build(provider(), seg("shortcuts"), ver(1), "Shortcuts", |ui| {
+        play_cmd = Some(ui.shortcut(ShortcutKey::Space, KeyModifiers::NONE, false, |ctx| {
+            ctx.log.push("play");
+            Reply::ok()
+        }));
+        ui.shortcut(ShortcutKey::Left, KeyModifiers::NONE, true, |ctx| {
+            ctx.log.push("nudge");
+            Reply::ok()
+        });
+        undo_cmd = Some(ui.shortcut_confirmed(
+            ShortcutKey::Char(CharKey::new("z").unwrap()),
+            KeyModifiers { ctrl: true, ..KeyModifiers::NONE },
+            false,
+            "Undo edit?",
+            |ctx| {
+                ctx.log.push("undo");
+                Reply::ok()
+            },
+        ));
+        ui.shortcut(
+            ShortcutKey::F(FunctionKey::from_number(5).unwrap()),
+            KeyModifiers { shift: true, ..KeyModifiers::NONE },
+            false,
+            |ctx| {
+                ctx.log.push("f5");
+                Reply::ok()
+            },
+        );
+        ui.shortcut(
+            ShortcutKey::Tab,
+            KeyModifiers { ctrl: true, ..KeyModifiers::NONE },
+            false,
+            |ctx| {
+                ctx.log.push("ctrl-tab");
+                Reply::ok()
+            },
+        );
+        ui.text("Timeline");
+    });
+
+    let doc = surface.document();
+    assert_eq!(doc.shortcuts.len(), 5);
+    assert_eq!(doc.shortcuts[0].key, ShortcutKey::Space);
+    assert!(!doc.shortcuts[0].allow_repeat);
+    assert_eq!(doc.shortcuts[0].command, *play_cmd.as_ref().unwrap().id());
+    assert_eq!(doc.shortcuts[1].key, ShortcutKey::Left);
+    assert!(doc.shortcuts[1].allow_repeat);
+    assert_eq!(doc.shortcuts[2].command, *undo_cmd.as_ref().unwrap().id());
+    assert!(doc.shortcuts[2].modifiers.ctrl);
+
+    let undo_decl = doc.commands.iter().find(|c| &c.id == undo_cmd.as_ref().unwrap().id()).unwrap();
+    assert_eq!(undo_decl.payload_schema.as_str(), "gamecult.thing.empty.v1");
+    assert_eq!(undo_decl.confirm.as_deref(), Some("Undo edit?"));
+
+    let mut ctx = Ctx::default();
+    let res = surface.handle_invocation(
+        &mut ctx,
+        &make_invocation(doc, ver(1), play_cmd.as_ref().unwrap().id(), vec![], vec![]),
+    );
+    assert!(matches!(res.outcome(), Outcome::Completed(_)));
+    assert_eq!(ctx.log, vec!["play"]);
+
+    let bad_depth = surface.handle_invocation(
+        &mut ctx,
+        &make_invocation(doc, ver(1), play_cmd.as_ref().unwrap().id(), vec![], vec!["row-1".into()]),
+    );
+    assert!(matches!(bad_depth.outcome(), Outcome::Failed(_)));
+}
+
+#[test]
+#[should_panic(expected = "Tab")]
+fn shortcut_rejects_unmodified_tab() {
+    let _ = ProviderSurface::<()>::build(provider(), seg("bad-tab"), ver(1), "BadTab", |ui| {
+        ui.shortcut(ShortcutKey::Tab, KeyModifiers::NONE, false, |_| Reply::ok());
+        ui.text("x");
+    });
+}
+
+#[test]
+#[should_panic(expected = "Tab")]
+fn shortcut_rejects_shift_tab() {
+    let _ = ProviderSurface::<()>::build(provider(), seg("bad-shift-tab"), ver(1), "BadShiftTab", |ui| {
+        ui.shortcut(
+            ShortcutKey::Tab,
+            KeyModifiers { shift: true, ..KeyModifiers::NONE },
+            false,
+            |_| Reply::ok(),
+        );
+        ui.text("x");
+    });
+}
+
+#[test]
+#[should_panic(expected = "duplicate surface shortcut")]
+fn shortcut_rejects_ascii_case_duplicate() {
+    let _ = ProviderSurface::<()>::build(provider(), seg("dup-sc"), ver(1), "DupSc", |ui| {
+        let mods = KeyModifiers { ctrl: true, ..KeyModifiers::NONE };
+        ui.shortcut(ShortcutKey::Char(CharKey::new("z").unwrap()), mods, false, |_| Reply::ok());
+        ui.shortcut(ShortcutKey::Char(CharKey::new("Z").unwrap()), mods, false, |_| Reply::ok());
+        ui.text("x");
+    });
+}
+
+#[test]
+fn pointer_wheel_events_across_all_three_scopes_and_all_event_builders() {
+    #[derive(Default)]
+    struct Ctx {
+        events: Vec<String>,
+    }
+
+    let state = StateHandle::<AuthoringDoc>::new("doc");
+    let groups = StateHandle::<NestedGroup>::records();
+
+    let mut root_ptr: Option<PointerHandle> = None;
+    let mut root_whl: Option<WheelHandle> = None;
+    let mut one_ptr: Option<PointerHandle> = None;
+    let mut one_whl: Option<WheelHandle> = None;
+    let mut many_ptr: Option<PointerHandle> = None;
+    let mut many_whl: Option<WheelHandle> = None;
+
+    let surface = ProviderSurface::<Ctx>::build(provider(), seg("interactive"), ver(1), "Interactive", |ui| {
+        let rp = ui.on_pointer("root_ptr", |ctx, ev| {
+            ctx.events.push(format!("root:ptr:{:?}:{},{}", ev.phase(), ev.local_x(), ev.local_y()));
+            Reply::ok()
+        });
+        let rw = ui.on_wheel("root_whl", |ctx, ev| {
+            ctx.events.push(format!("root:whl:{},{}", ev.delta_x(), ev.delta_y()));
+            Reply::ok()
+        });
+
+        ui.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::both(&rp, &rw), |ui| {
+            ui.row_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::pointer(&rp), |ui| {
+                ui.text("row");
+            });
+            ui.column_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::wheel(&rw), |ui| {
+                ui.text("col");
+            });
+            ui.bento_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::both(&rp, &rw), |ui| {
+                ui.text("bento");
+            });
+            ui.path_events(
+                120.0,
+                40.0,
+                vec![
+                    PathOp::MoveTo(PathMoveTo { x: 0.0, y: 0.0 }),
+                    PathOp::LineTo(PathLineTo { x: 120.0, y: 40.0 }),
+                ],
+                None,
+                None,
+                None,
+                None,
+                NodeEvents::pointer(&rp),
+            );
+            ui.plot_events(
+                state.field(AuthoringDoc::SERIES),
+                PlotMark::Line,
+                None,
+                None,
+                None,
+                None,
+                Some(px(200.0)),
+                Some(px(80.0)),
+                NodeEvents::both(&rp, &rw),
+            );
+
+            ui.repeat(groups, NestedGroup::GROUP_ID, |row, group| {
+                let p1 = row.on_pointer("lane_ptr", |ctx, key, ev| {
+                    ctx.events.push(format!("one:{key}:ptr:{}", ev.x()));
+                    Reply::ok()
+                });
+                let w1 = row.on_wheel("lane_whl", |ctx, key, ev| {
+                    ctx.events.push(format!("one:{key}:whl:{}", ev.delta_y()));
+                    Reply::ok()
+                });
+                row.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::both(&p1, &w1), |lane| {
+                    lane.repeat(group.collection(NestedGroup::CHILDREN), SlotItem::ITEM_KEY, |cell, _item| {
+                        let p2 = cell.on_pointer("cell_ptr", |ctx, keys, ev| {
+                            ctx.events.push(format!("many:{}:ptr:{}", keys.join("/"), ev.y()));
+                            Reply::ok()
+                        });
+                        let w2 = cell.on_wheel("cell_whl", |ctx, keys, ev| {
+                            ctx.events.push(format!("many:{}:whl:{}", keys.join("/"), ev.delta_x()));
+                            Reply::ok()
+                        });
+                        cell.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::both(&p2, &w2), |inner| {
+                            inner.text("cell");
+                        });
+                        many_ptr = Some(p2);
+                        many_whl = Some(w2);
+                    });
+                });
+                one_ptr = Some(p1);
+                one_whl = Some(w1);
+            });
+        });
+
+        root_ptr = Some(rp);
+        root_whl = Some(rw);
+    });
+
+    let doc = surface.document();
+    let rp = root_ptr.unwrap();
+    let rw = root_whl.unwrap();
+    let p1 = one_ptr.unwrap();
+    let w1 = one_whl.unwrap();
+    let p2 = many_ptr.unwrap();
+    let w2 = many_whl.unwrap();
+
+    // Shared root handles produce ONE CommandDecl each even though attached to 6 nodes.
+    assert_eq!(doc.commands.iter().filter(|c| &c.id == rp.id()).count(), 1);
+    assert_eq!(doc.commands.iter().filter(|c| &c.id == rw.id()).count(), 1);
+    for ptr_id in [rp.id(), p1.id(), p2.id()] {
+        let decl = doc.commands.iter().find(|c| &c.id == ptr_id).unwrap();
+        assert_eq!(decl.payload_schema.as_str(), PointerEventPayload::SCHEMA_NAME);
+        assert!(decl.confirm.is_none());
+        assert!(decl.captures.is_empty());
+    }
+    for whl_id in [rw.id(), w1.id(), w2.id()] {
+        let decl = doc.commands.iter().find(|c| &c.id == whl_id).unwrap();
+        assert_eq!(decl.payload_schema.as_str(), WheelEventPayload::SCHEMA_NAME);
+        assert!(decl.confirm.is_none());
+        assert!(decl.captures.is_empty());
+    }
+
+    // Verify all 6 event-bearing nodes carry the attached CommandRefs.
+    let mut all_nodes = Vec::new();
+    collect_nodes(&doc.root, &mut all_nodes);
+    let path_node = all_nodes.iter().find_map(|n| match n { Node::Path(p) => Some(p), _ => None }).unwrap();
+    assert_eq!(path_node.on_pointer, Some(rp.as_ref()));
+    assert_eq!(path_node.on_wheel, None);
+    let plot_node = all_nodes.iter().find_map(|n| match n { Node::Plot(p) => Some(p), _ => None }).unwrap();
+    assert_eq!(plot_node.on_pointer, Some(rp.as_ref()));
+    assert_eq!(plot_node.on_wheel, Some(rw.as_ref()));
+
+    let ptr_payload = wire::encode_pointer_event(
+        &PointerEventPayload::new(
+            PointerPhase::Down,
+            PointerButton::Primary,
+            12.0,
+            34.0,
+            5.0,
+            6.0,
+            200.0,
+            80.0,
+            KeyModifiers::NONE,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let whl_payload = wire::encode_wheel_event(
+        &WheelEventPayload::new(12.0, 34.0, 5.0, 6.0, 200.0, 80.0, 1.5, -2.5, WheelUnit::Lines, KeyModifiers::NONE)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let make_ev_inv = |cmd: &CommandId, payload: RecordPayload, items: Vec<String>| {
+        let mut inv = make_invocation(doc, ver(1), cmd, vec![], items);
+        inv.payload = payload;
+        inv
+    };
+
+    let mut ctx = Ctx::default();
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(rp.id(), ptr_payload.clone(), vec![])).outcome(), Outcome::Completed(_)));
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(rw.id(), whl_payload.clone(), vec![])).outcome(), Outcome::Completed(_)));
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(p1.id(), ptr_payload.clone(), vec!["g1".into()])).outcome(), Outcome::Completed(_)));
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(w1.id(), whl_payload.clone(), vec!["g1".into()])).outcome(), Outcome::Completed(_)));
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(p2.id(), ptr_payload.clone(), vec!["g1".into(), "c9".into()])).outcome(), Outcome::Completed(_)));
+    assert!(matches!(surface.handle_invocation(&mut ctx, &make_ev_inv(w2.id(), whl_payload.clone(), vec!["g1".into(), "c9".into()])).outcome(), Outcome::Completed(_)));
+
+    assert_eq!(
+        ctx.events,
+        vec![
+            "root:ptr:Down:5,6",
+            "root:whl:1.5,-2.5",
+            "one:g1:ptr:12",
+            "one:g1:whl:-2.5",
+            "many:g1/c9:ptr:34",
+            "many:g1/c9:whl:1.5",
+        ]
+    );
+
+    // Decode errors fail closed with CommandResult::Failed without invoking handler.
+    let before_len = ctx.events.len();
+    let wrong_schema = surface.handle_invocation(&mut ctx, &make_ev_inv(rp.id(), whl_payload.clone(), vec![]));
+    assert!(matches!(wrong_schema.outcome(), Outcome::Failed(_)));
+
+    let empty_bytes = surface.handle_invocation(
+        &mut ctx,
+        &make_ev_inv(rp.id(), RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: vec![] }, vec![]),
+    );
+    assert!(matches!(empty_bytes.outcome(), Outcome::Failed(_)));
+
+    let malformed_bytes = surface.handle_invocation(
+        &mut ctx,
+        &make_ev_inv(rw.id(), RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes: vec![0x9a, 0x01] }, vec![]),
+    );
+    assert!(matches!(malformed_bytes.outcome(), Outcome::Failed(_)));
+
+    // Non-finite float (NaN) patched into encoded bytes fails closed.
+    let mut nan_bytes = ptr_payload.bytes.clone();
+    let needle = [0xcb_u8, 0x40, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]; // 12.0_f64
+    let pos = nan_bytes.windows(needle.len()).position(|w| w == needle).expect("encoded 12.0");
+    nan_bytes[pos + 1] = 0x7f;
+    nan_bytes[pos + 2] = 0xf8;
+    let nan_res = surface.handle_invocation(
+        &mut ctx,
+        &make_ev_inv(rp.id(), RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: nan_bytes }, vec![]),
+    );
+    assert!(matches!(nan_res.outcome(), Outcome::Failed(_)));
+
+    let mut trailing = ptr_payload.bytes.clone();
+    trailing.push(0x00);
+    let trailing_res = surface.handle_invocation(
+        &mut ctx,
+        &make_ev_inv(rp.id(), RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes: trailing }, vec![]),
+    );
+    assert!(matches!(trailing_res.outcome(), Outcome::Failed(_)));
+
+    assert_eq!(ctx.events.len(), before_len);
+}
+
+#[test]
+#[should_panic(expected = "different ProviderSurface")]
+fn pointer_handle_cannot_be_attached_across_surfaces() {
+    let mut foreign: Option<PointerHandle> = None;
+    let _ = ProviderSurface::<()>::build(provider(), seg("s1"), ver(1), "S1", |ui| {
+        foreign = Some(ui.on_pointer("p", |_, _| Reply::ok()));
+        ui.text("a");
+    });
+    let h = foreign.unwrap();
+    let _ = ProviderSurface::<()>::build(provider(), seg("s2"), ver(1), "S2", |ui| {
+        ui.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::pointer(&h), |ui| {
+            ui.text("b");
+        });
+    });
+}
+
+#[test]
+#[should_panic(expected = "repeat depth")]
+fn pointer_handle_cannot_be_attached_at_mismatched_repeat_depth() {
+    let groups = StateHandle::<NestedGroup>::records();
+    let _ = ProviderSurface::<()>::build(provider(), seg("bad-depth"), ver(1), "BadDepth", |ui| {
+        let root_ptr = ui.on_pointer("p", |_, _| Reply::ok());
+        ui.repeat(groups, NestedGroup::GROUP_ID, |row, _| {
+            row.box_styled_events(BoxStyle::default(), Paint::default(), NodeEvents::pointer(&root_ptr), |ui| {
+                ui.text("item");
+            });
+        });
+    });
 }
 }

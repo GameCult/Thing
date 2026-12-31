@@ -1170,3 +1170,113 @@ fn button_default_padding_gives_breathing_room_around_label_in_pixels() {
     assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { rect, radii, .. } if *rect == btn.rect && *radii == CornerRadii::uniform(4.0))));
     assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::StrokeRect { rect, radii, .. } if *rect == btn.rect && *radii == CornerRadii::uniform(4.0))));
 }
+
+#[test]
+fn e2e_interactive_authoring_pointer_wheel_and_shortcut_roundtrip() {
+    use thing_contract::authoring::NodeEvents;
+    use thing_contract::{KeyModifiers, PathLineTo, PathMoveTo, PathOp, PointerPhase, ShortcutKey};
+    use thing_core::input::WheelUnit as CoreWheelUnit;
+
+    #[derive(Default)]
+    struct InteractiveCtx {
+        events: Vec<String>,
+    }
+
+    let surface = ProviderSurface::<InteractiveCtx>::build(
+        provider(),
+        seg("interactive-e2e"),
+        ver(1),
+        "Interactive E2E",
+        |ui| {
+            ui.shortcut(ShortcutKey::Space, KeyModifiers::NONE, false, |ctx| {
+                ctx.events.push("shortcut:space".to_string());
+                Reply::ok()
+            });
+            let ptr = ui.on_pointer("well_ptr", |ctx, ev| {
+                ctx.events.push(format!("ptr:{:?}:{:.0},{:.0}", ev.phase(), ev.local_x(), ev.local_y()));
+                Reply::ok()
+            });
+            let whl = ui.on_wheel("well_whl", |ctx, ev| {
+                ctx.events.push(format!("whl:{:.1}", ev.delta_y()));
+                Reply::ok()
+            });
+            ui.column(|ui| {
+                ui.box_styled_events(
+                    BoxStyle { size: size2(px(200.0), px(80.0)), ..BoxStyle::default() },
+                    Paint::default(),
+                    NodeEvents::both(&ptr, &whl),
+                    |_| {},
+                );
+                ui.path_events(
+                    100.0,
+                    40.0,
+                    vec![
+                        PathOp::MoveTo(PathMoveTo { x: 0.0, y: 0.0 }),
+                        PathOp::LineTo(PathLineTo { x: 100.0, y: 40.0 }),
+                    ],
+                    None,
+                    None,
+                    None,
+                    None,
+                    NodeEvents::pointer(&ptr),
+                );
+            });
+        },
+    );
+
+    let (surf_key, surf_bytes) = surface.encode_surface().unwrap();
+    let mut mem = MemState::new();
+    mem.put_raw(
+        Address {
+            provider: provider(),
+            schema: SchemaId::new(SurfaceDocument::SCHEMA_NAME),
+            key: RecordKey::new(surf_key),
+        },
+        surf_bytes,
+    );
+
+    let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.e2e"), Box::new(FixedMeasure::pixels()));
+    let mut ids = SeqIds::new();
+    core.show(provider(), RecordKey::new(surface.surface_key()));
+
+    let f0 = core.frame(
+        FrameInput { now: Timestamp(1), viewport: (400.0, 300.0), scale: 1.0, events: vec![] },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f0.diagnostics, vec![]);
+
+    let f1 = core.frame(
+        FrameInput {
+            now: Timestamp(10),
+            viewport: (400.0, 300.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (50.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (50.0, 20.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Wheel { at: (50.0, 20.0), delta: (0.0, -3.5), unit: CoreWheelUnit::Lines, modifiers: Modifiers::default() },
+                InputEvent::Key { key: Key::Char(' '), modifiers: Modifiers::default(), repeat: false },
+            ],
+        },
+        Ports { state: &mut mem, ids: &mut ids },
+    );
+    assert_eq!(f1.diagnostics, vec![]);
+    assert_eq!(f1.outbound.len(), 4);
+
+    let mut ctx = InteractiveCtx::default();
+    for inv in &f1.outbound {
+        let (_, inv_bytes) = wire::encode_invocation(inv).unwrap();
+        let (_, res_bytes) = surface.handle_invocation_wire(&mut ctx, &inv_bytes).unwrap();
+        let decoded = wire::decode_result(&res_bytes).unwrap();
+        assert!(matches!(decoded.outcome(), Outcome::Completed(_)));
+    }
+
+    assert_eq!(
+        ctx.events,
+        vec![
+            format!("ptr:{:?}:50,20", PointerPhase::Down),
+            format!("ptr:{:?}:50,20", PointerPhase::Up),
+            "whl:-3.5".to_string(),
+            "shortcut:space".to_string(),
+        ]
+    );
+}
