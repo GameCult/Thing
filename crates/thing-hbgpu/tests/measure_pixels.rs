@@ -2369,10 +2369,10 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         .sum();
     assert_eq!(paint_glyph_count, ir_glyphs.len() as u32);
 
-    // Verify surface-v2-all-arms.bin also decodes cleanly via CultCache payload decoder.
-    let v2_golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../thing-contract/tests/goldens/surface-v2-all-arms.bin");
-    let v2_bytes = std::fs::read(&v2_golden).unwrap();
-    let v2_doc: SurfaceDocument = thing_contract::authoring::__cultcache::decode_payload(&v2_bytes).unwrap();
-    assert_eq!(v2_doc.label.as_str(), "main");
+    // Verify surface-v3-all-arms.bin also decodes cleanly via CultCache payload decoder.
+    let v3_golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../thing-contract/tests/goldens/surface-v3-all-arms.bin");
+    let v3_bytes = std::fs::read(&v3_golden).unwrap();
+    let v3_doc: SurfaceDocument = thing_contract::authoring::__cultcache::decode_payload(&v3_bytes).unwrap();
+    assert_eq!(v3_doc.label.as_str(), "main");
 }
