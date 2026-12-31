@@ -9,6 +9,11 @@
       "types": "./dist/index.d.ts",
       "require": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./authoring": {
+      "types": "./dist/authoring/index.d.ts",
+      "require": "./dist/authoring/index.js",
+      "default": "./dist/authoring/index.js"
     }
   },
   "files": [
