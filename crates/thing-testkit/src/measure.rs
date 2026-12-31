@@ -183,7 +183,7 @@ impl Measure for FixedMeasure {
                     TextLine {
                         y: row as f32 * height,
                         height,
-                        run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs },
+                        runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs }],
                         source: line.source,
                         stops,
                         spans,

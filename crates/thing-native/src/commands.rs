@@ -373,32 +373,46 @@ pub struct EmbedEvent {
 pub(crate) fn push_text_line_op(
     ir: &mut RenderIr,
     origin: (f32, f32),
-    run: Run,
-    axes: &[FontAxis],
+    runs: Vec<Run>,
+    primary_axes: &[FontAxis],
     palette: Option<u32>,
     color: Rgba,
     shadow: Option<IrIndex<DropShadow>>,
 ) {
-    match run {
-        Run::Glyphs { font, size, glyphs } => {
-            let glyphs = ir.push_glyphs(&glyphs);
-            let axes = if axes.is_empty() {
-                IrSpan::EMPTY
-            } else {
-                ir.push_axes(axes)
-            };
-            ir.push_op(RenderOp::Text {
-                origin,
-                run: TextRunRef::Glyphs {
-                    font,
-                    size,
-                    glyphs,
-                    axes,
-                    palette,
-                },
-                color,
-                shadow,
-            });
+    let mut primary_span: Option<IrSpan<FontAxis>> = None;
+    for run in runs {
+        match run {
+            Run::Glyphs { font, size, axes, glyphs } => {
+                let glyphs = ir.push_glyphs(&glyphs);
+                let axes = match axes {
+                    Some(v) => {
+                        if v.is_empty() {
+                            IrSpan::EMPTY
+                        } else {
+                            ir.push_axes(&v)
+                        }
+                    }
+                    None => *primary_span.get_or_insert_with(|| {
+                        if primary_axes.is_empty() {
+                            IrSpan::EMPTY
+                        } else {
+                            ir.push_axes(primary_axes)
+                        }
+                    }),
+                };
+                ir.push_op(RenderOp::Text {
+                    origin,
+                    run: TextRunRef::Glyphs {
+                        font,
+                        size,
+                        glyphs,
+                        axes,
+                        palette,
+                    },
+                    color,
+                    shadow,
+                });
+            }
         }
     }
 }
@@ -484,7 +498,7 @@ pub fn confirm_bar_ops(
         push_text_line_op(
             ir,
             (12.0, ty),
-            line.run,
+            line.runs,
             text_axes,
             text_palette,
             text_color,
@@ -717,7 +731,7 @@ pub fn widget_chrome_ops(
                     push_text_line_op(
                         ir,
                         (tx, ty),
-                        line.run,
+                        line.runs,
                         text_axes,
                         text_palette,
                         fg,

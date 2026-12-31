@@ -2429,12 +2429,10 @@ dependencies = [
 name = "thing-hbgpu"
 version = "0.1.0"
 dependencies = [
- "icu_properties",
- "icu_segmenter",
  "thing-contract",
  "thing-core",
  "thing-testkit",
- "unicode-bidi",
+ "thing-text",
  "unicode-segmentation",
 ]
 
@@ -2512,21 +2510,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "thing-text"
+version = "0.1.0"
+dependencies = [
+ "icu_properties",
+ "icu_segmenter",
+ "thing-contract",
+ "thing-core",
+ "unicode-bidi",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "thing-web"
 version = "0.1.0"
 dependencies = [
  "cultcache-rs",
  "harfrust",
- "icu_properties",
- "icu_segmenter",
  "rmp-serde",
  "skrifa",
  "thing-contract",
  "thing-core",
  "thing-state",
  "thing-testkit",
- "unicode-bidi",
- "unicode-segmentation",
+ "thing-text",
  "wasm-bindgen",
 ]
 

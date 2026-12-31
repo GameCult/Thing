@@ -155,7 +155,7 @@ fn variation_axes_change_advances() {
         &TextRequest { node: &node, text: sample, style_token: "heavy", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] },
         500.0,
     );
-    let Run::Glyphs { font, size, glyphs } = &laid_heavy.lines[0].run;
+    let Run::Glyphs { font, size, glyphs, .. } = &laid_heavy.lines[0].runs[0];
     assert_eq!(*font, heavy);
     assert_eq!(*size, 16.0);
     assert!(!glyphs.is_empty());
@@ -164,7 +164,7 @@ fn variation_axes_change_advances() {
         &TextRequest { node: &node, text: sample, style_token: "slanted", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] },
         500.0,
     );
-    let Run::Glyphs { font: sf, glyphs: sg, .. } = &laid_slanted.lines[0].run;
+    let Run::Glyphs { font: sf, glyphs: sg, .. } = &laid_slanted.lines[0].runs[0];
     assert_eq!(*sf, slanted);
     assert!(!sg.is_empty());
 }
@@ -185,7 +185,7 @@ fn glyph_coordinate_parity_and_bidi_merge() {
     assert!((laid.lines[1].y - laid.lines[0].height).abs() < 1e-4);
 
     for (idx, line) in laid.lines.iter().enumerate() {
-        let Run::Glyphs { font, size, glyphs } = &line.run;
+        let Run::Glyphs { font, size, glyphs, .. } = &line.runs[0];
         assert_eq!(*font, mono);
         assert_eq!(*size, 16.0);
         assert_eq!(glyphs.len(), 2, "line {idx} glyphs");
@@ -194,8 +194,8 @@ fn glyph_coordinate_parity_and_bidi_merge() {
         assert!(glyphs[0].y > 0.0 && glyphs[0].y < line.height, "glyph y={} must be baseline relative to line top-left (height={})", glyphs[0].y, line.height);
     }
     // Line 1 glyphs have baseline-relative-to-line-top-left y, NOT cumulative layout y.
-    let Run::Glyphs { glyphs: g0, .. } = &laid.lines[0].run;
-    let Run::Glyphs { glyphs: g1, .. } = &laid.lines[1].run;
+    let Run::Glyphs { glyphs: g0, .. } = &laid.lines[0].runs[0];
+    let Run::Glyphs { glyphs: g1, .. } = &laid.lines[1].runs[0];
     assert!((g0[0].y - g1[0].y).abs() < 1e-4, "line 0 y={} vs line 1 y={}", g0[0].y, g1[0].y);
 
     // Mixed bidi runs on one line stay one TextLine with one merged Run::Glyphs.
@@ -204,7 +204,8 @@ fn glyph_coordinate_parity_and_bidi_merge() {
         600.0,
     );
     assert_eq!(bidi.lines.len(), 1);
-    let Run::Glyphs { font, glyphs, .. } = &bidi.lines[0].run;
+    assert_eq!(bidi.lines[0].runs.len(), 1);
+    let Run::Glyphs { font, glyphs, .. } = &bidi.lines[0].runs[0];
     assert_eq!(*font, mono);
     assert!(glyphs.len() >= 10);
 }
@@ -352,8 +353,8 @@ fn measure_agrees_with_text_and_controls() {
     m.set_theme(&bad_theme);
     let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
     let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, geometry: false, axes: &[], features: &[] }, 100.0);
-    let Run::Glyphs { size: s0, .. } = laid_zero.lines[0].run;
-    let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].run;
+    let Run::Glyphs { size: s0, .. } = laid_zero.lines[0].runs[0];
+    let Run::Glyphs { size: s1, .. } = laid_nan.lines[0].runs[0];
     assert_eq!(s0, 16.0);
     assert_eq!(s1, 16.0);
 
@@ -412,7 +413,7 @@ fn check_stops_invariants(m: &mut HbGpuMeasure, text: &str, wrap: bool, max_line
     let mut prev_end = 0u32;
     let mut seen_stop_bytes = BTreeSet::new();
     for (idx, (lo, hi)) in off.lines.iter().zip(&on.lines).enumerate() {
-        assert_eq!((lo.y, lo.height, &lo.run, lo.source), (hi.y, hi.height, &hi.run, hi.source));
+        assert_eq!((lo.y, lo.height, &lo.runs, lo.source), (hi.y, hi.height, &hi.runs, hi.source));
         assert!(lo.stops.is_empty(), "geometry=false must emit empty stops");
         assert!(hi.source.0 <= hi.source.1 && hi.source.1 <= text.len() as u32);
         assert!(boundaries.contains(&hi.source.0), "source.0 {} not a boundary in {text:?}", hi.source.0);
@@ -1315,8 +1316,38 @@ fn build_test_ttf(ascender: i16, descender: i16, line_gap: i16, codepoint_advanc
         cmap.extend_from_slice(&((idx + 1) as u32).to_be_bytes());
     }
 
-    let loca = vec![0u8; (num_glyphs as usize + 1) * 2];
-    let glyf = vec![0u8; 4];
+    let mut glyf = Vec::new();
+    let mut loca = Vec::with_capacity((num_glyphs as usize + 1) * 2);
+    // Simple 4-point box glyph contour (34 bytes + 2 pad = 36 bytes = 18 two-byte words).
+    let mut box_glyph = Vec::with_capacity(36);
+    box_glyph.extend_from_slice(&1i16.to_be_bytes()); // numberOfContours = 1
+    box_glyph.extend_from_slice(&100i16.to_be_bytes()); // xMin
+    box_glyph.extend_from_slice(&100i16.to_be_bytes()); // yMin
+    box_glyph.extend_from_slice(&400i16.to_be_bytes()); // xMax
+    box_glyph.extend_from_slice(&600i16.to_be_bytes()); // yMax
+    box_glyph.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0] = 3
+    box_glyph.extend_from_slice(&0u16.to_be_bytes()); // instructionLength = 0
+    box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]); // on-curve, 16-bit x/y deltas
+    for dx in [100i16, 300, 0, -300] {
+        box_glyph.extend_from_slice(&dx.to_be_bytes());
+    }
+    for dy in [100i16, 0, 500, 0] {
+        box_glyph.extend_from_slice(&dy.to_be_bytes());
+    }
+    box_glyph.extend_from_slice(&[0u8; 2]); // 4-byte align
+
+    // Glyph 0 (.notdef): empty outline.
+    loca.extend_from_slice(&0u16.to_be_bytes());
+    for &(cp, _) in &cps {
+        loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+        if cp != ' ' as u32 && cp != 0x00A0 && cp != 0x2007 && cp != 0x202F {
+            glyf.extend_from_slice(&box_glyph);
+        }
+    }
+    loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+    if glyf.is_empty() {
+        glyf.resize(4, 0);
+    }
 
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
         (b"cmap", cmap),
@@ -2148,8 +2179,8 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g_base, .. } = &valid_style.lines[0].run;
-    let Run::Glyphs { glyphs: g_fb, .. } = &fallback_preserving_style.lines[0].run;
+    let Run::Glyphs { glyphs: g_base, .. } = &valid_style.lines[0].runs[0];
+    let Run::Glyphs { glyphs: g_fb, .. } = &fallback_preserving_style.lines[0].runs[0];
     assert_eq!(g_base.len(), g_fb.len());
     for (a, b) in g_base.iter().zip(g_fb.iter()) {
         assert_eq!(a.id, b.id, "invalid node_feature (start > end) must be filtered out");
@@ -2170,7 +2201,7 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g_smcp, .. } = &with_smcp.lines[0].run;
+    let Run::Glyphs { glyphs: g_smcp, .. } = &with_smcp.lines[0].runs[0];
     assert_ne!(g_smcp.iter().map(|g| g.id).collect::<Vec<_>>(), g_base.iter().map(|g| g.id).collect::<Vec<_>>());
 
     // 2. End-to-end v2 Gauge surface: encode -> decode -> resolve -> bind -> layout -> render -> validate -> GpuFrameCompiler::compile.
@@ -2333,8 +2364,8 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         },
         200.0,
     );
-    let Run::Glyphs { glyphs: g500, .. } = &shaped_500.lines[0].run;
-    let Run::Glyphs { glyphs: g700, .. } = &shaped_700.lines[0].run;
+    let Run::Glyphs { glyphs: g500, .. } = &shaped_500.lines[0].runs[0];
+    let Run::Glyphs { glyphs: g700, .. } = &shaped_700.lines[0].runs[0];
     assert_eq!(ir_glyphs, *g500, "rendered glyphs must be shaped at node wght=500.0");
     assert!(
         g500.iter().zip(g700.iter()).any(|(a, b)| (a.x - b.x).abs() > 1e-2),
@@ -2369,4 +2400,265 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
     let v3_bytes = std::fs::read(&v3_golden).unwrap();
     let v3_doc: SurfaceDocument = thing_contract::authoring::__cultcache::decode_payload(&v3_bytes).unwrap();
     assert_eq!(v3_doc.label.as_str(), "main");
+}
+
+#[test]
+fn multi_font_fallback_preserves_distinct_font_ids_axes_and_compiles_to_gpu() {
+    let primary_ttf = build_test_ttf(800, -200, 0, &[('a' as u32, 500), (' ' as u32, 300)]);
+    let fb1_ttf = build_test_ttf(900, -250, 50, &[('b' as u32, 600)]);
+    let fb2_ttf = build_test_ttf(1000, -300, 50, &[('c' as u32, 700)]);
+
+    let mut m = HbGpuMeasure::new();
+    let (primary_face, primary_fid) = m.register_face_font(&primary_ttf, 0).unwrap();
+    let fb1_face = m.register_face(&fb1_ttf, 0).unwrap();
+    let fb2_face = m.register_face(&fb2_ttf, 0).unwrap();
+
+    let mut chain = FontFallbackChain::new();
+    chain.push_inheriting(fb1_face);
+    chain
+        .push_pinned(fb2_face, &[FontAxis { tag: FontTag::WGHT, value: 400.0 }])
+        .unwrap();
+    m.set_fallback_chain(chain);
+
+    let mut theme = Theme::std();
+    theme.text.get_mut("body").unwrap().font = Some(primary_fid);
+    theme.text.get_mut("body").unwrap().axes = vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }];
+    m.set_theme(&theme);
+
+    let node = NodeId::new("fallback-text");
+    let layout_res = m.text(
+        &TextRequest {
+            node: &node,
+            text: "a b c",
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            geometry: true,
+            axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
+            features: &[],
+        },
+        500.0,
+    );
+    assert_eq!(layout_res.lines.len(), 1);
+    let runs = &layout_res.lines[0].runs;
+    // "a " (primary), "b" (fb1), " " (primary), "c" (fb2) -> 4 runs (>= 3).
+    assert!(runs.len() >= 3, "expected >= 3 runs, got {:?}", runs);
+
+    let mut seen_faces = Vec::new();
+    for run in runs {
+        let Run::Glyphs { font, axes, .. } = run;
+        let (face, _) = m.font_face(*font).expect("every run FontId must be interned");
+        seen_faces.push((face, *font, axes.clone()));
+    }
+    let fb1_entry = seen_faces.iter().find(|(f, _, _)| *f == fb1_face).expect("fb1 run");
+    let fb2_entry = seen_faces.iter().find(|(f, _, _)| *f == fb2_face).expect("fb2 run");
+    assert_ne!(fb1_entry.1, primary_fid);
+    assert_ne!(fb2_entry.1, primary_fid);
+    assert_ne!(fb1_entry.1, fb2_entry.1);
+    assert_eq!(
+        fb1_entry.2,
+        Some(vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }])
+    );
+    assert_eq!(
+        fb2_entry.2,
+        Some(vec![FontAxis { tag: FontTag::WGHT, value: 400.0 }])
+    );
+    let fb1_fid = fb1_entry.1;
+    let fb2_fid = fb2_entry.1;
+
+    // Render full document through core render() -> RenderIr and verify RenderOp::Text axes!
+    let built = ProviderSurface::<()>::build(
+        ProviderId::new("aetheria.hud"),
+        seg("fallback"),
+        ver(1),
+        "Fallback",
+        |ui| {
+            ui.text_rich(
+                "a b c",
+                TextToken::Body,
+                false,
+                None,
+                false,
+                vec![ContractFontAxis {
+                    tag: ContractFontTag::new("wght").unwrap(),
+                    value: 700.0,
+                }],
+                vec![],
+                None,
+            );
+        },
+    );
+    let (_key, payload) = thing_contract::wire::encode_surface(built.document()).unwrap();
+    let decoded: SurfaceDocument =
+        thing_contract::authoring::__cultcache::decode_payload(&payload).unwrap();
+    let mut state = MemState::new();
+    let resolution = resolve(&decoded, &state, &Limits::default());
+    assert!(resolution.diagnostics.is_empty(), "{:?}", resolution.diagnostics);
+    let resolved = resolution.tree.expect("resolved");
+    let mut binder = Binder::new(Limits::default());
+    let mut ledger = Ledger::default();
+    let applied = binder.bind(resolved, &mut state, &mut ledger);
+    assert!(applied.diagnostics.is_empty(), "{:?}", applied.diagnostics);
+    let bound = binder.tree(&decoded.record_key()).unwrap();
+    let frame = LayoutFrame {
+        viewport: (400.0, 200.0),
+        scale: 1.0,
+    };
+    let laid = layout(bound, &frame, &mut m).expect("layout");
+    let rendered = render(
+        bound,
+        &laid,
+        &RenderInput {
+            scale: 1.0,
+            viewport: (400.0, 200.0),
+            scroll: &ScrollOffsets::default(),
+            theme: &theme,
+            session: Session::EMPTY,
+        },
+        &mut m,
+    );
+    validate(&rendered.ir).unwrap();
+
+    let text_ops: Vec<(FontId, Vec<FontAxis>, usize)> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text {
+                run: TextRunRef::Glyphs { font, glyphs, axes, .. },
+                ..
+            } => Some((
+                *font,
+                rendered.ir.axes(*axes).unwrap().to_vec(),
+                rendered.ir.glyphs(*glyphs).unwrap().len(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert!(text_ops.len() >= 3, "expected >= 3 RenderOp::Text ops: {text_ops:?}");
+
+    let fb2_op = text_ops
+        .iter()
+        .find(|(f, _, _)| *f == fb2_fid)
+        .expect("fb2 RenderOp::Text");
+    assert_eq!(
+        fb2_op.1,
+        vec![FontAxis { tag: FontTag::WGHT, value: 400.0 }],
+        "fb2 pinned wght=400.0 must NOT be overwritten by primary wght=700.0"
+    );
+    let fb1_op = text_ops
+        .iter()
+        .find(|(f, _, _)| *f == fb1_fid)
+        .expect("fb1 RenderOp::Text");
+    assert_eq!(
+        fb1_op.1,
+        vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }]
+    );
+    let primary_op = text_ops
+        .iter()
+        .find(|(f, _, _)| *f == primary_fid)
+        .expect("primary RenderOp::Text");
+    assert_eq!(primary_op.0, primary_fid);
+    assert_eq!(m.font_face(primary_op.0).unwrap().0, primary_face);
+    assert_eq!(
+        primary_op.1,
+        vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }]
+    );
+
+    let mut atlas = HbGpuAtlas::new(AtlasConfig {
+        total_texels: 262_144,
+        persistent_texels: 196_608,
+        reset_watermark_texels: 163_840,
+        layout: AtlasLayout::Linear,
+        texel_format: AtlasTexelFormat::Rgba32I,
+    })
+    .unwrap();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut compiler = GpuFrameCompiler::new();
+    let compiled = compiler
+        .compile(&rendered.ir, &mut m, &mut enc, &mut atlas, 1, 0)
+        .expect("compile multi-font fallback IR");
+    let total_draw_glyphs: u32 = compiled
+        .frame
+        .batches
+        .iter()
+        .filter(|b| b.kind == GpuBatchKind::HbGpuDraw)
+        .map(|b| b.count)
+        .sum();
+    // 'a', 'b', 'c' all have real box contours (spaces have empty outlines) -> 3 real atlas blobs.
+    assert_eq!(total_draw_glyphs, 3);
+    assert!(!compiled.atlas_delta.chunks.is_empty());
+    assert!(!compiled.atlas_delta.staging_bytes.is_empty());
+}
+
+#[test]
+fn variable_axis_sweeps_over_fallback_text_keep_font_count_bounded() {
+    let primary_ttf = build_test_ttf(800, -200, 0, &[('a' as u32, 500), (' ' as u32, 300)]);
+    let fb1_ttf = build_test_ttf(900, -250, 50, &[('b' as u32, 600)]);
+    let fb2_ttf = build_test_ttf(1000, -300, 50, &[('c' as u32, 700)]);
+
+    let mut m = HbGpuMeasure::new();
+    let (_, primary_fid) = m.register_face_font(&primary_ttf, 0).unwrap();
+    let fb1_face = m.register_face(&fb1_ttf, 0).unwrap();
+    let fb2_face = m.register_face(&fb2_ttf, 0).unwrap();
+
+    let mut chain = FontFallbackChain::new();
+    chain.push_inheriting(fb1_face);
+    chain
+        .push_pinned(fb2_face, &[FontAxis { tag: FontTag::WGHT, value: 400.0 }])
+        .unwrap();
+    m.set_fallback_chain(chain);
+
+    let mut theme = Theme::std();
+    theme.text.get_mut("body").unwrap().font = Some(primary_fid);
+    m.set_theme(&theme);
+
+    let node = NodeId::new("sweep");
+    // measure() across animated variable axes must NOT intern fallback FontIds.
+    for wght in (100..=800).step_by(50) {
+        let axes = [FontAxis { tag: FontTag::WGHT, value: wght as f32 }];
+        let _ = m.measure(
+            &Leaf::Text {
+                node: &node,
+                content: &Bound::Text("a b c".into()),
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                axes: &axes,
+                features: &[],
+            },
+            Constraint {
+                known: [None, None],
+                available: [Avail::MaxContent, Avail::MaxContent],
+            },
+        );
+        assert_eq!(m.font_count(), 1);
+    }
+
+    // text() across animated variable axes interns each fallback face at most once (<= 2 * |faces|).
+    let mut initial_count = None;
+    for wght in (100..=800).step_by(25) {
+        let axes = [FontAxis { tag: FontTag::WGHT, value: wght as f32 }];
+        let laid = m.text(
+            &TextRequest {
+                node: &node,
+                text: "a b c",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                geometry: false,
+                axes: &axes,
+                features: &[],
+            },
+            500.0,
+        );
+        assert!(laid.lines[0].runs.len() >= 3);
+        let count = m.font_count();
+        assert!(count <= 2 * 3, "font_count {count} exceeded 2 * |faces|");
+        match initial_count {
+            None => initial_count = Some(count),
+            Some(c) => assert_eq!(count, c, "font_count must stay constant under axis sweeps"),
+        }
+    }
+    assert_eq!(initial_count, Some(3));
 }

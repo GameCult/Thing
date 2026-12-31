@@ -846,6 +846,12 @@ impl WebHost {
         Ok(id.0)
     }
 
+    pub fn set_font_fallback(&mut self, font_ids: &[u32], inherit_axes: bool) -> Result<(), String> {
+        let ids: Vec<FontId> = font_ids.iter().copied().map(FontId).collect();
+        let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.set_font_fallback(&ids, inherit_axes)
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme.clone();
         self.core.set_theme(theme);
@@ -1576,6 +1582,16 @@ impl ThingWeb {
     ) -> Result<u32, JsError> {
         self.0
             .register_font(bytes.to_vec(), wght, wdth, slnt)
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn set_font_fallback(
+        &mut self,
+        font_ids: &[u32],
+        inherit_axes: bool,
+    ) -> Result<(), JsError> {
+        self.0
+            .set_font_fallback(font_ids, inherit_axes)
             .map_err(|e| JsError::new(&e))
     }
 
@@ -2340,15 +2356,16 @@ mod tests {
                     value: frame.axis_values[ax_off + ai],
                 })
                 .collect();
-            let qkey = glyphs::quantize_axes(&[], &axes);
-            let suffix = if qkey.is_empty() {
+            let qkey = thing_text::QuantizedAxes::from_axes(&axes).unwrap_or_default();
+            let suffix = if qkey.as_slice().is_empty() {
                 String::new()
             } else {
                 let parts: Vec<String> = qkey
+                    .as_slice()
                     .iter()
-                    .map(|&(t, q)| {
-                        let s = std::str::from_utf8(&t.to_be_bytes()).unwrap_or("????").to_owned();
-                        format!("{s}={q}")
+                    .map(|qa| {
+                        let s = std::str::from_utf8(&qa.tag.0).unwrap_or("????").to_owned();
+                        format!("{s}={}", qa.q_value)
                     })
                     .collect();
                 format!("@{}", parts.join(","))
@@ -3028,5 +3045,195 @@ mod tests {
         assert!(f_drop.wants_pointer());
         assert!(f_drop.wants_pointer_handler());
         assert!(f_drop.over_surface());
+    }
+
+    fn build_outlined_ttf(codepoints: &[(u32, u16)]) -> Vec<u8> {
+        let mut cps = codepoints.to_vec();
+        cps.sort_by_key(|&(cp, _)| cp);
+        let num_glyphs = (cps.len() + 1) as u16;
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        head[50..52].copy_from_slice(&0i16.to_be_bytes());
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+        hhea[8..10].copy_from_slice(&0i16.to_be_bytes());
+        hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes());
+
+        let mut maxp = vec![0u8; 6];
+        maxp[0..4].copy_from_slice(&0x00005000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+
+        let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
+        hmtx.extend_from_slice(&500u16.to_be_bytes());
+        hmtx.extend_from_slice(&0i16.to_be_bytes());
+        for &(_, adv) in &cps {
+            hmtx.extend_from_slice(&adv.to_be_bytes());
+            hmtx.extend_from_slice(&0i16.to_be_bytes());
+        }
+
+        let n_groups = cps.len() as u32;
+        let fmt12_len = 16u32 + n_groups * 12;
+        let mut cmap = Vec::with_capacity(4 + 8 + fmt12_len as usize);
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&10u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&12u16.to_be_bytes());
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&fmt12_len.to_be_bytes());
+        cmap.extend_from_slice(&0u32.to_be_bytes());
+        cmap.extend_from_slice(&n_groups.to_be_bytes());
+        for (idx, &(cp, _)) in cps.iter().enumerate() {
+            cmap.extend_from_slice(&cp.to_be_bytes());
+            cmap.extend_from_slice(&cp.to_be_bytes());
+            cmap.extend_from_slice(&((idx + 1) as u32).to_be_bytes());
+        }
+
+        let mut box_glyph = Vec::with_capacity(36);
+        box_glyph.extend_from_slice(&1i16.to_be_bytes());
+        box_glyph.extend_from_slice(&100i16.to_be_bytes());
+        box_glyph.extend_from_slice(&100i16.to_be_bytes());
+        box_glyph.extend_from_slice(&400i16.to_be_bytes());
+        box_glyph.extend_from_slice(&600i16.to_be_bytes());
+        box_glyph.extend_from_slice(&3u16.to_be_bytes());
+        box_glyph.extend_from_slice(&0u16.to_be_bytes());
+        box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+        for dx in [100i16, 300, 0, -300] {
+            box_glyph.extend_from_slice(&dx.to_be_bytes());
+        }
+        for dy in [100i16, 0, 500, 0] {
+            box_glyph.extend_from_slice(&dy.to_be_bytes());
+        }
+        box_glyph.extend_from_slice(&[0u8; 2]);
+
+        let mut glyf = Vec::new();
+        let mut loca = Vec::with_capacity((num_glyphs as usize + 1) * 2);
+        loca.extend_from_slice(&0u16.to_be_bytes());
+        for &(cp, _) in &cps {
+            loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+            if cp != ' ' as u32 {
+                glyf.extend_from_slice(&box_glyph);
+            }
+        }
+        loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+        if glyf.is_empty() {
+            glyf.resize(4, 0);
+        }
+
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+        ];
+        tables.sort_by_key(|&(tag, _)| *tag);
+
+        let num_tables = tables.len() as u16;
+        let header_len = 12 + num_tables as usize * 16;
+        let mut out = vec![0u8; header_len];
+        out[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+        out[4..6].copy_from_slice(&num_tables.to_be_bytes());
+        for (i, (tag, data)) in tables.into_iter().enumerate() {
+            let offset = out.len() as u32;
+            let length = data.len() as u32;
+            out.extend_from_slice(&data);
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            let rec = 12 + i * 16;
+            out[rec..rec + 4].copy_from_slice(tag);
+            out[rec + 8..rec + 12].copy_from_slice(&offset.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&length.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn mixed_script_fallback_emits_distinct_font_ids_and_resolves_outlines() {
+        let primary_ttf = build_outlined_ttf(&[('a' as u32, 500), (' ' as u32, 300)]);
+        let fallback_ttf = build_outlined_ttf(&[(0x05D0, 600)]); // Hebrew Alef
+
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let primary_id = host.register_font(primary_ttf, 400.0, 100.0, 0.0).unwrap();
+        let fb_reg_id = host.register_font(fallback_ttf, 700.0, 100.0, 0.0).unwrap();
+        assert!(host.set_font_fallback(&[999], false).is_err());
+        host.set_font_fallback(&[fb_reg_id], false).unwrap();
+
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("fb").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Fallback".into(),
+            commands: vec![],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![Node::Text(thing_contract::TextNode {
+                    common: build::common("mixed"),
+                    content: build::lit_text("a \u{05D0}"),
+                    style_token: "body".into(),
+                    wrap: false,
+                    max_lines: None,
+                    selectable: false,
+                    axes: vec![],
+                    features: vec![],
+                    palette: None,
+                })],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+        let text_ops: Vec<(u32, u32, u32)> = (0..frame.op_kinds.len())
+            .filter(|&i| frame.op_kinds[i] == OP_TEXT)
+            .map(|i| {
+                let d = &frame.op_data[i * 8..i * 8 + 8];
+                (d[5], d[3], d[4]) // (font_id, glyph_off, glyph_len)
+            })
+            .collect();
+        assert!(text_ops.len() >= 2, "expected multiple OP_TEXT ops, got {text_ops:?}");
+        assert!(text_ops.iter().any(|&(fid, _, _)| fid == primary_id));
+
+        let fb_op = text_ops
+            .iter()
+            .find(|&&(fid, _, _)| fid != primary_id)
+            .copied()
+            .expect("interned fallback OP_TEXT op");
+        let fb_interned_id = fb_op.0;
+        assert_ne!(fb_interned_id, fb_reg_id, "fallback run uses interned default FontId");
+        assert_eq!(host.font_upem(fb_interned_id), 1000);
+        let fb_gid = frame.glyph_ids[fb_op.1 as usize];
+        let outline = host
+            .glyph_outline(fb_interned_id, fb_gid)
+            .expect("interned fallback FontId must resolve glyph outline");
+        assert!(outline.starts_with('M'));
     }
 }

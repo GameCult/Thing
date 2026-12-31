@@ -15,14 +15,11 @@ crate-type = ["cdylib", "rlib"]
 thing-contract = { path = "../thing-contract" }
 thing-state = { path = "../thing-state" }
 thing-core = { path = "../thing-core" }
+thing-text = { workspace = true }
 cultcache-rs = { workspace = true }
 harfrust = "0.15.0"
-icu_properties = { workspace = true }
-icu_segmenter = { workspace = true }
 rmp-serde = { workspace = true }
 skrifa = "=0.49.0"
-unicode-bidi = { workspace = true }
-unicode-segmentation = { workspace = true }
 wasm-bindgen = "=0.2.130"
 
 [dev-dependencies]

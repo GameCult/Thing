@@ -1,7 +1,5 @@
-use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CStr;
-use std::fmt;
 use std::os::raw::c_char;
 use std::ptr::{self, NonNull};
 
@@ -181,91 +179,9 @@ unsafe extern "C" {
 // ============================================================================
 
 pub use thing_core::layout::{FontAxis, FontFeature, FontTag, TextDir};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FaceId(pub u32);
-
-/// Quantization: rejects NaN/Inf, normalizes -0.0 -> 0.0, step = 1/16 unit
-/// `((v * 16.0).round() as i32` checked against `i32` bounds), sorted ascending
-/// by tag, deduplicated last-writer-wins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct QuantizedAxis {
-    pub tag: FontTag,
-    pub q_value: i32,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct QuantizedAxes(Vec<QuantizedAxis>);
-
-impl QuantizedAxes {
-    pub fn from_axes(axes: &[FontAxis]) -> Result<Self, FontError> {
-        let mut indexed: Vec<(FontTag, Reverse<usize>, i32)> = Vec::with_capacity(axes.len());
-        for (idx, axis) in axes.iter().enumerate() {
-            if !axis.value.is_finite() {
-                return Err(FontError::InvalidAxis);
-            }
-            let normalized = if axis.value == 0.0 { 0.0 } else { axis.value };
-            let scaled = (normalized as f64 * 16.0).round();
-            if scaled < (i32::MIN as f64) || scaled > (i32::MAX as f64) {
-                return Err(FontError::InvalidAxis);
-            }
-            indexed.push((axis.tag, Reverse(idx), scaled as i32));
-        }
-
-        // Sort ascending by tag, and descending by original index so `dedup_by`
-        // preserves the last-written value for duplicate tags.
-        indexed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        indexed.dedup_by(|a, b| a.0 == b.0);
-
-        let result = indexed
-            .into_iter()
-            .map(|(tag, _, q_value)| QuantizedAxis { tag, q_value })
-            .collect();
-        Ok(Self(result))
-    }
-
-    pub fn as_slice(&self) -> &[QuantizedAxis] {
-        &self.0
-    }
-
-    pub fn to_font_axes(&self) -> Vec<FontAxis> {
-        self.0
-            .iter()
-            .map(|qa| FontAxis {
-                tag: qa.tag,
-                value: (qa.q_value as f32) / 16.0,
-            })
-            .collect()
-    }
-}
-
-/// Merge base font axes with per-style overrides using last-writer-wins per tag.
-pub fn merge_axes(base: &[FontAxis], overrides: &[FontAxis]) -> Result<Vec<FontAxis>, FontError> {
-    let mut combined = Vec::with_capacity(base.len() + overrides.len());
-    combined.extend_from_slice(base);
-    combined.extend_from_slice(overrides);
-    Ok(QuantizedAxes::from_axes(&combined)?.to_font_axes())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShapedGlyph {
-    pub glyph_id: u32,
-    pub cluster: u32,
-    pub x_adv: i32,
-    pub y_adv: i32,
-    pub x_off: i32,
-    pub y_off: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FontMetrics {
-    pub upem: u16,
-    pub ascender: i32,
-    pub descender: i32,
-    pub line_gap: i32,
-    pub cap_height: i32,
-    pub x_height: i32,
-}
+pub use thing_text::{
+    FaceId, FontError, FontMetrics, QuantizedAxes, QuantizedAxis, ShapedGlyph, merge_axes,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodedExtents {
@@ -275,31 +191,6 @@ pub struct EncodedExtents {
     pub max_y: i16,
     pub upem: u16,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FontError {
-    InvalidFont,
-    InvalidFaceIndex,
-    InvalidAxis,
-    InvalidSize,
-    InvalidFeature,
-    UnknownFace(FaceId),
-}
-
-impl fmt::Display for FontError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidFont => f.write_str("empty or unparseable font data"),
-            Self::InvalidFaceIndex => f.write_str("font face index out of range"),
-            Self::InvalidAxis => f.write_str("font variation axis must be finite and in range"),
-            Self::InvalidSize => f.write_str("font size must be finite and positive"),
-            Self::InvalidFeature => f.write_str("font feature range invalid"),
-            Self::UnknownFace(id) => write!(f, "unknown font face id {}", id.0),
-        }
-    }
-}
-
-impl std::error::Error for FontError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EncodeError {
@@ -968,11 +859,11 @@ impl HbFontStore {
         }
         Ok(FontMetrics {
             upem,
-            ascender: raw.ascender,
-            descender: raw.descender,
-            line_gap: raw.line_gap,
-            cap_height: raw.cap_height,
-            x_height: raw.x_height,
+            ascender: raw.ascender as f32,
+            descender: raw.descender as f32,
+            line_gap: raw.line_gap as f32,
+            cap_height: raw.cap_height as f32,
+            x_height: raw.x_height as f32,
         })
     }
 

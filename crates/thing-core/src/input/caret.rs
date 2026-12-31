@@ -298,7 +298,7 @@ mod tests {
                 out.push(TextLine {
                     y: out.len() as f32 * height,
                     height,
-                    run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs },
+                    runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs }],
                     source,
                     stops,
                     spans,
@@ -458,7 +458,7 @@ mod tests {
         TextLine {
             y,
             height,
-            run: Run::Glyphs { font: FontId(0), size: 16.0, glyphs: Vec::new() },
+            runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs: Vec::new() }],
             source,
             stops,
             spans,

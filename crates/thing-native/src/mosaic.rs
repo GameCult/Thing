@@ -759,7 +759,7 @@ fn draw_text_line(
     let layout = measure_text(&req, max_w.max(1.0));
     if let Some(line) = layout.lines.into_iter().next() {
         let w = line.stops.last().map(|s| s.x).unwrap_or(0.0);
-        push_text_line_op(ir, origin, line.run, axes, palette, color, None);
+        push_text_line_op(ir, origin, line.runs, axes, palette, color, None);
         w
     } else {
         0.0

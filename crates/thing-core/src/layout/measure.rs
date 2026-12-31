@@ -88,7 +88,12 @@ pub struct Glyph {
 /// What one line of text is made of: shaped glyphs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Run {
-    Glyphs { font: FontId, size: f32, glyphs: Vec<Glyph> },
+    Glyphs {
+        font: FontId,
+        size: f32,
+        axes: Option<Vec<FontAxis>>,
+        glyphs: Vec<Glyph>,
+    },
 }
 
 /// Last-writer-wins per-tag merge of `overrides` over `base`.
@@ -151,7 +156,7 @@ pub struct Stop {
 pub struct TextLine {
     pub y: f32,
     pub height: f32,
-    pub run: Run,
+    pub runs: Vec<Run>,
     pub source: (u32, u32),
     pub stops: Vec<Stop>,
     pub spans: Vec<TextRunSpan>,

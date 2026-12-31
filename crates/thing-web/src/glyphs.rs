@@ -1,6 +1,5 @@
 //! Unscaled SVG glyph outline extraction and caching via `skrifa`.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -8,39 +7,20 @@ use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, pen::SvgPen};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
-use thing_core::layout::{FontAxis, FontTag};
+use thing_core::layout::FontAxis;
+use thing_text::QuantizedAxes;
 
-/// Canonicalized variation key `(tag_be_u32, q16_value)` sorted ascending by tag,
-/// last-writer-wins for duplicate tags, matching 1/16-unit quantization.
-pub type QuantizedAxesKey = Vec<(u32, i32)>;
-
-/// Quantize and merge `base` and `overrides` into a canonical key and `FontAxis` list.
-/// Non-finite axis values are ignored.
-pub fn quantize_axes(base: &[FontAxis], overrides: &[FontAxis]) -> QuantizedAxesKey {
-    let mut indexed: Vec<(u32, Reverse<usize>, i32)> = Vec::with_capacity(base.len() + overrides.len());
-    for (idx, axis) in base.iter().chain(overrides.iter()).enumerate() {
-        if !axis.value.is_finite() {
-            continue;
-        }
-        let normalized = if axis.value == 0.0 { 0.0 } else { axis.value };
-        let scaled = (f64::from(normalized) * 16.0).round();
-        if scaled < f64::from(i32::MIN) || scaled > f64::from(i32::MAX) {
-            continue;
-        }
-        indexed.push((axis.tag.to_be_u32(), Reverse(idx), scaled as i32));
-    }
-    indexed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    indexed.dedup_by(|a, b| a.0 == b.0);
-    indexed.into_iter().map(|(tag, _, q)| (tag, q)).collect()
-}
-
-pub fn key_to_axes(key: &[(u32, i32)]) -> Vec<FontAxis> {
-    key.iter()
-        .map(|&(tag, q)| FontAxis {
-            tag: FontTag(tag.to_be_bytes()),
-            value: (q as f32) / 16.0,
+fn finite_merged_qaxes(base: &[FontAxis], overrides: &[FontAxis]) -> QuantizedAxes {
+    let finite: Vec<FontAxis> = base
+        .iter()
+        .chain(overrides.iter())
+        .copied()
+        .filter(|a| {
+            a.value.is_finite()
+                && (f64::from(a.value) * 16.0).round().abs() <= f64::from(i32::MAX)
         })
-        .collect()
+        .collect();
+    QuantizedAxes::from_axes(&finite).unwrap_or_default()
 }
 
 /// Validate that `bytes` parses as an OpenType/TrueType font with a non-zero `units_per_em`,
@@ -156,7 +136,7 @@ impl<K: Eq + Hash + Clone, V, const CAP: usize> BoundedCache<K, V, CAP> {
 pub struct GlyphCache {
     upems: HashMap<u32, u16>,
     base_axes: HashMap<u32, Vec<FontAxis>>,
-    outlines: BoundedCache<(u32, QuantizedAxesKey, u32), Option<String>, MAX_OUTLINE_ENTRIES>,
+    outlines: BoundedCache<(u32, QuantizedAxes, u32), Option<String>, MAX_OUTLINE_ENTRIES>,
 }
 
 impl GlyphCache {
@@ -187,7 +167,7 @@ impl GlyphCache {
         lookup: impl FnOnce(u32) -> Option<(&'a [u8], &'a [FontAxis])>,
     ) -> Option<String> {
         if let Some(base) = self.base_axes.get(&font_id) {
-            let key = quantize_axes(base, run_axes);
+            let key = finite_merged_qaxes(base, run_axes);
             if let Some(cached) = self.outlines.get(&(font_id, key, glyph_id)) {
                 return cached.clone();
             }
@@ -201,11 +181,11 @@ impl GlyphCache {
         self.upems.entry(font_id).or_insert(upem);
         self.base_axes.entry(font_id).or_insert_with(|| base.to_vec());
 
-        let key = quantize_axes(base, run_axes);
+        let key = finite_merged_qaxes(base, run_axes);
         if let Some(cached) = self.outlines.get(&(font_id, key.clone(), glyph_id)) {
             return cached.clone();
         }
-        let merged = key_to_axes(&key);
+        let merged = key.to_font_axes();
         let extracted = extract_svg_outline(bytes, &merged, glyph_id);
         self.outlines.insert((font_id, key, glyph_id), extracted.clone());
         extracted
@@ -216,6 +196,7 @@ impl GlyphCache {
 mod tests {
     use super::*;
     use skrifa::MetadataProvider;
+    use thing_core::layout::FontTag;
 
     #[test]
     fn glyph_cache_skips_unregistered_fonts_and_caches_registered_hits_and_empty_glyphs() {

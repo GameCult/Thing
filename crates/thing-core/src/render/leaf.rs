@@ -50,10 +50,20 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn push_run(&mut self, run: Run, axes: IrSpan<FontAxis>, palette: Option<u32>) -> TextRunRef {
+    fn push_run(&mut self, run: Run, primary_axes: IrSpan<FontAxis>, palette: Option<u32>) -> TextRunRef {
         match run {
-            Run::Glyphs { font, size, glyphs } => {
+            Run::Glyphs { font, size, axes, glyphs } => {
                 let glyphs = self.out.ir.push_glyphs(&glyphs);
+                let axes = match axes {
+                    Some(v) => {
+                        if v.is_empty() {
+                            IrSpan::EMPTY
+                        } else {
+                            self.out.ir.push_axes(&v)
+                        }
+                    }
+                    None => primary_axes,
+                };
                 TextRunRef::Glyphs { font, size, glyphs, axes, palette }
             }
         }
@@ -127,10 +137,17 @@ impl<'a> Painter<'a> {
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
         for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
-            let axes = *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec));
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
-            let run = self.push_run(line.run, axes, palette);
-            self.out.ir.push_op(RenderOp::Text { origin: (at.x, at.y + line.y), run, color, shadow });
+            let origin = (at.x, at.y + line.y);
+            for run in line.runs {
+                let primary_axes = if matches!(&run, Run::Glyphs { axes: None, .. }) {
+                    *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
+                } else {
+                    IrSpan::EMPTY
+                };
+                let run_ref = self.push_run(run, primary_axes, palette);
+                self.out.ir.push_op(RenderOp::Text { origin, run: run_ref, color, shadow });
+            }
         }
     }
 
@@ -300,15 +317,22 @@ impl<'a> Painter<'a> {
             let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
             for line in layout.lines.iter() {
                 if line.y + line.height > view.1 && line.y < view.1 + inner.h {
-                    let axes = *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec));
                     let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
-                    let run = self.push_run(line.run.clone(), axes, palette);
-                    self.out.ir.push_op(RenderOp::Text {
-                        origin: (inner.x - view.0, inner.y + line.y - view.1),
-                        run,
-                        color: text_color,
-                        shadow,
-                    });
+                    let origin = (inner.x - view.0, inner.y + line.y - view.1);
+                    for run in &line.runs {
+                        let primary_axes = if matches!(run, Run::Glyphs { axes: None, .. }) {
+                            *axes_span.get_or_insert_with(|| self.out.ir.push_axes(&axes_vec))
+                        } else {
+                            IrSpan::EMPTY
+                        };
+                        let run_ref = self.push_run(run.clone(), primary_axes, palette);
+                        self.out.ir.push_op(RenderOp::Text {
+                            origin,
+                            run: run_ref,
+                            color: text_color,
+                            shadow,
+                        });
+                    }
                 }
             }
             if let Some((from, to)) = disp.composition {

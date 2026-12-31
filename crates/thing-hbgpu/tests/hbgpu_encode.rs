@@ -200,11 +200,11 @@ fn font_store_face_once_metrics_shaping_live_reencode_and_paint() {
 
     let metrics = store.font_metrics(face, &[]).expect("metrics");
     assert!(metrics.upem > 0);
-    assert!(metrics.ascender > 0);
-    assert!(metrics.descender < 0);
-    assert!(metrics.line_gap >= 0);
-    assert!(metrics.cap_height > 0);
-    assert!(metrics.x_height > 0);
+    assert!(metrics.ascender > 0.0);
+    assert!(metrics.descender < 0.0);
+    assert!(metrics.line_gap >= 0.0);
+    assert!(metrics.cap_height > 0.0);
+    assert!(metrics.x_height > 0.0);
 
     let mut shaped = Vec::new();
     store

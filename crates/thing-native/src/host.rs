@@ -1240,6 +1240,18 @@ impl AnsuzHost {
             .map_err(|e| e.to_string())
     }
 
+    pub fn set_font_fallback(
+        &mut self,
+        font_ids: &[FontId],
+        inherit_axes: bool,
+    ) -> Result<(), String> {
+        self.measure
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_font_fallback(font_ids, inherit_axes)
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme.clone();
         self.measure

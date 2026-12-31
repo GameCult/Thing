@@ -18,8 +18,8 @@ fn krypton_calt_texture_healing_and_ligatures() {
 
     let metrics = store.font_metrics(face, &[]).expect("krypton metrics");
     assert!(metrics.upem > 0);
-    assert!(metrics.cap_height > 0);
-    assert!(metrics.x_height > 0);
+    assert!(metrics.cap_height > 0.0);
+    assert!(metrics.x_height > 0.0);
 
     let sample = "-> !== === ilil mm";
     let axes = [FontAxis {

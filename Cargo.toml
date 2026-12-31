@@ -11,4 +11,5 @@ unicode-bidi = { version = "=0.3.18", default-features = false, features = ["std
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+thing-text = { path = "crates/thing-text" }
 unicode-segmentation = "=1.13.3"

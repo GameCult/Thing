@@ -828,7 +828,7 @@ mod tests {
         );
         let line = layout.lines.into_iter().next().expect("shaped line");
         let mut ir = RenderIr::default();
-        let Run::Glyphs { font, glyphs, .. } = line.run;
+        let Run::Glyphs { font, glyphs, .. } = line.runs.into_iter().next().expect("shaped run");
         let span = ir.push_glyphs(&glyphs);
         ir.push_op(RenderOp::Text {
             origin: (16.0, 16.0),
