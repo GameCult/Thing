@@ -1,23 +1,27 @@
-//! Wire helpers hiding CultCache registration, envelope preparation, and depth-checked decode
-//! behind typed entry functions.
+//! Wire helpers hiding CultCache registration, envelope preparation, depth-checked decode,
+//! and `WidgetManifest` ownership helpers behind typed entry functions.
 
 pub mod ws;
 
+use std::collections::HashSet;
 use std::io::Cursor;
 
 use anyhow::{Result, bail};
 use cultcache_rs::{CultCache, DatabaseEntry, SchemaCatalogMember, check_payload_depth, decode_payload};
 use serde::Deserialize;
 
+use crate::keys::provider_of_surface_key;
 use crate::{
-    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, PointerEventPayload, RecordPayload,
-    SchemaId, SurfaceDocument, WheelEventPayload,
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, Count,
+    PointerEventPayload, RecordPayload, SpanDim, SurfaceDocument, WheelEventPayload,
+    WidgetDescriptor, WidgetManifest, WidgetSpan,
 };
 
-pub use crate::widget::{
-    WIDGET_MANIFEST_KEY, WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_VERSION, WIDGET_SPAN_MAX, WIDGET_SPAN_MIN,
-    WidgetDescriptor, WidgetManifest, WidgetSpan, decode_widget_manifest, validate_widget_manifest,
-};
+pub const WIDGET_MANIFEST_SCHEMA: &str = WidgetManifest::SCHEMA_NAME;
+pub const WIDGET_MANIFEST_KEY: &str = "thing:widgets";
+pub const WIDGET_MANIFEST_VERSION: i32 = 1;
+pub const WIDGET_SPAN_MIN: i32 = 1;
+pub const WIDGET_SPAN_MAX: i32 = 6;
 
 fn encode_entry<T: DatabaseEntry>(key: impl Into<String>, value: &T) -> Result<(String, Vec<u8>)> {
     let mut cache = CultCache::new();
@@ -101,16 +105,16 @@ fn decode_raw_payload<T: for<'de> Deserialize<'de>>(bytes: &[u8], kind: &str) ->
 pub fn encode_pointer_event(payload: &PointerEventPayload) -> Result<RecordPayload> {
     let bytes = rmp_serde::to_vec(payload)?;
     check_payload_depth(&bytes)?;
-    Ok(RecordPayload { schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME), bytes })
+    Ok(RecordPayload { schema: crate::POINTER_EVENT_SCHEMA.to_string(), bytes })
 }
 
 /// Decode a depth-checked raw [`RecordPayload`] into a [`PointerEventPayload`].
 pub fn decode_pointer_event(payload: &RecordPayload) -> Result<PointerEventPayload> {
-    if payload.schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+    if payload.schema != crate::POINTER_EVENT_SCHEMA {
         bail!(
             "pointer event payload schema mismatch: got {:?}, expected {:?}",
-            payload.schema.as_str(),
-            PointerEventPayload::SCHEMA_NAME,
+            payload.schema,
+            crate::POINTER_EVENT_SCHEMA,
         );
     }
     decode_raw_payload(&payload.bytes, "pointer event")
@@ -120,17 +124,234 @@ pub fn decode_pointer_event(payload: &RecordPayload) -> Result<PointerEventPaylo
 pub fn encode_wheel_event(payload: &WheelEventPayload) -> Result<RecordPayload> {
     let bytes = rmp_serde::to_vec(payload)?;
     check_payload_depth(&bytes)?;
-    Ok(RecordPayload { schema: SchemaId::new(WheelEventPayload::SCHEMA_NAME), bytes })
+    Ok(RecordPayload { schema: crate::WHEEL_EVENT_SCHEMA.to_string(), bytes })
 }
 
 /// Decode a depth-checked raw [`RecordPayload`] into a [`WheelEventPayload`].
 pub fn decode_wheel_event(payload: &RecordPayload) -> Result<WheelEventPayload> {
-    if payload.schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+    if payload.schema != crate::WHEEL_EVENT_SCHEMA {
         bail!(
             "wheel event payload schema mismatch: got {:?}, expected {:?}",
-            payload.schema.as_str(),
-            WheelEventPayload::SCHEMA_NAME,
+            payload.schema,
+            crate::WHEEL_EVENT_SCHEMA,
         );
     }
     decode_raw_payload(&payload.bytes, "wheel event")
+}
+
+impl WidgetSpan {
+    pub fn new(cols: i32, rows: i32) -> Result<Self, String> {
+        let cols = SpanDim::try_new(cols).map_err(|e| e.to_string())?;
+        let rows = SpanDim::try_new(rows).map_err(|e| e.to_string())?;
+        Ok(Self { cols, rows })
+    }
+
+    pub fn s1x1() -> Self { Self::new(1, 1).expect("1x1 valid") }
+    pub fn s2x1() -> Self { Self::new(2, 1).expect("2x1 valid") }
+    pub fn s1x2() -> Self { Self::new(1, 2).expect("1x2 valid") }
+    pub fn s2x2() -> Self { Self::new(2, 2).expect("2x2 valid") }
+    pub fn s3x1() -> Self { Self::new(3, 1).expect("3x1 valid") }
+    pub fn s3x2() -> Self { Self::new(3, 2).expect("3x2 valid") }
+}
+
+fn check_surface_owner(surface_key: &str, provider_id: &str, context: &str) -> Result<(), String> {
+    if provider_id.trim().is_empty() {
+        return Err("widget manifest provider_id must be non-empty and non-whitespace".to_string());
+    }
+    if surface_key.trim().is_empty() {
+        return Err(format!("{context} surface_key must be non-empty and non-whitespace"));
+    }
+    if provider_of_surface_key(surface_key) != Some(provider_id) {
+        return Err(format!(
+            "{context} surface_key {surface_key:?} is not owned by provider {provider_id:?}"
+        ));
+    }
+    Ok(())
+}
+
+impl WidgetManifest {
+    pub fn new(provider_id: impl Into<String>, display_name: impl Into<String>) -> Self {
+        Self {
+            manifest_version: Count::try_new(WIDGET_MANIFEST_VERSION).expect("1 >= 0"),
+            provider_id: provider_id.into(),
+            display_name: display_name.into(),
+            widgets: Vec::new(),
+            allowed_modal_keys: Vec::new(),
+        }
+    }
+
+    pub fn record_key(&self) -> &'static str {
+        WIDGET_MANIFEST_KEY
+    }
+
+    pub fn add_widget(
+        mut self,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        surface_key: impl Into<String>,
+        span: WidgetSpan,
+        order: impl Into<Option<i32>>,
+    ) -> Result<Self, String> {
+        let id = id.into();
+        let title = title.into();
+        let surface_key = surface_key.into();
+        if id.trim().is_empty() {
+            return Err("widget id must be non-empty and non-whitespace".to_string());
+        }
+        if title.trim().is_empty() {
+            return Err("widget title must be non-empty and non-whitespace".to_string());
+        }
+        check_surface_owner(&surface_key, &self.provider_id, "widget")?;
+        let resolved_order = match order.into() {
+            Some(explicit) => explicit,
+            None => i32::try_from(self.widgets.len())
+                .map_err(|_| "widget count exceeds i32::MAX".to_string())?,
+        };
+        self.widgets.push(WidgetDescriptor {
+            id,
+            title,
+            surface_key,
+            span,
+            order: resolved_order,
+        });
+        Ok(self)
+    }
+
+    pub fn allow_modal(mut self, surface_key: impl Into<String>) -> Result<Self, String> {
+        let surface_key = surface_key.into();
+        check_surface_owner(&surface_key, &self.provider_id, "allowed modal")?;
+        self.allowed_modal_keys.push(surface_key);
+        Ok(self)
+    }
+
+    /// Encode this manifest as canonical array-encoded MessagePack bytes.
+    pub fn encode_payload(&self) -> Result<Vec<u8>, String> {
+        encode_state(WIDGET_MANIFEST_KEY, self)
+            .map(|(_, bytes)| bytes)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Emit `[0x01 SchemaCatalog, 0x03 AdmitState]` binary WS frames for this manifest.
+    pub fn encode_frames(&self) -> Result<Vec<Vec<u8>>, String> {
+        let catalog_frame = ws::Frame::SchemaCatalog {
+            schema_name: WIDGET_MANIFEST_SCHEMA.to_string(),
+            members: schema_members::<Self>(),
+        };
+        let catalog_bytes = ws::encode(&catalog_frame).map_err(|e| e.to_string())?;
+
+        let payload = self.encode_payload()?;
+        let state_frame = ws::Frame::AdmitState {
+            provider_id: self.provider_id.clone(),
+            schema_name: WIDGET_MANIFEST_SCHEMA.to_string(),
+            record_key: WIDGET_MANIFEST_KEY.to_string(),
+            payload,
+        };
+        let state_bytes = ws::encode(&state_frame).map_err(|e| e.to_string())?;
+
+        Ok(vec![catalog_bytes, state_bytes])
+    }
+}
+
+/// Depth-check and decode a [`WidgetManifest`] from canonical MessagePack array bytes.
+pub fn decode_widget_manifest(payload: &[u8]) -> Result<WidgetManifest, String> {
+    if payload.is_empty() {
+        return Err("widget manifest payload is empty".to_string());
+    }
+    check_payload_depth(payload).map_err(|e| format!("depth refused: {e}"))?;
+    let mut cursor = Cursor::new(payload);
+    let mut de = rmp_serde::Deserializer::new(&mut cursor);
+    let manifest = WidgetManifest::deserialize(&mut de)
+        .map_err(|e| format!("failed to decode widget manifest: {e}"))?;
+    let consumed = cursor.position() as usize;
+    if consumed != payload.len() {
+        return Err(format!(
+            "{} trailing bytes in widget manifest payload",
+            payload.len() - consumed
+        ));
+    }
+    Ok(manifest)
+}
+
+/// Validate a decoded [`WidgetManifest`] against the admitting frame's `provider_id` and `record_key`.
+pub fn validate_widget_manifest(
+    frame_provider_id: &str,
+    record_key: &str,
+    manifest: &WidgetManifest,
+) -> Result<(), String> {
+    if manifest.manifest_version.get() != WIDGET_MANIFEST_VERSION {
+        return Err(format!(
+            "unsupported widget manifest version {}, expected {WIDGET_MANIFEST_VERSION}",
+            manifest.manifest_version.get()
+        ));
+    }
+    if record_key != WIDGET_MANIFEST_KEY {
+        return Err(format!(
+            "invalid widget manifest record key {record_key:?}, expected {WIDGET_MANIFEST_KEY:?}"
+        ));
+    }
+    if manifest.provider_id.trim().is_empty() || manifest.provider_id != frame_provider_id {
+        return Err(format!(
+            "widget manifest provider_id {:?} does not match frame provider_id {:?}",
+            manifest.provider_id, frame_provider_id
+        ));
+    }
+    if manifest.display_name.trim().is_empty() {
+        return Err("widget manifest display_name must be non-empty and non-whitespace".to_string());
+    }
+
+    let mut seen_ids = HashSet::with_capacity(manifest.widgets.len());
+    let mut seen_surface_keys = HashSet::with_capacity(manifest.widgets.len());
+    for (idx, widget) in manifest.widgets.iter().enumerate() {
+        if widget.id.trim().is_empty() {
+            return Err(format!("widget[{idx}] id must be non-empty and non-whitespace"));
+        }
+        if !seen_ids.insert(widget.id.as_str()) {
+            return Err(format!("duplicate widget id {:?}", widget.id));
+        }
+        if widget.title.trim().is_empty() {
+            return Err(format!(
+                "widget[{idx}] ({:?}) title must be non-empty and non-whitespace",
+                widget.id
+            ));
+        }
+        if widget.surface_key.trim().is_empty() {
+            return Err(format!(
+                "widget[{idx}] ({:?}) surface_key must be non-empty and non-whitespace",
+                widget.id
+            ));
+        }
+        if !seen_surface_keys.insert(widget.surface_key.as_str()) {
+            return Err(format!("duplicate widget surface_key {:?}", widget.surface_key));
+        }
+        if provider_of_surface_key(&widget.surface_key) != Some(frame_provider_id) {
+            return Err(format!(
+                "widget {:?} surface_key {:?} is not owned by provider {:?}",
+                widget.id, widget.surface_key, frame_provider_id
+            ));
+        }
+    }
+
+    let mut seen_modal_keys = HashSet::with_capacity(manifest.allowed_modal_keys.len());
+    for (idx, key) in manifest.allowed_modal_keys.iter().enumerate() {
+        if key.trim().is_empty() {
+            return Err(format!("allowed_modal_keys[{idx}] must be non-empty and non-whitespace"));
+        }
+        if !seen_modal_keys.insert(key.as_str()) {
+            return Err(format!("duplicate allowed modal key {:?}", key));
+        }
+        if seen_surface_keys.contains(key.as_str()) {
+            return Err(format!(
+                "surface_key {:?} cannot appear in both widgets and allowed_modal_keys",
+                key
+            ));
+        }
+        if provider_of_surface_key(key) != Some(frame_provider_id) {
+            return Err(format!(
+                "allowed modal key {:?} is not owned by provider {:?}",
+                key, frame_provider_id
+            ));
+        }
+    }
+
+    Ok(())
 }

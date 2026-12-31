@@ -5,14 +5,13 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
-using GameCult.Thing.Contract.Authoring;
+using GameCult.Caching.MessagePack;
+using GameCult.Thing.Contract.Wire;
 using MessagePack;
 
-namespace GameCult.Thing.Contract.Wire;
+namespace GameCult.Thing.Contract;
 
-/// <summary>Canonical <c>(cols, rows)</c> bento grid span (<c>1 &lt;= cols &lt;= 6</c>, <c>1 &lt;= rows &lt;= 6</c>).</summary>
-[MessagePackObject]
-public sealed class WidgetSpan : IEquatable<WidgetSpan>
+public sealed partial class WidgetSpan
 {
     public const int MinSpan = 1;
     public const int MaxSpan = 6;
@@ -24,131 +23,21 @@ public sealed class WidgetSpan : IEquatable<WidgetSpan>
     public static readonly WidgetSpan S3X1 = new(3, 1);
     public static readonly WidgetSpan S3X2 = new(3, 2);
 
-    [Key(0)]
-    public ushort Cols { get; }
-
-    [Key(1)]
-    public ushort Rows { get; }
-
-    [SerializationConstructor]
-    public WidgetSpan(ushort cols, ushort rows)
-    {
-        if (cols < MinSpan || cols > MaxSpan)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(cols),
-                $"Widget span cols must be in {MinSpan}..{MaxSpan}, got {cols}.");
-        }
-
-        if (rows < MinSpan || rows > MaxSpan)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(rows),
-                $"Widget span rows must be in {MinSpan}..{MaxSpan}, got {rows}.");
-        }
-
-        Cols = cols;
-        Rows = rows;
-    }
-
-    public bool Equals(WidgetSpan? other)
-    {
-        if (other is null) return false;
-        if (ReferenceEquals(this, other)) return true;
-        return Cols == other.Cols && Rows == other.Rows;
-    }
-
-    public override bool Equals(object? obj) => Equals(obj as WidgetSpan);
-
-    public override int GetHashCode() => HashCode.Combine(Cols, Rows);
-
     public override string ToString() => $"{Cols}x{Rows}";
 }
 
-/// <summary>One card widget entry declared by a provider's <see cref="WidgetManifest"/>.</summary>
-[MessagePackObject]
-public sealed class WidgetDescriptor : IEquatable<WidgetDescriptor>
+public sealed partial class WidgetManifest
 {
-    [Key(0)]
-    public string Id { get; }
-
-    [Key(1)]
-    public string Title { get; }
-
-    [Key(2)]
-    public string SurfaceKey { get; }
-
-    [Key(3)]
-    public WidgetSpan Span { get; }
-
-    [Key(4)]
-    public int Order { get; }
-
-    [SerializationConstructor]
-    public WidgetDescriptor(string id, string title, string surfaceKey, WidgetSpan span, int order)
-    {
-        Id = id ?? throw new ArgumentNullException(nameof(id));
-        Title = title ?? throw new ArgumentNullException(nameof(title));
-        SurfaceKey = surfaceKey ?? throw new ArgumentNullException(nameof(surfaceKey));
-        Span = span ?? throw new ArgumentNullException(nameof(span));
-        Order = order;
-    }
-
-    public bool Equals(WidgetDescriptor? other)
-    {
-        if (other is null) return false;
-        if (ReferenceEquals(this, other)) return true;
-        return string.Equals(Id, other.Id, StringComparison.Ordinal)
-            && string.Equals(Title, other.Title, StringComparison.Ordinal)
-            && string.Equals(SurfaceKey, other.SurfaceKey, StringComparison.Ordinal)
-            && Span.Equals(other.Span)
-            && Order == other.Order;
-    }
-
-    public override bool Equals(object? obj) => Equals(obj as WidgetDescriptor);
-
-    public override int GetHashCode()
-    {
-        var hash = new HashCode();
-        hash.Add(Id, StringComparer.Ordinal);
-        hash.Add(Title, StringComparer.Ordinal);
-        hash.Add(SurfaceKey, StringComparer.Ordinal);
-        hash.Add(Span);
-        hash.Add(Order);
-        return hash.ToHashCode();
-    }
-}
-
-/// <summary>
-/// Provider-declared widget catalog and modal surface allowlist riding
-/// <c>0x01 SchemaCatalog</c> + <c>0x03 AdmitState</c> at canonical key <c>"thing:widgets"</c>.
-/// </summary>
-[MessagePackObject]
-public sealed class WidgetManifest : IEquatable<WidgetManifest>
-{
-    public const string SchemaName = "gamecult.thing.widget_manifest.v1";
-    public const string RecordKey = "thing:widgets";
-    public const uint CurrentVersion = 1u;
+    public const string CanonicalRecordKey = "thing:widgets";
+    public const int CurrentVersion = 1;
 
     private const int ManifestSlotCount = 5;
     private const int DescriptorSlotCount = 5;
     private const int SpanSlotCount = 2;
     private const string SurfaceKeyPrefix = "thing:surface:";
 
-    [Key(0)]
-    public uint ManifestVersion { get; }
-
-    [Key(1)]
-    public string ProviderId { get; }
-
-    [Key(2)]
-    public string DisplayName { get; }
-
-    [Key(3)]
-    public ImmutableArray<WidgetDescriptor> Widgets { get; }
-
-    [Key(4)]
-    public ImmutableArray<string> AllowedModalKeys { get; }
+    [IgnoreMember]
+    public string RecordKey => CanonicalRecordKey;
 
     public WidgetManifest(string providerId, string displayName)
         : this(
@@ -158,49 +47,6 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             ImmutableArray<WidgetDescriptor>.Empty,
             ImmutableArray<string>.Empty)
     {
-    }
-
-    [SerializationConstructor]
-    public WidgetManifest(
-        uint manifestVersion,
-        string providerId,
-        string displayName,
-        ImmutableArray<WidgetDescriptor> widgets,
-        ImmutableArray<string> allowedModalKeys)
-    {
-        if (providerId is null) throw new ArgumentNullException(nameof(providerId));
-        if (displayName is null) throw new ArgumentNullException(nameof(displayName));
-        if (widgets.IsDefault)
-        {
-            throw new ArgumentException("Widgets array cannot be default/nil.", nameof(widgets));
-        }
-
-        if (allowedModalKeys.IsDefault)
-        {
-            throw new ArgumentException("AllowedModalKeys array cannot be default/nil.", nameof(allowedModalKeys));
-        }
-
-        foreach (var widget in widgets)
-        {
-            if (widget is null)
-            {
-                throw new ArgumentException("Widgets cannot contain null entries.", nameof(widgets));
-            }
-        }
-
-        foreach (var modalKey in allowedModalKeys)
-        {
-            if (modalKey is null)
-            {
-                throw new ArgumentException("AllowedModalKeys cannot contain null entries.", nameof(allowedModalKeys));
-            }
-        }
-
-        ManifestVersion = manifestVersion;
-        ProviderId = providerId;
-        DisplayName = displayName;
-        Widgets = widgets;
-        AllowedModalKeys = allowedModalKeys;
     }
 
     public static WidgetManifest Create(string providerId, string displayName) =>
@@ -232,18 +78,6 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             AllowedModalKeys);
     }
 
-    public WidgetManifest AddCard<TContext>(string id, string title, WidgetSpan span, ProviderSurface<TContext> surface)
-    {
-        if (surface is null) throw new ArgumentNullException(nameof(surface));
-        return AddWidget(id, title, surface.Document.RecordKey, span, Widgets.Length);
-    }
-
-    public WidgetManifest AddCard(string id, string title, WidgetSpan span, ProviderSurface surface)
-    {
-        if (surface is null) throw new ArgumentNullException(nameof(surface));
-        return AddWidget(id, title, surface.Document.RecordKey, span, Widgets.Length);
-    }
-
     public WidgetManifest AllowModal(string surfaceKey)
     {
         EnsureOwnedSurfaceKey(surfaceKey, nameof(surfaceKey), "allowed modal");
@@ -254,18 +88,6 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             DisplayName,
             Widgets,
             AllowedModalKeys.Add(surfaceKey));
-    }
-
-    public WidgetManifest AllowModalSurface<TContext>(ProviderSurface<TContext> surface)
-    {
-        if (surface is null) throw new ArgumentNullException(nameof(surface));
-        return AllowModal(surface.Document.RecordKey);
-    }
-
-    public WidgetManifest AllowModalSurface(ProviderSurface surface)
-    {
-        if (surface is null) throw new ArgumentNullException(nameof(surface));
-        return AllowModal(surface.Document.RecordKey);
     }
 
     /// <summary>Encodes this manifest into canonical MessagePack array bytes matching Rust <c>WidgetManifest::encode_payload</c>.</summary>
@@ -309,9 +131,8 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
     }
 
     /// <summary>
-    /// Depth-checks and decodes a <see cref="WidgetManifest"/> from canonical MessagePack array bytes,
-    /// refusing empty, overly deep (&gt; 256 containers), wrong-arity, invalid UTF-8, out-of-range span,
-    /// negative version, malformed, or trailing-byte payloads.
+    /// Depth-checks (via <see cref="CultPayloadDepth.Check(ReadOnlySpan{byte}, string, PayloadDirection)"/>)
+    /// and decodes a <see cref="WidgetManifest"/> from canonical MessagePack array bytes.
     /// </summary>
     public static WidgetManifest DecodePayload(ReadOnlySpan<byte> payload)
     {
@@ -320,18 +141,15 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             throw new InvalidDataException("Widget manifest payload is empty.");
         }
 
-        ThingWsFrame.CheckMessagePackDepthAndSingleValue(
-            payload,
-            "widget manifest payload",
-            static message => new InvalidDataException($"Invalid widget manifest payload: {message}"));
-
         var owned = payload.ToArray();
         try
         {
+            CultPayloadDepth.Check(owned, "widget manifest payload", PayloadDirection.Read);
+
             var reader = new MessagePackReader(owned);
             var manifestCount = ReadExactArrayHeader(ref reader, ManifestSlotCount, "widget manifest");
 
-            var manifestVersion = reader.ReadUInt32();
+            var manifestVersion = reader.ReadInt32();
             var providerId = ReadStrictString(ref reader, "provider_id");
             var displayName = ReadStrictString(ref reader, "display_name");
 
@@ -345,8 +163,8 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
                 var surfaceKey = ReadStrictString(ref reader, "surface_key");
 
                 ReadExactArrayHeader(ref reader, SpanSlotCount, $"widget[{i}].span");
-                var cols = reader.ReadUInt16();
-                var rows = reader.ReadUInt16();
+                var cols = reader.ReadInt32();
+                var rows = reader.ReadInt32();
                 var span = new WidgetSpan(cols, rows);
                 var order = reader.ReadInt32();
                 widgetsBuilder.Add(new WidgetDescriptor(id, title, surfaceKey, span, order));
@@ -378,6 +196,7 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             throw;
         }
         catch (Exception ex) when (ex is MessagePackSerializationException
+            or ThingDomainException
             or EndOfStreamException
             or InvalidOperationException
             or OverflowException
@@ -388,15 +207,22 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
         }
     }
 
+    public static WidgetManifest FromStatePayload(string frameProviderId, string recordKey, ReadOnlySpan<byte> payload)
+    {
+        var manifest = DecodePayload(payload);
+        manifest.ValidateOwnership(frameProviderId, recordKey);
+        return manifest;
+    }
+
     /// <summary>Returns the 5-row schema catalog matching Rust <c>wire::schema_members::&lt;WidgetManifest&gt;()</c>.</summary>
     public static ImmutableArray<ThingWsSchemaMember> SchemaCatalogMembers() => ImmutableArray.Create(
-        new ThingWsSchemaMember(0, "ManifestVersion", "System.UInt32"),
+        new ThingWsSchemaMember(0, "ManifestVersion", "System.Int32"),
         new ThingWsSchemaMember(1, "ProviderId", "System.String"),
         new ThingWsSchemaMember(2, "DisplayName", "System.String"),
         new ThingWsSchemaMember(
             3,
             "Widgets",
-            "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.Wire.WidgetDescriptor>"),
+            "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.WidgetDescriptor>"),
         new ThingWsSchemaMember(
             4,
             "AllowedModalKeys",
@@ -405,12 +231,15 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
     public SchemaCatalogWsFrame SchemaCatalogFrame() => new(SchemaName, SchemaCatalogMembers());
 
     public AdmitStateWsFrame AdmitStateFrame() =>
-        new(ProviderId, SchemaName, RecordKey, EncodePayload());
+        new(ProviderId, SchemaName, CanonicalRecordKey, EncodePayload());
 
     public ImmutableArray<byte[]> EncodeFrames() =>
         ImmutableArray.Create(
             ThingWsFrame.Encode(SchemaCatalogFrame()),
             ThingWsFrame.Encode(AdmitStateFrame()));
+
+    public void ValidateOwnership(string frameProviderId, string recordKey) =>
+        Validate(frameProviderId, recordKey);
 
     public void Validate(string frameProviderId, string recordKey)
     {
@@ -428,9 +257,9 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
             return false;
         }
 
-        if (!string.Equals(recordKey, RecordKey, StringComparison.Ordinal))
+        if (!string.Equals(recordKey, CanonicalRecordKey, StringComparison.Ordinal))
         {
-            error = $"Invalid widget manifest record key '{recordKey}', expected '{RecordKey}'.";
+            error = $"Invalid widget manifest record key '{recordKey}', expected '{CanonicalRecordKey}'.";
             return false;
         }
 
@@ -550,45 +379,6 @@ public sealed class WidgetManifest : IEquatable<WidgetManifest>
         }
 
         return provider;
-    }
-
-    public bool Equals(WidgetManifest? other)
-    {
-        if (other is null) return false;
-        if (ReferenceEquals(this, other)) return true;
-        if (ManifestVersion != other.ManifestVersion
-            || !string.Equals(ProviderId, other.ProviderId, StringComparison.Ordinal)
-            || !string.Equals(DisplayName, other.DisplayName, StringComparison.Ordinal)
-            || Widgets.Length != other.Widgets.Length
-            || AllowedModalKeys.Length != other.AllowedModalKeys.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < Widgets.Length; i++)
-        {
-            if (!Widgets[i].Equals(other.Widgets[i])) return false;
-        }
-
-        for (var i = 0; i < AllowedModalKeys.Length; i++)
-        {
-            if (!string.Equals(AllowedModalKeys[i], other.AllowedModalKeys[i], StringComparison.Ordinal)) return false;
-        }
-
-        return true;
-    }
-
-    public override bool Equals(object? obj) => Equals(obj as WidgetManifest);
-
-    public override int GetHashCode()
-    {
-        var hash = new HashCode();
-        hash.Add(ManifestVersion);
-        hash.Add(ProviderId, StringComparer.Ordinal);
-        hash.Add(DisplayName, StringComparer.Ordinal);
-        foreach (var widget in Widgets) hash.Add(widget);
-        foreach (var key in AllowedModalKeys) hash.Add(key, StringComparer.Ordinal);
-        return hash.ToHashCode();
     }
 
     private void EnsureOwnedSurfaceKey(string surfaceKey, string paramName, string context)

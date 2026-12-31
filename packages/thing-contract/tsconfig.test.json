@@ -1,11 +1,13 @@
 {
   "compilerOptions": {
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
+    "esModuleInterop": true,
+    "module": "CommonJS",
+    "moduleResolution": "Node",
     "newLine": "lf",
     "noEmitOnError": true,
     "outDir": "dist-test",
     "rootDir": ".",
+    "skipLibCheck": true,
     "strict": true,
     "target": "ES2022",
     "types": ["node"]

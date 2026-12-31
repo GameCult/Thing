@@ -1,18 +1,14 @@
 {
   "name": "@gamecult/thing-contract",
   "version": "0.1.0",
-  "description": "The gamecult.thing.* wire types and codecs for TypeScript, held byte for byte to the Rust crate's goldens.",
-  "type": "module",
+  "description": "The gamecult.thing3.* wire types and codecs for TypeScript, generated from contracts/thing3/thing.cult.ron.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./authoring": {
-      "types": "./dist/authoring/index.d.ts",
-      "import": "./dist/authoring/index.js"
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [

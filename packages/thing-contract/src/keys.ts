@@ -1,15 +1,23 @@
-// The record key of each kind (crates/thing-contract/src/keys.rs). Provider, publisher and invocation ids are free
-// strings (dotted, as the Verse names them); the trailing parts are typed, so a key splits at its last dot (surface,
-// asset catalog, result) or last two (composition) and two different field sets never build one key. Each local
-// segment goes through the segment codec, and a seq or version through its own.
-import { segment, seq, version } from "./domain.js";
+import { assertSegment, assertSeq, assertVersion } from "./gen/domain";
 
 export function surfaceKey(providerId: string, label: string): string {
-  return `thing:surface:${providerId}.${segment.encode(label)}`;
+  return `thing:surface:${providerId}.${assertSegment(label)}`;
+}
+
+export function providerOfSurfaceKey(key: string): string | null {
+  const prefix = "thing:surface:";
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const lastDot = rest.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot >= rest.length - 1) return null;
+  const provider = rest.slice(0, lastDot);
+  const label = rest.slice(lastDot + 1);
+  if (provider.trim().length === 0 || label.trim().length === 0) return null;
+  return provider;
 }
 
 export function compositionKey(publisher: string, name: string, versionNumber: number | bigint): string {
-  return `thing:composition:${publisher}.${segment.encode(name)}.v${version.encode(versionNumber)}`;
+  return `thing:composition:${publisher}.${assertSegment(name)}.v${assertVersion(versionNumber)}`;
 }
 
 export function invocationKey(invocationId: string): string {
@@ -17,9 +25,9 @@ export function invocationKey(invocationId: string): string {
 }
 
 export function resultKey(invocationId: string, position: number): string {
-  return `thing:result:${invocationId}.${seq.encode(position)}`;
+  return `thing:result:${invocationId}.${assertSeq(position)}`;
 }
 
 export function assetCatalogKey(providerId: string, catalogId: string): string {
-  return `thing:asset_catalog:${providerId}.${segment.encode(catalogId)}`;
+  return `thing:asset_catalog:${providerId}.${assertSegment(catalogId)}`;
 }

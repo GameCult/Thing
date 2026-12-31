@@ -237,7 +237,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, FrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ProviderId, Segment, keys::surface_key, provider_of_surface_key};
+    use crate::{Segment, keys::surface_key, provider_of_surface_key};
 
     fn sample_member() -> SchemaCatalogMember {
         SchemaCatalogMember {
@@ -261,7 +261,7 @@ mod tests {
             },
             Frame::AdmitContract {
                 provider_id: "ygg.dash".into(),
-                schema_name: "gamecult.thing.surface.v1".into(),
+                schema_name: "gamecult.thing3.surface".into(),
                 record_key: "thing:surface:ygg.dash.main".into(),
                 stored_at: "2026-12-28T00:00:00Z".into(),
                 payload: vec![0x91, 0x01],
@@ -524,9 +524,8 @@ mod tests {
 
     #[test]
     fn provider_of_surface_key_inverts_surface_key() {
-        let provider = ProviderId::new("org.gamecult.ygg");
-        let label = Segment::new("dashboard").unwrap();
-        let key = surface_key(&provider, &label);
+        let label = Segment::try_new("dashboard").unwrap();
+        let key = surface_key("org.gamecult.ygg", &label);
         assert_eq!(provider_of_surface_key(&key), Some("org.gamecult.ygg"));
         assert_eq!(provider_of_surface_key("thing:composition:a.b.v1"), None);
         assert_eq!(provider_of_surface_key("thing:surface:.label"), None);

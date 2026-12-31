@@ -6,6 +6,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Text;
 using GameCult.Caching;
+using GameCult.Caching.MessagePack;
 using MessagePack;
 
 namespace GameCult.Thing.Contract.Wire;
@@ -151,7 +152,6 @@ public abstract class ThingWsFrame
     public const byte TagCommandInvocation = 0x10;
 
     private const int SchemaCatalogMemberFieldCount = 8;
-    private const int MaximumCatalogDepth = 256;
 
     private static readonly UTF8Encoding Utf8Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -473,11 +473,10 @@ public abstract class ThingWsFrame
                 "malformed schema catalog: empty members payload");
         }
 
-        CheckCatalogDepthAndSingleValue(membersBytes);
-
         var ownedBytes = membersBytes.ToArray();
         try
         {
+            CultPayloadDepth.Check(ownedBytes, "members payload", PayloadDirection.Read);
             var reader = new MessagePackReader(ownedBytes);
             if (reader.NextMessagePackType != MessagePackType.Array)
             {
@@ -597,173 +596,6 @@ public abstract class ThingWsFrame
         return sequence.IsSingleSegment
             ? Utf8Strict.GetString(sequence.FirstSpan)
             : Utf8Strict.GetString(sequence.ToArray());
-    }
-
-    private static void CheckCatalogDepthAndSingleValue(ReadOnlySpan<byte> bytes)
-    {
-        CheckMessagePackDepthAndSingleValue(
-            bytes,
-            "members payload",
-            message => new ThingWsFrameException(
-                ThingWsFrameErrorKind.MalformedCatalog,
-                $"malformed schema catalog: {message}"));
-    }
-
-    internal static void CheckMessagePackDepthAndSingleValue(
-        ReadOnlySpan<byte> bytes,
-        string payloadName,
-        Func<string, Exception> createException)
-    {
-        Span<long> remaining = stackalloc long[MaximumCatalogDepth];
-        var depth = 0;
-        long position = 0;
-        while (position < bytes.Length)
-        {
-            var code = bytes[(int)position];
-            long children = 0;
-            long header = 0;
-            long skip = 0;
-            var container = false;
-            switch (code)
-            {
-                case 0xc1:
-                    throw createException("invalid MessagePack opcode 0xc1");
-                case <= 0x7f or >= 0xe0 or 0xc0 or 0xc2 or 0xc3:
-                    skip = 1;
-                    break;
-                case <= 0x8f:
-                    container = true;
-                    header = 1;
-                    children = 2L * (code & 0x0f);
-                    break;
-                case <= 0x9f:
-                    container = true;
-                    header = 1;
-                    children = code & 0x0f;
-                    break;
-                case <= 0xbf:
-                    skip = 1 + (code & 0x1f);
-                    break;
-                case 0xc4 or 0xd9:
-                    if (!TryReadLength(bytes, position, 1, out var l8)) return;
-                    skip = 2 + l8;
-                    break;
-                case 0xc5 or 0xda:
-                    if (!TryReadLength(bytes, position, 2, out var l16)) return;
-                    skip = 3 + l16;
-                    break;
-                case 0xc6 or 0xdb:
-                    if (!TryReadLength(bytes, position, 4, out var l32)) return;
-                    skip = 5 + l32;
-                    break;
-                case 0xc7:
-                    if (!TryReadLength(bytes, position, 1, out var e8)) return;
-                    skip = 3 + e8;
-                    break;
-                case 0xc8:
-                    if (!TryReadLength(bytes, position, 2, out var e16)) return;
-                    skip = 4 + e16;
-                    break;
-                case 0xc9:
-                    if (!TryReadLength(bytes, position, 4, out var e32)) return;
-                    skip = 6 + e32;
-                    break;
-                case 0xca or 0xce or 0xd2:
-                    skip = 5;
-                    break;
-                case 0xcb or 0xcf or 0xd3:
-                    skip = 9;
-                    break;
-                case 0xcc or 0xd0:
-                    skip = 2;
-                    break;
-                case 0xcd or 0xd1 or 0xd4:
-                    skip = 3;
-                    break;
-                case 0xd5:
-                    skip = 4;
-                    break;
-                case 0xd6:
-                    skip = 6;
-                    break;
-                case 0xd7:
-                    skip = 10;
-                    break;
-                case 0xd8:
-                    skip = 18;
-                    break;
-                case 0xdc:
-                    if (!TryReadLength(bytes, position, 2, out var a16)) return;
-                    container = true;
-                    header = 3;
-                    children = a16;
-                    break;
-                case 0xdd:
-                    if (!TryReadLength(bytes, position, 4, out var a32)) return;
-                    container = true;
-                    header = 5;
-                    children = a32;
-                    break;
-                case 0xde:
-                    if (!TryReadLength(bytes, position, 2, out var m16)) return;
-                    container = true;
-                    header = 3;
-                    children = 2L * m16;
-                    break;
-                default:
-                    if (!TryReadLength(bytes, position, 4, out var m32)) return;
-                    container = true;
-                    header = 5;
-                    children = 2L * m32;
-                    break;
-            }
-
-            if (container)
-            {
-                if (depth == MaximumCatalogDepth)
-                {
-                    throw createException(
-                        $"depth refused: payload nests {MaximumCatalogDepth + 1} MessagePack containers deep; limit is {MaximumCatalogDepth}");
-                }
-
-                position += header;
-                if (children > 0)
-                {
-                    remaining[depth++] = children;
-                    continue;
-                }
-            }
-            else
-            {
-                position += skip;
-            }
-
-            while (depth > 0 && --remaining[depth - 1] == 0) depth--;
-            if (depth == 0)
-            {
-                if (position < bytes.Length)
-                {
-                    throw createException(
-                        $"{bytes.Length - position} trailing bytes in {payloadName}");
-                }
-
-                return;
-            }
-        }
-    }
-
-    private static bool TryReadLength(ReadOnlySpan<byte> bytes, long position, int width, out long length)
-    {
-        length = 0;
-        if (position + 1 + width > bytes.Length) return false;
-        var field = bytes.Slice((int)position + 1, width);
-        length = width switch
-        {
-            1 => field[0],
-            2 => BinaryPrimitives.ReadUInt16BigEndian(field),
-            _ => BinaryPrimitives.ReadUInt32BigEndian(field),
-        };
-        return true;
     }
 }
 
