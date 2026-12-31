@@ -23,7 +23,8 @@ use thing_core::layout::{
 };
 use thing_core::port::{Address, IdSource, Record};
 use thing_core::render::{
-    FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, TextRunRef, validate,
+    FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, TextRunRef, expand_stroke,
+    validate,
 };
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
@@ -305,6 +306,101 @@ fn push_bytes(arena: &mut Vec<u8>, slice: &[u8]) -> Result<(u32, u32), String> {
     let len = u32::try_from(slice.len()).map_err(|_| "frame byte slice overflow".to_string())?;
     arena.extend_from_slice(slice);
     Ok((off, len))
+}
+
+fn push_web_path_op(frame: &mut WebFrame, pop: &PathOp) {
+    match *pop {
+        PathOp::MoveTo { x, y } => {
+            frame.path_kinds.push(PATH_MOVE_TO);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+        PathOp::LineTo { x, y } => {
+            frame.path_kinds.push(PATH_LINE_TO);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+        PathOp::QuadTo { cx, cy, x, y } => {
+            frame.path_kinds.push(PATH_QUAD_TO);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[cx, cy, x, y, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        }
+        PathOp::CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            frame.path_kinds.push(PATH_CUBIC_TO);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[c1x, c1y, c2x, c2y, x, y, 0.0, 0.0, 0.0]);
+        }
+        PathOp::Close => {
+            frame.path_kinds.push(PATH_CLOSE);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[0.0; 9]);
+        }
+        PathOp::Line { x0, y0, w0, x1, y1, w1, cap } => {
+            frame.path_kinds.push(PATH_LINE);
+            frame.path_flags.push(encode_cap(cap));
+            frame.path_floats.extend_from_slice(&[x0, y0, w0, x1, y1, w1, 0.0, 0.0, 0.0]);
+        }
+        PathOp::Rect { x, y, w, h, stroke_width } => {
+            frame.path_kinds.push(PATH_RECT);
+            frame.path_flags.push(u32::from(stroke_width.is_some()));
+            frame.path_floats.extend_from_slice(&[
+                x,
+                y,
+                w,
+                h,
+                stroke_width.unwrap_or(0.0),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        PathOp::Circle { cx, cy, r, stroke_width } => {
+            frame.path_kinds.push(PATH_CIRCLE);
+            frame.path_flags.push(u32::from(stroke_width.is_some()));
+            frame.path_floats.extend_from_slice(&[
+                cx,
+                cy,
+                r,
+                stroke_width.unwrap_or(0.0),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        PathOp::RoundedRect { x, y, w, h, radii, stroke_width } => {
+            frame.path_kinds.push(PATH_ROUNDED_RECT);
+            frame.path_flags.push(u32::from(stroke_width.is_some()));
+            frame.path_floats.extend_from_slice(&[
+                x,
+                y,
+                w,
+                h,
+                radii.tl,
+                radii.tr,
+                radii.br,
+                radii.bl,
+                stroke_width.unwrap_or(0.0),
+            ]);
+        }
+        PathOp::Arc { cx, cy, radius, start_rad, end_rad, stroke_width } => {
+            frame.path_kinds.push(PATH_ARC);
+            frame.path_flags.push(0);
+            frame.path_floats.extend_from_slice(&[
+                cx,
+                cy,
+                radius,
+                start_rad,
+                end_rad,
+                stroke_width,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+    }
 }
 
 fn push_str(arena: &mut Vec<u8>, s: &str) -> Result<(u32, u32), String> {
@@ -1176,98 +1272,7 @@ impl WebHost {
         frame.path_flags.reserve(ir.paths.len());
         frame.path_floats.reserve(ir.paths.len() * 9);
         for pop in &ir.paths {
-            match *pop {
-                PathOp::MoveTo { x, y } => {
-                    frame.path_kinds.push(PATH_MOVE_TO);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-                }
-                PathOp::LineTo { x, y } => {
-                    frame.path_kinds.push(PATH_LINE_TO);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-                }
-                PathOp::QuadTo { cx, cy, x, y } => {
-                    frame.path_kinds.push(PATH_QUAD_TO);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[cx, cy, x, y, 0.0, 0.0, 0.0, 0.0, 0.0]);
-                }
-                PathOp::CubicTo { c1x, c1y, c2x, c2y, x, y } => {
-                    frame.path_kinds.push(PATH_CUBIC_TO);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[c1x, c1y, c2x, c2y, x, y, 0.0, 0.0, 0.0]);
-                }
-                PathOp::Close => {
-                    frame.path_kinds.push(PATH_CLOSE);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[0.0; 9]);
-                }
-                PathOp::Line { x0, y0, w0, x1, y1, w1, cap } => {
-                    frame.path_kinds.push(PATH_LINE);
-                    frame.path_flags.push(encode_cap(cap));
-                    frame.path_floats.extend_from_slice(&[x0, y0, w0, x1, y1, w1, 0.0, 0.0, 0.0]);
-                }
-                PathOp::Rect { x, y, w, h, stroke_width } => {
-                    frame.path_kinds.push(PATH_RECT);
-                    frame.path_flags.push(u32::from(stroke_width.is_some()));
-                    frame.path_floats.extend_from_slice(&[
-                        x,
-                        y,
-                        w,
-                        h,
-                        stroke_width.unwrap_or(0.0),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                    ]);
-                }
-                PathOp::Circle { cx, cy, r, stroke_width } => {
-                    frame.path_kinds.push(PATH_CIRCLE);
-                    frame.path_flags.push(u32::from(stroke_width.is_some()));
-                    frame.path_floats.extend_from_slice(&[
-                        cx,
-                        cy,
-                        r,
-                        stroke_width.unwrap_or(0.0),
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                        0.0,
-                    ]);
-                }
-                PathOp::RoundedRect { x, y, w, h, radii, stroke_width } => {
-                    frame.path_kinds.push(PATH_ROUNDED_RECT);
-                    frame.path_flags.push(u32::from(stroke_width.is_some()));
-                    frame.path_floats.extend_from_slice(&[
-                        x,
-                        y,
-                        w,
-                        h,
-                        radii.tl,
-                        radii.tr,
-                        radii.br,
-                        radii.bl,
-                        stroke_width.unwrap_or(0.0),
-                    ]);
-                }
-                PathOp::Arc { cx, cy, radius, start_rad, end_rad, stroke_width } => {
-                    frame.path_kinds.push(PATH_ARC);
-                    frame.path_flags.push(0);
-                    frame.path_floats.extend_from_slice(&[
-                        cx,
-                        cy,
-                        radius,
-                        start_rad,
-                        end_rad,
-                        stroke_width,
-                        0.0,
-                        0.0,
-                        0.0,
-                    ]);
-                }
-            }
+            push_web_path_op(&mut frame, pop);
         }
 
         frame.stop_offsets.reserve(ir.stops.len());
@@ -1355,18 +1360,35 @@ impl WebHost {
                     frame.op_floats.extend_from_slice(&[0.0; 9]);
                 }
                 RenderOp::Path { origin, ops, cache_key: _, fill, stroke, shadow } => {
+                    if fill.is_none() && stroke.is_some() {
+                        continue;
+                    }
                     let (pk, pd) = encode_fill(fill);
                     let sh = shadow.map_or(NO_INDEX, |s| s.index);
-                    let (has_stroke, cap, join, sw, miter) = match stroke {
-                        Some(s) => (1, encode_cap(s.cap), encode_join(s.join), s.width, s.miter_limit),
-                        None => (0, CAP_BUTT, JOIN_MITER, 0.0, 4.0),
+                    let (off, len) = match stroke {
+                        Some(s) => {
+                            let path_ops = ir.path_ops(ops).ok_or("invalid Path ops span")?;
+                            let expanded = expand_stroke(path_ops, s);
+                            if expanded.is_empty() {
+                                continue;
+                            }
+                            let off = u32::try_from(frame.path_kinds.len())
+                                .map_err(|_| "path_kinds overflow")?;
+                            let len = u32::try_from(expanded.len())
+                                .map_err(|_| "expanded path len overflow")?;
+                            for pop in &expanded {
+                                push_web_path_op(&mut frame, pop);
+                            }
+                            (off, len)
+                        }
+                        None => (ops.off, ops.len),
                     };
                     frame.op_kinds.push(OP_PATH);
                     frame.op_data.extend_from_slice(&[
-                        pk, pd, sh, ops.off, ops.len, has_stroke, cap, join,
+                        pk, pd, sh, off, len, 0, CAP_BUTT, JOIN_MITER,
                     ]);
                     frame.op_floats.extend_from_slice(&[
-                        origin.0, origin.1, sw, miter, 0.0, 0.0, 0.0, 0.0, 0.0,
+                        origin.0, origin.1, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                     ]);
                 }
                 RenderOp::Text { origin, run, color, shadow } => match run {
@@ -3212,28 +3234,174 @@ mod tests {
         host.show_surface_key(&key).unwrap();
 
         let frame = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
-        let text_ops: Vec<(u32, u32, u32)> = (0..frame.op_kinds.len())
+        let text_ops: Vec<(u32, u32, u32, u32, u32)> = (0..frame.op_kinds.len())
             .filter(|&i| frame.op_kinds[i] == OP_TEXT)
             .map(|i| {
                 let d = &frame.op_data[i * 8..i * 8 + 8];
-                (d[5], d[3], d[4]) // (font_id, glyph_off, glyph_len)
+                (d[5], d[3], d[4], d[6], d[7]) // (font_id, glyph_off, glyph_len, axes_off, axes_len)
             })
             .collect();
         assert!(text_ops.len() >= 2, "expected multiple OP_TEXT ops, got {text_ops:?}");
-        assert!(text_ops.iter().any(|&(fid, _, _)| fid == primary_id));
+        assert!(text_ops.iter().any(|&(fid, ..)| fid == primary_id));
+
+        // Glyph x positions must strictly increase across runs.
+        let mut all_xs = Vec::new();
+        for &(_, g_off, g_len, _, _) in &text_ops {
+            for k in 0..g_len as usize {
+                all_xs.push(frame.glyph_xy[(g_off as usize + k) * 2]);
+            }
+        }
+        assert!(all_xs.len() >= 3);
+        for w in all_xs.windows(2) {
+            assert!(w[1] > w[0], "glyph.x must strictly increase across runs: {all_xs:?}");
+        }
 
         let fb_op = text_ops
             .iter()
-            .find(|&&(fid, _, _)| fid != primary_id)
+            .find(|&&(fid, ..)| fid != primary_id)
             .copied()
             .expect("interned fallback OP_TEXT op");
         let fb_interned_id = fb_op.0;
         assert_ne!(fb_interned_id, fb_reg_id, "fallback run uses interned default FontId");
         assert_eq!(host.font_upem(fb_interned_id), 1000);
+
+        // OP_TEXT axes span carries the fallback font's axes (wght=700.0) without primary (wght=400.0) clobbering.
+        let ax_off = fb_op.3 as usize;
+        let ax_len = fb_op.4 as usize;
+        let fb_axes: Vec<FontAxis> = (0..ax_len)
+            .map(|k| FontAxis {
+                tag: FontTag(frame.axis_tags[ax_off + k].to_be_bytes()),
+                value: frame.axis_values[ax_off + k],
+            })
+            .collect();
+        let wght = fb_axes
+            .iter()
+            .find(|a| a.tag == FontTag::WGHT)
+            .expect("fallback wght axis")
+            .value;
+        assert_eq!(wght, 700.0, "fallback axes must not be clobbered by primary wght=400.0: {fb_axes:?}");
+
         let fb_gid = frame.glyph_ids[fb_op.1 as usize];
         let outline = host
             .glyph_outline(fb_interned_id, fb_gid)
             .expect("interned fallback FontId must resolve glyph outline");
         assert!(outline.starts_with('M'));
+        let outline_axes = host
+            .glyph_outline_with_axes(fb_interned_id, fb_gid, &fb_axes)
+            .expect("glyph_outline_with_axes on interned fallback FontId must resolve");
+        assert!(outline_axes.starts_with('M'));
+    }
+
+    #[test]
+    fn stroked_path_lowers_via_expand_stroke_with_has_stroke_zero() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let raw_ops = vec![
+            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 10.0, y: 20.0 }),
+            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 50.0, y: 20.0 }),
+            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 50.0, y: 60.0 }),
+        ];
+        let stroke_cfg = thing_contract::StrokeStyle {
+            width: 4.0,
+            cap: thing_contract::StrokeCap::Round,
+            join: thing_contract::StrokeJoin::Round,
+            miter_limit: 4.0,
+        };
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("stroked").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Stroked".into(),
+            commands: vec![],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    Node::Path(thing_contract::PathNode {
+                        common: build::common("stroked"),
+                        width: 80.0,
+                        height: 80.0,
+                        ops: raw_ops,
+                        cache_key: None,
+                        fill: Some(thing_contract::FillPaint::Solid(thing_contract::SolidFill {
+                            color: thing_contract::ColorRef::Rgba(Rgba { r: 255, g: 255, b: 255, a: 255 }),
+                        })),
+                        stroke: Some(stroke_cfg),
+                        shadow: None,
+                        on_pointer: None,
+                        on_wheel: None,
+                    }),
+                    Node::Path(thing_contract::PathNode {
+                        common: build::common("no-fill"),
+                        width: 40.0,
+                        height: 40.0,
+                        ops: vec![
+                            thing_contract::PathOp::MoveTo(thing_contract::PathMoveTo { x: 0.0, y: 0.0 }),
+                            thing_contract::PathOp::LineTo(thing_contract::PathLineTo { x: 10.0, y: 10.0 }),
+                        ],
+                        cache_key: None,
+                        fill: None,
+                        stroke: Some(stroke_cfg),
+                        shadow: None,
+                        on_pointer: None,
+                        on_wheel: None,
+                    }),
+                ],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+        let path_ops_indices: Vec<usize> = (0..frame.op_kinds.len())
+            .filter(|&i| frame.op_kinds[i] == OP_PATH)
+            .collect();
+        assert_eq!(path_ops_indices.len(), 1, "fill: None stroked path must skip cleanly");
+        let idx = path_ops_indices[0];
+        let d = &frame.op_data[idx * 8..idx * 8 + 8];
+        let (off, len, has_stroke) = (d[3] as usize, d[4] as usize, d[5]);
+        assert_eq!(has_stroke, 0, "stroked OP_PATH must emit has_stroke == 0");
+
+        let expected = expand_stroke(
+            &[
+                PathOp::MoveTo { x: 10.0, y: 20.0 },
+                PathOp::LineTo { x: 50.0, y: 20.0 },
+                PathOp::LineTo { x: 50.0, y: 60.0 },
+            ],
+            thing_core::render::StrokeStyle {
+                width: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                miter_limit: 4.0,
+            },
+        );
+        let expected_kinds: Vec<u32> = expected
+            .iter()
+            .map(|op| match op {
+                PathOp::MoveTo { .. } => PATH_MOVE_TO,
+                PathOp::LineTo { .. } => PATH_LINE_TO,
+                PathOp::QuadTo { .. } => PATH_QUAD_TO,
+                PathOp::CubicTo { .. } => PATH_CUBIC_TO,
+                PathOp::Close => PATH_CLOSE,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(&frame.path_kinds[off..off + len], expected_kinds.as_slice());
     }
 }

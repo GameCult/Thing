@@ -461,7 +461,7 @@ fn scrollable_chooser_reveals_highlight_on_keys_and_alt_down_does_not_leak() {
 }
 
 #[test]
-fn overflow_boundary_in_pixels_and_cells_respects_room_below() {
+fn overflow_boundary_in_pixels_respects_room_below() {
     let make_doc = |count: usize, with_spacer: bool| {
         let opts: Vec<_> = (0..count).map(|i| (format!("v{i}"), format!("Opt {i}"))).collect();
         let opt_refs: Vec<_> = opts.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
@@ -700,7 +700,7 @@ fn empty_options_never_opens_and_surface_switch_or_removal_closes_cleanly() {
 // ----- 6. Multi-mode visual consistency ---------------------------------------------------
 
 #[test]
-fn chooser_open_renders_same_list_across_pixels_scales_and_cells() {
+fn chooser_open_renders_same_list_across_pixels_scales() {
     let fixture = Fixture::F04Form;
     let options = f04_options();
     for mode in MODES {

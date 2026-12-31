@@ -9,6 +9,7 @@ mod ir;
 mod leaf;
 mod plot;
 mod scroll;
+mod stroke;
 
 use std::collections::HashMap;
 
@@ -20,6 +21,7 @@ pub use ir::{
     TextRunRef, balanced, validate,
 };
 pub use scroll::{ScrollOffsets, clamp};
+pub use stroke::expand_stroke;
 
 use crate::bind::{Bound, BoundTree, Field};
 use crate::command::NodeStates;

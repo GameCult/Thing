@@ -95,7 +95,7 @@ fn composition(name: &str, params: &[(&str, ParamKind)], body: Node) -> Composit
 
 /// A label over a bound value.
 fn stat() -> CompositionDocument {
-    let label = text("stat-label", TextSource::Param(param("label")), "caption");
+    let label = text("stat-label", TextSource::Param(param("label")), "body");
     let value = text("stat-value", TextSource::Param(param("value")), "title");
     composition("stat", &[("label", ParamKind::Text), ("value", ParamKind::Bind)], column("stat-root", vec![label, value]))
 }

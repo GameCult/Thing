@@ -583,7 +583,7 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
 }
 
 #[test]
-fn key_scroll_and_reveal_in_pixels_and_cells() {
+fn key_scroll_and_reveal_in_pixels() {
     // 1. f06-scroll-list: scroller with no focusables inside is a stop and takes Down/PageDown/End/Home.
     for mode in MODES {
         let fixture = Fixture::F06ScrollList;

@@ -68,6 +68,7 @@ pub const THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
 
 pub const THING_COMPILE_ERR_NONE: u32 = 0;
 pub const THING_COMPILE_ERR_INVALID_IR: u32 = 1;
+/// Reserved/unused in ABI v3 (stroked paths now lower via `expand_stroke`; numbering preserved).
 pub const THING_COMPILE_ERR_UNSUPPORTED_STROKED: u32 = 2;
 /// Reserved/unused in ABI v3 (Cells text mode removed; numbering preserved).
 pub const THING_COMPILE_ERR_UNSUPPORTED_CELLS: u32 = 3;
@@ -944,10 +945,6 @@ fn map_compile_error(err: &CompileError) -> ThingCompileError {
     match err {
         CompileError::InvalidIr(_) => ThingCompileError {
             kind: THING_COMPILE_ERR_INVALID_IR,
-            ..ThingCompileError::default()
-        },
-        CompileError::UnsupportedStrokedPath => ThingCompileError {
-            kind: THING_COMPILE_ERR_UNSUPPORTED_STROKED,
             ..ThingCompileError::default()
         },
         CompileError::UnknownFont(id) => ThingCompileError {
@@ -2441,11 +2438,6 @@ mod tests {
 
         let err_ir = map_compile_error(&CompileError::InvalidIr(RenderIrError::UnbalancedStack));
         assert_eq!(err_ir.kind, THING_COMPILE_ERR_INVALID_IR);
-
-        assert_eq!(
-            map_compile_error(&CompileError::UnsupportedStrokedPath).kind,
-            THING_COMPILE_ERR_UNSUPPORTED_STROKED
-        );
 
         let err_font_id = map_compile_error(&CompileError::UnknownFont(FontId(42)));
         assert_eq!(err_font_id.kind, THING_COMPILE_ERR_UNKNOWN_FONT);

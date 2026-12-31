@@ -1991,7 +1991,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         assert_eq!(cerr.kind, THING_COMPILE_ERR_COMPLETED_AHEAD);
         assert_eq!((cerr.frame_id, cerr.completed_frame_id), (6, 99));
 
-        // UnsupportedStrokedPath check.
+        // Stroked Circle { stroke_width: None } + stroke: Some(2.0) compiles Ok via expand_stroke.
         let stroked_doc = SurfaceDocument {
             provider_id: ProviderId::new(PROVIDER),
             label: seg("stroked"),
@@ -2040,8 +2040,15 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         );
         assert_eq!(thing_host_show_surface(tight_host, PROVIDER.as_ptr(), PROVIDER.len() as u32, st_key.as_ptr(), st_key.len() as u32), THING_OK);
         assert_eq!(thing_host_step(tight_host, 23, 320.0, 200.0, 1.0, &mut fv), THING_OK);
-        assert_eq!(thing_host_compile_gpu(tight_host, 7, 4, &mut gpu, &mut cerr), THING_ERR_COMPILE);
-        assert_eq!(cerr.kind, THING_COMPILE_ERR_UNSUPPORTED_STROKED);
+        assert_eq!(thing_host_compile_gpu(tight_host, 7, 4, &mut gpu, &mut cerr), THING_OK);
+        let batches = slice::from_raw_parts((*gpu).batches_ptr, (*gpu).batches_len as usize);
+        let draw_batch = batches
+            .iter()
+            .find(|b| b.kind == THING_BATCH_HBGPU_DRAW)
+            .expect("stroked path must emit THING_BATCH_HBGPU_DRAW");
+        assert!(draw_batch.count >= 1);
+        assert!((*gpu).atlas_delta.chunks_len >= 1);
+        assert!((*gpu).atlas_delta.staging_bytes_len >= 1);
 
         thing_host_destroy(tight_host);
     }

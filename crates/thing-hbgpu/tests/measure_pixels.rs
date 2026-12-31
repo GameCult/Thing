@@ -2445,10 +2445,17 @@ fn multi_font_fallback_preserves_distinct_font_ids_axes_and_compiles_to_gpu() {
     assert!(runs.len() >= 3, "expected >= 3 runs, got {:?}", runs);
 
     let mut seen_faces = Vec::new();
+    let mut all_glyph_xs = Vec::new();
     for run in runs {
-        let Run::Glyphs { font, axes, .. } = run;
+        let Run::Glyphs { font, axes, glyphs, .. } = run;
+        for g in glyphs {
+            all_glyph_xs.push(g.x);
+        }
         let (face, _) = m.font_face(*font).expect("every run FontId must be interned");
         seen_faces.push((face, *font, axes.clone()));
+    }
+    for w in all_glyph_xs.windows(2) {
+        assert!(w[1] > w[0], "glyph.x must strictly increase across runs: {all_glyph_xs:?}");
     }
     let fb1_entry = seen_faces.iter().find(|(f, _, _)| *f == fb1_face).expect("fb1 run");
     let fb2_entry = seen_faces.iter().find(|(f, _, _)| *f == fb2_face).expect("fb2 run");
@@ -2661,4 +2668,126 @@ fn variable_axis_sweeps_over_fallback_text_keep_font_count_bounded() {
         }
     }
     assert_eq!(initial_count, Some(3));
+}
+
+#[test]
+fn non_variable_fallback_axes_empty_not_clobbered_in_text_and_text_input() {
+    use thing_core::render::IrSpan;
+
+    let primary_ttf = build_test_ttf(800, -200, 0, &[('a' as u32, 500), (' ' as u32, 300)]);
+    let fb_ttf = build_test_ttf(900, -250, 50, &[('b' as u32, 600)]);
+
+    let mut m = HbGpuMeasure::new();
+    let (_, primary_fid) = m.register_face_font(&primary_ttf, 0).unwrap();
+    let fb_face = m.register_face(&fb_ttf, 0).unwrap();
+
+    let mut chain = FontFallbackChain::new();
+    chain.push_pinned(fb_face, &[]).unwrap();
+    m.set_fallback_chain(chain);
+
+    let mut theme = Theme::std();
+    let primary_axes = vec![FontAxis { tag: FontTag::WGHT, value: 700.0 }];
+    theme.text.get_mut("body").unwrap().font = Some(primary_fid);
+    theme.text.get_mut("body").unwrap().axes = primary_axes.clone();
+    theme.text.get_mut("thing.text").unwrap().font = Some(primary_fid);
+    theme.text.get_mut("thing.text").unwrap().axes = primary_axes.clone();
+    m.set_theme(&theme);
+
+    let node_id = NodeId::new("ti");
+    let laid_text = m.text(
+        &TextRequest {
+            node: &node_id,
+            text: "a b",
+            style_token: "thing.text",
+            wrap: false,
+            max_lines: Some(1),
+            geometry: true,
+            axes: &[],
+            features: &[],
+        },
+        400.0,
+    );
+    let runs = &laid_text.lines[0].runs;
+    assert_eq!(runs.len(), 2);
+    let Run::Glyphs { font: r0_font, axes: r0_axes, glyphs: r0_glyphs, .. } = &runs[0];
+    let Run::Glyphs { font: r1_font, axes: r1_axes, glyphs: r1_glyphs, .. } = &runs[1];
+    assert_eq!(*r0_font, primary_fid);
+    assert_eq!(*r0_axes, None);
+    assert_ne!(*r1_font, primary_fid);
+    assert_eq!(*r1_axes, Some(Vec::new()));
+    let fb_fid = *r1_font;
+    assert!(r1_glyphs[0].x > r0_glyphs.last().unwrap().x);
+
+    // Verify leaf.rs `text_input` path preserves `axes == IrSpan::EMPTY` for non-variable fallback.
+    let doc = SurfaceDocument {
+        provider_id: ProviderId::new("aetheria.hud"),
+        label: seg("ti-fb"),
+        version: ver(1),
+        title: "TextInput Fallback".into(),
+        root: boxed(
+            "root",
+            vec![Node::TextInput(TextInputNode {
+                common: common("input"),
+                multiline: false,
+                input_kind: InputKind::Text,
+                placeholder: lit_text(""),
+                initial: lit_text("a b"),
+                submit: command("go"),
+            })],
+        ),
+        commands: vec![CommandDecl {
+            id: CommandId::new("go"),
+            payload_schema: SchemaId::new("gamecult.thing.test.go.v1"),
+            captures: vec![nid("input")],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+    };
+    let (_key, payload) = thing_contract::wire::encode_surface(&doc).unwrap();
+    let decoded: SurfaceDocument =
+        thing_contract::authoring::__cultcache::decode_payload(&payload).unwrap();
+    let mut state = MemState::new();
+    let resolved = resolve(&decoded, &state, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    let mut ledger = Ledger::default();
+    let _ = binder.bind(resolved, &mut state, &mut ledger);
+    let bound = binder.tree(&decoded.record_key()).unwrap();
+    let laid = layout(
+        bound,
+        &LayoutFrame { viewport: (400.0, 200.0), scale: 1.0 },
+        &mut m,
+    )
+    .unwrap();
+    let rendered = render(
+        bound,
+        &laid,
+        &RenderInput {
+            scale: 1.0,
+            viewport: (400.0, 200.0),
+            scroll: &ScrollOffsets::default(),
+            theme: &theme,
+            session: Session::EMPTY,
+        },
+        &mut m,
+    );
+    validate(&rendered.ir).unwrap();
+
+    let text_ops: Vec<(FontId, IrSpan<FontAxis>, Vec<FontAxis>)> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text {
+                run: TextRunRef::Glyphs { font, axes, .. },
+                ..
+            } => Some((*font, *axes, rendered.ir.axes(*axes).unwrap().to_vec())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_ops.len(), 2);
+    assert_eq!(text_ops[0].0, primary_fid);
+    assert_eq!(text_ops[0].2, primary_axes);
+    assert_eq!(text_ops[1].0, fb_fid);
+    assert_eq!(text_ops[1].1, IrSpan::EMPTY);
+    assert!(text_ops[1].2.is_empty());
 }

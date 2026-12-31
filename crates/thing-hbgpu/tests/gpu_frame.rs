@@ -1619,31 +1619,13 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
     let mut compiler = GpuFrameCompiler::new();
 
     // 1. Pre-scan rejections (even inside OpacityPush { alpha: 0.0 }!) do NOT advance atlas.last_frame_id
-    let mut ir_stroked = RenderIr::default();
-    let ops_s = ir_stroked.push_path_ops(&[PathOp::MoveTo { x: 0.0, y: 0.0 }, PathOp::LineTo { x: 10.0, y: 10.0 }]);
-    ir_stroked.push_op(RenderOp::OpacityPush { alpha: 0.0 });
-    ir_stroked.push_op(RenderOp::Path {
-        origin: (0.0, 0.0),
-        ops: ops_s,
-        cache_key: None,
-        fill: None,
-        stroke: Some(StrokeStyle::default()),
-        shadow: None,
-    });
-    ir_stroked.push_op(RenderOp::OpacityPop);
-    assert_eq!(
-        compiler
-            .compile(&ir_stroked, &mut measure, &mut enc, &mut atlas, 1, 0)
-            .unwrap_err(),
-        CompileError::UnsupportedStrokedPath
-    );
-
     let mut ir_unknown_font = RenderIr::default();
     let g1 = ir_unknown_font.push_glyphs(&[Glyph {
         id: 1,
         x: 0.0,
         y: 0.0,
     }]);
+    ir_unknown_font.push_op(RenderOp::OpacityPush { alpha: 0.0 });
     ir_unknown_font.push_op(RenderOp::Text {
         origin: (0.0, 0.0),
         run: TextRunRef::Glyphs {
@@ -1656,6 +1638,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         color: Rgba { r: 255, g: 255, b: 255, a: 255 },
         shadow: None,
     });
+    ir_unknown_font.push_op(RenderOp::OpacityPop);
     assert_eq!(
         compiler
             .compile(&ir_unknown_font, &mut measure, &mut enc, &mut atlas, 1, 0)
@@ -1934,4 +1917,106 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
     assert_eq!(coal.frame.batches[2].kind, GpuBatchKind::SolidRect);
     assert_eq!(coal.frame.batches[3].kind, GpuBatchKind::SolidRect);
     assert_ne!(coal.frame.batches[2].scissor, coal.frame.batches[3].scissor);
+}
+
+#[test]
+fn stroked_cubic_compiles_with_bounds_and_separates_cache_key_from_fill() {
+    let mut measure = HbGpuMeasure::new();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut atlas = make_atlas(true);
+    let mut compiler = GpuFrameCompiler::new();
+
+    let cubic_ops = [
+        PathOp::MoveTo { x: 0.0, y: 20.0 },
+        PathOp::CubicTo {
+            c1x: 10.0,
+            c1y: 0.0,
+            c2x: 30.0,
+            c2y: 40.0,
+            x: 40.0,
+            y: 20.0,
+        },
+        PathOp::LineTo { x: 0.0, y: 20.0 },
+        PathOp::Close,
+    ];
+    let stroke = StrokeStyle {
+        width: 4.0,
+        cap: StrokeCap::Round,
+        join: StrokeJoin::Round,
+        miter_limit: 4.0,
+    };
+    let shared_key = Some(0xDEAD_BEEF_CAFE_0001);
+    let paint = FillPaint::Solid(Rgba { r: 220, g: 230, b: 255, a: 255 });
+
+    // Frame 1: filled path with shared_key.
+    let mut ir_fill = RenderIr::default();
+    let span_fill = ir_fill.push_path_ops(&cubic_ops);
+    ir_fill.push_op(RenderOp::Path {
+        origin: (10.0, 10.0),
+        ops: span_fill,
+        cache_key: shared_key,
+        fill: Some(paint),
+        stroke: None,
+        shadow: None,
+    });
+    let compiled_fill = compiler
+        .compile(&ir_fill, &mut measure, &mut enc, &mut atlas, 1, 0)
+        .expect("filled path compiles");
+    assert_eq!(compiled_fill.frame.batches.len(), 1);
+    assert_eq!(compiled_fill.frame.batches[0].kind, GpuBatchKind::HbGpuDraw);
+    let fill_offset = compiled_fill.frame.instances[0].atlas_offset;
+
+    // Frame 2: stroked path with the SAME cache_key must NOT collide in the atlas!
+    let mut ir_stroke = RenderIr::default();
+    let span_stroke = ir_stroke.push_path_ops(&cubic_ops);
+    ir_stroke.push_op(RenderOp::Path {
+        origin: (10.0, 10.0),
+        ops: span_stroke,
+        cache_key: shared_key,
+        fill: Some(paint),
+        stroke: Some(stroke),
+        shadow: None,
+    });
+    let compiled_stroke = compiler
+        .compile(&ir_stroke, &mut measure, &mut enc, &mut atlas, 2, 1)
+        .expect("stroked cubic path compiles");
+    assert!(!compiled_stroke.atlas_delta.chunks.is_empty());
+    assert!(!compiled_stroke.atlas_delta.staging_bytes.is_empty());
+    let draw_batch = compiled_stroke
+        .frame
+        .batches
+        .iter()
+        .find(|b| b.kind == GpuBatchKind::HbGpuDraw)
+        .expect("stroked path emits HbGpuDraw");
+    assert_eq!(draw_batch.count, 1);
+    let inst = compiled_stroke.frame.instances[draw_batch.start as usize];
+    assert_ne!(
+        inst.atlas_offset, fill_offset,
+        "stroked path sharing cache_key with filled path must occupy distinct atlas blob"
+    );
+    let p_min = inst.transform.transform_point((inst.bounds[0], inst.bounds[3]));
+    let p_max = inst.transform.transform_point((inst.bounds[2], inst.bounds[1]));
+    let min_x = p_min.0.min(p_max.0);
+    let max_x = p_min.0.max(p_max.0);
+    assert!(
+        min_x <= 10.0 - 2.0 + 0.25 && max_x >= 50.0 + 2.0 - 0.25,
+        "stroked bounds must cover +/- width/2: min_x={min_x}, max_x={max_x}"
+    );
+
+    // Frame 3: fill: None, stroke: Some(_) compiles Ok and emits 0 draws.
+    let mut ir_no_fill = RenderIr::default();
+    let span_nf = ir_no_fill.push_path_ops(&cubic_ops);
+    ir_no_fill.push_op(RenderOp::Path {
+        origin: (0.0, 0.0),
+        ops: span_nf,
+        cache_key: None,
+        fill: None,
+        stroke: Some(stroke),
+        shadow: None,
+    });
+    let compiled_nf = compiler
+        .compile(&ir_no_fill, &mut measure, &mut enc, &mut atlas, 3, 2)
+        .expect("fill: None with stroke: Some(_) must compile Ok");
+    assert!(compiled_nf.frame.batches.is_empty());
+    assert!(compiled_nf.atlas_delta.chunks.is_empty());
 }

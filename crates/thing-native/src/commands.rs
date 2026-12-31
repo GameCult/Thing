@@ -1030,4 +1030,58 @@ mod tests {
                 if *color == Rgba { r: 240, g: 242, b: 248, a: 225 }
         )));
     }
+
+    #[test]
+    fn push_text_line_op_preserves_empty_fallback_axes_against_primary_axes() {
+        use thing_core::layout::{FontAxis, FontId, FontTag, Glyph, Run};
+        use thing_core::render::IrSpan;
+
+        let mut ir = RenderIr::default();
+        let primary_axes = [FontAxis { tag: FontTag::WGHT, value: 700.0 }];
+        let runs = vec![
+            Run::Glyphs {
+                font: FontId(0),
+                size: 16.0,
+                axes: None,
+                glyphs: vec![Glyph { id: 1, x: 0.0, y: 12.0 }],
+            },
+            Run::Glyphs {
+                font: FontId(1),
+                size: 16.0,
+                axes: Some(Vec::new()),
+                glyphs: vec![Glyph { id: 2, x: 8.0, y: 12.0 }],
+            },
+        ];
+        push_text_line_op(
+            &mut ir,
+            (10.0, 20.0),
+            runs,
+            &primary_axes,
+            None,
+            Rgba { r: 255, g: 255, b: 255, a: 255 },
+            None,
+        );
+        assert_eq!(ir.ops.len(), 2);
+        match ir.ops[0] {
+            RenderOp::Text {
+                run: TextRunRef::Glyphs { font, axes, .. },
+                ..
+            } => {
+                assert_eq!(font, FontId(0));
+                assert_eq!(ir.axes(axes).unwrap(), &primary_axes);
+            }
+            other => panic!("expected Text op 0, got {other:?}"),
+        }
+        match ir.ops[1] {
+            RenderOp::Text {
+                run: TextRunRef::Glyphs { font, axes, .. },
+                ..
+            } => {
+                assert_eq!(font, FontId(1));
+                assert_eq!(axes, IrSpan::EMPTY);
+                assert!(ir.axes(axes).unwrap().is_empty());
+            }
+            other => panic!("expected Text op 1, got {other:?}"),
+        }
+    }
 }

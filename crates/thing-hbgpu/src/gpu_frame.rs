@@ -2,8 +2,9 @@ use std::fmt;
 
 use thing_core::layout::{FontId, Rect};
 use thing_core::render::{
-    validate, Affine2D, CornerRadii, DropShadow, FillPaint, GradientKind, GradientStop, IrSpan,
-    PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, TextRunRef,
+    expand_stroke, validate, Affine2D, CornerRadii, DropShadow, FillPaint, GradientKind,
+    GradientStop, IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin,
+    StrokeStyle, TextRunRef,
 };
 
 use crate::{
@@ -166,7 +167,6 @@ pub struct CompiledFrame<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompileError {
     InvalidIr(RenderIrError),
-    UnsupportedStrokedPath,
     UnknownFont(FontId),
     InvalidGeometry(&'static str),
     Font(FontError),
@@ -177,9 +177,6 @@ impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidIr(err) => write!(f, "invalid RenderIr: {err}"),
-            Self::UnsupportedStrokedPath => {
-                f.write_str("Path { stroke: Some(_) } is not supported in v2b (deferred to v2c)")
-            }
             Self::UnknownFont(id) => write!(f, "unknown FontId {}", id.0),
             Self::InvalidGeometry(msg) => write!(f, "invalid geometry: {msg}"),
             Self::Font(err) => write!(f, "font error: {err}"),
@@ -674,7 +671,7 @@ impl GpuFrameCompiler {
                     ops,
                     cache_key,
                     fill,
-                    stroke: _,
+                    stroke,
                     shadow,
                 } => {
                     if current_clip.empty
@@ -686,10 +683,21 @@ impl GpuFrameCompiler {
                     let Some(fill) = fill else {
                         continue;
                     };
-                    let path_ops = ir.path_ops(ops).expect("validated path_ops");
-                    if path_ops.is_empty() {
+                    let raw_ops = ir.path_ops(ops).expect("validated path_ops");
+                    if raw_ops.is_empty() {
                         continue;
                     }
+                    let expanded;
+                    let path_ops: &[PathOp] = match stroke {
+                        Some(s) => {
+                            expanded = expand_stroke(raw_ops, s);
+                            if expanded.is_empty() {
+                                continue;
+                            }
+                            &expanded
+                        }
+                        None => raw_ops,
+                    };
                     let Some(q2) = compute_path_q2_ops(path_ops, origin)? else {
                         continue;
                     };
@@ -703,7 +711,12 @@ impl GpuFrameCompiler {
                             q2.q_scale,
                         ));
                     }
-                    let blob_opt = match cache_key {
+                    let effective_key = match (cache_key, stroke) {
+                        (Some(k), Some(s)) => Some(hash_stroked_key(k, s)),
+                        (k, None) => k,
+                        (None, Some(_)) => None,
+                    };
+                    let blob_opt = match effective_key {
                         Some(k) => atlas.get_or_encode_static_path(
                             enc,
                             k,
@@ -1011,12 +1024,14 @@ fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError>
                 stroke,
                 ..
             } => {
-                if stroke.is_some() {
-                    return Err(CompileError::UnsupportedStrokedPath);
-                }
                 if fill.is_some() {
                     let path_ops = ir.path_ops(ops).expect("validated path_ops");
-                    let _ = compute_path_q2_ops(path_ops, origin)?;
+                    if let Some(s) = stroke {
+                        let expanded = expand_stroke(path_ops, s);
+                        let _ = compute_path_q2_ops(&expanded, origin)?;
+                    } else {
+                        let _ = compute_path_q2_ops(path_ops, origin)?;
+                    }
                 }
             }
             RenderOp::Polygon { points, .. } => {
@@ -1053,6 +1068,31 @@ fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError>
         }
     }
     Ok(())
+}
+
+fn hash_stroked_key(cache_key: u64, stroke: StrokeStyle) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3u64);
+        }
+    };
+    feed(b"STRK");
+    feed(&cache_key.to_le_bytes());
+    feed(&stroke.width.to_bits().to_le_bytes());
+    feed(&[match stroke.cap {
+        StrokeCap::Butt => 0,
+        StrokeCap::Square => 1,
+        StrokeCap::Round => 2,
+    }]);
+    feed(&[match stroke.join {
+        StrokeJoin::Miter => 0,
+        StrokeJoin::Round => 1,
+        StrokeJoin::Bevel => 2,
+    }]);
+    feed(&stroke.miter_limit.to_bits().to_le_bytes());
+    h
 }
 
 #[derive(Clone, Copy, Debug)]

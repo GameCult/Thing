@@ -1481,7 +1481,7 @@ fn dense_tetris_responsive_viewports() {
 }
 
 #[test]
-fn dense_grid_in_flex_row_and_repeat_and_cells() {
+fn dense_grid_in_flex_row_and_repeat() {
     let make_row_tree = || {
         let mut row = plain();
         row.direction = Direction::Row;

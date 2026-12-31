@@ -284,7 +284,7 @@ SurfaceDocument {
                                             value: "Load",
                                         },
                                     ),
-                                    style_token: "caption",
+                                    style_token: "body",
                                     wrap: true,
                                     max_lines: None,
                                     selectable: false,

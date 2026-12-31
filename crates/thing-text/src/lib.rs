@@ -369,8 +369,8 @@ impl<B: FontBackend> TextEngine<B> {
 
     /// Intern `(face, QuantizedAxes::default())` in `self.fonts` and return its [`FontId`].
     ///
-    /// Keeps `self.fonts` bounded at `<= 2 * |faces|` even when fallback runs carry animated
-    /// variable-font axes.
+    /// Keeps `self.fonts` bounded at `<= |explicit registrations| + |faces|` even when fallback
+    /// runs carry animated variable-font axes.
     pub fn intern_default_font_id(&mut self, face: FaceId) -> FontId {
         let q_axes = QuantizedAxes::default();
         if let Some((idx, _)) = self
@@ -2228,6 +2228,13 @@ mod tests {
                 *font
             }
         };
+        let all_xs: Vec<f32> = runs
+            .iter()
+            .flat_map(|Run::Glyphs { glyphs, .. }| glyphs.iter().map(|g| g.x))
+            .collect();
+        for w in all_xs.windows(2) {
+            assert!(w[1] > w[0], "glyph.x must strictly increase across runs: {all_xs:?}");
+        }
         assert_eq!(engine.font_axes(fb1_fid), Some((fb1, &[][..])));
         assert_eq!(engine.font_axes(fb2_fid), Some((fb2, &[][..])));
 
@@ -2254,6 +2261,33 @@ mod tests {
             );
         }
         assert_eq!(engine.font_count(), 3);
+
+        // Non-variable fallback (`push_pinned(face, &[])`, inherit_axes: false) emits `axes: Some(vec![])`
+        // rather than inheriting primary's `wght=700.0`.
+        let fb_nonvar = engine
+            .backend_mut()
+            .add_face(900.0, -200.0, 0.0, &[('d', 30, 500)]);
+        let mut nonvar_chain = FontFallbackChain::new();
+        nonvar_chain.push_pinned(fb_nonvar, &[]).unwrap();
+        engine.set_fallback_chain(nonvar_chain);
+        let nonvar_laid = engine.text(
+            &TextRequest {
+                node: &node,
+                text: "a d",
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                geometry: false,
+                axes: &[FontAxis { tag: FontTag::WGHT, value: 700.0 }],
+                features: &[],
+            },
+            500.0,
+        );
+        assert_eq!(nonvar_laid.lines[0].runs.len(), 2);
+        match &nonvar_laid.lines[0].runs[1] {
+            Run::Glyphs { axes, .. } => assert_eq!(*axes, Some(Vec::new())),
+        }
+        assert_eq!(engine.font_count(), 4);
     }
 
     #[test]

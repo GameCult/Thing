@@ -70,6 +70,7 @@ extern "C" {
 /* Compile / atlas error kinds packed into ThingCompileError.kind. */
 #define THING_COMPILE_ERR_NONE 0u
 #define THING_COMPILE_ERR_INVALID_IR 1u
+/* Reserved/unused in ABI v3 (stroked paths now lower via expand_stroke; numbering preserved). */
 #define THING_COMPILE_ERR_UNSUPPORTED_STROKED 2u
 /* Reserved/unused in ABI v3 (Cells text mode removed; numbering preserved). */
 #define THING_COMPILE_ERR_UNSUPPORTED_CELLS 3u

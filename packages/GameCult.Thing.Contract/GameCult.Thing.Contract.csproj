@@ -8,8 +8,8 @@
     <Version>0.1.0</Version>
     <Authors>GameCult</Authors>
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/GameCult/Eve</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/GameCult/Eve</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/GameCult/Thing</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/GameCult/Thing</RepositoryUrl>
     <BaseOutputPath>obj\bin\</BaseOutputPath>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
