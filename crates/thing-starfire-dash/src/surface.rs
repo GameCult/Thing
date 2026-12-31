@@ -1,148 +1,110 @@
-//! Declarative Starfire Thing 2.1 frosted-glass bento widget cards (`surface.v2`).
+//! Declarative Starfire Thing 3 frosted-glass bento widget cards (`gamecult.thing3.surface.v1`).
 //!
 //! Matches Ansuz's obsidian-indigo frosted-glass card aesthetic (translucent gradient alpha
 //! `184..204` for `BackdropCompositor` acrylic blur, specular border, 2px top accent bar,
-//! OpenType `wght`/`tnum` typography, `ButtonNode.active` toggles, and `PathOp::Arc` gauges).
+//! OpenType `wght`/`tnum` typography, `ButtonNode.active` toggles, native `:hover`/`:active`
+//! + `CursorIcon::Pointer` + `tooltip` ergonomics, and reactive `PathOp::Arc` gauges).
+//!
+//! Every card `SurfaceDocument` is built ONCE and NEVER rebuilt on telemetry ticks:
+//! - Radial gauge sweep angles bind `PathArc.end_rad: ValFiniteF64::Bind` with `cache_key: None`.
+//! - Gauge 3-tier threshold colors & badge colors bind `ColorVal::Bind` (`#RRGGBB` / `#RRGGBBAA`).
+//! - Conditional arcs, optional row metadata, and empty-state footers bind `NodeCommon.visible: ValBool::Bind`.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::FRAC_PI_2;
 
 use thing_contract::authoring::{
-    ButtonOptions, FieldRef, IntoTextSource, ProviderSurface, Reply, StateHandle, TextToken,
-    TreeScope, Ui, border_fill, border_solid, drop_shadow, edges, edges_xy, font_axis,
-    font_feature, linear_gradient, pct, px, rgba, size2, solid_fill,
+    BoxBuilder, FieldRef, IntoColorVal, IntoFillPaint, IntoValString, ProviderSurface, StateRef,
+    Ui, button, col, hex, item, path, pct, px, repeat, rgba, row, text,
 };
 use thing_contract::{
-    BoxStyle, ColorRef, ContentAlign, CornerRadii, Count, FontAxis, FontFeature, ItemAlign,
-    Overflow, Paint, PathArc, PathCircle, PathOp, Position, ProviderId, Segment, Version,
+    ColorRef, ColorVal, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA, FillPaint, FiniteF64,
+    Gradient, GradientKind, GradientStop, ItemAlign, LinearGradient, Overflow, Position, Version,
 };
 
 use crate::PROVIDER_ID;
 use crate::model::{
-    AgentFilterMode, AgentRow, AgentsWidget, HostWidget, JobRow, JobsWidget, KEY_AGENTS, KEY_HOST,
-    KEY_JOBS, StarfireSnapshot, WidgetId,
+    AgentRow, AgentsWidget, HostWidget, JobRow, JobsWidget, KEY_AGENTS, KEY_HOST, KEY_JOBS,
+    WidgetId,
 };
 
-// Distinct static vector cache keys for Starfire radial gauges.
+pub const CMD_FILTER_ACTIVE: &str = "filter_active";
+pub const CMD_FILTER_ALL: &str = "filter_all";
+pub const CMD_TOGGLE_HIDE_DONE: &str = "toggle_hide_done";
+
+// Deterministic static vector cache key for the constant gauge background track ONLY.
+// Reactive `PathArc` nodes MUST keep `cache_key: None` (Thing 3 Invariant 4).
 const CACHE_GAUGE_TRACK: i64 = 0x5354_4152_4600_0100_u64 as i64;
-const CACHE_GAUGE_ARC_BASE: i64 = 0x5354_4152_4600_0200_u64 as i64;
 
-/// Vector-driven surface subset whose change triggers a `Host` `SurfaceDocument` version bump.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostVectorState {
-    pub ram_pct: u8,
-    pub second_pct: u8,
-    pub second_label: &'static str,
+fn fin(v: f64) -> FiniteF64 {
+    FiniteF64::try_new(v).expect("expected finite f64")
 }
 
-impl HostVectorState {
-    pub fn from_snapshot(snap: &StarfireSnapshot) -> Self {
-        Self {
-            ram_pct: snap.host_ram_pct,
-            second_pct: snap.host_second_pct,
-            second_label: snap.host_second_label,
+pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurface {
+    let mut builder = Ui::surface(
+        PROVIDER_ID,
+        widget_id.key(),
+        version,
+        widget_id.manifest_title(),
+    );
+
+    match widget_id {
+        WidgetId::Agents => {
+            builder = builder
+                .command(CMD_FILTER_ACTIVE, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+                .command(CMD_FILTER_ALL, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+                .root(build_agents_card());
+        }
+        WidgetId::Jobs => {
+            builder = builder
+                .command(CMD_TOGGLE_HIDE_DONE, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+                .root(build_jobs_card());
+        }
+        WidgetId::Host => {
+            builder = builder.root(build_host_card());
         }
     }
-}
 
-/// Shared mutable authoring context passed into `ProviderSurface::handle_invocation`.
-#[derive(Clone, Debug, Default)]
-pub struct StarfireCtx {
-    pub agent_filter: AgentFilterMode,
-    pub hide_done: bool,
-    pub agents_changed: bool,
-    pub jobs_changed: bool,
-}
-
-impl StarfireCtx {
-    pub fn clear_flags(&mut self) {
-        self.agents_changed = false;
-        self.jobs_changed = false;
-    }
-}
-
-pub fn build_card_surface(
-    widget_id: WidgetId,
-    version: Version,
-    host_vec: &HostVectorState,
-) -> ProviderSurface<StarfireCtx> {
-    let provider_id = ProviderId::new(PROVIDER_ID);
-    let label = Segment::new(widget_id.key()).expect("valid widget surface segment");
-
-    ProviderSurface::build(provider_id, label, version, widget_id.manifest_title(), |ui| {
-        match widget_id {
-            WidgetId::Agents => build_agents_card(ui),
-            WidgetId::Jobs => build_jobs_card(ui),
-            WidgetId::Host => build_host_card(ui, host_vec),
-        }
-    })
+    builder.into_provider_surface()
 }
 
 // ---------------------------------------------------------------------------
 // Obsidian / Ice-Cyan / Indigo Glass Palette
 // ---------------------------------------------------------------------------
 
-fn card_glass_paint() -> Paint {
-    Paint {
-        background: Some(linear_gradient(
-            0.0,
-            0.0,
-            0.0,
-            600.0,
-            vec![
-                (0.0, rgba(14, 20, 38, 186)),
-                (1.0, rgba(8, 11, 22, 204)),
-            ],
-        )),
-        border: Some(border_fill(
-            linear_gradient(
-                0.0,
-                0.0,
-                640.0,
-                480.0,
-                vec![
-                    (0.0, rgba(125, 211, 252, 130)),
-                    (0.5, rgba(59, 130, 246, 75)),
-                    (1.0, rgba(99, 102, 241, 48)),
-                ],
-            ),
-            1.0,
-        )),
-        radii: CornerRadii::uniform(14.0),
-        shadow: Some(drop_shadow(0.0, 8.0, 18.0, rgba(0, 0, 0, 145))),
-    }
+fn linear_gradient(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    stops: Vec<(f64, ColorVal)>,
+) -> FillPaint {
+    FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(x0),
+            start_y: fin(y0),
+            end_x: fin(x1),
+            end_y: fin(y1),
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| GradientStop {
+                offset: fin(offset),
+                color,
+            })
+            .collect(),
+    })
 }
 
-fn kpi_well_paint() -> Paint {
-    Paint {
-        background: Some(solid_fill(rgba(6, 9, 19, 185))),
-        border: Some(border_solid(rgba(82, 108, 168, 80), 1.0)),
-        radii: CornerRadii::uniform(8.0),
-        shadow: None,
-    }
+fn style_kpi_well(b: BoxBuilder) -> BoxBuilder {
+    b.bg(rgba(6, 9, 19, 185))
+        .border(1.0, rgba(82, 108, 168, 80))
+        .radius(8.0)
 }
 
-fn row_well_paint() -> Paint {
-    Paint {
-        background: Some(solid_fill(rgba(12, 17, 34, 150))),
-        border: Some(border_solid(rgba(74, 98, 158, 52), 1.0)),
-        radii: CornerRadii::uniform(6.0),
-        shadow: None,
-    }
-}
-
-fn accent_bar_paint(c0: ColorRef, c1: ColorRef) -> Paint {
-    Paint {
-        background: Some(linear_gradient(
-            0.0,
-            0.0,
-            640.0,
-            0.0,
-            vec![(0.0, c0.clone()), (0.5, c1), (1.0, c0)],
-        )),
-        border: None,
-        radii: CornerRadii::ZERO,
-        shadow: None,
-    }
+fn style_row_well(b: BoxBuilder) -> BoxBuilder {
+    b.bg(rgba(12, 17, 34, 150))
+        .border(1.0, rgba(74, 98, 158, 52))
+        .radius(6.0)
 }
 
 fn widget_accent_colors(widget_id: WidgetId) -> (ColorRef, ColorRef) {
@@ -153,709 +115,555 @@ fn widget_accent_colors(widget_id: WidgetId) -> (ColorRef, ColorRef) {
     }
 }
 
-fn indigo() -> ColorRef {
-    rgba(79, 70, 229, 215)
-}
-
-fn emerald() -> ColorRef {
-    rgba(16, 185, 129, 225)
-}
-
-fn slate() -> ColorRef {
-    rgba(42, 54, 92, 220)
-}
-
-fn one_line() -> Option<Count> {
-    Count::new(1).ok()
-}
-
-fn wght_axis(weight: f64) -> Vec<FontAxis> {
-    vec![font_axis("wght", weight)]
-}
-
-fn tnum_features() -> Vec<FontFeature> {
-    vec![font_feature("tnum", 1)]
-}
-
-fn wght_tnum(weight: f64) -> (Vec<FontAxis>, Vec<FontFeature>) {
-    (wght_axis(weight), tnum_features())
-}
-
 fn build_glass_card(
-    ui: &mut Ui<'_, StarfireCtx>,
     widget_id: WidgetId,
-    header_badge: impl FnOnce(&mut Ui<'_, StarfireCtx>),
-    header_actions: impl FnOnce(&mut Ui<'_, StarfireCtx>),
-    body: impl FnOnce(&mut Ui<'_, StarfireCtx>),
-) {
+    header_badge: BoxBuilder,
+    header_actions: Vec<thing_contract::Node>,
+    body: Vec<thing_contract::Node>,
+) -> BoxBuilder {
     let accent = widget_accent_colors(widget_id);
     let title = widget_id.card_title();
     let (title_token, weight) = if widget_id == WidgetId::Host || title.len() > 16 {
-        (TextToken::Body, 700.0)
+        ("body", 700.0)
     } else {
-        (TextToken::Title, 650.0)
+        ("title", 650.0)
     };
 
-    ui.column_styled(
-        BoxStyle {
-            size: size2(pct(100.0), pct(100.0)),
-            padding: edges(px(0.0)),
-            gap: size2(px(0.0), px(0.0)),
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        card_glass_paint(),
-        |ui| {
-            ui.column_styled(
-                BoxStyle {
-                    size: size2(pct(100.0), px(2.0)),
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                accent_bar_paint(accent.0, accent.1),
-                |_| {},
-            );
-
-            ui.column_styled(
-                BoxStyle {
-                    padding: edges_xy(px(10.0), px(8.0)),
-                    gap: size2(px(0.0), px(5.0)),
-                    grow: 1.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    ui.row_styled(
-                        BoxStyle {
-                            gap: size2(px(6.0), px(0.0)),
-                            align_items: ItemAlign::Center,
-                            justify_content: ContentAlign::SpaceBetween,
-                            shrink: 0.0,
-                            overflow: Overflow::Clip,
-                            ..BoxStyle::default()
-                        },
-                        Paint::default(),
-                        |ui| {
-                            ui.row_styled(
-                                BoxStyle {
-                                    gap: size2(px(6.0), px(0.0)),
-                                    align_items: ItemAlign::Center,
-                                    grow: 1.0,
-                                    basis: px(0.0),
-                                    shrink: 1.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                Paint::default(),
-                                |ui| {
-                                    single_line_rich(
-                                        ui,
-                                        title,
-                                        title_token,
-                                        wght_axis(weight),
-                                        Vec::new(),
-                                    );
-                                    header_badge(ui);
-                                },
-                            );
-
-                            ui.row_styled(
-                                BoxStyle {
-                                    gap: size2(px(4.0), px(0.0)),
-                                    align_items: ItemAlign::Center,
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                Paint::default(),
-                                header_actions,
-                            );
-                        },
-                    );
-
-                    ui.column_styled(
-                        BoxStyle {
-                            overflow: Overflow::Clip,
-                            grow: 1.0,
-                            gap: size2(px(0.0), px(5.0)),
-                            ..BoxStyle::default()
-                        },
-                        Paint::default(),
-                        body,
-                    );
-                },
-            );
-        },
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 1. Antigravity Agents (2×2)
-// ---------------------------------------------------------------------------
-
-fn build_agents_card(ui: &mut Ui<'_, StarfireCtx>) {
-    let state = StateHandle::<AgentsWidget>::new(KEY_AGENTS);
-
-    build_glass_card(
-        ui,
-        WidgetId::Agents,
-        |ui| {
-            tight_badge(ui, state.field(AgentsWidget::STATUS), indigo());
-        },
-        |ui| {
-            ui.button_with(
-                ButtonOptions::new("Active")
-                    .active(state.field(AgentsWidget::FILTER_ACTIVE)),
-                (),
-                |ctx, ()| {
-                    if ctx.agent_filter != AgentFilterMode::Active {
-                        ctx.agent_filter = AgentFilterMode::Active;
-                        ctx.agents_changed = true;
-                    }
-                    Reply::ok()
-                },
-            );
-            ui.button_with(
-                ButtonOptions::new("All")
-                    .active(state.field(AgentsWidget::FILTER_ALL)),
-                (),
-                |ctx, ()| {
-                    if ctx.agent_filter != AgentFilterMode::All {
-                        ctx.agent_filter = AgentFilterMode::All;
-                        ctx.agents_changed = true;
-                    }
-                    Reply::ok()
-                },
-            );
-        },
-        |ui| {
-            ui.row_styled(
-                BoxStyle {
-                    gap: size2(px(6.0), px(0.0)),
-                    align_items: ItemAlign::Stretch,
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    kpi_tile_hero(ui, "RUNNING", state.field(AgentsWidget::RUNNING_KPI));
-                    kpi_tile_hero(ui, "ACTIVE", state.field(AgentsWidget::ACTIVE_KPI));
-                    kpi_tile_hero(ui, "SUBAGENTS", state.field(AgentsWidget::SUBAGENTS_KPI));
-                    kpi_tile_hero(ui, "TASKS", state.field(AgentsWidget::TASKS_KPI));
-                },
-            );
-
-            ui.column_styled(
-                BoxStyle {
-                    gap: size2(px(0.0), px(4.0)),
-                    grow: 1.0,
-                    basis: px(0.0),
-                    shrink: 1.0,
-                    overflow: Overflow::Scroll,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    ui.repeat(
-                        state.collection(AgentsWidget::ROWS),
-                        AgentRow::KEY,
-                        |ui, item| {
-                            ui.row_styled(
-                                BoxStyle {
-                                    gap: size2(px(6.0), px(0.0)),
-                                    padding: edges_xy(px(6.0), px(3.0)),
-                                    align_items: ItemAlign::Center,
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                row_well_paint(),
-                                |ui| {
-                                    tight_badge(ui, item.field(AgentRow::BADGE), slate());
-                                    flex_line_rich(
-                                        ui,
-                                        item.field(AgentRow::TITLE),
-                                        TextToken::Text,
-                                        wght_axis(550.0),
-                                        Vec::new(),
-                                    );
-                                    single_line_rich(
-                                        ui,
-                                        item.field(AgentRow::META),
-                                        TextToken::Placeholder,
-                                        wght_axis(500.0),
-                                        tnum_features(),
-                                    );
-                                    single_line_rich(
-                                        ui,
-                                        item.field(AgentRow::AGE),
-                                        TextToken::Placeholder,
-                                        wght_axis(600.0),
-                                        tnum_features(),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                },
-            );
-
-            single_line_rich(
-                ui,
-                state.field(AgentsWidget::SUMMARY),
-                TextToken::Placeholder,
-                wght_axis(500.0),
-                tnum_features(),
-            );
-        },
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 2. Background Jobs (2×1)
-// ---------------------------------------------------------------------------
-
-fn build_jobs_card(ui: &mut Ui<'_, StarfireCtx>) {
-    let state = StateHandle::<JobsWidget>::new(KEY_JOBS);
-
-    build_glass_card(
-        ui,
-        WidgetId::Jobs,
-        |ui| {
-            tight_badge(ui, state.field(JobsWidget::COUNT_BADGE), slate());
-        },
-        |ui| {
-            ui.button_with(
-                ButtonOptions::new("Hide Done")
-                    .active(state.field(JobsWidget::HIDE_DONE)),
-                (),
-                |ctx, ()| {
-                    ctx.hide_done = !ctx.hide_done;
-                    ctx.jobs_changed = true;
-                    Reply::ok()
-                },
-            );
-        },
-        |ui| {
-            ui.column_styled(
-                BoxStyle {
-                    gap: size2(px(0.0), px(3.0)),
-                    grow: 1.0,
-                    basis: px(0.0),
-                    shrink: 1.0,
-                    overflow: Overflow::Scroll,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    ui.repeat(
-                        state.collection(JobsWidget::ROWS),
-                        JobRow::KEY,
-                        |ui, item| {
-                            ui.row_styled(
-                                BoxStyle {
-                                    gap: size2(px(6.0), px(0.0)),
-                                    padding: edges_xy(px(6.0), px(2.0)),
-                                    align_items: ItemAlign::Center,
-                                    shrink: 0.0,
-                                    overflow: Overflow::Clip,
-                                    ..BoxStyle::default()
-                                },
-                                row_well_paint(),
-                                |ui| {
-                                    tight_badge(ui, item.field(JobRow::BADGE), slate());
-                                    flex_line_rich(
-                                        ui,
-                                        item.field(JobRow::LABEL),
-                                        TextToken::Text,
-                                        wght_axis(550.0),
-                                        Vec::new(),
-                                    );
-                                    single_line_rich(
-                                        ui,
-                                        item.field(JobRow::DETAIL),
-                                        TextToken::Placeholder,
-                                        wght_axis(500.0),
-                                        tnum_features(),
-                                    );
-                                    single_line_rich(
-                                        ui,
-                                        item.field(JobRow::AGE),
-                                        TextToken::Placeholder,
-                                        wght_axis(600.0),
-                                        tnum_features(),
-                                    );
-                                },
-                            );
-                        },
-                    );
-                },
-            );
-
-            single_line_rich(
-                ui,
-                state.field(JobsWidget::SUMMARY),
-                TextToken::Placeholder,
-                wght_axis(500.0),
-                tnum_features(),
-            );
-        },
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 3. Starfire Host (1×1)
-// ---------------------------------------------------------------------------
-
-fn build_host_card(ui: &mut Ui<'_, StarfireCtx>, host_vec: &HostVectorState) {
-    let state = StateHandle::<HostWidget>::new(KEY_HOST);
-
-    let second_colors = if host_vec.second_pct >= 90 {
-        (
-            (rgba(251, 113, 133, 255), rgba(225, 29, 72, 255)),
-            rgba(251, 113, 133, 140),
+    col()
+        .id(format!("card-{}", widget_id.key()))
+        .size(pct(100.0), pct(100.0))
+        .padding(0.0)
+        .gap(0.0)
+        .overflow(Overflow::Clip)
+        .bg(linear_gradient(
+            0.0,
+            0.0,
+            0.0,
+            600.0,
+            vec![
+                (0.0, rgba(14, 20, 38, 186).into_color_val()),
+                (1.0, rgba(8, 11, 22, 204).into_color_val()),
+            ],
+        ))
+        .border(
+            1.0,
+            linear_gradient(
+                0.0,
+                0.0,
+                640.0,
+                480.0,
+                vec![
+                    (0.0, rgba(125, 211, 252, 130).into_color_val()),
+                    (0.5, rgba(59, 130, 246, 75).into_color_val()),
+                    (1.0, rgba(99, 102, 241, 48).into_color_val()),
+                ],
+            ),
         )
-    } else if host_vec.second_pct >= 75 {
-        (
-            (rgba(251, 191, 36, 255), rgba(245, 158, 11, 255)),
-            rgba(251, 191, 36, 140),
+        .radius(14.0)
+        .shadow(0.0, 8.0, 18.0, rgba(0, 0, 0, 145))
+        .child(
+            col()
+                .size(pct(100.0), px(2.0))
+                .shrink(0.0)
+                .overflow(Overflow::Clip)
+                .bg(linear_gradient(
+                    0.0,
+                    0.0,
+                    640.0,
+                    0.0,
+                    vec![
+                        (0.0, accent.0.clone().into_color_val()),
+                        (0.5, accent.1.into_color_val()),
+                        (1.0, accent.0.into_color_val()),
+                    ],
+                )),
         )
-    } else {
-        (
-            (rgba(52, 211, 153, 255), rgba(16, 185, 129, 255)),
-            rgba(52, 211, 153, 140),
+        .child(
+            col()
+                .padding((px(8.0), px(10.0)))
+                .gap_xy(px(0.0), px(5.0))
+                .grow(1.0)
+                .overflow(Overflow::Clip)
+                .child(
+                    row()
+                        .gap_xy(px(6.0), px(0.0))
+                        .align_items(ItemAlign::Center)
+                        .justify_content(ContentAlign::SpaceBetween)
+                        .shrink(0.0)
+                        .overflow(Overflow::Clip)
+                        .child(
+                            row()
+                                .gap_xy(px(6.0), px(0.0))
+                                .align_items(ItemAlign::Center)
+                                .grow(1.0)
+                                .basis(px(0.0))
+                                .shrink(1.0)
+                                .overflow(Overflow::Clip)
+                                .child(single_line_rich(title, title_token, weight, false))
+                                .child(header_badge),
+                        )
+                        .child(
+                            row()
+                                .gap_xy(px(4.0), px(0.0))
+                                .align_items(ItemAlign::Center)
+                                .shrink(0.0)
+                                .overflow(Overflow::Clip)
+                                .children(header_actions),
+                        ),
+                )
+                .child(
+                    col()
+                        .overflow(Overflow::Clip)
+                        .grow(1.0)
+                        .gap_xy(px(0.0), px(5.0))
+                        .children(body),
+                ),
         )
-    };
-
-    build_glass_card(
-        ui,
-        WidgetId::Host,
-        |ui| {
-            tight_badge(ui, state.field(HostWidget::STATUS), emerald());
-        },
-        |_| {},
-        |ui| {
-            ui.row_styled(
-                BoxStyle {
-                    gap: size2(px(6.0), px(0.0)),
-                    align_items: ItemAlign::Stretch,
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    radial_arc_gauge(
-                        ui,
-                        "RAM",
-                        HostWidget::RAM_PCT_TEXT,
-                        HostWidget::RAM_DETAIL,
-                        host_vec.ram_pct,
-                        (rgba(56, 189, 248, 255), rgba(59, 130, 246, 255)),
-                        rgba(56, 189, 248, 140),
-                    );
-                    radial_arc_gauge(
-                        ui,
-                        host_vec.second_label,
-                        HostWidget::SECOND_PCT_TEXT,
-                        HostWidget::SECOND_DETAIL,
-                        host_vec.second_pct,
-                        second_colors.0,
-                        second_colors.1,
-                    );
-                },
-            );
-
-            ui.column_styled(
-                BoxStyle {
-                    gap: size2(px(0.0), px(3.0)),
-                    grow: 1.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    compact_info_row(ui, "Sys", state.field(HostWidget::CPU_DISK_LINE));
-                    compact_info_row(ui, "GPU", state.field(HostWidget::GPU_LINE));
-                    compact_info_row(ui, "Top", state.field(HostWidget::TOP_PROC_LINE));
-                },
-            );
-        },
-    );
 }
 
-fn compact_info_row(
-    ui: &mut Ui<'_, StarfireCtx>,
+fn filter_button(
+    id: &'static str,
+    cmd: &'static str,
     label: &'static str,
-    value: impl IntoTextSource,
-) {
-    ui.row_styled(
-        BoxStyle {
-            gap: size2(px(5.0), px(0.0)),
-            padding: edges_xy(px(6.0), px(2.0)),
-            align_items: ItemAlign::Center,
-            shrink: 0.0,
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        row_well_paint(),
-        |ui| {
-            single_line_rich(
-                ui,
-                label,
-                TextToken::Placeholder,
-                wght_axis(600.0),
-                Vec::new(),
-            );
-            flex_line_rich(
-                ui,
-                value,
-                TextToken::Text,
-                wght_axis(550.0),
-                tnum_features(),
-            );
-        },
+    tooltip: &'static str,
+    active: FieldRef<AgentsWidget, bool>,
+    state: &StateRef<AgentsWidget>,
+) -> thing_contract::Node {
+    button(
+        cmd,
+        text(label)
+            .id(format!("{id}-lbl"))
+            .style_token("thing.text")
+            .wrap(false)
+            .max_lines(1)
+            .axis("wght", 600.0),
+    )
+    .id(id)
+    .active_flag(state.field(active))
+    .cursor(CursorIcon::Pointer)
+    .tooltip(tooltip)
+    .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#6366f1")))
+    .active(|s| s.bg(hex("#3b4a7a")))
+    .build()
+}
+
+// ---------------------------------------------------------------------------
+// 1. Antigravity Agents (2x2)
+// ---------------------------------------------------------------------------
+
+fn build_agents_card() -> BoxBuilder {
+    let state = StateRef::<AgentsWidget>::new(KEY_AGENTS);
+
+    let kpi_row = row()
+        .gap_xy(px(6.0), px(0.0))
+        .align_items(ItemAlign::Stretch)
+        .shrink(0.0)
+        .overflow(Overflow::Clip)
+        .child(kpi_tile_hero("RUNNING", state.field(AgentsWidget::RUNNING_KPI)))
+        .child(kpi_tile_hero("ACTIVE", state.field(AgentsWidget::ACTIVE_KPI)))
+        .child(kpi_tile_hero("SUBAGENTS", state.field(AgentsWidget::SUBAGENTS_KPI)))
+        .child(kpi_tile_hero("TASKS", state.field(AgentsWidget::TASKS_KPI)));
+
+    let list_scroll = col()
+        .gap_xy(px(0.0), px(4.0))
+        .grow(1.0)
+        .basis(px(0.0))
+        .shrink(1.0)
+        .overflow(Overflow::Scroll)
+        .child(repeat(
+            state.field(AgentsWidget::ROWS),
+            AgentRow::KEY,
+            style_row_well(
+                row()
+                    .gap_xy(px(6.0), px(0.0))
+                    .padding((px(3.0), px(6.0)))
+                    .align_items(ItemAlign::Center)
+                    .shrink(0.0)
+                    .overflow(Overflow::Clip),
+            )
+            .child(tight_badge(
+                item(AgentRow::BADGE),
+                item(AgentRow::BADGE_COLOR),
+            ))
+            .child(flex_line_rich(
+                item(AgentRow::TITLE),
+                "thing.text",
+                550.0,
+                false,
+            ))
+            .child(
+                single_line_rich(
+                    item(AgentRow::META),
+                    "thing.text.placeholder",
+                    500.0,
+                    true,
+                )
+                .visible(item(AgentRow::HAS_META)),
+            )
+            .child(single_line_rich(
+                item(AgentRow::AGE),
+                "thing.text.placeholder",
+                600.0,
+                true,
+            )),
+        ));
+
+    let summary_row = single_line_rich(
+        state.field(AgentsWidget::SUMMARY),
+        "thing.text.placeholder",
+        500.0,
+        true,
     );
+
+    build_glass_card(
+        WidgetId::Agents,
+        tight_badge(
+            state.field(AgentsWidget::STATUS),
+            state.field(AgentsWidget::STATUS_COLOR),
+        ),
+        vec![
+            filter_button(
+                "agents-active-btn",
+                CMD_FILTER_ACTIVE,
+                "Active",
+                "Show active Antigravity conversations",
+                AgentsWidget::FILTER_ACTIVE,
+                &state,
+            ),
+            filter_button(
+                "agents-all-btn",
+                CMD_FILTER_ALL,
+                "All",
+                "Show all recorded Antigravity conversations",
+                AgentsWidget::FILTER_ALL,
+                &state,
+            ),
+        ],
+        vec![kpi_row.into(), list_scroll.into(), summary_row.into()],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 2. Background Jobs (2x1)
+// ---------------------------------------------------------------------------
+
+fn build_jobs_card() -> BoxBuilder {
+    let state = StateRef::<JobsWidget>::new(KEY_JOBS);
+
+    let hide_done_btn = button(
+        CMD_TOGGLE_HIDE_DONE,
+        text("Hide Done")
+            .id("jobs-hide-done-lbl")
+            .style_token("thing.text")
+            .wrap(false)
+            .max_lines(1)
+            .axis("wght", 600.0),
+    )
+    .id("jobs-hide-done-btn")
+    .active_flag(state.field(JobsWidget::HIDE_DONE))
+    .cursor(CursorIcon::Pointer)
+    .tooltip("Hide or show completed background jobs")
+    .hover(|s| s.bg(hex("#283458")).border(1.0, hex("#38bdf8")))
+    .active(|s| s.bg(hex("#3b4a7a")))
+    .build();
+
+    let list_scroll = col()
+        .gap_xy(px(0.0), px(3.0))
+        .grow(1.0)
+        .basis(px(0.0))
+        .shrink(1.0)
+        .overflow(Overflow::Scroll)
+        .child(repeat(
+            state.field(JobsWidget::ROWS),
+            JobRow::KEY,
+            style_row_well(
+                row()
+                    .gap_xy(px(6.0), px(0.0))
+                    .padding((px(2.0), px(6.0)))
+                    .align_items(ItemAlign::Center)
+                    .shrink(0.0)
+                    .overflow(Overflow::Clip),
+            )
+            .child(tight_badge(
+                item(JobRow::BADGE),
+                item(JobRow::BADGE_COLOR),
+            ))
+            .child(flex_line_rich(
+                item(JobRow::LABEL),
+                "thing.text",
+                550.0,
+                false,
+            ))
+            .child(
+                single_line_rich(
+                    item(JobRow::DETAIL),
+                    "thing.text.placeholder",
+                    500.0,
+                    true,
+                )
+                .visible(item(JobRow::HAS_DETAIL)),
+            )
+            .child(single_line_rich(
+                item(JobRow::AGE),
+                "thing.text.placeholder",
+                600.0,
+                true,
+            )),
+        ));
+
+    let summary_row = single_line_rich(
+        state.field(JobsWidget::SUMMARY),
+        "thing.text.placeholder",
+        500.0,
+        true,
+    )
+    .visible(state.field(JobsWidget::SHOW_SUMMARY));
+
+    build_glass_card(
+        WidgetId::Jobs,
+        tight_badge(
+            state.field(JobsWidget::COUNT_BADGE),
+            state.field(JobsWidget::COUNT_BADGE_COLOR),
+        ),
+        vec![hide_done_btn],
+        vec![list_scroll.into(), summary_row.into()],
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 3. Starfire Host (1x1)
+// ---------------------------------------------------------------------------
+
+fn build_host_card() -> BoxBuilder {
+    let state = StateRef::<HostWidget>::new(KEY_HOST);
+
+    let gauges_row = row()
+        .gap_xy(px(6.0), px(0.0))
+        .align_items(ItemAlign::Stretch)
+        .shrink(0.0)
+        .overflow(Overflow::Clip)
+        .child(radial_arc_gauge(
+            "host-ram",
+            "RAM",
+            HostWidget::RAM_PCT_TEXT,
+            HostWidget::RAM_DETAIL,
+            HostWidget::RAM_ARC_VISIBLE,
+            HostWidget::RAM_ARC_END_RAD,
+            HostWidget::RAM_COLOR_START,
+            HostWidget::RAM_COLOR_END,
+            HostWidget::RAM_GLOW_COLOR,
+        ))
+        .child(radial_arc_gauge(
+            "host-second",
+            state.field(HostWidget::SECOND_LABEL),
+            HostWidget::SECOND_PCT_TEXT,
+            HostWidget::SECOND_DETAIL,
+            HostWidget::SECOND_ARC_VISIBLE,
+            HostWidget::SECOND_ARC_END_RAD,
+            HostWidget::SECOND_COLOR_START,
+            HostWidget::SECOND_COLOR_END,
+            HostWidget::SECOND_GLOW_COLOR,
+        ));
+
+    let info_rows = col()
+        .gap_xy(px(0.0), px(3.0))
+        .grow(1.0)
+        .overflow(Overflow::Clip)
+        .child(compact_info_row("Sys", state.field(HostWidget::CPU_DISK_LINE)))
+        .child(compact_info_row("GPU", state.field(HostWidget::GPU_LINE)))
+        .child(compact_info_row("Top", state.field(HostWidget::TOP_PROC_LINE)));
+
+    build_glass_card(
+        WidgetId::Host,
+        tight_badge(
+            state.field(HostWidget::STATUS),
+            state.field(HostWidget::STATUS_COLOR),
+        ),
+        Vec::new(),
+        vec![gauges_row.into(), info_rows.into()],
+    )
+}
+
+fn compact_info_row(label: &'static str, value: impl IntoValString) -> BoxBuilder {
+    style_row_well(
+        row()
+            .gap_xy(px(5.0), px(0.0))
+            .padding((px(2.0), px(6.0)))
+            .align_items(ItemAlign::Center)
+            .shrink(0.0)
+            .overflow(Overflow::Clip),
+    )
+    .child(single_line_rich(label, "thing.text.placeholder", 600.0, false))
+    .child(flex_line_rich(value, "thing.text", 550.0, true))
 }
 
 // ---------------------------------------------------------------------------
 // Shared Primitives
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn radial_arc_gauge(
-    ui: &mut Ui<'_, StarfireCtx>,
-    label: &'static str,
+    id_prefix: &'static str,
+    label: impl IntoValString,
     pct_field: FieldRef<HostWidget, String>,
     detail_field: FieldRef<HostWidget, String>,
-    pct_val: u8,
-    grad_colors: (ColorRef, ColorRef),
-    glow_color: ColorRef,
-) {
+    arc_visible_field: FieldRef<HostWidget, bool>,
+    end_rad_field: FieldRef<HostWidget, f64>,
+    color_start_field: FieldRef<HostWidget, String>,
+    color_end_field: FieldRef<HostWidget, String>,
+    glow_color_field: FieldRef<HostWidget, String>,
+) -> BoxBuilder {
     const SIZE: f64 = 36.0;
     const CENTER: f64 = 18.0;
     const RADIUS: f64 = 13.5;
     const SW: f64 = 4.5;
 
-    let pct_clamped = pct_val.min(100);
-    let track_ops = vec![PathOp::Circle(PathCircle {
-        cx: CENTER,
-        cy: CENTER,
-        r: RADIUS,
-        stroke_width: Some(SW),
-    })];
+    let state = StateRef::<HostWidget>::new(KEY_HOST);
 
-    ui.row_styled(
-        BoxStyle {
-            grow: 1.0,
-            basis: px(0.0),
-            shrink: 1.0,
-            padding: edges_xy(px(5.0), px(4.0)),
-            gap: size2(px(4.0), px(0.0)),
-            align_items: ItemAlign::Center,
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        kpi_well_paint(),
-        |ui| {
-            ui.column_styled(
-                BoxStyle {
-                    size: size2(px(SIZE), px(SIZE)),
-                    shrink: 0.0,
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    ui.column_styled(
-                        BoxStyle {
-                            position: Position::Absolute,
-                            inset: edges(px(0.0)),
-                            size: size2(px(SIZE), px(SIZE)),
-                            ..BoxStyle::default()
-                        },
-                        Paint::default(),
-                        |ui| {
-                            ui.path(
+    style_kpi_well(
+        row()
+            .grow(1.0)
+            .basis(px(0.0))
+            .shrink(1.0)
+            .padding((px(4.0), px(5.0)))
+            .gap_xy(px(4.0), px(0.0))
+            .align_items(ItemAlign::Center)
+            .overflow(Overflow::Clip),
+    )
+    .child(
+        col()
+            .size(px(SIZE), px(SIZE))
+            .shrink(0.0)
+            .overflow(Overflow::Clip)
+            .child(
+                col()
+                    .position(Position::Absolute)
+                    .inset(Some(px(0.0)), Some(px(0.0)), Some(px(0.0)), Some(px(0.0)))
+                    .size(px(SIZE), px(SIZE))
+                    .child(
+                        path(SIZE, SIZE)
+                            .id(format!("{id_prefix}-track"))
+                            .cache_key(CACHE_GAUGE_TRACK)
+                            .fill(rgba(30, 41, 72, 165))
+                            .circle_stroked(CENTER, CENTER, RADIUS, SW),
+                    ),
+            )
+            .child(
+                col()
+                    .position(Position::Absolute)
+                    .inset(Some(px(0.0)), Some(px(0.0)), Some(px(0.0)), Some(px(0.0)))
+                    .size(px(SIZE), px(SIZE))
+                    .child(
+                        path(SIZE, SIZE)
+                            .id(format!("{id_prefix}-arc"))
+                            .visible(state.field(arc_visible_field))
+                            .fill(linear_gradient(
+                                0.0,
+                                0.0,
                                 SIZE,
                                 SIZE,
-                                track_ops,
-                                Some(CACHE_GAUGE_TRACK),
-                                Some(solid_fill(rgba(30, 41, 72, 165))),
-                                None,
-                                None,
-                            );
-                        },
-                    );
-                    if pct_clamped > 0 {
-                        let sweep = (f64::from(pct_clamped) / 100.0) * TAU;
-                        let end_rad = -FRAC_PI_2 + sweep;
-                        let arc_ops = vec![PathOp::Arc(PathArc {
-                            cx: CENTER,
-                            cy: CENTER,
-                            radius: RADIUS,
-                            start_rad: -FRAC_PI_2,
-                            end_rad,
-                            stroke_width: SW,
-                        })];
-                        let key = CACHE_GAUGE_ARC_BASE + i64::from(pct_clamped);
-                        ui.column_styled(
-                            BoxStyle {
-                                position: Position::Absolute,
-                                inset: edges(px(0.0)),
-                                size: size2(px(SIZE), px(SIZE)),
-                                ..BoxStyle::default()
-                            },
-                            Paint::default(),
-                            |ui| {
-                                ui.path(
-                                    SIZE,
-                                    SIZE,
-                                    arc_ops,
-                                    Some(key),
-                                    Some(linear_gradient(
-                                        0.0,
-                                        0.0,
-                                        SIZE,
-                                        SIZE,
-                                        vec![(0.0, grad_colors.0), (1.0, grad_colors.1)],
-                                    )),
-                                    None,
-                                    Some(drop_shadow(0.0, 0.0, 5.0, glow_color)),
-                                );
-                            },
-                        );
-                    }
-                },
-            );
-
-            ui.column_styled(
-                BoxStyle {
-                    grow: 1.0,
-                    basis: px(0.0),
-                    shrink: 1.0,
-                    gap: size2(px(0.0), px(0.0)),
-                    overflow: Overflow::Clip,
-                    ..BoxStyle::default()
-                },
-                Paint::default(),
-                |ui| {
-                    let (axes, features) = wght_tnum(700.0);
-                    single_line_rich(ui, label, TextToken::Placeholder, wght_axis(600.0), Vec::new());
-                    single_line_rich(
-                        ui,
-                        StateHandle::<HostWidget>::new(KEY_HOST).field(pct_field),
-                        TextToken::Text,
-                        axes,
-                        features,
-                    );
-                    single_line_rich(
-                        ui,
-                        StateHandle::<HostWidget>::new(KEY_HOST).field(detail_field),
-                        TextToken::Placeholder,
-                        wght_axis(500.0),
-                        tnum_features(),
-                    );
-                },
-            );
-        },
-    );
+                                vec![
+                                    (0.0, state.field(color_start_field).into_color_val()),
+                                    (1.0, state.field(color_end_field).into_color_val()),
+                                ],
+                            ))
+                            .shadow(0.0, 0.0, 5.0, state.field(glow_color_field))
+                            .arc(
+                                CENTER,
+                                CENTER,
+                                RADIUS,
+                                -FRAC_PI_2,
+                                state.field(end_rad_field),
+                                SW,
+                            ),
+                    ),
+            ),
+    )
+    .child(
+        col()
+            .grow(1.0)
+            .basis(px(0.0))
+            .shrink(1.0)
+            .gap_xy(px(0.0), px(0.0))
+            .overflow(Overflow::Clip)
+            .child(single_line_rich(label, "thing.text.placeholder", 600.0, false))
+            .child(single_line_rich(state.field(pct_field), "thing.text", 700.0, true))
+            .child(single_line_rich(
+                state.field(detail_field),
+                "thing.text.placeholder",
+                500.0,
+                true,
+            )),
+    )
 }
 
-fn kpi_tile_hero(ui: &mut Ui<'_, StarfireCtx>, label: &'static str, value: impl IntoTextSource) {
-    let (axes, features) = wght_tnum(700.0);
-    ui.column_styled(
-        BoxStyle {
-            grow: 1.0,
-            basis: px(0.0),
-            shrink: 1.0,
-            padding: edges_xy(px(8.0), px(4.0)),
-            gap: size2(px(0.0), px(1.0)),
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        kpi_well_paint(),
-        |ui| {
-            single_line_rich(ui, label, TextToken::Placeholder, wght_axis(600.0), Vec::new());
-            single_line_rich(ui, value, TextToken::Title, axes, features);
-        },
-    );
+fn kpi_tile_hero(label: &'static str, value: impl IntoValString) -> BoxBuilder {
+    style_kpi_well(
+        col()
+            .grow(1.0)
+            .basis(px(0.0))
+            .shrink(1.0)
+            .padding((px(4.0), px(8.0)))
+            .gap_xy(px(0.0), px(1.0))
+            .overflow(Overflow::Clip),
+    )
+    .child(single_line_rich(label, "thing.text.placeholder", 600.0, false))
+    .child(single_line_rich(value, "title", 700.0, true))
 }
 
-fn tight_badge<S: TreeScope>(
-    ui: &mut Ui<'_, StarfireCtx, S>,
-    text: impl IntoTextSource,
-    bg: ColorRef,
-) {
-    ui.row_styled(
-        BoxStyle {
-            padding: edges_xy(px(5.0), px(1.0)),
-            align_items: ItemAlign::Center,
-            shrink: 0.0,
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        Paint {
-            background: Some(solid_fill(bg)),
-            border: None,
-            radii: CornerRadii::uniform(4.0),
-            shadow: None,
-        },
-        |ui| {
-            ui.text_rich(
-                text,
-                TextToken::Text,
-                false,
-                one_line(),
-                false,
-                wght_axis(600.0),
-                tnum_features(),
-                None,
-            );
-        },
-    );
+fn tight_badge(content: impl IntoValString, bg: impl IntoFillPaint) -> BoxBuilder {
+    row()
+        .padding((px(1.0), px(5.0)))
+        .align_items(ItemAlign::Center)
+        .shrink(0.0)
+        .overflow(Overflow::Clip)
+        .bg(bg)
+        .radius(4.0)
+        .child({
+            text(content)
+                .style_token("thing.text")
+                .wrap(false)
+                .max_lines(1)
+                .axis("wght", 600.0)
+                .feature("tnum", 1, 0, None)
+        })
 }
 
-fn single_line_rich<S: TreeScope>(
-    ui: &mut Ui<'_, StarfireCtx, S>,
-    content: impl IntoTextSource,
-    style: TextToken,
-    axes: Vec<FontAxis>,
-    features: Vec<FontFeature>,
-) {
-    ui.column_styled(
-        BoxStyle {
-            shrink: 0.0,
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        Paint::default(),
-        |ui| {
-            ui.text_rich(content, style, false, one_line(), false, axes, features, None);
-        },
-    );
+fn single_line_rich(
+    content: impl IntoValString,
+    style_token: &'static str,
+    weight: f64,
+    tnum: bool,
+) -> BoxBuilder {
+    let mut t = text(content)
+        .style_token(style_token)
+        .wrap(false)
+        .max_lines(1)
+        .axis("wght", weight);
+    if tnum {
+        t = t.feature("tnum", 1, 0, None);
+    }
+    col().shrink(0.0).overflow(Overflow::Clip).child(t)
 }
 
-fn flex_line_rich<S: TreeScope>(
-    ui: &mut Ui<'_, StarfireCtx, S>,
-    content: impl IntoTextSource,
-    style: TextToken,
-    axes: Vec<FontAxis>,
-    features: Vec<FontFeature>,
-) {
-    ui.column_styled(
-        BoxStyle {
-            grow: 1.0,
-            basis: px(0.0),
-            shrink: 1.0,
-            overflow: Overflow::Clip,
-            ..BoxStyle::default()
-        },
-        Paint::default(),
-        |ui| {
-            ui.text_rich(content, style, false, one_line(), false, axes, features, None);
-        },
-    );
+fn flex_line_rich(
+    content: impl IntoValString,
+    style_token: &'static str,
+    weight: f64,
+    tnum: bool,
+) -> BoxBuilder {
+    let mut t = text(content)
+        .style_token(style_token)
+        .wrap(false)
+        .max_lines(1)
+        .axis("wght", weight);
+    if tnum {
+        t = t.feature("tnum", 1, 0, None);
+    }
+    col()
+        .grow(1.0)
+        .basis(px(0.0))
+        .shrink(1.0)
+        .overflow(Overflow::Clip)
+        .child(t)
 }

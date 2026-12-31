@@ -1,4 +1,8 @@
 //! Single authoritative state & frame emitter (`StarfireWidgetProvider`).
+//!
+//! All three card `SurfaceDocument`s are built ONCE at startup (`Version(1)`) and NEVER rebuilt
+//! on telemetry ticks. Telemetry updates (`apply_source`) and filter toggles emit diff-only
+//! `0x03 AdmitState` frames with ZERO `0x02 AdmitContract` surface rebuilds.
 
 use std::collections::HashMap;
 
@@ -6,17 +10,19 @@ use anyhow::{Result, bail};
 use chrono::Utc;
 use cultcache_rs::DatabaseEntry;
 use thing_contract::authoring::ProviderSurface;
-use thing_contract::widget::{WIDGET_MANIFEST_KEY, WidgetManifest, validate_widget_manifest};
 use thing_contract::wire::ws::{self, Frame};
 use thing_contract::{
-    CommandInvocation, CommandResult, Seq, SurfaceDocument, Version, wire,
+    CommandResult, Seq, SurfaceDocument, Version, WIDGET_MANIFEST_KEY, WidgetManifest,
+    validate_widget_manifest, wire,
 };
 
 use crate::model::{
     AgentFilterMode, AgentsWidget, HostWidget, JobsWidget, KEY_AGENTS, KEY_HOST, KEY_JOBS,
     StarfireSnapshot, StarfireSource, WidgetId,
 };
-use crate::surface::{HostVectorState, StarfireCtx, build_card_surface};
+use crate::surface::{
+    CMD_FILTER_ACTIVE, CMD_FILTER_ALL, CMD_TOGGLE_HIDE_DONE, build_card_surface,
+};
 use crate::{DISPLAY_NAME, PROVIDER_ID};
 
 #[derive(Clone, Debug)]
@@ -25,75 +31,31 @@ pub struct InvocationDispatch {
     pub broadcasts: Vec<Vec<u8>>,
 }
 
-struct SurfaceSlot {
-    surface: ProviderSurface<StarfireCtx>,
-    layout_version: Version,
-}
-
-impl SurfaceSlot {
-    fn new(surface: ProviderSurface<StarfireCtx>) -> Self {
-        let layout_version = surface.version();
-        Self {
-            surface,
-            layout_version,
-        }
-    }
-
-    fn dispatch(&self, ctx: &mut StarfireCtx, invocation: &CommandInvocation) -> CommandResult {
-        let current_version = self.surface.version();
-        let forwarded = if invocation.surface_version >= self.layout_version
-            && invocation.surface_version <= current_version
-        {
-            let mut cloned = invocation.clone();
-            cloned.surface_version = current_version;
-            cloned
-        } else {
-            invocation.clone()
-        };
-        ctx.clear_flags();
-        self.surface.handle_invocation(ctx, &forwarded)
-    }
-
-    fn replace_bumped(&mut self, next_surface: ProviderSurface<StarfireCtx>) {
-        let commands_shifted = !command_ids_match(self.surface.document(), next_surface.document());
-        let next_ver = next_surface.version();
-        self.surface = next_surface;
-        if commands_shifted {
-            self.layout_version = next_ver;
-        }
-    }
-}
-
 pub struct StarfireWidgetProvider {
-    ctx: StarfireCtx,
-    cards: Vec<(WidgetId, SurfaceSlot)>,
+    agent_filter: AgentFilterMode,
+    hide_done: bool,
+    cards: Vec<(WidgetId, ProviderSurface)>,
     manifest: WidgetManifest,
     source: StarfireSource,
-    last_host_vec: HostVectorState,
     state_cache: HashMap<&'static str, Vec<u8>>,
 }
 
 impl StarfireWidgetProvider {
     pub fn new(initial_source: StarfireSource) -> Result<Self> {
-        let ctx = StarfireCtx::default();
-        let version = Version::new(1)?;
-        let initial_snap = initial_source.project(ctx.agent_filter, ctx.hide_done);
-        let last_host_vec = HostVectorState::from_snapshot(&initial_snap);
+        let agent_filter = AgentFilterMode::default();
+        let hide_done = false;
+        let version = Version::try_new(1)?;
+        let initial_snap = initial_source.project(agent_filter, hide_done);
 
         let mut cards = Vec::with_capacity(WidgetId::ALL.len());
         let mut manifest = WidgetManifest::new(PROVIDER_ID, DISPLAY_NAME);
 
         for widget_id in WidgetId::ALL {
-            let surface = build_card_surface(widget_id, version, &last_host_vec);
+            let surface = build_card_surface(widget_id, version);
             manifest = manifest
-                .add_card(
-                    widget_id.key(),
-                    widget_id.manifest_title(),
-                    widget_id.canonical_span(),
-                    &surface,
-                )
+                .add_card(&surface, widget_id.canonical_span())
                 .map_err(|e| anyhow::anyhow!(e))?;
-            cards.push((widget_id, SurfaceSlot::new(surface)));
+            cards.push((widget_id, surface));
         }
 
         validate_widget_manifest(PROVIDER_ID, WIDGET_MANIFEST_KEY, &manifest)
@@ -103,11 +65,11 @@ impl StarfireWidgetProvider {
         let _ = diff_snapshot_records(&mut state_cache, &initial_snap)?;
 
         Ok(Self {
-            ctx,
+            agent_filter,
+            hide_done,
             cards,
             manifest,
             source: initial_source,
-            last_host_vec,
             state_cache,
         })
     }
@@ -117,25 +79,24 @@ impl StarfireWidgetProvider {
     }
 
     pub fn agent_filter(&self) -> AgentFilterMode {
-        self.ctx.agent_filter
+        self.agent_filter
     }
 
     pub fn hide_done(&self) -> bool {
-        self.ctx.hide_done
+        self.hide_done
     }
 
-    pub fn card_surface(&self, id: WidgetId) -> &ProviderSurface<StarfireCtx> {
+    pub fn card_surface(&self, id: WidgetId) -> &ProviderSurface {
         &self
             .cards
             .iter()
             .find(|(wid, _)| *wid == id)
             .expect("all 3 WidgetId surfaces exist")
             .1
-            .surface
     }
 
     pub fn snapshot(&self) -> StarfireSnapshot {
-        self.source.project(self.ctx.agent_filter, self.ctx.hide_done)
+        self.source.project(self.agent_filter, self.hide_done)
     }
 
     /// Emits on WebSocket connect:
@@ -155,8 +116,8 @@ impl StarfireWidgetProvider {
             })?);
         }
 
-        for (_, slot) in &self.cards {
-            out.push(encode_surface_contract_frame(slot.surface.document())?);
+        for (_, surface) in &self.cards {
+            out.push(encode_surface_contract_frame(surface.document())?);
         }
 
         let snap = self.snapshot();
@@ -172,13 +133,12 @@ impl StarfireWidgetProvider {
         Ok(out)
     }
 
-    /// Applies a new telemetry sample and emits `0x02 AdmitContract` (only when `Host` vector
-    /// gauges change) plus diff-only `0x03 AdmitState` frames.
+    /// Applies a new telemetry sample and emits ONLY changed `0x03 AdmitState` frames
+    /// (zero `0x02 AdmitContract` surface rebuilds).
     pub fn apply_source(&mut self, source: StarfireSource) -> Result<Vec<Vec<u8>>> {
         self.source = source;
-        let mut frames = Vec::new();
-        self.sync_surfaces_and_records(&mut frames)?;
-        Ok(frames)
+        let snap = self.snapshot();
+        diff_snapshot_records(&mut self.state_cache, &snap)
     }
 
     pub fn handle_invocation_frame(&mut self, raw_ws_bytes: &[u8]) -> Result<InvocationDispatch> {
@@ -195,7 +155,7 @@ impl StarfireWidgetProvider {
         if provider_id != PROVIDER_ID {
             let res = CommandResult::failed(
                 &invocation,
-                Seq::FIRST,
+                Seq::first(),
                 format!("provider mismatch: expected {PROVIDER_ID:?}, got {provider_id:?}"),
             );
             return Ok(InvocationDispatch {
@@ -204,50 +164,76 @@ impl StarfireWidgetProvider {
             });
         }
 
-        let result = if let Some((_, slot)) = self
+        let Some((widget_id, surface)) = self
             .cards
             .iter()
-            .find(|(_, s)| s.surface.surface_key() == invocation.surface_key)
-        {
-            slot.dispatch(&mut self.ctx, &invocation)
-        } else {
-            CommandResult::failed(
+            .find(|(_, s)| s.surface_key() == invocation.surface_key)
+            .map(|(wid, s)| (*wid, s))
+        else {
+            let res = CommandResult::failed(
                 &invocation,
-                Seq::FIRST,
+                Seq::first(),
                 format!("unknown surface key {:?}", invocation.surface_key),
-            )
+            );
+            return Ok(InvocationDispatch {
+                reply: encode_result_contract_frame(&res)?,
+                broadcasts: Vec::new(),
+            });
+        };
+
+        if invocation.surface_version != surface.version() {
+            let res = CommandResult::failed(
+                &invocation,
+                Seq::first(),
+                format!(
+                    "stale surface version {}, expected {}",
+                    invocation.surface_version.get(),
+                    surface.version().get()
+                ),
+            );
+            return Ok(InvocationDispatch {
+                reply: encode_result_contract_frame(&res)?,
+                broadcasts: Vec::new(),
+            });
+        }
+
+        let mut state_dirty = false;
+        let result = match (widget_id, invocation.command.as_str()) {
+            (WidgetId::Agents, CMD_FILTER_ACTIVE) => {
+                if self.agent_filter != AgentFilterMode::Active {
+                    self.agent_filter = AgentFilterMode::Active;
+                    state_dirty = true;
+                }
+                CommandResult::completed(&invocation, Seq::first(), None, false, None)
+            }
+            (WidgetId::Agents, CMD_FILTER_ALL) => {
+                if self.agent_filter != AgentFilterMode::All {
+                    self.agent_filter = AgentFilterMode::All;
+                    state_dirty = true;
+                }
+                CommandResult::completed(&invocation, Seq::first(), None, false, None)
+            }
+            (WidgetId::Jobs, CMD_TOGGLE_HIDE_DONE) => {
+                self.hide_done = !self.hide_done;
+                state_dirty = true;
+                CommandResult::completed(&invocation, Seq::first(), None, false, None)
+            }
+            _ => CommandResult::failed(
+                &invocation,
+                Seq::first(),
+                format!("unknown command {:?} for widget {:?}", invocation.command, widget_id.key()),
+            ),
         };
 
         let reply = encode_result_contract_frame(&result)?;
-        let mut broadcasts = Vec::new();
-        if self.ctx.agents_changed || self.ctx.jobs_changed {
-            self.sync_surfaces_and_records(&mut broadcasts)?;
-        }
-        self.ctx.clear_flags();
+        let broadcasts = if state_dirty {
+            let snap = self.snapshot();
+            diff_snapshot_records(&mut self.state_cache, &snap)?
+        } else {
+            Vec::new()
+        };
 
         Ok(InvocationDispatch { reply, broadcasts })
-    }
-
-    fn sync_surfaces_and_records(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()> {
-        let snap = self.snapshot();
-        let next_host_vec = HostVectorState::from_snapshot(&snap);
-
-        if next_host_vec != self.last_host_vec {
-            if let Some((_, host_slot)) = self
-                .cards
-                .iter_mut()
-                .find(|(id, _)| *id == WidgetId::Host)
-            {
-                let next_ver = Version::new(host_slot.surface.version().get() + 1)?;
-                let next_surface = build_card_surface(WidgetId::Host, next_ver, &next_host_vec);
-                host_slot.replace_bumped(next_surface);
-                out.push(encode_surface_contract_frame(host_slot.surface.document())?);
-            }
-            self.last_host_vec = next_host_vec;
-        }
-
-        out.extend(diff_snapshot_records(&mut self.state_cache, &snap)?);
-        Ok(())
     }
 }
 
@@ -272,13 +258,6 @@ fn diff_snapshot_records(
         }
     }
     Ok(changed)
-}
-
-fn command_ids_match(a: &SurfaceDocument, b: &SurfaceDocument) -> bool {
-    a.commands
-        .iter()
-        .map(|c| &c.id)
-        .eq(b.commands.iter().map(|c| &c.id))
 }
 
 fn stored_at_now() -> String {
@@ -307,7 +286,7 @@ fn encode_result_contract_frame(res: &CommandResult) -> Result<Vec<u8>> {
     })?)
 }
 
-fn all_schema_catalogs() -> [(&'static str, Vec<cultcache_rs::SchemaCatalogMember>); 3] {
+fn all_schema_catalogs() -> [(&'static str, Vec<thing_contract::wire::CatalogMember>); 3] {
     [
         (AgentsWidget::SCHEMA_NAME, wire::schema_members::<AgentsWidget>()),
         (JobsWidget::SCHEMA_NAME, wire::schema_members::<JobsWidget>()),
@@ -326,4 +305,49 @@ fn encode_snapshot_records(
         (JobsWidget::SCHEMA_NAME, KEY_JOBS, jobs_bytes),
         (HostWidget::SCHEMA_NAME, KEY_HOST, host_bytes),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::demo::DemoGenerator;
+
+    #[test]
+    fn telemetry_threshold_crossings_emit_only_admit_state_zero_surface_rebuilds() {
+        let mut demo = DemoGenerator::new();
+        let mut source = demo.next_source(1_798_650_000);
+        source.host.ram_pct = 10;
+        if let Some(gpu) = source.host.gpu.as_mut() {
+            gpu.vram_used_mb = 819; // ~10%
+            gpu.vram_total_mb = 8_192;
+        }
+        let mut provider = StarfireWidgetProvider::new(source.clone()).unwrap();
+
+        // Unchanged source -> 0 frames emitted.
+        assert!(provider.apply_source(source.clone()).unwrap().is_empty());
+
+        // Cross 3-tier color thresholds (10% -> 85% -> 95%) and GPU -> Disk label switch:
+        // EVERY tick must emit ONLY 0x03 AdmitState and ZERO 0x02 AdmitContract frames.
+        for (ram_pct, vram_mb, drop_gpu) in [(85, 6_963, false), (95, 7_782, false), (0, 0, true)] {
+            let mut next = source.clone();
+            next.host.ram_pct = ram_pct;
+            if drop_gpu {
+                next.host.gpu = None;
+                next.host.disk_c_pct = Some(91);
+            } else if let Some(gpu) = next.host.gpu.as_mut() {
+                gpu.vram_used_mb = vram_mb;
+            }
+            let frames = provider.apply_source(next).unwrap();
+            assert!(!frames.is_empty(), "expected AdmitState delta for ram={ram_pct}");
+            for raw in frames {
+                match ws::decode(&raw).unwrap() {
+                    Frame::AdmitState { schema_name, .. } => {
+                        assert_eq!(schema_name, HostWidget::SCHEMA_NAME);
+                    }
+                    other => panic!("unexpected non-AdmitState frame on telemetry tick: {other:?}"),
+                }
+            }
+            assert_eq!(provider.card_surface(WidgetId::Host).version().get(), 1);
+        }
+    }
 }
