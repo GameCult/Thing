@@ -7,7 +7,7 @@
 //! - Zero text/card overlap, zero `.notdef` (`glyph_id != 0`) glyphs, zero clipping
 //! - `RenderIr` emits `FillPaint::Gradient`, `DropShadow`, `RenderOp::Path` (Ansuz 5-facet rune +
 //!   radial arc gauges + Human/Bot bar + sparklines), and `Text` with `FontAxis`/`FontFeature`
-//! - `GpuFrameCompiler::compile` succeeds cleanly with zero `UnsupportedStrokedPath` errors
+//! - `GpuFrameCompiler::compile` succeeds cleanly including stroked `PathNode`s (`expand_stroke`)
 //! - Live `Hide`/`Show` and `TimeWindow` (`5m -> 1h`) `0x10` commands + `SurfaceDocument` version bumps
 
 use thing_contract::wire::ws::{self, Frame};
@@ -806,7 +806,7 @@ fn run_hbgpu_frame(
         },
     );
 
-    // Compile RenderIr via GpuFrameCompiler to guarantee zero UnsupportedStrokedPath or atlas errors.
+    // Compile RenderIr via GpuFrameCompiler to verify stroked PathNode lowering and zero atlas errors.
     let mut gpu_measure = new_hb_measure();
     let mut enc = HbGpuEncoder::new().expect("HbGpuEncoder");
     let mut atlas = HbGpuAtlas::new(AtlasConfig {

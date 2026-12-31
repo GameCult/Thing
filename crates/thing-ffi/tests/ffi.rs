@@ -1146,7 +1146,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
 
         // Part B: Full E2E with Rgba32I + Linear, fallback storage/layout, live theme axes/features/palette/shadow,
         // v2 PathNode/gradient/radii/shadow, input/IME/confirm/resume, clear_focus/reset_drafts/clear_surface(1),
-        // PersistentAtlasFull -> abort_frame -> ResetPending -> NonMonotonic* -> retry epoch=2, and UnsupportedStrokedPath.
+        // PersistentAtlasFull -> abort_frame -> ResetPending -> NonMonotonic* -> retry epoch=2, and stroked PathNode.
         let mut host = ptr::null_mut();
         assert_eq!(thing_host_create(&host_cfg("renderer.ffi", 5000, default_atlas_cfg()), &mut host), THING_OK);
 
@@ -1799,7 +1799,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
         thing_host_destroy(host);
 
         // Part C: PersistentAtlasFull -> abort_frame rollback -> ResetPending -> NonMonotonic* -> retry epoch=2 with outbound preserved,
-        // plus UnsupportedStrokedPath.
+        // plus stroked Circle PathNode lowering.
         let tight_atlas = ThingAtlasConfig {
             total_texels: 2048,
             persistent_texels: 1024,

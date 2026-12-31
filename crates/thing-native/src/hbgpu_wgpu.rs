@@ -99,23 +99,54 @@ pub(crate) fn next_atlas_config(
                 if new_total <= cfg.total_texels {
                     return None;
                 }
-                let new_persistent = (new_total / 2).max(texels.min(new_total));
-                let new_dyn = new_total.saturating_sub(new_persistent);
+                let (new_persistent, new_dyn) = if new_total / 2 >= texels {
+                    let half = new_total / 2;
+                    (half, new_total - half)
+                } else {
+                    // When clamping near max_texels (e.g. texels > max_texels / 2), bias toward
+                    // new_dyn >= texels so dynamic-ring blobs are never starved while keeping
+                    // 0 < watermark < persistent < total.
+                    if texels.saturating_add(2) > new_total {
+                        return None;
+                    }
+                    (new_total - texels, texels)
+                };
                 if new_persistent < texels && new_dyn < texels {
                     return None;
                 }
-                let new_watermark =
+                let mut new_watermark =
                     scaled_watermark(cfg.persistent_texels, cfg.reset_watermark_texels, new_persistent);
+                if new_watermark >= new_persistent {
+                    new_watermark = new_persistent.saturating_sub(1);
+                }
                 (new_total, new_persistent, new_watermark)
             } else if cap == dyn_cap {
                 let target_dyn = dyn_cap.max(1).saturating_mul(2).max(texels);
                 let raw_total = cfg.persistent_texels.saturating_add(target_dyn);
                 let new_total = align_tex2d_total(raw_total, cfg.layout, max_texels)?;
-                let new_dyn = new_total.saturating_sub(cfg.persistent_texels);
+                let (new_persistent, new_dyn, new_watermark) =
+                    if new_total.saturating_sub(cfg.persistent_texels) >= texels {
+                        (
+                            cfg.persistent_texels,
+                            new_total - cfg.persistent_texels,
+                            cfg.reset_watermark_texels,
+                        )
+                    } else {
+                        if texels.saturating_add(2) > new_total {
+                            return None;
+                        }
+                        let np = new_total - texels;
+                        let mut nw =
+                            scaled_watermark(cfg.persistent_texels, cfg.reset_watermark_texels, np);
+                        if nw >= np {
+                            nw = np.saturating_sub(1);
+                        }
+                        (np, texels, nw)
+                    };
                 if new_total <= cfg.total_texels || new_dyn < texels {
                     return None;
                 }
-                (new_total, cfg.persistent_texels, cfg.reset_watermark_texels)
+                (new_total, new_persistent, new_watermark)
             } else {
                 let target_persistent = cfg.persistent_texels.max(1).saturating_mul(2).max(texels);
                 let raw_total = target_persistent.saturating_add(dyn_cap);
@@ -124,8 +155,11 @@ pub(crate) fn next_atlas_config(
                 if new_total <= cfg.total_texels || new_persistent < texels {
                     return None;
                 }
-                let new_watermark =
+                let mut new_watermark =
                     scaled_watermark(cfg.persistent_texels, cfg.reset_watermark_texels, new_persistent);
+                if new_watermark >= new_persistent {
+                    new_watermark = new_persistent.saturating_sub(1);
+                }
                 (new_total, new_persistent, new_watermark)
             }
         }
@@ -288,9 +322,6 @@ pub struct HbGpuWgpuRenderer {
     image_pipeline: wgpu::RenderPipeline,
     encoder: HbGpuEncoder,
     atlas: HbGpuAtlas,
-    atlas_total_texels: u32,
-    atlas_persistent_texels: u32,
-    atlas_reset_watermark_texels: u32,
     compiler: GpuFrameCompiler,
     next_frame_id: u64,
     last_compiled_frame_id: u64,
@@ -509,9 +540,6 @@ impl HbGpuWgpuRenderer {
             image_pipeline,
             encoder,
             atlas,
-            atlas_total_texels: ATLAS_TOTAL_TEXELS,
-            atlas_persistent_texels: ATLAS_PERSISTENT_TEXELS,
-            atlas_reset_watermark_texels: ATLAS_RESET_WATERMARK_TEXELS,
             compiler: GpuFrameCompiler::new(),
             next_frame_id: 1,
             last_compiled_frame_id: 0,
@@ -656,6 +684,36 @@ impl HbGpuWgpuRenderer {
         dpr: f32,
         on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
     ) {
+        let max_texels = (device.limits().max_storage_buffer_binding_size / 16)
+            .min(u64::from(ATLAS_MAX_TEXELS)) as u32;
+        self.prepare_and_upload_with_limit(
+            device,
+            queue,
+            measure,
+            theme,
+            ir,
+            width_px,
+            height_px,
+            dpr,
+            on_embed,
+            max_texels,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_and_upload_with_limit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        measure: &mut HbGpuMeasure,
+        theme: &Theme,
+        ir: &RenderIr,
+        width_px: u32,
+        height_px: u32,
+        dpr: f32,
+        on_embed: Option<&mut dyn FnMut(EmbedEvent)>,
+        max_texels: u32,
+    ) {
         let _ = device.poll(wgpu::PollType::Poll);
         if self.device_lost.load(Ordering::Acquire) {
             self.render_batches.clear();
@@ -682,8 +740,6 @@ impl HbGpuWgpuRenderer {
         );
 
         let colors = LoweringColors::from_theme(theme);
-        let max_texels = (device.limits().max_storage_buffer_binding_size / 16)
-            .min(u64::from(ATLAS_MAX_TEXELS)) as u32;
         let mut need_rebind = false;
         let mut compiled_frame: Option<GpuFrame> = None;
         let mut pending_err: Option<CompileError> = None;
@@ -813,10 +869,17 @@ impl HbGpuWgpuRenderer {
                         mapped_at_creation: false,
                     });
                     self.atlas = new_atlas;
-                    self.atlas_total_texels = new_cfg.total_texels;
-                    self.atlas_persistent_texels = new_cfg.persistent_texels;
-                    self.atlas_reset_watermark_texels = new_cfg.reset_watermark_texels;
-                    need_rebind = true;
+                    // Rebuild main_bg immediately so it can never stay bound to the replaced
+                    // atlas_buf if a subsequent growth step fails and returns early.
+                    self.main_bg = Self::build_main_bg(
+                        device,
+                        &self.main_bgl,
+                        &self.globals_buf,
+                        &self.clips_buf.buf,
+                        &self.instances_buf.buf,
+                        &self.stops_buf.buf,
+                        &self.atlas_buf,
+                    );
                     log::info!(
                         "Grew hbgpu atlas {} -> {} texels (persistent={}, watermark={}, dyn={})",
                         cur_cfg.total_texels,
@@ -1608,6 +1671,46 @@ mod tests {
             ),
             None
         );
+
+        // 5. BlobTooLarge clamping near max_texels (texels = 3_000_000, max_texels = 4_194_304)
+        // must not starve new_dyn below texels on 50/50 or asymmetric splits, keeping watermark < persistent < total.
+        let split_50_50 = AtlasConfig {
+            total_texels: 262_144,
+            persistent_texels: 131_072,
+            reset_watermark_texels: 114_688,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        };
+        let clamped_50 = next_atlas_config(
+            split_50_50,
+            &AtlasError::BlobTooLarge { texels: 3_000_000, cap: 131_072 },
+            ATLAS_MAX_TEXELS,
+        )
+        .expect("50/50 BlobTooLarge clamping near max_texels succeeds");
+        assert_eq!(clamped_50.total_texels, ATLAS_MAX_TEXELS);
+        assert!(clamped_50.total_texels - clamped_50.persistent_texels >= 3_000_000);
+        assert!(clamped_50.reset_watermark_texels < clamped_50.persistent_texels);
+        assert!(clamped_50.persistent_texels < clamped_50.total_texels);
+        assert!(HbGpuAtlas::new(clamped_50).is_ok());
+
+        let asym_full = AtlasConfig {
+            total_texels: 2_000_000,
+            persistent_texels: 1_500_000,
+            reset_watermark_texels: 1_250_000,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        };
+        let clamped_asym = next_atlas_config(
+            asym_full,
+            &AtlasError::BlobTooLarge { texels: 3_000_000, cap: 500_000 },
+            ATLAS_MAX_TEXELS,
+        )
+        .expect("asymmetric dynamic BlobTooLarge clamping near max_texels succeeds");
+        assert_eq!(clamped_asym.total_texels, ATLAS_MAX_TEXELS);
+        assert!(clamped_asym.total_texels - clamped_asym.persistent_texels >= 3_000_000);
+        assert!(clamped_asym.reset_watermark_texels < clamped_asym.persistent_texels);
+        assert!(clamped_asym.persistent_texels < clamped_asym.total_texels);
+        assert!(HbGpuAtlas::new(clamped_asym).is_ok());
     }
 
     #[test]
@@ -1711,9 +1814,6 @@ mod tests {
             texel_format: AtlasTexelFormat::Rgba32I,
         })
         .unwrap();
-        renderer.atlas_total_texels = 3072;
-        renderer.atlas_persistent_texels = 2048;
-        renderer.atlas_reset_watermark_texels = 1536;
 
         let mut ir = RenderIr::default();
         let paint = FillPaint::Solid(Rgba { r: 200, g: 240, b: 180, a: 255 });
@@ -1767,12 +1867,9 @@ mod tests {
             !renderer.render_batches.is_empty(),
             "dense frame must recover via atlas growth instead of blanking"
         );
-        assert!(renderer.atlas_total_texels > 3072);
-        assert_eq!(renderer.atlas.config().total_texels, renderer.atlas_total_texels);
-        assert_eq!(
-            renderer.atlas_buf.size(),
-            u64::from(renderer.atlas_total_texels) * 16
-        );
+        let grown_total = renderer.atlas.config().total_texels;
+        assert!(grown_total > 3072);
+        assert_eq!(renderer.atlas_buf.size(), u64::from(grown_total) * 16);
 
         // Render pass must succeed against the rebound main_bg + new atlas_buf.
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -1792,6 +1889,129 @@ mod tests {
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("growth_test_enc"),
+        });
+        renderer.record_pass(&mut encoder, &view, wgpu::Color::BLACK);
+        queue.submit(Some(encoder.finish()));
+        renderer.mark_submitted(&queue);
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(2)),
+        });
+    }
+
+    #[test]
+    fn failed_growth_retry_never_leaves_main_bg_stranded_on_old_atlas_buf() {
+        let Some((device, queue)) = create_headless_device() else {
+            return;
+        };
+
+        let mut measure = HbGpuMeasure::new();
+        let theme = Theme::std();
+        let mut renderer =
+            HbGpuWgpuRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+
+        // Start with 3072 total (1024 dyn_cap). Limit growth to 4096 (2048 dyn_cap) while submitting
+        // a dense frame needing >2048 dyn texels: step 1 grows 3072 -> 4096 and swaps atlas_buf,
+        // then step 2 hits the 4096 cap and returns early.
+        renderer.atlas = HbGpuAtlas::new(AtlasConfig {
+            total_texels: 3072,
+            persistent_texels: 2048,
+            reset_watermark_texels: 1536,
+            layout: AtlasLayout::Linear,
+            texel_format: AtlasTexelFormat::Rgba32I,
+        })
+        .unwrap();
+
+        let mut dense_ir = RenderIr::default();
+        let paint = FillPaint::Solid(Rgba { r: 200, g: 240, b: 180, a: 255 });
+        let span = dense_ir.push_path_ops(&[
+            PathOp::MoveTo { x: 10.0, y: 10.0 },
+            PathOp::CubicTo {
+                c1x: 40.0,
+                c1y: 0.0,
+                c2x: 80.0,
+                c2y: 40.0,
+                x: 110.0,
+                y: 10.0,
+            },
+            PathOp::CubicTo {
+                c1x: 140.0,
+                c1y: 0.0,
+                c2x: 180.0,
+                c2y: 40.0,
+                x: 210.0,
+                y: 10.0,
+            },
+        ]);
+        for _ in 0..20 {
+            dense_ir.push_op(RenderOp::Path {
+                origin: (0.0, 0.0),
+                ops: span,
+                cache_key: None,
+                fill: Some(paint),
+                stroke: Some(thing_core::render::StrokeStyle {
+                    width: 2.0,
+                    cap: thing_core::render::StrokeCap::Round,
+                    join: thing_core::render::StrokeJoin::Round,
+                    miter_limit: 4.0,
+                }),
+                shadow: None,
+            });
+        }
+
+        let old_buf_size = renderer.atlas_buf.size();
+        assert_eq!(old_buf_size, u64::from(ATLAS_TOTAL_TEXELS) * 16);
+        renderer.prepare_and_upload_with_limit(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &dense_ir,
+            320,
+            240,
+            1.0,
+            None,
+            4096,
+        );
+        assert!(renderer.render_batches.is_empty());
+        assert_eq!(renderer.atlas.config().total_texels, 4096);
+        assert_eq!(renderer.atlas_buf.size(), 4096 * 16);
+        assert_ne!(renderer.atlas_buf.size(), old_buf_size);
+
+        // Next frame fits cleanly in the 4096 atlas WITHOUT triggering another rebind; main_bg
+        // must already be bound to the new 4096 atlas_buf so record_pass + submit succeed.
+        let small_ir = path_ir(None);
+        renderer.prepare_and_upload_with_limit(
+            &device,
+            &queue,
+            &mut measure,
+            &theme,
+            &small_ir,
+            320,
+            240,
+            1.0,
+            None,
+            4096,
+        );
+        assert!(!renderer.render_batches.is_empty());
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stranded_rebind_test_target"),
+            size: wgpu::Extent3d {
+                width: 320,
+                height: 240,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("stranded_rebind_test_enc"),
         });
         renderer.record_pass(&mut encoder, &view, wgpu::Color::BLACK);
         queue.submit(Some(encoder.finish()));

@@ -2664,7 +2664,7 @@ mod tests {
             Some(StrokeStyle {
                 width: 2.0,
                 cap: ContractCap::Round,
-                join: ContractJoin::Bevel,
+                join: ContractJoin::Round,
                 miter_limit: 4.0,
             }),
             None,
