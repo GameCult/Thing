@@ -14,7 +14,7 @@
 //!   non-`0x10`, wrong-`provider_id`, or depth->256 binary frame closes the offending client with
 //!   `CloseCode::Protocol`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -97,6 +97,7 @@ impl ServeConfig {
 struct ServerState {
     manifest: WidgetManifest,
     surfaces: Vec<SurfaceDocument>,
+    published_surfaces: Arc<HashSet<String>>,
     asset_catalogs: Vec<AssetCatalog>,
     schemas: BTreeMap<String, Vec<CatalogMember>>,
     last_sent: BTreeMap<(String, String), Vec<u8>>,
@@ -380,9 +381,17 @@ where
     let addr = listener.local_addr()?;
     listener.set_nonblocking(true)?;
 
+    let published_surfaces = Arc::new(
+        config
+            .surfaces
+            .iter()
+            .map(SurfaceDocument::record_key)
+            .collect::<HashSet<_>>(),
+    );
     let state = Arc::new(Mutex::new(ServerState {
         manifest: config.manifest,
         surfaces: config.surfaces,
+        published_surfaces,
         asset_catalogs: config.asset_catalogs,
         schemas: config.initial_schemas,
         last_sent: config.initial_states,
@@ -479,13 +488,14 @@ fn handle_client<F>(
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(WS_READ_TIMEOUT_MS)));
 
-    let (client_id, rx, provider_id, initial) = {
+    let (client_id, rx, provider_id, published_surfaces, initial) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
         let Some((id, rx)) = guard.register_client() else {
             close_protocol(&mut socket, "max websocket clients reached");
             return;
         };
         let provider_id = guard.manifest.provider_id.clone();
+        let published_surfaces = Arc::clone(&guard.published_surfaces);
         let initial = match guard.initial_frames() {
             Ok(f) => f,
             Err(_) => {
@@ -493,7 +503,7 @@ fn handle_client<F>(
                 return;
             }
         };
-        (id, rx, provider_id, initial)
+        (id, rx, provider_id, published_surfaces, initial)
     };
 
     for frame in initial {
@@ -538,7 +548,11 @@ fn handle_client<F>(
                     close_protocol(&mut socket, "malformed command invocation");
                     break 'ws_loop;
                 };
-                let result = if provider_of_surface_key(&inv.surface_key) != Some(provider_id.as_str()) {
+                let owns_surface = provider_of_surface_key(&inv.surface_key)
+                    == Some(provider_id.as_str())
+                    && (published_surfaces.is_empty()
+                        || published_surfaces.contains(&inv.surface_key));
+                let result = if !owns_surface {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
                     let mut h = handler.lock().unwrap_or_else(|e| e.into_inner());
@@ -971,6 +985,71 @@ mod tests {
             }
         }
         assert!(saw_result && saw_state);
+        drop(client);
+        server.join();
+    }
+
+    #[test]
+    fn rejects_unpublished_same_provider_surface_key_without_invoking_handler() {
+        let surface = Ui::surface("demo.unpub", "card", 1, "Published Card")
+            .command("act", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .root(col().child(text("ok")))
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.unpub", "Unpublished Test")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let cfg = ServeConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            manifest,
+            vec![surface.into_document()],
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+        let server = serve_widget(cfg, move |inv| {
+            calls_cb.fetch_add(1, Ordering::Relaxed);
+            CommandResult::completed(inv, Seq::first(), None, false, None)
+        })
+        .expect("start serve_widget");
+
+        let url = format!("ws://{}", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        for _ in 0..3 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        let inv = CommandInvocation {
+            invocation_id: "inv-unpub-1".into(),
+            surface_key: "thing:surface:demo.unpub.secret".into(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "act".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.unpub".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        client.send(Message::Binary(inv_bytes.into())).unwrap();
+
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-unpub-1");
+                assert!(matches!(res.outcome(), Outcome::Denied(_)));
+            }
+            other => panic!("expected CommandResult::Denied, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "handler must not run for unpublished surface");
         drop(client);
         server.join();
     }

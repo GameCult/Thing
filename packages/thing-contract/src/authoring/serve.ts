@@ -331,58 +331,80 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   };
 
   const attachClient = (socket: Duplex, head: Buffer): void => {
-    clients.add(socket);
-    const now = new Date().toISOString();
+    let destroyTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanupClient = (): void => {
+      clients.delete(socket);
+      if (destroyTimer !== undefined) {
+        clearTimeout(destroyTimer);
+        destroyTimer = undefined;
+      }
+    };
 
-    if (encodedManifest) {
-      sendBinaryWs(
-        socket,
-        encodeWsFrame({
-          kind: "SchemaCatalog",
-          schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-          members: widgetManifestCodec.members,
-        }),
-      );
-    }
-    for (const [schemaName, members] of stateSchemas) {
-      sendBinaryWs(socket, encodeWsFrame({ kind: "SchemaCatalog", schemaName, members }));
-    }
-    for (const c of encodedContracts) {
-      sendBinaryWs(
-        socket,
-        encodeWsFrame({
-          kind: "AdmitContract",
-          providerId: options.providerId,
-          schemaName: c.schemaName,
-          recordKey: c.recordKey,
-          storedAt: now,
-          payload: c.payload,
-        }),
-      );
-    }
-    if (encodedManifest) {
-      sendBinaryWs(
-        socket,
-        encodeWsFrame({
-          kind: "AdmitState",
-          providerId: options.providerId,
-          schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
-          recordKey: "thing:widgets",
-          payload: encodedManifest,
-        }),
-      );
-    }
-    for (const reg of states.values()) {
-      sendBinaryWs(
-        socket,
-        encodeWsFrame({
-          kind: "AdmitState",
-          providerId: options.providerId,
-          schemaName: reg.schema,
-          recordKey: reg.key,
-          payload: reg.payload,
-        }),
-      );
+    socket.on("end", () => {
+      cleanupClient();
+      if (!socket.destroyed) socket.destroy();
+    });
+    socket.on("close", cleanupClient);
+    socket.on("error", cleanupClient);
+
+    clients.add(socket);
+    try {
+      const now = new Date().toISOString();
+
+      if (encodedManifest) {
+        sendBinaryWs(
+          socket,
+          encodeWsFrame({
+            kind: "SchemaCatalog",
+            schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+            members: widgetManifestCodec.members,
+          }),
+        );
+      }
+      for (const [schemaName, members] of stateSchemas) {
+        sendBinaryWs(socket, encodeWsFrame({ kind: "SchemaCatalog", schemaName, members }));
+      }
+      for (const c of encodedContracts) {
+        sendBinaryWs(
+          socket,
+          encodeWsFrame({
+            kind: "AdmitContract",
+            providerId: options.providerId,
+            schemaName: c.schemaName,
+            recordKey: c.recordKey,
+            storedAt: now,
+            payload: c.payload,
+          }),
+        );
+      }
+      if (encodedManifest) {
+        sendBinaryWs(
+          socket,
+          encodeWsFrame({
+            kind: "AdmitState",
+            providerId: options.providerId,
+            schemaName: WIDGET_MANIFEST_SCHEMA_NAME,
+            recordKey: "thing:widgets",
+            payload: encodedManifest,
+          }),
+        );
+      }
+      for (const reg of states.values()) {
+        sendBinaryWs(
+          socket,
+          encodeWsFrame({
+            kind: "AdmitState",
+            providerId: options.providerId,
+            schemaName: reg.schema,
+            recordKey: reg.key,
+            payload: reg.payload,
+          }),
+        );
+      }
+    } catch (err) {
+      cleanupClient();
+      if (!socket.destroyed) socket.destroy();
+      throw err;
     }
 
     const pending: Buffer[] = head.length > 0 ? [Buffer.from(head)] : [];
@@ -516,9 +538,17 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
         if (isControl) {
           if (opcode === 0x08) {
+            cleanupClient();
             if (!socket.destroyed && socket.writable) {
               socket.write(buildServerWsFrame(0x08, new Uint8Array(0)));
             }
+            socket.once("finish", () => {
+              if (!socket.destroyed) socket.destroy();
+            });
+            destroyTimer = setTimeout(() => {
+              if (!socket.destroyed) socket.destroy();
+            }, 250);
+            destroyTimer.unref();
             socket.end();
             return;
           }
@@ -590,8 +620,6 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     };
 
     socket.on("data", handleChunk);
-    socket.on("close", () => clients.delete(socket));
-    socket.on("error", () => clients.delete(socket));
     if (pendingLen > 0) handleChunk(Buffer.alloc(0));
   };
 

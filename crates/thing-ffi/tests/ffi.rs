@@ -2678,7 +2678,14 @@ fn abi_v4_cursor_left_buttons_all_12_cursors_and_simultaneous_path_fill_stroke()
     }
 }
 
-fn build_minimal_ttf(ascender: i16, descender: i16, line_gap: i16, codepoint_advances: &[(u32, u16)]) -> Vec<u8> {
+fn build_minimal_ttf(
+    ascender: i16,
+    descender: i16,
+    line_gap: i16,
+    box_w: i16,
+    box_h: i16,
+    codepoint_advances: &[(u32, u16)],
+) -> Vec<u8> {
     let mut cps: Vec<(u32, u16)> = codepoint_advances.to_vec();
     cps.sort_by_key(|&(cp, _)| cp);
     let num_glyphs = (cps.len() + 1) as u16;
@@ -2733,15 +2740,15 @@ fn build_minimal_ttf(ascender: i16, descender: i16, line_gap: i16, codepoint_adv
     box_glyph.extend_from_slice(&1i16.to_be_bytes());
     box_glyph.extend_from_slice(&100i16.to_be_bytes());
     box_glyph.extend_from_slice(&100i16.to_be_bytes());
-    box_glyph.extend_from_slice(&400i16.to_be_bytes());
-    box_glyph.extend_from_slice(&600i16.to_be_bytes());
+    box_glyph.extend_from_slice(&(100 + box_w).to_be_bytes());
+    box_glyph.extend_from_slice(&(100 + box_h).to_be_bytes());
     box_glyph.extend_from_slice(&3u16.to_be_bytes());
     box_glyph.extend_from_slice(&0u16.to_be_bytes());
     box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
-    for dx in [100i16, 300, 0, -300] {
+    for dx in [100i16, box_w, 0, -box_w] {
         box_glyph.extend_from_slice(&dx.to_be_bytes());
     }
-    for dy in [100i16, 0, 500, 0] {
+    for dy in [100i16, 0, box_h, 0] {
         box_glyph.extend_from_slice(&dy.to_be_bytes());
     }
     box_glyph.extend_from_slice(&[0u8; 2]);
@@ -2954,9 +2961,11 @@ fn seq_ids_do_not_collide_across_host_recreations() {
 
 #[test]
 fn font_fallback_encodes_fallback_glyphs_into_gpu_atlas() {
-    // Primary face only has 'a' and ' '; fallback face has 'b' (not in primary).
-    let primary_ttf = build_minimal_ttf(800, -200, 0, &[('a' as u32, 500), (' ' as u32, 300)]);
-    let fallback_ttf = build_minimal_ttf(900, -250, 50, &[('b' as u32, 600)]);
+    // Primary face only has 'a' and ' ' (300x500 box, adv 500); fallback face has 'b' with
+    // distinct outline geometry and advance (520x720 box, adv 750) so misrouting 'b' to primary
+    // cannot satisfy distinct atlas offsets, quad bounds, and atlas chunks.
+    let primary_ttf = build_minimal_ttf(800, -200, 0, 300, 500, &[('a' as u32, 500), (' ' as u32, 300)]);
+    let fallback_ttf = build_minimal_ttf(900, -250, 50, 520, 720, &[('b' as u32, 750)]);
 
     unsafe {
         let mut host = ptr::null_mut();
@@ -3072,7 +3081,17 @@ fn font_fallback_encodes_fallback_glyphs_into_gpu_atlas() {
             .map(|b| b.count)
             .sum();
         assert_eq!(draw_glyph_count, 2, "both primary 'a' and fallback 'b' glyphs must emit GPU instances");
-        assert!(g.atlas_delta.chunks_len > 0, "atlas_delta must include encoded fallback glyph chunks");
+        let insts = slice::from_raw_parts(g.instances_ptr, g.instances_len as usize);
+        assert_eq!(insts.len(), 2, "expected exact two glyph instances for 'a' and 'b'");
+        assert_ne!(
+            insts[0].atlas_offset, insts[1].atlas_offset,
+            "primary 'a' and fallback 'b' must occupy distinct atlas offsets"
+        );
+        assert_ne!(
+            insts[0].bounds[2], insts[1].bounds[2],
+            "fallback 'b' must reflect its distinct glyph outline width vs primary 'a'"
+        );
+        assert!(g.atlas_delta.chunks_len >= 2, "atlas_delta must include distinct chunks for primary + fallback glyphs");
         assert!(g.atlas_delta.staging_bytes_len > 0);
 
         thing_host_destroy(host);

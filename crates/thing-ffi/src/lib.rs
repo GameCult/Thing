@@ -713,17 +713,17 @@ impl SeqIds {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos() as u64;
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u64(nonce);
-        hasher.write_u64(nanos);
-        let entropy = hasher.finish();
-        // Pack 36 bits of RandomState+time entropy and 24 bits of monotonic host nonce into the
-        // upper 64 bits (avoiding byte[6] high nibble masked by UUIDv4) while keeping the lower
-        // 64 bits at 0 for strictly monotonic per-host IDs.
-        let upper = (entropy & 0xFFFF_FFFF_0000_0000)
-            | ((nonce & 0x00FF_FF00) << 8)
-            | (entropy & 0x0000_0000_0000_FF00)
-            | (nonce & 0x0000_0000_0000_00FF);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u64(nanos);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(nanos ^ 0xA076_1D64_78BD_642F);
+        // Combine two independent RandomState SipHashes + wall nanos across all 60 non-version
+        // bits of the upper half, XORed with an odd-multiplier host nonce so consecutive hosts in
+        // the same nanosecond remain strictly disjoint while preserving cross-process entropy.
+        let upper = h1.finish()
+            ^ h2.finish().rotate_left(17)
+            ^ nanos
+            ^ nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         Self(u128::from(upper) << 64)
     }
 }

@@ -869,3 +869,93 @@ test("serveWidget hardens maxClients (503), Origin CSWSH (403), and default poll
     await capServer.close();
   }
 });
+
+function rawUpgradeThenClose(port: number, mode: "fin" | "destroy"): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const s = net.connect(port, "127.0.0.1");
+    const key = crypto.randomBytes(16).toString("base64");
+    let buf = Buffer.alloc(0);
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        s.destroy();
+        reject(new Error(`Timed out waiting for upgrade in ${mode} test`));
+      }
+    }, 4000);
+    s.on("connect", () => {
+      s.write(
+        `GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+    s.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      const headerEnd = buf.indexOf("\r\n\r\n");
+      if (headerEnd < 0 || settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const status = buf.subarray(0, headerEnd).toString("utf8").split("\r\n")[0];
+      if (mode === "fin") {
+        // Pure TCP half-close (FIN without RST); Node allowHalfOpen=true emits "end" only.
+        s.end();
+      } else {
+        s.destroy();
+      }
+      resolve(status);
+    });
+    s.on("error", (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  });
+}
+
+test("serveWidget maxClients recovers slots on TCP FIN, abrupt destroy, and WS 0x08 close", async () => {
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "slotrec",
+    version: 1,
+    title: "Slot Recovery",
+    root: ui.col([ui.text("ok")]),
+  });
+  const server = await serveWidget({
+    providerId: "ygg.dash",
+    bind: { host: "127.0.0.1", port: 0 },
+    maxClients: 2,
+    surface,
+  });
+
+  try {
+    // 1. Two pure TCP FIN clients (allowHalfOpen trap) must release both slots immediately.
+    assert.match(await rawUpgradeThenClose(server.port, "fin"), /101 Switching Protocols/);
+    assert.match(await rawUpgradeThenClose(server.port, "fin"), /101 Switching Protocols/);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
+
+    // 2. Two abrupt destroy() clients must also recover both slots.
+    assert.match(await rawUpgradeThenClose(server.port, "destroy"), /101 Switching Protocols/);
+    assert.match(await rawUpgradeThenClose(server.port, "destroy"), /101 Switching Protocols/);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
+
+    // 3. Two clean WS 0x08 close clients must recover both slots promptly.
+    for (let i = 0; i < 2; i++) {
+      const ws = new WebSocket(server.url);
+      await new Promise<void>((res, rej) => {
+        ws.addEventListener("open", () => res(), { once: true });
+        ws.addEventListener("error", rej, { once: true });
+      });
+      await new Promise<void>((res) => {
+        ws.addEventListener("close", () => res(), { once: true });
+        ws.close();
+      });
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
+  } finally {
+    await server.close();
+  }
+});
