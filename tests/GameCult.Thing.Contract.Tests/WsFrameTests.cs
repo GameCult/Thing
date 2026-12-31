@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Text;
 using GameCult.Caching;
-using GameCult.Thing.Contract.Authoring;
+using GameCult.Caching.MessagePack;
 using GameCult.Thing.Contract.Wire;
 using MessagePack;
 
@@ -46,15 +46,16 @@ public sealed class WsFrameTests
             indexAlias: null);
 
     [Test]
-    public void DocumentTypeSchemaNameAndSchemaVersionMatchRustAndCultDocumentAttributes()
+    public void DocumentTypeSchemaNameAndSchemaVersionMatchOptionATriples()
     {
         var cases = new (Type DocType, string DocumentType, string SchemaName, string SchemaVersion, string ExpectedDocType, string ExpectedSchemaName, string ExpectedSchemaVersion)[]
         {
-            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, SurfaceDocument.SchemaVersion, "gamecult.thing.surface", "gamecult.thing.surface", "gamecult.thing.surface.v3"),
-            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, CompositionDocument.SchemaVersion, "gamecult.thing.composition", "gamecult.thing.composition", "gamecult.thing.composition.v3"),
-            (typeof(CommandInvocation), CommandInvocation.DocumentType, CommandInvocation.SchemaName, CommandInvocation.SchemaVersion, "gamecult.thing.command_invocation", "gamecult.thing.command_invocation.v1", "gamecult.thing.command_invocation.v1"),
-            (typeof(CommandResult), CommandResult.DocumentType, CommandResult.SchemaName, CommandResult.SchemaVersion, "gamecult.thing.command_result", "gamecult.thing.command_result.v1", "gamecult.thing.command_result.v1"),
-            (typeof(AssetCatalog), AssetCatalog.DocumentType, AssetCatalog.SchemaName, AssetCatalog.SchemaVersion, "gamecult.thing.asset_catalog", "gamecult.thing.asset_catalog.v1", "gamecult.thing.asset_catalog.v1"),
+            (typeof(SurfaceDocument), SurfaceDocument.DocumentType, SurfaceDocument.SchemaName, SurfaceDocument.SchemaVersion, "gamecult.thing3.surface", "gamecult.thing3.surface", "gamecult.thing3.surface.v1"),
+            (typeof(CompositionDocument), CompositionDocument.DocumentType, CompositionDocument.SchemaName, CompositionDocument.SchemaVersion, "gamecult.thing3.composition", "gamecult.thing3.composition", "gamecult.thing3.composition.v1"),
+            (typeof(CommandInvocation), CommandInvocation.DocumentType, CommandInvocation.SchemaName, CommandInvocation.SchemaVersion, "gamecult.thing3.command_invocation", "gamecult.thing3.command_invocation", "gamecult.thing3.command_invocation.v1"),
+            (typeof(CommandResult), CommandResult.DocumentType, CommandResult.SchemaName, CommandResult.SchemaVersion, "gamecult.thing3.command_result", "gamecult.thing3.command_result", "gamecult.thing3.command_result.v1"),
+            (typeof(AssetCatalog), AssetCatalog.DocumentType, AssetCatalog.SchemaName, AssetCatalog.SchemaVersion, "gamecult.thing3.asset_catalog", "gamecult.thing3.asset_catalog", "gamecult.thing3.asset_catalog.v1"),
+            (typeof(WidgetManifest), WidgetManifest.DocumentType, WidgetManifest.SchemaName, WidgetManifest.SchemaVersion, "gamecult.thing3.widget_manifest.v1", "gamecult.thing3.widget_manifest.v1", "gamecult.thing3.widget_manifest.v1"),
         };
 
         foreach (var (docType, docTypeConst, schemaNameConst, schemaVersionConst, expectedDocType, expectedSchemaName, expectedSchemaVersion) in cases)
@@ -67,6 +68,12 @@ public sealed class WsFrameTests
             Assert.That(attr!.SchemaName, Is.EqualTo(docTypeConst), docType.Name);
             Assert.That(attr.SchemaVersion, Is.EqualTo(schemaVersionConst), docType.Name);
         }
+
+        Assert.That(ThingKeys.EmptyPayloadSchema, Is.EqualTo("gamecult.thing3.empty.v1"));
+        Assert.That(ThingKeys.PointerEventSchema, Is.EqualTo("gamecult.thing3.pointer_event.v1"));
+        Assert.That(ThingKeys.WheelEventSchema, Is.EqualTo("gamecult.thing3.wheel_event.v1"));
+        Assert.That(PointerEventPayload.SchemaName, Is.EqualTo(ThingKeys.PointerEventSchema));
+        Assert.That(WheelEventPayload.SchemaName, Is.EqualTo(ThingKeys.WheelEventSchema));
     }
 
     [Test]
@@ -198,33 +205,21 @@ public sealed class WsFrameTests
     }
 
     [Test]
-    public void ThingWireSchemaCatalogMembersAndFrameIntegrateCleanly()
+    public void CultCacheCatalogMembersIntegrateWithSchemaCatalogWsFrame()
     {
-        var wire = ThingWire.ForTypes(typeof(SampleHitsState), typeof(SampleRefState));
+        var registry = CultDocumentRegistry.ForTypes(new[] { typeof(SampleHitsState), typeof(SampleRefState) });
 
-        var hitsFrame = wire.SchemaCatalogFrame<SampleHitsState>();
-        Assert.That(hitsFrame.SchemaName, Is.EqualTo("s"));
-        Assert.That(hitsFrame.Members, Has.Length.EqualTo(1));
-        Assert.That(hitsFrame.Members[0].MemberName, Is.EqualTo("Hits"));
-        Assert.That(hitsFrame.Members[0].TypeName, Is.EqualTo("System.Int64"));
+        var refEntry = registry.GetRequired(typeof(SampleRefState)).ToCatalogEntry();
+        var frame = new SchemaCatalogWsFrame(refEntry.SchemaName, refEntry.Members);
+        var roundTripped = (SchemaCatalogWsFrame)ThingWsFrame.Decode(ThingWsFrame.Encode(frame));
+        Assert.That(roundTripped, Is.EqualTo(frame));
+        Assert.That(roundTripped.SchemaName, Is.EqualTo("game.test.ref_state"));
+        Assert.That(roundTripped.Members, Has.Length.EqualTo(3));
+        Assert.That(roundTripped.Members[0].IsName, Is.True);
+        Assert.That(roundTripped.Members[1].IndexAlias, Is.EqualTo("hits_alias"));
+        Assert.That(roundTripped.Members[2].IsReference, Is.True);
+        Assert.That(roundTripped.Members[2].TargetSchemaName, Is.EqualTo("s"));
 
-        var refMembers = wire.SchemaCatalogMembers<SampleRefState>();
-        Assert.That(refMembers, Has.Length.EqualTo(3));
-        Assert.That(refMembers[0].IsName, Is.True);
-        Assert.That(refMembers[1].IndexAlias, Is.EqualTo("hits_alias"));
-        Assert.That(refMembers[2].IsReference, Is.True);
-        Assert.That(refMembers[2].TargetSchemaName, Is.EqualTo("s"));
-
-        var roundTripped = (SchemaCatalogWsFrame)ThingWsFrame.Decode(ThingWsFrame.Encode(wire.SchemaCatalogFrame<SampleRefState>()));
-        Assert.That(roundTripped.SchemaName, Is.EqualTo("game.test.ref_state.v1"));
-        Assert.That(roundTripped.Members, Is.EqualTo(refMembers));
-
-        // Direct CultSchemaMemberCatalogEntry[] constructor also round-trips.
-        var catalogEntries = wire.Registry.GetRequired(typeof(SampleRefState)).ToCatalogEntry().Members;
-        var fromEntries = new SchemaCatalogWsFrame("game.test.ref_state.v1", catalogEntries);
-        Assert.That(fromEntries, Is.EqualTo(roundTripped));
-
-        // FromCatalogEntry rejects null/empty MemberName or TypeName and negative Slot.
         Assert.Throws<ArgumentNullException>(() => ThingWsSchemaMember.FromCatalogEntry(null!));
         Assert.Throws<ArgumentException>(() => ThingWsSchemaMember.FromCatalogEntry(new CultSchemaMemberCatalogEntry { MemberName = null!, TypeName = "System.Int32" }));
         Assert.Throws<ArgumentException>(() => ThingWsSchemaMember.FromCatalogEntry(new CultSchemaMemberCatalogEntry { MemberName = "", TypeName = "System.Int32" }));
@@ -268,7 +263,7 @@ public sealed class WsFrameTests
         var unknownEx = Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(new byte[] { 0x7f }))!;
         Assert.That(unknownEx.Kind, Is.EqualTo(ThingWsFrameErrorKind.UnknownTag));
 
-        // 4. UnexpectedEof (truncated length prefix, truncated body, huge 0xFFFFFFFF length)
+        // 4. UnexpectedEof
         var mountBytes = ThingWsFrame.Encode(new MountSurfaceWsFrame("p", "thing:surface:p.s"));
         Assert.That(
             Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(mountBytes.AsSpan(0, mountBytes.Length - 1)))!.Kind,
@@ -292,7 +287,7 @@ public sealed class WsFrameTests
         Assert.That(trailingEx.Kind, Is.EqualTo(ThingWsFrameErrorKind.TrailingBytes));
         Assert.That(trailingEx.Message, Does.Contain("2 trailing"));
 
-        // 6. InvalidUtf8 (frame string + unpaired surrogate in both frame string and SchemaCatalog member string)
+        // 6. InvalidUtf8
         var badUtf8 = new byte[] { ThingWsFrame.TagMountSurface, 0, 0, 0, 1, 0xff, 0, 0, 0, 1, (byte)'a' };
         var utf8Ex = Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(badUtf8))!;
         Assert.That(utf8Ex.Kind, Is.EqualTo(ThingWsFrameErrorKind.InvalidUtf8));
@@ -306,8 +301,7 @@ public sealed class WsFrameTests
             ThingWsFrame.Encode(new SchemaCatalogWsFrame("s", new[] { new ThingWsSchemaMember(0, unpairedSurrogate, "b") })))!;
         Assert.That(encodeBadMemberUtf8.Kind, Is.EqualTo(ThingWsFrameErrorKind.InvalidUtf8));
 
-        // 7. MalformedCatalog & negative/overflow boundaries
-        // 7a: Trailing byte inside members MessagePack payload
+        // 7a: Trailing byte inside members MessagePack payload (via CultPayloadDepth.Check)
         var validCat = ThingWsFrame.Encode(new SchemaCatalogWsFrame("bad.schema.v1", new[] { SampleMember() }));
         var trailingMemberPayload = validCat.Concat(new byte[] { 0x01 }).ToArray();
         var schemaNameLen = 13; // "bad.schema.v1"
@@ -317,23 +311,29 @@ public sealed class WsFrameTests
             Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(trailingMemberPayload))!.Kind,
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
-        // 7b: Deeply nested MessagePack (> 256 containers)
-        var deepPayload = BuildRawSchemaCatalogFrame("deep.schema.v1", Enumerable.Repeat((byte)0x91, 300).ToArray());
+        // 7b: Exact depth 256 allowed vs 257 containers deep refused via CultPayloadDepth.Check
+        var deep257 = Enumerable.Repeat((byte)0x91, 257).Concat(new byte[] { 0xc0 }).ToArray();
+        var deepPayload = BuildRawSchemaCatalogFrame("deep.schema.v1", deep257);
+        var deepEx = Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(deepPayload))!;
+        Assert.That(deepEx.Kind, Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
+        Assert.That(deepEx.Message, Does.Contain("257").And.Contain("256"));
+
+        // 7c: 0xc1 never-used opcode refused
         Assert.That(
-            Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(deepPayload))!.Kind,
+            Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(BuildRawSchemaCatalogFrame("never", new byte[] { 0xc1 })))!.Kind,
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
-        // 7c: Empty members bytes
+        // 7d: Empty members bytes
         Assert.That(
             Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(BuildRawSchemaCatalogFrame("empty", Array.Empty<byte>())))!.Kind,
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
-        // 7d: Non-array members payload (nil)
+        // 7e: Non-array members payload (nil)
         Assert.That(
             Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(BuildRawSchemaCatalogFrame("nil", new byte[] { 0xc0 })))!.Kind,
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
-        // 7e: Wrong member field count (7 instead of 8)
+        // 7f: Wrong member field count (7 instead of 8)
         var sevenFields = BuildRawSchemaCatalogFrame("short", new byte[]
         {
             0x91, 0x97, 0x00, 0xa1, (byte)'a', 0xa1, (byte)'b', 0xc2, 0xc2, 0xc0, 0xc2,
@@ -342,7 +342,7 @@ public sealed class WsFrameTests
             Assert.Throws<ThingWsFrameException>(() => ThingWsFrame.Decode(sevenFields))!.Kind,
             Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
 
-        // 7f: Absurd array32 header count (both 0x7fffffff and 0x80000000 outer + inner)
+        // 7g: Absurd array32 header count
         foreach (var malformedMembers in new[]
         {
             new byte[] { 0xdd, 0x7f, 0xff, 0xff, 0xff },
@@ -355,17 +355,16 @@ public sealed class WsFrameTests
                 Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
         }
 
-        // 7g: Negative or overflowing Slot on construct & decode
+        // 7h: Negative or overflowing Slot
         Assert.Throws<ArgumentOutOfRangeException>(() => new ThingWsSchemaMember(-1, "a", "b"));
-
         foreach (var badSlotBytes in new[]
         {
-            new byte[] { 0xff }, // negative fixint -1
-            new byte[] { 0xd2, 0x80, 0x00, 0x00, 0x00 }, // int32 min (-2147483648)
-            new byte[] { 0xce, 0x80, 0x00, 0x00, 0x00 }, // uint32 0x80000000 (> Int32.MaxValue)
-            new byte[] { 0xce, 0xff, 0xff, 0xff, 0xff }, // uint32 0xFFFFFFFF (> Int32.MaxValue)
-            new byte[] { 0xd3, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, // int64.MaxValue
-            new byte[] { 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, // uint64.MaxValue
+            new byte[] { 0xff },
+            new byte[] { 0xd2, 0x80, 0x00, 0x00, 0x00 },
+            new byte[] { 0xce, 0x80, 0x00, 0x00, 0x00 },
+            new byte[] { 0xce, 0xff, 0xff, 0xff, 0xff },
+            new byte[] { 0xd3, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
+            new byte[] { 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
         })
         {
             var payload = new List<byte> { 0x91, 0x98 };
@@ -376,7 +375,7 @@ public sealed class WsFrameTests
                 Is.EqualTo(ThingWsFrameErrorKind.MalformedCatalog));
         }
 
-        // 7h: Invalid UTF-8 inside MessagePack member string
+        // 7i: Invalid UTF-8 inside MessagePack member string
         var badCatalogUtf8 = BuildRawSchemaCatalogFrame("badutf8", new byte[]
         {
             0x91, 0x98, 0x00,

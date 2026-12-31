@@ -25,11 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\..\crates\thing-contract\tests\goldens\*"
-          Link="goldens\%(Filename)%(Extension)"
-          CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\tests\thing-contract-parity\*"
+    <None Include="..\..\contracts\thing3\parity\*"
           Link="parity\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\contracts\thing3\vectors\*"
+          Link="vectors\%(Filename)%(Extension)"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
