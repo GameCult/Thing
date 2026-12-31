@@ -1148,4 +1148,376 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
     assert_eq!(bad_res.diagnostics[0].code, Code::UnboundParam);
 }
 
+// ----- interactive v3 (on_pointer, on_wheel, shortcuts) -----
+
+fn cmd_decl(id: &str, schema: &str, confirm: Option<&str>) -> CommandDecl {
+    CommandDecl {
+        id: CommandId::new(id),
+        payload_schema: SchemaId::new(schema),
+        captures: vec![],
+        confirm: confirm.map(Into::into),
+    }
+}
+
+fn ptr_decl(id: &str) -> CommandDecl {
+    cmd_decl(id, PointerEventPayload::SCHEMA_NAME, None)
+}
+
+fn wheel_decl(id: &str) -> CommandDecl {
+    cmd_decl(id, WheelEventPayload::SCHEMA_NAME, None)
+}
+
+fn custom_decl(id: &str, confirm: Option<&str>) -> CommandDecl {
+    cmd_decl(id, "gamecult.thing.test.cmd.v1", confirm)
+}
+
+fn interactive_doc(root: Node, commands: Vec<CommandDecl>, shortcuts: Vec<ShortcutDecl>) -> SurfaceDocument {
+    SurfaceDocument {
+        provider_id: ProviderId::new("provider.t"),
+        label: seg("main"),
+        version: ver(1),
+        title: "t".into(),
+        root,
+        commands,
+        shortcuts,
+    }
+}
+
+fn interactive_box(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<CommandRef>, children: Vec<Node>) -> Node {
+    Node::Box(BoxNode {
+        common: common(id),
+        style: style(),
+        paint: plain_paint(),
+        role: Role::Group,
+        children,
+        on_pointer,
+        on_wheel,
+    })
+}
+
+fn interactive_path(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<CommandRef>) -> Node {
+    Node::Path(PathNode {
+        common: common(id),
+        width: 100.0,
+        height: 100.0,
+        ops: vec![],
+        cache_key: None,
+        fill: None,
+        stroke: None,
+        shadow: None,
+        on_pointer,
+        on_wheel,
+    })
+}
+
+fn interactive_plot(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<CommandRef>) -> Node {
+    Node::Plot(PlotNode {
+        common: common(id),
+        series: Bind {
+            source: StateSource::Record(StateRef {
+                provider: None,
+                schema: SchemaId::new("gamecult.thing.test.series.v1"),
+                key: RecordKey::new("s1"),
+            }),
+            member: path(&["Values"]),
+            format: None,
+        },
+        mark: PlotMark::Line,
+        x_min: None,
+        x_max: None,
+        y_min: None,
+        y_max: None,
+        width: None,
+        height: None,
+        on_pointer,
+        on_wheel,
+    })
+}
+
+#[test]
+fn interactive_diagnostic_codes_refuse_document() {
+    assert!(Code::InvalidInteraction.refuses_document());
+    assert!(Code::DuplicateShortcut.refuses_document());
+}
+
+#[test]
+fn composition_expands_command_ref_param_on_box_path_plot_and_slot_clone_deep() {
+    let comp = composition(
+        "interactive-panel",
+        &[("ptr", ParamKind::Command), ("whl", ParamKind::Command), ("body", ParamKind::Slot)],
+        interactive_box(
+            "panel",
+            Some(CommandRef::Param(param("ptr"))),
+            Some(CommandRef::Param(param("whl"))),
+            vec![
+                interactive_path("vec", Some(CommandRef::Param(param("ptr"))), Some(CommandRef::Param(param("whl")))),
+                interactive_plot("plt", Some(CommandRef::Param(param("ptr"))), Some(CommandRef::Param(param("whl")))),
+                slot("body"),
+            ],
+        ),
+    );
+    let slot_child = interactive_box(
+        "spliced",
+        Some(command("ptr")),
+        Some(command("whl")),
+        vec![interactive_path("spliced-path", Some(command("ptr")), None)],
+    );
+    let shortcut = ShortcutDecl {
+        key: ShortcutKey::Char(CharKey::from_char('z').unwrap()),
+        modifiers: KeyModifiers { ctrl: true, ..KeyModifiers::NONE },
+        command: CommandId::new("undo"),
+        allow_repeat: false,
+    };
+    let doc = interactive_doc(
+        boxed(
+            "root",
+            vec![use_of(
+                "u",
+                "interactive-panel",
+                vec![
+                    command_arg("ptr", "ptr"),
+                    command_arg("whl", "whl"),
+                    slot_arg("body", vec![slot_child]),
+                ],
+            )],
+        ),
+        vec![ptr_decl("ptr"), wheel_decl("whl"), custom_decl("undo", Some("Undo last action?"))],
+        vec![shortcut.clone()],
+    );
+    let res = run(&doc, &state_with(&[comp]));
+    assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
+    let tree = res.tree.expect("resolved");
+    assert_eq!(tree.document().shortcuts, vec![shortcut]);
+
+    let Node::Box(root) = &tree.document().root else { unreachable!() };
+    let Node::Box(panel) = &root.children[0] else { unreachable!() };
+    assert_eq!(panel.on_pointer, Some(command("ptr")));
+    assert_eq!(panel.on_wheel, Some(command("whl")));
+
+    let Node::Path(vec_node) = &panel.children[0] else { unreachable!() };
+    assert_eq!(vec_node.on_pointer, Some(command("ptr")));
+    assert_eq!(vec_node.on_wheel, Some(command("whl")));
+
+    let Node::Plot(plt_node) = &panel.children[1] else { unreachable!() };
+    assert_eq!(plt_node.on_pointer, Some(command("ptr")));
+    assert_eq!(plt_node.on_wheel, Some(command("whl")));
+
+    let Node::Box(spliced) = &panel.children[2] else { unreachable!() };
+    assert_eq!(spliced.on_pointer, Some(command("ptr")));
+    assert_eq!(spliced.on_wheel, Some(command("whl")));
+    let Node::Path(spliced_path) = &spliced.children[0] else { unreachable!() };
+    assert_eq!(spliced_path.on_pointer, Some(command("ptr")));
+    assert_eq!(spliced_path.on_wheel, None);
+}
+
+#[test]
+fn undeclared_commands_refused_on_pointer_wheel_and_shortcuts() {
+    let cases = vec![
+        ("box-ptr", interactive_box("b", Some(command("missing")), None, vec![]), vec![]),
+        ("box-whl", interactive_box("b", None, Some(command("missing")), vec![]), vec![]),
+        ("path-ptr", interactive_path("p", Some(command("missing")), None), vec![]),
+        ("path-whl", interactive_path("p", None, Some(command("missing"))), vec![]),
+        ("plot-ptr", interactive_plot("pl", Some(command("missing")), None), vec![]),
+        ("plot-whl", interactive_plot("pl", None, Some(command("missing"))), vec![]),
+        (
+            "shortcut",
+            boxed("b", vec![]),
+            vec![ShortcutDecl {
+                key: ShortcutKey::F(FunctionKey::from_number(5).unwrap()),
+                modifiers: KeyModifiers::NONE,
+                command: CommandId::new("missing"),
+                allow_repeat: false,
+            }],
+        ),
+    ];
+    for (label, node, shortcuts) in cases {
+        let doc = interactive_doc(boxed("root", vec![node]), vec![], shortcuts);
+        let res = run(&doc, &MemState::new());
+        assert!(res.tree.is_none(), "{label}: must refuse document");
+        assert!(
+            res.diagnostics.iter().any(|d| d.code == Code::UndeclaredCommand),
+            "{label}: expected UndeclaredCommand, got {:?}",
+            res.diagnostics
+        );
+    }
+}
+
+#[test]
+fn on_pointer_and_on_wheel_reject_confirm_and_schema_mismatch() {
+    // confirm: Some(_) rejected on on_pointer and on_wheel.
+    let ptr_confirm = interactive_doc(
+        interactive_box("root", Some(command("p")), None, vec![]),
+        vec![cmd_decl("p", PointerEventPayload::SCHEMA_NAME, Some("Confirm?"))],
+        vec![],
+    );
+    let res = run(&ptr_confirm, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
+
+    let wheel_confirm = interactive_doc(
+        interactive_plot("root", None, Some(command("w"))),
+        vec![cmd_decl("w", WheelEventPayload::SCHEMA_NAME, Some("Confirm?"))],
+        vec![],
+    );
+    let res = run(&wheel_confirm, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
+
+    // Schema mismatch: custom schema on on_pointer, wheel schema on on_pointer, pointer schema on on_wheel.
+    let bad_ptr_custom = interactive_doc(
+        interactive_path("root", Some(command("p")), None),
+        vec![custom_decl("p", None)],
+        vec![],
+    );
+    assert!(run(&bad_ptr_custom, &MemState::new()).diagnostics.iter().any(|d| d.code == Code::InvalidInteraction));
+
+    let bad_ptr_swapped = interactive_doc(
+        interactive_box("root", Some(command("w")), None, vec![]),
+        vec![wheel_decl("w")],
+        vec![],
+    );
+    let res = run(&bad_ptr_swapped, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
+
+    let bad_wheel_swapped = interactive_doc(
+        interactive_path("root", None, Some(command("p"))),
+        vec![ptr_decl("p")],
+        vec![],
+    );
+    let res = run(&bad_wheel_swapped, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics[0].code, Code::InvalidInteraction);
+}
+
+#[test]
+fn non_pointer_wheel_sites_reject_interaction_schemas() {
+    for schema in [PointerEventPayload::SCHEMA_NAME, WheelEventPayload::SCHEMA_NAME] {
+        let decl = cmd_decl("bad", schema, None);
+        let sites: Vec<(&str, Node, Vec<ShortcutDecl>)> = vec![
+            ("button", button("b", command("bad")), vec![]),
+            (
+                "toggle",
+                Node::Toggle(ToggleNode { common: common("t"), checked: lit_bool(false), on_change: command("bad") }),
+                vec![],
+            ),
+            (
+                "slider",
+                Node::Slider(SliderNode {
+                    common: common("s"),
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.1,
+                    value: NumberSource::Literal(NumberLiteral { value: 0.5 }),
+                    commit: command("bad"),
+                }),
+                vec![],
+            ),
+            (
+                "text-input",
+                Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    multiline: false,
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text(""),
+                    initial: lit_text(""),
+                    submit: command("bad"),
+                }),
+                vec![],
+            ),
+            (
+                "select",
+                Node::Select(SelectNode {
+                    common: common("sel"),
+                    options: OptionList::Literal(LiteralOptions { options: vec![] }),
+                    value: record_bind(path(&["Choice"]), None),
+                    on_change: command("bad"),
+                }),
+                vec![],
+            ),
+            (
+                "overlay",
+                Node::Overlay(OverlayNode {
+                    common: common("ov"),
+                    anchor: Anchor::Viewport,
+                    modal: false,
+                    dismiss: command("bad"),
+                    children: vec![],
+                }),
+                vec![],
+            ),
+            (
+                "shortcut",
+                boxed("empty", vec![]),
+                vec![ShortcutDecl {
+                    key: ShortcutKey::Escape,
+                    modifiers: KeyModifiers::NONE,
+                    command: CommandId::new("bad"),
+                    allow_repeat: false,
+                }],
+            ),
+        ];
+        for (site, node, shortcuts) in sites {
+            let doc = interactive_doc(boxed("root", vec![node]), vec![decl.clone()], shortcuts);
+            let res = run(&doc, &MemState::new());
+            assert!(res.tree.is_none(), "{site} with {schema}: must refuse");
+            assert!(
+                res.diagnostics.iter().any(|d| d.code == Code::InvalidInteraction),
+                "{site} with {schema}: expected InvalidInteraction, got {:?}",
+                res.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
+fn shortcuts_reject_duplicates_case_folded_and_unmodified_or_shift_tab_but_allow_modified_tab_and_confirm() {
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::NONE };
+    let ctrl_shift = KeyModifiers { ctrl: true, shift: true, ..KeyModifiers::NONE };
+    let shift = KeyModifiers { shift: true, ..KeyModifiers::NONE };
+
+    // Case-folded duplicate: 'z' vs 'Z' with identical modifiers -> DuplicateShortcut.
+    let dup_case = interactive_doc(
+        boxed("root", vec![]),
+        vec![custom_decl("undo", None), custom_decl("other", None)],
+        vec![
+            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl, command: CommandId::new("undo"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('Z').unwrap()), modifiers: ctrl, command: CommandId::new("other"), allow_repeat: false },
+        ],
+    );
+    let res = run(&dup_case, &MemState::new());
+    assert!(res.tree.is_none());
+    assert_eq!(res.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::DuplicateShortcut]);
+
+    // Unmodified Tab and Shift+Tab rejected with InvalidInteraction.
+    for mods in [KeyModifiers::NONE, shift] {
+        let bad_tab = interactive_doc(
+            boxed("root", vec![]),
+            vec![custom_decl("go", None)],
+            vec![ShortcutDecl { key: ShortcutKey::Tab, modifiers: mods, command: CommandId::new("go"), allow_repeat: false }],
+        );
+        let res = run(&bad_tab, &MemState::new());
+        assert!(res.tree.is_none(), "mods={mods:?} must refuse");
+        assert_eq!(res.diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(), vec![Code::InvalidInteraction]);
+    }
+
+    // Distinct modifiers, Ctrl+Tab, Alt+Tab, Meta+Tab, Ctrl+Shift+Tab, and confirm: Some(_) all pass!
+    let valid = interactive_doc(
+        boxed("root", vec![]),
+        vec![custom_decl("undo", Some("Confirm undo?")), custom_decl("redo", None), custom_decl("tab", None)],
+        vec![
+            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl, command: CommandId::new("undo"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Char(CharKey::from_char('z').unwrap()), modifiers: ctrl_shift, command: CommandId::new("redo"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl, command: CommandId::new("tab"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { alt: true, ..KeyModifiers::NONE }, command: CommandId::new("tab"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: KeyModifiers { meta: true, ..KeyModifiers::NONE }, command: CommandId::new("tab"), allow_repeat: false },
+            ShortcutDecl { key: ShortcutKey::Tab, modifiers: ctrl_shift, command: CommandId::new("tab"), allow_repeat: false },
+        ],
+    );
+    let res = run(&valid, &MemState::new());
+    assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
+    assert!(res.tree.is_some());
+}
+
+
 

@@ -8,9 +8,21 @@ mod intake;
 pub mod std;
 mod validate;
 
-use thing_contract::SurfaceDocument;
+use thing_contract::{CharKey, ShortcutKey, SurfaceDocument};
 
 pub use intake::{Intake, Resolver};
+
+/// Canonicalize a `ShortcutKey` for collision detection and runtime key matching:
+/// ASCII-lowercase `ShortcutKey::Char` so `'z'` and `'Z'` share one key identity.
+pub(crate) fn canonical_shortcut_key(key: &ShortcutKey) -> ShortcutKey {
+    match key {
+        ShortcutKey::Char(ch) => ShortcutKey::Char(
+            CharKey::new(ch.as_str().to_ascii_lowercase())
+                .expect("ASCII-lowercasing a valid CharKey remains a single non-control non-space scalar"),
+        ),
+        other => other.clone(),
+    }
+}
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, StatePort};
@@ -102,7 +114,13 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
         key(a).cmp(&key(b))
     });
     let tree = root.and_then(|root| {
-        diagnostics.extend(validate::check(&root, &document.commands, limits, &document.record_key()));
+        diagnostics.extend(validate::check(
+            &root,
+            &document.commands,
+            &document.shortcuts,
+            limits,
+            &document.record_key(),
+        ));
         let refused = diagnostics.iter().any(|diagnostic| diagnostic.code.refuses_document());
         // Field by field: `..document.clone()` would clone the whole input tree to discard it.
         (!refused).then(|| ResolvedTree {

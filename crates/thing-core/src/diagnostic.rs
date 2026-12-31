@@ -69,12 +69,27 @@ pub enum Code {
     /// draft was written; a host may show or drop it, and it is never a bug. A press on a disabled or busy
     /// button says nothing at all.
     ActivationBlocked,
+    /// An interactive handler (`on_pointer`, `on_wheel`, or shortcut) violates schema, confirm, or
+    /// reserved-key rules; the whole document is refused.
+    InvalidInteraction,
+    /// Two surface shortcuts bind the same canonical `(key, modifiers)`; the whole document is refused.
+    DuplicateShortcut,
 }
 
 impl Code {
     /// Whether the fault leaves no tree (the whole document is refused) or only a placeholder.
     pub fn refuses_document(self) -> bool {
-        matches!(self, Code::UndeclaredCommand | Code::DuplicateNodeId | Code::UnboundParam | Code::ExpansionLimit | Code::TooDeepToResolve | Code::CaptureUndeclared)
+        matches!(
+            self,
+            Code::UndeclaredCommand
+                | Code::DuplicateNodeId
+                | Code::UnboundParam
+                | Code::ExpansionLimit
+                | Code::TooDeepToResolve
+                | Code::CaptureUndeclared
+                | Code::InvalidInteraction
+                | Code::DuplicateShortcut
+        )
     }
 }
 

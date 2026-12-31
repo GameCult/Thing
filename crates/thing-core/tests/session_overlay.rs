@@ -147,7 +147,7 @@ fn with_overlay_splices_for_layout_and_render_without_mutating_binder_or_resolve
     }
 
     // Sentinel CommandRef::Param("__session_dismiss") is refused by Commands::activate.
-    let mut commands = Commands::new("renderer.test", 15_000);
+    let mut commands = Commands::new("renderer.test", 15_000, 500);
     let mut drafts = thing_core::input::Drafts::new();
     let said = commands.activate(
         Activation { node: nid("pick/session/0"), kind: ActivationKind::Press },

@@ -211,6 +211,8 @@ fn diag_code(code: Code) -> u32 {
         Code::CaptureUndeclared => 24,
         Code::ActivationRefused => 25,
         Code::ActivationBlocked => 26,
+        Code::InvalidInteraction => 27,
+        Code::DuplicateShortcut => 28,
     }
 }
 
@@ -2132,6 +2134,8 @@ mod tests {
             (Code::CaptureUndeclared, 24),
             (Code::ActivationRefused, 25),
             (Code::ActivationBlocked, 26),
+            (Code::InvalidInteraction, 27),
+            (Code::DuplicateShortcut, 28),
         ];
         for (c, expected) in codes {
             assert_eq!(diag_code(c), expected);

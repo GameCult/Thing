@@ -134,7 +134,7 @@ impl Rig {
             state,
             ledger,
             binder,
-            commands: Commands::new("renderer.web", 15_000),
+            commands: Commands::new("renderer.web", 15_000, 500),
             drafts: Drafts::new(),
             ids: SeqIds::new(),
             surface: document.record_key(),

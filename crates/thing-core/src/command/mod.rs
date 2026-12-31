@@ -8,25 +8,119 @@
 
 mod capture;
 mod lifecycle;
+#[cfg(test)]
+mod tests;
 mod validate;
 
 use std::collections::HashMap;
 
 use thing_contract::{
-    CapturedInput, CommandDecl, CommandId, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, InputValue, Node, NodeId,
-    ProviderId, RecordPayload, SchemaId, Seq, Version,
+    CapturedInput, CommandDecl, CommandId, CommandInvocation, CommandRef, CommandResult, DatabaseEntry, InputValue,
+    KeyModifiers, Node, NodeId, PointerButton, PointerEventPayload, PointerPhase, ProviderId, RecordPayload, SchemaId,
+    Seq, Version, WheelEventPayload, WheelUnit, wire,
 };
 
-use crate::bind::{Bound, BoundTree, Field};
+use crate::bind::{Bound, BoundTree, Field, Located};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::Drafts;
+use crate::layout::Rect;
 use crate::port::{IdSource, Interest, Ledger, Prefix, StatePort};
+use crate::render::Rendered;
 use crate::time::Timestamp;
 
 pub use lifecycle::Answered;
 
-/// The empty MessagePack array: a payload record with no slots. Thing Script has no payload source yet.
+/// The empty MessagePack array: a payload record with no slots. Non-interactive commands carry this.
 const EMPTY_PAYLOAD: [u8; 1] = [0x90];
+
+/// Execution lane for a live invocation. Only `Lane::Control` drives node busyness and sticky marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lane {
+    Control,
+    PointerDiscrete,
+    PointerMove,
+    Wheel,
+}
+
+/// Coalesced continuous stream kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StreamKind {
+    Move,
+    Wheel,
+}
+
+/// One in-flight / pending stream slot per `(surface_key, laid_node_id, stream_kind)` so `Repeat`
+/// instances never collide.
+pub(crate) type StreamKey = (String, NodeId, StreamKind);
+
+/// Latest pending raw sample waiting for its in-flight stream invocation to settle before post-draw flush.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PendingStream {
+    Move {
+        laid_node: NodeId,
+        command_id: CommandId,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: KeyModifiers,
+    },
+    Wheel {
+        laid_node: NodeId,
+        command_id: CommandId,
+        at: (f32, f32),
+        delta_x: f64,
+        delta_y: f64,
+        unit: WheelUnit,
+        modifiers: KeyModifiers,
+    },
+}
+
+/// A deferred pointer-cancel invocation queued during reconcile/modal-trap and drained on post-draw flush.
+#[allow(dead_code)] // Wired by Cut 3 input/frame
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedCancel {
+    pub surface_key: String,
+    pub surface_version: Version,
+    pub laid_node: NodeId,
+    pub declared_source: NodeId,
+    pub items: Vec<String>,
+    pub command_id: CommandId,
+    pub payload: PointerEventPayload,
+}
+
+/// Compute `(x, y, local_x, local_y, width, height)` for a logical pointer position `at` against a
+/// node's scrolled logical `Placed::rect`. `local_x`/`local_y` are node-relative logical px;
+/// `x`/`y` are normalized by `width`/`height` (unclamped during drag, `0.0` when `w <= 0`/`h <= 0`
+/// or non-finite). Every returned component is guaranteed finite.
+#[allow(dead_code)] // Wired by Cut 3 input/pointer
+pub(crate) fn compute_local_coords(at: (f32, f32), rect: Rect) -> (f64, f64, f64, f64, f64, f64) {
+    let width = if rect.w.is_finite() && rect.w > 0.0 { f64::from(rect.w) } else { 0.0 };
+    let height = if rect.h.is_finite() && rect.h > 0.0 { f64::from(rect.h) } else { 0.0 };
+    let local_x = if at.0.is_finite() && rect.x.is_finite() {
+        let v = f64::from(at.0) - f64::from(rect.x);
+        if v.is_finite() { v } else { 0.0 }
+    } else {
+        0.0
+    };
+    let local_y = if at.1.is_finite() && rect.y.is_finite() {
+        let v = f64::from(at.1) - f64::from(rect.y);
+        if v.is_finite() { v } else { 0.0 }
+    } else {
+        0.0
+    };
+    let x = if width > 0.0 && local_x.is_finite() {
+        let v = local_x / width;
+        if v.is_finite() { v } else { 0.0 }
+    } else {
+        0.0
+    };
+    let y = if height > 0.0 && local_y.is_finite() {
+        let v = local_y / height;
+        if v.is_finite() { v } else { 0.0 }
+    } else {
+        0.0
+    };
+    (x, y, local_x, local_y, width, height)
+}
 
 /// What the user did to one node.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,12 +213,15 @@ struct Prepared {
     provider: ProviderId,
     version: Version,
     command: CommandId,
-    payload_schema: SchemaId,
+    payload: RecordPayload,
     captured: Vec<CapturedInput>,
     held: Vec<(NodeId, InputValue)>,
     source: NodeId,
     items: Vec<String>,
-    /// The laid node the user acted on; a resume has none.
+    lane: Lane,
+    stream_key: Option<StreamKey>,
+    diag_node: Option<NodeId>,
+    /// The laid node the user acted on; `Some` only for `Lane::Control` node activations.
     issuing: Option<NodeId>,
     /// The instance prefixes around the issuing node, innermost first.
     scope: Vec<String>,
@@ -134,6 +231,9 @@ struct Prepared {
 #[derive(Clone, Debug)]
 struct Live {
     surface: String,
+    lane: Lane,
+    stream_key: Option<StreamKey>,
+    diag_node: Option<NodeId>,
     issuing: Option<NodeId>,
     state: State,
     /// The highest result `seq` taken.
@@ -168,10 +268,14 @@ impl State {
 pub struct Commands {
     client: String,
     timeout_ms: u32,
+    stream_timeout_ms: u32,
     live: Vec<Live>,
     marks: HashMap<(String, NodeId), Mark>,
     confirming: Option<Confirming>,
     outbound: Vec<CommandInvocation>,
+    pending_streams: HashMap<StreamKey, PendingStream>,
+    ready_streams: Vec<StreamKey>,
+    queued_cancels: Vec<QueuedCancel>,
 }
 
 fn fault(surface: &str, node: Option<&NodeId>, code: Code, detail: impl Into<String>) -> Diagnostic {
@@ -222,6 +326,51 @@ fn command_of<'a>(node: &'a Node, kind: &ActivationKind) -> Option<&'a CommandRe
     }
 }
 
+#[allow(dead_code)] // Wired by Cut 3 input/frame
+fn node_on_pointer(node: &Node) -> Option<&CommandRef> {
+    match node {
+        Node::Box(n) => n.on_pointer.as_ref(),
+        Node::Path(n) => n.on_pointer.as_ref(),
+        Node::Plot(n) => n.on_pointer.as_ref(),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)] // Wired by Cut 3 input/frame
+fn node_on_wheel(node: &Node) -> Option<&CommandRef> {
+    match node {
+        Node::Box(n) => n.on_wheel.as_ref(),
+        Node::Path(n) => n.on_wheel.as_ref(),
+        Node::Plot(n) => n.on_wheel.as_ref(),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)] // Wired by Cut 3 input/keys
+fn root_node_id(node: &Node) -> NodeId {
+    match node {
+        Node::Box(n) => n.common.id.clone(),
+        Node::Text(n) => n.common.id.clone(),
+        Node::Image(n) => n.common.id.clone(),
+        Node::Button(n) => n.common.id.clone(),
+        Node::Toggle(n) => n.common.id.clone(),
+        Node::Slider(n) => n.common.id.clone(),
+        Node::TextInput(n) => n.common.id.clone(),
+        Node::Select(n) => n.common.id.clone(),
+        Node::Repeat(n) => n.common.id.clone(),
+        Node::Overlay(n) => n.common.id.clone(),
+        Node::Plot(n) => n.common.id.clone(),
+        Node::Embed(n) => n.common.id.clone(),
+        Node::Use(n) => n.common.id.clone(),
+        Node::Path(n) => n.common.id.clone(),
+        Node::Slot(_) => NodeId::new(""),
+    }
+}
+
+fn is_interaction_schema(schema: &str) -> bool {
+    schema == PointerEventPayload::SCHEMA_NAME || schema == WheelEventPayload::SCHEMA_NAME
+}
+
 /// Where a command is fired from: the declared id of its source, and the instances around it.
 struct Origin {
     issuing: Option<NodeId>,
@@ -231,14 +380,25 @@ struct Origin {
 }
 
 impl Commands {
-    pub fn new(client: impl Into<String>, timeout_ms: u32) -> Self {
+    pub fn new(client: impl Into<String>, timeout_ms: u32, stream_timeout_ms: u32) -> Self {
         Self {
             client: client.into(),
             timeout_ms,
+            stream_timeout_ms,
             live: Vec::new(),
             marks: HashMap::new(),
             confirming: None,
             outbound: Vec::new(),
+            pending_streams: HashMap::new(),
+            ready_streams: Vec::new(),
+            queued_cancels: Vec::new(),
+        }
+    }
+
+    pub(super) fn timeout_for(&self, lane: Lane) -> u32 {
+        match lane {
+            Lane::PointerMove | Lane::Wheel => self.stream_timeout_ms,
+            Lane::Control | Lane::PointerDiscrete => self.timeout_ms,
         }
     }
 
@@ -356,6 +516,14 @@ impl Commands {
         let (Some(decl), true) = (decl, surface == resume.surface_key) else {
             return vec![fault(&surface, None, Code::UndeclaredCommand, "the command to resume is not declared at the held version")];
         };
+        if is_interaction_schema(decl.payload_schema.as_str()) {
+            return vec![fault(
+                &surface,
+                None,
+                Code::ActivationRefused,
+                "cannot resume a pointer or wheel interaction command",
+            )];
+        }
         let scope = tree.locate_source(&resume.source, &resume.items).map(|located| located.prefixes).unwrap_or_default();
         let origin = Origin { issuing: None, source: resume.source.clone(), scope, items: resume.items.clone() };
         match self.prepare(tree, drafts, decl, origin) {
@@ -377,7 +545,9 @@ impl Commands {
                 nodes.entry(node.clone()).or_default().mark = Some(mark.clone());
             }
         }
-        for live in self.live.iter().filter(|live| live.surface == surface && !live.state.is_terminal()) {
+        for live in self.live.iter().filter(|live| {
+            matches!(live.lane, Lane::Control) && live.surface == surface && !live.state.is_terminal()
+        }) {
             if let Some(node) = &live.issuing {
                 let state = nodes.entry(node.clone()).or_default();
                 state.busy = true;
@@ -390,20 +560,552 @@ impl Commands {
     }
 
     /// The surface is no longer shown: its invocations leave the table with their interests, its
-    /// marks go and a confirmation waiting on it is dropped.
+    /// marks go, pending/ready streams and queued cancels for it are cleared, and a confirmation
+    /// waiting on it is dropped.
     pub fn forget(&mut self, surface: &str, port: &mut dyn StatePort, ledger: &mut Ledger) {
         for live in self.live.iter().filter(|live| live.surface == surface && !live.state.is_terminal()) {
             ledger.release(port, &live.interest);
         }
         self.live.retain(|live| live.surface != surface);
         self.marks.retain(|(held, _), _| held != surface);
+        self.pending_streams.retain(|(held, _, _), _| held != surface);
+        self.ready_streams.retain(|(held, _, _)| held != surface);
+        self.queued_cancels.retain(|cancel| cancel.surface_key != surface);
         if self.confirming.as_ref().is_some_and(|confirming| confirming.surface == surface) {
             self.confirming = None;
         }
     }
 
     pub(crate) fn busy(&self, surface: &str, node: &NodeId) -> bool {
-        self.live.iter().any(|live| !live.state.is_terminal() && live.surface == surface && live.issuing.as_ref() == Some(node))
+        self.live.iter().any(|live| {
+            matches!(live.lane, Lane::Control)
+                && !live.state.is_terminal()
+                && live.surface == surface
+                && live.issuing.as_ref() == Some(node)
+        })
+    }
+
+    #[allow(dead_code)] // Wired by Cut 3 input/pointer
+    fn has_in_flight(&self, key: &StreamKey) -> bool {
+        self.live.iter().any(|live| !live.state.is_terminal() && live.stream_key.as_ref() == Some(key))
+    }
+
+    /// Drop any queued `PointerMove` sample for `(surface, laid_node)` from both `pending_streams`
+    /// and `ready_streams` so a stale move can never flush after `Up` or `Cancel`.
+    #[allow(dead_code)] // Wired by Cut 3 input/pointer
+    pub(crate) fn drop_pending_move(&mut self, surface: &str, laid_node: &NodeId) {
+        let key = (surface.to_string(), laid_node.clone(), StreamKind::Move);
+        self.pending_streams.remove(&key);
+        self.ready_streams.retain(|k| k != &key);
+    }
+
+    /// Queue a deferred `PointerPhase::Cancel` (e.g. when a modal traps an active interactive press)
+    /// and drop any pending `Move` sample for that node.
+    #[allow(dead_code)] // Wired by Cut 3 input/pointer
+    pub(crate) fn queue_cancel(&mut self, cancel: QueuedCancel) {
+        self.drop_pending_move(&cancel.surface_key, &cancel.laid_node);
+        self.queued_cancels.push(cancel);
+    }
+
+    /// Discrete pointer lifecycle event (`Down`, `Up`, `Cancel`). Drops any pending `Move` for the
+    /// node before minting, never blocks on `busy`, and blocks on `confirming` only for `Down`
+    /// (`Up`/`Cancel` bypass `confirming` so pointer cleanup never deadlocks).
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    pub(crate) fn activate_pointer_discrete(
+        &mut self,
+        laid_node: &NodeId,
+        command_id: &CommandId,
+        payload: PointerEventPayload,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        if matches!(payload.phase(), PointerPhase::Move) {
+            return vec![refused(&surface, laid_node, "pointer move must use activate_pointer_move")];
+        }
+        if matches!(payload.phase(), PointerPhase::Down)
+            && let Some(waiting) = self.confirming_refusal(&surface, laid_node)
+        {
+            return vec![waiting];
+        }
+        self.drop_pending_move(&surface, laid_node);
+        let Some(located) = tree.locate(laid_node) else {
+            return vec![refused(&surface, laid_node, "the node is not in the surface")];
+        };
+        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+            return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
+        };
+        if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+            return vec![refused(&surface, laid_node, "command is not a valid on_pointer handler")];
+        }
+        let encoded = match wire::encode_pointer_event(&payload) {
+            Ok(encoded) => encoded,
+            Err(_) => return vec![refused(&surface, laid_node, "failed to encode pointer event payload")],
+        };
+        let prepared = match Self::prepare_interaction(
+            tree,
+            drafts,
+            laid_node,
+            decl,
+            located,
+            encoded,
+            Lane::PointerDiscrete,
+            None,
+        ) {
+            Ok(prepared) => prepared,
+            Err(diag) => return vec![diag],
+        };
+        self.mint(prepared, now, ids, port, ledger);
+        Vec::new()
+    }
+
+    /// Continuous `PointerMove` event keyed by `(surface, laid_node, StreamKind::Move)`.
+    /// Mints immediately when no invocation for that stream key is in-flight; otherwise overwrites
+    /// the single pending slot with the latest raw sample.
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    pub(crate) fn activate_pointer_move(
+        &mut self,
+        laid_node: &NodeId,
+        command_id: &CommandId,
+        at: (f32, f32),
+        rect: Rect,
+        button: PointerButton,
+        modifiers: KeyModifiers,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Move);
+        if self.has_in_flight(&key) {
+            self.pending_streams.insert(
+                key,
+                PendingStream::Move {
+                    laid_node: laid_node.clone(),
+                    command_id: command_id.clone(),
+                    at,
+                    button,
+                    modifiers,
+                },
+            );
+            return Vec::new();
+        }
+        self.pending_streams.remove(&key);
+        self.ready_streams.retain(|k| k != &key);
+        let Some(located) = tree.locate(laid_node) else {
+            return vec![refused(&surface, laid_node, "the node is not in the surface")];
+        };
+        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+            return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
+        };
+        if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+            return vec![refused(&surface, laid_node, "command is not a valid on_pointer handler")];
+        }
+        let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+        let payload = PointerEventPayload::new(
+            PointerPhase::Move,
+            button,
+            x,
+            y,
+            local_x,
+            local_y,
+            width,
+            height,
+            modifiers,
+        )
+        .expect("compute_local_coords guarantees finite coordinates");
+        let encoded = match wire::encode_pointer_event(&payload) {
+            Ok(encoded) => encoded,
+            Err(_) => return vec![refused(&surface, laid_node, "failed to encode pointer event payload")],
+        };
+        let prepared = match Self::prepare_interaction(
+            tree,
+            drafts,
+            laid_node,
+            decl,
+            located,
+            encoded,
+            Lane::PointerMove,
+            Some(key),
+        ) {
+            Ok(prepared) => prepared,
+            Err(diag) => return vec![diag],
+        };
+        self.mint(prepared, now, ids, port, ledger);
+        Vec::new()
+    }
+
+    /// Continuous `Wheel` event keyed by `(surface, laid_node, StreamKind::Wheel)`.
+    /// Mints immediately when idle; when in-flight, accumulates finite deltas on matching
+    /// `(unit, modifiers)` (updating `at` to latest) and overwrites on mismatch.
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/pointer
+    pub(crate) fn activate_wheel(
+        &mut self,
+        laid_node: &NodeId,
+        command_id: &CommandId,
+        at: (f32, f32),
+        rect: Rect,
+        delta_x: f64,
+        delta_y: f64,
+        unit: WheelUnit,
+        modifiers: KeyModifiers,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        if !delta_x.is_finite() || !delta_y.is_finite() {
+            return Vec::new();
+        }
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let key: StreamKey = (surface.clone(), laid_node.clone(), StreamKind::Wheel);
+        if self.has_in_flight(&key) {
+            if delta_x == 0.0 && delta_y == 0.0 {
+                return Vec::new();
+            }
+            match self.pending_streams.get_mut(&key) {
+                Some(PendingStream::Wheel {
+                    laid_node: cur_node,
+                    command_id: cur_cmd,
+                    at: cur_at,
+                    delta_x: cur_dx,
+                    delta_y: cur_dy,
+                    unit: cur_unit,
+                    modifiers: cur_mods,
+                }) if *cur_unit == unit && *cur_mods == modifiers => {
+                    let next_dx = *cur_dx + delta_x;
+                    let next_dy = *cur_dy + delta_y;
+                    *cur_node = laid_node.clone();
+                    *cur_cmd = command_id.clone();
+                    *cur_at = at;
+                    if next_dx.is_finite() && next_dy.is_finite() {
+                        *cur_dx = next_dx;
+                        *cur_dy = next_dy;
+                    } else {
+                        *cur_dx = delta_x;
+                        *cur_dy = delta_y;
+                    }
+                }
+                _ => {
+                    self.pending_streams.insert(
+                        key,
+                        PendingStream::Wheel {
+                            laid_node: laid_node.clone(),
+                            command_id: command_id.clone(),
+                            at,
+                            delta_x,
+                            delta_y,
+                            unit,
+                            modifiers,
+                        },
+                    );
+                }
+            }
+            return Vec::new();
+        }
+        if delta_x == 0.0 && delta_y == 0.0 {
+            return Vec::new();
+        }
+        self.pending_streams.remove(&key);
+        self.ready_streams.retain(|k| k != &key);
+        let Some(located) = tree.locate(laid_node) else {
+            return vec![refused(&surface, laid_node, "the node is not in the surface")];
+        };
+        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+            return vec![fault(&surface, Some(laid_node), Code::UndeclaredCommand, "the command is not declared")];
+        };
+        if decl.confirm.is_some() || decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+            return vec![refused(&surface, laid_node, "command is not a valid on_wheel handler")];
+        }
+        let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+        let payload = WheelEventPayload::new(
+            x,
+            y,
+            local_x,
+            local_y,
+            width,
+            height,
+            delta_x,
+            delta_y,
+            unit,
+            modifiers,
+        )
+        .expect("compute_local_coords and finite guard guarantee finite wheel payload");
+        let encoded = match wire::encode_wheel_event(&payload) {
+            Ok(encoded) => encoded,
+            Err(_) => return vec![refused(&surface, laid_node, "failed to encode wheel event payload")],
+        };
+        let prepared = match Self::prepare_interaction(
+            tree,
+            drafts,
+            laid_node,
+            decl,
+            located,
+            encoded,
+            Lane::Wheel,
+            Some(key),
+        ) {
+            Ok(prepared) => prepared,
+            Err(diag) => return vec![diag],
+        };
+        self.mint(prepared, now, ids, port, ledger);
+        Vec::new()
+    }
+
+    /// Surface-level keyboard shortcut invocation: `source = surface root declared NodeId`,
+    /// `items = vec![]`, `issuing = None`, respecting `decl.confirm` and `confirming`.
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/keys
+    pub(crate) fn activate_shortcut(
+        &mut self,
+        command_id: &CommandId,
+        tree: &BoundTree,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+    ) -> Vec<Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let root_id = root_node_id(&document.root);
+        if let Some(waiting) = self.confirming_refusal(&surface, &root_id) {
+            return vec![waiting];
+        }
+        let Some(decl) = document.commands.iter().find(|decl| &decl.id == command_id) else {
+            return vec![fault(&surface, None, Code::UndeclaredCommand, "the shortcut command is not declared")];
+        };
+        if is_interaction_schema(decl.payload_schema.as_str()) {
+            return vec![refused(&surface, &root_id, "shortcut command cannot use an interaction payload schema")];
+        }
+        let origin = Origin { issuing: None, source: root_id.clone(), scope: Vec::new(), items: Vec::new() };
+        let prepared = match self.prepare(tree, drafts, decl, origin) {
+            Ok(prepared) => prepared,
+            Err(diagnostic) => return vec![diagnostic],
+        };
+        self.begin(prepared, root_id, decl.confirm.as_ref(), now, ids, port, ledger)
+    }
+
+    /// Post-draw flush: drains `queued_cancels` and `ready_streams` for the shown `BoundTree` +
+    /// `Rendered`, re-verifying node presence, command binding, wheel hit-test, and recomputing
+    /// coordinates against fresh `Placed::rect` with `shown_tree.resolved().document().version`.
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 frame::draw
+    pub(crate) fn flush_pending(
+        &mut self,
+        shown_tree: &BoundTree,
+        rendered: &Rendered,
+        drafts: &Drafts,
+        now: Timestamp,
+        ids: &mut dyn IdSource,
+        port: &mut dyn StatePort,
+        ledger: &mut Ledger,
+        wheel_still_hits: impl Fn((f32, f32), &NodeId) -> bool,
+    ) -> Vec<Diagnostic> {
+        let document = shown_tree.resolved().document();
+        let surface = document.record_key();
+        let mut diagnostics = Vec::new();
+
+        let mut cancels = Vec::new();
+        let mut other_cancels = Vec::new();
+        for cancel in std::mem::take(&mut self.queued_cancels) {
+            if cancel.surface_key == surface {
+                cancels.push(cancel);
+            } else {
+                other_cancels.push(cancel);
+            }
+        }
+        self.queued_cancels = other_cancels;
+
+        for cancel in cancels {
+            let Ok(encoded) = wire::encode_pointer_event(&cancel.payload) else {
+                continue;
+            };
+            let prepared = Prepared {
+                surface: cancel.surface_key,
+                provider: document.provider_id.clone(),
+                version: cancel.surface_version,
+                command: cancel.command_id,
+                payload: encoded,
+                captured: Vec::new(),
+                held: Vec::new(),
+                source: cancel.declared_source,
+                items: cancel.items,
+                lane: Lane::PointerDiscrete,
+                stream_key: None,
+                diag_node: Some(cancel.laid_node),
+                issuing: None,
+                scope: Vec::new(),
+            };
+            self.mint(prepared, now, ids, port, ledger);
+        }
+
+        let mut ready = Vec::new();
+        let mut other_ready = Vec::new();
+        for key in std::mem::take(&mut self.ready_streams) {
+            if key.0 == surface {
+                ready.push(key);
+            } else {
+                other_ready.push(key);
+            }
+        }
+        self.ready_streams = other_ready;
+
+        for key in ready {
+            if self.has_in_flight(&key) {
+                continue;
+            }
+            let Some(pending) = self.pending_streams.remove(&key) else {
+                continue;
+            };
+            match pending {
+                PendingStream::Move { laid_node, command_id, at, button, modifiers } => {
+                    let Some(located) = shown_tree.locate(&laid_node) else {
+                        continue;
+                    };
+                    if !matches!(node_on_pointer(located.node), Some(CommandRef::Id(r)) if r.id == command_id) {
+                        continue;
+                    }
+                    let Some(rect) = rendered.placed.iter().find(|p| p.id == laid_node).map(|p| p.rect) else {
+                        continue;
+                    };
+                    let Some(decl) = document.commands.iter().find(|d| d.id == command_id) else {
+                        continue;
+                    };
+                    if decl.confirm.is_some() || decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+                        continue;
+                    }
+                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    let payload = PointerEventPayload::new(
+                        PointerPhase::Move,
+                        button,
+                        x,
+                        y,
+                        local_x,
+                        local_y,
+                        width,
+                        height,
+                        modifiers,
+                    )
+                    .expect("compute_local_coords guarantees finite coordinates");
+                    let Ok(encoded) = wire::encode_pointer_event(&payload) else {
+                        continue;
+                    };
+                    match Self::prepare_interaction(
+                        shown_tree,
+                        drafts,
+                        &laid_node,
+                        decl,
+                        located,
+                        encoded,
+                        Lane::PointerMove,
+                        Some(key),
+                    ) {
+                        Ok(prepared) => self.mint(prepared, now, ids, port, ledger),
+                        Err(diag) => diagnostics.push(diag),
+                    }
+                }
+                PendingStream::Wheel { laid_node, command_id, at, delta_x, delta_y, unit, modifiers } => {
+                    if !delta_x.is_finite() || !delta_y.is_finite() || (delta_x == 0.0 && delta_y == 0.0) {
+                        continue;
+                    }
+                    if !wheel_still_hits(at, &laid_node) {
+                        continue;
+                    }
+                    let Some(located) = shown_tree.locate(&laid_node) else {
+                        continue;
+                    };
+                    if !matches!(node_on_wheel(located.node), Some(CommandRef::Id(r)) if r.id == command_id) {
+                        continue;
+                    }
+                    let Some(rect) = rendered.placed.iter().find(|p| p.id == laid_node).map(|p| p.rect) else {
+                        continue;
+                    };
+                    let Some(decl) = document.commands.iter().find(|d| d.id == command_id) else {
+                        continue;
+                    };
+                    if decl.confirm.is_some() || decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+                        continue;
+                    }
+                    let (x, y, local_x, local_y, width, height) = compute_local_coords(at, rect);
+                    let payload = WheelEventPayload::new(
+                        x,
+                        y,
+                        local_x,
+                        local_y,
+                        width,
+                        height,
+                        delta_x,
+                        delta_y,
+                        unit,
+                        modifiers,
+                    )
+                    .expect("compute_local_coords and finite guard guarantee finite wheel payload");
+                    let Ok(encoded) = wire::encode_wheel_event(&payload) else {
+                        continue;
+                    };
+                    match Self::prepare_interaction(
+                        shown_tree,
+                        drafts,
+                        &laid_node,
+                        decl,
+                        located,
+                        encoded,
+                        Lane::Wheel,
+                        Some(key),
+                    ) {
+                        Ok(prepared) => self.mint(prepared, now, ids, port, ledger),
+                        Err(diag) => diagnostics.push(diag),
+                    }
+                }
+            }
+        }
+
+        diagnostics
+    }
+
+    #[allow(dead_code, clippy::too_many_arguments)] // Wired by Cut 3 input/frame
+    fn prepare_interaction(
+        tree: &BoundTree,
+        drafts: &Drafts,
+        laid_node: &NodeId,
+        decl: &CommandDecl,
+        located: Located<'_>,
+        payload: RecordPayload,
+        lane: Lane,
+        stream_key: Option<StreamKey>,
+    ) -> Result<Prepared, Diagnostic> {
+        let document = tree.resolved().document();
+        let surface = document.record_key();
+        let captured = capture::capture(tree, drafts, &surface, &located.prefixes, decl).map_err(|node| {
+            fault(&surface, Some(&node), Code::CaptureUnavailable, "the captured input has no value to send")
+        })?;
+        Ok(Prepared {
+            surface,
+            provider: document.provider_id.clone(),
+            version: document.version,
+            command: decl.id.clone(),
+            payload,
+            captured: captured.inputs,
+            held: captured.held,
+            source: located.declared,
+            items: located.items,
+            lane,
+            stream_key,
+            diag_node: Some(laid_node.clone()),
+            issuing: None,
+            scope: located.prefixes,
+        })
     }
 
     fn prepare(&self, tree: &BoundTree, drafts: &Drafts, decl: &CommandDecl, origin: Origin) -> Result<Prepared, Diagnostic> {
@@ -412,16 +1114,20 @@ impl Commands {
         let captured = capture::capture(tree, drafts, &surface, &origin.scope, decl).map_err(|node| {
             fault(&surface, Some(&node), Code::CaptureUnavailable, "the captured input has no value to send")
         })?;
+        let diag_node = origin.issuing.clone();
         Ok(Prepared {
             surface,
             provider: document.provider_id.clone(),
             version: document.version,
             command: decl.id.clone(),
-            payload_schema: decl.payload_schema.clone(),
+            payload: RecordPayload { schema: decl.payload_schema.clone(), bytes: EMPTY_PAYLOAD.to_vec() },
             captured: captured.inputs,
             held: captured.held,
             source: origin.source,
             items: origin.items,
+            lane: Lane::Control,
+            stream_key: None,
+            diag_node,
             issuing: origin.issuing,
             scope: origin.scope,
         })
@@ -459,7 +1165,7 @@ impl Commands {
             surface_key: prepared.surface.clone(),
             surface_version: prepared.version,
             command: prepared.command,
-            payload: RecordPayload { schema: prepared.payload_schema, bytes: EMPTY_PAYLOAD.to_vec() },
+            payload: prepared.payload,
             captured: prepared.captured,
             client: self.client.clone(),
             issued_at: now.rfc3339(),
@@ -473,15 +1179,21 @@ impl Commands {
             key_prefix: result_prefix(&invocation),
         });
         ledger.hold(port, &interest);
-        if let Some(node) = &prepared.issuing {
+        if matches!(prepared.lane, Lane::Control)
+            && let Some(node) = &prepared.issuing
+        {
             self.marks.remove(&(prepared.surface.clone(), node.clone()));
         }
+        let deadline = now.plus_ms(self.timeout_for(prepared.lane));
         self.live.push(Live {
             surface: prepared.surface,
+            lane: prepared.lane,
+            stream_key: prepared.stream_key,
+            diag_node: prepared.diag_node,
             issuing: prepared.issuing,
             state: State::Issued,
             highest: 0,
-            deadline: now.plus_ms(self.timeout_ms),
+            deadline,
             done: None,
             held: prepared.held,
             scope: prepared.scope,

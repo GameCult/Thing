@@ -2,12 +2,19 @@
 //! nodes are placed deeper than expand saw them). Commands, Params and Slots are judged where they
 //! land and the node count is expand's alone (it must stop before it builds a tree it would refuse).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use thing_contract::{CommandDecl, Node, NodeId};
+use thing_contract::{
+    CommandDecl, CommandId, CommandRef, KeyModifiers, Node, NodeId, PointerEventPayload, ShortcutDecl, ShortcutKey,
+    WheelEventPayload,
+};
 
-use super::Limits;
+use super::{Limits, canonical_shortcut_key};
 use crate::diagnostic::{Code, Diagnostic};
+
+fn is_interaction_schema(schema: &str) -> bool {
+    schema == PointerEventPayload::SCHEMA_NAME || schema == WheelEventPayload::SCHEMA_NAME
+}
 
 /// The child nodes of a node, in order.
 fn children(node: &Node) -> &[Node] {
@@ -40,13 +47,42 @@ fn id(node: &Node) -> Option<&NodeId> {
     }
 }
 
+fn pointer_wheel_refs(node: &Node) -> (Option<&CommandRef>, Option<&CommandRef>) {
+    match node {
+        Node::Box(n) => (n.on_pointer.as_ref(), n.on_wheel.as_ref()),
+        Node::Path(n) => (n.on_pointer.as_ref(), n.on_wheel.as_ref()),
+        Node::Plot(n) => (n.on_pointer.as_ref(), n.on_wheel.as_ref()),
+        _ => (None, None),
+    }
+}
+
+fn control_command_ref(node: &Node) -> Option<&CommandRef> {
+    match node {
+        Node::Button(n) => Some(&n.on_activate),
+        Node::Toggle(n) => Some(&n.on_change),
+        Node::Slider(n) => Some(&n.commit),
+        Node::TextInput(n) => Some(&n.submit),
+        Node::Select(n) => Some(&n.on_change),
+        Node::Overlay(n) => Some(&n.dismiss),
+        _ => None,
+    }
+}
+
 /// Nodes in the subtree, the node itself included.
 pub(super) fn size(node: &Node) -> usize {
     super::grow(|| 1 + children(node).iter().map(size).sum::<usize>())
 }
 
-/// Faults of the finished tree, in pre-order: duplicate ids, then depth, then each command capture that is not an input node. A tree deeper than the limit is not walked further.
-pub(super) fn check(root: &Node, commands: &[CommandDecl], limits: &Limits, surface: &str) -> Vec<Diagnostic> {
+/// Faults of the finished tree, in pre-order: duplicate ids, interaction handler contracts,
+/// then depth, then each command capture that is not an input node, then surface shortcuts.
+/// A tree deeper than the limit is not walked further.
+pub(super) fn check(
+    root: &Node,
+    commands: &[CommandDecl],
+    shortcuts: &[ShortcutDecl],
+    limits: &Limits,
+    surface: &str,
+) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let fault = |code, node: Option<&NodeId>, detail: String| Diagnostic {
         code,
@@ -54,6 +90,7 @@ pub(super) fn check(root: &Node, commands: &[CommandDecl], limits: &Limits, surf
         node: node.cloned(),
         detail,
     };
+    let decls: HashMap<&CommandId, &CommandDecl> = commands.iter().map(|decl| (&decl.id, decl)).collect();
     let mut seen: HashSet<&NodeId> = HashSet::new();
     let mut inputs: HashSet<&NodeId> = HashSet::new();
     let mut too_deep = false;
@@ -63,13 +100,75 @@ pub(super) fn check(root: &Node, commands: &[CommandDecl], limits: &Limits, surf
             too_deep = true;
             continue;
         }
-        if let Some(id) = id(node) {
+        let node_id = id(node);
+        if let Some(id) = node_id {
             if matches!(node, Node::Toggle(_) | Node::Slider(_) | Node::Select(_) | Node::TextInput(_)) {
                 inputs.insert(id);
             }
             if !seen.insert(id) {
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{}' occurs twice", id.as_str())));
             }
+        }
+        let (on_pointer, on_wheel) = pointer_wheel_refs(node);
+        if let Some(CommandRef::Id(cmd)) = on_pointer
+            && let Some(decl) = decls.get(&cmd.id)
+        {
+            if decl.confirm.is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!("on_pointer command '{}' must not declare confirm", cmd.id.as_str()),
+                ));
+            }
+            if decl.payload_schema.as_str() != PointerEventPayload::SCHEMA_NAME {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!(
+                        "on_pointer command '{}' must use payload schema '{}', got '{}'",
+                        cmd.id.as_str(),
+                        PointerEventPayload::SCHEMA_NAME,
+                        decl.payload_schema.as_str(),
+                    ),
+                ));
+            }
+        }
+        if let Some(CommandRef::Id(cmd)) = on_wheel
+            && let Some(decl) = decls.get(&cmd.id)
+        {
+            if decl.confirm.is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!("on_wheel command '{}' must not declare confirm", cmd.id.as_str()),
+                ));
+            }
+            if decl.payload_schema.as_str() != WheelEventPayload::SCHEMA_NAME {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    format!(
+                        "on_wheel command '{}' must use payload schema '{}', got '{}'",
+                        cmd.id.as_str(),
+                        WheelEventPayload::SCHEMA_NAME,
+                        decl.payload_schema.as_str(),
+                    ),
+                ));
+            }
+        }
+        if let Some(CommandRef::Id(cmd)) = control_command_ref(node)
+            && let Some(decl) = decls.get(&cmd.id)
+            && is_interaction_schema(decl.payload_schema.as_str())
+        {
+            found.push(fault(
+                Code::InvalidInteraction,
+                node_id,
+                format!(
+                    "command '{}' uses interaction payload schema '{}' on a non-pointer/wheel site",
+                    cmd.id.as_str(),
+                    decl.payload_schema.as_str(),
+                ),
+            ));
         }
         stack.extend(children(node).iter().rev().map(|child| (child, depth + 1)));
     }
@@ -79,6 +178,45 @@ pub(super) fn check(root: &Node, commands: &[CommandDecl], limits: &Limits, surf
     for capture in commands.iter().flat_map(|decl| &decl.captures) {
         if !inputs.contains(capture) {
             found.push(fault(Code::CaptureUndeclared, Some(capture), format!("capture '{}' is not an input node of the surface", capture.as_str())));
+        }
+    }
+    let mut seen_shortcuts: HashSet<(ShortcutKey, KeyModifiers)> = HashSet::new();
+    for shortcut in shortcuts {
+        if matches!(shortcut.key, ShortcutKey::Tab)
+            && !shortcut.modifiers.ctrl
+            && !shortcut.modifiers.alt
+            && !shortcut.modifiers.meta
+        {
+            found.push(fault(
+                Code::InvalidInteraction,
+                None,
+                "unmodified Tab and Shift+Tab are reserved for focus traversal".into(),
+            ));
+        }
+        let key = (canonical_shortcut_key(&shortcut.key), shortcut.modifiers);
+        if !seen_shortcuts.insert(key) {
+            found.push(fault(
+                Code::DuplicateShortcut,
+                None,
+                format!("duplicate shortcut for command '{}'", shortcut.command.as_str()),
+            ));
+        }
+        match decls.get(&shortcut.command) {
+            None => found.push(fault(
+                Code::UndeclaredCommand,
+                None,
+                format!("shortcut command '{}' is not declared", shortcut.command.as_str()),
+            )),
+            Some(decl) if is_interaction_schema(decl.payload_schema.as_str()) => found.push(fault(
+                Code::InvalidInteraction,
+                None,
+                format!(
+                    "shortcut command '{}' must not use interaction payload schema '{}'",
+                    shortcut.command.as_str(),
+                    decl.payload_schema.as_str(),
+                ),
+            )),
+            Some(_) => {}
         }
     }
     found

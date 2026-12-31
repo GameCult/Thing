@@ -1588,7 +1588,7 @@ fn pressed() -> Pressed {
     let mut binder = Binder::new(limits);
     binder.bind(resolved, &mut state, &mut ledger);
     let surface = document.record_key();
-    let mut commands = Commands::new("renderer.test", 15_000);
+    let mut commands = Commands::new("renderer.test", 15_000, 500);
     let mut drafts = Drafts::new();
     let tree = binder.tree(&surface).unwrap();
     let act = Activation { node: nid("sign-in-button"), kind: ActivationKind::Press };
@@ -2970,7 +2970,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
     let mut busy_binder = Binder::new(Limits::default());
     busy_binder.bind(resolved_busy, &mut busy_state, &mut busy_ledger);
     let busy_key = busy_doc.record_key();
-    let mut busy_cmds = Commands::new("renderer.render-test", 15_000);
+    let mut busy_cmds = Commands::new("renderer.render-test", 15_000, 500);
     let mut busy_drafts = Drafts::new();
     let busy_tree = busy_binder.tree(&busy_key).unwrap();
     let said = busy_cmds.activate(

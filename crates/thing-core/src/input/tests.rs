@@ -178,7 +178,7 @@ impl Rig {
             state,
             ledger,
             input: Input::new(),
-            commands: Commands::new("renderer.test", 15_000),
+            commands: Commands::new("renderer.test", 15_000, 500),
             drafts: Drafts::new(),
             scroll: ScrollOffsets::default(),
             ids: Counter::default(),

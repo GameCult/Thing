@@ -27,6 +27,9 @@ pub struct Config {
     /// How long an invocation waits for a result, and for the next one after a Pending (a heartbeat).
     /// A guess, to be measured (build-spec O5).
     pub invocation_timeout_ms: u32,
+    /// How long a coalesced stream invocation (`PointerMove` or `Wheel`) waits before timing out and
+    /// unblocking the next pending sample.
+    pub stream_timeout_ms: u32,
     /// The kind of host core runs in (`renderer.web`, `renderer.tui`), written to every invocation. It
     /// is never a caller identity: core has no identity to write, the transport sets it.
     pub client: String,
@@ -34,7 +37,13 @@ pub struct Config {
 
 impl Config {
     pub fn new(metrics: Metrics, client: impl Into<String>) -> Self {
-        Self { limits: Limits::default(), metrics, invocation_timeout_ms: 15_000, client: client.into() }
+        Self {
+            limits: Limits::default(),
+            metrics,
+            invocation_timeout_ms: 15_000,
+            stream_timeout_ms: 500,
+            client: client.into(),
+        }
     }
 }
 
@@ -117,7 +126,7 @@ impl Core {
             ledger: Ledger::new(),
             scroll: ScrollOffsets::default(),
             theme,
-            commands: Commands::new(config.client, config.invocation_timeout_ms),
+            commands: Commands::new(config.client, config.invocation_timeout_ms, config.stream_timeout_ms),
             drafts: Drafts::new(),
             input: Input::new(),
             notes: Vec::new(),

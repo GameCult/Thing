@@ -4,7 +4,7 @@
 
 use thing_contract::{CommandResult, DatabaseEntry, Outcome};
 
-use super::{Commands, HostEffect, Live, Mark, State, capture, fault, validate};
+use super::{Commands, HostEffect, Lane, Live, Mark, State, capture, fault, validate};
 use crate::bind::BoundTree;
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::Drafts;
@@ -56,9 +56,11 @@ impl Commands {
             return answered;
         }
         let surface = self.live[at].surface.clone();
+        let lane = self.live[at].lane;
         let issuing = self.live[at].issuing.clone();
+        let diag_node = self.live[at].diag_node.clone();
         if self.live[at].state.is_terminal() {
-            answered.diagnostics.push(fault(&surface, issuing.as_ref(), Code::ResultAfterTerminal, "the invocation is already terminal"));
+            answered.diagnostics.push(fault(&surface, diag_node.as_ref(), Code::ResultAfterTerminal, "the invocation is already terminal"));
             return answered;
         }
         let result = match change {
@@ -87,7 +89,7 @@ impl Commands {
         match result.outcome() {
             Outcome::Pending(pending) => {
                 self.live[at].state = State::Pending(pending.message.clone());
-                self.live[at].deadline = now.plus_ms(self.timeout_ms);
+                self.live[at].deadline = now.plus_ms(self.timeout_for(lane));
             }
             Outcome::Completed(completed) => {
                 let effect = match &completed.effect {
@@ -107,26 +109,46 @@ impl Commands {
                 self.settle(at, State::Completed, None, now, port, ledger);
             }
             Outcome::Denied(denied) => {
-                let mut target = issuing.clone();
-                if let Some(declared) = &denied.node {
-                    let found = trees(&surface).and_then(|tree| capture::laid_id(&tree.index(), &self.live[at].scope, declared));
-                    match found {
-                        Some(laid) => target = Some(laid),
-                        None => answered.diagnostics.push(fault(
-                            &surface,
-                            issuing.as_ref(),
-                            Code::MalformedResult,
-                            "denied node not in the surface",
-                        )),
+                if matches!(lane, Lane::Control) {
+                    let mut target = issuing.clone();
+                    if let Some(declared) = &denied.node {
+                        let found = trees(&surface).and_then(|tree| capture::laid_id(&tree.index(), &self.live[at].scope, declared));
+                        match found {
+                            Some(laid) => target = Some(laid),
+                            None => answered.diagnostics.push(fault(
+                                &surface,
+                                diag_node.as_ref(),
+                                Code::MalformedResult,
+                                "denied node not in the surface",
+                            )),
+                        }
                     }
-                }
-                self.settle(at, State::Denied, None, now, port, ledger);
-                if let Some(node) = target {
-                    self.marks.insert((surface, node), Mark::Denied { reason: denied.reason.clone() });
+                    self.settle(at, State::Denied, None, now, port, ledger);
+                    if let Some(node) = target {
+                        self.marks.insert((surface, node), Mark::Denied { reason: denied.reason.clone() });
+                    }
+                } else {
+                    answered.diagnostics.push(fault(
+                        &surface,
+                        diag_node.as_ref(),
+                        Code::ActivationRefused,
+                        denied.reason.clone(),
+                    ));
+                    self.settle(at, State::Denied, None, now, port, ledger);
                 }
             }
             Outcome::Failed(failed) => {
-                self.settle(at, State::Failed, Some(Mark::Failed { reason: failed.reason.clone() }), now, port, ledger);
+                if matches!(lane, Lane::Control) {
+                    self.settle(at, State::Failed, Some(Mark::Failed { reason: failed.reason.clone() }), now, port, ledger);
+                } else {
+                    answered.diagnostics.push(fault(
+                        &surface,
+                        diag_node.as_ref(),
+                        Code::ActivationRefused,
+                        failed.reason.clone(),
+                    ));
+                    self.settle(at, State::Failed, None, now, port, ledger);
+                }
             }
         }
         answered
@@ -142,7 +164,7 @@ impl Commands {
         for at in 0..self.live.len() {
             let live = &self.live[at];
             if !live.state.is_terminal() && live.deadline <= now {
-                diagnostics.push(fault(&live.surface, live.issuing.as_ref(), Code::InvocationTimedOut, "no result by the deadline"));
+                diagnostics.push(fault(&live.surface, live.diag_node.as_ref(), Code::InvocationTimedOut, "no result by the deadline"));
                 self.settle(at, State::TimedOut, Some(Mark::TimedOut), now, port, ledger);
             }
         }
@@ -157,7 +179,7 @@ impl Commands {
     /// A result core will not take: the invocation is `Malformed`, and nothing it carried runs.
     fn malformed(&mut self, at: usize, detail: &str, now: Timestamp, answered: &mut Answered, port: &mut dyn StatePort, ledger: &mut Ledger) {
         let live = &self.live[at];
-        answered.diagnostics.push(fault(&live.surface, live.issuing.as_ref(), Code::MalformedResult, detail));
+        answered.diagnostics.push(fault(&live.surface, live.diag_node.as_ref(), Code::MalformedResult, detail));
         self.settle(at, State::Malformed, Some(Mark::Malformed), now, port, ledger);
     }
 
@@ -170,14 +192,30 @@ impl Commands {
     }
 
     /// Enter a terminal state: the interest in results is released in the same call, and the
-    /// issuing node shows the mark.
+    /// issuing control node (if any) shows the mark. Stream invocations enqueue their stream key
+    /// for post-draw flush (never minting inside `apply` or `tick`).
     fn settle(&mut self, at: usize, state: State, mark: Option<Mark>, now: Timestamp, port: &mut dyn StatePort, ledger: &mut Ledger) {
-        let live = &mut self.live[at];
-        live.state = state;
-        live.done = Some(now);
-        ledger.release(port, &live.interest);
-        if let (Some(mark), Some(node)) = (mark, &live.issuing) {
-            self.marks.insert((live.surface.clone(), node.clone()), mark);
+        let (stream_key, control_mark) = {
+            let live = &mut self.live[at];
+            live.state = state;
+            live.done = Some(now);
+            ledger.release(port, &live.interest);
+            let control_mark = if matches!(live.lane, Lane::Control)
+                && let (Some(mark), Some(node)) = (mark, &live.issuing)
+            {
+                Some((live.surface.clone(), node.clone(), mark))
+            } else {
+                None
+            };
+            (live.stream_key.clone(), control_mark)
+        };
+        if let Some((surface, node, mark)) = control_mark {
+            self.marks.insert((surface, node), mark);
+        }
+        if let Some(key) = stream_key
+            && !self.ready_streams.contains(&key)
+        {
+            self.ready_streams.push(key);
         }
     }
 }

@@ -1,7 +1,7 @@
 //! What core will run for a provider's result: the closed effects, judged before any is emitted.
 //! A provider decides what to ask; core decides whether it is allowed.
 
-use thing_contract::{CommandId, CommandRef, Effect};
+use thing_contract::{CommandDecl, CommandId, CommandRef, Effect, PointerEventPayload, WheelEventPayload};
 
 use super::{HostEffect, Live, Resume};
 use crate::bind::BoundTree;
@@ -35,9 +35,12 @@ pub(super) fn effect(effect: &Effect, tree: Option<&BoundTree>, live: &Live) -> 
             let CommandRef::Id(resume) = &open.resume else {
                 return Err("OpenExternal resumes through a parameter".into());
             };
-            let declared = tree.is_some_and(|tree| declares(tree, &resume.id));
-            if !declared {
+            let Some(decl) = tree.and_then(|tree| declaration(tree, &resume.id)) else {
                 return Err("OpenExternal resumes a command the surface does not declare".into());
+            };
+            let schema = decl.payload_schema.as_str();
+            if schema == PointerEventPayload::SCHEMA_NAME || schema == WheelEventPayload::SCHEMA_NAME {
+                return Err("OpenExternal cannot resume a pointer or wheel interaction command".into());
             }
             Ok(HostEffect::OpenExternal {
                 url: open.url.clone(),
@@ -52,7 +55,7 @@ pub(super) fn effect(effect: &Effect, tree: Option<&BoundTree>, live: &Live) -> 
     }
 }
 
-pub(super) fn declares(tree: &BoundTree, command: &CommandId) -> bool {
-    tree.resolved().document().commands.iter().any(|decl| &decl.id == command)
+fn declaration<'a>(tree: &'a BoundTree, command: &CommandId) -> Option<&'a CommandDecl> {
+    tree.resolved().document().commands.iter().find(|decl| &decl.id == command)
 }
 

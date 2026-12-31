@@ -333,6 +333,8 @@ impl<'a> Expander<'a> {
             Node::Use(used) => self.expand_use(used, scope, depth, root)?,
             Node::Box(b) => {
                 let common = self.common(&b.common, scope, root)?;
+                let on_pointer = b.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                let on_wheel = b.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let children = self.children(&b.children, scope, depth + 1)?;
                 Node::Box(BoxNode {
                     common,
@@ -340,8 +342,8 @@ impl<'a> Expander<'a> {
                     paint: b.paint.clone(),
                     role: b.role.clone(),
                     children,
-                    on_pointer: b.on_pointer.clone(),
-                    on_wheel: b.on_wheel.clone(),
+                    on_pointer,
+                    on_wheel,
                 })
             }
             Node::Text(t) => {
@@ -413,7 +415,22 @@ impl<'a> Expander<'a> {
             }
             Node::Plot(p) => {
                 let common = self.common(&p.common, scope, root)?;
-                Node::Plot(PlotNode { common, series: self.bind(&p.series), ..p.clone() })
+                let series = self.bind(&p.series);
+                let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                Node::Plot(PlotNode {
+                    common,
+                    series,
+                    mark: p.mark.clone(),
+                    x_min: p.x_min,
+                    x_max: p.x_max,
+                    y_min: p.y_min,
+                    y_max: p.y_max,
+                    width: p.width.clone(),
+                    height: p.height.clone(),
+                    on_pointer,
+                    on_wheel,
+                })
             }
             Node::Embed(e) => {
                 let common = self.common(&e.common, scope, root)?;
@@ -421,7 +438,20 @@ impl<'a> Expander<'a> {
             }
             Node::Path(p) => {
                 let common = self.common(&p.common, scope, root)?;
-                Node::Path(PathNode { common, ..p.clone() })
+                let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                Node::Path(PathNode {
+                    common,
+                    width: p.width,
+                    height: p.height,
+                    ops: p.ops.clone(),
+                    cache_key: p.cache_key,
+                    fill: p.fill.clone(),
+                    stroke: p.stroke.clone(),
+                    shadow: p.shadow.clone(),
+                    on_pointer,
+                    on_wheel,
+                })
             }
         })
     }
