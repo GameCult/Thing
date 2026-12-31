@@ -304,6 +304,8 @@ pub struct CardSlot {
     pub core: Core,
     pub port_state: CardPortState,
     pending: Vec<InputEvent>,
+    captured_button: Option<PointerButton>,
+    pending_pointer_handler_press: Option<PointerButton>,
     drawn_once: bool,
     needs_focus_sync: bool,
     window_focused: bool,
@@ -348,6 +350,8 @@ impl CardSlot {
             core,
             port_state: CardPortState::default(),
             pending: Vec::new(),
+            captured_button: None,
+            pending_pointer_handler_press: None,
             drawn_once: false,
             needs_focus_sync: !window_focused,
             window_focused,
@@ -357,9 +361,37 @@ impl CardSlot {
     }
 
     pub fn push_event(&mut self, event: InputEvent) {
-        if let InputEvent::Focus(focused) = event {
-            self.window_focused = focused;
-            self.needs_focus_sync = !self.drawn_once;
+        match &event {
+            InputEvent::Focus(focused) => {
+                self.window_focused = *focused;
+                self.needs_focus_sync = !self.drawn_once;
+                if !*focused {
+                    self.captured_button = None;
+                    self.pending_pointer_handler_press = None;
+                }
+            }
+            InputEvent::PointerDown { at, button, .. } => {
+                if self.captured_button.is_none() || self.captured_button == Some(*button) {
+                    self.captured_button = Some(*button);
+                    self.pending_pointer_handler_press = self
+                        .core
+                        .would_start_pointer_press(*at, *button)
+                        .then_some(*button);
+                }
+            }
+            InputEvent::PointerUp { button, .. } => {
+                if self.captured_button == Some(*button) {
+                    self.captured_button = None;
+                }
+                if self.pending_pointer_handler_press == Some(*button) {
+                    self.pending_pointer_handler_press = None;
+                }
+            }
+            InputEvent::PointerCancel => {
+                self.captured_button = None;
+                self.pending_pointer_handler_press = None;
+            }
+            _ => {}
         }
         if matches!(event, InputEvent::PointerMove { .. }) {
             if let Some(last @ InputEvent::PointerMove { .. }) = self.pending.last_mut() {
@@ -370,29 +402,25 @@ impl CardSlot {
         self.pending.push(event);
     }
 
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_pointer_handler_press = None;
+        if !self.core.has_active_press() {
+            self.captured_button = None;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_events(&self) -> &[InputEvent] {
         &self.pending
     }
 
     pub fn has_active_press(&self) -> bool {
-        let mut pressed = self.core.has_active_press();
-        for event in &self.pending {
-            match event {
-                InputEvent::PointerDown {
-                    button: PointerButton::Primary,
-                    ..
-                } => pressed = true,
-                InputEvent::PointerUp {
-                    button: PointerButton::Primary,
-                    ..
-                }
-                | InputEvent::PointerCancel
-                | InputEvent::Focus(false) => pressed = false,
-                _ => {}
-            }
-        }
-        pressed
+        self.captured_button.is_some()
+    }
+
+    pub fn is_pointer_handler_press(&self) -> bool {
+        self.core.has_active_pointer_press() || self.pending_pointer_handler_press.is_some()
     }
 
     fn frame(
@@ -425,6 +453,10 @@ impl CardSlot {
                 ids,
             },
         );
+        self.pending_pointer_handler_press = None;
+        if !self.core.has_active_press() {
+            self.captured_button = None;
+        }
         if had_drawn {
             self.needs_focus_sync = false;
         }
@@ -965,7 +997,7 @@ pub struct AnsuzHost {
     measure: SharedMeasure,
     theme: Theme,
     next_conn_id: u64,
-    pointer_capture: Option<TileTarget>,
+    pointer_capture: Option<(TileTarget, PointerButton)>,
     focused_tile: Option<TileTarget>,
     confirm_owner: Option<TileTarget>,
     window_focused: bool,
@@ -1161,7 +1193,17 @@ impl AnsuzHost {
     }
 
     pub fn pointer_capture(&self) -> Option<TileTarget> {
-        self.pointer_capture
+        self.pointer_capture.map(|(target, _)| target)
+    }
+
+    pub fn captured_button(&self) -> Option<PointerButton> {
+        if let Some((_, button)) = self.pointer_capture {
+            return Some(button);
+        }
+        if self.modal_close_pressed || self.scrim_pressed {
+            return Some(PointerButton::Primary);
+        }
+        None
     }
 
     pub fn mosaic_scroll_y(&self) -> f32 {
@@ -1288,19 +1330,22 @@ impl AnsuzHost {
         if send_pointer_cancel {
             if let Some(conn) = self.provider_mut(conn_id) {
                 for card in &mut conn.cards {
-                    card.pending.clear();
+                    card.clear_pending();
                 }
             }
             if let Some(m) = &mut self.modal {
                 if m.conn_id == conn_id {
-                    m.card.pending.clear();
+                    m.card.clear_pending();
                 }
             }
         }
-        if let Some(TileTarget::Card {
-            conn_id: cap_conn,
-            slot_id,
-        }) = self.pointer_capture
+        if let Some((
+            TileTarget::Card {
+                conn_id: cap_conn,
+                slot_id,
+            },
+            _,
+        )) = self.pointer_capture
         {
             if cap_conn == conn_id {
                 if send_pointer_cancel {
@@ -1311,7 +1356,7 @@ impl AnsuzHost {
                 self.pointer_capture = None;
             }
         }
-        if matches!(self.pointer_capture, Some(TileTarget::Modal))
+        if matches!(self.pointer_capture, Some((TileTarget::Modal, _)))
             && self.modal.as_ref().is_some_and(|m| m.conn_id == conn_id)
         {
             if send_pointer_cancel {
@@ -1450,7 +1495,7 @@ impl AnsuzHost {
     }
 
     fn reconcile_active_targets(&mut self) {
-        if let Some(target) = self.pointer_capture {
+        if let Some((target, _)) = self.pointer_capture {
             if self.slot_ref(target).is_none() {
                 self.pointer_capture = None;
             }
@@ -1552,7 +1597,7 @@ impl AnsuzHost {
             )
         };
 
-        if let Some(cap) = self.pointer_capture.take() {
+        if let Some((cap, _)) = self.pointer_capture.take() {
             if let Some(slot) = self.slot_mut(cap) {
                 slot.push_event(InputEvent::PointerCancel);
             }
@@ -1609,7 +1654,7 @@ impl AnsuzHost {
         if let Some(conn) = self.provider_mut(modal.conn_id) {
             modal.card.port_state.release_all(&mut conn.store);
         }
-        if self.pointer_capture == Some(TileTarget::Modal) {
+        if matches!(self.pointer_capture, Some((TileTarget::Modal, _))) {
             self.pointer_capture = None;
         }
         if self.confirm_owner == Some(TileTarget::Modal) {
@@ -1727,7 +1772,7 @@ impl AnsuzHost {
 
     pub fn host_hints(&self, pointer_at: Option<(f32, f32)>) -> HostHints {
         let Some(pos) = pointer_at else {
-            if let Some(target) = self.pointer_capture.or(self.focused_tile) {
+            if let Some(target) = self.pointer_capture.map(|(t, _)| t).or(self.focused_tile) {
                 return self
                     .slot_ref(target)
                     .map(|s| s.core.host_hints(None))
@@ -1798,14 +1843,10 @@ impl AnsuzHost {
         self.last_viewport = viewport;
         let mut dirty = false;
 
-        if let Some(target) = self.pointer_capture {
+        if let Some((target, _)) = self.pointer_capture {
             if let Some((rect, connected)) = self.target_rect(target) {
                 if connected {
-                    let at = if over_chrome {
-                        (-1.0, -1.0)
-                    } else {
-                        (pos.0 - rect.x, pos.1 - rect.y)
-                    };
+                    let at = (pos.0 - rect.x, pos.1 - rect.y);
                     if let Some(slot) = self.slot_mut(target) {
                         slot.push_event(InputEvent::PointerMove { at, modifiers });
                         dirty = true;
@@ -1829,7 +1870,7 @@ impl AnsuzHost {
 
         let hints = if over_chrome {
             HostHints::default()
-        } else if let Some(target) = self.pointer_capture {
+        } else if let Some((target, _)) = self.pointer_capture {
             if let Some((rect, true)) = self.target_rect(target) {
                 self.slot_ref(target)
                     .map(|s| s.core.host_hints(Some((pos.0 - rect.x, pos.1 - rect.y))))
@@ -1852,14 +1893,35 @@ impl AnsuzHost {
         modifiers: Modifiers,
     ) -> bool {
         self.last_viewport = viewport;
+
+        if let Some((_, cap_btn)) = self.pointer_capture {
+            if button != cap_btn {
+                return false;
+            }
+        } else if (self.modal_close_pressed || self.scrim_pressed)
+            && button != PointerButton::Primary
+        {
+            return false;
+        }
+
         if self.modal.is_some() {
             let m_rect = modal_rect(viewport.0, viewport.1);
             if button == PointerButton::Primary {
                 if rect_contains(modal_close_button_rect(m_rect), pos) {
+                    if let Some((cap_target, _)) = self.pointer_capture.take() {
+                        if let Some(slot) = self.slot_mut(cap_target) {
+                            slot.push_event(InputEvent::PointerCancel);
+                        }
+                    }
                     self.modal_close_pressed = true;
                     return true;
                 }
                 if !rect_contains(m_rect, pos) {
+                    if let Some((cap_target, _)) = self.pointer_capture.take() {
+                        if let Some(slot) = self.slot_mut(cap_target) {
+                            slot.push_event(InputEvent::PointerCancel);
+                        }
+                    }
                     self.scrim_pressed = true;
                     return false;
                 }
@@ -1869,9 +1931,15 @@ impl AnsuzHost {
                 if !self.provider(conn_id).is_some_and(ProviderConn::is_connected) {
                     return false;
                 }
-                if button == PointerButton::Primary {
-                    self.pointer_capture = Some(TileTarget::Modal);
+                if let Some((cap_target, _)) = self.pointer_capture {
+                    if cap_target != TileTarget::Modal {
+                        self.pointer_capture = None;
+                        if let Some(slot) = self.slot_mut(cap_target) {
+                            slot.push_event(InputEvent::PointerCancel);
+                        }
+                    }
                 }
+                self.pointer_capture = Some((TileTarget::Modal, button));
                 if let Some(m) = &mut self.modal {
                     m.card.push_event(InputEvent::PointerDown {
                         at: (pos.0 - m_rect.x, pos.1 - m_rect.y),
@@ -1903,10 +1971,18 @@ impl AnsuzHost {
             return false;
         }
         let target = TileTarget::Card { conn_id, slot_id };
-        if button == PointerButton::Primary {
+        if let Some((cap_target, _)) = self.pointer_capture {
+            if cap_target != target {
+                self.pointer_capture = None;
+                if let Some(slot) = self.slot_mut(cap_target) {
+                    slot.push_event(InputEvent::PointerCancel);
+                }
+                self.switch_focus(Some(target));
+            }
+        } else {
             self.switch_focus(Some(target));
-            self.pointer_capture = Some(target);
         }
+        self.pointer_capture = Some((target, button));
         if let Some(slot) = self.slot_mut(target) {
             slot.push_event(InputEvent::PointerDown {
                 at: (pos.0 - rect.x, pos.1 - rect.y),
@@ -1949,36 +2025,44 @@ impl AnsuzHost {
             return false;
         }
 
-        if button == PointerButton::Primary {
-            if let Some(target) = self.pointer_capture.take() {
-                if let Some((rect, _)) = self.target_rect(target) {
-                    let at = if over_overlay {
+        if let Some((target, cap_btn)) = self.pointer_capture {
+            if button != cap_btn {
+                return false;
+            }
+            self.pointer_capture = None;
+            if let Some((rect, _)) = self.target_rect(target) {
+                if let Some(slot) = self.slot_mut(target) {
+                    let substitute_off_surface = over_overlay
+                        && button == PointerButton::Primary
+                        && !slot.is_pointer_handler_press();
+                    let at = if substitute_off_surface {
                         (-1.0, -1.0)
                     } else {
                         (pos.0 - rect.x, pos.1 - rect.y)
                     };
-                    if let Some(slot) = self.slot_mut(target) {
-                        slot.push_event(InputEvent::PointerUp {
-                            at,
-                            button,
-                            modifiers,
-                        });
-                        return true;
-                    }
+                    slot.push_event(InputEvent::PointerUp {
+                        at,
+                        button,
+                        modifiers,
+                    });
+                    return true;
                 }
-                return false;
             }
+            return false;
         }
 
         if self.modal.is_some() {
             let m_rect = modal_rect(viewport.0, viewport.1);
             if rect_contains(m_rect, pos) {
-                let at = if over_overlay {
-                    (-1.0, -1.0)
-                } else {
-                    (pos.0 - m_rect.x, pos.1 - m_rect.y)
-                };
                 if let Some(m) = &mut self.modal {
+                    let substitute_off_surface = over_overlay
+                        && button == PointerButton::Primary
+                        && !m.card.is_pointer_handler_press();
+                    let at = if substitute_off_surface {
+                        (-1.0, -1.0)
+                    } else {
+                        (pos.0 - m_rect.x, pos.1 - m_rect.y)
+                    };
                     m.card.push_event(InputEvent::PointerUp {
                         at,
                         button,
@@ -2001,12 +2085,15 @@ impl AnsuzHost {
             .find(|e| rect_contains(e.rect, pos))
             .and_then(|e| e.slot_id.map(|slot_id| (e.conn_id, slot_id, e.rect, e.connected)));
         if let Some((conn_id, slot_id, rect, true)) = hit {
-            let at = if over_overlay {
-                (-1.0, -1.0)
-            } else {
-                (pos.0 - rect.x, pos.1 - rect.y)
-            };
             if let Some(slot) = self.slot_mut(TileTarget::Card { conn_id, slot_id }) {
+                let substitute_off_surface = over_overlay
+                    && button == PointerButton::Primary
+                    && !slot.is_pointer_handler_press();
+                let at = if substitute_off_surface {
+                    (-1.0, -1.0)
+                } else {
+                    (pos.0 - rect.x, pos.1 - rect.y)
+                };
                 slot.push_event(InputEvent::PointerUp {
                     at,
                     button,
@@ -2043,7 +2130,7 @@ impl AnsuzHost {
             return false;
         }
 
-        if show_header && self.last_max_scroll_y > 0.0 {
+        if show_header && self.last_max_scroll_y > 0.0 && !self.host_hints(Some(pos)).wants_wheel {
             if let InputEvent::Wheel { delta, unit, .. } = make_event((0.0, 0.0)) {
                 let step = match unit {
                     thing_core::input::WheelUnit::Lines => delta.1 * 48.0,
@@ -2078,7 +2165,7 @@ impl AnsuzHost {
             self.modal_close_hovered = false;
             self.modal_close_pressed = false;
             self.scrim_pressed = false;
-            if let Some(cap) = self.pointer_capture.take() {
+            if let Some((cap, _)) = self.pointer_capture.take() {
                 if let Some(slot) = self.slot_mut(cap) {
                     slot.push_event(InputEvent::PointerCancel);
                 }
@@ -4058,5 +4145,389 @@ mod tests {
             }),
             Lookup::Absent
         ));
+    }
+
+    fn interactive_surface(
+        provider: &str,
+        label: &str,
+        with_pointer: bool,
+        with_wheel: bool,
+    ) -> SurfaceDocument {
+        let mut commands = Vec::new();
+        if with_pointer {
+            commands.push(CommandDecl {
+                id: CommandId::new("ptr"),
+                payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            });
+        }
+        if with_wheel {
+            commands.push(CommandDecl {
+                id: CommandId::new("whl"),
+                payload_schema: SchemaId::new(thing_contract::WheelEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            });
+        }
+        SurfaceDocument {
+            provider_id: ProviderId::new(provider),
+            label: Segment::new(label).unwrap(),
+            version: Version::new(1).unwrap(),
+            title: label.into(),
+            commands,
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("canvas"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: thing_contract::BoxStyle {
+                    margin: thing_contract::Edges {
+                        top: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                        right: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                        bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
+                            value: 0.0,
+                        }),
+                        left: thing_contract::Dimension::Px(thing_contract::Scalar { value: 0.0 }),
+                    },
+                    size: thing_contract::Size2 {
+                        width: thing_contract::Dimension::Percent(thing_contract::Scalar {
+                            value: 100.0,
+                        }),
+                        height: thing_contract::Dimension::Percent(thing_contract::Scalar {
+                            value: 100.0,
+                        }),
+                    },
+                    ..build::style()
+                },
+                paint: Paint::default(),
+                role: Role::Region,
+                children: vec![],
+                on_pointer: with_pointer.then(|| build::command("ptr")),
+                on_wheel: with_wheel.then(|| build::command("whl")),
+            }),
+            shortcuts: vec![],
+        }
+    }
+
+    fn decode_pointer_payloads(frame: &NativeFrame) -> Vec<thing_contract::PointerEventPayload> {
+        frame
+            .outbound_frames
+            .iter()
+            .filter_map(|(_, bytes)| match ws::decode(bytes).ok()? {
+                ws::Frame::CommandInvocation { payload, .. } => {
+                    let inv = wire::decode_invocation(&payload).ok()?;
+                    rmp_serde::from_slice(&inv.payload.bytes).ok()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cut4_middle_and_secondary_drag_capture_across_tiles_and_same_frame_real_coords() {
+        use thing_contract::{PointerButton as WireBtn, PointerPhase};
+
+        let mut host = two_provider_host();
+        let doc_a = interactive_surface("prov.a", "canvas", true, false);
+        let doc_b = interactive_surface("prov.b", "other", true, false);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        let viewport = (1280.0, 760.0);
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+
+        let rect_a = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+        let target_a = TileTarget::Card {
+            conn_id: 1,
+            slot_id: host.provider(1).unwrap().cards[0].slot_id,
+        };
+        let mods = Modifiers::default();
+
+        // 1. Multi-frame Middle drag across tile edge into card B (and over_chrome=true / over_overlay=true).
+        assert!(host.on_pointer_down(
+            (rect_a.x + 20.0, rect_a.y + 30.0),
+            viewport,
+            PointerButton::Middle,
+            mods,
+        ));
+        assert_eq!(host.pointer_capture(), Some(target_a));
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert_eq!(host.focused_tile(), Some(target_a));
+        let f_down = host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        let p_down = decode_pointer_payloads(&f_down);
+        assert_eq!(p_down.len(), 1);
+        assert_eq!(p_down[0].phase(), PointerPhase::Down);
+        assert_eq!(p_down[0].button(), WireBtn::Middle);
+
+        let outside_pos = (rect_b.x + 50.0, rect_b.y + 40.0);
+        let (_, dirty_move) = host.on_pointer_move(outside_pos, viewport, mods, true);
+        assert!(dirty_move);
+        assert!(host.provider(2).unwrap().cards[0].pending_events().is_empty());
+        let f_move = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        let p_move = decode_pointer_payloads(&f_move);
+        assert_eq!(p_move.len(), 1);
+        assert_eq!(p_move[0].phase(), PointerPhase::Move);
+        assert_eq!(p_move[0].button(), WireBtn::Middle);
+        assert!((p_move[0].local_x() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
+        assert!((p_move[0].local_y() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
+
+        // Release Middle over overlay: MUST still deliver real tile-local coords, never (-1, -1).
+        assert!(host.on_pointer_up(outside_pos, viewport, PointerButton::Middle, mods, true));
+        assert_eq!(host.pointer_capture(), None);
+        assert_eq!(host.captured_button(), None);
+        let f_up = host.frame(130, viewport.0, viewport.1, 1.0).unwrap();
+        let p_up = decode_pointer_payloads(&f_up);
+        assert_eq!(p_up.len(), 1);
+        assert_eq!(p_up[0].phase(), PointerPhase::Up);
+        assert_eq!(p_up[0].button(), WireBtn::Middle);
+        assert!((p_up[0].local_x() - (outside_pos.0 - rect_a.x) as f64).abs() < 0.01);
+        assert!((p_up[0].local_y() - (outside_pos.1 - rect_a.y) as f64).abs() < 0.01);
+
+        // 2. Same-frame Secondary Down + Move + Up across tile edge & overlay -> real coords!
+        let drag_start_local = (15.0, 25.0);
+        let drag_end = (rect_b.x + 80.0, rect_b.y + 60.0);
+        let drag_end_local = (drag_end.0 - rect_a.x, drag_end.1 - rect_a.y);
+        assert!(host.on_pointer_down(
+            (rect_a.x + drag_start_local.0, rect_a.y + drag_start_local.1),
+            viewport,
+            PointerButton::Secondary,
+            mods,
+        ));
+        let _ = host.on_pointer_move(drag_end, viewport, mods, true);
+        assert!(host.on_pointer_up(drag_end, viewport, PointerButton::Secondary, mods, true));
+        assert_eq!(
+            host.provider(1).unwrap().cards[0].pending_events(),
+            &[
+                InputEvent::PointerDown {
+                    at: drag_start_local,
+                    button: PointerButton::Secondary,
+                    modifiers: mods,
+                },
+                InputEvent::PointerMove {
+                    at: drag_end_local,
+                    modifiers: mods,
+                },
+                InputEvent::PointerUp {
+                    at: drag_end_local,
+                    button: PointerButton::Secondary,
+                    modifiers: mods,
+                },
+            ]
+        );
+        let f_same = host.frame(140, viewport.0, viewport.1, 1.0).unwrap();
+        let p_same = decode_pointer_payloads(&f_same);
+        assert_eq!(p_same.len(), 2);
+        assert_eq!(p_same[0].phase(), PointerPhase::Down);
+        assert_eq!(p_same[0].button(), WireBtn::Secondary);
+        assert_eq!(p_same[1].phase(), PointerPhase::Up);
+        assert_eq!(p_same[1].button(), WireBtn::Secondary);
+        assert!((p_same[1].local_x() - drag_end_local.0 as f64).abs() < 0.01);
+        assert!((p_same[1].local_y() - drag_end_local.1 as f64).abs() < 0.01);
+    }
+
+    #[test]
+    fn cut4_chord_on_second_tile_and_non_matching_release_preserve_capture_and_focus() {
+        let mut host = two_provider_host();
+        let doc_a = interactive_surface("prov.a", "a", true, false);
+        let doc_b = interactive_surface("prov.b", "b", true, false);
+        let k_a = admit_surface(&mut host, 1, &doc_a);
+        let k_b = admit_surface(&mut host, 2, &doc_b);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        admit_manifest(
+            &mut host,
+            2,
+            &WidgetManifest::new("prov.b", "B")
+                .add_widget("b", "B", &k_b, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        let viewport = (1280.0, 760.0);
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+
+        let rect_a = host.provider(1).unwrap().cards[0].last_rect.unwrap();
+        let rect_b = host.provider(2).unwrap().cards[0].last_rect.unwrap();
+        let target_a = TileTarget::Card {
+            conn_id: 1,
+            slot_id: host.provider(1).unwrap().cards[0].slot_id,
+        };
+        let mods = Modifiers::default();
+
+        // Capture card A with Middle.
+        assert!(host.on_pointer_down(
+            (rect_a.x + 10.0, rect_a.y + 10.0),
+            viewport,
+            PointerButton::Middle,
+            mods,
+        ));
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(host.pointer_capture(), Some(target_a));
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert_eq!(host.focused_tile(), Some(target_a));
+
+        // Primary Down on card B while card A holds Middle capture: DROPPED!
+        assert!(!host.on_pointer_down(
+            (rect_b.x + 10.0, rect_b.y + 10.0),
+            viewport,
+            PointerButton::Primary,
+            mods,
+        ));
+        assert_eq!(host.pointer_capture(), Some(target_a));
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert_eq!(host.focused_tile(), Some(target_a));
+        assert!(host.provider(2).unwrap().cards[0].pending_events().is_empty());
+
+        // Secondary Down on card A while Middle is captured: ALSO dropped cleanly.
+        assert!(!host.on_pointer_down(
+            (rect_a.x + 20.0, rect_a.y + 20.0),
+            viewport,
+            PointerButton::Secondary,
+            mods,
+        ));
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert!(host.provider(1).unwrap().cards[0].pending_events().is_empty());
+
+        // Non-matching Primary Up on card B: MUST NOT drop capture or push to card B!
+        assert!(!host.on_pointer_up(
+            (rect_b.x + 10.0, rect_b.y + 10.0),
+            viewport,
+            PointerButton::Primary,
+            mods,
+            false,
+        ));
+        assert_eq!(host.pointer_capture(), Some(target_a));
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert!(host.provider(2).unwrap().cards[0].pending_events().is_empty());
+        assert!(host.provider(1).unwrap().cards[0].core.has_active_pointer_press());
+        assert!(!host.provider(2).unwrap().cards[0].core.has_active_press());
+
+        // Matching Middle Up releases capture cleanly.
+        assert!(host.on_pointer_up(
+            (rect_b.x + 10.0, rect_b.y + 10.0),
+            viewport,
+            PointerButton::Middle,
+            mods,
+            false,
+        ));
+        assert_eq!(host.pointer_capture(), None);
+        assert_eq!(host.captured_button(), None);
+    }
+
+    #[test]
+    fn cut4_wheel_yields_mosaic_scroll_for_wants_wheel_card() {
+        let mut host = two_provider_host();
+        let mut man = WidgetManifest::new("prov.a", "Provider A");
+        for i in 0..8 {
+            let lbl = format!("w{i}");
+            let doc = if i == 0 {
+                interactive_surface("prov.a", &lbl, false, true)
+            } else {
+                button_surface("prov.a", &lbl, &format!("Tile {i}"), None, None)
+            };
+            let sk = admit_surface(&mut host, 1, &doc);
+            man = man
+                .add_widget(&lbl, &format!("Tile {i}"), &sk, WidgetSpan::S2X1, i)
+                .unwrap();
+        }
+        admit_manifest(&mut host, 1, &man);
+        let viewport = (1280.0, 760.0);
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        assert!(host.max_scroll_y() > 100.0);
+
+        let card0_rect = host.last_layout[0].rect;
+        let card1_rect = host.last_layout[1].rect;
+        let mods = Modifiers::default();
+
+        // Wheel over card 0 (has on_wheel -> wants_wheel == true) yields mosaic scroll and routes to card 0!
+        assert!(host.host_hints(Some((card0_rect.x + 10.0, card0_rect.y + 10.0))).wants_wheel);
+        assert!(host.on_wheel(
+            (card0_rect.x + 10.0, card0_rect.y + 10.0),
+            viewport,
+            |at| InputEvent::Wheel {
+                at,
+                delta: (0.0, 120.0),
+                unit: thing_core::input::WheelUnit::Units,
+                modifiers: mods,
+            },
+        ));
+        assert_eq!(host.mosaic_scroll_y(), 0.0, "on_wheel card must prevent mosaic scroll");
+        let f_whl = host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(f_whl.outbound_frames.len(), 1, "on_wheel card must emit WheelEvent invocation");
+
+        // Wheel over card 1 (plain button, wants_wheel == false) still scrolls the mosaic!
+        assert!(!host.host_hints(Some((card1_rect.x + 10.0, card1_rect.y + 10.0))).wants_wheel);
+        assert!(host.on_wheel(
+            (card1_rect.x + 10.0, card1_rect.y + 10.0),
+            viewport,
+            |at| InputEvent::Wheel {
+                at,
+                delta: (0.0, 120.0),
+                unit: thing_core::input::WheelUnit::Units,
+                modifiers: mods,
+            },
+        ));
+        assert!(host.mosaic_scroll_y() > 0.0);
+    }
+
+    #[test]
+    fn cut4_focus_loss_during_middle_drag_emits_cancel_once_and_clears_capture() {
+        use thing_contract::{PointerButton as WireBtn, PointerPhase};
+
+        let mut host = two_provider_host();
+        let doc = interactive_surface("prov.a", "canvas", true, false);
+        let k_a = admit_surface(&mut host, 1, &doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "A", &k_a, WidgetSpan::S2X1, 0)
+                .unwrap(),
+        );
+        let viewport = (1280.0, 760.0);
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+        let rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+
+        assert!(host.on_pointer_down(
+            (rect.x + 20.0, rect.y + 20.0),
+            viewport,
+            PointerButton::Middle,
+            mods,
+        ));
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert!(host.has_active_press());
+
+        // Focus(false) clears capture and emits Cancel exactly once.
+        assert!(host.on_window_focus(false));
+        assert_eq!(host.pointer_capture(), None);
+        assert_eq!(host.captured_button(), None);
+        assert!(!host.has_active_press());
+
+        let f_cancel = host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        let payloads = decode_pointer_payloads(&f_cancel);
+        assert_eq!(payloads.len(), 1, "expected exactly one Cancel invocation");
+        assert_eq!(payloads[0].phase(), PointerPhase::Cancel);
+        assert_eq!(payloads[0].button(), WireBtn::Middle);
     }
 }

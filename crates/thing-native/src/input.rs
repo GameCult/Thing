@@ -183,6 +183,9 @@ pub fn widget_should_drag_window_in_region(
     hints: HostHints,
     drag_top_px: f32,
 ) -> bool {
+    if hints.wants_pointer_handler {
+        return false;
+    }
     if modifiers.alt {
         return true;
     }
@@ -777,6 +780,56 @@ mod tests {
             Modifiers::default(),
             HostHints::default(),
             60.0,
+        ));
+    }
+
+    #[test]
+    fn widget_drag_blocked_by_wants_pointer_handler_in_top_region_and_with_alt() {
+        let canvas_hints = HostHints {
+            wants_pointer: true,
+            wants_wheel: false,
+            wants_pointer_handler: true,
+            wants_keyboard: false,
+            cursor_shape: CursorShape::Default,
+        };
+        let plain_hints = HostHints {
+            wants_pointer: true,
+            wants_wheel: false,
+            wants_pointer_handler: false,
+            wants_keyboard: false,
+            cursor_shape: CursorShape::Default,
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+
+        // Top-24px drag is blocked when wants_pointer_handler is true, allowed when false.
+        assert!(!widget_should_drag_window_in_region(
+            (100.0, 12.0),
+            Modifiers::default(),
+            canvas_hints,
+            WIDGET_DRAG_TOP_PX,
+        ));
+        assert!(widget_should_drag_window_in_region(
+            (100.0, 12.0),
+            Modifiers::default(),
+            plain_hints,
+            WIDGET_DRAG_TOP_PX,
+        ));
+
+        // Alt+drag is ALSO blocked when wants_pointer_handler is true, allowed when false.
+        assert!(!widget_should_drag_window_in_region(
+            (200.0, 150.0),
+            alt,
+            canvas_hints,
+            WIDGET_DRAG_TOP_PX,
+        ));
+        assert!(widget_should_drag_window_in_region(
+            (200.0, 150.0),
+            alt,
+            plain_hints,
+            WIDGET_DRAG_TOP_PX,
         ));
     }
 }

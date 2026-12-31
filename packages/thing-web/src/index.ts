@@ -127,6 +127,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let dpr = win.devicePixelRatio > 0 ? win.devicePixelRatio : 1;
   let hasHostFocus = doc.activeElement === canvas;
   let lastConfirmKey: string | null = null;
+  let capturedPointer: { pointerId: number; button: number } | null = null;
   const utf8Decoder = new TextDecoder("utf-8");
 
   const decodeSpan = (bytes: Uint8Array, off: number, len: number): string =>
@@ -318,10 +319,13 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     if (!hasHostFocus) {
       canvas.focus({ preventScroll: true });
     }
-    try {
-      canvas.setPointerCapture(ev.pointerId);
-    } catch {
-      // Ignore synthetic events without active pointer ids.
+    if (capturedPointer === null) {
+      capturedPointer = { pointerId: ev.pointerId, button: ev.button };
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore synthetic events without active pointer ids.
+      }
     }
     const [x, y] = localPoint(ev);
     host.push_pointer_down(x, y, btn, encodeModifiers(ev));
@@ -337,21 +341,45 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerUp = (ev: PointerEvent): void => {
     const btn = pointerButton(ev.button);
     if (btn === null) return;
-    try {
-      if (canvas.hasPointerCapture(ev.pointerId)) {
-        canvas.releasePointerCapture(ev.pointerId);
+    if (
+      capturedPointer !== null &&
+      ev.pointerId === capturedPointer.pointerId &&
+      ev.button === capturedPointer.button
+    ) {
+      capturedPointer = null;
+      try {
+        if (canvas.hasPointerCapture(ev.pointerId)) {
+          canvas.releasePointerCapture(ev.pointerId);
+        }
+      } catch {
+        // Ignore synthetic events without active pointer ids.
       }
-    } catch {
-      // Ignore synthetic events without active pointer ids.
     }
     const [x, y] = localPoint(ev);
     host.push_pointer_up(x, y, btn, encodeModifiers(ev));
     scheduleFrame();
   };
 
-  const onPointerCancel = (): void => {
-    host.push_pointer_cancel();
-    scheduleFrame();
+  const onPointerCancel = (ev: PointerEvent): void => {
+    if (capturedPointer !== null && ev.pointerId === capturedPointer.pointerId) {
+      capturedPointer = null;
+      host.push_pointer_cancel();
+      scheduleFrame();
+    }
+  };
+
+  const onLostPointerCapture = (ev: PointerEvent): void => {
+    if (capturedPointer !== null && ev.pointerId === capturedPointer.pointerId) {
+      capturedPointer = null;
+      host.push_pointer_cancel();
+      scheduleFrame();
+    }
+  };
+
+  const onMouseDown = (ev: MouseEvent): void => {
+    if (ev.button === 1) {
+      ev.preventDefault();
+    }
   };
 
   const onWheel = (ev: WheelEvent): void => {
@@ -429,6 +457,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("pointercancel", onPointerCancel);
+  canvas.addEventListener("lostpointercapture", onLostPointerCapture);
+  canvas.addEventListener("mousedown", onMouseDown);
   canvas.addEventListener("wheel", onWheel, { passive: false });
   canvas.addEventListener("contextmenu", onContextMenu);
   container.addEventListener("keydown", onKeyDown);
@@ -464,6 +494,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerCancel);
+      canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
+      canvas.removeEventListener("mousedown", onMouseDown);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("contextmenu", onContextMenu);
       container.removeEventListener("keydown", onKeyDown);

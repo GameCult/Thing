@@ -94,11 +94,23 @@ class FakeDomElement {
     return { left: 0, top: 0 };
   }
 
-  setPointerCapture(): void {}
-  hasPointerCapture(): boolean {
-    return false;
+  readonly capturedPointerIds = new Set<number>();
+  readonly setCaptureCalls: number[] = [];
+  readonly releaseCaptureCalls: number[] = [];
+
+  setPointerCapture(pointerId: number): void {
+    this.setCaptureCalls.push(pointerId);
+    this.capturedPointerIds.add(pointerId);
   }
-  releasePointerCapture(): void {}
+  hasPointerCapture(pointerId: number): boolean {
+    return this.capturedPointerIds.has(pointerId);
+  }
+  releasePointerCapture(pointerId: number): void {
+    this.releaseCaptureCalls.push(pointerId);
+    if (this.capturedPointerIds.delete(pointerId)) {
+      this.dispatch("lostpointercapture", { pointerId }, false);
+    }
+  }
 
   getContext(kind: string): unknown {
     if (kind !== "2d") return null;
@@ -255,6 +267,8 @@ function emptyFrame(hasNextWake = false, nextWakeMs = 0): WebFrameLike {
     has_clipboard: () => false,
     clipboard_text: () => "",
     wants_pointer: () => false,
+    wants_wheel: () => false,
+    wants_pointer_handler: () => false,
     wants_keyboard: () => false,
     cursor_shape: () => 0,
     is_confirming: () => false,
@@ -463,5 +477,171 @@ test("mountThingWeb resyncs focus on WS reconnect, passes embed keydowns through
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});
+
+test("mountThingWeb pointer capture tracks button/pointerId, handles synchronous lostpointercapture, suppresses middle mousedown autoscroll, and cleans up all listeners on dispose", () => {
+  const prevRO = globalThis.ResizeObserver;
+
+  class FakeRO {
+    observe(): void {}
+    disconnect(): void {}
+  }
+
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = FakeRO;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const ops: Array<{ op: string; args: unknown[] }> = [];
+    const takeOps = (): Array<{ op: string; args: unknown[] }> => ops.splice(0, ops.length);
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: (x, y, b, m) => ops.push({ op: "down", args: [x, y, b, m] }),
+      push_pointer_move: (x, y, m) => ops.push({ op: "move", args: [x, y, m] }),
+      push_pointer_up: (x, y, b, m) => ops.push({ op: "up", args: [x, y, b, m] }),
+      push_pointer_cancel: () => ops.push({ op: "cancel", args: [] }),
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+    });
+    const canvas = mounted.canvas as unknown as FakeDomElement;
+    win.flushRaf();
+
+    const ptrEv = (pointerId: number, button: number, clientX = 10, clientY = 20) => ({
+      pointerId,
+      button,
+      clientX,
+      clientY,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+
+    // 1. Normal click: releasePointerCapture fires lostpointercapture synchronously,
+    //    yet NO spurious push_pointer_cancel() may be emitted.
+    canvas.dispatch("pointerdown", ptrEv(1, 0, 10, 20), false);
+    assert.deepEqual(canvas.setCaptureCalls, [1]);
+    assert.equal(canvas.hasPointerCapture(1), true);
+    canvas.dispatch("pointerup", ptrEv(1, 0, 10, 20), false);
+    assert.deepEqual(canvas.releaseCaptureCalls, [1]);
+    assert.equal(canvas.hasPointerCapture(1), false);
+    assert.deepEqual(
+      takeOps().map((o) => o.op),
+      ["down", "up"],
+      "normal pointerup with synchronous lostpointercapture must NOT emit cancel",
+    );
+
+    // 2. Unrelated-button down & up while Middle (button=1) is captured does NOT re-acquire
+    //    or drop capture; only matching Middle release drops capture.
+    canvas.setCaptureCalls.length = 0;
+    canvas.releaseCaptureCalls.length = 0;
+    canvas.dispatch("pointerdown", ptrEv(2, 1, 30, 40), false);
+    assert.deepEqual(canvas.setCaptureCalls, [2]);
+    assert.equal(canvas.hasPointerCapture(2), true);
+
+    canvas.dispatch("pointerdown", ptrEv(2, 0, 35, 45), false);
+    assert.deepEqual(canvas.setCaptureCalls, [2], "second button down must not re-call setPointerCapture");
+    canvas.dispatch("pointerup", ptrEv(2, 0, 35, 45), false);
+    assert.deepEqual(canvas.releaseCaptureCalls, [], "unrelated button up must NOT release capture");
+    assert.equal(canvas.hasPointerCapture(2), true);
+
+    // Matching Middle release drops capture cleanly with no cancel.
+    canvas.dispatch("pointerup", ptrEv(2, 1, 40, 50), false);
+    assert.deepEqual(canvas.releaseCaptureCalls, [2]);
+    assert.equal(canvas.hasPointerCapture(2), false);
+    assert.equal(
+      takeOps().filter((o) => o.op === "cancel").length,
+      0,
+      "matching Middle release must not emit cancel",
+    );
+
+    // 3. Unexpected lostpointercapture while held emits push_pointer_cancel() ONCE;
+    //    unrelated pointerId is ignored, and follow-up pointercancel does NOT double-cancel.
+    canvas.dispatch("pointerdown", ptrEv(3, 1, 50, 60), false);
+    takeOps();
+    canvas.dispatch("lostpointercapture", { pointerId: 999 }, false);
+    assert.deepEqual(takeOps(), [], "unrelated pointerId lostpointercapture must be ignored");
+
+    canvas.dispatch("lostpointercapture", { pointerId: 3 }, false);
+    assert.deepEqual(
+      takeOps().map((o) => o.op),
+      ["cancel"],
+      "lostpointercapture while held must emit push_pointer_cancel once",
+    );
+    canvas.dispatch("pointercancel", { pointerId: 3 }, false);
+    assert.deepEqual(takeOps(), [], "subsequent pointercancel after lostpointercapture must not double-cancel");
+
+    // 4. mousedown button === 1 calls preventDefault() (suppressing middle-click autoscroll),
+    //    while button === 0 does NOT call preventDefault().
+    let middlePrevented = false;
+    canvas.dispatch(
+      "mousedown",
+      {
+        button: 1,
+        preventDefault: () => {
+          middlePrevented = true;
+        },
+      },
+      false,
+    );
+    assert.equal(middlePrevented, true, "mousedown button===1 must call preventDefault()");
+
+    let primaryPrevented = false;
+    canvas.dispatch(
+      "mousedown",
+      {
+        button: 0,
+        preventDefault: () => {
+          primaryPrevented = true;
+        },
+      },
+      false,
+    );
+    assert.equal(primaryPrevented, false, "mousedown button===0 must NOT call preventDefault()");
+
+    // 5. dispose() removes ALL canvas listeners including lostpointercapture and mousedown.
+    mounted.dispose();
+    for (const [eventType, set] of canvas.listeners.entries()) {
+      assert.equal(set.size, 0, `expected canvas listener ${eventType} to be removed on dispose()`);
+    }
+    let afterDisposePrevented = false;
+    canvas.dispatch(
+      "mousedown",
+      {
+        button: 1,
+        preventDefault: () => {
+          afterDisposePrevented = true;
+        },
+      },
+      false,
+    );
+    assert.equal(afterDisposePrevented, false);
+    canvas.dispatch("lostpointercapture", { pointerId: 3 }, false);
+    assert.deepEqual(takeOps(), []);
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }
 });

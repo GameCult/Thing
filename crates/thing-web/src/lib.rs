@@ -492,6 +492,44 @@ impl WebConfirming {
     }
 }
 
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WebHostHints {
+    wants_pointer: bool,
+    wants_wheel: bool,
+    wants_pointer_handler: bool,
+    wants_keyboard: bool,
+    cursor_shape: u32,
+}
+
+#[wasm_bindgen]
+impl WebHostHints {
+    #[wasm_bindgen(getter)]
+    pub fn wants_pointer(&self) -> bool {
+        self.wants_pointer
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn wants_wheel(&self) -> bool {
+        self.wants_wheel
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn wants_pointer_handler(&self) -> bool {
+        self.wants_pointer_handler
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn wants_keyboard(&self) -> bool {
+        self.wants_keyboard
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn cursor_shape(&self) -> u32 {
+        self.cursor_shape
+    }
+}
+
 /// Owned, packed `RenderIr` v2 frame snapshot returned to JS. Every getter copies out owned
 /// `Vec<T>` arrays so mid-draw `glyph_outline()` calls never detach a linear-memory view.
 #[wasm_bindgen]
@@ -526,6 +564,8 @@ pub struct WebFrame {
     has_clipboard: bool,
     clipboard_text: String,
     wants_pointer: bool,
+    wants_wheel: bool,
+    wants_pointer_handler: bool,
     wants_keyboard: bool,
     cursor_shape: u32,
     is_confirming: bool,
@@ -668,6 +708,14 @@ impl WebFrame {
 
     pub fn wants_pointer(&self) -> bool {
         self.wants_pointer
+    }
+
+    pub fn wants_wheel(&self) -> bool {
+        self.wants_wheel
+    }
+
+    pub fn wants_pointer_handler(&self) -> bool {
+        self.wants_pointer_handler
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -956,10 +1004,15 @@ impl WebHost {
         if !x.is_finite() || !y.is_finite() {
             return Err("pointer coordinates must be finite".into());
         }
-        self.pending.push(InputEvent::PointerMove {
+        let event = InputEvent::PointerMove {
             at: (x, y),
             modifiers: decode_modifiers(modifiers)?,
-        });
+        };
+        if let Some(last @ InputEvent::PointerMove { .. }) = self.pending.last_mut() {
+            *last = event;
+        } else {
+            self.pending.push(event);
+        }
         Ok(())
     }
 
@@ -1008,6 +1061,20 @@ impl WebHost {
 
     pub fn push_focus(&mut self, focused: bool) {
         self.pending.push(InputEvent::Focus(focused));
+    }
+
+    pub fn host_hints_at(&self, x: f32, y: f32) -> Result<WebHostHints, String> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err("pointer coordinates must be finite".into());
+        }
+        let hints = self.core.host_hints(Some((x, y)));
+        Ok(WebHostHints {
+            wants_pointer: hints.wants_pointer,
+            wants_wheel: hints.wants_wheel,
+            wants_pointer_handler: hints.wants_pointer_handler,
+            wants_keyboard: hints.wants_keyboard,
+            cursor_shape: hints.cursor_shape as u32,
+        })
     }
 
     pub fn confirm(&mut self, accept: bool, now_ms: i64) {
@@ -1455,6 +1522,8 @@ impl WebHost {
             frame.next_wake_ms = ts.0;
         }
         frame.wants_pointer = hints.wants_pointer;
+        frame.wants_wheel = hints.wants_wheel;
+        frame.wants_pointer_handler = hints.wants_pointer_handler;
         frame.wants_keyboard = hints.wants_keyboard;
         frame.cursor_shape = hints.cursor_shape as u32;
         frame.is_confirming = self.core.confirming().is_some();
@@ -1626,6 +1695,10 @@ impl ThingWeb {
 
     pub fn push_focus(&mut self, focused: bool) {
         self.0.push_focus(focused);
+    }
+
+    pub fn host_hints_at(&self, x: f32, y: f32) -> Result<WebHostHints, JsError> {
+        self.0.host_hints_at(x, y).map_err(|e| JsError::new(&e))
     }
 
     pub fn confirm(&mut self, accept: bool, now_ms: f64) -> Result<(), JsError> {
@@ -2645,5 +2718,156 @@ mod tests {
         if actual != expected {
             panic!("real-webframe.json mismatch; actual:\n{actual}");
         }
+    }
+
+    #[test]
+    fn push_pointer_move_coalesces_consecutive_moves_only() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.push_pointer_move(1.0, 2.0, 0).unwrap();
+        host.push_pointer_move(3.0, 4.0, MOD_SHIFT).unwrap();
+        host.push_pointer_move(5.0, 6.0, MOD_CTRL).unwrap();
+        assert_eq!(
+            host.pending,
+            vec![InputEvent::PointerMove {
+                at: (5.0, 6.0),
+                modifiers: Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            }]
+        );
+
+        // Non-consecutive moves separated by PointerDown do NOT coalesce.
+        host.push_pointer_down(5.0, 6.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_move(10.0, 12.0, 0).unwrap();
+        host.push_pointer_move(20.0, 24.0, 0).unwrap();
+        assert_eq!(host.pending.len(), 3);
+        assert_eq!(
+            host.pending[2],
+            InputEvent::PointerMove {
+                at: (20.0, 24.0),
+                modifiers: Modifiers::default(),
+            }
+        );
+
+        // Non-finite coords fail without clobbering the previous pending move.
+        assert!(host.push_pointer_move(f32::NAN, 1.0, 0).is_err());
+        assert_eq!(
+            host.pending[2],
+            InputEvent::PointerMove {
+                at: (20.0, 24.0),
+                modifiers: Modifiers::default(),
+            }
+        );
+    }
+
+    #[test]
+    fn host_hints_at_reports_wants_wheel_and_wants_pointer_handler() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("interactive").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Interactive".into(),
+            commands: vec![
+                CommandDecl {
+                    id: CommandId::new("ptr"),
+                    payload_schema: SchemaId::new(thing_contract::PointerEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+                CommandDecl {
+                    id: CommandId::new("whl"),
+                    payload_schema: SchemaId::new(thing_contract::WheelEventPayload::SCHEMA_NAME),
+                    captures: vec![],
+                    confirm: None,
+                },
+            ],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("root"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: build::style(),
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![Node::Box(BoxNode {
+                    common: NodeCommon {
+                        id: NodeId::new("canvas"),
+                        visible: build::lit_bool(true),
+                        a11y_label: None,
+                    },
+                    style: thing_contract::BoxStyle {
+                        margin: thing_contract::Edges {
+                            top: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 0.0,
+                            }),
+                            right: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 0.0,
+                            }),
+                            bottom: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 0.0,
+                            }),
+                            left: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 0.0,
+                            }),
+                        },
+                        size: thing_contract::Size2 {
+                            width: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 100.0,
+                            }),
+                            height: thing_contract::Dimension::Px(thing_contract::Scalar {
+                                value: 80.0,
+                            }),
+                        },
+                        ..build::style()
+                    },
+                    paint: build::plain_paint(),
+                    role: Role::Region,
+                    children: vec![],
+                    on_pointer: Some(build::command("ptr")),
+                    on_wheel: Some(build::command("whl")),
+                })],
+                on_pointer: None,
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &ws::encode(&ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.show_surface_key(&key).unwrap();
+        let _ = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+
+        let inside = host.host_hints_at(20.0, 20.0).unwrap();
+        assert!(inside.wants_pointer());
+        assert!(inside.wants_wheel());
+        assert!(inside.wants_pointer_handler());
+
+        let outside = host.host_hints_at(350.0, 150.0).unwrap();
+        assert!(!outside.wants_wheel());
+        assert!(!outside.wants_pointer_handler());
+
+        // Frame snapshot also reflects wants_wheel / wants_pointer_handler at current pointer_at.
+        host.push_pointer_move(20.0, 20.0, 0).unwrap();
+        let frame_over = host.frame(1_767_225_600_010, 400.0, 200.0, 1.0).unwrap();
+        assert!(frame_over.wants_wheel());
+        assert!(frame_over.wants_pointer_handler());
+
+        assert!(host.host_hints_at(f32::NAN, 10.0).is_err());
+        assert!(host.host_hints_at(10.0, f32::INFINITY).is_err());
     }
 }

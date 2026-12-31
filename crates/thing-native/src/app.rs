@@ -277,8 +277,8 @@ fn apply_mouse_input(
     host: &mut AnsuzHost,
     dirty: &mut bool,
 ) -> MouseOutcome {
-    let core_press_active = host.has_active_press();
-    let releasing_primary = state == ElementState::Released && button == MouseButton::Left;
+    let releasing_captured = state == ElementState::Released
+        && translate_mouse_button(button).is_some_and(|b| host.captured_button() == Some(b));
 
     if widget_mode {
         if state == ElementState::Pressed
@@ -293,7 +293,7 @@ fn apply_mouse_input(
             state,
             button,
             always_on_top,
-            core_press_active,
+            releasing_captured,
         );
         if intercepted {
             if let Some(action) = action {
@@ -317,10 +317,7 @@ fn apply_mouse_input(
             }
         }
     }
-    if is_confirming
-        && confirm_bar_contains(pos, viewport)
-        && !(releasing_primary && core_press_active)
-    {
+    if is_confirming && confirm_bar_contains(pos, viewport) && !releasing_captured {
         return MouseOutcome::None;
     }
     if let Some(btn) = translate_mouse_button(button) {
@@ -333,7 +330,7 @@ fn apply_mouse_input(
             ElementState::Released => {
                 let over_overlay = (widget_mode && widget_chrome_hit_test(pos, viewport).is_some())
                     || (is_confirming && confirm_bar_contains(pos, viewport));
-                let overlay_for_active = releasing_primary && core_press_active && over_overlay;
+                let overlay_for_active = releasing_captured && over_overlay;
                 if host.on_pointer_up(pos, viewport, btn, modifiers, overlay_for_active) {
                     *dirty = true;
                 }
@@ -689,6 +686,7 @@ impl WidgetChromeInteraction {
                 }
                 (true, None)
             }
+            (ElementState::Released, _) => (hit.is_some() && !core_press_active, None),
             _ => (hit.is_some(), None),
         }
     }
@@ -1992,7 +1990,7 @@ mod tests {
             &[InputEvent::PointerMove { at: (410.0, 410.0), modifiers: mods }]
         );
 
-        // Active primary-button drag crossing over chrome delivers off-surface move (-1, -1).
+        // Active drag crossing over chrome still forwards real coordinates (never rewritten to (-1, -1)).
         dirty = false;
         apply_cursor_move(
             pin_center,
@@ -2008,7 +2006,7 @@ mod tests {
         assert!(dirty);
         assert_eq!(
             host.providers()[0].cards[0].pending_events(),
-            &[InputEvent::PointerMove { at: (-1.0, -1.0), modifiers: mods }]
+            &[InputEvent::PointerMove { at: pin_center, modifiers: mods }]
         );
     }
 
@@ -2432,5 +2430,288 @@ mod tests {
             &mut dirty,
         );
         assert_eq!(out_multi, MouseOutcome::DragWindow);
+    }
+
+    #[test]
+    fn widget_chrome_allows_non_primary_release_during_capture_but_blocks_new_presses() {
+        use crate::commands::widget_chrome_buttons;
+
+        let buttons = widget_chrome_buttons(1280.0, 760.0).unwrap();
+        let pin_center = (
+            buttons[0].rect.x + buttons[0].rect.w * 0.5,
+            buttons[0].rect.y + buttons[0].rect.h * 0.5,
+        );
+        let viewport = (1280.0, 760.0);
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut pinned = false;
+
+        // Middle and Right Released bypass chrome when core_press_active is true.
+        assert_eq!(
+            chrome.on_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Released,
+                MouseButton::Middle,
+                &mut pinned,
+                true,
+            ),
+            (false, None)
+        );
+        assert_eq!(
+            chrome.on_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Released,
+                MouseButton::Right,
+                &mut pinned,
+                true,
+            ),
+            (false, None)
+        );
+
+        // Middle and Right Released are swallowed when core_press_active is false.
+        assert_eq!(
+            chrome.on_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Released,
+                MouseButton::Middle,
+                &mut pinned,
+                false,
+            ),
+            (true, None)
+        );
+        assert_eq!(
+            chrome.on_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Released,
+                MouseButton::Right,
+                &mut pinned,
+                false,
+            ),
+            (true, None)
+        );
+
+        // Pressed events on chrome NEVER leak through even when core_press_active is true.
+        for btn in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            let (intercepted, action) = chrome.on_mouse_input(
+                pin_center,
+                viewport,
+                ElementState::Pressed,
+                btn,
+                &mut pinned,
+                true,
+            );
+            assert!(
+                intercepted,
+                "Pressed({btn:?}) on chrome must be intercepted even during active press"
+            );
+            assert_eq!(action, None);
+        }
+    }
+
+    #[test]
+    fn non_primary_capture_and_pointer_handler_release_over_chrome_preserve_real_coords() {
+        use crate::commands::widget_chrome_buttons;
+        use thing_contract::{
+            BoxNode, CommandDecl, CommandId, DatabaseEntry, Node, NodeCommon, NodeId, Paint,
+            PointerEventPayload, ProviderId, Role, SchemaId, Segment, SurfaceDocument, Version,
+            wire,
+        };
+        use thing_core::input::PointerButton;
+        use thing_testkit::{build, store};
+
+        let mut host =
+            AnsuzHost::new_single_url("renderer.native", 15_000, "ws://127.0.0.1:1/ws".into())
+                .unwrap();
+        host.register_font(
+            include_bytes!("../../../Resources/Fonts/UbuntuSans[wdth,wght].ttf").to_vec(),
+            400.0,
+            100.0,
+            0.0,
+        )
+        .unwrap();
+        host.on_ws_event(1, NativeEventKind::WsConnected);
+
+        let doc = SurfaceDocument {
+            provider_id: ProviderId::new("ygg.dash"),
+            label: Segment::new("canvas").unwrap(),
+            version: Version::new(1).unwrap(),
+            title: "Canvas".into(),
+            commands: vec![CommandDecl {
+                id: CommandId::new("ptr"),
+                payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+                captures: vec![],
+                confirm: None,
+            }],
+            root: Node::Box(BoxNode {
+                common: NodeCommon {
+                    id: NodeId::new("canvas"),
+                    visible: build::lit_bool(true),
+                    a11y_label: None,
+                },
+                style: thing_contract::BoxStyle {
+                    size: thing_contract::Size2 {
+                        width: thing_contract::Dimension::Px(thing_contract::Scalar {
+                            value: 1280.0,
+                        }),
+                        height: thing_contract::Dimension::Px(thing_contract::Scalar {
+                            value: 760.0,
+                        }),
+                    },
+                    ..build::style()
+                },
+                paint: Paint::default(),
+                role: Role::Region,
+                children: vec![],
+                on_pointer: Some(build::command("ptr")),
+                on_wheel: None,
+            }),
+            shortcuts: vec![],
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        host.apply_ws_frame(
+            &thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::AdmitContract {
+                provider_id: "ygg.dash".into(),
+                schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+                record_key: key.clone(),
+                stored_at: store::PINNED_CLOCK.into(),
+                payload,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        host.apply_ws_frame(
+            &thing_contract::wire::ws::encode(&thing_contract::wire::ws::Frame::MountSurface {
+                provider_id: "ygg.dash".into(),
+                surface_key: key,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let viewport = (1280.0, 760.0);
+        host.frame(100, viewport.0, viewport.1, 1.0).unwrap();
+
+        let buttons = widget_chrome_buttons(viewport.0, viewport.1).unwrap();
+        let pin_center = (
+            buttons[0].rect.x + buttons[0].rect.w * 0.5,
+            buttons[0].rect.y + buttons[0].rect.h * 0.5,
+        );
+        let mods = thing_core::input::Modifiers::default();
+        let mut chrome = WidgetChromeInteraction::default();
+        let mut always_on_top = false;
+        let mut dirty = false;
+
+        // Same-frame Primary Down + Move + Up over widget chrome on an on_pointer canvas
+        // MUST keep real coordinates (never (-1, -1)) via pending_pointer_handler_press!
+        let _ = apply_mouse_input(
+            (100.0, 100.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(host.captured_button(), Some(PointerButton::Primary));
+        let (_, _) = host.on_pointer_move(pin_center, viewport, mods, true);
+        let _ = apply_mouse_input(
+            pin_center,
+            viewport,
+            ElementState::Released,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events(),
+            &[
+                InputEvent::PointerDown {
+                    at: (100.0, 100.0),
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                },
+                InputEvent::PointerMove {
+                    at: pin_center,
+                    modifiers: mods,
+                },
+                InputEvent::PointerUp {
+                    at: pin_center,
+                    button: PointerButton::Primary,
+                    modifiers: mods,
+                },
+            ]
+        );
+        host.frame(110, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(host.captured_button(), None);
+
+        // Middle drag released over chrome bypasses chrome via releasing_captured and preserves
+        // real coordinates; unrelated Left release over chrome does NOT drop Middle capture.
+        let _ = apply_mouse_input(
+            (120.0, 120.0),
+            viewport,
+            ElementState::Pressed,
+            MouseButton::Middle,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        host.frame(120, viewport.0, viewport.1, 1.0).unwrap();
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+
+        // Unrelated Left release over chrome is intercepted and does NOT drop Middle capture.
+        let _ = apply_mouse_input(
+            pin_center,
+            viewport,
+            ElementState::Released,
+            MouseButton::Left,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(host.captured_button(), Some(PointerButton::Middle));
+        assert!(host.providers()[0].cards[0].pending_events().is_empty());
+
+        // Matching Middle release over chrome bypasses chrome and delivers real pin_center coords.
+        let _ = apply_mouse_input(
+            pin_center,
+            viewport,
+            ElementState::Released,
+            MouseButton::Middle,
+            true,
+            false,
+            mods,
+            &mut always_on_top,
+            &mut chrome,
+            &mut host,
+            &mut dirty,
+        );
+        assert_eq!(host.captured_button(), None);
+        assert_eq!(
+            host.providers()[0].cards[0].pending_events(),
+            &[InputEvent::PointerUp {
+                at: pin_center,
+                button: PointerButton::Middle,
+                modifiers: mods,
+            }]
+        );
     }
 }

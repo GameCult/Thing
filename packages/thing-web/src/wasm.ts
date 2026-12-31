@@ -161,6 +161,15 @@ export function setTheme(host: Pick<ThingWebLike, "set_theme">, theme: ThemeInpu
   );
 }
 
+export interface WebHostHintsLike {
+  readonly wants_pointer: boolean;
+  readonly wants_wheel: boolean;
+  readonly wants_pointer_handler: boolean;
+  readonly wants_keyboard: boolean;
+  readonly cursor_shape: number;
+  free?(): void;
+}
+
 export interface WebConfirmingLike {
   readonly surface: string;
   readonly node: string;
@@ -201,6 +210,8 @@ export interface WebFrameLike {
   has_clipboard(): boolean;
   clipboard_text(): string;
   wants_pointer(): boolean;
+  wants_wheel?(): boolean;
+  wants_pointer_handler?(): boolean;
   wants_keyboard(): boolean;
   cursor_shape(): number;
   is_confirming(): boolean;
@@ -256,6 +267,7 @@ export interface ThingWebLike extends GlyphSource {
   push_pointer_cancel(): void;
   push_wheel(x: number, y: number, dx: number, dy: number, wheel_unit: number, modifiers: number): void;
   push_focus(focused: boolean): void;
+  host_hints_at?(x: number, y: number): WebHostHintsLike;
   confirm(accept: boolean, now_ms: number): void;
   confirming(): WebConfirmingLike | undefined;
   resume(resume_bytes: Uint8Array, now_ms: number): void;
