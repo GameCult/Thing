@@ -181,17 +181,17 @@ impl Fixture {
 }
 
 const SWARM: &str = "provider.swarm";
-const SWARM_SCHEMA: &str = "gamecult.thing.test.swarm.v1";
+const SWARM_SCHEMA: &str = "gamecult.thing3.test.swarm.v1";
 
-fn token(name: &str) -> ColorRef {
-    ColorRef::Token(ThemeToken { name: name.into() })
+fn token(name: &str) -> ColorVal {
+    ColorVal::Token(ThemeToken { name: name.into() })
 }
 
 fn swarm_ref(key: &str) -> StateSource {
     StateSource::Record(StateRef {
-        provider: Some(ProviderId::new(SWARM)),
-        schema: SchemaId::new(SWARM_SCHEMA),
-        key: RecordKey::new(key),
+        provider: Some(SWARM.into()),
+        schema: SWARM_SCHEMA.into(),
+        key: key.into(),
     })
 }
 
@@ -203,7 +203,7 @@ fn swarm_dashboard() -> SurfaceDocument {
     };
     let load_text = Node::Text(TextNode {
         common: common("load"),
-        content: TextSource::Bound(load),
+        content: ValString::Bind(load),
         style_token: "title".into(),
         wrap: false,
         max_lines: Some(count(1)),
@@ -215,14 +215,14 @@ fn swarm_dashboard() -> SurfaceDocument {
     let minds = Node::Repeat(RepeatNode {
         common: common("minds"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(SWARM)),
-            schema: SchemaId::new(SWARM_SCHEMA),
+            provider: Some(SWARM.into()),
+            schema: SWARM_SCHEMA.into(),
             key_prefix: "mind-".into(),
         }),
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("mind-name"),
-            content: TextSource::Bound(item_bind(path(&["Name"]))),
+            content: ValString::Bind(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: Some(count(1)),
@@ -241,8 +241,8 @@ fn swarm_dashboard() -> SurfaceDocument {
     });
     let mut grid = style();
     grid.display = Display::Grid;
-    grid.grid_columns = vec![Dimension::Percent(Scalar { value: 50.0 }), Dimension::Percent(Scalar { value: 50.0 })];
-    grid.grid_rows = vec![Dimension::Auto, Dimension::Auto];
+    grid.grid_columns = vec![pct(50.0), pct(50.0)];
+    grid.grid_rows = vec![DimensionVal::Auto, DimensionVal::Auto];
     let root = Node::Box(BoxNode {
         common: common("root"),
         style: grid,
@@ -258,14 +258,14 @@ fn swarm_dashboard() -> SurfaceDocument {
         on_wheel: None,
     });
     SurfaceDocument {
-        provider_id: ProviderId::new(SWARM),
+        provider_id: SWARM.into(),
         label: seg("dashboard"),
         version: ver(1),
         title: "Swarm".into(),
         root,
         commands: vec![CommandDecl {
-            id: CommandId::new("restart"),
-            payload_schema: SchemaId::new("gamecult.thing.test.restart.v1"),
+            id: "restart".into(),
+            payload_schema: "gamecult.thing3.test.restart.v1".into(),
             captures: vec![],
             confirm: Some("Restart the swarm?".into()),
         }],
@@ -280,17 +280,17 @@ fn card_use(id: &str, slot: Vec<Node>) -> Node {
     let source = Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None };
     let rows = CollectionSource::Records(RecordsSource {
         provider: None,
-        schema: SchemaId::new(SWARM_SCHEMA),
+        schema: SWARM_SCHEMA.into(),
         key_prefix: "mind-".into(),
     });
     let args = vec![
-        Arg { name: "title".into(), value: ArgValue::Text(TextArg { value: "Card".into() }) },
-        Arg { name: "count".into(), value: ArgValue::Number(NumberArg { value: 3.0 }) },
-        Arg { name: "on".into(), value: ArgValue::Bool(BoolArg { value: true }) },
-        Arg { name: "source".into(), value: ArgValue::Bind(source) },
-        Arg { name: "rows".into(), value: ArgValue::Collection(CollectionArg { source: rows }) },
-        Arg { name: "act".into(), value: ArgValue::Command(CommandArg { command: command("open") }) },
-        Arg { name: "body".into(), value: ArgValue::Slot(SlotArg { nodes: slot }) },
+        Arg { name: "title".into(), value: Box::new(ArgValue::Text(TextArg { value: "Card".into() })) },
+        Arg { name: "count".into(), value: Box::new(ArgValue::Number(NumberArg { value: fin(3.0) })) },
+        Arg { name: "on".into(), value: Box::new(ArgValue::Bool(BoolArg { value: true })) },
+        Arg { name: "source".into(), value: Box::new(ArgValue::Bind(source)) },
+        Arg { name: "rows".into(), value: Box::new(ArgValue::Collection(CollectionArg { source: rows })) },
+        Arg { name: "act".into(), value: Box::new(ArgValue::Command(CommandArg { command: command("open") })) },
+        Arg { name: "body".into(), value: Box::new(ArgValue::Slot(SlotArg { nodes: slot })) },
     ];
     Node::Use(UseNode {
         common: common(id),
@@ -308,22 +308,22 @@ fn composition_stack() -> SurfaceDocument {
         common: common("std-stat"),
         composition: CompositionRef { publisher: "thing.std".into(), name: seg("stat"), version: ver(1) },
         args: vec![
-            Arg { name: "label".into(), value: ArgValue::Text(TextArg { value: "Load".into() }) },
+            Arg { name: "label".into(), value: Box::new(ArgValue::Text(TextArg { value: "Load".into() })) },
             Arg {
                 name: "value".into(),
-                value: ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None }),
+                value: Box::new(ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None })),
             },
         ],
     });
     SurfaceDocument {
-        provider_id: ProviderId::new(STACK),
+        provider_id: STACK.into(),
         label: seg("stack"),
         version: ver(1),
         title: "Stack".into(),
         root: boxed("root", vec![std_stat, outer]),
         commands: vec![CommandDecl {
-            id: CommandId::new("open"),
-            payload_schema: SchemaId::new("gamecult.thing.test.open.v1"),
+            id: "open".into(),
+            payload_schema: "gamecult.thing3.test.open.v1".into(),
             captures: vec![],
             confirm: None,
         }],
@@ -334,7 +334,7 @@ fn composition_stack() -> SurfaceDocument {
 fn stack_card() -> CompositionDocument {
     let title = Node::Text(TextNode {
         common: common("card-title"),
-        content: TextSource::Param(param("title")),
+        content: ValString::Param(param("title")),
         style_token: "title".into(),
         wrap: true,
         max_lines: None,
@@ -349,7 +349,7 @@ fn stack_card() -> CompositionDocument {
         key_member: path(&["Id"]),
         template: std::boxed::Box::new(Node::Text(TextNode {
             common: common("card-row"),
-            content: TextSource::Bound(item_bind(path(&["Name"]))),
+            content: ValString::Bind(item_bind(path(&["Name"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: None,
@@ -363,7 +363,7 @@ fn stack_card() -> CompositionDocument {
         common: common("card-act"),
         content: vec![text("card-act-label", "Open")],
         on_activate: CommandRef::Param(param("act")),
-        enabled: BoolSource::Param(param("on")),
+        enabled: ValBool::Param(param("on")),
         active: None,
     });
     CompositionDocument {
@@ -398,7 +398,7 @@ fn hostile_use(id: &str, name: &str) -> Node {
 
 fn hostile_surface(label: &str, children: Vec<Node>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(HOSTILE),
+        provider_id: HOSTILE.into(),
         label: seg(label),
         version: ver(1),
         title: label.into(),
@@ -421,11 +421,11 @@ fn hostile() -> Vec<SurfaceDocument> {
     });
     let mismatched = Node::Text(TextNode {
         common: common("mismatch"),
-        content: TextSource::Bound(Bind {
+        content: ValString::Bind(Bind {
             source: StateSource::Record(StateRef {
-                provider: Some(ProviderId::new(HOSTILE)),
-                schema: SchemaId::new("gamecult.thing.test.nowhere.v1"),
-                key: RecordKey::new("row-1"),
+                provider: Some(HOSTILE.into()),
+                schema: "gamecult.thing3.test.nowhere.v1".into(),
+                key: "row-1".into(),
             }),
             member: path(&["Name"]),
             format: None,
@@ -463,12 +463,12 @@ fn hostile_dup() -> CompositionDocument {
 // The nine fixtures below bind to test schemas only; the state scripts that fill them belong to
 // the bind cut, so no provider state record lives in a fixture.
 
-const TEST_SCHEMA_ROOT: &str = "gamecult.thing.test";
+const TEST_SCHEMA_ROOT: &str = "gamecult.thing3.test";
 
 fn decl(id: &str, captures: &[&str], confirm: Option<&str>) -> CommandDecl {
     CommandDecl {
-        id: CommandId::new(id),
-        payload_schema: SchemaId::new(format!("{TEST_SCHEMA_ROOT}.{id}.v1")),
+        id: id.into(),
+        payload_schema: format!("{TEST_SCHEMA_ROOT}.{id}.v1"),
         captures: captures.iter().map(|node| nid(node)).collect(),
         confirm: confirm.map(Into::into),
     }
@@ -477,9 +477,9 @@ fn decl(id: &str, captures: &[&str], confirm: Option<&str>) -> CommandDecl {
 fn record_member(provider: &str, schema: &str, key: &str, member: &[&str]) -> Bind {
     Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new(provider)),
-            schema: SchemaId::new(format!("{TEST_SCHEMA_ROOT}.{schema}.v1")),
-            key: RecordKey::new(key),
+            provider: Some(provider.into()),
+            schema: format!("{TEST_SCHEMA_ROOT}.{schema}.v1"),
+            key: key.into(),
         }),
         member: path(member),
         format: None,
@@ -488,7 +488,7 @@ fn record_member(provider: &str, schema: &str, key: &str, member: &[&str]) -> Bi
 
 fn surface(provider: &str, label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
     SurfaceDocument {
-        provider_id: ProviderId::new(provider),
+        provider_id: provider.into(),
         label: seg(label),
         version: ver(1),
         title: label.into(),
@@ -504,9 +504,9 @@ fn invoke(surface: &SurfaceDocument, id: &str, command: &str, source: &str, capt
         invocation_id: id.into(),
         surface_key: surface.record_key(),
         surface_version: surface.version.clone(),
-        command: CommandId::new(command),
+        command: command.into(),
         payload: RecordPayload {
-            schema: SchemaId::new(format!("{TEST_SCHEMA_ROOT}.{command}.v1")),
+            schema: format!("{TEST_SCHEMA_ROOT}.{command}.v1"),
             // An empty MessagePack array: the payload record has no slots to fill.
             bytes: vec![0x90],
         },
@@ -594,7 +594,7 @@ fn input_target() -> FixtureSet {
     });
     let label = Node::Text(TextNode {
         common: common("target-label"),
-        content: TextSource::Bound(record_member(provider, "target", "cursor", &["Label"])),
+        content: ValString::Bind(record_member(provider, "target", "cursor", &["Label"])),
         style_token: "body".into(),
         wrap: false,
         max_lines: Some(count(1)),
@@ -606,7 +606,7 @@ fn input_target() -> FixtureSet {
     // An absolute Box over the Image: insets from the root's top and left edges, a fixed size.
     let mut over = style();
     over.position = Position::Absolute;
-    over.inset = Edges { top: px(120.0), right: Dimension::Auto, bottom: Dimension::Auto, left: px(200.0) };
+    over.inset = InsetVal { top: Some(px(120.0)), right: None, bottom: None, left: Some(px(200.0)) };
     over.size = size2(px(48.0), px(48.0));
     let target = Node::Box(BoxNode {
         common: common("target"),
@@ -629,7 +629,7 @@ fn input_target() -> FixtureSet {
         on_wheel: None,
     });
     let catalog = AssetCatalog {
-        provider_id: ProviderId::new(provider),
+        provider_id: provider.into(),
         catalog_id: seg("targets"),
         version: ver(1),
         assets: vec![AssetEntry {
@@ -652,15 +652,15 @@ fn form() -> FixtureSet {
     let provider = "provider.settings";
     let toggle = Node::Toggle(ToggleNode {
         common: common("enabled"),
-        checked: BoolSource::Bound(record_member(provider, "settings", "current", &["Enabled"])),
+        checked: ValBool::Bind(record_member(provider, "settings", "current", &["Enabled"])),
         on_change: command("save"),
     });
     let slider = Node::Slider(SliderNode {
         common: common("volume"),
-        min: 0.0,
-        max: 1.0,
-        step: 0.05,
-        value: NumberSource::Bound(record_member(provider, "settings", "current", &["Volume"])),
+        min: fin(0.0),
+        max: fin(1.0),
+        step: non_neg(0.05),
+        value: ValFiniteF64::Bind(record_member(provider, "settings", "current", &["Volume"])),
         commit: command("save"),
     });
     let select = Node::Select(SelectNode {
@@ -684,9 +684,9 @@ fn form() -> FixtureSet {
         "enabled",
         vec![
             captured("enabled", InputValue::Bool(BoolValue { value: true })),
-            captured("volume", InputValue::Number(NumberValue { value: 0.75 })),
+            captured("volume", InputValue::Number(NumberValue { value: fin(0.75) })),
             captured("theme", InputValue::Choice(ChoiceValue { value: "dark".into() })),
-            captured("port", InputValue::Number(NumberValue { value: 8080.0 })),
+            captured("port", InputValue::Number(NumberValue { value: fin(8080.0) })),
         ],
     );
     // The save succeeds and clears the drafts the invocation captured.
@@ -700,7 +700,7 @@ fn modal_overlay() -> SurfaceDocument {
         common: common("dialog"),
         style: style(),
         paint: Paint {
-            background: Some(solid(ColorRef::Rgba(Rgba { r: 0x2c, g: 0x2c, b: 0x3e, a: 0xff }))),
+            background: Some(solid(ColorVal::Rgba(rgba_u8(0x2c, 0x2c, 0x3e, 0xff)))),
             border: None,
             radii: radii(6.0),
             shadow: None,
@@ -738,7 +738,7 @@ fn scroll_list() -> SurfaceDocument {
         role: Role::ListItem,
         children: vec![Node::Text(TextNode {
             common: common("item-title"),
-            content: TextSource::Bound(item_bind(path(&["Title"]))),
+            content: ValString::Bind(item_bind(path(&["Title"]))),
             style_token: "body".into(),
             wrap: false,
             max_lines: Some(count(1)),
@@ -753,8 +753,8 @@ fn scroll_list() -> SurfaceDocument {
     let items = Node::Repeat(RepeatNode {
         common: common("items"),
         collection: CollectionSource::Records(RecordsSource {
-            provider: Some(ProviderId::new(provider)),
-            schema: SchemaId::new(format!("{TEST_SCHEMA_ROOT}.item.v1")),
+            provider: Some(provider.into()),
+            schema: format!("{TEST_SCHEMA_ROOT}.item.v1"),
             key_prefix: "item-".into(),
         }),
         key_member: path(&["Id"]),
@@ -762,7 +762,7 @@ fn scroll_list() -> SurfaceDocument {
     });
     let mut list = style();
     list.overflow = Overflow::Scroll;
-    list.size = size2(Dimension::Percent(Scalar { value: 100.0 }), px(400.0));
+    list.size = size2(pct(100.0), px(400.0));
     let root = Node::Box(BoxNode {
         common: common("root"),
         style: list,
@@ -783,10 +783,10 @@ fn plot() -> SurfaceDocument {
             common: common(id),
             series: series(),
             mark,
-            x_min: x.0,
-            x_max: x.1,
-            y_min: y.0,
-            y_max: y.1,
+            x_min: x.0.map(fin),
+            x_max: x.1.map(fin),
+            y_min: y.0.map(fin),
+            y_max: y.1.map(fin),
             width: None,
             height: None,
             on_pointer: None,
@@ -809,8 +809,8 @@ fn embed_viewport() -> SurfaceDocument {
         common: common("viewport"),
         slot_kind: "viewport.world".into(),
         slot_id: "main".into(),
-        width: 320.0,
-        height: 180.0,
+        width: non_neg(320.0),
+        height: non_neg(180.0),
     });
     let mut row = style();
     row.direction = Direction::Row;

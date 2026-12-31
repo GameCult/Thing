@@ -15,24 +15,24 @@ use thing_state::{
 #[cfg(feature = "store")]
 use thing_state::verify_store_catalog;
 
-const CATALOG: &str = "gamecult.thing.asset_catalog.v1";
-const SURFACE: &str = "gamecult.thing.surface";
-const STATE: &str = "gamecult.thing.test.v1";
+const CATALOG: &str = AssetCatalog::SCHEMA_NAME;
+const SURFACE: &str = SurfaceDocument::SCHEMA_NAME;
+const STATE: &str = "gamecult.thing3.test.v1";
 const CLOCK: &str = "2026-01-01T00:00:00Z";
 
 fn address(provider: &str, schema: &str, key: &str) -> Address {
-    Address { provider: ProviderId::new(provider), schema: SchemaId::new(schema), key: RecordKey::new(key) }
+    Address { provider: provider.into(), schema: schema.into(), key: key.into() }
 }
 
 fn prefix(provider: &str, schema: &str, key_prefix: &str) -> Prefix {
-    Prefix { provider: ProviderId::new(provider), schema: SchemaId::new(schema), key_prefix: key_prefix.into() }
+    Prefix { provider: provider.into(), schema: schema.into(), key_prefix: key_prefix.into() }
 }
 
 fn catalog(provider: &str, id: &str) -> AssetCatalog {
     AssetCatalog {
-        provider_id: ProviderId::new(provider),
-        catalog_id: Segment::new(id).unwrap(),
-        version: Version::new(1).unwrap(),
+        provider_id: provider.into(),
+        catalog_id: Segment::try_new(id).unwrap(),
+        version: Version::try_new(1).unwrap(),
         assets: vec![],
     }
 }
@@ -99,7 +99,7 @@ fn a_refusing_payload_replaces_a_good_record() {
     let lookup = store.read(&at);
     let refusal = refused(&lookup).clone();
     assert_eq!(refusal.address, at);
-    assert_eq!(refusal.kind, SchemaId::new(CATALOG));
+    assert_eq!(refusal.kind, CATALOG);
     assert_eq!(store.drain(), vec![Change::Refused(refusal)]);
     assert_eq!(store.list(&prefix("p", CATALOG, "")).len(), 1, "the old record no longer stands");
 }
@@ -165,8 +165,8 @@ fn a_schema_that_is_not_a_contract_kind_is_refused_at_the_contract_door() {
     store.admit_contract(at.clone(), one(1), CLOCK, |_| Ok(()));
     let lookup = store.read(&at);
     assert!(refused(&lookup).detail.contains(STATE));
-    assert!(!is_contract(&SchemaId::new(STATE)));
-    assert!(is_contract(&SchemaId::new(SURFACE)));
+    assert!(!is_contract(STATE));
+    assert!(is_contract(SURFACE));
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn provider_state_decodes_with_rows_and_refuses_without() {
     store.admit_state(bad.clone(), one(7), &[]);
 
     let value = StateValue::Record(vec![("n".into(), StateValue::Int(7.into()))]);
-    let record = Record::State { schema: SchemaId::new(STATE), value };
+    let record = Record::State { schema: STATE.into(), value };
     assert_eq!(store.read(&good), Lookup::Present(Entry { address: good.clone(), record: record.clone() }));
     let lookup = store.read(&bad);
     assert!(refused(&lookup).detail.starts_with(STATE), "{}", refused(&lookup).detail);
@@ -211,10 +211,10 @@ fn admit_value_bypasses_the_decode_and_a_read_of_another_schema_answers_the_held
     let mut store = RecordStore::new();
     let at = address("p", STATE, "row");
     store.admit_value(at.clone(), StateValue::Bytes(vec![1, 2].into()));
-    let asked = address("p", "gamecult.thing.other.v1", "row");
+    let asked = address("p", "gamecult.thing3.other.v1", "row");
     // The slot is the provider and key; the held schema rides in the record.
     let Lookup::Present(entry) = store.read(&asked) else { panic!("absent") };
-    assert!(matches!(entry.record, Record::State { schema, .. } if schema == SchemaId::new(STATE)));
+    assert!(matches!(entry.record, Record::State { schema, .. } if schema == STATE));
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn refuse_holds_what_a_transport_states() {
     store.refuse(at.clone(), "no member rows".into());
     let lookup = store.read(&at);
     assert_eq!(refused(&lookup).detail, "no member rows");
-    assert_eq!(refused(&lookup).kind, SchemaId::new(STATE));
+    assert_eq!(refused(&lookup).kind, STATE);
     assert_eq!(store.drain(), vec![Change::Refused(refused(&lookup).clone())]);
 }
 
@@ -260,7 +260,7 @@ fn remove_is_a_change_only_when_something_is_held() {
     assert_eq!(store.drain(), vec![Change::Delete(at)]);
     store.admit_state(state_at.clone(), one(1), &rows());
     store.drain();
-    store.remove(&address("p", "gamecult.thing.other.v1", "row"));
+    store.remove(&address("p", "gamecult.thing3.other.v1", "row"));
     assert!(store.drain().is_empty());
     assert!(matches!(store.read(&state_at), Lookup::Present(_)));
 }
@@ -279,7 +279,7 @@ fn purge_is_silent() {
     let state_at = address("p", STATE, "row");
     store.admit_state(state_at.clone(), one(1), &rows());
     // The same provider's other schemas and the same schema at another provider.
-    let other_state = address("p", "gamecult.thing.other.v1", "other-row");
+    let other_state = address("p", "gamecult.thing3.other.v1", "other-row");
     store.admit_state(other_state.clone(), one(1), &rows());
     let theirs_state = address("q", STATE, "row");
     store.admit_state(theirs_state.clone(), one(1), &rows());
@@ -289,7 +289,7 @@ fn purge_is_silent() {
     store.admit_contract(theirs_refused.clone(), garbage(), CLOCK, |_| Ok(()));
     store.drain();
 
-    store.purge(&ProviderId::new("p"), &SchemaId::new(CATALOG));
+    store.purge("p", CATALOG);
 
     assert_eq!(store.read(&main_at), Lookup::Absent);
     assert_eq!(store.read(&bad_at), Lookup::Absent);
@@ -299,14 +299,14 @@ fn purge_is_silent() {
     assert!(matches!(store.read(&theirs_refused), Lookup::Refused(_)), "another provider's refusal stays");
     assert!(store.drain().is_empty(), "the consumer letting go is not the provider deleting");
 
-    store.purge(&ProviderId::new("p"), &SchemaId::new(STATE));
+    store.purge("p", STATE);
     assert_eq!(store.read(&state_at), Lookup::Absent);
     assert!(matches!(store.read(&other_state), Lookup::Present(_)), "the provider's other state schema stays");
     assert!(matches!(store.read(&theirs_state), Lookup::Present(_)), "another provider's state stays");
     assert!(store.drain().is_empty());
     // Purging what is not held, or a provider never seen, is nothing.
-    store.purge(&ProviderId::new("nobody"), &SchemaId::new(CATALOG));
-    store.purge(&ProviderId::new("p"), &SchemaId::new(SURFACE));
+    store.purge("nobody", CATALOG);
+    store.purge("p", SURFACE);
 }
 
 #[test]
@@ -320,13 +320,13 @@ fn keys_includes_refusals() {
     store.admit_state(state_at.clone(), one(1), &rows());
     store.admit_state(address("p", STATE, "bad"), one(1), &[]);
     store.admit_state(address("q", STATE, "elsewhere"), one(1), &rows()); // another provider
-    store.admit_state(address("p", "gamecult.thing.other.v1", "other-schema"), one(1), &rows()); // another schema
+    store.admit_state(address("p", "gamecult.thing3.other.v1", "other-schema"), one(1), &rows()); // another schema
 
-    let provider = ProviderId::new("p");
-    assert_eq!(store.keys(&provider, &SchemaId::new(CATALOG)), vec![bad.key, held.key]);
-    assert_eq!(store.keys(&provider, &SchemaId::new(STATE)), vec![RecordKey::new("bad"), RecordKey::new("row")]);
-    assert!(store.keys(&provider, &SchemaId::new(SURFACE)).is_empty());
-    assert!(store.keys(&ProviderId::new("nobody"), &SchemaId::new(CATALOG)).is_empty());
+    let provider = "p";
+    assert_eq!(store.keys(provider, CATALOG), vec![bad.key, held.key]);
+    assert_eq!(store.keys(provider, STATE), vec!["bad".to_string(), "row".to_string()]);
+    assert!(store.keys(provider, SURFACE).is_empty());
+    assert!(store.keys("nobody", CATALOG).is_empty());
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn list_returns_one_provider_and_schema_in_key_order_with_refusals() {
     store.admit_state(address("p", STATE, "row-1"), one(1), &rows());
     store.admit_state(address("p", STATE, "other"), one(3), &[]);
     store.admit_state(address("q", STATE, "row-0"), one(0), &rows());
-    store.admit_state(address("p", "gamecult.thing.other.v1", "row-bad"), one(0), &[]); // another schema's refusal
+    store.admit_state(address("p", "gamecult.thing3.other.v1", "row-bad"), one(0), &[]); // another schema's refusal
     let state: Vec<Lookup> = store.list(&prefix("p", STATE, "row-"));
     assert_eq!(state.len(), 2);
     assert!(matches!(&state[0], Lookup::Present(entry) if entry.address.key.as_str() == "row-1"));
@@ -402,16 +402,16 @@ fn changes_queue_only_under_a_matching_interest_and_unsubscribing_recalls_nothin
 #[test]
 fn registered_schema_decodes_admit_registered_state_and_missing_schema_refuses() {
     let mut store = RecordStore::new();
-    let unregistered = address("p", "gamecult.thing.unregistered.v1", "row-1");
+    let unregistered = address("p", "gamecult.thing3.unregistered.v1", "row-1");
     store.admit_registered_state(unregistered.clone(), one(9));
     let lookup = store.read(&unregistered);
-    assert!(refused(&lookup).detail.starts_with("gamecult.thing.unregistered.v1"));
+    assert!(refused(&lookup).detail.starts_with("gamecult.thing3.unregistered.v1"));
 
-    assert!(!store.register_schema(SchemaId::new(STATE), rows()).unwrap());
+    assert!(!store.register_schema(STATE.into(), rows()).unwrap());
     let registered = address("p", STATE, "row-2");
     store.admit_registered_state(registered.clone(), one(42));
     let expected = Record::State {
-        schema: SchemaId::new(STATE),
+        schema: STATE.into(),
         value: StateValue::Record(vec![("n".into(), StateValue::Int(42.into()))]),
     };
     assert_eq!(store.read(&registered), Lookup::Present(Entry { address: registered, record: expected }));
@@ -436,50 +436,50 @@ fn register_schema_validates_catalog_and_evicts_stale_state_on_change() {
     store.subscribe(Interest::Prefix(prefix("p", STATE, "")));
 
     assert_eq!(
-        store.register_schema(SchemaId::new(""), vec![member(0, "a")]),
+        store.register_schema("".into(), vec![member(0, "a")]),
         Err(SchemaCatalogError::EmptySchemaId)
     );
     assert_eq!(
-        store.register_schema(SchemaId::new(SURFACE), vec![member(0, "a")]),
+        store.register_schema(SURFACE.into(), vec![member(0, "a")]),
         Err(SchemaCatalogError::ContractSchema)
     );
     assert_eq!(
-        store.register_schema(SchemaId::new(STATE), vec![]),
+        store.register_schema(STATE.into(), vec![]),
         Err(SchemaCatalogError::EmptyMembers)
     );
     assert_eq!(
-        store.register_schema(SchemaId::new(STATE), vec![member(0, "")]),
+        store.register_schema(STATE.into(), vec![member(0, "")]),
         Err(SchemaCatalogError::EmptyMemberName { slot: 0 })
     );
     assert_eq!(
-        store.register_schema(SchemaId::new(STATE), vec![member(0, "a"), member(0, "b")]),
+        store.register_schema(STATE.into(), vec![member(0, "a"), member(0, "b")]),
         Err(SchemaCatalogError::DuplicateSlot { slot: 0 })
     );
     assert_eq!(
-        store.register_schema(SchemaId::new(STATE), vec![member(0, "dup"), member(1, "dup")]),
+        store.register_schema(STATE.into(), vec![member(0, "dup"), member(1, "dup")]),
         Err(SchemaCatalogError::DuplicateMemberName { name: "dup".into() })
     );
 
-    assert!(!store.register_schema(SchemaId::new(STATE), vec![member(0, "old_name")]).unwrap());
+    assert!(!store.register_schema(STATE.into(), vec![member(0, "old_name")]).unwrap());
     let at = address("p", STATE, "row-1");
-    let other = address("p", "gamecult.thing.other.v1", "row-other");
+    let other = address("p", "gamecult.thing3.other.v1", "row-other");
     store.admit_registered_state(at.clone(), one(7));
     store.admit_value(other.clone(), StateValue::Int(1.into()));
     store.drain();
 
     // Identical re-registration keeps valid records untouched.
-    assert!(!store.register_schema(SchemaId::new(STATE), vec![member(0, "old_name")]).unwrap());
+    assert!(!store.register_schema(STATE.into(), vec![member(0, "old_name")]).unwrap());
     assert!(matches!(store.read(&at), Lookup::Present(_)));
 
     // Invalid re-registration fails without clearing the existing schema or record.
     assert_eq!(
-        store.register_schema(SchemaId::new(STATE), vec![member(0, "a"), member(0, "b")]),
+        store.register_schema(STATE.into(), vec![member(0, "a"), member(0, "b")]),
         Err(SchemaCatalogError::DuplicateSlot { slot: 0 })
     );
     assert!(matches!(store.read(&at), Lookup::Present(_)));
 
     // Changed schema evicts stale records for that schema and queues Delete, leaving other schemas alone.
-    assert!(store.register_schema(SchemaId::new(STATE), vec![member(0, "new_name")]).unwrap());
+    assert!(store.register_schema(STATE.into(), vec![member(0, "new_name")]).unwrap());
     assert_eq!(store.read(&at), Lookup::Absent);
     assert_eq!(store.drain(), vec![Change::Delete(at.clone())]);
     assert!(matches!(store.read(&other), Lookup::Present(_)));
@@ -487,7 +487,7 @@ fn register_schema_validates_catalog_and_evicts_stale_state_on_change() {
     // Subsequent admission uses the new member names.
     store.admit_registered_state(at.clone(), one(99));
     let expected = Record::State {
-        schema: SchemaId::new(STATE),
+        schema: STATE.into(),
         value: StateValue::Record(vec![("new_name".into(), StateValue::Int(99.into()))]),
     };
     assert_eq!(store.read(&at), Lookup::Present(Entry { address: at, record: expected }));
@@ -508,7 +508,7 @@ fn register_schema_validates_catalog_and_evicts_stale_state_on_change() {
 }
 
 #[test]
-fn verify_contract_catalog_gates_surface_and_composition_v2() {
+fn verify_contract_catalog_gates_thing3_contracts() {
     let entry = |schema_id: &str, schema_version: &str| SchemaCatalogEntry {
         schema_id: schema_id.into(),
         schema_name: schema_id.into(),
@@ -522,32 +522,23 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
     assert!(verify_contract_catalog(&[], SurfaceDocument::SCHEMA_NAME).is_err());
     assert!(verify_contract_catalog(&[], CompositionDocument::SCHEMA_NAME).is_err());
 
-    // v1 and v2 catalog entries fail closed.
-    let v1 = vec![
-        entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v1"),
-        entry(CompositionDocument::TYPE, "gamecult.thing.composition.v1"),
-    ];
-    let err_s = verify_contract_catalog(&v1, SurfaceDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_s.contains("gamecult.thing.surface.v1") && err_s.contains("gamecult.thing.surface.v3"), "{err_s}");
-    let err_c = verify_contract_catalog(&v1, CompositionDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_c.contains("gamecult.thing.composition.v1") && err_c.contains("gamecult.thing.composition.v3"), "{err_c}");
-
-    let v2 = vec![
-        entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v2"),
-        entry(CompositionDocument::TYPE, "gamecult.thing.composition.v2"),
-    ];
-    let err_s2 = verify_contract_catalog(&v2, SurfaceDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_s2.contains("gamecult.thing.surface.v2") && err_s2.contains("gamecult.thing.surface.v3"), "{err_s2}");
-    let err_c2 = verify_contract_catalog(&v2, CompositionDocument::SCHEMA_NAME).unwrap_err();
-    assert!(err_c2.contains("gamecult.thing.composition.v2") && err_c2.contains("gamecult.thing.composition.v3"), "{err_c2}");
-
-    // v3 catalog entry passes.
-    let v3 = vec![
+    // Wrong versions fail closed.
+    let stale = vec![
         entry(SurfaceDocument::TYPE, "gamecult.thing.surface.v3"),
         entry(CompositionDocument::TYPE, "gamecult.thing.composition.v3"),
     ];
-    assert_eq!(verify_contract_catalog(&v3, SurfaceDocument::SCHEMA_NAME), Ok(()));
-    assert_eq!(verify_contract_catalog(&v3, CompositionDocument::SCHEMA_NAME), Ok(()));
+    let err_s = verify_contract_catalog(&stale, SurfaceDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_s.contains("gamecult.thing.surface.v3") && err_s.contains("gamecult.thing3.surface.v1"), "{err_s}");
+    let err_c = verify_contract_catalog(&stale, CompositionDocument::SCHEMA_NAME).unwrap_err();
+    assert!(err_c.contains("gamecult.thing.composition.v3") && err_c.contains("gamecult.thing3.composition.v1"), "{err_c}");
+
+    // Thing 3 v1 catalog entries pass.
+    let v1 = vec![
+        entry(SurfaceDocument::TYPE, "gamecult.thing3.surface.v1"),
+        entry(CompositionDocument::TYPE, "gamecult.thing3.composition.v1"),
+    ];
+    assert_eq!(verify_contract_catalog(&v1, SurfaceDocument::SCHEMA_NAME), Ok(()));
+    assert_eq!(verify_contract_catalog(&v1, CompositionDocument::SCHEMA_NAME), Ok(()));
 
     // All 5 contract kinds match by TYPE and SCHEMA_NAME and reject spoofed/empty schemaVersion.
     let s_ver = SurfaceDocument::schema_version();
@@ -577,7 +568,7 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
         assert_eq!(verify_contract_catalog(&valid_all, key), Ok(()), "valid {key}");
     }
 
-    for bad_ver in ["v99", "", "wrong.version"] {
+    for bad_ver in ["v99", "", "wrong.version", "gamecult.thing3.surface.v2"] {
         let bad_all = vec![
             entry(SurfaceDocument::TYPE, bad_ver),
             entry(CompositionDocument::TYPE, bad_ver),
@@ -611,62 +602,97 @@ fn verify_contract_catalog_gates_surface_and_composition_v2() {
         compatible_schema_ids: vec![],
         members: vec![],
     };
-    let sha_v3 = vec![sha_entry(
+    let sha_v1 = vec![sha_entry(
         "sha256:0123456789abcdef",
+        SurfaceDocument::TYPE,
+        "gamecult.thing3.surface.v1",
+    )];
+    assert_eq!(verify_contract_catalog(&sha_v1, SurfaceDocument::TYPE), Ok(()));
+    assert_eq!(
+        verify_contract_catalog_entry(&sha_v1, SurfaceDocument::TYPE, Some("sha256:0123456789abcdef")),
+        Ok(())
+    );
+    let sha_bad = vec![sha_entry(
+        "sha256:fedcba9876543210",
         SurfaceDocument::TYPE,
         "gamecult.thing.surface.v3",
     )];
-    assert_eq!(verify_contract_catalog(&sha_v3, SurfaceDocument::TYPE), Ok(()));
+    assert!(verify_contract_catalog(&sha_bad, SurfaceDocument::TYPE).is_err());
+    assert!(
+        verify_contract_catalog_entry(&sha_bad, SurfaceDocument::TYPE, Some("sha256:fedcba9876543210"))
+            .unwrap_err()
+            .contains("gamecult.thing.surface.v3")
+    );
+}
+
+#[test]
+fn widget_manifest_rides_admit_state_and_is_not_contract() {
+    assert!(!is_contract(WIDGET_MANIFEST_SCHEMA));
+
+    let mut store = RecordStore::new();
+    let addr = address("provider.widgets", WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_KEY);
+    store.subscribe(Interest::Record(addr.clone()));
+
     assert_eq!(
-        verify_contract_catalog_entry(&sha_v3, SurfaceDocument::TYPE, Some("sha256:0123456789abcdef")),
-        Ok(())
+        store.register_schema(WIDGET_MANIFEST_SCHEMA.into(), wire::schema_members::<WidgetManifest>()),
+        Ok(false),
+        "WidgetManifest must be allowed as provider state, never rejected as ContractSchema"
     );
-    let sha_v2 = vec![sha_entry(
-        "sha256:fedcba9876543210",
-        SurfaceDocument::TYPE,
-        "gamecult.thing.surface.v2",
-    )];
-    assert!(verify_contract_catalog(&sha_v2, SurfaceDocument::TYPE).is_err());
-    assert!(
-        verify_contract_catalog_entry(&sha_v2, SurfaceDocument::TYPE, Some("sha256:fedcba9876543210"))
-            .unwrap_err()
-            .contains("gamecult.thing.surface.v2")
-    );
-    let sha_v1 = vec![sha_entry(
-        "sha256:fedcba9876543210",
-        SurfaceDocument::TYPE,
-        "gamecult.thing.surface.v1",
-    )];
-    assert!(verify_contract_catalog(&sha_v1, SurfaceDocument::TYPE).is_err());
-    assert!(
-        verify_contract_catalog_entry(&sha_v1, SurfaceDocument::TYPE, Some("sha256:fedcba9876543210"))
-            .unwrap_err()
-            .contains("gamecult.thing.surface.v1")
-    );
+
+    let manifest = WidgetManifest::new("provider.widgets", "Widgets")
+        .add_widget(
+            "main",
+            "Main",
+            "thing:surface:provider.widgets.main",
+            WidgetSpan::s2x1(),
+            None,
+        )
+        .unwrap();
+    let bytes = manifest.encode_payload().unwrap();
+
+    // Admit via registered 0x03 AdmitState path: must NOT be refused by store.rs:341-343.
+    store.admit_registered_state(addr.clone(), bytes.clone());
+    match store.read(&addr) {
+        Lookup::Present(entry) => match entry.record {
+            Record::State { schema, value } => {
+                assert_eq!(schema, WIDGET_MANIFEST_SCHEMA);
+                assert_eq!(value.member("ProviderId"), Some(&StateValue::Text("provider.widgets".into())));
+            }
+            other => panic!("expected Record::State, got {other:?}"),
+        },
+        other => panic!("expected WidgetManifest Present, got {other:?}"),
+    }
+
+    // Also admit directly via admit_state: must succeed cleanly.
+    let addr2 = address("provider.widgets2", WIDGET_MANIFEST_SCHEMA, WIDGET_MANIFEST_KEY);
+    store.admit_state(addr2.clone(), bytes, &wire::schema_members::<WidgetManifest>());
+    assert!(matches!(store.read(&addr2), Lookup::Present(_)));
+
+    // And verify verify_contract_catalog / verify_contract_catalog_entry leaves WidgetManifest untouched.
+    assert_eq!(verify_contract_catalog(&[], WIDGET_MANIFEST_SCHEMA), Ok(()));
+    assert_eq!(verify_contract_catalog_entry(&[], WIDGET_MANIFEST_SCHEMA, None), Ok(()));
 }
 
 #[cfg(feature = "store")]
 #[test]
-fn verify_store_catalog_validates_v3_and_rejects_v2_and_spoofed_sha256_store() {
+fn verify_store_catalog_validates_thing3_and_rejects_spoofed_sha256_store() {
     let dir = std::env::temp_dir().join(format!("thing-state-verify-store-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let v3_copy = dir.join("written-by-rs-v3.cc");
-    let committed = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/thing-contract-parity/written-by-rs-v3.cc");
-    std::fs::copy(&committed, &v3_copy).unwrap();
-    let v3_backing = SingleFileMessagePackBackingStore::new(&v3_copy);
-    assert!(verify_store_catalog(&v3_backing).is_ok());
-    drop(v3_backing);
+    let valid_path = dir.join("thing3-valid.cc");
+    let mut cache = CultCache::new();
+    ThingContract.register_entries(&mut cache).unwrap();
+    cache.add_generic_backing_store(SingleFileMessagePackBackingStore::new(&valid_path)).unwrap();
+    cache.pull_all_backing_stores().unwrap();
+    let cat = catalog("provider.a", "icons");
+    let (mut env, _) = cache.prepare_entry(&cat.record_key(), &cat).unwrap();
+    env.stored_at = CLOCK.into();
+    cache.put_envelope::<AssetCatalog>(env).unwrap();
+    drop(cache);
 
-    let v2_copy = dir.join("written-by-rs-v2.cc");
-    let committed_v2 = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/thing-contract-parity/written-by-rs-v2.cc");
-    std::fs::copy(&committed_v2, &v2_copy).unwrap();
-    let v2_backing = SingleFileMessagePackBackingStore::new(&v2_copy);
-    let v2_err = verify_store_catalog(&v2_backing).unwrap_err();
-    assert!(v2_err.contains("schemaVersion mismatch") && v2_err.contains(".v2"), "{v2_err}");
-    drop(v2_backing);
+    let valid_backing = SingleFileMessagePackBackingStore::new(&valid_path);
+    assert!(verify_store_catalog(&valid_backing).is_ok());
+    drop(valid_backing);
 
     let spoofed_path = dir.join("spoofed.cc");
     type WireCat = (String, String, String, String, String, Vec<String>, Vec<SchemaCatalogMember>);

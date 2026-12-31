@@ -20,8 +20,7 @@ use cultcache_rs::{
     resolve_schema_entry,
 };
 use thing_contract::{
-    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, ProviderId, RecordKey, SchemaId,
-    SurfaceDocument, ThingContract,
+    AssetCatalog, CommandInvocation, CommandResult, CompositionDocument, SurfaceDocument, ThingContract,
 };
 use thing_core::port::{
     Address, Change, Entry, Interest, Lookup, Prefix, Record, Refusal, StatePort, StateValue, SubscriptionId,
@@ -109,8 +108,8 @@ macro_rules! by_contract_kind {
 
 /// Whether `schema` names a contract kind: one `admit_contract` decodes by type. Any other schema
 /// is provider state, which arrives through `admit_state` with its member rows.
-pub fn is_contract(schema: &SchemaId) -> bool {
-    by_schema!(schema.as_str(), _T => true, else false)
+pub fn is_contract(schema: &str) -> bool {
+    by_schema!(schema, _T => true, else false)
 }
 
 /// Why [`RecordStore::register_schema`] refused a schema catalog.
@@ -220,12 +219,12 @@ pub fn verify_store_catalog(backing: &SingleFileMessagePackBackingStore) -> Resu
 /// What a provider key holds of provider state.
 #[derive(Clone)]
 enum Held {
-    Value { schema: SchemaId, value: StateValue },
+    Value { schema: String, value: StateValue },
     Refused(Refusal),
 }
 
 impl Held {
-    fn schema(&self) -> &SchemaId {
+    fn schema(&self) -> &str {
         match self {
             Held::Value { schema, .. } => schema,
             Held::Refused(refusal) => &refusal.kind,
@@ -236,7 +235,7 @@ impl Held {
 #[derive(Default)]
 pub struct RecordStore {
     providers: HashMap<String, CultCache>,
-    schemas: HashMap<SchemaId, Vec<SchemaCatalogMember>>,
+    schemas: HashMap<String, Vec<SchemaCatalogMember>>,
     state: HashMap<(String, String), Held>,
     refused: HashMap<Address, Refusal>,
     interests: Vec<(SubscriptionId, Interest)>,
@@ -297,10 +296,10 @@ impl RecordStore {
     /// `Change::Delete` for matching interests) and returns `Ok(true)`.
     pub fn register_schema(
         &mut self,
-        schema: SchemaId,
+        schema: String,
         members: Vec<SchemaCatalogMember>,
     ) -> Result<bool, SchemaCatalogError> {
-        if schema.as_str().is_empty() {
+        if schema.is_empty() {
             return Err(SchemaCatalogError::EmptySchemaId);
         }
         if is_contract(&schema) {
@@ -329,11 +328,11 @@ impl RecordStore {
         }
         let mut removed = Vec::new();
         self.state.retain(|(provider, key), held| {
-            if held.schema() == &schema {
+            if held.schema() == schema.as_str() {
                 removed.push(Address {
-                    provider: ProviderId::new(provider),
+                    provider: provider.clone(),
                     schema: schema.clone(),
-                    key: RecordKey::new(key),
+                    key: key.clone(),
                 });
                 false
             } else {
@@ -403,7 +402,7 @@ impl RecordStore {
     pub fn remove(&mut self, address: &Address) {
         if !is_contract(&address.schema) {
             let slot = state_slot(address);
-            if self.state.get(&slot).is_some_and(|held| held.schema() == &address.schema) {
+            if self.state.get(&slot).is_some_and(|held| held.schema() == address.schema.as_str()) {
                 self.state.remove(&slot);
                 self.queue(Change::Delete(address.clone()));
             }
@@ -424,14 +423,14 @@ impl RecordStore {
     /// Drop every record and refusal of `provider`'s `schema`, queueing nothing: the consumer let
     /// go of them, which is not the provider deleting them. Another schema and another provider
     /// are untouched.
-    pub fn purge(&mut self, provider: &ProviderId, schema: &SchemaId) {
+    pub fn purge(&mut self, provider: &str, schema: &str) {
         if !is_contract(schema) {
-            self.state.retain(|(held_provider, _), held| held_provider != provider.as_str() || held.schema() != schema);
+            self.state.retain(|(held_provider, _), held| held_provider != provider || held.schema() != schema);
             return;
         }
-        self.refused.retain(|address, _| &address.provider != provider || &address.schema != schema);
-        by_schema!(schema.as_str(), T => {
-            if let Some(cache) = self.providers.get_mut(provider.as_str()) {
+        self.refused.retain(|address, _| address.provider != provider || address.schema != schema);
+        by_schema!(schema, T => {
+            if let Some(cache) = self.providers.get_mut(provider) {
                 for (key, _) in cache.get_all_with_keys::<T>().expect("stored records decode") {
                     cache.delete::<T>(&key).unwrap();
                 }
@@ -440,16 +439,16 @@ impl RecordStore {
     }
 
     /// The keys held under `provider`'s `schema`, refusals included, in key order.
-    pub fn keys(&self, provider: &ProviderId, schema: &SchemaId) -> Vec<RecordKey> {
+    pub fn keys(&self, provider: &str, schema: &str) -> Vec<String> {
         let mut keys: Vec<String> = if is_contract(schema) {
             let mut keys: Vec<String> = self
                 .refused
                 .keys()
-                .filter(|address| &address.provider == provider && &address.schema == schema)
-                .map(|address| address.key.as_str().to_string())
+                .filter(|address| address.provider == provider && address.schema == schema)
+                .map(|address| address.key.clone())
                 .collect();
-            by_schema!(schema.as_str(), T => {
-                if let Some(cache) = self.providers.get(provider.as_str()) {
+            by_schema!(schema, T => {
+                if let Some(cache) = self.providers.get(provider) {
                     keys.extend(cache.get_all_with_keys::<T>().expect("stored records decode").into_iter().map(|(key, _)| key));
                 }
             }, else ());
@@ -457,12 +456,12 @@ impl RecordStore {
         } else {
             self.state
                 .iter()
-                .filter(|((held_provider, _), held)| held_provider == provider.as_str() && held.schema() == schema)
+                .filter(|((held_provider, _), held)| held_provider == provider && held.schema() == schema)
                 .map(|((_, key), _)| key.clone())
                 .collect()
         };
         keys.sort();
-        keys.into_iter().map(RecordKey::new).collect()
+        keys
     }
 
     /// The interests live now, in subscription order.
@@ -470,8 +469,8 @@ impl RecordStore {
         self.interests.iter().map(|(_, interest)| interest)
     }
 
-    fn cache(&mut self, provider: &ProviderId) -> &mut CultCache {
-        self.providers.entry(provider.as_str().to_string()).or_insert_with(|| {
+    fn cache(&mut self, provider: &str) -> &mut CultCache {
+        self.providers.entry(provider.to_string()).or_insert_with(|| {
             let mut cache = CultCache::new();
             ThingContract.register_entries(&mut cache).unwrap();
             cache
@@ -522,7 +521,7 @@ impl StatePort for RecordStore {
         let at = |key: &str| Address {
             provider: prefix.provider.clone(),
             schema: prefix.schema.clone(),
-            key: RecordKey::new(key),
+            key: key.to_string(),
         };
         let mut found: Vec<(String, Lookup)> = self
             .refused

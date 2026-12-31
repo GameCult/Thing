@@ -4,35 +4,55 @@
 use thing_contract::*;
 
 pub fn seq(value: i32) -> Seq {
-    Seq::new(value).unwrap()
+    Seq::try_new(value).unwrap()
 }
 
 pub fn ver(value: i64) -> Version {
-    Version::new(value).unwrap()
+    Version::try_new(value).unwrap()
 }
 
 pub fn count(value: i32) -> Count {
-    Count::new(value).unwrap()
+    Count::try_new(value).unwrap()
 }
 
 pub fn seg(value: &str) -> Segment {
-    Segment::new(value).unwrap()
+    Segment::try_new(value).unwrap()
 }
 
-pub fn nid(id: &str) -> NodeId {
-    NodeId::new(id)
+pub fn fin(value: f64) -> FiniteF64 {
+    FiniteF64::try_new(value).unwrap()
 }
 
-pub fn lit_text(value: &str) -> TextSource {
-    TextSource::Literal(TextLiteral { value: value.into() })
+pub fn non_neg(value: f64) -> NonNegF64 {
+    NonNegF64::try_new(value).unwrap()
 }
 
-pub fn lit_bool(value: bool) -> BoolSource {
-    BoolSource::Literal(BoolLiteral { value })
+pub fn opacity(value: f64) -> Opacity {
+    Opacity::try_new(value).unwrap()
 }
 
-pub fn lit_number(value: f64) -> NumberSource {
-    NumberSource::Literal(NumberLiteral { value })
+pub fn nid(id: &str) -> String {
+    id.to_string()
+}
+
+pub fn val_f64(value: f64) -> ValFiniteF64 {
+    ValFiniteF64::Const(ValFiniteF64Const { value: fin(value) })
+}
+
+pub fn lit_text(value: &str) -> ValString {
+    ValString::Const(ValStringConst { value: value.into() })
+}
+
+pub fn lit_bool(value: bool) -> ValBool {
+    ValBool::Const(ValBoolConst { value })
+}
+
+pub fn lit_number(value: f64) -> ValFiniteF64 {
+    val_f64(value)
+}
+
+pub fn lit_opacity(value: f64) -> ValOpacity {
+    ValOpacity::Const(ValOpacityConst { value: opacity(value) })
 }
 
 pub fn param(name: &str) -> ParamName {
@@ -46,9 +66,9 @@ pub fn path(names: &[&str]) -> MemberPath {
 pub fn record_bind(member: MemberPath, format: Option<Format>) -> Bind {
     Bind {
         source: StateSource::Record(StateRef {
-            provider: Some(ProviderId::new("provider.a")),
-            schema: SchemaId::new("gamecult.thing.test.v1"),
-            key: RecordKey::new("row-1"),
+            provider: Some("provider.a".into()),
+            schema: "gamecult.thing3.test.v1".into(),
+            key: "row-1".into(),
         }),
         member,
         format,
@@ -60,66 +80,93 @@ pub fn item_bind(member: MemberPath) -> Bind {
 }
 
 pub fn command(id: &str) -> CommandRef {
-    CommandRef::Id(CommandIdRef { id: CommandId::new(id) })
+    CommandRef::Id(CommandIdRef { id: id.into() })
 }
 
 pub fn common(id: &str) -> NodeCommon {
-    NodeCommon { id: nid(id), visible: lit_bool(true), a11y_label: None, hit_mode: HitMode::Auto }
+    NodeCommon {
+        id: nid(id),
+        visible: lit_bool(true),
+        opacity: lit_opacity(1.0),
+        a11y_label: None,
+        tooltip: None,
+        hit_mode: HitMode::Auto,
+        cursor: CursorIcon::Default,
+        states: None,
+    }
 }
 
-pub fn px(value: f64) -> Dimension {
-    Dimension::Px(Scalar { value })
+pub fn px(value: f64) -> DimensionVal {
+    DimensionVal::Px(DimensionValPx { value: val_f64(value) })
 }
 
-pub fn size2(width: Dimension, height: Dimension) -> Size2 {
+pub fn pct(value: f64) -> DimensionVal {
+    DimensionVal::Percent(DimensionValPercent { value: val_f64(value) })
+}
+
+pub fn size2(width: DimensionVal, height: DimensionVal) -> Size2 {
     Size2 { width, height }
 }
 
-pub fn edges(all: Dimension) -> Edges {
+pub fn edges(all: DimensionVal) -> Edges {
     Edges { top: all.clone(), right: all.clone(), bottom: all.clone(), left: all }
+}
+
+pub fn inset_none() -> InsetVal {
+    InsetVal { top: None, right: None, bottom: None, left: None }
 }
 
 pub fn style() -> BoxStyle {
     BoxStyle {
         display: Display::Flex,
         direction: Direction::Column,
-        wrap: Wrap::NoWrap,
+        wrap: FlexWrap::NoWrap,
         gap: size2(px(4.0), px(8.0)),
         padding: edges(px(2.0)),
-        margin: edges(Dimension::Auto),
-        size: size2(Dimension::Percent(Scalar { value: 100.0 }), Dimension::Content),
+        margin: edges(DimensionVal::Auto),
+        size: size2(pct(100.0), DimensionVal::Content),
         min_size: size2(px(0.0), px(0.0)),
-        max_size: size2(Dimension::Auto, Dimension::Auto),
+        max_size: size2(DimensionVal::Auto, DimensionVal::Auto),
         position: Position::Relative,
-        inset: edges(Dimension::Auto),
+        inset: inset_none(),
         overflow: Overflow::Visible,
         align_items: ItemAlign::Stretch,
         align_self: ItemAlign::Auto,
         align_content: ContentAlign::Start,
         justify_content: ContentAlign::SpaceBetween,
-        grow: 1.0,
-        shrink: 0.0,
-        basis: Dimension::Auto,
+        grow: non_neg(1.0),
+        shrink: non_neg(0.0),
+        basis: DimensionVal::Auto,
         grid_columns: vec![],
         grid_rows: vec![],
         grid_auto_flow: GridAutoFlow::Row,
-        grid_auto_rows: Dimension::Auto,
-        grid_auto_fill_min: Dimension::Auto,
+        grid_auto_rows: DimensionVal::Auto,
+        grid_auto_fill_min: DimensionVal::Auto,
         grid_column_span: count(0),
         grid_row_span: count(0),
     }
 }
 
 pub fn plain_paint() -> Paint {
-    Paint { background: None, border: None, radii: CornerRadii { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }, shadow: None }
+    Paint { background: None, border: None, radii: radii(0.0), shadow: None }
 }
 
-pub fn solid(color: ColorRef) -> FillPaint {
+pub fn rgba_u8(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba {
+        r: Channel::try_new(r).unwrap(),
+        g: Channel::try_new(g).unwrap(),
+        b: Channel::try_new(b).unwrap(),
+        a: Channel::try_new(a).unwrap(),
+    }
+}
+
+pub fn solid(color: ColorVal) -> FillPaint {
     FillPaint::Solid(SolidFill { color })
 }
 
 pub fn radii(r: f64) -> CornerRadii {
-    CornerRadii { tl: r, tr: r, br: r, bl: r }
+    let r = val_f64(r);
+    CornerRadii { tl: r.clone(), tr: r.clone(), br: r.clone(), bl: r }
 }
 
 pub fn boxed(id: &str, children: Vec<Node>) -> Node {
@@ -156,16 +203,18 @@ pub fn path_node(
     cache_key: Option<i64>,
     fill: Option<FillPaint>,
     stroke: Option<StrokeStyle>,
+    stroke_paint: Option<FillPaint>,
     shadow: Option<DropShadow>,
 ) -> Node {
     Node::Path(PathNode {
         common: common(id),
-        width,
-        height,
+        width: non_neg(width),
+        height: non_neg(height),
         ops,
         cache_key,
         fill,
         stroke,
+        stroke_paint,
         shadow,
         on_pointer: None,
         on_wheel: None,
@@ -177,11 +226,11 @@ pub fn invocation() -> CommandInvocation {
         invocation_id: "3f2b8c1e-5d44-4a6b-9a07-1c2d3e4f5a6b".into(),
         surface_key: "thing:surface:provider.a.main".into(),
         surface_version: ver(7),
-        command: CommandId::new("go"),
-        payload: RecordPayload { schema: SchemaId::new("gamecult.thing.test.go.v1"), bytes: vec![0x91, 0x01, 0xff, 0x00] },
+        command: "go".into(),
+        payload: RecordPayload { schema: "gamecult.thing3.test.go.v1".into(), bytes: vec![0x91, 0x01, 0xff, 0x00] },
         captured: vec![
             CapturedInput { node: nid("name-input"), value: InputValue::Text(TextValue { value: "Ada".into() }) },
-            CapturedInput { node: nid("level"), value: InputValue::Number(NumberValue { value: 0.75 }) },
+            CapturedInput { node: nid("level"), value: InputValue::Number(NumberValue { value: fin(0.75) }) },
             CapturedInput { node: nid("flag"), value: InputValue::Bool(BoolValue { value: true }) },
             CapturedInput { node: nid("pick"), value: InputValue::Choice(ChoiceValue { value: "a".into() }) },
         ],

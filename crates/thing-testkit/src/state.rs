@@ -7,14 +7,13 @@
 
 use cultcache_rs::{CultSlots, DatabaseEntry};
 use serde::{Deserialize, Serialize};
-use thing_contract::{ProviderId, RecordKey, SchemaId};
 use thing_core::port::Address;
 
 use crate::fixture::Fixture;
 use crate::mem_state::MemState;
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.swarm.v1", schema = "gamecult.thing.test.swarm.v1")]
+#[cultcache(type = "gamecult.thing3.test.swarm.v1", schema = "gamecult.thing3.test.swarm.v1")]
 pub struct Swarm {
     #[cultcache(key = 0)]
     pub id: String,
@@ -34,14 +33,14 @@ pub struct SwarmWithoutRows {
 }
 
 impl DatabaseEntry for SwarmWithoutRows {
-    const TYPE: &'static str = "gamecult.thing.test.swarm.v1";
-    const SCHEMA_NAME: &'static str = "gamecult.thing.test.swarm.v1";
+    const TYPE: &'static str = "gamecult.thing3.test.swarm.v1";
+    const SCHEMA_NAME: &'static str = "gamecult.thing3.test.swarm.v1";
 }
 
 /// `Swarm` with its load member named Burden: the record a provider that renamed a member holds
 /// under the same schema id.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.swarm.v1", schema = "gamecult.thing.test.swarm.v1")]
+#[cultcache(type = "gamecult.thing3.test.swarm.v1", schema = "gamecult.thing3.test.swarm.v1")]
 pub struct SwarmRenamed {
     #[cultcache(key = 0)]
     pub id: String,
@@ -63,7 +62,7 @@ pub struct Inner {
 /// One member of every kind a site can be asked for: text, int, bool, nil, a nested record, a
 /// list of text and a stamp.
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.mixed.v1", schema = "gamecult.thing.test.mixed.v1")]
+#[cultcache(type = "gamecult.thing3.test.mixed.v1", schema = "gamecult.thing3.test.mixed.v1")]
 pub struct Mixed {
     #[cultcache(key = 0)]
     pub id: String,
@@ -93,14 +92,14 @@ pub fn mixed_store(records: &[(&str, Mixed)]) -> Vec<u8> {
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.target.v1", schema = "gamecult.thing.test.target.v1")]
+#[cultcache(type = "gamecult.thing3.test.target.v1", schema = "gamecult.thing3.test.target.v1")]
 pub struct Target {
     #[cultcache(key = 0)]
     pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.settings.v1", schema = "gamecult.thing.test.settings.v1")]
+#[cultcache(type = "gamecult.thing3.test.settings.v1", schema = "gamecult.thing3.test.settings.v1")]
 pub struct Settings {
     #[cultcache(key = 0)]
     pub enabled: bool,
@@ -111,7 +110,7 @@ pub struct Settings {
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.item.v1", schema = "gamecult.thing.test.item.v1")]
+#[cultcache(type = "gamecult.thing3.test.item.v1", schema = "gamecult.thing3.test.item.v1")]
 pub struct Item {
     #[cultcache(key = 0)]
     pub id: String,
@@ -120,7 +119,7 @@ pub struct Item {
 }
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
-#[cultcache(type = "gamecult.thing.test.series.v1", schema = "gamecult.thing.test.series.v1")]
+#[cultcache(type = "gamecult.thing3.test.series.v1", schema = "gamecult.thing3.test.series.v1")]
 pub struct Series {
     #[cultcache(key = 0)]
     pub values: Vec<f64>,
@@ -143,33 +142,31 @@ pub fn swarm_records() -> Vec<(&'static str, Swarm)> {
 pub fn script(fixture: Fixture, state: &mut MemState) {
     match fixture {
         Fixture::F01SwarmDashboard => {
-            let provider = ProviderId::new("provider.swarm");
             for (key, swarm) in swarm_records() {
-                state.put_state(&provider, key, &swarm);
+                state.put_state("provider.swarm", key, &swarm);
             }
         }
         Fixture::F03InputTarget => {
-            state.put_state(&ProviderId::new("provider.muninn"), "cursor", &Target { label: "Ready".into() });
+            state.put_state("provider.muninn", "cursor", &Target { label: "Ready".into() });
         }
         Fixture::F04Form => {
             let settings = Settings { enabled: true, volume: 40.0, theme: "dark".into() };
-            state.put_state(&ProviderId::new("provider.settings"), "current", &settings);
+            state.put_state("provider.settings", "current", &settings);
         }
         Fixture::F06ScrollList => {
-            let provider = ProviderId::new("provider.feed");
             for n in 0..1000 {
                 let id = format!("item-{n:04}");
-                state.put_state(&provider, &id, &Item { id: id.clone(), title: format!("Item {n}") });
+                state.put_state("provider.feed", &id, &Item { id: id.clone(), title: format!("Item {n}") });
             }
         }
         Fixture::F07Plot => {
             let series = Series { values: vec![3.0, 5.5, 4.25, 8.0, 6.5] };
-            state.put_state(&ProviderId::new("provider.market"), "prices", &series);
+            state.put_state("provider.market", "prices", &series);
         }
         Fixture::F10Hostile => {
             // A swarm record where the hostile surface's Bind asks for nowhere.v1.
             let swarm = Swarm { id: "row-1".into(), name: "Elsewhere".into(), load: 0.0 };
-            state.put_state(&ProviderId::new("provider.hostile"), "row-1", &swarm);
+            state.put_state("provider.hostile", "row-1", &swarm);
         }
         _ => {}
     }
@@ -177,7 +174,7 @@ pub fn script(fixture: Fixture, state: &mut MemState) {
 
 /// The address of a record of `schema` at `provider` and `key`.
 pub fn address(provider: &str, schema: &str, key: &str) -> Address {
-    Address { provider: ProviderId::new(provider), schema: SchemaId::new(schema), key: RecordKey::new(key) }
+    Address { provider: provider.into(), schema: schema.into(), key: key.into() }
 }
 
 /// The committed store of f01's swarm records, written with `Swarm` registered: its schema

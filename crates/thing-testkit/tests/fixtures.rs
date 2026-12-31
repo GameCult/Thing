@@ -35,21 +35,21 @@ fn every_fixture_round_trips_through_the_contract() {
             stored.iter().find(|envelope| envelope.r#type == kind && envelope.key == key).unwrap().payload.clone()
         };
         for surface in &loaded.surfaces {
-            assert_eq!(rmp_serde::to_vec(surface).unwrap(), payload("gamecult.thing.surface", surface.record_key()));
+            assert_eq!(rmp_serde::to_vec(surface).unwrap(), payload(SurfaceDocument::TYPE, surface.record_key()));
         }
         for composition in &loaded.compositions {
             let key = composition.record_key();
-            assert_eq!(rmp_serde::to_vec(composition).unwrap(), payload("gamecult.thing.composition", key));
+            assert_eq!(rmp_serde::to_vec(composition).unwrap(), payload(CompositionDocument::TYPE, key));
         }
         for catalog in &loaded.catalogs {
-            assert_eq!(rmp_serde::to_vec(catalog).unwrap(), payload("gamecult.thing.asset_catalog", catalog.record_key()));
+            assert_eq!(rmp_serde::to_vec(catalog).unwrap(), payload(AssetCatalog::TYPE, catalog.record_key()));
         }
         for invocation in &loaded.invocations {
             let key = invocation.record_key();
-            assert_eq!(rmp_serde::to_vec(invocation).unwrap(), payload("gamecult.thing.command_invocation", key));
+            assert_eq!(rmp_serde::to_vec(invocation).unwrap(), payload(CommandInvocation::TYPE, key));
         }
         for result in &loaded.results {
-            assert_eq!(rmp_serde::to_vec(result).unwrap(), payload("gamecult.thing.command_result", result.record_key()));
+            assert_eq!(rmp_serde::to_vec(result).unwrap(), payload(CommandResult::TYPE, result.record_key()));
         }
         assert_eq!(
             stored.len(),
@@ -57,10 +57,10 @@ fn every_fixture_round_trips_through_the_contract() {
             "{}: the store holds the documents and nothing else",
             fixture.file_name()
         );
-        // Persisted .cc store catalog must stamp .v3 schemaVersion on disk (no silent .v1/.v2 stamping).
+        // Persisted .cc store catalog must stamp gamecult.thing3.surface.v1 schemaVersion on disk.
         assert!(
-            committed.windows(b"gamecult.thing.surface.v3".len()).any(|w| w == b"gamecult.thing.surface.v3"),
-            "{}: on-disk bytes must carry gamecult.thing.surface.v3",
+            committed.windows(b"gamecult.thing3.surface.v1".len()).any(|w| w == b"gamecult.thing3.surface.v1"),
+            "{}: on-disk bytes must carry gamecult.thing3.surface.v1",
             fixture.file_name()
         );
         let cat_dir = std::env::temp_dir().join(format!("thing-fixture-cat-{}-{}", std::process::id(), fixture.file_name()));
@@ -71,19 +71,19 @@ fn every_fixture_round_trips_through_the_contract() {
         let _ = std::fs::remove_dir_all(&cat_dir);
         assert_eq!(
             resolve_schema_entry(&catalog, SurfaceDocument::TYPE).unwrap().schema_version,
-            "gamecult.thing.surface.v3",
+            "gamecult.thing3.surface.v1",
             "{}: catalog surface schemaVersion",
             fixture.file_name()
         );
         if !loaded.compositions.is_empty() {
             assert!(
-                committed.windows(b"gamecult.thing.composition.v3".len()).any(|w| w == b"gamecult.thing.composition.v3"),
-                "{}: on-disk bytes must carry gamecult.thing.composition.v3",
+                committed.windows(b"gamecult.thing3.composition.v1".len()).any(|w| w == b"gamecult.thing3.composition.v1"),
+                "{}: on-disk bytes must carry gamecult.thing3.composition.v1",
                 fixture.file_name()
             );
             assert_eq!(
                 resolve_schema_entry(&catalog, CompositionDocument::TYPE).unwrap().schema_version,
-                "gamecult.thing.composition.v3",
+                "gamecult.thing3.composition.v1",
                 "{}: catalog composition schemaVersion",
                 fixture.file_name()
             );
@@ -114,7 +114,7 @@ fn f01_is_the_swarm_dashboard() {
     let [load, minds, restart] = &root.children[..] else { panic!("three children expected") };
 
     let Node::Text(load) = load else { panic!("not a Text") };
-    let TextSource::Bound(bind) = &load.content else { panic!("Text is not bound") };
+    let ValString::Bind(bind) = &load.content else { panic!("Text is not bound") };
     assert!(matches!(bind.format, Some(Format::Number(_))));
 
     let Node::Repeat(minds) = minds else { panic!("not a Repeat") };
@@ -141,7 +141,7 @@ fn f09_stacks_compositions_with_every_argument_arm() {
     let arms: Vec<&str> = outer
         .args
         .iter()
-        .map(|arg| match arg.value {
+        .map(|arg| match &*arg.value {
             ArgValue::Text(_) => "text",
             ArgValue::Number(_) => "number",
             ArgValue::Bool(_) => "bool",
@@ -149,12 +149,15 @@ fn f09_stacks_compositions_with_every_argument_arm() {
             ArgValue::Collection(_) => "collection",
             ArgValue::Command(_) => "command",
             ArgValue::Slot(_) => "slot",
+            ArgValue::Color(_) => "color",
+            ArgValue::Dimension(_) => "dimension",
+            ArgValue::Opacity(_) => "opacity",
         })
         .collect();
     assert_eq!(arms, ["text", "number", "bool", "bind", "collection", "command", "slot"]);
 
     // The slot holds a second Use of the same composition: two levels.
-    let ArgValue::Slot(slot) = &outer.args[6].value else { unreachable!() };
+    let ArgValue::Slot(slot) = &*outer.args[6].value else { unreachable!() };
     assert!(slot.nodes.iter().any(|node| matches!(node, Node::Use(inner) if inner.composition == outer.composition)));
 }
 
@@ -185,13 +188,13 @@ fn f10_holds_exactly_the_four_hostile_surfaces() {
 
     // The Bind names a schema none of the fixtures use for state.
     let Node::Text(text) = &box_children(&by("schema-mismatch").root)[0] else { panic!("not a Text") };
-    let TextSource::Bound(Bind { source: StateSource::Record(state), .. }) = &text.content else {
+    let ValString::Bind(Bind { source: StateSource::Record(state), .. }) = &text.content else {
         panic!("Text is not bound to a record")
     };
     let f01 = load(Fixture::F01SwarmDashboard);
     let Node::Box(root) = &f01.surfaces[0].root else { unreachable!() };
     let Node::Text(f01_text) = &root.children[0] else { unreachable!() };
-    let TextSource::Bound(Bind { source: StateSource::Record(f01_state), .. }) = &f01_text.content else { unreachable!() };
+    let ValString::Bind(Bind { source: StateSource::Record(f01_state), .. }) = &f01_text.content else { unreachable!() };
     assert_ne!(state.schema, f01_state.schema);
 }
 
@@ -200,9 +203,9 @@ fn a_state_holds_every_fixture_document_under_its_publisher() {
     let state = MemState::from_fixture(Fixture::F09CompositionStack);
     let set = load(Fixture::F09CompositionStack);
     let at = Address {
-        provider: ProviderId::new(set.compositions[0].publisher.clone()),
-        schema: SchemaId::new("gamecult.thing.composition"),
-        key: RecordKey::new(set.compositions[0].record_key()),
+        provider: set.compositions[0].publisher.clone(),
+        schema: CompositionDocument::SCHEMA_NAME.into(),
+        key: set.compositions[0].record_key(),
     };
     assert!(matches!(state.read(&at), Lookup::Present(_)));
 }
@@ -271,7 +274,7 @@ fn walk<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
         Node::Overlay(node) => node.children.iter().for_each(|child| walk(child, out)),
         Node::Use(node) => {
             for arg in &node.args {
-                if let ArgValue::Slot(slot) = &arg.value {
+                if let ArgValue::Slot(slot) = &*arg.value {
                     slot.nodes.iter().for_each(|child| walk(child, out));
                 }
             }
@@ -358,10 +361,10 @@ fn f03_places_an_absolute_target_over_an_image_from_its_catalog() {
 
     let Node::Box(target) = &root_children[1] else { panic!("the target Box follows the Image") };
     assert_eq!(target.style.position, Position::Absolute);
-    assert_ne!(target.style.inset.top, Dimension::Auto);
-    assert_ne!(target.style.inset.left, Dimension::Auto);
+    assert!(target.style.inset.top.is_some());
+    assert!(target.style.inset.left.is_some());
     let Node::Text(label) = &target.children[0] else { panic!("not a Text") };
-    assert!(matches!(label.content, TextSource::Bound(_)), "the label is bound");
+    assert!(matches!(label.content, ValString::Bind(_)), "the label is bound");
 }
 
 #[test]
@@ -379,7 +382,7 @@ fn f04_one_command_captures_all_four_inputs_and_clears_drafts() {
             _ => unreachable!(),
         })
         .collect();
-    let captures: Vec<&str> = save.captures.iter().map(NodeId::as_str).collect();
+    let captures: Vec<&str> = save.captures.iter().map(String::as_str).collect();
     assert_eq!(captures, inputs);
 
     let [invocation] = &set.invocations[..] else { panic!("one invocation expected") };
@@ -445,19 +448,21 @@ fn f08_embeds_a_fixed_size_leaf_among_siblings() {
     assert!(children.len() >= 3);
     let embeds: Vec<&EmbedNode> = children.iter().filter_map(|node| if let Node::Embed(e) = node { Some(e) } else { None }).collect();
     let [embed] = &embeds[..] else { panic!("one Embed expected") };
-    assert!(embed.width > 0.0 && embed.height > 0.0);
+    assert!(embed.width.get() > 0.0 && embed.height.get() > 0.0);
     assert!(children.iter().any(|node| matches!(node, Node::Text(_))), "siblings around the Embed");
 }
 
 #[test]
 fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
-    let (set, surface) = single_surface(Fixture::F11Deep);
+    let set = load(Fixture::F11Deep);
+    assert_eq!(set.surfaces.len(), 1);
+    let surface = &set.surfaces[0];
     let cache = Fixture::F11Deep.open();
     let stored = cache.snapshot_envelopes();
     assert_eq!(stored.len(), 1);
     // The committed surface passes CultCache's own check and decodes to the built chain.
     assert_eq!(check_payload_depth(&stored[0].payload), Ok(()));
-    assert_eq!(rmp_serde::to_vec(&surface).unwrap(), stored[0].payload);
+    assert_eq!(rmp_serde::to_vec(surface).unwrap(), stored[0].payload);
     let levels = {
         let mut levels = 0;
         let mut node = &surface.root;
@@ -471,7 +476,8 @@ fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
         levels
     };
     assert!(levels > 1, "a chain, not one Box");
-    assert_eq!(set.surfaces.len(), 1);
+    let surface_key = surface.record_key();
+    drop(set);
 
     // One Box level deeper is refused by the check, naming depth 257, and by CultCache.
     let refused = golden::read(&Fixture::dir(), Fixture::DEEP_REFUSED);
@@ -479,15 +485,15 @@ fn f11_is_the_deepest_chain_the_bound_admits_and_one_more_level_is_refused() {
     assert_eq!(check_payload_depth(&refused), Err(PayloadTooDeep { depth: 257, limit: 256 }));
     let mut cache = store::memory();
     let envelope = CultCacheEnvelope {
-        key: surface.record_key(),
-        r#type: "gamecult.thing.surface".into(),
+        key: surface_key.clone(),
+        r#type: SurfaceDocument::TYPE.into(),
         payload: refused,
         stored_at: store::PINNED_CLOCK.into(),
-        schema_id: Some("gamecult.thing.surface".into()),
+        schema_id: Some(SurfaceDocument::SCHEMA_NAME.into()),
     };
     let error = cache.put_raw_envelope(envelope).unwrap_err();
     assert!(error.downcast_ref::<PayloadTooDeep>().is_some(), "{error:#}");
-    assert!(cache.get::<SurfaceDocument>(&surface.record_key()).unwrap().is_none());
+    assert!(cache.get::<SurfaceDocument>(&surface_key).unwrap().is_none());
 }
 
 #[test]
@@ -497,7 +503,7 @@ fn f12_holds_each_text_edge_case_as_its_own_node() {
         .into_iter()
         .filter_map(|node| match node {
             Node::Text(text) => match &text.content {
-                TextSource::Literal(literal) => Some((text.common.id.as_str(), literal.value.as_str())),
+                ValString::Const(literal) => Some((text.common.id.as_str(), literal.value.as_str())),
                 _ => None,
             },
             _ => None,

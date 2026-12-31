@@ -84,7 +84,7 @@ impl MemState {
             state.put(&surface.provider_id, surface);
         }
         for composition in &set.compositions {
-            state.put(&ProviderId::new(composition.publisher.clone()), composition);
+            state.put(&composition.publisher, composition);
         }
         for catalog in &set.catalogs {
             state.put(&catalog.provider_id, catalog);
@@ -93,11 +93,11 @@ impl MemState {
     }
 
     /// Store a record under its record key at `provider`.
-    pub fn put<T: StateKind>(&mut self, provider: &ProviderId, value: &T) {
+    pub fn put<T: StateKind>(&mut self, provider: &str, value: &T) {
         let address = Address {
-            provider: provider.clone(),
-            schema: SchemaId::new(T::SCHEMA_NAME),
-            key: RecordKey::new(value.record_key()),
+            provider: provider.into(),
+            schema: T::SCHEMA_NAME.into(),
+            key: value.record_key(),
         };
         self.put_raw(address, store::payload(value));
     }
@@ -105,13 +105,13 @@ impl MemState {
     /// Store a payload under `address`; the address's schema names the contract kind. A payload
     /// the contract refuses makes the address refused.
     pub fn put_raw(&mut self, address: Address, payload: Vec<u8>) {
-        assert!(is_contract(&address.schema), "no contract record kind has schema {}", address.schema.as_str());
+        assert!(is_contract(&address.schema), "no contract record kind has schema {}", address.schema);
         self.store.admit_contract(address, payload, store::PINNED_CLOCK, |_| Ok(()));
     }
 
     /// Store provider state `value` under `key` at `provider`: the type's own schema and member
     /// rows decode it, as a store written by this type would.
-    pub fn put_state<T: DatabaseEntry>(&mut self, provider: &ProviderId, key: &str, value: &T) {
+    pub fn put_state<T: DatabaseEntry>(&mut self, provider: &str, key: &str, value: &T) {
         assert_eq!(
             T::TYPE,
             T::SCHEMA_NAME,
@@ -120,7 +120,7 @@ impl MemState {
         let mut cache = CultCache::new();
         cache.register_entry_type::<T>().unwrap();
         let payload = cache.prepare_entry(key, value).unwrap().0.payload;
-        let address = Address { provider: provider.clone(), schema: SchemaId::new(T::SCHEMA_NAME), key: RecordKey::new(key) };
+        let address = Address { provider: provider.into(), schema: T::SCHEMA_NAME.into(), key: key.into() };
         self.put_state_raw(address, payload, &T::schema_members());
     }
 
@@ -128,21 +128,21 @@ impl MemState {
     /// would hand it over: for the kinds a typed record cannot hold (bytes, a float where an int is
     /// asked), which the tests of a reader feed through the one door. It bypasses the decode.
     pub fn put_value(&mut self, address: Address, value: StateValue) {
-        assert!(!is_contract(&address.schema), "{} is a contract kind: put", address.schema.as_str());
+        assert!(!is_contract(&address.schema), "{} is a contract kind: put", address.schema);
         self.store.admit_value(address, value);
     }
 
     /// Store a provider-state payload under `address`, decoded with the schema's member `rows`.
     /// A payload decode refuses makes the key refused, replacing any record it held.
     pub fn put_state_raw(&mut self, address: Address, payload: Vec<u8>, rows: &[SchemaCatalogMember]) {
-        assert!(!is_contract(&address.schema), "{} is a contract kind: put_raw", address.schema.as_str());
+        assert!(!is_contract(&address.schema), "{} is a contract kind: put_raw", address.schema);
         self.store.admit_state(address, payload, rows);
     }
 
     /// Read a single-file store, routing each record: a contract kind to `put_raw`, anything else
     /// to `put_state_raw` with the member rows the store's own catalog publishes for its schema.
     /// The store is read from a copy, so the file and its directory are never written.
-    pub fn load_store(&mut self, provider: &ProviderId, path: &Path) {
+    pub fn load_store(&mut self, provider: &str, path: &Path) {
         let work = store::scratch_dir("load");
         let copy = work.join("store.cc");
         std::fs::copy(path, &copy).unwrap();
@@ -155,16 +155,16 @@ impl MemState {
         for envelope in envelopes {
             // A store names a record's schema by its entry type: a contract kind's type maps to
             // its schema id, and any other type is the schema id of provider state.
-            let key = RecordKey::new(envelope.key);
+            let key = envelope.key;
             if let Some(schema) = contract_schema(&envelope.r#type) {
-                let address = Address { provider: provider.clone(), schema: SchemaId::new(schema), key };
+                let address = Address { provider: provider.into(), schema: schema.into(), key };
                 match verify_contract_catalog_entry(&catalog, &envelope.r#type, envelope.schema_id.as_deref()) {
                     Ok(()) => self.put_raw(address, envelope.payload),
                     Err(detail) => self.store.refuse(address, detail),
                 }
             } else {
                 let schema = envelope.schema_id.clone().unwrap_or_else(|| envelope.r#type.clone());
-                let address = Address { provider: provider.clone(), schema: SchemaId::new(&schema), key };
+                let address = Address { provider: provider.into(), schema: schema.clone(), key };
                 if let Err(detail) =
                     verify_contract_catalog_entry(&catalog, &envelope.r#type, envelope.schema_id.as_deref())
                 {
