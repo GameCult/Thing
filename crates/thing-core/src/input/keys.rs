@@ -343,15 +343,17 @@ fn text_input_key(
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('c' | 'C') | Key::Insert) {
-        let copied = edit::copy(seen.tree, owners.drafts, focused)?;
-        focus.show_visible();
-        *owners.clipboard = Some(copied);
+        if let Some(copied) = edit::copy(seen.tree, owners.drafts, focused) {
+            focus.show_visible();
+            *owners.clipboard = Some(copied);
+        }
         return Some(Vec::new());
     }
     if cmd && !modifiers.shift && matches!(key, Key::Char('x' | 'X')) {
-        let cut = edit::cut(seen.tree, owners.drafts, focused)?;
-        focus.show_visible();
-        *owners.clipboard = Some(cut);
+        if let Some(cut) = edit::cut(seen.tree, owners.drafts, focused) {
+            focus.show_visible();
+            *owners.clipboard = Some(cut);
+        }
         return Some(Vec::new());
     }
     let visual = match key {

@@ -599,6 +599,14 @@ impl Commands {
         self.queued_cancels.push(cancel);
     }
 
+    /// Drop deferred modal-trap pointer cancels for `surface`, or across all surfaces when `None`.
+    pub(crate) fn drop_queued_cancels(&mut self, surface: Option<&str>) {
+        match surface {
+            Some(surface) => self.queued_cancels.retain(|cancel| cancel.surface_key != surface),
+            None => self.queued_cancels.clear(),
+        }
+    }
+
     /// Discrete pointer lifecycle event (`Down`, `Up`, `Cancel`). Drops any pending `Move` for the
     /// node before minting, never blocks on `busy`, and blocks on `confirming` only for `Down`
     /// (`Up`/`Cancel` bypass `confirming` so pointer cleanup never deadlocks).
@@ -905,7 +913,7 @@ impl Commands {
         ids: &mut dyn IdSource,
         port: &mut dyn StatePort,
         ledger: &mut Ledger,
-        wheel_still_hits: impl Fn((f32, f32), &NodeId) -> bool,
+        wheel_still_hits: impl Fn((f32, f32), f64, f64, WheelUnit, &NodeId) -> bool,
     ) -> Vec<Diagnostic> {
         let document = shown_tree.resolved().document();
         let surface = document.record_key();
@@ -927,21 +935,39 @@ impl Commands {
             let Ok(encoded) = wire::encode_pointer_event(&cancel.payload) else {
                 continue;
             };
+            let (captured, held, scope) = match (
+                shown_tree.locate(&cancel.laid_node),
+                document.commands.iter().find(|d| d.id == cancel.command_id),
+            ) {
+                (Some(located), Some(decl)) => match capture::capture(shown_tree, drafts, &cancel.surface_key, &located.prefixes, decl) {
+                    Ok(cap) => (cap.inputs, cap.held, located.prefixes),
+                    Err(node) => {
+                        diagnostics.push(fault(
+                            &cancel.surface_key,
+                            Some(&node),
+                            Code::CaptureUnavailable,
+                            "the captured input has no value to send",
+                        ));
+                        continue;
+                    }
+                },
+                _ => (Vec::new(), Vec::new(), Vec::new()),
+            };
             let prepared = Prepared {
                 surface: cancel.surface_key,
                 provider: document.provider_id.clone(),
                 version: cancel.surface_version,
                 command: cancel.command_id,
                 payload: encoded,
-                captured: Vec::new(),
-                held: Vec::new(),
+                captured,
+                held,
                 source: cancel.declared_source,
                 items: cancel.items,
                 lane: Lane::PointerDiscrete,
                 stream_key: None,
                 diag_node: Some(cancel.laid_node),
                 issuing: None,
-                scope: Vec::new(),
+                scope,
             };
             self.mint(prepared, now, ids, port, ledger);
         }
@@ -964,6 +990,9 @@ impl Commands {
             let Some(pending) = self.pending_streams.remove(&key) else {
                 continue;
             };
+            if self.confirming.is_some() {
+                continue;
+            }
             match pending {
                 PendingStream::Move { laid_node, command_id, at, button, modifiers } => {
                     let Some(located) = shown_tree.locate(&laid_node) else {
@@ -1012,13 +1041,10 @@ impl Commands {
                     }
                 }
                 PendingStream::Wheel { laid_node, command_id, at, delta_x, delta_y, unit, modifiers } => {
-                    if self.confirming.is_some() {
-                        continue;
-                    }
                     if !delta_x.is_finite() || !delta_y.is_finite() || (delta_x == 0.0 && delta_y == 0.0) {
                         continue;
                     }
-                    if !wheel_still_hits(at, &laid_node) {
+                    if !wheel_still_hits(at, delta_x, delta_y, unit, &laid_node) {
                         continue;
                     }
                     let Some(located) = shown_tree.locate(&laid_node) else {

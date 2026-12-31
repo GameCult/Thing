@@ -7,15 +7,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use thing_contract::{CommandId, CommandRef, Node, NodeId};
+use thing_contract::{CommandId, CommandRef, Node, NodeId, WheelUnit};
 
 use super::event::PointerButton;
-use super::pointer::Press;
+use super::pointer::{Press, can_scroll_axis};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, BoundTree, Field};
 use crate::command::{Commands, node_on_pointer, node_on_wheel};
-use crate::layout::{LaidTree, Rect};
-use crate::render::{FocusView, Rendered};
+use crate::layout::{LaidTree, Metrics, Rect};
+use crate::render::{FocusView, Rendered, ScrollOffsets};
 
 /// The pointer cursor shape core asks the host to display.
 #[repr(u32)]
@@ -235,13 +235,21 @@ pub(crate) fn would_start_pointer_press(
 
 /// Verify that `target_laid_node` is still the live `on_wheel` target at `at` against the freshly
 /// drawn frame, re-running `reach` (`Placed::visible` + `modal_floor` + `covers(..., k)`) and
-/// walking ancestors identically to immediate `Wheel` (stopping at nearest `on_wheel` or `modal_floor`).
+/// walking ancestors identically to immediate `Wheel` (stopping at nearest `on_wheel`, an inner
+/// `Overflow::Scroll` with remaining travel on the wheel's axis, or `modal_floor`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel_hits_node(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
+    scroll: &ScrollOffsets,
+    metrics: Metrics,
     k: f32,
+    line: f32,
     at: (f32, f32),
+    delta_x: f64,
+    delta_y: f64,
+    unit: WheelUnit,
     target_laid_node: &NodeId,
     session: Option<&SessionOverlay>,
 ) -> bool {
@@ -268,6 +276,9 @@ pub(crate) fn wheel_hits_node(
             && matches!(node_on_wheel(node), Some(CommandRef::Id(_)))
         {
             return &laid_node.id == target_laid_node;
+        }
+        if can_scroll_axis(laid, scroll, idx, delta_x, delta_y, unit, metrics, k, line) {
+            return false;
         }
         cur = laid_node.parent.map(|parent| parent as usize);
     }

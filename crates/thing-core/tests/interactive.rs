@@ -4,13 +4,13 @@
 //! post-`draw()` `flush_pending` (including `LayoutError::Frame` / `LayoutError::OutOfRange`).
 
 use thing_contract::{
-    Anchor, Bind, BoolSource, ButtonNode, CharKey, ColorRef, CommandDecl, CommandId,
+    Anchor, Bind, BoolSource, ButtonNode, CapturedInput, CharKey, ColorRef, CommandDecl, CommandId,
     CommandInvocation, CommandResult, ContentAlign, DatabaseEntry, Direction, FunctionKey,
-    InputKind, ItemAlign, KeyModifiers, LiteralOptions, Node, NodeCommon, OptionList, Overflow,
-    OverlayNode, PathLineTo, PathMoveTo, PathNode, PathOp, PointerEventPayload, PointerPhase,
-    ProviderId, RecordKey, SchemaId, SelectNode, SelectOption, Seq, ShortcutDecl, ShortcutKey,
-    SliderNode, StateRef, StateSource, SurfaceDocument, TextInputNode, ThemeToken, Version,
-    WheelEventPayload, wire,
+    InputKind, InputValue, ItemAlign, KeyModifiers, LiteralOptions, Node, NodeCommon, OptionList,
+    Overflow, OverlayNode, PathLineTo, PathMoveTo, PathNode, PathOp, PointerEventPayload,
+    PointerPhase, ProviderId, RecordKey, SchemaId, SelectNode, SelectOption, Seq, ShortcutDecl,
+    ShortcutKey, SliderNode, StateRef, StateSource, SurfaceDocument, TextInputNode, TextValue,
+    ThemeToken, Version, WheelEventPayload, wire,
 };
 use thing_core::command::{Activation, ActivationKind};
 use thing_core::diagnostic::Code;
@@ -887,7 +887,8 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
     assert!(clear_drag.outbound.is_empty(), "non-pointer press must not activate during confirming");
     assert!(!host.core.has_active_press(), "non-pointer press must clear so has_active_press never strands");
 
-    // 4. Pending Wheel settling while confirming is skipped on flush_pending.
+    // 4. Pending Wheel and pending Move settling while confirming are both dropped on flush_pending
+    // and must not replay after confirmation is rejected.
     host.core.confirm(false, Timestamp(160), Ports { state: &mut host.state, ids: &mut host.ids });
     let w1 = host.frame(vec![InputEvent::Wheel { at: canvas_pt, delta: (0.0, 1.0), unit: WheelUnit::Units, modifiers: mods() }]);
     assert_eq!(w1.outbound.len(), 1);
@@ -899,7 +900,26 @@ fn confirming_blocks_new_inputs_lets_pointer_up_cancel_finish_and_clears_non_poi
     );
     complete(&mut host.state, &w1.outbound[0]);
     let skipped = host.frame(vec![]);
-    assert!(skipped.outbound.is_empty(), "pending Wheel flush must be skipped while confirming");
+    assert!(skipped.outbound.is_empty(), "pending Wheel flush must be dropped while confirming");
+    host.core.confirm(false, Timestamp(180), Ports { state: &mut host.state, ids: &mut host.ids });
+    assert!(host.frame(vec![]).outbound.is_empty(), "dropped Wheel must not replay after confirm closes");
+
+    // Same invariant for PendingStream::Move settling while confirming is open.
+    host.frame(vec![InputEvent::PointerDown { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
+    let m1 = host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 4.0, canvas_pt.1), modifiers: mods() }]);
+    assert_eq!(m1.outbound.len(), 1);
+    host.frame(vec![InputEvent::PointerMove { at: (canvas_pt.0 + 12.0, canvas_pt.1), modifiers: mods() }]);
+    host.core.activate(
+        Activation { node: nid("ask"), kind: ActivationKind::Press },
+        Timestamp(190),
+        Ports { state: &mut host.state, ids: &mut host.ids },
+    );
+    complete(&mut host.state, &m1.outbound[0]);
+    let skipped_move = host.frame(vec![]);
+    assert!(skipped_move.outbound.is_empty(), "pending Move flush must be dropped while confirming");
+    host.core.confirm(false, Timestamp(200), Ports { state: &mut host.state, ids: &mut host.ids });
+    assert!(host.frame(vec![]).outbound.is_empty(), "dropped Move must not replay after confirm closes");
+    host.frame(vec![InputEvent::PointerUp { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
 }
 
 #[test]
@@ -1411,4 +1431,189 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         },
         "document.shortcuts sets wants_keyboard = true"
     );
+}
+
+#[test]
+fn deferred_wheel_dropped_when_inner_scroller_gains_travel_on_wheel_axis() {
+    let tall_child = sized_box("tall", 100.0, 200.0, Some("thing.accent"), Overflow::Visible, None, None, vec![]);
+    let inner_scroll = sized_box(
+        "inner-scroll",
+        120.0,
+        60.0,
+        Some("thing.surface"),
+        Overflow::Scroll,
+        None,
+        None,
+        vec![tall_child],
+    );
+    let outer_wheel = sized_box(
+        "outer-wheel",
+        200.0,
+        120.0,
+        None,
+        Overflow::Visible,
+        None,
+        Some("whl"),
+        vec![inner_scroll],
+    );
+    let d = doc(1, root_col(vec![outer_wheel]), vec![whl_decl("whl")], vec![]);
+    let mut host = Host::new(&d, MODES[0]);
+    let f0 = host.frame(vec![]);
+    let pt = mid(host.fill_rects(&f0)[0]);
+
+    // Exhaust vertical travel on inner_scroll so downward wheel bubbles to outer_wheel.
+    assert!(host.frame(vec![InputEvent::Wheel { at: pt, delta: (0.0, 1000.0), unit: WheelUnit::Units, modifiers: mods() }]).outbound.is_empty());
+
+    // Wheel #1 bubbles to outer_wheel (in-flight); Wheel #2 queues into PendingStream::Wheel (dy = +15).
+    let w1 = host.frame(vec![InputEvent::Wheel { at: pt, delta: (0.0, 10.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    assert_eq!(w1.outbound.len(), 1);
+    let w2 = host.frame(vec![InputEvent::Wheel { at: pt, delta: (0.0, 15.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    assert!(w2.outbound.is_empty());
+
+    // Scroll inner_scroll upward while w1 is still in-flight, restoring downward travel on inner_scroll!
+    let scroll_up = host.frame(vec![InputEvent::Wheel { at: pt, delta: (0.0, -50.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    assert!(scroll_up.outbound.is_empty(), "upward wheel must scroll inner_scroll");
+
+    // Now w1 completes -> deferred downward Wheel #2 must NOT flush into outer_wheel because
+    // inner_scroll now has remaining downward travel!
+    complete(&mut host.state, &w1.outbound[0]);
+    let flushed = host.frame(vec![]);
+    assert!(
+        flushed.outbound.is_empty(),
+        "deferred downward Wheel must be dropped when inner Overflow::Scroll has remaining vertical travel"
+    );
+
+    // Axis parity: horizontal wheel (dx = 12, dy = 0) has no horizontal scroll travel on inner_scroll
+    // (tall width 100 <= inner_scroll width 120), so a deferred horizontal Wheel DOES flush!
+    let h1 = host.frame(vec![InputEvent::Wheel { at: pt, delta: (8.0, 0.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    assert_eq!(h1.outbound.len(), 1);
+    host.frame(vec![InputEvent::Wheel { at: pt, delta: (12.0, 0.0), unit: WheelUnit::Units, modifiers: mods() }]);
+    complete(&mut host.state, &h1.outbound[0]);
+    let h_flushed = host.frame(vec![]);
+    assert_eq!(h_flushed.outbound.len(), 1, "horizontal deferred Wheel must flush when inner scroller has no horizontal travel");
+    assert_eq!(decode_whl(&h_flushed.outbound[0]).delta_x(), 12.0);
+}
+
+#[test]
+fn would_start_pointer_press_respects_active_button_chord_rule() {
+    let canvas = sized_box("canvas", 160.0, 80.0, Some("thing.surface"), Overflow::Visible, Some("ptr"), None, vec![]);
+    let d = doc(
+        1,
+        root_col(vec![canvas, btn("go", "click", true)]),
+        vec![ptr_decl("ptr"), cmd_decl("click", None)],
+        vec![],
+    );
+    let mut host = Host::new(&d, MODES[0]);
+    let f0 = host.frame(vec![]);
+    let rects = host.fill_rects(&f0);
+    let canvas_pt = mid(rects[0]);
+    let btn_pt = mid(rects[1]);
+
+    // Idle: all three buttons would start a pointer press on canvas.
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Primary));
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Middle));
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Secondary));
+
+    // Hold Primary on canvas -> Middle & Secondary return false; same-button Primary still true.
+    host.frame(vec![InputEvent::PointerDown { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Primary));
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Middle));
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Secondary));
+    host.frame(vec![InputEvent::PointerUp { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
+
+    // Hold Middle on canvas -> Primary & Secondary return false; same-button Middle still true.
+    host.frame(vec![InputEvent::PointerDown { at: canvas_pt, button: PointerButton::Middle, modifiers: mods() }]);
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Primary));
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Middle));
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Secondary));
+    host.frame(vec![InputEvent::PointerUp { at: canvas_pt, button: PointerButton::Middle, modifiers: mods() }]);
+
+    // Hold Primary on a semantic control (Button) -> Middle on canvas returns false!
+    host.frame(vec![InputEvent::PointerDown { at: btn_pt, button: PointerButton::Primary, modifiers: mods() }]);
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Middle));
+    assert!(!host.core.would_start_pointer_press(canvas_pt, PointerButton::Secondary));
+    host.frame(vec![InputEvent::PointerUp { at: btn_pt, button: PointerButton::Primary, modifiers: mods() }]);
+    assert!(host.core.would_start_pointer_press(canvas_pt, PointerButton::Middle));
+}
+
+#[test]
+fn modal_trapped_pointer_cancel_populates_declared_captures() {
+    let mut ptr = ptr_decl("ptr");
+    ptr.captures = vec![nid("note")];
+
+    let canvas = sized_box("canvas", 160.0, 60.0, Some("thing.surface"), Overflow::Visible, Some("ptr"), None, vec![]);
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon { id: nid("modal"), visible: flag_bind("modal"), a11y_label: None },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![btn("m-btn", "dismiss", true)],
+    });
+    let d = doc(
+        1,
+        root_col(vec![text_input("note", "init", "submit"), canvas, modal]),
+        vec![ptr, cmd_decl("submit", None), cmd_decl("dismiss", None)],
+        vec![],
+    );
+
+    let mut host = Host::new(&d, MODES[0]);
+    set_flag(&mut host.state, "modal", false);
+    let f0 = host.frame(vec![]);
+    let canvas_pt = mid(host.fill_rects(&f0)[0]);
+
+    // Edit "note" so it holds a draft value ("edited"), then press down on canvas.
+    host.frame(vec![key_ev(Key::Tab, mods(), false), InputEvent::Text("!".into())]);
+    let down = host.frame(vec![InputEvent::PointerDown { at: canvas_pt, button: PointerButton::Primary, modifiers: mods() }]);
+    assert_eq!(down.outbound.len(), 1);
+    let expected_cap = vec![CapturedInput {
+        node: nid("note"),
+        value: InputValue::Text(TextValue { value: "init!".into() }),
+    }];
+    assert_eq!(down.outbound[0].captured, expected_cap);
+
+    // Open modal while press is active -> reconcile queues cancel -> flush_pending populates
+    // captured/held/scope identically to PointerCancel.
+    set_flag(&mut host.state, "modal", true);
+    let trapped = host.frame(vec![]);
+    assert_eq!(trapped.outbound.len(), 1);
+    assert_eq!(decode_ptr(&trapped.outbound[0]).phase(), PointerPhase::Cancel);
+    assert_eq!(trapped.outbound[0].captured, expected_cap);
+}
+
+#[test]
+fn focused_text_input_empty_selection_swallows_ctrl_c_and_ctrl_x_over_shortcuts() {
+    let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::NONE };
+    let shortcuts = vec![
+        ShortcutDecl {
+            key: ShortcutKey::Char(CharKey::new("c").unwrap()),
+            modifiers: ctrl,
+            command: CommandId::new("copy_cmd"),
+            allow_repeat: false,
+        },
+        ShortcutDecl {
+            key: ShortcutKey::Char(CharKey::new("x").unwrap()),
+            modifiers: ctrl,
+            command: CommandId::new("cut_cmd"),
+            allow_repeat: false,
+        },
+    ];
+    let d = doc(
+        1,
+        root_col(vec![text_input("ti", "hello", "submit")]),
+        vec![cmd_decl("submit", None), cmd_decl("copy_cmd", None), cmd_decl("cut_cmd", None)],
+        shortcuts,
+    );
+    let mut host = Host::new(&d, MODES[0]);
+    // Pointer-focus TextInput with empty selection.
+    host.frame(vec![
+        InputEvent::PointerDown { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    let m_ctrl = Modifiers { ctrl: true, ..mods() };
+    let out = host.frame(vec![
+        key_ev(Key::Char('c'), m_ctrl, false),
+        key_ev(Key::Char('x'), m_ctrl, false),
+    ]);
+    assert!(out.outbound.is_empty(), "focused TextInput must swallow Ctrl+C/Ctrl+X even with empty selection");
+    assert_eq!(out.clipboard, None);
 }

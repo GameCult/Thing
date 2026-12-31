@@ -486,7 +486,10 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     // Tab to "level": Enter/other key does not activate Slider; Tab to "ask-btn", Enter -> confirms; keys are swallowed while confirming.
     host.frame(vec![key(Key::Tab)]);
     assert!(host.frame(vec![key(Key::Enter), key(Key::Char('x'))]).outbound.is_empty());
-    host.frame(vec![key(Key::Tab)]);
+    let ask_focused = host.frame(vec![key(Key::Tab)]);
+    let ask_ring = focus_rings(&ask_focused);
+    assert_eq!(ask_ring.len(), 1);
+    assert!(rect_approx(ask_ring[0], placement(MemState::new(), &doc, MODES[0]).rect("ask-btn")));
     let ask = host.frame(vec![key(Key::Enter)]);
     assert!(ask.outbound.is_empty());
     assert!(host.core.confirming().is_some());
@@ -494,6 +497,7 @@ fn activation_keys_button_toggle_text_input_repeat_text_and_confirm_block() {
     let blocked = host.frame(vec![key(Key::Tab), key(Key::Char(' '))]);
     assert!(blocked.outbound.is_empty());
     assert!(blocked.diagnostics.is_empty());
+    assert_eq!(focus_rings(&blocked), ask_ring, "Tab while confirming must keep focus on ask-btn");
 
     // TextInput single-line submits on Enter; multiline does not.
     let fields_doc = fields_surface();

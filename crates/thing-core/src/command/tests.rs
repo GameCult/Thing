@@ -248,7 +248,7 @@ impl Rig {
             &mut self.ids,
             &mut self.state,
             &mut self.ledger,
-            wheel_still_hits,
+            |at, _, _, _, id| wheel_still_hits(at, id),
         )
     }
 }

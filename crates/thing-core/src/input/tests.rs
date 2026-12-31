@@ -1341,7 +1341,21 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
             "{mode:?}"
         );
         assert!(
-            super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, k, click_at, &nid("canvas"), rig.input.session()),
+            super::hit::wheel_hits_node(
+                &rig.rendered,
+                &rig.laid,
+                &rig.tree,
+                &rig.scroll,
+                mode.0,
+                k,
+                16.0,
+                click_at,
+                0.0,
+                10.0,
+                thing_contract::WheelUnit::Units,
+                &nid("canvas"),
+                rig.input.session(),
+            ),
             "{mode:?}"
         );
 
@@ -1365,7 +1379,21 @@ fn scrolled_interactive_node_uses_scrolled_placed_rect_and_hit_helpers_across_mo
         rig.scroll.set(nid("scroller"), (0.0, 200.0 * k));
         rig.draw();
         assert!(
-            !super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, k, click_at, &nid("canvas"), rig.input.session()),
+            !super::hit::wheel_hits_node(
+                &rig.rendered,
+                &rig.laid,
+                &rig.tree,
+                &rig.scroll,
+                mode.0,
+                k,
+                16.0,
+                click_at,
+                0.0,
+                10.0,
+                thing_contract::WheelUnit::Units,
+                &nid("canvas"),
+                rig.input.session(),
+            ),
             "{mode:?}: scrolled out of Placed::visible must fail wheel_hits_node"
         );
     }
@@ -1394,6 +1422,34 @@ fn wheel_hits_node_respects_nearer_child_on_wheel_and_modal_floor() {
     let rig = Rig::new(Port::new(), &doc_nested, MODES[0]);
     let inner_pt = inside(rig.rect("inner"));
     // Nearer child on_wheel shadows parent on_wheel at inner_pt.
-    assert!(super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, 1.0, inner_pt, &nid("inner"), None));
-    assert!(!super::hit::wheel_hits_node(&rig.rendered, &rig.laid, &rig.tree, 1.0, inner_pt, &nid("outer"), None));
+    assert!(super::hit::wheel_hits_node(
+        &rig.rendered,
+        &rig.laid,
+        &rig.tree,
+        &rig.scroll,
+        MODES[0].0,
+        1.0,
+        16.0,
+        inner_pt,
+        0.0,
+        10.0,
+        thing_contract::WheelUnit::Units,
+        &nid("inner"),
+        None,
+    ));
+    assert!(!super::hit::wheel_hits_node(
+        &rig.rendered,
+        &rig.laid,
+        &rig.tree,
+        &rig.scroll,
+        MODES[0].0,
+        1.0,
+        16.0,
+        inner_pt,
+        0.0,
+        10.0,
+        thing_contract::WheelUnit::Units,
+        &nid("outer"),
+        None,
+    ));
 }

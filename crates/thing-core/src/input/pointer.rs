@@ -184,6 +184,10 @@ impl Input {
         matches!(self.pointer.press, Some(Press::Pointer { .. }))
     }
 
+    pub(crate) fn active_button(&self) -> Option<PointerButton> {
+        self.pointer.active_button()
+    }
+
     pub(crate) fn track_pointer(&mut self, events: &[InputEvent]) {
         for event in events {
             self.record_pointer(event);
@@ -813,23 +817,25 @@ pub(super) enum ScrollMove {
     End,
 }
 
-pub(super) fn line_px(seen: &Seen<'_>) -> f32 {
-    let line = match seen.metrics {
+pub(super) fn line_px_for(metrics: Metrics, k: f32, body_line: f32) -> f32 {
+    let line = match metrics {
         Metrics::Cells => 1.0,
-        Metrics::Pixels => seen.line,
+        Metrics::Pixels => body_line,
     };
-    line * seen.k()
+    line * k
 }
 
-fn try_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &mut ScrollOffsets) -> bool {
+pub(super) fn line_px(seen: &Seen<'_>) -> f32 {
+    line_px_for(seen.metrics, seen.k(), seen.line)
+}
+
+fn next_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &ScrollOffsets) -> Option<(f32, f32)> {
     if let ScrollMove::Delta(d) = mv
         && (!d.is_finite() || d == 0.0)
     {
-        return false;
+        return None;
     }
-    let Some(max) = node.max_scroll else {
-        return false;
-    };
+    let max = node.max_scroll?;
     let held = scroll.of(node);
     let cur = if axis == 0 { held.0 } else { held.1 };
     let axis_max = if axis == 0 { max.0 } else { max.1 };
@@ -847,12 +853,43 @@ fn try_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &mut Sc
     };
     let want = if axis == 0 { (target, held.1) } else { (held.0, target) };
     let next = clamp(want, max);
-    if next != held {
-        scroll.set(node.id.clone(), next);
-        true
-    } else {
-        false
+    (next != held).then_some(next)
+}
+
+fn try_scroll_axis(node: &LaidNode, axis: usize, mv: ScrollMove, scroll: &mut ScrollOffsets) -> bool {
+    let Some(next) = next_scroll_axis(node, axis, mv, scroll) else {
+        return false;
+    };
+    scroll.set(node.id.clone(), next);
+    true
+}
+
+/// Read-only parity check matching `try_scroll_axis` in `wheel()`: whether the laid node at `idx`
+/// has remaining scroll travel along the requested wheel axes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn can_scroll_axis(
+    laid: &LaidTree,
+    scroll: &ScrollOffsets,
+    idx: usize,
+    delta_x: f64,
+    delta_y: f64,
+    unit: thing_contract::WheelUnit,
+    metrics: Metrics,
+    k: f32,
+    line: f32,
+) -> bool {
+    let Some(node) = laid.nodes.get(idx) else {
+        return false;
+    };
+    if node.max_scroll.is_none() {
+        return false;
     }
+    let per = match unit {
+        thing_contract::WheelUnit::Units => k,
+        thing_contract::WheelUnit::Lines => line_px_for(metrics, k, line),
+    };
+    next_scroll_axis(node, 0, ScrollMove::Delta(delta_x as f32 * per), scroll).is_some()
+        || next_scroll_axis(node, 1, ScrollMove::Delta(delta_y as f32 * per), scroll).is_some()
 }
 
 pub(super) fn scroll_along(start: usize, axis: usize, mv: ScrollMove, laid: &LaidTree, scroll: &mut ScrollOffsets) {

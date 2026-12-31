@@ -167,9 +167,13 @@ impl Core {
     }
 
     /// Whether `PointerDown(at, button)` against the last drawn frame would enter `Press::Pointer`
-    /// (not a semantic `Control`, `Scrim`, `SessionOverlay`, or blocked by `confirming`).
+    /// (not a semantic `Control`, `Scrim`, `SessionOverlay`, blocked by `confirming`, or ignored
+    /// while another button press is active).
     pub fn would_start_pointer_press(&self, at: (f32, f32), button: PointerButton) -> bool {
         if !self.last_drawn {
+            return false;
+        }
+        if self.input.active_button().is_some_and(|active| active != button) {
             return false;
         }
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
@@ -196,6 +200,9 @@ impl Core {
     pub fn clear_focus(&mut self) {
         let surface = self.shown.as_ref().map(|address| address.key.as_str());
         self.input.blur(surface, &mut self.drafts, &mut self.commands);
+        if let Some(surface) = surface {
+            self.commands.drop_queued_cancels(Some(surface));
+        }
     }
 
     /// Purge unsent drafts immediately for `surface` (`SurfaceDocument::record_key()`), or across
@@ -215,6 +222,7 @@ impl Core {
         if affects_shown {
             self.input.drop_draft_state(shown_key, true, &mut self.commands);
         }
+        self.commands.drop_queued_cancels(surface);
     }
 
     /// Clear the displayed surface (taking effect at the next frame) and, when `purge_drafts` is
@@ -285,10 +293,12 @@ impl Core {
                 } else {
                     self.binder.forget(&key, port, &mut self.ledger);
                     self.commands.forget(&key, port, &mut self.ledger);
-                    self.input.drop_press_silently(Some(&key), &mut self.drafts, &mut self.commands);
-                    self.input.clear_focus(&key, &mut self.drafts);
-                    self.input.clear_session();
-                    self.scroll = ScrollOffsets::default();
+                    if self.shown.as_ref().is_some_and(|s| s.key.as_str() == key) {
+                        self.input.drop_press_silently(Some(&key), &mut self.drafts, &mut self.commands);
+                        self.input.clear_focus(&key, &mut self.drafts);
+                        self.input.clear_session();
+                        self.scroll = ScrollOffsets::default();
+                    }
                     self.drafts.retain(&key, &HashSet::new());
                 }
             }
@@ -322,6 +332,9 @@ impl Core {
             && let Some(shown_tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str()))
         {
             let k = device_scale(self.metrics, self.last_scale);
+            let metrics = self.metrics;
+            let line = self.body_line();
+            let scroll = &self.scroll;
             let session = self.input.session();
             let flushed = self.commands.flush_pending(
                 shown_tree,
@@ -331,7 +344,9 @@ impl Core {
                 ports.ids,
                 port,
                 &mut self.ledger,
-                |at, laid_id| hit::wheel_hits_node(rendered, laid, shown_tree, k, at, laid_id, session),
+                |at, dx, dy, unit, laid_id| {
+                    hit::wheel_hits_node(rendered, laid, shown_tree, scroll, metrics, k, line, at, dx, dy, unit, laid_id, session)
+                },
             );
             diagnostics.extend(flushed);
         }
@@ -385,13 +400,17 @@ impl Core {
         self.notes.extend(said);
     }
 
+    fn body_line(&self) -> f32 {
+        self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size)
+    }
+
     fn route(&mut self, events: &[InputEvent], scale: f32, now: Timestamp, ids: &mut dyn IdSource, port: &mut dyn StatePort) -> (Vec<Diagnostic>, Option<String>) {
         let mut said = Vec::new();
         let mut clipboard = None;
         self.input.track_pointer(events);
         let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else { return (said, clipboard) };
         let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else { return (said, clipboard) };
-        let line = self.theme.text.get("body").or_else(|| self.theme.text.get("thing.text")).map_or(16.0, |style| style.size);
+        let line = self.body_line();
         let seen = Seen { rendered, laid, tree, metrics: self.metrics, scale, line };
         let mut owners = Owners {
             commands: &mut self.commands,
@@ -957,5 +976,71 @@ mod tests {
             core.drafts.get("other-surface", &nid("x")),
             Some(&InputValue::Text(TextValue { value: "keep".into() }))
         );
+    }
+
+    #[test]
+    fn clear_focus_and_reset_drafts_drop_queued_cancels_for_scoped_surface() {
+        let mut canvas = match boxed("canvas", vec![]) {
+            Node::Box(b) => b,
+            _ => unreachable!(),
+        };
+        canvas.on_pointer = Some(command("ptr"));
+        let ptr_decl = CommandDecl {
+            id: CommandId::new("ptr"),
+            payload_schema: SchemaId::new(PointerEventPayload::SCHEMA_NAME),
+            captures: vec![],
+            confirm: None,
+        };
+        let doc_a = doc("unit-q", 1, boxed("root", vec![button("go", "other"), Node::Box(canvas)]), vec![decl("other"), ptr_decl]);
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut core = Core::new(Config::new(Metrics::Pixels, "renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), RecordKey::new(doc_a.record_key()));
+        core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+
+        let make_cancel = |surface_key: &str| crate::command::QueuedCancel {
+            surface_key: surface_key.to_string(),
+            surface_version: ver(1),
+            laid_node: nid("canvas"),
+            declared_source: nid("canvas"),
+            items: vec![],
+            command_id: CommandId::new("ptr"),
+            payload: PointerEventPayload::new(
+                PointerPhase::Cancel,
+                thing_contract::PointerButton::Primary,
+                0.5,
+                0.5,
+                10.0,
+                10.0,
+                20.0,
+                20.0,
+                KeyModifiers::NONE,
+            )
+            .unwrap(),
+        };
+
+        // clear_focus drops queued cancels for the shown surface only.
+        core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
+        core.clear_focus();
+        let after_blur = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(after_blur.outbound.is_empty(), "clear_focus must drop shown queued cancels");
+
+        // reset_drafts(Some("other-surface")) must NOT drop shown surface's queued cancel.
+        core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
+        core.reset_drafts(Some("other-surface"));
+        let after_other = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(after_other.outbound.len(), 1, "reset_drafts for another surface must keep shown queued cancel");
+
+        // reset_drafts(Some(&shown)) and reset_drafts(None) DO drop shown surface's queued cancels.
+        core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
+        core.reset_drafts(Some(&doc_a.record_key()));
+        let after_reset_shown = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(after_reset_shown.outbound.is_empty(), "reset_drafts(Some(shown)) must drop shown queued cancels");
+
+        core.commands.queue_cancel(make_cancel(&doc_a.record_key()));
+        core.reset_drafts(None);
+        let after_reset_all = core.frame(frame_in(vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert!(after_reset_all.outbound.is_empty(), "reset_drafts(None) must drop shown queued cancels");
     }
 }
