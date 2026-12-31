@@ -455,7 +455,7 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
   });
 
   try {
-    // Reject /ws-evil
+    // Reject /ws-evil and protocol-relative //ws
     await new Promise<void>((resolve, reject) => {
       const evilWs = new WebSocket(`ws://127.0.0.1:${server.port}/ws-evil`);
       evilWs.addEventListener("error", () => resolve(), { once: true });
@@ -464,6 +464,87 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
         reject(new Error("/ws-evil should not have upgraded"));
       }, { once: true });
     });
+    const rawRelStatus = await new Promise<string>((resolve, reject) => {
+      const s = net.connect(server.port, "127.0.0.1");
+      const key = crypto.randomBytes(16).toString("base64");
+      s.on("connect", () => {
+        s.write(
+          `GET //ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      s.once("data", (d) => {
+        s.destroy();
+        resolve(d.toString("utf8").split("\r\n")[0]);
+      });
+      s.on("error", reject);
+    });
+    assert.match(rawRelStatus, /400 Bad Request/);
+
+    // Verify chunk-split frame assembly (1 byte per TCP write) without Buffer.concat per chunk
+    const splitInv = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-split",
+        surfaceKey: "thing:surface:ygg.dash.host",
+        surfaceVersion: 1,
+        command: "ping",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+      }),
+    );
+    const splitRawFrame = buildMaskedClientWsFrame(
+      0x82,
+      encodeWsFrame({ kind: "CommandInvocation", providerId: "ygg.dash", payload: splitInv }),
+    );
+    const splitReplyOk = await new Promise<boolean>((resolve, reject) => {
+      const s = net.connect(server.port, "127.0.0.1");
+      let upgraded = false;
+      let rx = Buffer.alloc(0);
+      const timer = setTimeout(() => { s.destroy(); reject(new Error("Timed out on split frame")); }, 4000);
+      s.on("connect", () => {
+        const key = crypto.randomBytes(16).toString("base64");
+        s.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      s.on("data", (d) => {
+        rx = Buffer.concat([rx, d]);
+        if (!upgraded) {
+          const end = rx.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          upgraded = true;
+          rx = rx.subarray(end + 4);
+          for (let i = 0; i < splitRawFrame.length; i++) {
+            s.write(splitRawFrame.subarray(i, i + 1));
+          }
+        }
+        while (rx.length >= 2) {
+          const op = rx[0] & 0x0f;
+          let len = rx[1] & 0x7f;
+          let off = 2;
+          if (len === 126) { if (rx.length < 4) return; len = rx.readUInt16BE(2); off = 4; }
+          else if (len === 127) { if (rx.length < 10) return; len = Number(rx.readBigUInt64BE(2)); off = 10; }
+          if (rx.length < off + len) return;
+          const body = rx.subarray(off, off + len);
+          rx = rx.subarray(off + len);
+          if (op === 0x02) {
+            const decoded = decodeWsFrame(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+            if (decoded.kind === "AdmitContract" && decoded.recordKey === "thing:result:inv-split.1") {
+              clearTimeout(timer);
+              s.destroy();
+              resolve(true);
+              return;
+            }
+          }
+        }
+      });
+      s.on("error", (err) => { clearTimeout(timer); reject(err); });
+    });
+    assert.equal(splitReplyOk, true);
 
     // Good client stays healthy while bad clients trigger protocol failures
     const goodWs = new WebSocket(server.url);

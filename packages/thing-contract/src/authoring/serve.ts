@@ -357,8 +357,8 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     }
 
     const pending: Buffer[] = head.length > 0 ? [Buffer.from(head)] : [];
+    let headOffset = 0;
     let pendingLen = head.length;
-    let buf: Buffer = Buffer.alloc(0);
     let fragOpcode: number | null = null;
     let fragChunks: Buffer[] = [];
     let fragBytes = 0;
@@ -375,12 +375,55 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       socket.destroy();
     };
 
-    const materializePending = (): Buffer => {
-      if (pending.length === 0) return buf;
-      if (buf.length > 0) pending.unshift(buf);
-      buf = pending.length === 1 ? pending[0] : Buffer.concat(pending);
-      pending.length = 0;
-      return buf;
+    const peekByte = (idx: number): number => {
+      let pos = headOffset + idx;
+      for (let i = 0; i < pending.length; i++) {
+        const chunk = pending[i];
+        if (pos < chunk.length) return chunk[pos];
+        pos -= chunk.length;
+      }
+      throw new Error("peekByte out of bounds");
+    };
+
+    const peekUInt16BE = (idx: number): number => (peekByte(idx) << 8) | peekByte(idx + 1);
+
+    const peekUInt64BE = (idx: number): bigint => {
+      let acc = 0n;
+      for (let i = 0; i < 8; i++) {
+        acc = (acc << 8n) | BigInt(peekByte(idx + i));
+      }
+      return acc;
+    };
+
+    const consumeBytes = (n: number): Buffer => {
+      if (n === 0) return Buffer.alloc(0);
+      const first = pending[0];
+      if (headOffset + n <= first.length) {
+        const slice = first.subarray(headOffset, headOffset + n);
+        headOffset += n;
+        pendingLen -= n;
+        if (headOffset === first.length) {
+          pending.shift();
+          headOffset = 0;
+        }
+        return slice;
+      }
+      const out = Buffer.allocUnsafe(n);
+      let written = 0;
+      while (written < n) {
+        const chunk = pending[0];
+        const avail = chunk.length - headOffset;
+        const take = Math.min(avail, n - written);
+        chunk.copy(out, written, headOffset, headOffset + take);
+        written += take;
+        headOffset += take;
+        if (headOffset === chunk.length) {
+          pending.shift();
+          headOffset = 0;
+        }
+      }
+      pendingLen -= n;
+      return out;
     };
 
     const handleChunk = (chunk: Buffer): void => {
@@ -390,9 +433,8 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
 
       while (pendingLen >= 2) {
-        const viewBuf = materializePending();
-        const b0 = viewBuf[0];
-        const b1 = viewBuf[1];
+        const b0 = peekByte(0);
+        const b1 = peekByte(1);
         const fin = (b0 & 0x80) !== 0;
         const rsv = b0 & 0x70;
         const opcode = b0 & 0x0f;
@@ -414,12 +456,12 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           return;
         }
         if (len === 126) {
-          if (viewBuf.length < 4) return;
-          len = viewBuf.readUInt16BE(2);
+          if (pendingLen < 4) return;
+          len = peekUInt16BE(2);
           offset = 4;
         } else if (len === 127) {
-          if (viewBuf.length < 10) return;
-          const bigLen = viewBuf.readBigUInt64BE(2);
+          if (pendingLen < 10) return;
+          const bigLen = peekUInt64BE(2);
           if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
             failSocket(1009, "WS frame too large");
             return;
@@ -432,18 +474,16 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           failSocket(1009, "WS frame too large");
           return;
         }
-        if (viewBuf.length < offset + 4 + len) {
+        if (pendingLen < offset + 4 + len) {
           return;
         }
 
-        const mask = viewBuf.subarray(offset, offset + 4);
-        const payload = Buffer.from(viewBuf.subarray(offset + 4, offset + 4 + len));
+        consumeBytes(offset);
+        const mask = consumeBytes(4);
+        const payload = Buffer.from(consumeBytes(len));
         for (let i = 0; i < payload.length; i++) {
           payload[i] ^= mask[i & 3];
         }
-        const consumed = offset + 4 + len;
-        buf = viewBuf.subarray(consumed);
-        pendingLen -= consumed;
 
         if (isControl) {
           if (opcode === 0x08) {
@@ -528,6 +568,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = req.url ?? "/";
+    if (!reqUrl.startsWith("/") || reqUrl.startsWith("//")) {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     let pathname: string;
     try {
       pathname = new URL(reqUrl, "http://localhost").pathname;

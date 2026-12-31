@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.WebSockets;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using GameCult.Caching;
@@ -22,6 +23,7 @@ namespace GameCult.Thing.Contract.Authoring
     public sealed class ThingProvider
     {
         private readonly object _gate = new();
+        private readonly SemaphoreSlim _broadcastLock = new(1, 1);
         private readonly List<ThingProviderSession> _sessions = new();
         private readonly Dictionary<string, byte[]> _surfacePayloads = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (string SchemaName, string RecordKey, byte[] Payload)> _contracts = new(StringComparer.Ordinal);
@@ -229,46 +231,56 @@ namespace GameCult.Thing.Contract.Authoring
             }
 
             var bytes = encoder(value);
-            SchemaCatalogWsFrame? newCatalog = null;
-            ThingProviderSession[] sessions;
-            lock (_gate)
+            await _broadcastLock.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                if (!_stateSchemas.ContainsKey(stateRef.SchemaName))
+                SchemaCatalogWsFrame? newCatalog = null;
+                ThingProviderSession[] sessions;
+                lock (_gate)
                 {
-                    newCatalog = BuildSchemaCatalog(typeof(TState), stateRef.SchemaName);
-                    _stateSchemas[stateRef.SchemaName] = newCatalog;
-                }
-
-                var key = (stateRef.SchemaName, stateRef.RecordKey);
-                if (newCatalog is null && _statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
-                {
-                    return false;
-                }
-
-                _statePayloads[key] = bytes;
-                sessions = _sessions.ToArray();
-            }
-
-            if (sessions.Length > 0)
-            {
-                if (newCatalog is not null)
-                {
-                    var catalogBytes = ThingWsFrame.Encode(newCatalog);
-                    foreach (var session in sessions)
+                    if (!_stateSchemas.ContainsKey(stateRef.SchemaName))
                     {
-                        await session.SendEncodedAsync(catalogBytes, ct).ConfigureAwait(false);
+                        newCatalog = BuildSchemaCatalog(typeof(TState), stateRef.SchemaName);
+                        _stateSchemas[stateRef.SchemaName] = newCatalog;
+                    }
+
+                    var key = (stateRef.SchemaName, stateRef.RecordKey);
+                    if (newCatalog is null && _statePayloads.TryGetValue(key, out var prev) && prev.AsSpan().SequenceEqual(bytes))
+                    {
+                        return false;
+                    }
+
+                    _statePayloads[key] = bytes;
+                    sessions = _sessions.ToArray();
+                }
+
+                if (sessions.Length > 0)
+                {
+                    var encodedFrame = ThingWsFrame.Encode(
+                        new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
+                    if (newCatalog is not null)
+                    {
+                        var catalogBytes = ThingWsFrame.Encode(newCatalog);
+                        foreach (var session in sessions)
+                        {
+                            await session.SendEncodedPairAsync(catalogBytes, encodedFrame, ct).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var session in sessions)
+                        {
+                            await session.SendEncodedAsync(encodedFrame, ct).ConfigureAwait(false);
+                        }
                     }
                 }
 
-                var encodedFrame = ThingWsFrame.Encode(
-                    new AdmitStateWsFrame(ProviderId, stateRef.SchemaName, stateRef.RecordKey, bytes));
-                foreach (var session in sessions)
-                {
-                    await session.SendEncodedAsync(encodedFrame, ct).ConfigureAwait(false);
-                }
+                return true;
             }
-
-            return true;
+            finally
+            {
+                _broadcastLock.Release();
+            }
         }
 
         public async Task RemoveStateAsync(string schemaName, string recordKey, CancellationToken ct = default)
@@ -376,7 +388,13 @@ namespace GameCult.Thing.Contract.Authoring
                 or IOException
                 or ThingWsFrameException
                 or MessagePackSerializationException
-                or InvalidDataException)
+                or InvalidDataException
+                or InvalidOperationException
+                or OverflowException
+                or DecoderFallbackException
+                or EndOfStreamException
+                or ThingDomainException
+                or ArgumentException)
             {
             }
             finally
@@ -679,6 +697,26 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
+        internal async Task SendEncodedPairAsync(byte[] firstBytes, byte[] secondBytes, CancellationToken ct)
+        {
+            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await SendRawLockedAsync(firstBytes, ct).ConfigureAwait(false);
+                await SendRawLockedAsync(secondBytes, ct).ConfigureAwait(false);
+            }
+            catch (WebSocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+
         private async Task SendRawLockedAsync(byte[] frameBytes, CancellationToken ct)
         {
             var ws = _ws;
@@ -742,6 +780,10 @@ namespace GameCult.Thing.Contract.Authoring
                     ex is ThingWsFrameException
                     or MessagePackSerializationException
                     or InvalidDataException
+                    or InvalidOperationException
+                    or OverflowException
+                    or DecoderFallbackException
+                    or EndOfStreamException
                     or ThingDomainException
                     or ArgumentException)
                 {

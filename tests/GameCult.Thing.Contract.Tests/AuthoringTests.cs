@@ -392,6 +392,21 @@ public sealed class AuthoringTests
         Assert.That(closeRes.MessageType, Is.EqualTo(WebSocketMessageType.Close));
         Assert.That(closeRes.CloseStatus, Is.EqualTo(WebSocketCloseStatus.ProtocolError));
 
+        // Second bad client sends 0x10 CommandInvocation with nil [0xc0] payload -> ProtocolError without faulting server
+        using var nilClient = new ClientWebSocket();
+        await nilClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 5; i++)
+        {
+            await ReceiveBinaryAsync(nilClient, cts.Token);
+        }
+
+        await nilClient.SendAsync(
+            new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame("ygg.dash", new byte[] { 0xc0 }))),
+            WebSocketMessageType.Binary, true, cts.Token);
+        var nilCloseRes = await nilClient.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+        Assert.That(nilCloseRes.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+        Assert.That(nilCloseRes.CloseStatus, Is.EqualTo(WebSocketCloseStatus.ProtocolError));
+
         // Live new-schema emit sends 0x01 SchemaCatalog (canonical TypeName) BEFORE 0x03 AdmitState
         var emittedNew = await provider.EmitAsync(
             genericRef,
