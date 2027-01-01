@@ -999,7 +999,10 @@ const SHADOW_TAPS_9: array<vec3<f32>, 9> = array<vec3<f32>, 9>(
 fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
     let dpdx_rc = dpdx(in.render_coord);
     let dpdy_rc = dpdy(in.render_coord);
-    let ems_per_px = abs(dpdx_rc) + abs(dpdy_rc);
+    let ems_per_px = vec2<f32>(
+        length(vec2<f32>(dpdx_rc.x, dpdy_rc.x)),
+        length(vec2<f32>(dpdx_rc.y, dpdy_rc.y)),
+    );
     let pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
 
     let inst = instances[in.inst_idx];
@@ -1065,7 +1068,10 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
 fn fs_hbgpu_paint(in: HbGpuOut) -> @location(0) vec4<f32> {
     let dpdx_rc = dpdx(in.render_coord);
     let dpdy_rc = dpdy(in.render_coord);
-    let ems_per_px = abs(dpdx_rc) + abs(dpdy_rc);
+    let ems_per_px = vec2<f32>(
+        length(vec2<f32>(dpdx_rc.x, dpdy_rc.x)),
+        length(vec2<f32>(dpdx_rc.y, dpdy_rc.y)),
+    );
     let pixels_per_em = 1.0 / max(ems_per_px, vec2<f32>(1e-7));
 
     let inst = instances[in.inst_idx];

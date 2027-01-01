@@ -117,10 +117,15 @@ export const COLR_BRUSH_SWEEP = 3;
 export const TRANSFORM_HAS_TRANSLATE = 1;
 export const TRANSFORM_HAS_Z_ORDER = 2;
 export const TRANSFORM_HAS_VISIBLE = 4;
+export const TRANSFORM_HAS_ROTATION = 8;
+export const TRANSFORM_HAS_SCALE = 16;
 
 export interface NodeTransformUpdate {
   nodeId: string;
   translate?: readonly [number, number];
+  rotationRad?: number;
+  scaleX?: number;
+  scaleY?: number;
   zOrder?: number;
   visible?: boolean;
 }
@@ -137,6 +142,8 @@ export function setNodeTransforms(
   const ids: string[] = [];
   const flags = new Uint32Array(n);
   const txTy = new Float32Array(n * 2);
+  const rotationRad = new Float32Array(n);
+  const scaleXy = new Float32Array(n * 2);
   const zOrder = new Float64Array(n);
   const visible = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
@@ -151,6 +158,15 @@ export function setNodeTransforms(
       txTy[i * 2] = u.translate[0];
       txTy[i * 2 + 1] = u.translate[1];
     }
+    if (u.rotationRad !== undefined) {
+      f |= TRANSFORM_HAS_ROTATION;
+      rotationRad[i] = u.rotationRad;
+    }
+    if (u.scaleX !== undefined || u.scaleY !== undefined) {
+      f |= TRANSFORM_HAS_SCALE;
+      scaleXy[i * 2] = u.scaleX ?? 1.0;
+      scaleXy[i * 2 + 1] = u.scaleY ?? 1.0;
+    }
     if (u.zOrder !== undefined) {
       f |= TRANSFORM_HAS_Z_ORDER;
       zOrder[i] = u.zOrder;
@@ -161,7 +177,7 @@ export function setNodeTransforms(
     }
     flags[i] = f;
   }
-  host.set_node_transforms(surfaceKey, ids.join("\0"), flags, txTy, zOrder, visible);
+  host.set_node_transforms(surfaceKey, ids.join("\0"), flags, txTy, rotationRad, scaleXy, zOrder, visible);
 }
 
 export function clearNodeTransforms(
@@ -439,6 +455,8 @@ export interface ThingWebLike extends GlyphSource {
     ids_nul: string,
     flags: Uint32Array,
     tx_ty: Float32Array,
+    rotation_rad: Float32Array,
+    scale_x_y: Float32Array,
     z_order: Float64Array,
     visible: Uint8Array,
   ): void;

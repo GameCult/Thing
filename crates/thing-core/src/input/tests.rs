@@ -157,7 +157,7 @@ impl Rig {
         let tree = binder.tree(&document.record_key()).expect("bound").clone();
         let mut rig = Self {
             laid: LaidTree { nodes: vec![], diagnostics: vec![] },
-            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![], hidden_by_host: Default::default() },
+            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![], hidden_by_host: Default::default(), clips: vec![] },
             tree,
             scale,
             surface: document.record_key(),
@@ -2125,6 +2125,7 @@ impl TextRig {
                 placed: vec![],
                 diagnostics: vec![],
                 hidden_by_host: Default::default(),
+                clips: vec![],
             },
             tree,
             scale,
@@ -2813,6 +2814,7 @@ fn selectable_text_with_drag_starts_item_drag_not_text_select() {
             placed: vec![],
             diagnostics: vec![],
             hidden_by_host: Default::default(),
+            clips: vec![],
         },
         tree,
         scale: 1.0,
@@ -3614,4 +3616,153 @@ fn max_length_enforces_scalar_limits_across_typing_paste_replacement_initial_and
 
     // Widen back to 10 -> full "abcdefgh" reappears intact
     assert_eq!(super::edit::shown_clamped(&tree_wide, Some(&drafts), "w"), "abcdefgh");
+}
+
+#[test]
+fn h15c_rotated_selectable_text_and_clipped_rotated_hit() {
+    use std::f32::consts::FRAC_PI_4;
+    use crate::{Config, Core, FrameInput, NodeTransformOverride, Ports};
+
+    let abs_box = |id: &str, x: f64, y: f64, w: f64, h: f64, overflow: Overflow, children: Vec<Node>| {
+        Node::Box(BoxNode {
+            common: common(id),
+            style: BoxStyle {
+                position: Position::Absolute,
+                inset: InsetVal { left: Some(px(x)), top: Some(px(y)), right: None, bottom: None },
+                size: size2(px(w), px(h)),
+                margin: edges(px(0.0)),
+                padding: edges(px(0.0)),
+                gap: size2(px(0.0), px(0.0)),
+                grow: non_neg(0.0),
+                align_items: ItemAlign::Stretch,
+                justify_content: ContentAlign::Start,
+                overflow,
+                ..style()
+            },
+            paint: plain_paint(),
+            role: Role::Group,
+            children,
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        })
+    };
+
+    let sel_text = abs_box(
+        "note-box",
+        40.0,
+        100.0,
+        120.0,
+        24.0,
+        Overflow::Visible,
+        vec![Node::Text(TextNode {
+            common: common("note"),
+            content: lit_text("hello world"),
+            style_token: "body".into(),
+            wrap: false,
+            max_lines: None,
+            selectable: true,
+            axes: vec![],
+            features: vec![],
+            palette: None,
+            ellipsis: None,
+            spans: None,
+        })],
+    );
+    // Clipped box (200..280, 100..180, center=(240, 140)) containing a 100x40 box+button clipped at x=280.
+    let clipped_btn = Node::Button(ButtonNode {
+        common: common("clip-btn"),
+        content: vec![Node::Box(BoxNode {
+            common: common("cb-fill"),
+            style: BoxStyle {
+                size: size2(px(84.0), px(32.0)),
+                margin: edges(px(0.0)),
+                padding: edges(px(0.0)),
+                ..style()
+            },
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![text("cb-lbl", "Clip")],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        })],
+        on_activate: command("cb"),
+        enabled: lit_bool(true),
+        active: None,
+        tooltip_node: None,
+        arg: None,
+    });
+    let clip_box = abs_box("clip-box", 200.0, 100.0, 80.0, 80.0, Overflow::Clip, vec![clipped_btn]);
+    let doc = surface(
+        abs_box("root", 0.0, 0.0, 500.0, 400.0, Overflow::Visible, vec![sel_text, clip_box]),
+        vec![decl("cb", &[])],
+    );
+    let mut state = Port::new();
+    state.put(&doc.provider_id, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(MonoMeasure));
+    core.show(doc.provider_id.clone(), doc.record_key());
+    let mut ids = Counter::default();
+    let key = doc.record_key();
+
+    core.frame(FrameInput { now: Timestamp(1), viewport: VIEWPORT, scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
+
+    // 1. Rotate selectable TextNode box by 90 deg around (100, 112): local x=[40..160] becomes vertical y=[52..172] at x=100!
+    core.set_node_transforms(
+        &key,
+        &[
+            ("note-box", NodeTransformOverride { rotation_rad: Some(std::f32::consts::FRAC_PI_2), ..Default::default() }),
+            ("clip-box", NodeTransformOverride { rotation_rad: Some(FRAC_PI_4), ..Default::default() }),
+        ],
+    )
+    .unwrap();
+    core.frame(FrameInput { now: Timestamp(2), viewport: VIEWPORT, scale: 1.0, events: vec![] }, Ports { state: &mut state, ids: &mut ids });
+
+    // Drag vertically along rotated TextNode from y=60 to y=130 at x=100, then Ctrl+C!
+    let copy_out = core.frame(
+        FrameInput {
+            now: Timestamp(3),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (100.0, 60.0), button: PointerButton::Primary, modifiers: mods() },
+                InputEvent::PointerMove { at: (100.0, 130.0), buttons: 1, modifiers: mods() },
+                InputEvent::PointerUp { at: (100.0, 130.0), button: PointerButton::Primary, modifiers: mods() },
+                InputEvent::Key { key: Key::Char('c'), modifiers: Modifiers { ctrl: true, ..mods() }, repeat: false },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(copy_out.clipboard.as_deref().is_some_and(|s| !s.is_empty()), "rotated selectable TextNode must copy selected text: {:?}", copy_out.clipboard);
+
+    // 2. Rotated clip_box (45 deg around (240, 140)):
+    //    Local point (220, 120) -> inside clip (200..280, 100..180) AND button -> screen (240, 111.7) HITS!
+    //    Local point (290, 120) -> inside button yet OUTSIDE clip (200..280) -> screen (289.5, 161.2) MISSES!
+    let hit_in_clip = core.frame(
+        FrameInput {
+            now: Timestamp(4),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (240.0, 112.0), button: PointerButton::Primary, modifiers: mods() },
+                InputEvent::PointerUp { at: (240.0, 112.0), button: PointerButton::Primary, modifiers: mods() },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(hit_in_clip.outbound.len(), 1);
+
+    let miss_outside_clip = core.frame(
+        FrameInput {
+            now: Timestamp(5),
+            viewport: VIEWPORT,
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (289.5, 161.2), button: PointerButton::Primary, modifiers: mods() },
+                InputEvent::PointerUp { at: (289.5, 161.2), button: PointerButton::Primary, modifiers: mods() },
+            ],
+        },
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(miss_outside_clip.outbound.is_empty(), "clipped portion of rotated child must NOT hit");
 }

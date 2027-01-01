@@ -60,9 +60,12 @@ import {
   PATH_RECT,
   PATH_ROUNDED_RECT,
   RENDER_IR_VERSION,
+  setNodeTransforms,
   SYNTH_BOLD,
   SYNTH_ITALIC,
   TAG_COMMAND_INVOCATION,
+  TRANSFORM_HAS_ROTATION,
+  TRANSFORM_HAS_SCALE,
   type Canvas2DContextLike,
   type CanvasGradientLike,
   type EmbedCommand,
@@ -2816,4 +2819,50 @@ test("ImeBridge forwards paste on focusFallback canvas when ime_active is false 
     preventDefault: () => {},
   });
   assert.deepEqual(pushed, ["s3cr3t!"]);
+});
+
+test("H15c setNodeTransforms rotationRad/scaleX/scaleY and OP_TRANSFORM_PUSH Canvas 2D parity", () => {
+  const calls: unknown[][] = [];
+  const fakeHost: Pick<ThingWebLike, "set_node_transforms"> = {
+    set_node_transforms: (...args) => {
+      calls.push(args);
+    },
+  };
+  setNodeTransforms(fakeHost, "hud/main", [
+    { nodeId: "rot-btn", translate: [10, -5], rotationRad: Math.PI / 2, scaleX: 2, scaleY: 3 },
+    { nodeId: "mirror", scaleX: -1 },
+  ]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], "rot-btn\0mirror");
+  assert.deepEqual(
+    calls[0][2],
+    new Uint32Array([
+      1 | TRANSFORM_HAS_ROTATION | TRANSFORM_HAS_SCALE,
+      TRANSFORM_HAS_SCALE,
+    ]),
+  );
+  assert.deepEqual(calls[0][3], new Float32Array([10, -5, 0, 0]));
+  assert.deepEqual(calls[0][4], new Float32Array([Math.PI / 2, 0]));
+  assert.deepEqual(calls[0][5], new Float32Array([2, 3, -1, 1]));
+
+  // Paint OP_TRANSFORM_PUSH + OP_FILL_RECT + OP_TRANSFORM_POP through paintFrame
+  const ctx = new RecordingContext();
+  const frame = buildFrame({
+    ops: [
+      { kind: OP_TRANSFORM_PUSH, floats: [0, 2, -2, 0, 100, 50] },
+      { kind: OP_FILL_RECT, paintKind: PAINT_SOLID, paintData: packRgba(255, 0, 0, 255), floats: [10, 20, 40, 20, 0, 0, 0, 0] },
+      { kind: OP_TRANSFORM_POP },
+    ],
+  });
+  paintFrame(
+    ctx,
+    frame,
+    { font_upem: () => 0, glyph_outline: () => undefined },
+    new PainterResources<FakeImage>(),
+    { dpr: 1, cssWidth: 200, cssHeight: 200 },
+  );
+  assert.ok(ctx.log.some((e) => e.op === "save"));
+  assert.ok(ctx.log.some((e) => e.op === "transform" && e.args[0] === 0 && e.args[1] === 2 && e.args[2] === -2 && e.args[3] === 0 && e.args[4] === 100 && e.args[5] === 50));
+  assert.ok(ctx.log.some((e) => e.op === "fillRect" && e.args[1] === 10 && e.args[2] === 20 && e.args[3] === 40 && e.args[4] === 20));
+  assert.ok(ctx.log.some((e) => e.op === "restore"));
 });

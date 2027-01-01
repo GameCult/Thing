@@ -90,6 +90,8 @@ pub struct FrameOutput {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NodeTransformOverride {
     pub translate: Option<(f32, f32)>,
+    pub rotation_rad: Option<f32>,
+    pub scale: Option<(f32, f32)>,
     pub z_order: Option<f64>,
     pub visible: Option<bool>,
 }
@@ -277,6 +279,16 @@ impl Core {
             {
                 return Err("translate coordinates must be finite");
             }
+            if let Some(rot) = ov.rotation_rad
+                && !rot.is_finite()
+            {
+                return Err("rotation_rad must be finite");
+            }
+            if let Some((sx, sy)) = ov.scale
+                && (!sx.is_finite() || !sy.is_finite())
+            {
+                return Err("scale coordinates must be finite");
+            }
             if let Some(z) = ov.z_order
                 && !z.is_finite()
             {
@@ -288,7 +300,12 @@ impl Core {
             self.host_transforms_surface = Some(surface_key.to_string());
         }
         for (id, ov) in updates {
-            if ov.translate.is_none() && ov.z_order.is_none() && ov.visible.is_none() {
+            if ov.translate.is_none()
+                && ov.rotation_rad.is_none()
+                && ov.scale.is_none()
+                && ov.z_order.is_none()
+                && ov.visible.is_none()
+            {
                 self.host_transforms.remove(*id);
             } else {
                 self.host_transforms.insert((*id).to_string(), *ov);
@@ -1024,7 +1041,9 @@ impl Core {
             if let Some(session) = self.input.session() {
                 let room_below = self.last.as_ref().and_then(|(_, _, rendered)| {
                     rendered.placed.iter().find(|p| p.id == session.owner).map(|p| {
-                        (viewport.1 - p.rect.y.max(0.0)).max(0.0)
+                        let y = crate::render::transform_rect_aabb(p.rect, p.local_to_screen)
+                            .map_or(p.rect.y, |r| r.y);
+                        (viewport.1 - y.max(0.0)).max(0.0)
                     })
                 });
                 let (overlay, texts) = session.build_overlay_in(room_below);
@@ -1863,6 +1882,7 @@ mod tests {
                         translate: Some((i as f32, (i as f32) * 0.5)),
                         z_order: Some(10.0),
                         visible: Some(true),
+                        ..Default::default()
                     },
                 )],
             )

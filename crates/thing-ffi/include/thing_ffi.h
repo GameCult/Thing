@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /*
- * thing-ffi C99/C11 ABI v6.
+ * thing-ffi C99/C11 ABI v7.
  * Platform ABI: 64-bit LP64 / LLP64 only (ILP32 is unsupported).
  *
  * View Lifetime (single-threaded per ThingHost):
@@ -28,7 +28,7 @@ extern "C" {
  *   THING_INPUT_TEXT when handling Ctrl/Cmd+V.
  */
 
-#define THING_FFI_ABI_VERSION 6u
+#define THING_FFI_ABI_VERSION 7u
 
 /* Status codes returned by extern "C" entry points. */
 #define THING_OK 0
@@ -102,6 +102,8 @@ extern "C" {
 #define THING_TRANSFORM_HAS_TRANSLATE (1u << 0)
 #define THING_TRANSFORM_HAS_Z_ORDER (1u << 1)
 #define THING_TRANSFORM_HAS_VISIBLE (1u << 2)
+#define THING_TRANSFORM_HAS_ROTATION (1u << 3)
+#define THING_TRANSFORM_HAS_SCALE (1u << 4)
 
 /* Compile / atlas error kinds packed into ThingCompileError.kind. */
 #define THING_COMPILE_ERR_NONE 0u
@@ -374,15 +376,18 @@ typedef struct ThingStateMember {
 } ThingStateMember;
 
 typedef struct ThingNodeTransform {
-    const uint8_t* node_id_ptr;
-    double z_order;
-    uint32_t node_id_len;
-    uint32_t flags;
-    float tx;
-    float ty;
-    uint32_t visible;
-    uint32_t _pad;
-} ThingNodeTransform;
+    const uint8_t* node_id_ptr; /* offset 0 */
+    uint32_t node_id_len;       /* offset 8 */
+    uint32_t flags;             /* offset 12 */
+    float tx;                   /* offset 16 */
+    float ty;                   /* offset 20 */
+    double z_order;             /* offset 24 */
+    uint8_t visible;            /* offset 32 */
+    uint8_t _pad0[3];           /* offset 33..35 */
+    float rotation_rad;         /* offset 36 */
+    float scale_x;              /* offset 40 */
+    float scale_y;              /* offset 44 */
+} ThingNodeTransform;           /* sizeof == 48, align == 8 */
 
 typedef struct ThingStrSlice {
     const uint8_t* ptr;

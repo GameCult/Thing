@@ -1532,7 +1532,7 @@ fn f04_chooser_open_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default(), clips: Vec::new() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-chooser.txt", text.as_bytes());
 }
@@ -1567,7 +1567,7 @@ fn f02_edit_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default(), clips: Vec::new() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f02-login-effect-edit.txt", text.as_bytes());
 }
@@ -1599,7 +1599,7 @@ fn f04_edit_golden() {
     );
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(balanced(&out.ir));
-    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default() };
+    let rendered = Rendered { ir: out.ir, placed: Vec::new(), diagnostics: out.diagnostics, hidden_by_host: Default::default(), clips: Vec::new() };
     let text = format!("surface {} viewport 800x600 scale 1 pixels\n{}", document.record_key(), text_form(&rendered));
     golden::check(&golden_dir(), "render-f04-form-edit.txt", text.as_bytes());
 }
@@ -3822,4 +3822,92 @@ fn password_renders_bullets_and_disabled_four_controls_apply_disabled_style() {
         )
     });
     assert!(has_disabled_select_label, "disabled Select label must render with thing.control.disabled color");
+}
+
+#[test]
+fn h15c_render_transform_push_pop_balanced_clipped_and_tooltip_aabb() {
+    use std::collections::HashMap;
+    use std::f32::consts::FRAC_PI_2;
+    use thing_core::NodeTransformOverride;
+
+    let bg = |r: u8, g: u8, b: u8| Paint {
+        background: Some(solid(ColorVal::Rgba(rgba_u8(r, g, b, 255)))),
+        border: None,
+        radii: radii(0.0),
+        shadow: None,
+    };
+    let child = bx("child", sized(60.0, 30.0), bg(20, 180, 90), vec![]);
+    let anchor = Node::Box(BoxNode {
+        common: NodeCommon { tooltip: Some(lit_text("Tip")), ..common("anchor") },
+        style: sized(120.0, 40.0),
+        paint: bg(40, 80, 200),
+        role: Role::Group,
+        children: vec![child],
+        on_pointer: None,
+        on_wheel: None,
+        tooltip_node: None,
+    });
+    let op0_clip = Node::Box(BoxNode {
+        common: NodeCommon {
+            opacity: ValOpacity::Const(ValOpacityConst { value: Opacity::try_new(0.0).unwrap() }),
+            ..common("op0-clip")
+        },
+        style: BoxStyle { overflow: Overflow::Clip, ..sized(80.0, 80.0) },
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![flat("op0-child", sized(40.0, 40.0), vec![])],
+        on_pointer: None,
+        on_wheel: None,
+        tooltip_node: None,
+    });
+    let sing_anchor = flat("sing", sized(20.0, 20.0), vec![]);
+    let sing_overlay = overlay("sing-ov", at("sing"), false, vec![flat("sing-ov-box", sized(30.0, 30.0), vec![])]);
+    let root = flat("root", plain(), vec![anchor, op0_clip, sing_anchor, sing_overlay]);
+    let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
+    let f = pixels(1.0);
+    let laid = layout(&tree, &f, &mut *measure(&f)).unwrap();
+    let scroll = ScrollOffsets::default();
+    let theme = Theme::std();
+
+    let mut ht = HashMap::new();
+    ht.insert(
+        "anchor".to_string(),
+        NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), scale: Some((2.0, 2.0)), ..Default::default() },
+    );
+    ht.insert(
+        "op0-clip".to_string(),
+        NodeTransformOverride { rotation_rad: Some(FRAC_PI_2), ..Default::default() },
+    );
+    ht.insert(
+        "sing".to_string(),
+        NodeTransformOverride { scale: Some((0.0, 0.0)), ..Default::default() },
+    );
+
+    let tip = thing_core::render::TooltipView::Text { anchor: "anchor", text: "Tip" };
+    let session = Session::EMPTY
+        .with_host_transforms(Some(&ht))
+        .with_tooltip(Some(tip))
+        .with_tooltip_anchor_x(Some(60.0));
+    let rendered = render(&tree, &laid, &RenderInput { scale: 1.0, viewport: (800.0, 600.0), scroll: &scroll, theme: &theme, session }, &mut *measure(&f));
+
+    assert!(balanced(&rendered.ir), "TransformPush/Pop must be LIFO balanced");
+    // Only "anchor" emits TransformPush (op0-clip skips TransformPush, sing-ov skipped because anchor is singular)
+    assert_eq!(rendered.ir.ops.iter().filter(|op| matches!(op, RenderOp::TransformPush { .. })).count(), 1);
+    assert!(rendered.hidden_by_host.contains("sing"));
+    assert!(rendered.hidden_by_host.contains("sing-ov"));
+
+    // op0-child has node-local visible AND clip_id pointing to op0-clip's PlacedClip with screen_to_clip = Some(...)
+    let op0_child_placed = placed(&rendered, "op0-child");
+    assert!(op0_child_placed.visible.is_some());
+    assert!(op0_child_placed.screen_to_local.is_some());
+    let cid = op0_child_placed.clip_id.expect("op0-clip must push PlacedClip even at opacity 0");
+    assert!(rendered.clips[cid].screen_to_clip.is_some());
+
+    // Tooltip box must sit below the transformed anchor AABB (anchor 120x40 at (0,0), center (60,20),
+    // rotated 90 deg and scaled 2x -> spans y in [-100..140], so below_y >= 146!).
+    let tip_border = rendered.ir.ops.iter().rev().find_map(|op| match op {
+        RenderOp::StrokeRect { rect, .. } => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert!(tip_border.y >= 140.0, "tooltip must clear rotated+scaled anchor AABB bottom (140): {tip_border:?}");
 }
