@@ -729,9 +729,8 @@ impl TextInputBuilder {
         self.read_only = Some(read_only);
         self
     }
-    pub fn max_length(mut self, max_length: u32) -> Self {
-        let count = i32::try_from(max_length).expect("max_length fits in i32");
-        self.max_length = Some(Count::try_new(count).expect("max_length >= 0"));
+    pub fn max_length(mut self, max_length: i32) -> Self {
+        self.max_length = Some(Count::try_new(max_length).expect("max_length >= 0"));
         self
     }
 }

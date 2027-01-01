@@ -1126,3 +1126,35 @@ fn pre_h15_surface_decodes_cleanly_with_defaulted_optional_slots() {
     let Node::Select(sel) = &root.children[6] else { panic!("expected Select") };
     assert_eq!(sel.enabled, None);
 }
+
+#[test]
+fn h15a_wire_decode_rejects_negative_max_length_and_unknown_input_kind() {
+    assert!(rmp_serde::from_slice::<InputKind>(&[0x92, 0x03, 0x90]).is_err());
+
+    let doc = thing_contract::authoring::Ui::surface("p", "s", 1, "t")
+        .root(
+            thing_contract::authoring::text_input("", "go")
+                .password()
+                .max_length(32),
+        )
+        .build();
+    let (_, valid_bytes) = wire::encode_surface(&doc).unwrap();
+
+    // Mutate InputKind::Password [0x92, 0x02, 0x90] -> unknown InputKind(3) [0x92, 0x03, 0x90]
+    let ik_matches: Vec<usize> = valid_bytes
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, w)| (w == [0x92, 0x02, 0x90]).then_some(i))
+        .collect();
+    assert_eq!(ik_matches.len(), 1);
+    let mut bad_input_kind = valid_bytes.clone();
+    bad_input_kind[ik_matches[0] + 1] = 0x03;
+    assert!(decode_payload::<SurfaceDocument>(&bad_input_kind).is_err());
+
+    // Mutate max_length = 32 (0x20) at the tail of the TextInputNode (followed by commands=[], shortcuts=[], styles=null) -> -1 (0xff)
+    assert_eq!(&valid_bytes[valid_bytes.len() - 4..], &[0x20, 0x90, 0x90, 0xc0]);
+    let mut bad_max_len = valid_bytes;
+    let tail_idx = bad_max_len.len() - 4;
+    bad_max_len[tail_idx] = 0xff;
+    assert!(decode_payload::<SurfaceDocument>(&bad_max_len).is_err());
+}

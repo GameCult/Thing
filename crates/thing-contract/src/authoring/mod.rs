@@ -1157,13 +1157,26 @@ mod tests {
         let Node::Select(sel) = &root.children[3] else { panic!("expected Select") };
         assert_eq!(sel.enabled, Some(ValBool::Const(ValBoolConst { value: false })));
 
-        // Also exercise explicit input_kind(InputKind::Password)
+        // Also exercise explicit input_kind(InputKind::Password) and max_length boundaries (0 and i32::MAX)
         let Node::TextInput(explicit_pw) = text_input("", "pw.submit")
             .input_kind(crate::InputKind::Password)
+            .max_length(0)
             .into()
         else {
             panic!("expected TextInput");
         };
         assert_eq!(explicit_pw.input_kind, crate::InputKind::Password);
+        assert_eq!(explicit_pw.max_length.map(|c| c.get()), Some(0));
+
+        let Node::TextInput(max_pw) = text_input("", "pw.submit").max_length(i32::MAX).into() else {
+            panic!("expected TextInput");
+        };
+        assert_eq!(max_pw.max_length.map(|c| c.get()), Some(i32::MAX));
+    }
+
+    #[test]
+    #[should_panic(expected = "max_length >= 0")]
+    fn text_input_max_length_rejects_negative() {
+        let _ = text_input("", "pw.submit").max_length(-1);
     }
 }

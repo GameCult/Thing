@@ -913,8 +913,11 @@ export const ui = {
     readonly readOnly?: boolean | null;
     readonly maxLength?: number | null;
   }): Node {
-    if (opts.password && opts.inputKind && opts.inputKind !== "Password") {
+    if (opts.password === true && opts.inputKind !== undefined && opts.inputKind !== "Password") {
       throw new Error(`Conflicting inputKind '${opts.inputKind}' and password: true on ui.textInput.`);
+    }
+    if (opts.password === false && opts.inputKind === "Password") {
+      throw new Error("Conflicting inputKind 'Password' and password: false on ui.textInput.");
     }
     const kind: InputKind["kind"] = opts.password ? "Password" : (opts.inputKind ?? "Text");
     return {

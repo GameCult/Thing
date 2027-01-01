@@ -2651,19 +2651,44 @@ public sealed class AuthoringTests
         var sel = (SelectNode)root.Children[3];
         Assert.That(sel.Enabled, Is.EqualTo(new ValBoolConst(false)));
 
-        // Also verify Button.Enabled(...) fluent path and InputKind.Password explicit path
+        // Also verify Button.Enabled(...) fluent path, InputKind.Password explicit path, Toggle.Checked preservation,
+        // MaxLength boundaries (0, int.MaxValue, -1), and wrong-NodeKind exceptions.
         var extra = Ui.Surface("ygg.dash", "h15a_btn", 1, "H15a Btn", ui =>
         {
             ui.Command("go");
             ui.Col(c =>
             {
                 c.Button("Go", "go").Enabled(false);
-                c.TextInput("go").InputKind(InputKind.Password);
+                c.Toggle(true, "go").Enabled(false);
+                c.TextInput("go").InputKind(InputKind.Password).MaxLength(0);
+                c.TextInput("go").MaxLength(int.MaxValue);
             });
         });
         var extraRoot = (BoxNode)extra.Document.Root;
         Assert.That(((ButtonNode)extraRoot.Children[0]).Enabled, Is.EqualTo(new ValBoolConst(false)));
-        Assert.That(((TextInputNode)extraRoot.Children[1]).InputKind, Is.EqualTo(InputKind.Password));
+        var extraTog = (ToggleNode)extraRoot.Children[1];
+        Assert.That(extraTog.Checked, Is.EqualTo(new ValBoolConst(true)));
+        Assert.That(extraTog.Enabled, Is.EqualTo(new ValBoolConst(false)));
+        var zeroMaxInp = (TextInputNode)extraRoot.Children[2];
+        Assert.That(zeroMaxInp.InputKind, Is.EqualTo(InputKind.Password));
+        Assert.That(zeroMaxInp.MaxLength, Is.EqualTo(0));
+        Assert.That(((TextInputNode)extraRoot.Children[3]).MaxLength, Is.EqualTo(int.MaxValue));
+
+        Assert.Throws<ThingDomainException>(() =>
+            Ui.Surface("ygg.dash", "bad_ml1", 1, "Bad", ui => ui.Col(c => c.TextInput("go").MaxLength(-1))));
+        Assert.Throws<ThingDomainException>(() =>
+            Ui.Surface("ygg.dash", "bad_ml2", 1, "Bad", ui => ui.Col(c => c.TextInput("go", maxLength: -1))));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            Ui.Surface("ygg.dash", "bad_k1", 1, "Bad", ui => ui.Col(c => c.Box().Password())));
+        Assert.Throws<InvalidOperationException>(() =>
+            Ui.Surface("ygg.dash", "bad_k2", 1, "Bad", ui => ui.Col(c => c.Box().ReadOnly())));
+        Assert.Throws<InvalidOperationException>(() =>
+            Ui.Surface("ygg.dash", "bad_k3", 1, "Bad", ui => ui.Col(c => c.Box().MaxLength(10))));
+        Assert.Throws<InvalidOperationException>(() =>
+            Ui.Surface("ygg.dash", "bad_k4", 1, "Bad", ui => ui.Col(c => c.Box().InputKind(InputKind.Password))));
+        Assert.Throws<InvalidOperationException>(() =>
+            Ui.Surface("ygg.dash", "bad_k5", 1, "Bad", ui => ui.Col(c => c.Box().Enabled(false))));
     }
 
     private static async Task<ClientWebSocket> ConnectWithSlotRetryAsync(Uri uri, CancellationToken ct)

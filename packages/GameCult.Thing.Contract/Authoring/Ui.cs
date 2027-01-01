@@ -388,12 +388,9 @@ namespace GameCult.Thing.Contract.Authoring
             string? id = null,
             ValBool? enabled = null,
             bool? readOnly = null,
-            uint? maxLength = null)
+            int? maxLength = null)
         {
-            if (maxLength > int.MaxValue)
-            {
-                throw new ArgumentOutOfRangeException(nameof(maxLength), maxLength, "MaxLength must fit in a signed 32-bit Count.");
-            }
+            var validatedMaxLength = maxLength is { } ml ? __CultgenDomain.ValidateCount(ml) : (int?)null;
             var builder = new NodeBuilder(_ctx.ResolveId(id), NodeKind.TextInput, _ctx)
             {
                 CommandPrimary = submit ?? throw new ArgumentNullException(nameof(submit)),
@@ -403,7 +400,7 @@ namespace GameCult.Thing.Contract.Authoring
                 InputKindVal = inputKind ?? InputKind.Text,
                 EnabledVal = enabled,
                 ReadOnlyVal = readOnly,
-                MaxLengthVal = maxLength is { } ml ? (int)ml : null,
+                MaxLengthVal = validatedMaxLength,
             };
             Children.Add(builder);
             return builder;
@@ -418,7 +415,7 @@ namespace GameCult.Thing.Contract.Authoring
             string? id = null,
             ValBool? enabled = null,
             bool? readOnly = null,
-            uint? maxLength = null) =>
+            int? maxLength = null) =>
             TextInput(
                 submit,
                 placeholder,
@@ -860,7 +857,15 @@ namespace GameCult.Thing.Contract.Authoring
         public NodeBuilder Placeholder(ValString placeholder) { TextContent = placeholder ?? throw new ArgumentNullException(nameof(placeholder)); return this; }
         public NodeBuilder Initial(ValString initial) { TextSecondary = initial ?? throw new ArgumentNullException(nameof(initial)); return this; }
         public NodeBuilder Multiline(bool multiline = true) { IsMultiline = multiline; return this; }
-        public NodeBuilder InputKind(GameCult.Thing.Contract.InputKind kind) { InputKindVal = kind ?? throw new ArgumentNullException(nameof(kind)); return this; }
+        public NodeBuilder InputKind(GameCult.Thing.Contract.InputKind kind)
+        {
+            if (Kind != NodeKind.TextInput)
+            {
+                throw new InvalidOperationException($"InputKind is only supported on TextInput nodes (found {Kind}).");
+            }
+            InputKindVal = kind ?? throw new ArgumentNullException(nameof(kind));
+            return this;
+        }
         public NodeBuilder Password()
         {
             if (Kind != NodeKind.TextInput)
@@ -894,17 +899,13 @@ namespace GameCult.Thing.Contract.Authoring
             ReadOnlyVal = readOnly;
             return this;
         }
-        public NodeBuilder MaxLength(uint maxLength)
+        public NodeBuilder MaxLength(int? maxLength)
         {
             if (Kind != NodeKind.TextInput)
             {
                 throw new InvalidOperationException($"MaxLength is only supported on TextInput nodes (found {Kind}).");
             }
-            if (maxLength > int.MaxValue)
-            {
-                throw new ArgumentOutOfRangeException(nameof(maxLength), maxLength, "MaxLength must fit in a signed 32-bit Count.");
-            }
-            MaxLengthVal = (int)maxLength;
+            MaxLengthVal = maxLength is { } ml ? __CultgenDomain.ValidateCount(ml) : (int?)null;
             return this;
         }
 

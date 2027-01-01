@@ -627,4 +627,38 @@ public sealed class Thing3ParityTests
         var sel = (SelectNode)root.Children[6];
         Assert.That(sel.Enabled, Is.Null);
     }
+
+    [Test]
+    public void H15aWireDecodeRejectsNegativeMaxLengthAndUnknownInputKind()
+    {
+        var registry = CultDocumentRegistry.ForTypes(AllDocumentTypes);
+        var validSurface = Authoring.Ui.Surface("p", "s", 1, "t", ui =>
+        {
+            ui.TextInput("go").Password().MaxLength(32);
+        });
+        var validBytes = validSurface.EncodePayload();
+
+        // Find unique InputKind.Password [0x92, 0x02, 0x90] and replace arm key 2 -> 3
+        var ikMatches = new List<int>();
+        for (var i = 0; i <= validBytes.Length - 3; i++)
+        {
+            if (validBytes[i] == 0x92 && validBytes[i + 1] == 0x02 && validBytes[i + 2] == 0x90)
+            {
+                ikMatches.Add(i);
+            }
+        }
+        Assert.That(ikMatches, Has.Count.EqualTo(1));
+        var badInputKind = (byte[])validBytes.Clone();
+        badInputKind[ikMatches[0] + 1] = 0x03;
+        Assert.Throws<MessagePackSerializationException>(() =>
+            CultDocumentMessagePackSerialization.DeserializeUntyped(typeof(SurfaceDocument), badInputKind, registry));
+
+        // Tail of SurfaceDocument with single-child Col->TextInput(MaxLength=32): [..., 0x20, 0x90, 0x90, 0xc0]
+        Assert.That(validBytes[^4..], Is.EqualTo(new byte[] { 0x20, 0x90, 0x90, 0xc0 }));
+        var badMaxLen = (byte[])validBytes.Clone();
+        badMaxLen[^4] = 0xff; // -1 fixint
+        var ex = Assert.Throws<MessagePackSerializationException>(() =>
+            CultDocumentMessagePackSerialization.DeserializeUntyped(typeof(SurfaceDocument), badMaxLen, registry));
+        Assert.That(ex!.InnerException, Is.TypeOf<ThingDomainException>());
+    }
 }

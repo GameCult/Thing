@@ -54,6 +54,7 @@ import {
   decodeWheelEvent,
   encodePointerEvent,
   encodeWheelEvent,
+  inputKindCodec,
   invocationKey,
   nonNullImmutableArray,
   nonNullList,
@@ -61,6 +62,7 @@ import {
   resultKey,
   surfaceDocumentDocument,
   surfaceKey,
+  textInputNodeCodec,
   thingContract,
   widgetManifestDocument,
   type AssetCatalog,
@@ -764,8 +766,12 @@ test("all twelve domain validators (including integer guards, FunctionKeyNumber,
   assert.throws(() => assertVersion(-1));
 
   assert.equal(assertCount(0), 0);
+  assert.equal(assertCount(2147483647), 2147483647);
   assert.throws(() => assertCount(-1));
   assert.throws(() => assertCount(1.5));
+  assert.throws(() => assertCount(2147483648));
+  assert.throws(() => assertCount(4294967295));
+  assert.throws(() => assertCount(Number.MAX_SAFE_INTEGER));
 
   assert.equal(assertSegment("main"), "main");
   assert.throws(() => assertSegment(""));
@@ -951,10 +957,63 @@ test("H15a form controls authoring and cross-language parity round-trip", () => 
     if (sel.kind === "Select") assert.deepEqual(sel.enabled, { kind: "Const", value: false });
   }
 
-  // Also exercise explicit inputKind: "Password" and negative maxLength validation
-  const explicitPw = ui.textInput({ submit: "pw.submit", inputKind: "Password" });
+  // Also exercise explicit inputKind: "Password", maxLength boundary/rejections, and symmetric password/inputKind guards
+  const explicitPw = ui.textInput({ submit: "pw.submit", inputKind: "Password", maxLength: 0 });
   assert.equal(explicitPw.kind, "TextInput");
-  if (explicitPw.kind === "TextInput") assert.deepEqual(explicitPw.inputKind, { kind: "Password" });
-  assert.throws(() => ui.textInput({ submit: "pw.submit", maxLength: -1 }));
+  if (explicitPw.kind === "TextInput") {
+    assert.deepEqual(explicitPw.inputKind, { kind: "Password" });
+    assert.equal(explicitPw.maxLength, 0);
+  }
+  const maxI32Pw = ui.textInput({ submit: "pw.submit", maxLength: 2147483647 });
+  if (maxI32Pw.kind === "TextInput") assert.equal(maxI32Pw.maxLength, 2147483647);
+
+  for (const badLen of [-1, 1.5, 2147483648, 4294967295, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => ui.textInput({ submit: "pw.submit", maxLength: badLen }), `maxLength=${badLen} must throw`);
+  }
   assert.throws(() => ui.textInput({ submit: "pw.submit", password: true, inputKind: "Number" }));
+  assert.throws(() => ui.textInput({ submit: "pw.submit", password: true, inputKind: "Text" }));
+  assert.throws(() => ui.textInput({ submit: "pw.submit", password: false, inputKind: "Password" }));
+
+  // Wire decode rejection for unknown InputKind(3) and negative maxLength = -1
+  assert.throws(() => inputKindCodec.decode([3, []]));
+  const minimalSurface = ui.surface({
+    providerId: "p",
+    label: "s",
+    version: 1,
+    title: "t",
+    root: ui.textInput({ submit: "go", password: true, maxLength: 32 }),
+  });
+  const validBytes = documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, minimalSurface));
+
+  const ikOffsets: number[] = [];
+  for (let i = 0; i <= validBytes.length - 3; i++) {
+    if (validBytes[i] === 0x92 && validBytes[i + 1] === 0x02 && validBytes[i + 2] === 0x90) {
+      ikOffsets.push(i);
+    }
+  }
+  assert.equal(ikOffsets.length, 1);
+  const badIkBytes = validBytes.slice();
+  badIkBytes[ikOffsets[0] + 1] = 0x03;
+  assert.throws(() => decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(badIkBytes)));
+
+  assert.deepEqual(Array.from(validBytes.slice(-4)), [0x20, 0x90, 0x90, 0xc0]);
+  const badMaxLenBytes = validBytes.slice();
+  badMaxLenBytes[badMaxLenBytes.length - 4] = 0xff;
+  assert.throws(() => decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(badMaxLenBytes)));
+
+  assert.equal(minimalSurface.root.kind, "TextInput");
+  if (minimalSurface.root.kind !== "TextInput") throw new Error("expected TextInput");
+  const rawTextInputSlots = [
+    minimalSurface.root.common,
+    false,
+    [2, []],
+    { kind: "Const", value: "" },
+    { kind: "Const", value: "" },
+    { kind: "Id", id: "go" },
+    null,
+    null,
+    null,
+    -1,
+  ];
+  assert.throws(() => textInputNodeCodec.decode(rawTextInputSlots as never));
 });
