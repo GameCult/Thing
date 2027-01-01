@@ -435,6 +435,10 @@ impl Commands {
         self.text_change_debounce_ms = ms;
     }
 
+    pub fn set_stream_timeout_ms(&mut self, ms: u32) {
+        self.stream_timeout_ms = ms;
+    }
+
     pub(super) fn timeout_for(&self, lane: Lane) -> u32 {
         match lane {
             Lane::PointerMove | Lane::Wheel | Lane::LiveValue => self.stream_timeout_ms,

@@ -3,13 +3,113 @@
 
 use std::collections::HashMap;
 
-use crate::layout::LaidNode;
+use crate::layout::{LaidNode, Rect};
 
 /// `offset` held within `[0, max_scroll]` on each axis; a NaN offset is 0, and an axis that
 /// cannot scroll holds 0.
 pub fn clamp(offset: (f32, f32), max_scroll: (f32, f32)) -> (f32, f32) {
     let axis = |v: f32, max: f32| if v.is_nan() || !(max > 0.0 && max.is_finite()) { 0.0 } else { v.clamp(0.0, max) };
     (axis(offset.0, max_scroll.0), axis(offset.1, max_scroll.1))
+}
+
+/// Geometry of a single scrollbar axis in logical px (with `max_scroll` in device px matching `ScrollOffsets`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarBar {
+    pub vertical: bool,
+    pub track_rect: Rect,
+    pub thumb_rect: Rect,
+    pub track_origin: f32,
+    pub track_span: f32,
+    pub thumb_origin: f32,
+    pub thumb_span: f32,
+    pub max_scroll: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollbarGeometry {
+    pub vertical: Option<ScrollbarBar>,
+    pub horizontal: Option<ScrollbarBar>,
+}
+
+/// A thumb along one axis: the track starts at `start` and is `track` long, the content reaches
+/// `max` past it, and the view is `offset` in. Returns the thumb's start and length.
+pub fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
+    let length = track * track / (track + max);
+    (start + (track - length) * offset / max, length)
+}
+
+/// Compute logical-px scrollbar track and thumb geometry for a scroll container from its
+/// logical padding box, device-px padding span, device-px `max_scroll`, device-px `offset`,
+/// logical scrollbar thickness, and device scale `k`.
+pub fn scrollbar_geometry(
+    padding_logical: Rect,
+    padding_dev_span: (f32, f32),
+    max_scroll: (f32, f32),
+    offset_dev: (f32, f32),
+    thickness_logical: f32,
+    k: f32,
+) -> ScrollbarGeometry {
+    if !(padding_logical.w > 0.0
+        && padding_logical.h > 0.0
+        && padding_dev_span.0 > 0.0
+        && padding_dev_span.1 > 0.0
+        && thickness_logical > 0.0
+        && thickness_logical.is_finite()
+        && k > 0.0
+        && k.is_finite())
+    {
+        return ScrollbarGeometry::default();
+    }
+    let vertical = (max_scroll.1 > 0.0 && max_scroll.1.is_finite()).then(|| {
+        let (y_rel_dev, h_dev) = thumb_span(0.0, padding_dev_span.1, max_scroll.1, offset_dev.1);
+        let thumb_y = padding_logical.y + y_rel_dev / k;
+        let thumb_h = h_dev / k;
+        let track_x = padding_logical.x + padding_logical.w - thickness_logical;
+        ScrollbarBar {
+            vertical: true,
+            track_rect: Rect { x: track_x, y: padding_logical.y, w: thickness_logical, h: padding_logical.h },
+            thumb_rect: Rect { x: track_x, y: thumb_y, w: thickness_logical, h: thumb_h },
+            track_origin: padding_logical.y,
+            track_span: padding_logical.h,
+            thumb_origin: thumb_y,
+            thumb_span: thumb_h,
+            max_scroll: max_scroll.1,
+        }
+    });
+    let horizontal = (max_scroll.0 > 0.0 && max_scroll.0.is_finite()).then(|| {
+        let (x_rel_dev, w_dev) = thumb_span(0.0, padding_dev_span.0, max_scroll.0, offset_dev.0);
+        let thumb_x = padding_logical.x + x_rel_dev / k;
+        let thumb_w = w_dev / k;
+        let track_y = padding_logical.y + padding_logical.h - thickness_logical;
+        ScrollbarBar {
+            vertical: false,
+            track_rect: Rect { x: padding_logical.x, y: track_y, w: padding_logical.w, h: thickness_logical },
+            thumb_rect: Rect { x: thumb_x, y: track_y, w: thumb_w, h: thickness_logical },
+            track_origin: padding_logical.x,
+            track_span: padding_logical.w,
+            thumb_origin: thumb_x,
+            thumb_span: thumb_w,
+            max_scroll: max_scroll.0,
+        }
+    });
+    ScrollbarGeometry { vertical, horizontal }
+}
+
+/// Map a pointer coordinate along a scrollbar axis back to a clamped device-px scroll offset.
+pub fn scrollbar_drag_offset(
+    pointer_axis: f32,
+    grab_offset: f32,
+    track_origin: f32,
+    track_span: f32,
+    thumb_span: f32,
+    max_scroll: f32,
+) -> f32 {
+    let travel = track_span - thumb_span;
+    if !(travel > 0.0 && travel.is_finite() && pointer_axis.is_finite() && max_scroll > 0.0 && max_scroll.is_finite()) {
+        return 0.0;
+    }
+    let frac = (((pointer_axis - grab_offset) - track_origin) / travel).clamp(0.0, 1.0);
+    frac * max_scroll
 }
 
 /// Where each scroll node is scrolled to, in device px (Pixels) or cells (Cells), as written.

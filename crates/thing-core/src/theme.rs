@@ -20,6 +20,7 @@ pub struct TextStyle {
     pub features: Vec<FontFeature>,
     pub palette: Option<u32>,
     pub shadow: Option<DropShadow>,
+    pub underline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +82,7 @@ impl Theme {
             features: Vec::new(),
             palette: None,
             shadow: None,
+            underline: false,
         };
         let text = [
             ("title", style(0xffffffff, 24.0)),

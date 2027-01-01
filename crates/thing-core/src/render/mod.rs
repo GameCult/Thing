@@ -20,7 +20,7 @@ pub use ir::{
     IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin, StrokeStyle,
     TextRunRef, balanced, validate,
 };
-pub use scroll::{ScrollOffsets, clamp};
+pub use scroll::{ScrollbarBar, ScrollbarGeometry, ScrollOffsets, clamp, scrollbar_drag_offset, scrollbar_geometry};
 pub use stroke::expand_stroke;
 
 use crate::bind::{Bound, BoundTree, Field, ResolvedColor, ResolvedVal, common};
@@ -83,6 +83,7 @@ pub struct Session<'a> {
     pub dragging: Option<&'a str>,
     pub pressed: Option<&'a str>,
     pub tooltip: Option<TooltipView<'a>>,
+    pub tooltip_laid: Option<&'a LaidTree>,
     pub drag_ghost: Option<DragGhostView<'a>>,
 }
 
@@ -96,6 +97,7 @@ impl Session<'static> {
         dragging: None,
         pressed: None,
         tooltip: None,
+        tooltip_laid: None,
         drag_ghost: None,
     };
 }
@@ -111,6 +113,7 @@ impl<'a> Session<'a> {
             dragging: None,
             pressed: None,
             tooltip: None,
+            tooltip_laid: None,
             drag_ghost: None,
         }
     }
@@ -142,6 +145,11 @@ impl<'a> Session<'a> {
 
     pub fn with_tooltip(mut self, tooltip: Option<TooltipView<'a>>) -> Self {
         self.tooltip = tooltip;
+        self
+    }
+
+    pub fn with_tooltip_laid(mut self, tooltip_laid: Option<&'a LaidTree>) -> Self {
+        self.tooltip_laid = tooltip_laid;
         self
     }
 
@@ -212,7 +220,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         laid,
         input,
         nodes: &nodes,
-        style_map,
+        style_map: &style_map,
         ids,
         k,
         node_shift: vec![(0.0, 0.0); count],
@@ -408,7 +416,7 @@ struct Painter<'a, 'p> {
     laid: &'p LaidTree,
     input: &'a RenderInput<'a>,
     nodes: &'p HashMap<&'a String, &'a Node>,
-    style_map: HashMap<&'a str, &'a thing_contract::StyleClass>,
+    style_map: &'p HashMap<&'a str, &'a thing_contract::StyleClass>,
     ids: HashMap<&'p String, usize>,
     k: f32,
     /// Per laid node (indexed by `laid_idx`): the node's own translated shift
@@ -466,13 +474,6 @@ fn lower_stroke_join(join: thing_contract::StrokeJoin) -> StrokeJoin {
 enum PreparedFill {
     Solid(Rgba),
     Gradient(GradientKind, Vec<GradientStop>),
-}
-
-/// A thumb along one axis: the track starts at `start` and is `track` long, the content reaches
-/// `max` past it, and the view is `offset` in. Returns the thumb's start and length.
-fn thumb_span(start: f32, track: f32, max: f32, offset: f32) -> (f32, f32) {
-    let length = track * track / (track + max);
-    (start + (track - length) * offset / max, length)
 }
 
 fn is_reactive_f64(v: &ValFiniteF64) -> bool {
@@ -1898,14 +1899,20 @@ impl<'a, 'p> Painter<'a, 'p> {
                 );
             }
             TooltipView::Node { node: tip_node, .. } => {
-                let frame = crate::layout::LayoutFrame { viewport: self.input.viewport, scale: self.input.scale };
-                let tip_laid = match crate::layout::layout_tooltip(self.tree, tip_node, &frame, text) {
-                    Ok(laid) => laid,
-                    Err(crate::layout::LayoutError::OutOfRange(diag)) => {
-                        self.out.diagnostics.push(diag);
-                        return;
-                    }
-                    Err(crate::layout::LayoutError::Frame(_)) => return,
+                let owned_laid;
+                let tip_laid = if let Some(cached) = self.input.session.tooltip_laid {
+                    cached
+                } else {
+                    let frame = crate::layout::LayoutFrame { viewport: self.input.viewport, scale: self.input.scale };
+                    owned_laid = match crate::layout::layout_tooltip(self.tree, tip_node, &frame, text) {
+                        Ok(laid) => laid,
+                        Err(crate::layout::LayoutError::OutOfRange(diag)) => {
+                            self.out.diagnostics.push(diag);
+                            return;
+                        }
+                        Err(crate::layout::LayoutError::Frame(_)) => return,
+                    };
+                    &owned_laid
                 };
                 self.out.diagnostics.extend(tip_laid.diagnostics.iter().cloned());
                 let Some(first) = tip_laid.nodes.first() else {
@@ -1938,10 +1945,10 @@ impl<'a, 'p> Painter<'a, 'p> {
                 let ir = std::mem::take(&mut self.out.ir);
                 let mut sub = Painter {
                     tree: self.tree,
-                    laid: &tip_laid,
+                    laid: tip_laid,
                     input: self.input,
                     nodes: self.nodes,
-                    style_map: self.style_map.clone(),
+                    style_map: self.style_map,
                     ids,
                     k: self.k,
                     node_shift: vec![(0.0, 0.0); count],
@@ -1981,32 +1988,38 @@ impl<'a, 'p> Painter<'a, 'p> {
             let node = &laid.nodes[i];
             if let (Some(padding), Some(max)) = (node.clip, node.max_scroll) {
                 let offset = self.input.scroll.of(node);
-                let thickness = self.input.theme.scrollbar.max(0.0) * self.k;
                 let shift = self.node_shift[i];
+                let padding_logical = self.logical(padding, shift);
+                let geom = scrollbar_geometry(
+                    padding_logical,
+                    (padding.w, padding.h),
+                    max,
+                    offset,
+                    self.input.theme.scrollbar.max(0.0),
+                    self.k,
+                );
                 let thumb = self.named(&node.id, "thing.scrollbar.thumb");
-                if max.1 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
-                    let (y, h) = thumb_span(padding.y, padding.h, max.1, offset.1);
-                    let rect = self.logical(Rect { x: padding.x + padding.w - thickness, y, w: thickness, h }, shift);
-                    if rect.w > 0.0 && rect.h > 0.0 {
-                        self.out.ir.push_op(RenderOp::FillRect {
-                            rect,
-                            radii: CornerRadii::ZERO,
-                            fill: FillPaint::Solid(thumb),
-                            shadow: None,
-                        });
-                    }
+                if let Some(bar) = geom.vertical
+                    && bar.thumb_rect.w > 0.0
+                    && bar.thumb_rect.h > 0.0
+                {
+                    self.out.ir.push_op(RenderOp::FillRect {
+                        rect: bar.thumb_rect,
+                        radii: CornerRadii::ZERO,
+                        fill: FillPaint::Solid(thumb),
+                        shadow: None,
+                    });
                 }
-                if max.0 > 0.0 && padding.w > 0.0 && padding.h > 0.0 {
-                    let (x, w) = thumb_span(padding.x, padding.w, max.0, offset.0);
-                    let rect = self.logical(Rect { x, y: padding.y + padding.h - thickness, w, h: thickness }, shift);
-                    if rect.w > 0.0 && rect.h > 0.0 {
-                        self.out.ir.push_op(RenderOp::FillRect {
-                            rect,
-                            radii: CornerRadii::ZERO,
-                            fill: FillPaint::Solid(thumb),
-                            shadow: None,
-                        });
-                    }
+                if let Some(bar) = geom.horizontal
+                    && bar.thumb_rect.w > 0.0
+                    && bar.thumb_rect.h > 0.0
+                {
+                    self.out.ir.push_op(RenderOp::FillRect {
+                        rect: bar.thumb_rect,
+                        radii: CornerRadii::ZERO,
+                        fill: FillPaint::Solid(thumb),
+                        shadow: None,
+                    });
                 }
             }
         }

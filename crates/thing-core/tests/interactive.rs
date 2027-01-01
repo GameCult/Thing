@@ -1299,7 +1299,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         host.core.host_hints(Some((10.0, 50.0))),
         HostHints {
             wants_pointer: true,
-            wants_wheel: false,
+            wants_wheel: true,
             wants_pointer_handler: false,
             wants_keyboard: false,
             cursor_shape: CursorShape::Default,
@@ -1307,7 +1307,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             dragging: false,
             drag_over_surface: false,
         },
-        "plain Overflow::Scroll must have wants_wheel == false"
+        "scrollable Overflow::Scroll must have wants_wheel == true"
     );
     assert_eq!(
         host.core.host_hints(Some((10.0, 70.0))),
@@ -1425,7 +1425,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         "modal floor blocks background wants_wheel/wants_pointer_handler"
     );
 
-    // Non-empty document.shortcuts sets wants_keyboard = true even with no modal/focus/session!
+    // Non-empty document.shortcuts must NOT set wants_keyboard = true when unfocused (prevents locking WASD game input).
     set_flag(&mut host.state, "modal", false);
     let d_with_shortcuts = doc(
         2,
@@ -1446,13 +1446,13 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
             wants_pointer: false,
             wants_wheel: false,
             wants_pointer_handler: false,
-            wants_keyboard: true,
+            wants_keyboard: false,
             cursor_shape: CursorShape::Default,
             over_surface: false,
             dragging: false,
             drag_over_surface: false,
         },
-        "document.shortcuts sets wants_keyboard = true"
+        "document.shortcuts alone must leave wants_keyboard = false when unfocused"
     );
 }
 
@@ -2371,5 +2371,136 @@ fn non_finite_pointer_over_open_modal_never_claims_surface_or_dismisses_scrim() 
     ]);
     assert_eq!(dismissed.outbound.len(), 1);
     assert_eq!(dismissed.outbound[0].command, "dismiss");
+}
+
+#[test]
+fn host_hints_wants_keyboard_shortcuts_unfocused_vs_active_and_wants_wheel_scroll() {
+    let modal_visible = flag_bind("modal_open");
+    let ti = Node::TextInput(TextInputNode {
+        common: common("ti"),
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text("abc"),
+        multiline: false,
+        submit: command("submit"),
+        on_change: None,
+    });
+    let btn = Node::Button(ButtonNode {
+        common: common("btn"),
+        content: vec![Node::Text(TextNode {
+            common: common("btn_lbl"),
+            content: lit_text("Open"),
+            style_token: "thing.text".into(),
+            wrap: false,
+            max_lines: None,
+            selectable: false,
+            axes: vec![],
+            features: vec![],
+            palette: None,
+            ellipsis: None,
+        })],
+        on_activate: command("inv_open"),
+        enabled: ValBool::Const(ValBoolConst { value: true }),
+        active: None,
+        tooltip_node: None,
+        arg: None,
+    });
+    let sel = select_node("sel", "pick");
+    let scrollable = sized_box(
+        "scroll_box",
+        120.0,
+        60.0,
+        Some("thing.surface"),
+        Overflow::Scroll,
+        None,
+        None,
+        vec![sized_box("scroll_tall", 100.0, 200.0, Some("thing.accent"), Overflow::Visible, None, None, vec![])],
+    );
+    let non_scrollable = sized_box(
+        "fit_box",
+        120.0,
+        60.0,
+        Some("thing.surface"),
+        Overflow::Scroll,
+        None,
+        None,
+        vec![sized_box("fit_small", 60.0, 20.0, Some("thing.accent"), Overflow::Visible, None, None, vec![])],
+    );
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon { visible: modal_visible, ..common("modal") },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![abs_box("dialog", 40.0, 40.0, 100.0, 60.0, Some("thing.surface"), HitMode::Auto, None, vec![])],
+    });
+    let root = root_col(vec![ti, btn, sel, scrollable, non_scrollable, modal]);
+    let d = doc(
+        1,
+        root,
+        vec![cmd_decl("submit", Some("ti")), cmd_decl("inv_open", None), cmd_decl("pick", Some("sel")), cmd_decl("dismiss", None)],
+        vec![
+            ShortcutDecl {
+                key: ShortcutKey::Char(ShortcutKeyChar { ch: CharKey::try_new("i").unwrap() }),
+                modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+                command: "inv_open".into(),
+                allow_repeat: false,
+            },
+            ShortcutDecl {
+                key: ShortcutKey::Escape,
+                modifiers: KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+                command: "dismiss".into(),
+                allow_repeat: false,
+            },
+        ],
+    );
+    let mut host = Host::new(&d, MODES[0]);
+    set_flag(&mut host.state, "modal_open", false);
+    host.state.put_value(
+        Address { provider: PROVIDER.into(), schema: "gamecult.thing3.test.record.v1".into(), key: "row".into() },
+        StateValue::Record(vec![("Choice".into(), StateValue::Text("a".into()))]),
+    );
+    let first = host.frame(vec![]);
+
+    // 1. Unfocused surface with shortcuts: wants_keyboard MUST be false (never locks WASD!).
+    assert!(!host.core.host_hints(None).wants_keyboard);
+    assert!(!host.core.host_hints(Some((380.0, 380.0))).wants_keyboard);
+
+    // 2. Scrollable Overflow::Scroll -> wants_wheel == true; non-scrollable -> wants_wheel == false.
+    let _ = first;
+    // Scrollable box is at y = 24 (ti) + 20 (btn) + 24 (sel) = 68..128; fit_box is at y = 128..188.
+    assert!(host.core.host_hints(Some((20.0, 80.0))).wants_wheel, "scrollable Overflow::Scroll must set wants_wheel");
+    assert!(!host.core.host_hints(Some((20.0, 150.0))).wants_wheel, "non-scrollable Overflow::Scroll must NOT set wants_wheel");
+
+    // 3. Focusing TextInput by pointer sets wants_keyboard == true.
+    host.frame(vec![
+        InputEvent::PointerDown { at: (20.0, 10.0), button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: (20.0, 10.0), button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert!(host.core.host_hints(None).wants_keyboard);
+
+    // Clicking empty background blurs TextInput -> wants_keyboard == false again.
+    host.frame(vec![
+        InputEvent::PointerDown { at: (380.0, 380.0), button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: (380.0, 380.0), button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert!(!host.core.host_hints(None).wants_keyboard);
+
+    // 4. Opening Select SessionOverlay sets wants_keyboard == true, and hovering dropdown sets wants_wheel == true.
+    host.frame(vec![
+        InputEvent::PointerDown { at: (20.0, 56.0), button: PointerButton::Primary, modifiers: mods() },
+        InputEvent::PointerUp { at: (20.0, 56.0), button: PointerButton::Primary, modifiers: mods() },
+    ]);
+    assert!(host.core.host_hints(None).wants_keyboard);
+    assert!(host.core.host_hints(Some((20.0, 74.0))).wants_wheel, "open SessionOverlay dropdown must set wants_wheel");
+    assert!(!host.core.host_hints(Some((380.0, 380.0))).wants_wheel, "outside open SessionOverlay dropdown must NOT set wants_wheel");
+
+    // Escape closes SessionOverlay -> back to wants_keyboard == false.
+    host.frame(vec![InputEvent::Key { key: Key::Escape, modifiers: mods(), repeat: false }]);
+    assert!(!host.core.host_hints(None).wants_keyboard);
+
+    // 5. Opening modal sets wants_keyboard == true.
+    set_flag(&mut host.state, "modal_open", true);
+    host.frame(vec![]);
+    assert!(host.core.host_hints(None).wants_keyboard);
 }
 

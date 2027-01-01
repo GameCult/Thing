@@ -116,15 +116,15 @@ fn variation_axes_change_advances() {
     theme.text.get_mut("body").unwrap().font = Some(light);
     theme.text.insert(
         "heavy".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(heavy), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
     );
     theme.text.insert(
         "condensed".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(condensed), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
     );
     theme.text.insert(
         "slanted".to_string(),
-        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: rgba_u8(255, 255, 255, 255 ), font: Some(slanted), size: 16.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
     );
     m.set_theme(&theme);
 
@@ -343,8 +343,8 @@ fn measure_agrees_with_text_and_controls() {
     assert!((min_capped.0 - word_w.0).abs() < 1e-3);
 
     let mut bad_theme = Theme::std();
-    bad_theme.text.insert("zero".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
-    bad_theme.text.insert("nan".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None });
+    bad_theme.text.insert("zero".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: 0.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false });
+    bad_theme.text.insert("nan".into(), TextStyle { color: rgba_u8(0, 0, 0, 255 ), font: None, size: f32::NAN, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false });
     m.set_theme(&bad_theme);
     let laid_zero = m.text(&TextRequest { node: &node, text: "A", style_token: "zero", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 100.0);
     let laid_nan = m.text(&TextRequest { node: &node, text: "A", style_token: "nan", wrap: false, max_lines: None, ellipsis: false, geometry: false, axes: &[], features: &[] }, 100.0);
@@ -553,7 +553,7 @@ fn core_frame_and_set_theme_round_trip() {
     let custom_color = rgba_u8(0x11, 0x22, 0x33, 0xff );
     theme.text.insert(
         "body".to_string(),
-        TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None },
+        TextStyle { color: custom_color, font: Some(f1), size: 22.0, axes: Vec::new(), features: Vec::new(), palette: None, shadow: None, underline: false },
     );
     core.set_theme(theme);
 
@@ -2053,6 +2053,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             features: vec![],
             palette: None,
             shadow: None,
+            underline: false,
         },
     );
     theme.text.insert(
@@ -2065,6 +2066,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             features: vec![],
             palette: None,
             shadow: None,
+            underline: false,
         },
     );
     theme.text.insert(
@@ -2077,6 +2079,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             features: vec![],
             palette: None,
             shadow: None,
+            underline: false,
         },
     );
     m.set_theme(&theme);
@@ -2111,6 +2114,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             features: vec![],
             palette: None,
             shadow: None,
+            underline: false,
         },
     );
     bad_theme.text.insert(
@@ -2123,6 +2127,7 @@ fn merge_axes_preserves_base_and_set_theme_records_validation_errors_with_fallba
             features: vec![FontFeature { tag: FontTag::LIGA, value: 1, start: 5, end: 2 }],
             palette: None,
             shadow: None,
+            underline: false,
         },
     );
     m.set_theme(&bad_theme);

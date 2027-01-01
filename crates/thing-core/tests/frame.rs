@@ -804,19 +804,19 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         core.host_hints(Some((sel_text_origin.0 + 4.0, sel_text_origin.1 + 4.0))),
         HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
-    // Scrollable transparent box wants pointer.
+    // Scrollable transparent box wants pointer and wheel.
     assert_eq!(
         core.host_hints(Some(scroller_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
-    // Non-overflowing scroll box (max_scroll == (0, 0)) passes through; horizontal-only overflow wants pointer.
+    // Non-overflowing scroll box (max_scroll == (0, 0)) passes through; horizontal-only overflow wants pointer and wheel.
     assert_eq!(
         core.host_hints(Some(scroller_fit_pt)),
         HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some(scroller_x_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Embed leaf wants pointer.
     assert_eq!(
@@ -984,12 +984,12 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         .expect("highlighted session row");
     assert_eq!(
         core.host_hints(Some((row0.x + 4.0, row0.y + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
-    // Hovering on the session list's 1px top border (inside session, not on a row) gives Default cursor.
+    // Hovering on the session list's 1px top border (inside session, not on a row) gives Default cursor and wants_wheel=true.
     assert_eq!(
         core.host_hints(Some((row0.x + 4.0, row0.y - 0.5))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
     );
     assert_eq!(
         core.host_hints(Some((300.0, 300.0))),
@@ -1636,14 +1636,14 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
     assert!(row_pt.0 >= row0.x && row_pt.0 < row0.x + row0.w);
     assert_eq!(
         core.host_hints(Some(row_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: true, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
 
     core.clear_focus();
-    // Immediately before next frame(): ghost overlay is ignored, wants_keyboard is false, and host_hints sees under-btn.
+    // Immediately before next frame(): ghost overlay is ignored, wants_keyboard is false, and host_hints sees under-btn inside under-scroll.
     assert_eq!(
         core.host_hints(Some(row_pt)),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: true, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Pointer, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Clicking row_pt on the next frame activates "under" (not "pick"), and wheel scrolls "under-scroll" (not ghost overlay).
     let after_blur = run(
@@ -2272,4 +2272,207 @@ fn has_active_press_tracks_pointer_press_and_release() {
     assert!(!core.has_active_press());
     assert_eq!(released.outbound.len(), 1);
     assert_eq!(released.outbound[0].command, "go");
+}
+
+#[test]
+fn draggable_scrollbars_vertical_horizontal_track_click_cancel_blur_reconcile_escape() {
+    let flag_addr = Address {
+        provider: PROVIDER.into(),
+        schema: "gamecult.thing3.test.flag.v1".into(),
+        key: "sb_modal".into(),
+    };
+    let modal_visible = ValBool::Bind(Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.flag.v1".into(),
+            key: "sb_modal".into(),
+        }),
+        member: path(&["Open"]),
+        format: None,
+        transform: None,
+    });
+    let scroller = sized_box(
+        "pane",
+        100.0,
+        100.0,
+        plain_paint(),
+        Overflow::Scroll,
+        vec![sized_box("content", 300.0, 300.0, plain_paint(), Overflow::Visible, vec![])],
+    );
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon { visible: modal_visible, ..common("modal") },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("dismiss"),
+        children: vec![sized_box("dlg", 40.0, 40.0, plain_paint(), Overflow::Visible, vec![])],
+    });
+    let doc = SurfaceDocument {
+        provider_id: PROVIDER.into(),
+        label: seg("scrollbars"),
+        version: ver(1),
+        title: "Scrollbars".into(),
+        root: boxed("root", vec![scroller, modal]),
+        commands: vec![CommandDecl {
+            id: "dismiss".into(),
+            payload_schema: "gamecult.thing3.test.dismiss.v1".into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        shortcuts: vec![],
+        styles: None,
+    };
+
+    let mut state = MemState::new();
+    state.put(&doc.provider_id, &doc);
+    state.put_value(flag_addr.clone(), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    let mut core = fresh();
+    show(&mut core, &doc);
+
+    let thumb_color = Theme::std().color("thing.scrollbar.thumb").unwrap();
+    let thumbs_of = |out: &FrameOutput| -> Vec<Rect> {
+        out.ir
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == thumb_color => Some(*rect),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let f0 = run(&mut core, &mut state, input((200.0, 200.0), 1.0));
+    let t0 = thumbs_of(&f0);
+    assert_eq!(t0.len(), 2, "expected vertical + horizontal scrollbar thumbs");
+    let v_thumb = t0[0];
+    let h_thumb = t0[1];
+    let v_start_y = v_thumb.y;
+    let h_start_x = h_thumb.x;
+
+    // 1. Grab vertical thumb near its top (v_start_y + 5) and drag down by 30px -> thumb_y moves cleanly by 30px.
+    let f1 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(1),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (v_thumb.x + 2.0, v_start_y + 5.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.has_active_press());
+    // Pressing thumb directly must not jump!
+    assert!((thumbs_of(&f1)[0].y - v_start_y).abs() < 1e-3);
+
+    let f2 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(2),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerMove { at: (v_thumb.x + 2.0, v_start_y + 35.0), buttons: 1, modifiers: Modifiers::default() },
+                InputEvent::PointerUp { at: (v_thumb.x + 2.0, v_start_y + 35.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(!core.has_active_press());
+    let v_after = thumbs_of(&f2)[0];
+    assert!((v_after.y - (v_start_y + 30.0)).abs() < 1e-3, "expected v_thumb.y == {}, got {}", v_start_y + 30.0, v_after.y);
+
+    // 2. Grab horizontal thumb and drag right by 20px, then cancel with Escape -> stays active until Escape, then cleared.
+    let f3 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(3),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (h_start_x + 5.0, h_thumb.y + 2.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::PointerMove { at: (h_start_x + 25.0, h_thumb.y + 2.0), buttons: 1, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.has_active_press());
+    let h_after = thumbs_of(&f3)[1];
+    assert!((h_after.x - (h_start_x + 20.0)).abs() < 1e-3, "expected h_thumb.x == {}, got {}", h_start_x + 20.0, h_after.x);
+
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(4),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![InputEvent::Key { key: Key::Escape, modifiers: Modifiers::default(), repeat: false }],
+        },
+    );
+    assert!(!core.has_active_press(), "Escape must cancel Press::Scrollbar");
+
+    // 3. Clicking on vertical track outside thumb centers thumb at click y.
+    let f4 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(5),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (v_thumb.x + 2.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    assert!(core.has_active_press());
+    assert!(thumbs_of(&f4)[0].y < v_after.y, "track click above thumb must jump thumb upward");
+
+    // 4. PointerCancel clears Press::Scrollbar; Focus(false) clears Press::Scrollbar.
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(6),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![InputEvent::PointerCancel],
+        },
+    );
+    assert!(!core.has_active_press());
+
+    run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(7),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::PointerDown { at: (v_thumb.x + 2.0, 80.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+                InputEvent::Focus(false),
+            ],
+        },
+    );
+    assert!(!core.has_active_press());
+
+    // 5. Reconcile cancels Press::Scrollbar when a modal opens over the scroller.
+    let f5 = run(
+        &mut core,
+        &mut state,
+        FrameInput {
+            now: Timestamp(8),
+            viewport: (200.0, 200.0),
+            scale: 1.0,
+            events: vec![
+                InputEvent::Focus(true),
+                InputEvent::PointerDown { at: (v_thumb.x + 2.0, thumbs_of(&f4)[0].y + 2.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            ],
+        },
+    );
+    let _ = f5;
+    assert!(core.has_active_press());
+    state.put_value(flag_addr, StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
+    run(&mut core, &mut state, input((200.0, 200.0), 1.0));
+    assert!(!core.has_active_press(), "modal opening must cancel Press::Scrollbar in reconcile");
 }

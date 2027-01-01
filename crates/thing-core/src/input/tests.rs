@@ -200,7 +200,7 @@ impl Rig {
 
     fn send(&mut self, event: InputEvent) -> Vec<Diagnostic> {
         let theme = Theme::std();
-        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, scale: self.scale, line: theme.text["body"].size };
+        let seen = Seen { rendered: &self.rendered, laid: &self.laid, tree: &self.tree, scale: self.scale, line: theme.text["body"].size, scrollbar: theme.scrollbar };
         let mut text_measure = Boxes;
         let mut clipboard = None;
         let mut owners = Owners {

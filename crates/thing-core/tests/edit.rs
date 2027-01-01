@@ -390,8 +390,8 @@ fn repeat_chords_focus_visible_and_key_scroll_fallthrough() {
     let placed = placement(MemState::new(), &doc, MODES[0]);
     let rect = rect_of(&placed, "field");
     let mut host = Host::new(MemState::new(), &doc, MODES[0]);
-    // Click near right edge of TextInput -> caret lands at end, focus ring hidden (visible = false)
-    let clicked = host.frame(vec![down((rect.x + rect.w - 4.0, rect.y + 2.0))]);
+    // Click near right edge of TextInput (clear of pane's 6px vertical scrollbar) -> caret lands at end, focus ring hidden (visible = false)
+    let clicked = host.frame(vec![down((rect.x + rect.w - 10.0, rect.y + 2.0))]);
     assert!(focus_rings(&clicked).is_empty());
 
     // Edit/nav key turns focus.visible = true; held Backspace/Left/multiline Enter repeat

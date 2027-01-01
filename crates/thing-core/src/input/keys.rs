@@ -201,7 +201,7 @@ pub(super) fn key(
                 }
                 return Vec::new();
             }
-            Some(Press::PendingDrag { .. }) => {
+            Some(Press::PendingDrag { .. }) | Some(Press::Scrollbar { .. }) => {
                 if !repeat {
                     *press = None;
                 }

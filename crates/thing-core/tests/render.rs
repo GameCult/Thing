@@ -2059,6 +2059,7 @@ fn text_style_axes_palette_and_shadow_forward_into_render_ir() {
             features,
             palette: Some(2),
             shadow: Some(shadow),
+            underline: false,
         },
     );
     let node = Node::Text(TextNode {
@@ -2998,4 +2999,140 @@ fn path_cache_key_is_scoped_per_surface_and_stable_across_renders() {
     assert_ne!(ka1, 42, "cache_key must be scoped rather than raw caller integer");
     assert_ne!(ka1, kb, "different providers with same label & cache_key must not collide");
     assert_ne!(ka1, ka_other, "different labels on same provider with same cache_key must not collide");
+}
+
+#[test]
+fn text_style_underline_emits_one_px_fill_rect_per_line() {
+    let text_color = rgba_u8(0xaa, 0xbb, 0xcc, 0xff);
+    let mut theme = Theme::std();
+    theme.text.insert(
+        "link".into(),
+        TextStyle {
+            color: text_color,
+            font: Some(FontId(0)),
+            size: 16.0,
+            axes: Vec::new(),
+            features: Vec::new(),
+            palette: None,
+            shadow: None,
+            underline: true,
+        },
+    );
+    let root = Node::Text(TextNode {
+        common: common("t"),
+        content: lit_text("Line one\nLine two"),
+        style_token: "link".into(),
+        wrap: true,
+        max_lines: None,
+        selectable: false,
+        axes: vec![],
+        features: vec![],
+        palette: None,
+        ellipsis: None,
+    });
+    let tree = bind(&mut MemState::new(), &surface_of(root)).expect("resolves");
+    let f = pixels(1.0);
+    let scroll = ScrollOffsets::default();
+    let laid = layout(&tree, &f, &mut *measure(&f)).unwrap();
+    let rendered = render(&tree, &laid, &input(&f, &scroll, &theme), &mut *measure(&f));
+
+    let underlines: Vec<_> = rendered
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == text_color => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(underlines.len(), 2, "expected one 1px underline FillRect per line");
+    for ul in &underlines {
+        assert_eq!(ul.h, 1.0);
+        assert!(ul.w > 0.0);
+    }
+    assert!(underlines[1].y > underlines[0].y);
+
+    // Default Theme::std() has underline: false -> zero underline FillRects.
+    let plain_rendered = render(&tree, &laid, &input(&f, &scroll, &Theme::std()), &mut *measure(&f));
+    let plain_fills = plain_rendered.ir.ops.iter().filter(|op| matches!(op, RenderOp::FillRect { .. })).count();
+    assert_eq!(plain_fills, 0);
+}
+
+#[test]
+fn control_chrome_rounded_pills_select_chevron_and_ellipsis() {
+    struct CaptureMeasure {
+        inner: FixedMeasure,
+        requests: Vec<(String, bool)>,
+    }
+    impl Measure for CaptureMeasure {
+        fn set_theme(&mut self, theme: &Theme) {
+            self.inner.set_theme(theme);
+        }
+        fn measure(&mut self, leaf: &thing_core::layout::Leaf, c: thing_core::layout::Constraint) -> (f32, f32) {
+            self.inner.measure(leaf, c)
+        }
+        fn text(&mut self, req: &thing_core::layout::TextRequest, width: f32) -> thing_core::layout::TextLayout {
+            self.requests.push((req.node.to_string(), req.ellipsis));
+            self.inner.text(req, width)
+        }
+    }
+
+    let mut state = MemState::new();
+    state.put_state(PROVIDER, "row", &Swarm { id: "row".into(), name: "a".into(), load: 0.0 });
+    let sel_value = Bind {
+        source: StateSource::Record(StateRef {
+            provider: Some(PROVIDER.into()),
+            schema: "gamecult.thing3.test.swarm.v1".into(),
+            key: "row".into(),
+        }),
+        member: path(&["Name"]),
+        format: None,
+        transform: None,
+    };
+    let root = flat(
+        "root",
+        plain(),
+        vec![
+            Node::Toggle(ToggleNode {
+                common: common("tog"),
+                checked: lit_bool(true),
+                on_change: command("dismiss"),
+            }),
+            Node::Slider(SliderNode {
+                common: common("sld"),
+                min: fin(0.0),
+                max: fin(10.0),
+                step: non_neg(1.0),
+                value: val_f64(5.0),
+                commit: command("dismiss"),
+                on_scrub: None,
+            }),
+            Node::Select(SelectNode {
+                common: common("sel"),
+                options: OptionList::Literal(LiteralOptions {
+                    options: vec![SelectOption { value: "a".into(), label: "Very long option label".into() }],
+                }),
+                value: sel_value,
+                on_change: command("dismiss"),
+            }),
+        ],
+    );
+    let tree = bind(&mut state, &surface_of(root)).expect("resolves");
+    let f = pixels(1.0);
+    let scroll = ScrollOffsets::default();
+    let mut cap = CaptureMeasure { inner: FixedMeasure::pixels(), requests: Vec::new() };
+    let laid = layout(&tree, &f, &mut cap).unwrap();
+    cap.requests.clear();
+    let rendered = render(&tree, &laid, &input(&f, &scroll, &Theme::std()), &mut cap);
+
+    // Toggle border + thumb & Slider track + thumb all have non-zero pill radii (h * 0.5).min(w * 0.5).
+    for op in &rendered.ir.ops {
+        if let RenderOp::FillRect { rect, radii, .. } = op {
+            let expected = (rect.h * 0.5).min(rect.w * 0.5);
+            assert_eq!(*radii, CornerRadii::uniform(expected), "FillRect {rect:?} must have pill radii");
+        }
+    }
+    let has_chevron_path = rendered.ir.ops.iter().any(|op| matches!(op, RenderOp::Path { fill: Some(_), .. }));
+    assert!(has_chevron_path, "Select must emit a filled chevron RenderOp::Path");
+    assert!(cap.requests.iter().any(|(id, ellipsis)| id == "sel" && *ellipsis), "Select label must request ellipsis: true");
 }
