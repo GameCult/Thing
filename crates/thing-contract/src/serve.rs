@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -51,6 +51,7 @@ pub struct ServeConfig {
     pub surfaces: Vec<SurfaceDocument>,
     pub asset_catalogs: Vec<AssetCatalog>,
     pub connection_guard: Option<ConnectionGuard>,
+    pub allowed_origins: Vec<String>,
     initial_schemas: BTreeMap<String, Vec<CatalogMember>>,
     initial_states: BTreeMap<(String, String), Vec<u8>>,
 }
@@ -67,6 +68,7 @@ impl ServeConfig {
             surfaces,
             asset_catalogs: Vec::new(),
             connection_guard: None,
+            allowed_origins: Vec::new(),
             initial_schemas: BTreeMap::new(),
             initial_states: BTreeMap::new(),
         }
@@ -79,6 +81,11 @@ impl ServeConfig {
 
     pub fn with_guard(mut self, guard: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> Self {
         self.connection_guard = Some(Arc::new(guard));
+        self
+    }
+
+    pub fn allowed_origins(mut self, origins: Vec<String>) -> Self {
+        self.allowed_origins = origins;
         self
     }
 
@@ -401,6 +408,7 @@ where
     let shutdown = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Mutex::new(on_command));
     let conn_guard = config.connection_guard;
+    let allowed_origins = Arc::new(config.allowed_origins);
     let active_conns = Arc::new(AtomicUsize::new(0));
     let client_seq = Arc::new(AtomicU64::new(1));
 
@@ -427,13 +435,21 @@ where
                         let state = Arc::clone(&state_bg);
                         let shutdown = Arc::clone(&shutdown_bg);
                         let handler = Arc::clone(&handler);
+                        let allowed_origins = Arc::clone(&allowed_origins);
                         let publisher = StateHandle { state: Arc::clone(&state) };
                         let n = client_seq.fetch_add(1, Ordering::Relaxed);
                         let _ = thread::Builder::new()
                             .name(format!("thing-ws-{n}"))
                             .spawn(move || {
                                 let _conn_slot = conn_slot;
-                                handle_client(stream, state, shutdown, handler, publisher);
+                                handle_client(
+                                    stream,
+                                    state,
+                                    shutdown,
+                                    handler,
+                                    publisher,
+                                    allowed_origins,
+                                );
                             });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -457,6 +473,76 @@ where
     })
 }
 
+fn parse_origin_host(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let rest = if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
+        &raw[7..]
+    } else if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
+        &raw[8..]
+    } else {
+        return None;
+    };
+    if rest.is_empty()
+        || rest
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\'))
+    {
+        return None;
+    }
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let end = after_bracket.find(']')?;
+        let ipv6_str = &after_bracket[..end];
+        ipv6_str.parse::<Ipv6Addr>().ok()?;
+        let tail = &after_bracket[end + 1..];
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':')?;
+            if port_str.is_empty()
+                || !port_str.bytes().all(|b| b.is_ascii_digit())
+                || port_str.parse::<u16>().is_err()
+            {
+                return None;
+            }
+        }
+        return Some(ipv6_str);
+    }
+    if let Some((host, port_str)) = rest.split_once(':') {
+        if host.is_empty()
+            || port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().is_err()
+        {
+            return None;
+        }
+        Some(host)
+    } else {
+        Some(rest)
+    }
+}
+
+fn is_allowed_ws_origin(
+    headers: &tungstenite::http::HeaderMap,
+    allowed_origins: &[String],
+) -> bool {
+    let mut origins = headers.get_all(tungstenite::http::header::ORIGIN).iter();
+    let Some(first) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
+        return false;
+    };
+    let Some(host) = parse_origin_host(raw) else {
+        return false;
+    };
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    is_loopback || allowed_origins.iter().any(|allowed| allowed == raw)
+}
+
 fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'static str) {
     let _ = socket.close(Some(CloseFrame {
         code: CloseCode::Protocol,
@@ -471,6 +557,7 @@ fn handle_client<F>(
     shutdown: Arc<AtomicBool>,
     handler: Arc<Mutex<F>>,
     publisher: StateHandle,
+    allowed_origins: Arc<Vec<String>>,
 ) where
     F: FnMut(&CommandInvocation, &StateHandle) -> CommandResult + Send + 'static,
 {
@@ -481,7 +568,23 @@ fn handle_client<F>(
     let ws_cfg = WebSocketConfig::default()
         .max_message_size(Some(ws::MAX_FRAME_BYTES))
         .max_frame_size(Some(ws::MAX_FRAME_BYTES));
-    let Ok(mut socket) = tungstenite::accept_with_config(stream, Some(ws_cfg)) else {
+    let Ok(mut socket) = tungstenite::accept_hdr_with_config(
+        stream,
+        |req: &tungstenite::handshake::server::Request,
+         resp: tungstenite::handshake::server::Response| {
+            if is_allowed_ws_origin(req.headers(), &allowed_origins) {
+                Ok(resp)
+            } else {
+                let err_resp = tungstenite::http::Response::builder()
+                    .status(tungstenite::http::StatusCode::FORBIDDEN)
+                    .header("Connection", "close")
+                    .body(Some("Forbidden origin".to_string()))
+                    .expect("valid 403 response");
+                Err(err_resp)
+            }
+        },
+        Some(ws_cfg),
+    ) else {
         return;
     };
     let _ = socket
@@ -550,25 +653,43 @@ fn handle_client<F>(
                 };
                 let owns_surface = provider_of_surface_key(&inv.surface_key)
                     == Some(provider_id.as_str())
-                    && (published_surfaces.is_empty()
-                        || published_surfaces.contains(&inv.surface_key));
+                    && published_surfaces.contains(&inv.surface_key);
                 let result = if !owns_surface {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
                     let mut h = handler.lock().unwrap_or_else(|e| e.into_inner());
                     h(&inv, &publisher)
                 };
-                if let Ok((record_key, res_bytes)) = encode_result(&result)
-                    && let Ok(reply_frame) = ws::encode(&Frame::AdmitContract {
-                        provider_id: provider_id.clone(),
-                        schema_name: CommandResult::SCHEMA_NAME.to_string(),
-                        record_key,
-                        stored_at: now_utc_rfc3339(),
-                        payload: res_bytes,
-                    })
-                    && socket.send(Message::Binary(reply_frame.into())).is_err()
-                {
-                    break 'ws_loop;
+                match encode_result(&result) {
+                    Ok((record_key, res_bytes)) => {
+                        match ws::encode(&Frame::AdmitContract {
+                            provider_id: provider_id.clone(),
+                            schema_name: CommandResult::SCHEMA_NAME.to_string(),
+                            record_key,
+                            stored_at: now_utc_rfc3339(),
+                            payload: res_bytes,
+                        }) {
+                            Ok(reply_frame) => {
+                                if socket.send(Message::Binary(reply_frame.into())).is_err() {
+                                    break 'ws_loop;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "[thing-contract] serve_widget failed to frame CommandResult: {e}"
+                                );
+                                close_protocol(&mut socket, "failed to encode command result");
+                                break 'ws_loop;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[thing-contract] serve_widget failed to encode CommandResult: {e}"
+                        );
+                        close_protocol(&mut socket, "failed to encode command result");
+                        break 'ws_loop;
+                    }
                 }
             }
             Ok(Message::Ping(p)) => {
@@ -1053,6 +1174,164 @@ mod tests {
             other => panic!("expected CommandResult::Denied, got {other:?}"),
         }
         assert_eq!(calls.load(Ordering::Relaxed), 0, "handler must not run for unpublished surface");
+        drop(client);
+        server.join();
+    }
+
+    fn raw_ws_upgrade_status(addr: SocketAddr, origin_headers: &[&str]) -> String {
+        use std::io::{Read, Write};
+        let mut tcp = TcpStream::connect(addr).expect("tcp connect");
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut req = format!(
+            "GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        );
+        for origin in origin_headers {
+            req.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        req.push_str("\r\n");
+        tcp.write_all(req.as_bytes()).unwrap();
+        let mut buf = [0u8; 1024];
+        let mut acc = Vec::new();
+        loop {
+            let n = tcp.read(&mut buf).expect("read http status");
+            assert!(n > 0, "EOF before HTTP response line");
+            acc.extend_from_slice(&buf[..n]);
+            if let Some(pos) = acc.windows(2).position(|w| w == b"\r\n") {
+                return String::from_utf8_lossy(&acc[..pos]).into_owned();
+            }
+        }
+    }
+
+    #[test]
+    fn serve_widget_enforces_cswsh_origin_policy() {
+        let surface = Ui::surface("demo.origin", "card", 1, "Origin").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.origin", "Origin")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        let default_server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            ),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start default origin server");
+
+        let addr = default_server.local_addr();
+        assert!(raw_ws_upgrade_status(addr, &["https://evil.example"]).starts_with("HTTP/1.1 403"));
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://localhost.evil.com"]).starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://127.0.0.1.evil.com"])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://user@localhost:3000"]).starts_with("HTTP/1.1 403")
+        );
+        assert!(raw_ws_upgrade_status(addr, &["null"]).starts_with("HTTP/1.1 403"));
+        assert!(raw_ws_upgrade_status(addr, &[""]).starts_with("HTTP/1.1 403"));
+        assert!(
+            raw_ws_upgrade_status(addr, &["ws://localhost:3000"]).starts_with("HTTP/1.1 403")
+        );
+        assert!(raw_ws_upgrade_status(addr, &["file://"]).starts_with("HTTP/1.1 403"));
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://localhost:3000", "http://localhost:3000"])
+                .starts_with("HTTP/1.1 403")
+        );
+
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://localhost:3000"]).starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status(addr, &["http://127.0.0.1:5173"]).starts_with("HTTP/1.1 101")
+        );
+        assert!(raw_ws_upgrade_status(addr, &["http://[::1]:3000"]).starts_with("HTTP/1.1 101"));
+        assert!(raw_ws_upgrade_status(addr, &[]).starts_with("HTTP/1.1 101"));
+        default_server.join();
+
+        let custom_server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.into_document()],
+            )
+            .allowed_origins(vec!["https://trusted.example".into()]),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start custom origin server");
+        let custom_addr = custom_server.local_addr();
+        assert!(
+            raw_ws_upgrade_status(custom_addr, &["https://trusted.example"])
+                .starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status(custom_addr, &["http://localhost:3000"])
+                .starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status(custom_addr, &["https://evil.example"])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(raw_ws_upgrade_status(custom_addr, &[]).starts_with("HTTP/1.1 101"));
+        custom_server.join();
+    }
+
+    #[test]
+    fn empty_surfaces_denies_all_invocations() {
+        let manifest = WidgetManifest::new("demo.empty", "Empty");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = Arc::clone(&calls);
+        let server = serve_widget(
+            ServeConfig::new("127.0.0.1:0".parse().unwrap(), manifest, vec![]),
+            move |inv| {
+                calls_cb.fetch_add(1, Ordering::Relaxed);
+                CommandResult::completed(inv, Seq::first(), None, false, None)
+            },
+        )
+        .expect("start empty-surface server");
+
+        let url = format!("ws://{}", server.local_addr());
+        let (mut client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut client, Some(Duration::from_secs(2)));
+        for _ in 0..2 {
+            let _ = read_ws_frame(&mut client);
+        }
+
+        let inv = CommandInvocation {
+            invocation_id: "inv-empty-1".into(),
+            surface_key: "thing:surface:demo.empty.any".into(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "act".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+            arg: None,
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.empty".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        client.send(Message::Binary(inv_bytes.into())).unwrap();
+
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert!(matches!(res.outcome(), Outcome::Denied(_)));
+            }
+            other => panic!("expected CommandResult::Denied, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
         drop(client);
         server.join();
     }
