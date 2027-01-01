@@ -24,9 +24,9 @@ This guide traces how data, layout, input, and drawing move through Thing 3.
   thing-state::RecordStore (StatePort)
      ▼
   thing-core::Core::frame(FrameInput, Ports)
-     ├── 1. Route InputEvent + 0 ms local visual state (:hover, :active, :focus, :disabled, :drag_over)
+     ├── 1. Route InputEvent + 0 ms local visual state (:focus, :hover, :selected, :active, :dragging, :drag_over, :disabled)
      ├── 2. Drain StatePort changes
-     ├── 3. Resolve UseNode compositions & evaluate Val<T> bindings
+     ├── 3. Resolve UseNode compositions & evaluate Val<T> bindings + ValueTransform
      ├── 4. Solve Flexbox/Grid layout (Taffy) & shape text (thing-text)
      └── 5. Emit FrameOutput (RenderIr, outbound CommandInvocations, HostEffects, IME, clipboard, next_wake)
      ▼
@@ -52,22 +52,29 @@ On connect, a provider sends its `0x01 SchemaCatalog` frames, its `0x02 AdmitCon
 
 On every subsequent telemetry tick, the provider re-encodes only the updated state struct, compares the encoded bytes against the last payload sent for `(schema_name, record_key)`, and transmits a `0x03 AdmitState` frame only if the bytes changed. Unchanged ticks emit zero frames, and `SurfaceDocument` stays untouched unless the node structure or declared commands actually change (in which case the provider publishes a new `SurfaceDocument` with an incremented `version`).
 
-Reactive properties bind to state fields through three generated value forms:
+Reactive properties bind to state fields through three generated value forms and optional host-side transforms:
 
-- **`Val<T>` slots (`Const`, `Bind`, or `Param`):** Generated as `ValString`, `ValBool`, `ValFiniteF64`, and `ValOpacity` for text, visibility, flags, opacity, border widths, corner radii, shadows, and `PathArc.end_rad`.
+- **`Val<T>` slots (`Const`, `Bind`, or `Param`):** Generated as `ValString`, `ValBool`, `ValFiniteF64`, and `ValOpacity` for text, visibility, flags, selection (`selected`), opacity, border widths, corner radii, shadows, `Button.arg`, `TranslateVal` (`translate`), `z_order`, and `PathArc.end_rad`.
+- **`ValueTransform` (`LinearMap`, `ThresholdColor`, `CompareBool`, `StringEq`):** Attached to a `Bind` (`map_range`, `threshold_color`, `gt`/`eq_str`) to map numeric ranges, pick threshold colors, or derive booleans directly in `thing-core` without publishing extra derived fields on the provider.
 - **`DimensionVal` (`Px`, `Percent`, `Fr`, `Auto`, `Content`):** `Px`, `Percent`, and `Fr` wrap `ValFiniteF64`, letting box widths, heights, padding, gaps, and `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) read numeric fields directly.
-- **`ColorVal` (`Token`, `Rgba`, `Bind`, `Param`):** Binds `#RRGGBB` / `#RRGGBBAA` hex strings or RGBA colors into fills, borders, shadows, and vector paths.
+- **`ColorVal` (`Token`, `Rgba`, `Bind`, `Param`):** Binds `#RRGGBB` / `#RRGGBBAA` hex strings or RGBA colors into solid fills, gradient stops (which default to normalized `ObjectBoundingBox` `[0..1]` coordinates unless `UserSpace` is chosen), borders, shadows, and vector paths.
+- **`PlotNode` & `TextNode.ellipsis`:** `PlotNode` lowers `Area` series into two `RenderOp::Path` ops (gradient-filled closed polygon and open crest stroke) with optional `extra_series`, guides, glow, and peak markers, while `TextNode.ellipsis` enables native single-line or `max_lines` truncation.
+
+### Post-Taffy `translate` and `z_order`
+
+Setting `translate(x, y)` and `z_order` on `NodeCommon` moves a node visually and sorts siblings by `(z_order, laid_index)` during render lowering without triggering a Taffy relayout. Use `translate` + `z_order` for high-frequency 2D HUD markers, projected 3D callouts, or floating badges, while `BoxStyle.inset` remains available for CSS-style absolute layout.
 
 ### What the renderer owns locally at 0 ms
 
 Round-tripping pointer hover or press feedback to a remote provider adds network lag and churns layout trees. `thing-core::input` owns local interaction state directly inside the host at 0 ms latency:
 
-- **Five pseudo-states (`InteractionStyles` / `StyleOverride`):** Each node can attach `hover`, `active`, `focus`, `disabled`, and `drag_over` overrides. `StyleOverride` holds strictly static paint, compositor, and cursor fields (`background`, `border`, `radii`, `shadow`, `opacity`, `text_color`, `path_fill`, `path_stroke_paint`, `cursor`), so state transitions skip Taffy relayout and emit zero provider traffic. Active precedence from lowest to highest is:
-  `base < :focus < :hover < :active < :drag_over < :disabled`.
+- **Seven pseudo-states and reusable `StyleClass` bundles:** Each node can attach `focus`, `hover`, `selected` (driven by `NodeCommon.selected`), `active`, `dragging`, `drag_over`, and `disabled` overrides (`StyleOverride`), or reference a surface-level `StyleClass` (`SurfaceDocument.styles`). `StyleOverride` holds strictly static paint, compositor, and cursor fields (`background`, `border`, `radii`, `shadow`, `opacity`, `text_color`, `path_fill`, `path_stroke_paint`, `cursor`), so state transitions skip Taffy relayout and emit zero provider traffic. Base and state resolution follows `class.base < inline < class.state < inline.state`, with active state priority from lowest to highest:
+  `focus < hover < selected < active < dragging < drag_over < disabled`.
   `:drag_over` activates on `HitMode::DropTarget` nodes when the primary mouse button is held (`buttons & 1 != 0`).
 - **Twelve cursor shapes (`CursorIcon` / `CursorShape` `0..=11`):** `Default`, `Pointer`, `Text`, `EwResize`, `NsResize`, `Grab`, `Grabbing`, `Move`, `NotAllowed`, `Crosshair`, `NeswResize`, and `NwseResize`. `Core::host_hints` reports the active cursor shape on every frame.
-- **450 ms delayed native tooltips:** Setting `tooltip` on a node causes `thing-core` to start a 450 ms hover timer (`TOOLTIP_DELAY_MS = 450`) and return the deadline in `FrameOutput.next_wake`. Once elapsed, `thing-core` emits the tooltip overlay at the end of `RenderIr` outside open clip regions, without intercepting hit-testing.
-- **Local `Drafts`, editing, and overlays:** Uncommitted edits in `TextInput`, `Toggle`, `Slider`, and `Select` live inside `Core`'s `Drafts` table. Typing, caret movement, selection, undo/redo, IME preedit, slider dragging, dropdown menus, and scroll offsets happen locally in `Core::frame`.
+- **Client-owned drag ghosts (`DragConfig`):** Attaching `DragConfig` (`payload`, `on_drop`, optional `on_drag_start`, `on_cancel`, `threshold_px`, `ghost_opacity`, and `hide_off_surface`) lets `thing-core` track pointer drags locally, render a post-overlay ghost clone at 0 ms, apply `:dragging` and `:drag_over` styles, and emit `DragEventPayload` (`DRAG_EVENT_SCHEMA`) commands on start, drop, and cancel. Setting `hide_off_surface: true` hides the 2D ghost whenever the cursor leaves the UI (`drag_over_surface == false`), allowing a 3D engine host to draw a world-space preview from `ActiveDrag`.
+- **450 ms delayed text and rich tooltips:** Setting `tooltip` (plain text) or `tooltip_node` (a rich node subtree on `Box`, `Image`, `Button`, or `Path`) causes `thing-core` to start a 450 ms hover timer (`TOOLTIP_DELAY_MS = 450`) and return the deadline in `FrameOutput.next_wake`. Once elapsed, `thing-core` renders the tooltip after overlays outside open clip regions, without intercepting hit-testing.
+- **Local `Drafts`, `Lane::LiveValue`, editing, and overlays:** Uncommitted edits in `TextInput`, `Toggle`, `Slider`, and `Select` live inside `Core`'s `Drafts` table. Typing, caret movement, selection, undo/redo, IME preedit, slider dragging, dropdown menus, and scroll offsets happen locally in `Core::frame`. Attaching `TextInput.on_change` or `Slider.on_scrub` runs a coalesced `Lane::LiveValue` stream so live updates reach the provider immediately without locking the control as `:disabled` or clearing the user's draft when replies arrive.
 
 ## Walkthrough: interactive command round-trip
 

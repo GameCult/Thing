@@ -4,10 +4,10 @@ A Thing **Provider** defines state types, builds a `SurfaceDocument` bound to th
 
 In each example below, we build a live host monitor card with:
 
-- Bound status text (`StatusLabel`)
-- A reactive CPU meter bar whose width binds to `CpuPct` via `DimensionVal::Percent`
-- A `"Restart"` button with 0 ms `:hover` and `:active` overrides, a pointer cursor, and a 450 ms tooltip
-- A `"restart"` command handler returning `CommandResult`
+- Bound status text (`StatusLabel`) with ellipsis truncation and formatted numeric output (`CpuPct`)
+- A reactive CPU meter bar whose width and threshold color (`ThresholdColor`) bind directly to `CpuPct` without extra provider fields
+- A `"Restart"` button sharing a surface `StyleClass` (`0` ms `:hover` / `:active` overrides, pointer cursor) with `.arg("primary")` and a 450 ms tooltip
+- A `"restart"` command handler returning `CommandResult` (and pushing updated state via `StateHandle` in Rust)
 - A WebSocket server that sends `0x01`/`0x02`/`0x03` once on connect and emits `0x03 AdmitState` only when state bytes change
 
 ## Rust (`thing-contract` with `feature = "serve"`)
@@ -22,18 +22,18 @@ serde = { version = "1", features = ["derive"] }
 thing-contract = { git = "https://github.com/GameCult/Thing.git", branch = "main", features = ["serve"] }
 ```
 
-`#[derive(DatabaseEntry, Fields)]` generates both CultCache MessagePack serialization and compile-time `FieldRef` constants (`HostMetrics::STATUS_LABEL`, `HostMetrics::CPU_PCT`) plus `StateRecord::RECORD_SCHEMA`. Set `#[cultcache(type = "...", schema = "...")]` to the same schema string so `Bind` targets match `thing-state::RecordStore`.
+`#[derive(DatabaseEntry, Fields)]` generates both CultCache MessagePack serialization and compile-time `FieldRef` constants (`HostMetrics::STATUS_LABEL`, `HostMetrics::CPU_PCT`, `HostMetrics::CPU_HISTORY`) plus `StateRecord::RECORD_SCHEMA`. Set `#[cultcache(type = "...", schema = "...")]` to the same schema string so `Bind` targets match `thing-state::RecordStore`.
 
 ```rust
 use std::net::SocketAddr;
 use std::time::Duration;
 use thing_contract::authoring::{
-    StateRef, Ui, box_, button, col, hex, pct, px, row, text,
+    StateRef, Ui, box_, button, col, hex, linear_grad, pct, plot, px, row, text,
 };
-use thing_contract::serve::{ServeConfig, serve_widget};
+use thing_contract::serve::{ServeConfig, serve_widget_with_state};
 use thing_contract::{
-    CommandResult, CursorIcon, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Fields, Seq, Version,
-    WidgetManifest, WidgetSpan,
+    CommandResult, CursorIcon, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Fields, PlotMark, Seq,
+    Version, WidgetManifest, WidgetSpan,
 };
 
 #[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
@@ -43,12 +43,19 @@ struct HostMetrics {
     cpu_pct: f64,
     #[cultcache(key = 1)]
     status_label: String,
+    #[cultcache(key = 2)]
+    cpu_history: Vec<f64>,
 }
 
 fn main() -> anyhow::Result<()> {
     let metrics = StateRef::<HostMetrics>::new("main");
 
     let surface = Ui::surface("demo.provider", "host", 1, "Host Monitor")
+        .style_class("action-btn", |c| {
+            c.cursor(CursorIcon::Pointer)
+                .hover(|s| s.bg(hex("#1e293b")))
+                .active(|s| s.opacity(0.75))
+        })
         .command("restart", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
         .root(
             col()
@@ -57,13 +64,21 @@ fn main() -> anyhow::Result<()> {
                 .child(
                     row()
                         .gap(px(8.0))
-                        .child(text(metrics.field(HostMetrics::STATUS_LABEL)).style_token("title"))
+                        .child(
+                            text(metrics.field(HostMetrics::STATUS_LABEL))
+                                .style_token("title")
+                                .ellipsis(true),
+                        )
+                        .child(text(
+                            metrics
+                                .field(HostMetrics::CPU_PCT)
+                                .number_format(1, false, Some("%")),
+                        ))
                         .child(
                             button("restart", text("Restart"))
-                                .cursor(CursorIcon::Pointer)
-                                .tooltip("Restart the monitored service")
-                                .hover(|s| s.bg(hex("#1e293b")).cursor(CursorIcon::Pointer))
-                                .active(|s| s.opacity(0.75)),
+                                .arg("primary")
+                                .style_class("action-btn")
+                                .tooltip("Restart the monitored service"),
                         ),
                 )
                 .child(
@@ -76,9 +91,24 @@ fn main() -> anyhow::Result<()> {
                             box_()
                                 .width(pct(metrics.field(HostMetrics::CPU_PCT)))
                                 .height(px(10.0))
-                                .bg(hex("#38bdf8"))
+                                .bg(metrics.field(HostMetrics::CPU_PCT).threshold_color(
+                                    hex("#38bdf8"),
+                                    [(75.0, hex("#f59e0b")), (90.0, hex("#ef4444"))],
+                                ))
                                 .radius(4.0),
                         ),
+                )
+                .child(
+                    plot(metrics.field(HostMetrics::CPU_HISTORY), PlotMark::Area)
+                        .height(px(40.0))
+                        .stroke_paint(hex("#38bdf8"))
+                        .fill_paint(linear_grad(
+                            0.0,
+                            0.0,
+                            0.0,
+                            1.0,
+                            [(0.0, hex("#38bdf866")), (1.0, hex("#38bdf800"))],
+                        )),
                 ),
         )
         .into_provider_surface();
@@ -87,19 +117,34 @@ fn main() -> anyhow::Result<()> {
         .add_card(&surface, WidgetSpan::s2x1())
         .map_err(anyhow::Error::msg)?;
 
-    let initial = HostMetrics { cpu_pct: 24.5, status_label: "healthy".into() };
+    let initial = HostMetrics {
+        cpu_pct: 24.5,
+        status_label: "healthy".into(),
+        cpu_history: vec![18.0, 21.0, 24.5],
+    };
     let bind: SocketAddr = "127.0.0.1:18890".parse()?;
     let config = ServeConfig::new(bind, manifest, vec![surface.into_document()])
         .with_state("main", &initial)?;
 
-    let server = serve_widget(config, |inv| match inv.command.as_str() {
-        "restart" => CommandResult::completed(
-            inv,
-            Seq::first(),
-            Some(Version::try_new(1).unwrap()),
-            false,
-            None,
-        ),
+    let server = serve_widget_with_state(config, |inv, state| match inv.command.as_str() {
+        "restart" => {
+            let mode = inv.arg.as_deref().unwrap_or("default");
+            let _ = state.push_state(
+                "main",
+                &HostMetrics {
+                    cpu_pct: 12.0,
+                    status_label: format!("restarting ({mode})"),
+                    cpu_history: vec![24.5, 18.0, 12.0],
+                },
+            );
+            CommandResult::completed(
+                inv,
+                Seq::first(),
+                Some(Version::try_new(1).unwrap()),
+                false,
+                None,
+            )
+        }
         _ => CommandResult::denied(inv, Seq::first(), "unknown command", None),
     })?;
 
@@ -108,7 +153,11 @@ fn main() -> anyhow::Result<()> {
     std::thread::sleep(Duration::from_secs(2));
     server.push_state(
         "main",
-        &HostMetrics { cpu_pct: 68.0, status_label: "busy".into() },
+        &HostMetrics {
+            cpu_pct: 68.0,
+            status_label: "busy".into(),
+            cpu_history: vec![18.0, 24.5, 68.0],
+        },
     )?;
 
     // `server.join()` signals shutdown and waits for the accept thread to exit.
@@ -121,11 +170,11 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`serve_widget` refuses non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Calling `server.push_state("main", &value)` emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
+`serve_widget` and `serve_widget_with_state` refuse non-loopback addresses unless you call `.with_guard(|peer| ...)` on `ServeConfig`. Calling `server.push_state("main", &value)` (or `state.push_state(...)` inside the command handler) emits `0x03 AdmitState` only when the serialized bytes differ from the previous send.
 
 ## C# (`netstandard2.1`, `GameCult.Thing.Contract`)
 
-Mark state classes with `[CultDocument("schema", "schema")]`, `[MessagePackObject]`, and integer `[Key(n)]` properties. `StateRef.Of<T>` validates member expressions (`x => x.CpuPct`) against those attributes at setup time, and `ThingProvider` handles connect handshakes, byte-diffed `EmitAsync` updates, and incoming `0x10` commands.
+Mark state classes with `[CultDocument("schema", "schema")]`, `[MessagePackObject]`, and integer `[Key(n)]` properties. `StateRef.Of<T>` produces typed `Bind<T>` references validated against those attributes, and untyped `Bind` implicit conversions are rejected at compile time (so binding a `double` directly to `Text(...)` without `.FormatNumber(...)` fails to compile). `ThingProvider` handles connect handshakes, byte-diffed `EmitAsync` updates, and incoming `0x10` commands.
 
 ```csharp
 using System;
@@ -145,6 +194,9 @@ public sealed class HostMetrics
 
     [Key(1)]
     public string StatusLabel { get; set; } = "healthy";
+
+    [Key(2)]
+    public bool IsRestarting { get; set; }
 }
 
 public static class Program
@@ -155,26 +207,35 @@ public static class Program
 
         var surface = Ui.Surface("demo.provider", "host", 1, "Host Monitor", ui =>
         {
+            ui.StyleClass("action-btn", s => s
+                .Cursor(CursorIcon.Pointer)
+                .Hover(h => h.Bg(Rgba.Hex("#1e293b")))
+                .Active(a => a.Opacity(0.75)));
             ui.Command("restart");
 
             ui.Col(c =>
             {
                 c.Row(r =>
                 {
-                    r.Text(metrics.Bind(x => x.StatusLabel), "title");
+                    r.Text(metrics.Bind(x => x.StatusLabel), "title").Ellipsis(true);
+                    r.Text(metrics.Bind(x => x.CpuPct).FormatNumber(1, percent: false, unit: "%"));
                     r.Button("Restart", "restart")
-                     .Cursor(CursorIcon.Pointer)
-                     .Tooltip("Restart the monitored service")
-                     .Hover(s => s.Bg(Rgba.Hex("#1e293b")).Cursor(CursorIcon.Pointer))
-                     .Active(s => s.Opacity(0.75));
+                     .Arg("primary")
+                     .StyleClass("action-btn")
+                     .Selected(metrics.Bind(x => x.IsRestarting))
+                     .SelectedStyle(s => s.Border(1, Rgba.Hex("#38bdf8")))
+                     .Tooltip("Restart the monitored service");
                 }).Gap(8);
 
                 c.Box(b =>
                 {
                     b.Box()
-                     .Width(Val.Pct(metrics.Bind(x => x.CpuPct)))
+                     .Width(Val.Pct(metrics.Bind(x => x.CpuPct).MapRange(0.0, 100.0, 0.0, 100.0)))
                      .Height(10)
-                     .Bg(Rgba.Hex("#38bdf8"))
+                     .Bg(metrics.Bind(x => x.CpuPct).ThresholdColor(
+                         Rgba.Hex("#38bdf8"),
+                         (75.0, Rgba.Hex("#f59e0b")),
+                         (90.0, Rgba.Hex("#ef4444"))))
                      .Radius(4);
                 }).Width(Val.Pct(100))
                   .Height(10)
@@ -209,11 +270,19 @@ public static class Program
 
 ## TypeScript (`@gamecult/thing-contract`)
 
-`@gamecult/thing-contract/authoring` includes `ui.state`, `bind`, `ui.surface`, `ui.manifest`, and `serveWidget` implemented directly over Node's built-in `node:http` and `node:crypto` modules with zero external WebSocket dependencies. In `ui.state`, `fields` (`["CpuPct", "StatusLabel"]`) defines the positional MessagePack slot order sent to decoders—reordering entries in `fields` breaks wire compatibility with existing consumers.
+`@gamecult/thing-contract/authoring` includes `ui.state`, `TypedBind<T>`, `ValueTransform` helpers (`thresholdColor`, `mapRange`, `gt`, `eqStr`), `ui.surface`, `ui.manifest`, and `serveWidget` implemented directly over Node's built-in `node:http` and `node:crypto` modules with zero external WebSocket dependencies. `ui.state` requires an explicit `FieldType` map (`fields: { CpuPct: "f64", StatusLabel: "string" }`), `members`, or `codec`—the legacy array form and runtime sample inference are retired, and `serveWidget` strictly validates unknown or missing record fields plus command `surfaceKey` ownership.
 
 ```ts
 import { CommandResult } from "@gamecult/thing-contract";
-import { bind, hex, pct, serveWidget, ui } from "@gamecult/thing-contract/authoring";
+import {
+  bind,
+  formatNumber,
+  hex,
+  pct,
+  serveWidget,
+  thresholdColor,
+  ui,
+} from "@gamecult/thing-contract/authoring";
 
 interface HostMetrics {
   readonly CpuPct: number;
@@ -222,7 +291,7 @@ interface HostMetrics {
 
 const metrics = ui.state<HostMetrics>("demo.host.v1", "main", {
   provider: "demo.provider",
-  fields: ["CpuPct", "StatusLabel"],
+  fields: { CpuPct: "f64", StatusLabel: "string" },
 });
 
 const surface = ui.surface({
@@ -230,19 +299,34 @@ const surface = ui.surface({
   label: "host",
   version: 1,
   title: "Host Monitor",
+  styles: {
+    "action-btn": {
+      base: { cursor: "pointer" },
+      hover: { bg: hex("#1e293b") },
+      active: { opacity: 0.75 },
+    },
+  },
   commands: ["restart"],
   root: ui.col({ padding: 12, gap: 8 }, [
     ui.row({ gap: 8 }, [
-      ui.text(bind(metrics, "StatusLabel"), { styleToken: "title" }),
+      ui.text(bind(metrics, "StatusLabel"), { styleToken: "title", ellipsis: true }),
+      ui.text(formatNumber(bind(metrics, "CpuPct"), 1, false, "%")),
       ui.button("Restart", "restart", {
-        cursor: "pointer",
+        arg: "primary",
+        styleClass: "action-btn",
         tooltip: "Restart the monitored service",
-        hover: { bg: hex("#1e293b"), cursor: "pointer" },
-        active: { opacity: 0.75 },
       }),
     ]),
     ui.box({ width: pct(100), height: 10, bg: hex("#0f172a"), radius: 4 }, [
-      ui.box({ width: pct(bind(metrics, "CpuPct")), height: 10, bg: hex("#38bdf8"), radius: 4 }),
+      ui.box({
+        width: pct(bind(metrics, "CpuPct")),
+        height: 10,
+        bg: thresholdColor(bind(metrics, "CpuPct"), "#38bdf8", [
+          [75, "#f59e0b"],
+          [90, "#ef4444"],
+        ]),
+        radius: 4,
+      }),
     ]),
   ]),
 });
@@ -257,6 +341,7 @@ const server = await serveWidget({
   providerId: "demo.provider",
   bind: { host: "127.0.0.1", port: 18890 },
   path: "/ws",
+  maxClients: 64,
   surface,
   manifest,
   states: [
@@ -277,7 +362,91 @@ const server = await serveWidget({
 console.log(`Serving Thing 3 provider on ${server.url}`);
 ```
 
-By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly.
+By default, `serveWidget` refuses non-loopback hosts unless `allowNonLoopback: true` is set explicitly, caps concurrent WebSockets at `maxClients` (default `64`), and allows only loopback `Origin` headers unless `allowedOrigins` is specified.
+
+## Game UI patterns: live input, floating markers, and 0 ms drag-to-3D
+
+Interactive game HUDs and tool overlays combine coalesced `Lane::LiveValue` controls (`on_change` / `on_scrub`), post-Taffy `translate` + `z_order` (zero Taffy relayout), client-owned drag ghosts (`DragConfig`), and rich `tooltip_node` subtrees:
+
+```rust
+use thing_contract::authoring::{StateRef, Ui, box_, col, drag, hex, px, slider, text, text_input};
+use thing_contract::{
+    DRAG_EVENT_SCHEMA, DatabaseEntry, EMPTY_PAYLOAD_SCHEMA, Fields, Position, decode_drag_event,
+};
+
+#[derive(Clone, Debug, PartialEq, DatabaseEntry, Fields)]
+#[cultcache(type = "demo.hud.v1", schema = "demo.hud.v1")]
+struct HudState {
+    #[cultcache(key = 0)]
+    marker_x: f64,
+    #[cultcache(key = 1)]
+    marker_y: f64,
+    #[cultcache(key = 2)]
+    marker_z: f64,
+    #[cultcache(key = 3)]
+    fov: f64,
+}
+
+fn hud_surface(hud: &StateRef<HudState>) -> thing_contract::SurfaceDocument {
+    Ui::surface("demo.hud", "hud", 1, "Game HUD")
+        .command("live_filter", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("submit_filter", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("preview_fov", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("commit_fov", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+        .command("drag_start", DRAG_EVENT_SCHEMA, Vec::<String>::new())
+        .command("drop_item", DRAG_EVENT_SCHEMA, Vec::<String>::new())
+        .root(
+            box_()
+                .child(
+                    col()
+                        .padding(px(8.0))
+                        .gap(px(6.0))
+                        .child(
+                            text_input("", "submit_filter")
+                                .placeholder("Search inventory...")
+                                .on_change("live_filter"),
+                        )
+                        .child(
+                            slider(60.0, 110.0, 1.0, hud.field(HudState::FOV), "commit_fov")
+                                .on_scrub("preview_fov"),
+                        )
+                        .child(
+                            box_()
+                                .padding(px(8.0))
+                                .bg(hex("#1e293b"))
+                                .drag(
+                                    drag("item:iron_sword", "drop_item")
+                                        .hide_off_surface(true)
+                                        .on_drag_start("drag_start"),
+                                )
+                                .dragging(|s| s.opacity(0.45))
+                                .tooltip_node(
+                                    col()
+                                        .padding(px(6.0))
+                                        .bg(hex("#0f172a"))
+                                        .child(text("Iron Sword"))
+                                        .child(text("12 DMG")),
+                                )
+                                .child(text("Iron Sword")),
+                        ),
+                )
+                .child(
+                    box_()
+                        .position(Position::Absolute)
+                        .translate(hud.field(HudState::MARKER_X), hud.field(HudState::MARKER_Y))
+                        .z_order(hud.field(HudState::MARKER_Z))
+                        .child(text("Target")),
+                ),
+        )
+        .build()
+}
+
+fn handle_drag_command(inv: &thing_contract::CommandInvocation) {
+    if let Ok(ev) = decode_drag_event(&inv.payload) {
+        let _ = (ev.phase, ev.payload, ev.over_surface, ev.surface_x, ev.surface_y);
+    }
+}
+```
 
 ## Multi-provider widget cards (`WidgetManifest` and `/ws?mode=widgets`)
 
@@ -317,7 +486,8 @@ cargo run -p thing-native --bin ansuz -- --config providers.toml
 
 Beyond `BoxNode`, `TextNode`, and `ButtonNode`, the same `Ui` / `ui` builders expose:
 
-- **Reactive colors and positioning:** Bind `ColorVal` (`bg`, `border`, or `PathNode` `fill` / `stroke_paint`) to a `#RRGGBB` or `#RRGGBBAA` string field, and bind `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) paired with `Position::Absolute` or `Position::Relative` for drag ghosts or positioned markers.
+- **Reactive colors, transforms, and positioning:** Bind `ColorVal` (`bg`, `border`, or `PathNode` `fill` / `stroke_paint`) to a `#RRGGBB` or `#RRGGBBAA` string field or `threshold_color` transform, use `translate(x, y)` + `z_order` for zero-relayout HUD markers, or bind `BoxStyle.inset` (`top`, `right`, `bottom`, `left`) with `Position::Absolute` for edge-anchored layout overlays.
+- **Charts (`PlotNode`):** Render `Line`, `Bar`, or 2-op gradient `Area` charts with normalized `ObjectBoundingBox` `[0..1]` gradients, optional `extra_series`, guides, glow, and peak markers.
 - **Reactive vector `PathNode`:** Combine `fill` and `stroke` (`stroke_paint`) on one `PathNode`, and bind `PathArc.end_rad` or `PathRoundedRect` radii to live telemetry. Leave `cache_key` as `None` whenever `PathNode.ops` contains reactive `Val::Bind` or `Val::Param` slots.
-- **Form controls:** `ToggleNode`, `SliderNode`, `TextInputNode`, and `SelectNode` manage local `Drafts` automatically and send `CommandInvocation`s with `captured` values on submit or change.
+- **Form controls and rich tooltips:** `ToggleNode`, `SliderNode` (with `on_scrub`), `TextInputNode` (with `on_change`), and `SelectNode` manage local `Drafts` automatically, and `Box`, `Image`, `Button`, and `Path` support `tooltip_node` subtrees.
 - **Lists (`RepeatNode`) and templates (`CompositionDocument`):** `RepeatNode` iterates over a `CollectionSource` (`Records` prefix or `Member` array) keyed by `key_member`, and `UseNode` expands published `CompositionDocument` templates with typed `ParamDecl` arguments and `SlotNode` placeholders.

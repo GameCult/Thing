@@ -1,6 +1,6 @@
 # Thing 3 Substrate Map
 
-> **Baseline:** `main` @ `d186bd4` (Thing 3 Loud Rebuild: Phase 0a purge, Phase 0b shaping/stroke/atlas, Cuts 1–5a).
+> **Baseline:** `main` @ `f73d4b8` (Thing 3 foundation + Cuts H1, H2a–H2c, H3a–H3d).
 > **Target specification & model page:** [`docs/thing3-target.md`](thing3-target.md).
 
 ---
@@ -15,26 +15,26 @@
 
 | Crate | Kind | Substrate Role |
 |---|---|---|
-| `thing-contract` | `rlib` | Generated `gamecult.thing3.*` wire types (`src/gen/`), domain newtypes, `keys.rs`, slim `authoring` (`Ui`, `StateRef<S>`, `FieldRef`, `ProviderSurface`), `wire` (`wire::ws` `0x01..=0x05, 0x10`, `WidgetManifest` helpers), and feature-gated `serve` (`serve_widget`). |
+| `thing-contract` | `rlib` | Generated `gamecult.thing3.*` wire types (`src/gen/`), domain newtypes, `keys.rs`, slim `authoring` (`Ui`, `StateRef<S>`, `FieldRef`, `FieldBind<T>`, `ValueTransform`, `StyleClass`, `PlotBuilder`, `DragBuilder`, `tooltip_node`, `ButtonBuilder::arg`, `TextBuilder::ellipsis`, `ProviderSurface`), `wire` (`wire::ws` `0x01..=0x05, 0x10`, `DRAG_EVENT_SCHEMA`, `WidgetManifest` helpers), and feature-gated `serve` (`serve_widget`, `serve_widget_with_state`, `StateHandle`). |
 | `thing-contract-derive` | `proc-macro` | `#[derive(Fields)]` (and `#[derive(ThingFields)]` alias) emitting compile-time `FieldRef` constants and `StateSchema`/`StateRecord` metadata. |
-| `thing-core` | `rlib` | Pure frame engine (`Core::frame`): composition expansion (`resolve`), reactive binding (`bind`), Flexbox/Grid layout via `taffy 0.16` (`layout`), focus/editing/IME/drafts/0ms local visual state/hit-testing (`input`), command lifecycle (`command`), and flat Y-down `RenderIr` + `expand_stroke` (`render`). |
-| `thing-text` | `rlib` | Shared Unicode bidi (`unicode-bidi`), UAX #24 script resolution (`icu_properties`), fallback chains, 7-stage HarfBuzz-compatible shaping, and UAX #14 line breaking (`icu_segmenter`, `unicode-segmentation`). |
+| `thing-core` | `rlib` | Pure frame engine (`Core::frame`): composition expansion (`resolve`), reactive binding + `ValueTransform` (`bind`), Flexbox/Grid layout via `taffy 0.16` (`layout`), focus/editing/IME/drafts/0ms local visual state/client-owned drag ghosts/hit-testing (`input`), `Lane::LiveValue` coalescing + `Button.arg` (`command`), and flat Y-down `RenderIr` + `expand_stroke` + `PlotNode` 2-op gradient area charts + post-Taffy `translate`/`z_order` + `StyleClass` cascading + `ObjectBoundingBox` `[0..1]` gradients + rich `tooltip_node` (`render`). |
+| `thing-text` | `rlib` | Shared Unicode bidi (`unicode-bidi`), UAX #24 script resolution (`icu_properties`), fallback chains, 7-stage HarfBuzz-compatible shaping, and UAX #14 line breaking with native ellipsis truncation (`icu_segmenter`, `unicode-segmentation`). |
 | `thing-state` | `rlib` | Positional MessagePack decoder (`decode`) mapping provider arrays by `SchemaCatalogMember` rows into `StateValue` trees, plus `RecordStore` (`StatePort` store, `TYPE == SCHEMA_NAME`, optional `store` feature). |
-| `thing-hbgpu` | `rlib` | HarfBuzz GPU glyph/path encoder (`HbGpuEncoder`), persistent/dynamic ring atlas (`HbGpuAtlas`), `HbGpuMeasure`, `GpuFrameCompiler` (`CompiledFrame`/`GpuFrame`), and GLSL/HLSL/MSL shader sources. |
-| `thing-ffi` | `cdylib`+`rlib` | C99/C11 shared library (`include/thing_ffi.h`, `THING_FFI_ABI_VERSION = 4`) owning isolated `ThingHost` instances (`Core`, `RecordStore`, `HbGpuEncoder`, `HbGpuAtlas`, `GpuFrameCompiler`). |
+| `thing-hbgpu` | `rlib` | HarfBuzz GPU glyph/path encoder (`HbGpuEncoder`) with multi-face fallback glyph encoding, persistent/dynamic ring atlas (`HbGpuAtlas`), `HbGpuMeasure`, `GpuFrameCompiler` (`CompiledFrame`/`GpuFrame`), and GLSL/HLSL/MSL shader sources. |
+| `thing-ffi` | `cdylib`+`rlib` | C99/C11 shared library (`include/thing_ffi.h`, `THING_FFI_ABI_VERSION = 5`) owning isolated `ThingHost` instances (`Core`, `RecordStore`, `HbGpuEncoder`, `HbGpuAtlas`, `GpuFrameCompiler`) and exposing `ThingFrameView` (176B), `ThingHostHints` (32B), and `ThingActiveDrag` (40B, `thing_host_active_drag`). |
 | `thing-native` | `rlib` + 2 bins | Desktop `winit 0.30.13` + `wgpu 30.0.0` host (`thing-native`, `ansuz`), multi-provider `AnsuzHost` bento mosaic (`mosaic.rs`), `hbgpu_wgpu.rs`, `ws_client.rs` (`tungstenite`), and Windows Acrylic backdrop. |
-| `thing-web` | `cdylib`+`rlib` | Rust/WASM (`wasm-bindgen`, `wasm32-unknown-unknown`) host (`ThingWeb`), `WebMeasure` (`harfrust` + `thing-text`), and `skrifa` `SvgPen` `GlyphCache`. |
-| `thing-starfire-dash` | `rlib` + bin | Loopback (`127.0.0.1:18891`) local Starfire telemetry provider (`starfire-dash`, `StarfireWidgetProvider`, Antigravity/jobs/host collectors). |
-| `thing-yggdrasil-dash` | `rlib` + bin | Private WireGuard (`10.77.0.1:18890`) telemetry provider (`yggdrasil-dash`, `DashboardProvider`/`WidgetModeProvider`, nginx/optional `geoip`/anubis/systemd/cultcache/mind telemetry collectors). |
+| `thing-web` | `cdylib`+`rlib` | Rust/WASM (`wasm-bindgen`, `wasm32-unknown-unknown`) host (`ThingWeb`), `WebMeasure` (`harfrust` + `thing-text`), `skrifa` `SvgPen` `GlyphCache`, `host_hints_at`, and `active_drag_payload`. |
+| `thing-starfire-dash` | `rlib` + bin | Loopback (`127.0.0.1:18891`) local Starfire telemetry provider (`starfire-dash`, `StarfireWidgetProvider`, Antigravity/jobs/host collectors) using `PlotNode`, `StyleClass`, `:selected`, `ellipsis`, `ValueTransform`, and `Button.arg`. |
+| `thing-yggdrasil-dash` | `rlib` + bin | Private WireGuard (`10.77.0.1:18890`) telemetry provider (`yggdrasil-dash`, `DashboardProvider`/`WidgetModeProvider`, nginx/optional `geoip`/anubis/systemd/cultcache/mind telemetry collectors) using `PlotNode`, `StyleClass`, `:selected`, `ellipsis`, `ValueTransform`, and `Button.arg` (shrunk derived fields and commands). |
 | `thing-testkit` | `rlib` (dev-only) | Shared fixture loaders, `MemState`, `SeqIds`, test builders, and golden helpers (`THING_BLESS=1`). |
 
 ### Cross-Language Packages & Contracts
 
 | Surface | Path | Runtime / Deps | Substrate Role |
 |---|---|---|---|
-| `@gamecult/thing-contract` | `packages/thing-contract/` | TypeScript/Node; `@gamecult/cultcache-ts` | Generated codecs (`src/gen/`), `keys.ts`, `wire.ts`, `ws.ts`, and `./authoring` (`src/authoring/`: `ui`, `bind`, `serveWidget`). |
-| `@gamecult/thing-web` | `packages/thing-web/` | TypeScript ESM; zero runtime npm deps | Browser host (`mountThingWeb`, Canvas 2D `paintFrame`, hidden `<textarea>` `ImeBridge`, DPR resize, `ThingWsClient`). |
-| `GameCult.Thing.Contract` | `packages/GameCult.Thing.Contract/` | C# `netstandard2.1`; `GameCult.Caching`, `GameCult.Caching.MessagePack`, `System.Collections.Immutable` | Generated wire types (`Gen/`), `ThingKeys` (`Keys.cs`), `ThingWsFrame` (`WsFrame.cs`), `WidgetManifest` (`WidgetManifest.cs`), `Authoring/` (`Ui`, `StateRef<T>`, `ThingProvider`, `ValConversions`). Tests in `tests/GameCult.Thing.Contract.Tests/`. |
+| `@gamecult/thing-contract` | `packages/thing-contract/` | TypeScript/Node; `@gamecult/cultcache-ts` | Generated codecs (`src/gen/`), `keys.ts`, `wire.ts`, `ws.ts`, and `./authoring` (`src/authoring/`: `ui`, `TypedBind<T>`, explicit `FieldType`, `ValueTransform` helpers, `serveWidget`). |
+| `@gamecult/thing-web` | `packages/thing-web/` | TypeScript ESM; zero runtime npm deps | Browser host (`mountThingWeb`, `readHostHintsAt`, Canvas 2D `paintFrame`, hidden `<textarea>` `ImeBridge`, DPR resize, `ThingWsClient`). |
+| `GameCult.Thing.Contract` | `packages/GameCult.Thing.Contract/` | C# `netstandard2.1`; `GameCult.Caching`, `GameCult.Caching.MessagePack`, `System.Collections.Immutable` | Generated wire types (`Gen/`), `ThingKeys` (`Keys.cs`), `ThingWsFrame` (`WsFrame.cs`), `WidgetManifest` (`WidgetManifest.cs`), `Authoring/` (`Ui`, `StateRef<T>`, typed `Bind<T>`, `BindExtensions`, `ThingProvider`, `ValConversions`). Tests in `tests/GameCult.Thing.Contract.Tests/`. |
 | Thing 3 contract & vectors | `contracts/thing3/` | RON + JSON lock + binary MessagePack | `thing.cult.ron`, `thing.lock`, `parity/{type-names.txt,catalog-members.tsv}`, `vectors/*.msgpack`. |
 
 ---
@@ -47,14 +47,14 @@
 | Generated wire code | `CultLib/tools/cultgen` | `thing.cult.ron`, `thing.lock` | `gen/` (Rust/TS), `Gen/` (C#), `contracts/thing3/parity/` |
 | Payload depth & trailing-byte check | `cultcache_rs::check_payload_depth` (Rust), `CultPayloadDepth.Check` (C# `WsFrame.cs`/`WidgetManifest.cs`/`ThingProvider.cs`), `@gamecult/cultcache-ts` (TS) | Raw MessagePack slice + direction | Ok or depth/malformed refusal (256-container cap) |
 | State admission & queries | `thing-state::RecordStore` (`crates/thing-state/src/store.rs`) + `decode` | `0x01 SchemaCatalog`, `0x02 AdmitContract`, `0x03 AdmitState`, `0x04 RemoveRecord` | `StatePort` reads/subscriptions; enforces `TYPE == SCHEMA_NAME` (`WidgetManifest` rides `0x03` at `"thing:widgets"`) |
-| Layout, binding, render IR & commands | `thing-core::Core` (`crates/thing-core`) | `FrameInput`, `Ports { state, ids }`, `Box<dyn Measure>`, `Theme` | `FrameOutput { ir: RenderIr, diagnostics, next_wake, outbound, effects, ime, clipboard }`; `BoxStyle.inset` (`InsetVal`) is sole dynamic layout offset |
-| Local visual state & `HostHints` | `thing-core::input::Input` + `hit` | `InputEvent`s (incl. `buttons`, `CursorLeft`), `Rendered`/`LaidTree`, `now` | Ephemeral `:hover`, `:active`, `:focus`, `:disabled`, `:drag_over` (`StyleOverride` precedence `base < :focus < :hover < :active < :drag_over < :disabled`, zero relayout), 450 ms `TOOLTIP_DELAY_MS` (`next_wake`), `CursorShape` (`0..=11`), `HostHints` |
-| Text shaping & line breaking | `thing-text::TextEngine` (`crates/thing-text`) | `TextRequest`, `FontBackend` (`HbGpuMeasure` or `WebMeasure`) | Bidi runs, UAX #24 script resolution, fallback chains, shaped glyphs, UAX #14 line breaks |
+| Layout, binding, render IR & commands | `thing-core::Core` (`crates/thing-core`) | `FrameInput`, `Ports { state, ids }`, `Box<dyn Measure>`, `Theme` | `FrameOutput { ir: RenderIr, diagnostics, next_wake, outbound, effects, ime, clipboard }`; `ValueTransform` evaluation; `Lane::LiveValue` coalescing; `Button.arg`; `PlotNode` 2-op gradient lowering; `ObjectBoundingBox` `[0..1]` default gradients; post-Taffy `translate` & `z_order` (zero relayout); `BoxStyle.inset` (`InsetVal`) |
+| Local visual state, drag & `HostHints` | `thing-core::input::Input` + `hit` | `InputEvent`s (incl. `buttons`, `CursorLeft`), `Rendered`/`LaidTree`, `now` | Ephemeral `:focus`, `:hover`, `:selected`, `:active`, `:dragging`, `:drag_over`, `:disabled` (`StyleClass` precedence `class.base < inline < class.state < inline.state`, zero relayout), 450 ms `TOOLTIP_DELAY_MS` (`tooltip` & rich `tooltip_node` via `next_wake`), client-owned drag ghost (`DragConfig`, `hide_off_surface`, `DRAG_EVENT_SCHEMA`), `CursorShape` (`0..=11`), `HostHints` (`dragging`, `drag_over_surface`), `ActiveDrag` |
+| Text shaping & line breaking | `thing-text::TextEngine` (`crates/thing-text`) | `TextRequest`, `FontBackend` (`HbGpuMeasure` or `WebMeasure`) | Bidi runs, UAX #24 script resolution, fallback chains, 7-stage HarfBuzz-compatible shaping, UAX #14 line breaks, native `TextNode.ellipsis` |
 | Vector stroke expansion | `thing-core::render::stroke::expand_stroke` | `PathOp` contours + `StrokeStyle` | Wound filled `PathOp` contours; shared by `thing-hbgpu` and `thing-web` for simultaneous `PathNode` `fill` + `stroke`/`stroke_paint` |
-| GPU atlas & batch compilation | `thing-hbgpu` (`HbGpuAtlas`, `HbGpuEncoder`, `HbGpuMeasure`, `GpuFrameCompiler`) | `RenderIr`, registered TTF/OTF fonts, frame IDs | `CompiledFrame` / `GpuFrame` batches, `AtlasDelta`, GLSL/HLSL/MSL shaders |
-| C ABI host bridge | `thing-ffi` (`THING_FFI_ABI_VERSION = 4`, `include/thing_ffi.h`) | C caller `ThingInput` (incl. `buttons`, `THING_INPUT_CURSOR_LEFT = 9`), records, fonts | Arena-borrowed `ThingFrameView`, `ThingGpuFrameView`, `ThingAtlasDelta`, `ThingHostHints` |
+| GPU atlas & batch compilation | `thing-hbgpu` (`HbGpuAtlas`, `HbGpuEncoder`, `HbGpuMeasure`, `GpuFrameCompiler`) | `RenderIr`, registered TTF/OTF fonts + fallback chain, frame IDs | `CompiledFrame` / `GpuFrame` batches, multi-face fallback GPU glyph encoding, `AtlasDelta`, GLSL/HLSL/MSL shaders |
+| C ABI host bridge | `thing-ffi` (`THING_FFI_ABI_VERSION = 5`, `include/thing_ffi.h`) | C caller `ThingInput` (incl. `buttons`, `THING_INPUT_CURSOR_LEFT = 9`), records, fonts | Arena-borrowed `ThingFrameView` (176B), `ThingGpuFrameView`, `ThingAtlasDelta`, `ThingHostHints` (32B with `dragging`, `drag_over_surface`), `ThingActiveDrag` (40B via `thing_host_active_drag`) |
 | Native desktop / mosaic host | `thing-native` (`thing-native`, `ansuz`, `AnsuzHost`, `mosaic.rs`, `hbgpu_wgpu.rs`, `ws_client.rs`) | `providers.toml` / `--url` / `--demo`, `winit` events, `0x01..=0x05` WS frames | `wgpu` surface rendering, bento tile mosaic (`/ws?mode=widgets`), `0x10` outbound frames |
-| Web / WASM host | `crates/thing-web` (`ThingWeb`, `WebMeasure`, `GlyphCache`) + `packages/thing-web` (`mountThingWeb`, `paintFrame`, `ImeBridge`, `ThingWsClient`) | `0x01..=0x05` WS bytes, DOM pointer/key/IME/wheel/`pointerleave` events | `RENDER_IR_VERSION = 2` flat typed buffers, Canvas 2D draw, CSS cursor (`0..=11`), `0x10` outbound frames |
+| Web / WASM host | `crates/thing-web` (`ThingWeb`, `WebMeasure`, `GlyphCache`) + `packages/thing-web` (`mountThingWeb`, `readHostHintsAt`, `paintFrame`, `ImeBridge`, `ThingWsClient`) | `0x01..=0x05` WS bytes, DOM pointer/key/IME/wheel/`pointerleave` events | `RENDER_IR_VERSION = 2` flat typed buffers, Canvas 2D draw, CSS cursor (`0..=11`), `WebHostHints.{dragging, drag_over_surface}`, `active_drag_payload`, `0x10` outbound frames |
 | Live dashboard providers | `thing-yggdrasil-dash` (`DashboardProvider` / `WidgetModeProvider`), `thing-starfire-dash` (`StarfireWidgetProvider`) | Collectors (nginx/geoip/anubis/systemd/cultcache/mind; agy/jobs/host), `0x10 CommandInvocation` | `WidgetManifest`, `SurfaceDocument`s (`0x02` once per structural change), diff-only `0x03 AdmitState`, `CommandResult` replies |
 
 ---
@@ -79,7 +79,8 @@
   - Custom C# depth walkers (`WsFrame.cs` and `WidgetManifest.cs` must call `CultPayloadDepth.Check`).
   - `thing-core` writing typed provider state (`Core` emits only `CommandInvocation` in `FrameOutput.outbound`).
   - Dashboards/providers republishing `0x02 AdmitContract` on telemetry ticks (telemetry ticks emit diff-only `0x03 AdmitState`).
-  - Reactive `PathNode` setting `cache_key` when `ops` contain `Val::Bind` or `Val::Param` (`resolve::expand` and `lower_path` force `cache_key = None` and emit `Code::StyleValueInvalid("cache_key")`).
+  - Reactive `PathNode` setting `cache_key` when `ops` contain `Val::Bind` or `Val::Param` (`resolve::expand` and `lower_path` force `cache_key = None` and emit `Code::StyleValueInvalid("cache_key")`; static paths have their `cache_key` scoped per `surface_key` automatically via `scope_path_cache_key`).
+  - `DragConfig` placed on or inside a `HitMode::Ignore` subtree or `tooltip_node`, or combined with `on_pointer` on the same node (`resolve::validate` emits `Code::InvalidInteraction`).
   - Unguarded non-loopback/public binds in `serve_widget`, `serveWidget`, `ThingProvider.ServeAsync(httpPrefix)`, `starfire-dash`, or `yggdrasil-dash`.
 
 ---
@@ -110,19 +111,21 @@
 
 ## 6. Retired Surfaces & Superseded Docs
 
-### Retired Thing 1 / Thing 2.1 Surfaces
+### Retired Legacy Surfaces
 
 | Retired Surface | Disposition |
 |---|---|
 | `parked/thing1-eve` (`70f40d0`) | Purged on `main` (`7d1ffa5`). |
 | `parked/thing-tui` + `Metrics::Cells` (`70f40d0`) | Purged on `main` (`7d1ffa5`). |
-| Thing 2.1 `v1`/`v2`/`v3` hand-written codecs & `VersionGate.{cs,ts}` | Replaced by `cultgen`-generated `gamecult.thing3.*` types and `thing.lock`. |
-| `SurfaceSlot` shims | Replaced by reactive `Val<T>`, `DimensionVal`, `ColorVal`, and `BoxStyle.inset` (`InsetVal`). |
-| `SurfaceVectorState` / `HostVectorState` telemetry rebuilds | Replaced by reactive bindings + `0x03 AdmitState` byte-diffs (retaining only a minimal `StructuralSurface` forwarder in `thing-yggdrasil-dash` for `vector_sparkline` / structural swaps). |
-| Legacy `ThingChoice` / `ThingInspect` authoring (~12.7k LOC) | Replaced by slim `authoring` modules (`#[derive(Fields)]`, `Ui`, `StateRef<T>`, `serve_widget` / `ThingProvider.ServeAsync` / `serveWidget`). |
+| Legacy `v1`/`v2`/`v3` hand-written codecs & `VersionGate.{cs,ts}` | Replaced by `cultgen`-generated `gamecult.thing3.*` types and `thing.lock`. |
+| `SurfaceSlot` shims | Replaced by reactive `Val<T>`, `DimensionVal`, `ColorVal`, `TranslateVal`, and `BoxStyle.inset` (`InsetVal`). |
+| `SurfaceVectorState` / `HostVectorState` / `vector_sparkline` telemetry rebuilds | Deleted; replaced by `PlotNode` (2-op gradient area charts + `extra_series`) and `[0..1]` `ObjectBoundingBox` gradients. |
+| Legacy `ThingChoice` / `ThingInspect` authoring (~12.7k LOC) | Replaced by slim `authoring` modules (`#[derive(Fields)]`, `Ui`, `StateRef<T>`, `serve_widget` / `serve_widget_with_state` / `ThingProvider.ServeAsync` / `serveWidget`). |
+| TypeScript `inferTypeName` & C# untyped `Bind` implicits | Replaced by explicit `FieldType` + `TypedBind<T>` in TypeScript and typed `Bind<T>` + `BindExtensions` in C#. |
+| Derived dashboard state fields & per-button filter commands | Collapsed in `thing-yggdrasil-dash` and `thing-starfire-dash` via `ValueTransform`, `StyleClass`, `:selected`, `ellipsis`, and `ButtonNode.arg`. |
 | Hand-rolled `WsFrame.cs` depth walker (`612-758`) | Replaced by `CultPayloadDepth.Check`. |
 | Hardcoded `"rgb(255, 255, 255)"` stroke fallback (`paint.ts:836`) | Replaced by explicit `PathNode.stroke_paint` + `expand_stroke`. |
 
 ### Superseded Historical Docs
 
-Historical Thing 1 (`docs/eve-*`, `docs/surface-contract-v1.md`, `docs/cultmesh-streaming-ui-framework.md`, `docs/world-state-lowering.md`, etc.) and Thing 2 (`docs/thing2-map.md`, `docs/thing2-target.md`, `docs/thing2-build-spec.md`, `docs/thing-campaign.md`, `docs/thing-cut-*.spec.json`, `docs/research/thing2-*.md`) documents remain in `docs/` as historical archive only; live architecture is owned by `docs/thing3-target.md` and this map.
+Archived earlier design and specification documents (`docs/eve-*`, `docs/surface-contract-v1.md`, `docs/cultmesh-streaming-ui-framework.md`, `docs/world-state-lowering.md`, `docs/thing2-*`, `docs/thing-campaign.md`, `docs/thing-cut-*.spec.json`, `docs/research/thing2-*.md`) remain in `docs/` as historical archive only; live architecture is owned by `docs/thing3-target.md` and this map.
