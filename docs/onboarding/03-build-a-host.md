@@ -23,7 +23,7 @@ This produces `target/release/thing_ffi.dll` on Windows, `target/release/libthin
 ### 1. Lifecycle, starter config, and font setup
 
 1. **Verify ABI version:** Check `thing_ffi_abi_version() == THING_FFI_ABI_VERSION` (`5u`).
-2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, and `ThingAtlasConfig`) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`. Note that `ThingHostConfig` currently configures `invocation_timeout_ms` only (`stream_timeout_ms = 500` ms and `text_change_debounce_ms = 0` ms use `thing_core::Config` defaults).
+2. **Create a host:** Fill `ThingHostConfig` (setting `client_ptr`/`client_len`, `timeout_ms` where `0` uses `15000` ms, `ThingAtlasConfig`, `text_change_debounce_ms` where `0` uses `0` ms, and `stream_timeout_ms` where `0` uses `500` ms) and call `thing_host_create(&cfg, &host)`. When finished, free it with `thing_host_destroy(host)`.
 3. **Register fonts:** Call `thing_host_register_face(host, bytes_ptr, bytes_len, face_index, &face_id, &font_id)` for each TTF/OTF face. Optionally configure fallback chains with `thing_host_set_font_fallback` (multi-face GPU glyph encoding works end-to-end across both text measurement and GPU atlas compilation) and custom tokens with `thing_host_set_theme`.
 4. **Register schemas and admit records:** Call `thing_host_register_schema` (`ThingStateMember[]`) before `thing_host_admit_state`. Pass `SurfaceDocument`, `CompositionDocument`, `AssetCatalog`, and `CommandResult` payloads through `thing_host_admit_contract`. Call `thing_host_show_surface(host, provider_ptr, provider_len, surface_key_ptr, surface_key_len)` with the full `"thing:surface:<provider>.<label>"` key.
 
@@ -33,7 +33,7 @@ Full input, button, modifier, key, and cursor enum values (`THING_INPUT_*`, `THI
 
 - **Button mask (`ThingInput.buttons`):** On `THING_INPUT_POINTER_MOVE`, populate `buttons` with `THING_BUTTON_MASK_PRIMARY` (`1`), `THING_BUTTON_MASK_SECONDARY` (`2`), and `THING_BUTTON_MASK_MIDDLE` (`4`) so `:drag_over` (`HitMode::DropTarget`) activates while dragging.
 - **Pointer exit (`THING_INPUT_CURSOR_LEFT` = `9`):** Send `THING_INPUT_CURSOR_LEFT` whenever the cursor leaves the host viewport so `:hover`, `:drag_over`, and tooltip timers clear immediately.
-- **Cursor and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176 bytes) and `ThingHostHints` (32 bytes) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event when you need to inspect those flags at `(x, y)`. Note that `wants_keyboard` is `true` when an active select session, modal overlay, non-empty `document.shortcuts`, focused `TextInput`, or visible focus ring is active, and `wants_wheel` is `true` when an ancestor above `modal_floor` declares an `on_wheel` handler (plain `Overflow::Scroll` containers still scroll on wheel inside `Core::frame`, while `wants_wheel` specifically tracks `on_wheel` handlers).
+- **Cursor and routing probes:** `ThingFrameView.cursor_shape` and `ThingHostHints.cursor_shape` return values in `0..=11` (`THING_CURSOR_DEFAULT` through `THING_CURSOR_NWSE_RESIZE`). Both `ThingFrameView` (176 bytes) and `ThingHostHints` (32 bytes) include `dragging` and `drag_over_surface` alongside `wants_pointer`, `wants_wheel`, `wants_pointer_handler`, `over_surface`, and `wants_keyboard`. Call `thing_host_host_hints_at(host, x, y, &hints)` before routing an OS event when you need to inspect those flags at `(x, y)`. `wants_keyboard` is `true` only when Thing is actively capturing keyboard input (an open `Select` session, modal overlay, focused `TextInput`, or visible keyboard focus ring — declaring passive shortcuts does not steal game WASD/camera input). `wants_wheel` is `true` when any ancestor at or above `modal_floor` declares an `on_wheel` handler, is a scrollable `Overflow::Scroll` container (`max_scroll > 0`), or when the pointer is over an open `Select` dropdown.
 - **Active drag inspection (`thing_host_active_drag`):** Call `thing_host_active_drag(host, &active_drag)` to populate a `ThingActiveDrag` (40 bytes: `active`, `over_surface`, `payload_ptr`/`payload_len`, `source_node_ptr`/`source_node_len`, `x`, `y`). When `active != 0` and `over_surface == 0` (with `hide_off_surface` hiding the 2D ghost), a 3D engine host can render a world-space drag preview using `payload_ptr` and `(x, y)`.
 
 ### 3. Stepping frames, `next_wake_ms`, atlas uploads, and pointer lifetimes
@@ -67,6 +67,8 @@ static ThingHost* create_starter_host(void) {
             .tex2d_width = 0,
             .texel_format = THING_ATLAS_FORMAT_RGBA32I,
         },
+        .text_change_debounce_ms = 0,
+        .stream_timeout_ms = 0,
     };
     ThingHost* host = NULL;
     if (thing_host_create(&cfg, &host) != THING_OK) {
@@ -130,6 +132,9 @@ async function start(container: HTMLElement, fontUrl: string, wsUrl: string) {
   await initWasm();
 
   const host = new ThingWeb("renderer.web", 15_000);
+  // Optional live-input timing overrides (persisted across reconnects):
+  // host.set_text_change_debounce_ms(120);
+  // host.set_stream_timeout_ms(500);
   const fontBytes = new Uint8Array(await (await fetch(fontUrl)).arrayBuffer());
   host.register_font(fontBytes, 400, 100, 0);
 
