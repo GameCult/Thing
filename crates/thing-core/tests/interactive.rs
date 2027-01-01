@@ -94,6 +94,7 @@ fn btn(id: &str, cmd: &str, enabled: bool) -> Node {
         enabled: lit_bool(enabled),
         active: None,
         tooltip_node: None,
+        arg: None,
     })
 }
 
@@ -251,6 +252,7 @@ fn flag_bind(key: &str) -> ValBool {
         }),
         member: path(&["Open"]),
         format: None,
+        transform: None,
     })
 }
 
@@ -1222,6 +1224,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         enabled: lit_bool(false),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let ptr_parent = sized_box(
         "ptr-parent",

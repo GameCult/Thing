@@ -200,6 +200,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         source: swarm_ref("summary"),
         member: path(&["Load"]),
         format: Some(Format::Number(NumberFormat { precision: count(1), percent: true, unit: None })),
+        transform: None,
     };
     let load_text = Node::Text(TextNode {
         common: common("load"),
@@ -241,6 +242,7 @@ fn swarm_dashboard() -> SurfaceDocument {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let mut grid = style();
     grid.display = Display::Grid;
@@ -282,7 +284,7 @@ const STACK: &str = "provider.stack";
 
 /// A Use of the publisher's card with one argument of each arm and the given slot children.
 fn card_use(id: &str, slot: Vec<Node>) -> Node {
-    let source = Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None };
+    let source = Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None, transform: None };
     let rows = CollectionSource::Records(RecordsSource {
         provider: None,
         schema: SWARM_SCHEMA.into(),
@@ -316,7 +318,7 @@ fn composition_stack() -> SurfaceDocument {
             Arg { name: "label".into(), value: Box::new(ArgValue::Text(TextArg { value: "Load".into() })) },
             Arg {
                 name: "value".into(),
-                value: Box::new(ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None })),
+                value: Box::new(ArgValue::Bind(Bind { source: swarm_ref("summary"), member: path(&["Load"]), format: None, transform: None })),
             },
         ],
     });
@@ -374,6 +376,7 @@ fn stack_card() -> CompositionDocument {
         enabled: ValBool::Param(param("on")),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     CompositionDocument {
         publisher: STACK.into(),
@@ -429,6 +432,7 @@ fn hostile() -> Vec<SurfaceDocument> {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let mismatched = Node::Text(TextNode {
         common: common("mismatch"),
@@ -440,6 +444,7 @@ fn hostile() -> Vec<SurfaceDocument> {
             }),
             member: path(&["Name"]),
             format: None,
+            transform: None,
         }),
         style_token: "body".into(),
         wrap: false,
@@ -495,6 +500,7 @@ fn record_member(provider: &str, schema: &str, key: &str, member: &[&str]) -> Bi
         }),
         member: path(member),
         format: None,
+        transform: None,
     }
 }
 
@@ -529,6 +535,7 @@ fn invoke(surface: &SurfaceDocument, id: &str, command: &str, source: &str, capt
         delegation: None,
         source: nid(source),
         items: Vec::new(),
+        arg: None,
     }
 }
 
@@ -556,6 +563,7 @@ fn button(id: &str, label: &str, on_activate: CommandRef) -> Node {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     })
 }
 

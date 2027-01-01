@@ -38,7 +38,7 @@ fn decl(id: &str, captures: &[&str], confirm: Option<&str>) -> CommandDecl {
 }
 
 fn button(id: &str, cmd: &str) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(cmd), enabled: lit_bool(true), active: None, tooltip_node: None })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(cmd), enabled: lit_bool(true), active: None, tooltip_node: None, arg: None })
 }
 
 fn toggle(id: &str, cmd: &str, checked: ValBool) -> Node {
@@ -407,7 +407,7 @@ impl Rig {
 fn nothing_mints_for_a_mismatch_a_disabled_button_or_a_double_press() {
     let mut disabled = go_surface();
     let Node::Box(root) = &mut disabled.root else { unreachable!() };
-    root.children.push(Node::Button(ButtonNode { common: common("off"), content: vec![], on_activate: command("go"), enabled: lit_bool(false), active: None, tooltip_node: None }));
+    root.children.push(Node::Button(ButtonNode { common: common("off"), content: vec![], on_activate: command("go"), enabled: lit_bool(false), active: None, tooltip_node: None, arg: None }));
     root.children.push(toggle("flag", "go", lit_bool(false)));
     let mut rig = Rig::new(MemState::new(), &disabled);
     let mut ids = SeqIds::new();
@@ -758,6 +758,7 @@ fn a_capture_with_nothing_to_send_mints_nothing() {
         }),
         member: path(&[member]),
         format: None,
+        transform: None,
     };
     let broken: [(&str, Node); 4] = [
         ("a bound error", toggle("c", "go", ValBool::Bind(settings_ref("Nope")))),
@@ -1383,6 +1384,7 @@ fn a_command_param_outside_a_composition_leaves_no_tree_to_activate() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     }));
     let resolution = resolve(&document, &MemState::new(), &Limits::default());
     assert!(resolution.tree.is_none());

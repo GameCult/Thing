@@ -144,6 +144,7 @@ fn btn(id: &str, cmd: &str) -> Node {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     })
 }
 

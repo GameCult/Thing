@@ -90,7 +90,7 @@ fn param_text(id: &str, name: &str) -> Node {
 }
 
 fn button(id: &str, on_activate: CommandRef) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true), active: None, tooltip_node: None })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true), active: None, tooltip_node: None, arg: None })
 }
 
 fn slot(name: &str) -> Node {
@@ -674,6 +674,7 @@ fn the_expanded_root_takes_the_uses_visibility_and_label() {
         }),
         member: path(&["on"]),
         format: None,
+        transform: None,
     };
     let labelled = |label: Option<ValString>| {
         let Node::Box(mut root) = boxed("b", vec![]) else { unreachable!() };
@@ -749,6 +750,7 @@ fn a_param_left_in_any_position_outside_a_composition_refuses() {
         enabled: ValBool::Param(param("on")),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
     rows.collection = CollectionSource::Param(param("rows"));
@@ -773,6 +775,7 @@ fn an_absent_provider_is_the_surfaces_in_select_and_plot_too() {
         }),
         member: path(&["v"]),
         format: None,
+        transform: None,
     };
     let select = Node::Select(SelectNode {
         common: common("sel"),
@@ -834,6 +837,7 @@ fn duplicate_ids_are_found_under_every_container_and_on_a_placeholder() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let cases = [
         ("repeat template", repeat("rows", text("d", "x"))),
@@ -1054,6 +1058,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         enabled: lit_bool(true),
         active: Some(ValBool::Param(param("selected"))),
         tooltip_node: None,
+        arg: None,
     });
     let body_plot = Node::Plot(PlotNode {
         common: common("sized-plot"),
@@ -1065,6 +1070,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
             }),
             member: path(&["v"]),
             format: None,
+            transform: None,
         },
         mark: PlotMark::Line,
         x_min: None,
@@ -1126,6 +1132,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
                 enabled: lit_bool(true),
                 active: Some(ValBool::Param(param("selected"))),
                 tooltip_node: None,
+                arg: None,
             })],
         ),
     );
@@ -1137,6 +1144,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         }),
         member: path(&["Active"]),
         format: None,
+        transform: None,
     };
     let doc_bind = surface(
         boxed(
@@ -1168,6 +1176,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
             }),
             member: path(&["Active"]),
             format: None,
+            transform: None,
         }))
     );
 
@@ -1179,6 +1188,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         enabled: lit_bool(true),
         active: Some(ValBool::Param(param("selected"))),
         tooltip_node: None,
+        arg: None,
     });
     let bad_doc = surface(boxed("root", vec![unbound_btn]), &["go"]);
     let bad_res = run(&bad_doc, &MemState::new());
@@ -1264,6 +1274,7 @@ fn interactive_plot(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<C
             }),
             member: path(&["Values"]),
             format: None,
+            transform: None,
         },
         mark: PlotMark::Line,
         x_min: None,

@@ -41,6 +41,7 @@ fn bind_member(key: &str, member: &str) -> Bind {
         }),
         member: path(&[member]),
         format: None,
+        transform: None,
     }
 }
 
@@ -256,6 +257,7 @@ fn zero_outbound_commands_and_zero_relayouts_for_hover_active_drag_over_cursor_a
                 enabled: lit_bool(true),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             })],
             on_pointer: None,
             on_wheel: None,
@@ -318,6 +320,7 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
         enabled: ValBool::Bind(bind_member("ctrl", "Enabled")),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let parent = Node::Box(BoxNode {
         common: NodeCommon { opacity: lit_opacity(0.5), ..common("parent") },
@@ -535,6 +538,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let styled_btn = Node::Button(ButtonNode {
         common: NodeCommon {
@@ -549,6 +553,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let plain_ti = Node::TextInput(TextInputNode {
         common: common("plain-ti"),
@@ -1004,6 +1009,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
                 enabled: ValBool::Bind(bind_member("c", "Enabled")),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
             Node::Box(BoxNode {
                 common: child_common,
@@ -1413,6 +1419,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 enabled: lit_bool(false),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
             Node::Button(ButtonNode {
                 common: dis_custom_common,
@@ -1421,6 +1428,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 enabled: lit_bool(false),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
             Node::Button(ButtonNode {
                 common: tip_btn_common,
@@ -1429,6 +1437,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 enabled: lit_bool(true),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
         ],
         on_pointer: None,
@@ -1479,6 +1488,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
             enabled: lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         }),
         vec![decl("go", EMPTY_PAYLOAD_SCHEMA)],
     );

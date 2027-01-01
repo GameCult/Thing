@@ -66,11 +66,12 @@ fn record_bind(schema: &str, key: &str, member: &str) -> Bind {
         }),
         member: member_path(&[member]),
         format: None,
+        transform: None,
     }
 }
 
 fn item_bind_member(member: &str) -> Bind {
-    Bind { source: StateSource::Item, member: member_path(&[member]), format: None }
+    Bind { source: StateSource::Item, member: member_path(&[member]), format: None, transform: None }
 }
 
 fn has_solid_color(ir: &thing_core::render::RenderIr, color: Rgba) -> bool {

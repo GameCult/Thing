@@ -1328,6 +1328,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             }),
             member: path(&["Title"]),
             format: None,
+            transform: None,
         });
         let series_bind = Bind {
             source: StateSource::Record(StateRef {
@@ -1337,6 +1338,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
             }),
             member: path(&["Series"]),
             format: None,
+            transform: None,
         };
         let mut panel_style = style();
         panel_style.size = Size2 { width: px(200.0), height: px(36.0) };
@@ -1462,6 +1464,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                             }),
                             member: path(&["Choice"]),
                             format: None,
+                            transform: None,
                         },
                         on_change: command("pick_opt"),
                     }),
@@ -1472,6 +1475,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         enabled: lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                     Node::Button(thing_contract::ButtonNode {
                         common: common("btn-ext"),
@@ -1480,6 +1484,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         enabled: lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                     Node::Embed(EmbedNode {
                         common: common("emb"),
@@ -1943,6 +1948,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         enabled: lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                 ],
             ),
@@ -2015,6 +2021,7 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     enabled: lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 })],
             ),
             commands: big_doc.commands.clone(),
@@ -3002,6 +3009,7 @@ fn seq_ids_do_not_collide_across_host_recreations() {
         delegation: None,
         source: "btn".into(),
         items: vec![],
+        arg: None,
     };
     let res = CommandResult::completed(&inv_obj_b1, Seq::first(), None, false, None);
     let res_bytes = payload(&res);

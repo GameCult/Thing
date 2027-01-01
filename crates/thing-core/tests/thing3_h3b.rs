@@ -47,6 +47,7 @@ fn bind_member(key: &str, member: &str) -> Bind {
         }),
         member: mpath(&[member]),
         format: None,
+        transform: None,
     }
 }
 

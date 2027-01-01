@@ -1895,6 +1895,7 @@ mod tests {
                         enabled: build::lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                 ],
                 on_pointer: None,

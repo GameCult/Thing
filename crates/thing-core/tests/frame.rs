@@ -543,6 +543,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         }),
         member: path(&["Open"]),
         format: None,
+        transform: None,
     });
     let painted = Paint {
         background: Some(solid(ColorVal::Rgba(rgba_u8(20, 20, 30, 255)))),
@@ -571,6 +572,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 enabled: lit_bool(true),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
             Node::Button(ButtonNode {
                 common: common("btn-dis"),
@@ -579,6 +581,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 enabled: lit_bool(false),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             }),
             Node::TextInput(TextInputNode {
                 common: common("ti"),
@@ -681,6 +684,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                     enabled: lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 })],
             }),
         ],
@@ -1060,6 +1064,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         }),
         member: path(&["Series"]),
         format: None,
+        transform: None,
     };
     let mut root_style = style();
     root_style.size = Size2 { width: px(400.0), height: px(500.0) };
@@ -1357,6 +1362,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: common("modal"),
@@ -1451,6 +1457,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
         }),
         member: path(&["Open"]),
         format: None,
+        transform: None,
     });
     let flag_addr = Address {
         provider: PROVIDER.into(),
@@ -1502,6 +1509,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                             enabled: lit_bool(true),
                             active: None,
                             tooltip_node: None,
+                            arg: None,
                         }),
                         sized_box("under-spacer", 160.0, 120.0, plain_paint(), Overflow::Visible, vec![]),
                     ],
@@ -1531,6 +1539,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     enabled: lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 }),
                 Node::Overlay(OverlayNode {
                     common: NodeCommon { visible: modal_flag, ..common("modal") },
@@ -1544,6 +1553,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                         enabled: lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     })],
                 }),
             ],
@@ -1837,6 +1847,7 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         enabled: lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                 ],
                 on_pointer: None,
@@ -2056,6 +2067,7 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     enabled: lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 }),
             ],
             on_pointer: None,
@@ -2198,6 +2210,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
                 enabled: lit_bool(true),
                 active: None,
                 tooltip_node: None,
+                arg: None,
             })],
         ),
         commands: vec![CommandDecl {

@@ -867,6 +867,7 @@ mod tests {
             }),
             member: path(&[field]),
             format: None,
+            transform: None,
         })
     }
 
@@ -900,6 +901,7 @@ mod tests {
             enabled: lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         })
     }
 

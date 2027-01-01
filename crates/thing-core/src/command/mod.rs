@@ -256,6 +256,7 @@ struct Prepared {
     issuing: Option<String>,
     /// The instance prefixes around the issuing node, innermost first.
     scope: Vec<String>,
+    arg: Option<String>,
 }
 
 /// An invocation core issued. Terminal ones stay so a late result is judged, not lost.
@@ -409,6 +410,7 @@ struct Origin {
     source: String,
     scope: Vec<String>,
     items: Vec<String>,
+    arg: Option<String>,
 }
 
 impl Commands {
@@ -494,11 +496,23 @@ impl Commands {
         let Some(decl) = tree.resolved().document().commands.iter().find(|decl| decl.id == command.id) else {
             return vec![fault(&surface, Some(&act.node), Code::UndeclaredCommand, "the command is not declared")];
         };
+        let arg = if let Node::Button(button) = located.node
+            && matches!(act.kind, ActivationKind::Press)
+            && button.arg.is_some()
+        {
+            match tree.value(&act.node, Field::ButtonArg) {
+                Some(Bound::Text(s)) => Some(s.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let origin = Origin {
             issuing: Some(act.node.clone()),
             source: located.declared,
             scope: located.prefixes,
             items: located.items,
+            arg,
         };
         let prepared = match self.prepare(tree, drafts, decl, origin) {
             Ok(prepared) => prepared,
@@ -570,7 +584,7 @@ impl Commands {
             )];
         }
         let scope = tree.locate_source(&resume.source, &resume.items).map(|located| located.prefixes).unwrap_or_default();
-        let origin = Origin { issuing: None, source: resume.source.clone(), scope, items: resume.items.clone() };
+        let origin = Origin { issuing: None, source: resume.source.clone(), scope, items: resume.items.clone(), arg: None };
         match self.prepare(tree, drafts, decl, origin) {
             Ok(prepared) => self.begin(prepared, resume.source.clone(), decl.confirm.as_ref(), now, ids, port, ledger),
             Err(diagnostic) => vec![diagnostic],
@@ -758,6 +772,7 @@ impl Commands {
             diag_node: Some(laid_node.to_string()),
             issuing: None,
             scope: located.prefixes,
+            arg: None,
         })
     }
 
@@ -1111,7 +1126,7 @@ impl Commands {
         if is_interaction_schema(&decl.payload_schema) {
             return vec![refused(&surface, &root_id, "shortcut command cannot use an interaction payload schema")];
         }
-        let origin = Origin { issuing: None, source: root_id.clone(), scope: Vec::new(), items: Vec::new() };
+        let origin = Origin { issuing: None, source: root_id.clone(), scope: Vec::new(), items: Vec::new(), arg: None };
         let prepared = match self.prepare(tree, drafts, decl, origin) {
             Ok(prepared) => prepared,
             Err(diagnostic) => return vec![diagnostic],
@@ -1188,6 +1203,7 @@ impl Commands {
                 diag_node: Some(cancel.laid_node),
                 issuing: None,
                 scope,
+                arg: None,
             };
             self.mint(prepared, now, ids, port, ledger);
         }
@@ -1240,6 +1256,7 @@ impl Commands {
                 diag_node: Some(cancel.laid_node),
                 issuing: None,
                 scope,
+                arg: None,
             };
             self.mint(prepared, now, ids, port, ledger);
         }
@@ -1436,6 +1453,7 @@ impl Commands {
             diag_node: Some(laid_node.to_string()),
             issuing: None,
             scope: located.prefixes,
+            arg: None,
         })
     }
 
@@ -1461,6 +1479,7 @@ impl Commands {
             diag_node,
             issuing: origin.issuing,
             scope: origin.scope,
+            arg: origin.arg,
         })
     }
 
@@ -1503,6 +1522,7 @@ impl Commands {
             delegation: None,
             source: prepared.source.clone(),
             items: prepared.items.clone(),
+            arg: prepared.arg,
         };
         let interest = Interest::Prefix(Prefix {
             provider: prepared.provider,

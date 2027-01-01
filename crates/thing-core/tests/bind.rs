@@ -129,6 +129,7 @@ fn bind_at(schema: &str, key: &str, steps: Vec<MemberStep>, format: Option<Forma
         }),
         member: MemberPath { steps },
         format,
+        transform: None,
     }
 }
 
@@ -1208,6 +1209,7 @@ fn button_active_site_rebinds_dynamically_on_state_update() {
         enabled: lit_bool(true),
         active: Some(ValBool::Bind(active_bind)),
         tooltip_node: None,
+        arg: None,
     });
     let doc = with_x(page("active-btn", vec![btn]));
     rig.bind(&doc);

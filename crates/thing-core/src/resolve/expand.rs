@@ -155,7 +155,7 @@ impl<'a> Expander<'a> {
             }),
             StateSource::Item => StateSource::Item,
         };
-        Bind { source, member: bind.member.clone(), format: bind.format.clone() }
+        Bind { source, member: bind.member.clone(), format: bind.format.clone(), transform: bind.transform.clone() }
     }
 
     fn arg_of<'s>(name: &ParamName, scope: &'s Scope) -> Res<&'s ArgValue> {
@@ -678,7 +678,8 @@ impl<'a> Expander<'a> {
                     .as_deref()
                     .map(|t| self.node(t, scope, depth + 1, false).map(std::boxed::Box::new))
                     .transpose()?;
-                Node::Button(ButtonNode { common, content, on_activate, enabled, active, tooltip_node })
+                let arg = b.arg.as_ref().map(|a| self.val_string(a, scope)).transpose()?;
+                Node::Button(ButtonNode { common, content, on_activate, enabled, active, tooltip_node, arg })
             }
             Node::Toggle(t) => {
                 let common = self.common(&t.common, scope, root)?;
@@ -952,6 +953,7 @@ impl<'a> Expander<'a> {
         self.stack.push(reference.clone());
         let expanded = self.node(&composition.body, Some(&inner), depth, true);
         self.stack.pop();
+        drop_scope_iteratively(inner);
         match expanded {
             Ok(node) => Ok(node),
             Err(Fault::Invalid(detail)) => {
@@ -960,6 +962,57 @@ impl<'a> Expander<'a> {
                 Ok(placeholder(common))
             }
             Err(limit) => Err(limit),
+        }
+    }
+}
+
+fn drop_scope_iteratively(mut scope: Scope) {
+    let mut work = Vec::new();
+    for (_, val) in scope.args.drain() {
+        if let ArgValue::Slot(slot) = val {
+            work.extend(slot.nodes);
+        }
+    }
+    drop_nodes_iteratively(work);
+}
+
+/// Drops a potentially deep `Node` tree iteratively so debug builds do not blow the thread stack
+/// inside `Drop::drop_in_place` on chains up to `STACK_BOUND`.
+pub(super) fn drop_nodes_iteratively(mut work: Vec<Node>) {
+    while let Some(node) = work.pop() {
+        match node {
+            Node::Box(mut b) => {
+                work.append(&mut b.children);
+                if let Some(tip) = b.tooltip_node.take() {
+                    work.push(*tip);
+                }
+            }
+            Node::Button(mut b) => {
+                work.append(&mut b.content);
+                if let Some(tip) = b.tooltip_node.take() {
+                    work.push(*tip);
+                }
+            }
+            Node::Overlay(mut o) => work.append(&mut o.children),
+            Node::Repeat(r) => work.push(*r.template),
+            Node::Image(mut i) => {
+                if let Some(tip) = i.tooltip_node.take() {
+                    work.push(*tip);
+                }
+            }
+            Node::Path(mut p) => {
+                if let Some(tip) = p.tooltip_node.take() {
+                    work.push(*tip);
+                }
+            }
+            Node::Use(mut u) => {
+                for arg in u.args.drain(..) {
+                    if let ArgValue::Slot(slot) = *arg.value {
+                        work.extend(slot.nodes);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -988,6 +1041,7 @@ fn clone_deep(node: &Node) -> Node {
             enabled: b.enabled.clone(),
             active: b.active.clone(),
             tooltip_node: b.tooltip_node.as_deref().map(|t| std::boxed::Box::new(clone_deep(t))),
+            arg: b.arg.clone(),
         }),
         Node::Image(i) => Node::Image(ImageNode {
             common: i.common.clone(),

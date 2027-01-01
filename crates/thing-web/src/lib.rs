@@ -1935,6 +1935,7 @@ mod tests {
             enabled: build::lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         });
         SurfaceDocument {
             provider_id: String::from(provider),
@@ -2182,6 +2183,7 @@ mod tests {
             enabled: build::lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         });
         let input = Node::TextInput(thing_contract::TextInputNode {
             common: build::common("box-in"),
@@ -2655,6 +2657,7 @@ mod tests {
             enabled: build::lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         });
         let img = Node::Image(thing_contract::ImageNode {
             common: build::common("logo"),

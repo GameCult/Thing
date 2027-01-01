@@ -590,7 +590,7 @@ fn leaves_draw_what_this_cut_owns() {
 fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     // Render invents no form: a Button and a TextInput whose laid node carries no control are the
     // placeholder and nothing else, not chrome as a bordered control.
-    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None });
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None, arg: None });
     let field = Node::TextInput(TextInputNode {
         common: common("field"),
         multiline: false,
@@ -679,7 +679,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     on_scrub: None,
                 }),
                 (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
-                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None, tooltip_node: None }),
+                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None, tooltip_node: None, arg: None }),
                 (7, _) => Node::TextInput(TextInputNode {
                     common: common(&id),
                     multiline: next() % 2 == 0,
@@ -848,6 +848,7 @@ fn series_bind(key: &str) -> Bind {
         source: StateSource::Record(StateRef { provider: Some(PROVIDER.into()), schema: "gamecult.thing3.test.series.v1".into(), key: key.into() }),
         member: path(&["Values"]),
         format: None,
+        transform: None,
     }
 }
 
@@ -1171,7 +1172,7 @@ fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
 #[test]
 fn a_disabled_button_is_the_disabled_token_and_its_content_follows_the_chrome() {
     let button = |enabled: bool| {
-        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled), active: None, tooltip_node: None });
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled), active: None, tooltip_node: None, arg: None });
         rendered(flat("root", plain(), vec![node]))
     };
     let on = button(true);
@@ -1218,6 +1219,7 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
             source: StateSource::Record(StateRef { provider: Some(PROVIDER.into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }),
             member: path(&["Name"]),
             format: None,
+            transform: None,
         };
         let node = Node::Select(SelectNode { common: common("sel"), options, value, on_change: command("dismiss") });
         with_state(&mut state, flat("root", plain(), vec![node]), &pixels(1.0))
@@ -1850,6 +1852,7 @@ fn button_renders_rounded_corners() {
             enabled: lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         })
     };
 
@@ -2660,6 +2663,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             enabled: lit_bool(enabled),
             active,
             tooltip_node: None,
+            arg: None,
         })
     };
 
@@ -2735,6 +2739,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
         }),
         member: path(&["Active"]),
         format: None,
+        transform: None,
     });
     let dyn_doc = surface_of(flat("root", plain(), vec![make_btn(true, Some(active_bind))]));
     port.put(&dyn_doc.provider_id, &dyn_doc);
@@ -2841,6 +2846,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             enabled: lit_bool(true),
             active: Some(ValBool::Bind(item_bind(path(&["Active"])))),
             tooltip_node: None,
+            arg: None,
         })),
     });
     let rep_rendered = with_state(&mut rep_state, flat("root", plain(), vec![rep_node]), &pixels(1.0));
@@ -2867,6 +2873,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
         }),
         member: path(&["Active"]),
         format: None,
+        transform: None,
     });
     let absent_rendered = rendered(flat("root", plain(), vec![make_btn(true, Some(missing_bind))]));
     assert!(matches!(
@@ -2895,6 +2902,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
         }),
         member: path(&["Active"]),
         format: None,
+        transform: None,
     });
     let wrong_type_rendered = with_state(&mut bad_type_state, flat("root", plain(), vec![make_btn(true, Some(wrong_type_bind))]), &pixels(1.0));
     assert!(matches!(

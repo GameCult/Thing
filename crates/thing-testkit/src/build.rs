@@ -72,11 +72,12 @@ pub fn record_bind(member: MemberPath, format: Option<Format>) -> Bind {
         }),
         member,
         format,
+        transform: None,
     }
 }
 
 pub fn item_bind(member: MemberPath) -> Bind {
-    Bind { source: StateSource::Item, member, format: None }
+    Bind { source: StateSource::Item, member, format: None, transform: None }
 }
 
 pub fn command(id: &str) -> CommandRef {
@@ -247,5 +248,6 @@ pub fn invocation() -> CommandInvocation {
         delegation: Some("delegate-1".into()),
         source: nid("go-button"),
         items: vec!["outer".into(), "inner".into()],
+        arg: None,
     }
 }

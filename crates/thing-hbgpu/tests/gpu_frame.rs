@@ -1617,6 +1617,7 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
         }),
         member: path(&["Values"]),
         format: None,
+        transform: None,
     };
     let doc = SurfaceDocument {
         provider_id: provider_id.clone(),

@@ -7,7 +7,7 @@
 
 mod ir;
 mod leaf;
-mod plot;
+pub(crate) mod plot;
 mod scroll;
 mod stroke;
 

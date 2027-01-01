@@ -40,11 +40,12 @@ fn bind_member(key: &str, member: &str) -> Bind {
         }),
         member: path(&[member]),
         format: None,
+        transform: None,
     }
 }
 
 fn item_bind(member: &str) -> Bind {
-    Bind { source: StateSource::Item, member: path(&[member]), format: None }
+    Bind { source: StateSource::Item, member: path(&[member]), format: None, transform: None }
 }
 
 fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
@@ -683,6 +684,7 @@ fn z_order_paint_order_reverse_hit_test_and_modal_boundary() {
             enabled: lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         })],
         on_pointer: None,
         on_wheel: None,
@@ -700,6 +702,7 @@ fn z_order_paint_order_reverse_hit_test_and_modal_boundary() {
             enabled: lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         })],
         on_pointer: None,
         on_wheel: None,
@@ -1153,6 +1156,7 @@ fn modal_opening_cancels_active_slider_drag_restores_prior_and_drops_scrub() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: NodeCommon { visible: ValBool::Bind(bind_member("m", "Open")), ..common("modal") },
@@ -1256,6 +1260,7 @@ fn escape_mid_slider_drag_cancels_drag_restores_prior_and_drops_scrub() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let mut modal_box_style = sized_style(200.0, 120.0);
     modal_box_style.direction = Direction::Column;

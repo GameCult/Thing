@@ -15,8 +15,12 @@ pub use scope::Located;
 pub(crate) use walk::{Want, common, tooltip_node};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
-use thing_contract::{AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, TranslateVal, ValFiniteF64, ValOpacity};
+use thing_contract::{
+    AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, TranslateVal, ValFiniteF64,
+    ValOpacity, ValueTransform,
+};
 
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
@@ -34,6 +38,7 @@ pub enum Field {
     Alt,
     Enabled,
     Active,
+    ButtonArg,
     Checked,
     Value,
     Placeholder,
@@ -60,6 +65,7 @@ impl Field {
             Field::Alt => "alt",
             Field::Enabled => "enabled",
             Field::Active => "active",
+            Field::ButtonArg => "arg",
             Field::Checked => "checked",
             Field::Value => "value",
             Field::Placeholder => "placeholder",
@@ -142,12 +148,102 @@ pub struct TextOverrides {
     pub had_invalid: bool,
 }
 
+#[inline]
+fn canon_f64_bits(v: f64) -> u64 {
+    if v == 0.0 { 0.0f64.to_bits() } else { v.to_bits() }
+}
+
+fn eq_transform(a: &ValueTransform, b: &ValueTransform) -> bool {
+    match (a, b) {
+        (ValueTransform::LinearMap(x), ValueTransform::LinearMap(y)) => {
+            canon_f64_bits(x.in_min.get()) == canon_f64_bits(y.in_min.get())
+                && canon_f64_bits(x.in_max.get()) == canon_f64_bits(y.in_max.get())
+                && canon_f64_bits(x.out_min.get()) == canon_f64_bits(y.out_min.get())
+                && canon_f64_bits(x.out_max.get()) == canon_f64_bits(y.out_max.get())
+                && x.clamp == y.clamp
+        }
+        (ValueTransform::ThresholdColor(x), ValueTransform::ThresholdColor(y)) => {
+            x.default_color == y.default_color
+                && x.stops.len() == y.stops.len()
+                && x.stops.iter().zip(y.stops.iter()).all(|(sx, sy)| {
+                    canon_f64_bits(sx.min.get()) == canon_f64_bits(sy.min.get())
+                        && sx.color == sy.color
+                })
+        }
+        (ValueTransform::CompareBool(x), ValueTransform::CompareBool(y)) => {
+            x.op == y.op && canon_f64_bits(x.value.get()) == canon_f64_bits(y.value.get())
+        }
+        (ValueTransform::StringEq(x), ValueTransform::StringEq(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn hash_transform<H: Hasher>(t: &ValueTransform, state: &mut H) {
+    std::mem::discriminant(t).hash(state);
+    match t {
+        ValueTransform::LinearMap(x) => {
+            canon_f64_bits(x.in_min.get()).hash(state);
+            canon_f64_bits(x.in_max.get()).hash(state);
+            canon_f64_bits(x.out_min.get()).hash(state);
+            canon_f64_bits(x.out_max.get()).hash(state);
+            x.clamp.hash(state);
+        }
+        ValueTransform::ThresholdColor(x) => {
+            x.default_color.hash(state);
+            x.stops.len().hash(state);
+            for stop in &x.stops {
+                canon_f64_bits(stop.min.get()).hash(state);
+                stop.color.hash(state);
+            }
+        }
+        ValueTransform::CompareBool(x) => {
+            x.op.hash(state);
+            canon_f64_bits(x.value.get()).hash(state);
+        }
+        ValueTransform::StringEq(x) => x.hash(state),
+    }
+}
+
+/// Canonical `Bind` map/set key normalizing `-0.0 -> 0.0` in both `PartialEq`/`Eq` and `Hash`.
+#[derive(Clone, Debug)]
+pub(crate) struct BindKey(pub(crate) Bind);
+
+impl PartialEq for BindKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.source == other.0.source
+            && self.0.member == other.0.member
+            && self.0.format == other.0.format
+            && match (&self.0.transform, &other.0.transform) {
+                (None, None) => true,
+                (Some(a), Some(b)) => eq_transform(a, b),
+                _ => false,
+            }
+    }
+}
+
+impl Eq for BindKey {}
+
+impl Hash for BindKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.source.hash(state);
+        self.0.member.hash(state);
+        self.0.format.hash(state);
+        match &self.0.transform {
+            None => 0u8.hash(state),
+            Some(t) => {
+                1u8.hash(state);
+                hash_transform(t, state);
+            }
+        }
+    }
+}
+
 /// The values of one resolved document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundTree {
     tree: ResolvedTree,
     values: HashMap<(String, Field), Bound>,
-    reactive: HashMap<(String, Want, Bind), Bound>,
+    reactive: HashMap<(String, Want, BindKey), Bound>,
     instances: HashMap<String, Vec<Instance>>,
     repeat_errors: HashMap<String, BindError>,
     text_overrides: HashMap<String, TextOverrides>,
@@ -171,7 +267,7 @@ impl BoundTree {
     }
 
     pub(crate) fn reactive(&self, node: &str, want: Want, bind: &Bind) -> Option<&Bound> {
-        self.reactive.get(&(node.to_string(), want, bind.clone()))
+        self.reactive.get(&(node.to_string(), want, BindKey(bind.clone())))
     }
 
     pub(crate) fn resolve_f64(&self, node: &str, value: &ValFiniteF64) -> ResolvedVal<f64> {
@@ -348,8 +444,8 @@ pub struct Applied {
 struct Owned {
     values: Vec<(String, Field)>,
     values_layout: HashSet<(String, Field)>,
-    reactive: Vec<(String, Want, Bind)>,
-    reactive_layout: HashSet<(String, Want, Bind)>,
+    reactive: Vec<(String, Want, BindKey)>,
+    reactive_layout: HashSet<(String, Want, BindKey)>,
     repeats: Vec<String>,
     repeats_layout: HashSet<String>,
     text_overrides: Vec<String>,
@@ -404,7 +500,7 @@ impl Surface {
     ) -> (Vec<String>, bool, Vec<Diagnostic>) {
         let before = self.interests();
         let mut old_values: HashMap<(String, Field), (Bound, bool)> = HashMap::new();
-        let mut old_reactive: HashMap<(String, Want, Bind), (Bound, bool)> = HashMap::new();
+        let mut old_reactive: HashMap<(String, Want, BindKey), (Bound, bool)> = HashMap::new();
         let mut old_keys: HashMap<String, (Vec<String>, bool)> = HashMap::new();
         let mut old_errors: HashMap<String, Code> = HashMap::new();
         let retired: Vec<Unit> = match only {
@@ -581,23 +677,28 @@ impl Binder {
     pub fn bind(&mut self, tree: ResolvedTree, port: &mut dyn StatePort, ledger: &mut Ledger) -> Applied {
         let key = tree.document().record_key();
         let ids = tree_ids(&tree);
-        let surface = self.surfaces.entry(key.clone()).or_insert_with(|| Surface {
-            key: key.clone(),
-            bound: BoundTree {
-                tree: tree.clone(),
-                values: HashMap::new(),
-                reactive: HashMap::new(),
-                instances: HashMap::new(),
-                repeat_errors: HashMap::new(),
-                text_overrides: HashMap::new(),
-                session_overlay: None,
-            },
-            tree_ids: HashSet::new(),
-            parts: HashMap::new(),
-        });
-        surface.bound.tree = tree;
-        surface.bound.text_overrides.clear();
-        surface.tree_ids = ids;
+        let surface = match self.surfaces.get_mut(&key) {
+            Some(existing) => {
+                existing.bound.tree = tree;
+                existing.bound.text_overrides.clear();
+                existing.tree_ids = ids;
+                existing
+            }
+            None => self.surfaces.entry(key.clone()).or_insert_with(|| Surface {
+                key: key.clone(),
+                bound: BoundTree {
+                    tree,
+                    values: HashMap::new(),
+                    reactive: HashMap::new(),
+                    instances: HashMap::new(),
+                    repeat_errors: HashMap::new(),
+                    text_overrides: HashMap::new(),
+                    session_overlay: None,
+                },
+                tree_ids: ids,
+                parts: HashMap::new(),
+            }),
+        };
         let (dirty, needs_layout_flag, diagnostics) = surface.run(&self.limits, port, ledger, None);
         let mut needs_layout = HashSet::new();
         if needs_layout_flag {
@@ -648,6 +749,10 @@ impl Binder {
 
     pub fn tree(&self, surface: &str) -> Option<&BoundTree> {
         self.surfaces.get(surface).map(|surface| &surface.bound)
+    }
+
+    pub fn into_tree(mut self, surface: &str) -> Option<BoundTree> {
+        self.surfaces.remove(surface).map(|surface| surface.bound)
     }
 }
 

@@ -147,18 +147,26 @@ impl Resolver {
     fn resolve_held(&mut self, key: &str, document: SurfaceDocument, port: &mut dyn StatePort, ledger: &mut Ledger) -> (Vec<Diagnostic>, bool) {
         let resolution = resolve(&document, &*port, &self.limits);
         let interests: HashSet<Interest> = resolution.reads.into_iter().map(Interest::Record).collect();
-        let held = self.surfaces.entry(key.to_string()).or_insert_with(|| Held {
-            document: document.clone(),
-            tree: None,
-            interests: HashSet::new(),
-            reported: HashSet::new(),
-        });
-        ledger.diff(port, &held.interests, &interests);
-        held.interests = interests;
-        held.document = document;
         let replaced = resolution.tree.is_some();
-        if let Some(tree) = resolution.tree {
-            held.tree = Some(tree);
+        match self.surfaces.entry(key.to_string()) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let held = entry.get_mut();
+                ledger.diff(port, &held.interests, &interests);
+                held.interests = interests;
+                held.document = document;
+                if let Some(tree) = resolution.tree {
+                    held.tree = Some(tree);
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                ledger.diff(port, &HashSet::new(), &interests);
+                entry.insert(Held {
+                    document,
+                    tree: resolution.tree,
+                    interests,
+                    reported: HashSet::new(),
+                });
+            }
         }
         (resolution.diagnostics, replaced)
     }

@@ -41,11 +41,12 @@ fn bind_member(key: &str, member: &str) -> Bind {
         }),
         member: path(&[member]),
         format: None,
+        transform: None,
     }
 }
 
 fn item_bind(member: &str) -> Bind {
-    Bind { source: StateSource::Item, member: path(&[member]), format: None }
+    Bind { source: StateSource::Item, member: path(&[member]), format: None, transform: None }
 }
 
 fn doc(label: &str, root: Node, commands: Vec<CommandDecl>) -> SurfaceDocument {
@@ -222,6 +223,7 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
 
     let mut drop_common = common("drop_slot");
@@ -878,6 +880,7 @@ fn drag_validation_and_use_scope_expansion() {
                     enabled: lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 }),
             ],
         ),
@@ -1139,6 +1142,7 @@ fn item_drag_drop_succeeds_while_confirming_is_open() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let root = Node::Box(BoxNode {
         common: common("root"),
@@ -1235,6 +1239,7 @@ fn disabled_and_busy_button_with_drag_config_refuses_drag() {
         enabled: ValBool::Bind(bind_member("ui", "Enabled")),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let root = Node::Box(BoxNode {
         common: common("root"),

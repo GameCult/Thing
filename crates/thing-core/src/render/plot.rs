@@ -73,7 +73,7 @@ impl Frame {
 }
 
 /// Where `v` falls in `(lo, hi)`, 0 to 1, computed on halves so `hi - lo` cannot overflow.
-fn halved(v: f64, (lo, hi): (f64, f64)) -> f64 {
+pub(crate) fn halved(v: f64, (lo, hi): (f64, f64)) -> f64 {
     (v / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
 }
 

@@ -181,6 +181,7 @@ fn traversal_order_f04_and_disabled_vs_busy() {
             }),
             member: path(&["Enabled"]),
             format: None,
+            transform: None,
         });
     }
     let doc = surface(
@@ -260,6 +261,7 @@ fn modal_trap_f05_opener_restore_and_escape() {
             }),
             member: path(&["Open"]),
             format: None,
+            transform: None,
         });
     }
     let doc = surface(
@@ -562,6 +564,7 @@ fn slider_keys_step_page_home_end_snap_clamp_and_busy_block() {
             }),
             member: path(&["V"]),
             format: None,
+            transform: None,
         }),
         commit: command("set"),
         on_scrub: None,
@@ -830,6 +833,7 @@ fn bound_flag(key: &str, field: &str) -> ValBool {
         }),
         member: path(&[field]),
         format: None,
+        transform: None,
     })
 }
 

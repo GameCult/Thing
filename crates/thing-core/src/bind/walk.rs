@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use thing_contract::*;
 
 use super::format;
-use super::{BindError, Bound, Field, Instance, TextOverrides};
+use super::{BindError, BindKey, Bound, Field, Instance, TextOverrides};
 use crate::diagnostic::Code;
 use crate::layout::{FontAxis as LayoutFontAxis, FontFeature as LayoutFontFeature, FontTag as LayoutFontTag};
 use crate::port::{Address, Entry, Interest, Lookup, Record, StatePort, StateValue};
@@ -16,7 +16,7 @@ use crate::resolve::{Limits, grow};
 pub(super) enum UnitKey {
     Field(Field),
     Repeat,
-    Reactive(Want, Bind),
+    Reactive(Want, BindKey),
 }
 
 /// What a surface's values are re-evaluated by: one site, one reactive style/paint/path bind, or one outermost Repeat.
@@ -27,7 +27,7 @@ pub(super) type Unit = (String, UnitKey);
 #[derive(Default)]
 pub(super) struct Part {
     pub values: Vec<((String, Field), Bound, bool)>,
-    pub reactive: Vec<((String, Want, Bind), Bound, bool)>,
+    pub reactive: Vec<((String, Want, BindKey), Bound, bool)>,
     pub instances: Vec<(String, Vec<Instance>, bool)>,
     pub errors: Vec<(String, BindError)>,
     pub text_overrides: Vec<(String, TextOverrides)>,
@@ -172,9 +172,165 @@ pub(super) fn walk<'v>(mut value: &'v StateValue, path: &MemberPath) -> Result<O
     Ok(if matches!(value, StateValue::Nil) { None } else { Some(value) })
 }
 
+fn apply_compare_op(ord: std::cmp::Ordering, op: CompareOp) -> bool {
+    use std::cmp::Ordering::*;
+    match op {
+        CompareOp::Gt => ord == Greater,
+        CompareOp::Gte => ord != Less,
+        CompareOp::Lt => ord == Less,
+        CompareOp::Lte => ord != Greater,
+        CompareOp::Eq => ord == Equal,
+        CompareOp::Neq => ord != Equal,
+    }
+}
+
+fn compare_int_f64(i: i128, target: f64, op: CompareOp) -> bool {
+    use std::cmp::Ordering;
+    const MIN_EXACT: f64 = -170141183460469231731687303715884105728.0; // -2^127 == i128::MIN as f64
+    const SUP_EXACT: f64 = 170141183460469231731687303715884105728.0; // +2^127
+    let ord = if target < MIN_EXACT {
+        Ordering::Greater
+    } else if target >= SUP_EXACT {
+        Ordering::Less
+    } else if target.fract() == 0.0 {
+        i.cmp(&(target as i128))
+    } else {
+        // |target| < 2^52 whenever fract() != 0.0, so floor() fits in i128 without loss.
+        let floor_i = target.floor() as i128;
+        if i <= floor_i { Ordering::Less } else { Ordering::Greater }
+    };
+    apply_compare_op(ord, op)
+}
+
+fn apply_transform(value: &StateValue, want: Want, tx: &ValueTransform) -> Result<Bound, BindError> {
+    match tx {
+        ValueTransform::LinearMap(lm) => {
+            if want != Want::Number {
+                return Err(fault(Code::BindTypeMismatch, "LinearMap transform requires a number site"));
+            }
+            let Some(in_val) = number_of(value) else {
+                return Err(fault(
+                    Code::BindTypeMismatch,
+                    format!("LinearMap requires a numeric value, got {}", kind(value)),
+                ));
+            };
+            let in_min = lm.in_min.get();
+            let in_max = lm.in_max.get();
+            let out_min = lm.out_min.get();
+            let out_max = lm.out_max.get();
+            if !in_val.is_finite()
+                || !in_min.is_finite()
+                || !in_max.is_finite()
+                || !out_min.is_finite()
+                || !out_max.is_finite()
+            {
+                return Err(fault(Code::BindTypeMismatch, "LinearMap requires finite input and bounds"));
+            }
+            if in_min == in_max {
+                return Err(fault(Code::BindTypeMismatch, "LinearMap requires in_min != in_max"));
+            }
+            let t = crate::render::plot::halved(in_val, (in_min, in_max));
+            if !t.is_finite() {
+                return Err(fault(Code::BindTypeMismatch, "LinearMap normalized factor is not finite"));
+            }
+            let raw = out_min + t * (out_max - out_min);
+            let raw = if raw.is_finite() {
+                raw
+            } else {
+                (out_min / 2.0 + t * (out_max / 2.0 - out_min / 2.0)) * 2.0
+            };
+            if !raw.is_finite() {
+                return Err(fault(Code::BindTypeMismatch, "LinearMap produced non-finite output"));
+            }
+            let (lo, hi) = (out_min.min(out_max), out_min.max(out_max));
+            let out = if lm.clamp { raw.clamp(lo, hi) } else { raw };
+            Ok(Bound::Number(out))
+        }
+        ValueTransform::ThresholdColor(tc) => {
+            if want != Want::Color {
+                return Err(fault(Code::BindTypeMismatch, "ThresholdColor transform requires a color site"));
+            }
+            let Some(in_val) = number_of(value) else {
+                return Err(fault(
+                    Code::BindTypeMismatch,
+                    format!("ThresholdColor requires a numeric value, got {}", kind(value)),
+                ));
+            };
+            if !in_val.is_finite() {
+                return Err(fault(Code::BindTypeMismatch, "ThresholdColor requires a finite number"));
+            }
+            let mut best: Option<(f64, Rgba)> = None;
+            for stop in &tc.stops {
+                let min = stop.min.get();
+                if !min.is_finite() {
+                    return Err(fault(Code::BindTypeMismatch, "ThresholdColor stop min must be finite"));
+                }
+                if in_val >= min {
+                    match best {
+                        None => best = Some((min, stop.color)),
+                        Some((best_min, _)) if min >= best_min => best = Some((min, stop.color)),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Bound::Color(best.map_or(tc.default_color, |(_, c)| c)))
+        }
+        ValueTransform::CompareBool(cb) => {
+            if want != Want::Bool {
+                return Err(fault(Code::BindTypeMismatch, "CompareBool transform requires a bool site"));
+            }
+            let target = cb.value.get();
+            if !target.is_finite() {
+                return Err(fault(Code::BindTypeMismatch, "CompareBool target must be finite"));
+            }
+            let matched = match value {
+                StateValue::Int(i) => compare_int_f64(*i, target, cb.op),
+                StateValue::Float(f) => {
+                    if !f.is_finite() {
+                        return Err(fault(Code::BindTypeMismatch, "CompareBool requires a finite number"));
+                    }
+                    let ord = f.partial_cmp(&target).expect("finite f64s order");
+                    apply_compare_op(ord, cb.op)
+                }
+                other => {
+                    return Err(fault(
+                        Code::BindTypeMismatch,
+                        format!("CompareBool requires a numeric value, got {}", kind(other)),
+                    ));
+                }
+            };
+            Ok(Bound::Bool(matched))
+        }
+        ValueTransform::StringEq(se) => {
+            if want != Want::Bool {
+                return Err(fault(Code::BindTypeMismatch, "StringEq transform requires a bool site"));
+            }
+            let StateValue::Text(s) = value else {
+                return Err(fault(
+                    Code::BindTypeMismatch,
+                    format!("StringEq requires a string value, got {}", kind(value)),
+                ));
+            };
+            let eq = s == &se.value;
+            Ok(Bound::Bool(if se.invert { !eq } else { eq }))
+        }
+    }
+}
+
 /// A value at the type its site takes. No value is coerced; a Format is the only road from a
-/// number to text.
-fn terminal(value: &StateValue, want: Want, format: Option<&Format>) -> Result<Bound, BindError> {
+/// number to text, and a ValueTransform is a closed non-VM projection.
+fn terminal(
+    value: &StateValue,
+    want: Want,
+    format: Option<&Format>,
+    transform: Option<&ValueTransform>,
+) -> Result<Bound, BindError> {
+    if format.is_some() && transform.is_some() {
+        return Err(fault(Code::BindTypeMismatch, "Bind cannot set both format and transform"));
+    }
+    if let Some(tx) = transform {
+        return apply_transform(value, want, tx);
+    }
     let mismatch = |why: &str| Err(fault(Code::BindTypeMismatch, format!("{why}: a {} value", kind(value))));
     if want != Want::Text && format.is_some() {
         return mismatch("a Format on a site that is not text");
@@ -273,6 +429,9 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
             found.push((Field::Enabled, Site::Bool(&n.enabled)));
             if let Some(active) = &n.active {
                 found.push((Field::Active, Site::Bool(active)));
+            }
+            if let Some(arg) = &n.arg {
+                found.push((Field::ButtonArg, Site::Text(arg)));
             }
         }
         Node::Toggle(n) => found.push((Field::Checked, Site::Bool(&n.checked))),
@@ -456,12 +615,13 @@ fn reactive_binds(node: &Node) -> Vec<(Want, &Bind, bool)> {
         _ => {}
     }
     let mut dedup: Vec<(Want, &Bind, bool)> = Vec::new();
-    let mut seen: HashMap<(Want, &Bind), usize> = HashMap::new();
+    let mut seen: HashMap<(Want, BindKey), usize> = HashMap::new();
     for (want, bind, nl) in raw {
-        if let Some(&idx) = seen.get(&(want, bind)) {
+        let key = (want, BindKey(bind.clone()));
+        if let Some(&idx) = seen.get(&key) {
             dedup[idx].2 |= nl;
         } else {
-            seen.insert((want, bind), dedup.len());
+            seen.insert(key, dedup.len());
             dedup.push((want, bind, nl));
         }
     }
@@ -566,10 +726,11 @@ impl<'a> Walker<'a> {
                 }
             }
             for (want, bind, needs_layout) in reactive_binds(node) {
-                let unit = (id.clone(), UnitKey::Reactive(want, bind.clone()));
+                let bind_key = BindKey(bind.clone());
+                let unit = (id.clone(), UnitKey::Reactive(want, bind_key.clone()));
                 if self.selects(&unit) {
                     let value = self.bind(bind, want, None);
-                    self.part.reactive.push(((id.clone(), want, bind.clone()), value, !in_tooltip && needs_layout));
+                    self.part.reactive.push(((id.clone(), want, bind_key), value, !in_tooltip && needs_layout));
                     self.end(unit);
                 }
             }
@@ -598,7 +759,7 @@ impl<'a> Walker<'a> {
             }
             for (want, bind, needs_layout) in reactive_binds(node) {
                 let value = self.bind(bind, want, Some(item));
-                self.part.reactive.push(((id.clone(), want, bind.clone()), value, !in_tooltip && needs_layout));
+                self.part.reactive.push(((id.clone(), want, BindKey(bind.clone())), value, !in_tooltip && needs_layout));
             }
             if let Node::Text(text_node) = node {
                 self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));
@@ -676,7 +837,8 @@ impl<'a> Walker<'a> {
             Ok(Some(value)) => match walk(value, &bind.member) {
                 Err(error) => Bound::Error(error),
                 Ok(None) => Bound::Absent,
-                Ok(Some(value)) => terminal(value, want, bind.format.as_ref()).unwrap_or_else(Bound::Error),
+                Ok(Some(value)) => terminal(value, want, bind.format.as_ref(), bind.transform.as_ref())
+                    .unwrap_or_else(Bound::Error),
             },
         })
     }

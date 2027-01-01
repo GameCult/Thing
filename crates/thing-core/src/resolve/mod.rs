@@ -31,7 +31,7 @@ use crate::port::{Address, StatePort};
 /// cultcache-rs uses for decode. Every recursion over a tree runs through `grow`, so a tree as deep
 /// as `STACK_BOUND` resolves on a default thread.
 #[cfg(not(target_arch = "wasm32"))]
-const RED_ZONE: usize = 1024 * 1024;
+const RED_ZONE: usize = 1536 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
 const SEGMENT: usize = 4 * 1024 * 1024;
 
@@ -120,8 +120,12 @@ pub fn resolve(document: &SurfaceDocument, port: &dyn StatePort, limits: &Limits
             &document.record_key(),
         ));
         let refused = diagnostics.iter().any(|diagnostic| diagnostic.code.refuses_document());
+        if refused {
+            expand::drop_nodes_iteratively(vec![root]);
+            return None;
+        }
         // Field by field: `..document.clone()` would clone the whole input tree to discard it.
-        (!refused).then(|| ResolvedTree {
+        Some(ResolvedTree {
             document: SurfaceDocument {
                 provider_id: document.provider_id.clone(),
                 label: document.label.clone(),

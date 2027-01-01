@@ -37,7 +37,7 @@ fn bind_with(state: &mut MemState, document: &SurfaceDocument, limits: Limits) -
     };
     let mut binder = Binder::new(limits);
     binder.bind(tree, state, &mut Ledger::new());
-    Ok(binder.tree(&document.record_key()).expect("bound").clone())
+    Ok(binder.into_tree(&document.record_key()).expect("bound"))
 }
 
 /// Each Overlay of the document with its anchor, as the golden names it.
@@ -600,6 +600,7 @@ fn visibility() {
         source: StateSource::Record(StateRef { provider: Some("provider.swarm".into()), schema: schema.into(), key: key.into() }),
         member: path(&[member]),
         format: None,
+        transform: None,
     });
     let hidden = |id: &str, visible: ValBool, children: Vec<Node>| {
         let mut node = bx(id, sized(10.0, 10.0), children);
@@ -1273,7 +1274,7 @@ fn overlays_hold_the_bound() {
 /// `frame`.
 fn laid_button(labels: &[(&str, &str)], size: Option<(f64, f64)>, frame: &LayoutFrame) -> LaidTree {
     let content = labels.iter().map(|(id, content)| text(id, content)).collect();
-    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None });
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None, arg: None });
     let style = size.map_or_else(plain, |(w, h)| sized(w, h));
     let tree = bind(&mut MemState::new(), &surface_of(bx("root", style, vec![button]))).expect("resolves");
     layout(&tree, frame, &mut FixedMeasure::pixels()).unwrap()
@@ -1290,7 +1291,7 @@ fn a_buttons_content_runs_in_a_row() {
 /// One bordered control of each kind, by name.
 fn bordered(kind: &str) -> Node {
     match kind {
-        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None }),
+        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None, arg: None }),
         "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss") }),
         "input" => Node::TextInput(TextInputNode {
             common: common(kind),
@@ -1303,7 +1304,7 @@ fn bordered(kind: &str) -> Node {
         }),
         "select" => {
             let options = OptionList::Literal(LiteralOptions { options: vec![SelectOption { value: "a".into(), label: "Alpha".into() }] });
-            let value = Bind { source: StateSource::Record(StateRef { provider: Some("provider.layout".into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }), member: path(&["Name"]), format: None };
+            let value = Bind { source: StateSource::Record(StateRef { provider: Some("provider.layout".into()), schema: "gamecult.thing3.test.swarm.v1".into(), key: "row".into() }), member: path(&["Name"]), format: None, transform: None };
             Node::Select(SelectNode { common: common(kind), options, value, on_change: command("dismiss") })
         }
         other => panic!("no control {other}"),
@@ -1470,6 +1471,7 @@ fn dense_tetris_responsive_viewports() {
             }),
             member: path(&["Values"]),
             format: None,
+            transform: None,
         },
         mark: PlotMark::Line,
         x_min: None,
@@ -1856,6 +1858,7 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
                 }),
                 member: path(&["Values"]),
                 format: None,
+                transform: None,
             },
             mark: PlotMark::Line,
             x_min: None,

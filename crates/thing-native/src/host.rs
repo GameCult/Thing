@@ -3080,6 +3080,7 @@ mod tests {
                     }),
                     member: build::path(&[field]),
                     format,
+                    transform: None,
                 }),
                 style_token: "thing.text".into(),
                 wrap: false,
@@ -3098,6 +3099,7 @@ mod tests {
             enabled: build::lit_bool(true),
             active: None,
             tooltip_node: None,
+            arg: None,
         }));
         SurfaceDocument {
             provider_id: String::from(provider),
@@ -3436,6 +3438,7 @@ mod tests {
                         enabled: build::lit_bool(true),
                         active: None,
                         tooltip_node: None,
+                        arg: None,
                     }),
                 ],
                 on_pointer: None,
@@ -4704,6 +4707,7 @@ mod tests {
                     enabled: build::lit_bool(true),
                     active: None,
                     tooltip_node: None,
+                    arg: None,
                 })],
                 on_pointer: Some(build::command("ptr")),
                 on_wheel: None,

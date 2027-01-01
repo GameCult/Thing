@@ -28,6 +28,7 @@ fn bind_member(key: &str, member: &str) -> Bind {
         }),
         member: path(&[member]),
         format: None,
+        transform: None,
     }
 }
 
@@ -566,6 +567,7 @@ fn opacity_zero_skips_drawing_node_and_descendants_while_hit_still_hits_and_opac
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     // Also wrap a painted box at opacity 0.5 with a child at opacity 0.5 -> multiplicative composition.
     let mut mid_style = style();
@@ -765,6 +767,7 @@ fn cursor_left_clears_pointer_at_and_pointer_move_buttons_accepted() {
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     let document = doc(
         "cursor-left",

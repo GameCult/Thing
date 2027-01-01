@@ -914,6 +914,7 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
         enabled: lit_bool(true),
         active: None,
         tooltip_node: None,
+        arg: None,
     });
     for mode in MODES {
         let document = surface(column("root", None, Overflow::Visible, vec![card.clone()]), vec![decl("go", &[])]);
@@ -1036,6 +1037,7 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
             }),
             member: path(&["Enabled"]),
             format: None,
+            transform: None,
         });
     }
     let doc = surface(
@@ -1110,6 +1112,7 @@ fn disabled_button_is_skipped_in_order_but_keeps_focus_until_next_traversal() {
             }),
             member: path(&["Enabled"]),
             format: None,
+            transform: None,
         });
     }
     let doc_a = surface(
