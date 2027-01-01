@@ -151,12 +151,16 @@ fn contains_literal(node: &Node, text: &str) -> bool {
     }
 }
 
-fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
+fn find_button_cmd(node: &Node, label: &str) -> Option<(String, Option<String>)> {
     match node {
         Node::Button(b) => {
             if contains_literal(node, label) {
                 if let CommandRef::Id(id_ref) = &b.on_activate {
-                    return Some(id_ref.id.clone());
+                    let arg = match &b.arg {
+                        Some(ValString::Const(c)) => Some(c.value.clone()),
+                        _ => None,
+                    };
+                    return Some((id_ref.id.clone(), arg));
                 }
             }
             None
@@ -168,7 +172,13 @@ fn find_button_cmd(node: &Node, label: &str) -> Option<String> {
     }
 }
 
-fn make_ws_cmd(surface_key: &str, version: Version, command: String, seq: usize) -> Vec<u8> {
+fn make_ws_cmd(
+    surface_key: &str,
+    version: Version,
+    command: String,
+    arg: Option<String>,
+    seq: usize,
+) -> Vec<u8> {
     let inv = CommandInvocation {
         invocation_id: format!("00000000-0000-4000-8000-{seq:012}"),
         surface_key: surface_key.to_string(),
@@ -184,6 +194,7 @@ fn make_ws_cmd(surface_key: &str, version: Version, command: String, seq: usize)
         delegation: None,
         source: "src".to_string(),
         items: Vec::new(),
+        arg,
     };
     let (_, payload) = wire::encode_invocation(&inv).unwrap();
     ws::encode(&Frame::CommandInvocation {
@@ -396,17 +407,16 @@ fn e2e_manifest_hbgpu_render_and_zero_rebuild_reactive_telemetry() {
     let agents_surf = provider.card_surface(WidgetId::Agents);
     let agents_ver = agents_surf.version();
     let agents_key = agents_surf.surface_key();
-    let cmd_all = find_button_cmd(&agents_surf.document().root, "All").expect("All button");
-    let cmd_active =
+    let (cmd_all, arg_all) = find_button_cmd(&agents_surf.document().root, "All").expect("All button");
+    let (cmd_active, arg_active) =
         find_button_cmd(&agents_surf.document().root, "Active").expect("Active button");
 
     assert_eq!(provider.agent_filter(), AgentFilterMode::Active);
-    assert!(provider.snapshot().agents.filter_active);
-    assert!(!provider.snapshot().agents.filter_all);
+    assert_eq!(provider.snapshot().agents.filter_mode, "active");
     assert_eq!(provider.snapshot().agents.rows.len(), 4);
 
     let d1 = provider
-        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all.clone(), 1))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all.clone(), arg_all.clone(), 1))
         .unwrap();
     assert_eq!(d1.broadcasts.len(), 1);
     assert!(matches!(
@@ -414,13 +424,12 @@ fn e2e_manifest_hbgpu_render_and_zero_rebuild_reactive_telemetry() {
         Frame::AdmitState { schema_name, .. } if schema_name == AgentsWidget::SCHEMA_NAME
     ));
     assert_eq!(provider.agent_filter(), AgentFilterMode::All);
-    assert!(!provider.snapshot().agents.filter_active);
-    assert!(provider.snapshot().agents.filter_all);
+    assert_eq!(provider.snapshot().agents.filter_mode, "all");
     assert_eq!(provider.snapshot().agents.rows.len(), 6);
 
     // Toggle back to Active
     let d2 = provider
-        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_active, 2))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_active, arg_active, 2))
         .unwrap();
     assert_eq!(provider.agent_filter(), AgentFilterMode::Active);
     assert_eq!(d2.broadcasts.len(), 1);
@@ -429,13 +438,13 @@ fn e2e_manifest_hbgpu_render_and_zero_rebuild_reactive_telemetry() {
     let jobs_surf = provider.card_surface(WidgetId::Jobs);
     let jobs_ver = jobs_surf.version();
     let jobs_key = jobs_surf.surface_key();
-    let cmd_hide_done =
+    let (cmd_hide_done, arg_hide_done) =
         find_button_cmd(&jobs_surf.document().root, "Hide Done").expect("Hide Done button");
     assert!(!provider.hide_done());
     assert_eq!(provider.snapshot().jobs.rows.len(), 4);
 
     let d3 = provider
-        .handle_invocation_frame(&make_ws_cmd(&jobs_key, jobs_ver, cmd_hide_done, 3))
+        .handle_invocation_frame(&make_ws_cmd(&jobs_key, jobs_ver, cmd_hide_done, arg_hide_done, 3))
         .unwrap();
     assert_eq!(d3.broadcasts.len(), 1);
     assert!(matches!(
@@ -696,10 +705,11 @@ fn e2e_manifest_hbgpu_render_and_zero_rebuild_reactive_telemetry() {
     );
     assert_eq!(f_up.outbound.len(), 1);
     assert_eq!(f_up.outbound[0].command, cmd_all);
+    assert_eq!(f_up.outbound[0].arg, arg_all);
 
     // Provider command dispatch at version 1 succeeds
     let d4 = provider
-        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all, 4))
+        .handle_invocation_frame(&make_ws_cmd(&agents_key, agents_ver, cmd_all, arg_all, 4))
         .unwrap();
     let Frame::AdmitContract {
         payload: res_payload,

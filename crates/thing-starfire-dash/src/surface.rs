@@ -13,8 +13,8 @@
 use std::f64::consts::FRAC_PI_2;
 
 use thing_contract::authoring::{
-    BoxBuilder, FieldRef, IntoColorVal, IntoFillPaint, IntoValString, ProviderSurface, StateRef,
-    Ui, button, col, hex, item, linear_grad, path, pct, px, repeat, rgba, row, text,
+    BoxBuilder, FieldBind, FieldRef, IntoColorVal, IntoFillPaint, IntoValString, ProviderSurface,
+    StateRef, Ui, button, col, hex, item, linear_grad, path, pct, px, repeat, rgba, row, text,
 };
 use thing_contract::{
     ColorRef, ContentAlign, CursorIcon, EMPTY_PAYLOAD_SCHEMA, ItemAlign, Overflow,
@@ -27,8 +27,7 @@ use crate::model::{
     WidgetId,
 };
 
-pub const CMD_FILTER_ACTIVE: &str = "filter_active";
-pub const CMD_FILTER_ALL: &str = "filter_all";
+pub const CMD_AGENT_FILTER: &str = "agent_filter";
 pub const CMD_TOGGLE_HIDE_DONE: &str = "toggle_hide_done";
 
 // Deterministic static vector cache key for the constant gauge background track ONLY.
@@ -65,8 +64,7 @@ pub fn build_card_surface(widget_id: WidgetId, version: Version) -> ProviderSurf
                         })
                         .active(|s| s.bg(hex("#3b4a7a")))
                 })
-                .command(CMD_FILTER_ACTIVE, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
-                .command(CMD_FILTER_ALL, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+                .command(CMD_AGENT_FILTER, EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
                 .root(build_agents_card());
         }
         WidgetId::Jobs => {
@@ -219,14 +217,13 @@ fn build_glass_card(
 
 fn filter_button(
     id: &'static str,
-    cmd: &'static str,
+    arg: &'static str,
     label: &'static str,
     tooltip: &'static str,
-    active: FieldRef<AgentsWidget, bool>,
-    state: &StateRef<AgentsWidget>,
+    selected: FieldBind<bool>,
 ) -> thing_contract::Node {
     button(
-        cmd,
+        CMD_AGENT_FILTER,
         text(label)
             .id(format!("{id}-lbl"))
             .style_token("thing.text")
@@ -234,9 +231,10 @@ fn filter_button(
             .max_lines(1)
             .axis("wght", 600.0),
     )
+    .arg(arg)
     .id(id)
     .style_class("filter-btn")
-    .selected(state.field(active))
+    .selected(selected)
     .tooltip(tooltip)
     .build()
 }
@@ -292,7 +290,7 @@ fn build_agents_card() -> BoxBuilder {
                     500.0,
                     true,
                 )
-                .visible(item(AgentRow::HAS_META)),
+                .visible(item(AgentRow::META).neq_str("")),
             )
             .child(single_line_rich(
                 item(AgentRow::AGE),
@@ -318,19 +316,17 @@ fn build_agents_card() -> BoxBuilder {
         vec![
             filter_button(
                 "agents-active-btn",
-                CMD_FILTER_ACTIVE,
+                "active",
                 "Active",
                 "Show active Antigravity conversations",
-                AgentsWidget::FILTER_ACTIVE,
-                &state,
+                state.field(AgentsWidget::FILTER_MODE).eq_str("active"),
             ),
             filter_button(
                 "agents-all-btn",
-                CMD_FILTER_ALL,
+                "all",
                 "All",
                 "Show all recorded Antigravity conversations",
-                AgentsWidget::FILTER_ALL,
-                &state,
+                state.field(AgentsWidget::FILTER_MODE).eq_str("all"),
             ),
         ],
         vec![kpi_row.into(), list_scroll.into(), summary_row.into()],
@@ -392,7 +388,7 @@ fn build_jobs_card() -> BoxBuilder {
                     .min_size(px(0.0), px(0.0))
                     .max_size(px(150.0), thing_contract::DimensionVal::Auto)
                     .overflow(Overflow::Clip)
-                    .visible(item(JobRow::HAS_DETAIL))
+                    .visible(item(JobRow::DETAIL).neq_str(""))
                     .child(
                         text(item(JobRow::DETAIL))
                             .style_token("thing.text.placeholder")
@@ -417,7 +413,7 @@ fn build_jobs_card() -> BoxBuilder {
         500.0,
         true,
     )
-    .visible(state.field(JobsWidget::SHOW_SUMMARY));
+    .visible(state.field(JobsWidget::SUMMARY).neq_str(""));
 
     build_glass_card(
         WidgetId::Jobs,
@@ -445,24 +441,16 @@ fn build_host_card() -> BoxBuilder {
         .child(radial_arc_gauge(
             "host-ram",
             "RAM",
-            HostWidget::RAM_PCT_TEXT,
+            HostWidget::RAM_PCT,
             HostWidget::RAM_DETAIL,
-            HostWidget::RAM_ARC_VISIBLE,
-            HostWidget::RAM_ARC_END_RAD,
-            HostWidget::RAM_COLOR_START,
-            HostWidget::RAM_COLOR_END,
-            HostWidget::RAM_GLOW_COLOR,
+            (hex("#38bdf8"), hex("#3b82f6"), hex("#38bdf88c")),
         ))
         .child(radial_arc_gauge(
             "host-second",
             state.field(HostWidget::SECOND_LABEL),
-            HostWidget::SECOND_PCT_TEXT,
+            HostWidget::SECOND_PCT,
             HostWidget::SECOND_DETAIL,
-            HostWidget::SECOND_ARC_VISIBLE,
-            HostWidget::SECOND_ARC_END_RAD,
-            HostWidget::SECOND_COLOR_START,
-            HostWidget::SECOND_COLOR_END,
-            HostWidget::SECOND_GLOW_COLOR,
+            (hex("#34d399"), hex("#10b981"), hex("#34d3998c")),
         ));
 
     let info_rows = col()
@@ -505,13 +493,9 @@ fn compact_info_row(label: &'static str, value: impl IntoValString) -> BoxBuilde
 fn radial_arc_gauge(
     id_prefix: &'static str,
     label: impl IntoValString,
-    pct_field: FieldRef<HostWidget, String>,
+    pct_field: FieldRef<HostWidget, f64>,
     detail_field: FieldRef<HostWidget, String>,
-    arc_visible_field: FieldRef<HostWidget, bool>,
-    end_rad_field: FieldRef<HostWidget, f64>,
-    color_start_field: FieldRef<HostWidget, String>,
-    color_end_field: FieldRef<HostWidget, String>,
-    glow_color_field: FieldRef<HostWidget, String>,
+    nominal: (ColorRef, ColorRef, ColorRef),
 ) -> BoxBuilder {
     const SIZE: f64 = 36.0;
     const CENTER: f64 = 18.0;
@@ -556,24 +540,52 @@ fn radial_arc_gauge(
                     .child(
                         path(SIZE, SIZE)
                             .id(format!("{id_prefix}-arc"))
-                            .visible(state.field(arc_visible_field))
+                            .visible(state.field(pct_field).gt(0.0))
                             .fill(linear_grad(
                                 0.0,
                                 0.0,
                                 1.0,
                                 1.0,
                                 vec![
-                                    (0.0, state.field(color_start_field).into_color_val()),
-                                    (1.0, state.field(color_end_field).into_color_val()),
+                                    (
+                                        0.0,
+                                        state
+                                            .field(pct_field)
+                                            .threshold_color(
+                                                nominal.0,
+                                                &[(0.75, hex("#fbbf24")), (0.90, hex("#fb7185"))],
+                                            )
+                                            .into_color_val(),
+                                    ),
+                                    (
+                                        1.0,
+                                        state
+                                            .field(pct_field)
+                                            .threshold_color(
+                                                nominal.1,
+                                                &[(0.75, hex("#f59e0b")), (0.90, hex("#e11d48"))],
+                                            )
+                                            .into_color_val(),
+                                    ),
                                 ],
                             ))
-                            .shadow(0.0, 0.0, 5.0, state.field(glow_color_field))
+                            .shadow(
+                                0.0,
+                                0.0,
+                                5.0,
+                                state.field(pct_field).threshold_color(
+                                    nominal.2,
+                                    &[(0.75, hex("#fbbf248c")), (0.90, hex("#fb71858c"))],
+                                ),
+                            )
                             .arc(
                                 CENTER,
                                 CENTER,
                                 RADIUS,
                                 -FRAC_PI_2,
-                                state.field(end_rad_field),
+                                state
+                                    .field(pct_field)
+                                    .map_range(0.0, 1.0, -FRAC_PI_2, 3.0 * FRAC_PI_2),
                                 SW,
                             ),
                     ),
@@ -587,7 +599,12 @@ fn radial_arc_gauge(
             .gap_xy(px(0.0), px(0.0))
             .overflow(Overflow::Clip)
             .child(single_line_rich(label, "thing.text.placeholder", 600.0, false))
-            .child(single_line_rich(state.field(pct_field), "thing.text", 700.0, true))
+            .child(single_line_rich(
+                state.field(pct_field).number_format(0, true, None),
+                "thing.text",
+                700.0,
+                true,
+            ))
             .child(single_line_rich(
                 state.field(detail_field),
                 "thing.text.placeholder",

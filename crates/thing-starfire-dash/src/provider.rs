@@ -20,9 +20,7 @@ use crate::model::{
     AgentFilterMode, AgentsWidget, HostWidget, JobsWidget, KEY_AGENTS, KEY_HOST, KEY_JOBS,
     StarfireSnapshot, StarfireSource, WidgetId,
 };
-use crate::surface::{
-    CMD_FILTER_ACTIVE, CMD_FILTER_ALL, CMD_TOGGLE_HIDE_DONE, build_card_surface,
-};
+use crate::surface::{CMD_AGENT_FILTER, CMD_TOGGLE_HIDE_DONE, build_card_surface};
 use crate::{DISPLAY_NAME, PROVIDER_ID};
 
 #[derive(Clone, Debug)]
@@ -199,16 +197,24 @@ impl StarfireWidgetProvider {
 
         let mut state_dirty = false;
         let result = match (widget_id, invocation.command.as_str()) {
-            (WidgetId::Agents, CMD_FILTER_ACTIVE) => {
-                if self.agent_filter != AgentFilterMode::Active {
-                    self.agent_filter = AgentFilterMode::Active;
-                    state_dirty = true;
-                }
-                CommandResult::completed(&invocation, Seq::first(), None, false, None)
-            }
-            (WidgetId::Agents, CMD_FILTER_ALL) => {
-                if self.agent_filter != AgentFilterMode::All {
-                    self.agent_filter = AgentFilterMode::All;
+            (WidgetId::Agents, CMD_AGENT_FILTER) => {
+                let next = match invocation.arg.as_deref() {
+                    Some("active") => AgentFilterMode::Active,
+                    Some("all") => AgentFilterMode::All,
+                    other => {
+                        let res = CommandResult::failed(
+                            &invocation,
+                            Seq::first(),
+                            format!("invalid agent_filter arg {other:?}"),
+                        );
+                        return Ok(InvocationDispatch {
+                            reply: encode_result_contract_frame(&res)?,
+                            broadcasts: Vec::new(),
+                        });
+                    }
+                };
+                if self.agent_filter != next {
+                    self.agent_filter = next;
                     state_dirty = true;
                 }
                 CommandResult::completed(&invocation, Seq::first(), None, false, None)
