@@ -465,7 +465,7 @@ typedef struct ThingGpuBatch {
 
 /*
  * 128 bytes, align 4 — byte-identical to GpuInstanceData in hbgpu.wgsl.
- * HLSL (naga 30.0.2 SM 5.1) binds ByteAddressBuffer (Unity GraphicsBuffer.Target.Raw),
+ * HLSL (SM 5.0) binds ByteAddressBuffer (Unity GraphicsBuffer.Target.Raw),
  * NOT StructuredBuffer and NOT cbuffer; GLSL/MSL/WGSL bind storage buffer
  * (readonly buffer / device const / var<storage, read>).
  */
@@ -632,11 +632,13 @@ int32_t thing_ffi_shader_source(
 /*
  * Returns the composite Thing 3 UI shader (hbgpu.wgsl or naga 30.0.2 HLSL/MSL/GLSL).
  * - WGSL/HLSL/MSL: unified module containing all 7 entry points (entry_point 0..=7).
- *   HLSL is SM 5.1 with ByteAddressBuffer storage, nagaSamplerHeap[2048] (s0 space0) +
- *   nagaComparisonSamplerHeap[2048] (s0 space1) + nagaGroup1SamplerIndexArray (t1 space1),
- *   and _NagaConstants { first_vertex, first_instance } @ b1 space0 (set first_instance = batch.start).
+ *   HLSL is drop-in SM 5.0 (compiles directly in Unity ShaderLab, DX11 FXC vs_5_0/ps_5_0, and DX12 DXC)
+ *   with globals @ b0, cbuffer _NagaConstants { first_vertex, first_instance } @ b1 (set first_instance = batch.start),
+ *   img_tex @ t0, img_sampler @ s0, and ByteAddressBuffer storage (clips @ t1, instances @ t2, stops @ t3, hb_gpu_atlas @ t4).
  * - GLSL 430: entry_point MUST be THING_UI_SHADER_VS_RECT..THING_UI_SHADER_FS_IMAGE (1..=7; ALL returns
- *   THING_ERR_INVALID_ARG). Uses uniform uint naga_vs_first_instance; header comments list combined sampler2D bindings.
+ *   THING_ERR_INVALID_ARG). Renders right-side-up on standard OpenGL Y-up framebuffers (no Y-flip, clipping
+ *   interpolated via vertex logical_pos), exposes uniform uint naga_vs_first_instance, and documents
+ *   combined sampler2D bindings in header comments.
  */
 int32_t thing_ffi_ui_shader_source(
     uint32_t entry_point,

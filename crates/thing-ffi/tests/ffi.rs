@@ -3771,13 +3771,20 @@ fn ui_shader_source_exports_wgsl_hlsl_msl_and_all_7_glsl_entrypoints() {
         assert!(wgsl.contains("if (do_faux_bold)"));
         assert!(wgsl.contains("vs_rect") && wgsl.contains("fs_image"));
 
-        // HLSL SM 5.1 (naga 30.0.2)
+        // HLSL SM 5.0 (drop-in Unity / FXC vs_5_0/ps_5_0 / DXC, zero sampler heap)
         assert_eq!(thing_ffi_ui_shader_source(THING_UI_SHADER_ALL, THING_SHADER_LANG_HLSL, &mut ptr, &mut len), THING_OK);
         let hlsl = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
         assert!(hlsl.contains("ByteAddressBuffer"), "HLSL must use ByteAddressBuffer");
-        assert!(hlsl.contains("nagaSamplerHeap"), "HLSL must emit nagaSamplerHeap");
-        assert!(hlsl.contains("nagaGroup1SamplerIndexArray"), "HLSL must emit nagaGroup1SamplerIndexArray");
-        assert!(hlsl.contains("_NagaConstants"), "HLSL must emit _NagaConstants");
+        assert!(hlsl.contains("Texture2D<float4> img_tex : register(t0);"), "HLSL must bind img_tex @ t0");
+        assert!(hlsl.contains("SamplerState img_sampler : register(s0);"), "HLSL must bind img_sampler @ s0");
+        assert!(hlsl.contains("cbuffer globals : register(b0)"), "HLSL must bind globals @ b0");
+        assert!(hlsl.contains("cbuffer _NagaConstants : register(b1)"), "HLSL must bind _NagaConstants @ b1");
+        assert!(!hlsl.contains("nagaSamplerHeap"), "HLSL SM 5.0 must not emit nagaSamplerHeap");
+        assert!(!hlsl.contains("nagaComparisonSamplerHeap"), "HLSL SM 5.0 must not emit nagaComparisonSamplerHeap");
+        assert!(!hlsl.contains("nagaGroup1SamplerIndexArray"), "HLSL SM 5.0 must not emit nagaGroup1SamplerIndexArray");
+        assert!(!hlsl.contains("space0"), "HLSL SM 5.0 must not emit space0");
+        assert!(!hlsl.contains("space1"), "HLSL SM 5.0 must not emit space1");
+        assert!(!hlsl.contains("ConstantBuffer<"), "HLSL SM 5.0 must not emit ConstantBuffer<");
         assert!(hlsl.contains("vs_rect") && hlsl.contains("fs_image"));
 
         // MSL 2.3
@@ -3785,7 +3792,7 @@ fn ui_shader_source_exports_wgsl_hlsl_msl_and_all_7_glsl_entrypoints() {
         let msl = std::str::from_utf8(slice::from_raw_parts(ptr, len as usize)).unwrap();
         assert!(msl.contains("vs_rect") && msl.contains("fs_image"));
 
-        // GLSL 430: ALL is invalid, 1..=7 return valid entry-point shaders
+        // GLSL 430: ALL is invalid, 1..=7 return valid right-side-up entry-point shaders
         ptr = sentinel;
         len = 55;
         assert_eq!(thing_ffi_ui_shader_source(THING_UI_SHADER_ALL, THING_SHADER_LANG_GLSL, &mut ptr, &mut len), THING_ERR_INVALID_ARG);
@@ -3797,6 +3804,10 @@ fn ui_shader_source_exports_wgsl_hlsl_msl_and_all_7_glsl_entrypoints() {
             assert!(glsl.starts_with("#version 430 core"), "GLSL ep {ep} must start with #version 430 core");
             if matches!(ep, THING_UI_SHADER_VS_RECT | THING_UI_SHADER_VS_HBGPU | THING_UI_SHADER_VS_IMAGE) {
                 assert!(glsl.contains("naga_vs_first_instance"), "GLSL vertex ep {ep} must expose naga_vs_first_instance");
+                assert!(!glsl.contains("-gl_Position.y"), "GLSL vertex ep {ep} must render right-side-up without -gl_Position.y");
+            } else {
+                assert!(glsl.contains(".logical_pos, inst_1.clip_id)"), "GLSL fragment ep {ep} must clip via logical_pos");
+                assert!(!glsl.contains(".frag_pos"), "GLSL fragment ep {ep} must not read frag_pos for clipping");
             }
             if ep == THING_UI_SHADER_FS_IMAGE {
                 assert!(glsl.contains("sampler2D") && glsl.contains("Combined sampler2D"), "GLSL fs_image must document combined sampler2D");
@@ -4525,6 +4536,132 @@ fn ffi_register_font_variant_and_static_synthesis_parity() {
             .find(|i| i.transform.d < 0.0)
             .expect("expected glyph instance after variant registration");
         assert_eq!(glyph_inst2.transform.c, 0.0, "registered (bold, italic) variant must clear synthetic italic shear");
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn ffi_clear_focus_cancels_active_item_drag() {
+    use thing_contract::{DragConfig, DragEventPayload, DragPhase, Position};
+
+    unsafe {
+        let cfg = host_cfg("h9b-clear-focus-drag", 0, default_atlas_cfg());
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+
+        let mut card_s = style();
+        card_s.margin = edges(px(0.0));
+        card_s.padding = edges(px(0.0));
+        card_s.position = Position::Absolute;
+        card_s.inset = InsetVal { top: Some(px(0.0)), right: None, bottom: None, left: Some(px(0.0)) };
+        card_s.size = size2(px(80.0), px(40.0));
+        let mut card_common = common("card");
+        card_common.drag = Some(DragConfig {
+            payload: lit_text("item-1"),
+            hide_off_surface: true,
+            threshold_px: non_neg(4.0),
+            on_drop: command("drag_drop"),
+            ghost_opacity: None,
+            on_drag_start: Some(command("drag_start")),
+            on_cancel: Some(command("drag_cancel")),
+        });
+        let card = Node::Box(BoxNode {
+            common: card_common,
+            style: card_s,
+            paint: Paint {
+                background: Some(solid(ColorVal::Rgba(rgba_u8(50, 90, 140, 255)))),
+                ..plain_paint()
+            },
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let drag_decl = |id: &str| CommandDecl {
+            id: id.into(),
+            payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        };
+        let mut root_s = style();
+        root_s.size = size2(px(300.0), px(200.0));
+        root_s.padding = edges(px(0.0));
+        root_s.margin = edges(px(0.0));
+        root_s.justify_content = ContentAlign::Start;
+        let root = Node::Box(BoxNode {
+            common: common("root"),
+            style: root_s,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![card],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h9b_drag_cancel"),
+            version: ver(1),
+            title: "Drag Cancel".into(),
+            root,
+            commands: vec![drag_decl("drag_start"), drag_decl("drag_drop"), drag_decl("drag_cancel")],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 100, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = 12.0;
+        down.y = 12.0;
+        down.button = THING_BUTTON_PRIMARY;
+        let mut mv = make_input(THING_INPUT_POINTER_MOVE);
+        mv.x = 30.0;
+        mv.y = 12.0;
+        mv.buttons = THING_BUTTON_MASK_PRIMARY;
+        assert_eq!(thing_host_push_input(host, &down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &mv), THING_OK);
+        assert_eq!(thing_host_step(host, 116, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).dragging, 1);
+        assert_eq!((*fv).outbound_len, 1);
+
+        // thing_host_clear_focus() during active ItemDrag queues DragPhase::Cancel on the next step!
+        assert_eq!(thing_host_clear_focus(host), THING_OK);
+        let mut active = ThingActiveDrag::default();
+        assert_eq!(thing_host_active_drag(host, &mut active), THING_OK);
+        assert_eq!(active.active, 0);
+
+        assert_eq!(thing_host_step(host, 132, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).outbound_len, 1, "clear_focus during ItemDrag must emit DragPhase::Cancel on next step");
+        let inv: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, *(*fv).outbound_ptr)).unwrap();
+        assert_eq!(inv.command.as_str(), "drag_cancel");
+        let ev: DragEventPayload = thing_contract::wire::decode_drag_event(&inv.payload).unwrap();
+        assert_eq!(ev.phase, DragPhase::Cancel);
 
         thing_host_destroy(host);
     }
