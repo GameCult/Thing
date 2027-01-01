@@ -162,22 +162,30 @@ fn fill_is_visible(
     tree: &BoundTree,
     theme: &Theme,
     node_id: &str,
+    box_rect: Rect,
     fill: &thing_contract::FillPaint,
 ) -> bool {
     match fill {
         thing_contract::FillPaint::Solid(solid) => color_val_is_visible(tree, theme, node_id, &solid.color),
-        thing_contract::FillPaint::Gradient(grad) => grad
-            .stops
-            .iter()
-            .any(|stop| color_val_is_visible(tree, theme, node_id, &stop.color)),
+        thing_contract::FillPaint::Gradient(grad) => {
+            crate::render::gradient_is_valid(
+                &grad.gradient_kind,
+                box_rect,
+                grad.stops.iter().map(|s| s.offset.get()),
+            ) && grad.stops.iter().any(|stop| color_val_is_visible(tree, theme, node_id, &stop.color))
+        }
     }
 }
 
-fn static_fill_is_visible(theme: &Theme, fill: &thing_contract::StaticFillPaint) -> bool {
+fn static_fill_is_visible(theme: &Theme, box_rect: Rect, fill: &thing_contract::StaticFillPaint) -> bool {
     match fill {
         thing_contract::StaticFillPaint::Solid(solid) => color_ref_is_visible(theme, &solid.color),
         thing_contract::StaticFillPaint::Gradient(grad) => {
-            grad.stops.iter().any(|stop| color_ref_is_visible(theme, &stop.color))
+            crate::render::gradient_is_valid(
+                &grad.gradient_kind,
+                box_rect,
+                grad.stops.iter().map(|s| s.offset.get()),
+            ) && grad.stops.iter().any(|stop| color_ref_is_visible(theme, &stop.color))
         }
     }
 }
@@ -186,12 +194,13 @@ fn border_is_visible(
     tree: &BoundTree,
     theme: &Theme,
     node_id: &str,
+    box_rect: Rect,
     border: Option<&thing_contract::Border>,
     class_base: Option<&thing_contract::StyleOverride>,
     k: f32,
 ) -> bool {
     match border.and_then(|b| crate::render::border_stroke(tree, node_id, b, k)) {
-        Some((fill, _)) => fill_is_visible(tree, theme, node_id, fill),
+        Some((fill, _)) => fill_is_visible(tree, theme, node_id, box_rect, fill),
         None => class_base.and_then(|cb| cb.border.as_ref()).is_some_and(|sb| {
             let w = sb.width.get();
             let width = w as f32;
@@ -199,7 +208,7 @@ fn border_is_visible(
                 && width.is_finite()
                 && width > 0.0
                 && width * k <= crate::layout::MAX_DEVICE
-                && static_fill_is_visible(theme, &sb.fill)
+                && static_fill_is_visible(theme, box_rect, &sb.fill)
         }),
     }
 }
@@ -211,6 +220,7 @@ pub(super) fn node_claims_surface(
     theme: &Theme,
     style_map: &HashMap<&str, &thing_contract::StyleClass>,
     laid_node: &LaidNode,
+    box_rect: Rect,
     node: &Node,
     k: f32,
 ) -> bool {
@@ -237,11 +247,14 @@ pub(super) fn node_claims_surface(
         || match node {
             Node::Box(b) => {
                 let bg_visible = match b.paint.background.as_ref() {
-                    Some(fill) => fill_is_visible(tree, theme, &laid_node.id, fill),
-                    None => class_base
-                        .is_some_and(|cb| cb.background.as_ref().is_some_and(|fill| static_fill_is_visible(theme, fill))),
+                    Some(fill) => fill_is_visible(tree, theme, &laid_node.id, box_rect, fill),
+                    None => class_base.is_some_and(|cb| {
+                        cb.background
+                            .as_ref()
+                            .is_some_and(|fill| static_fill_is_visible(theme, box_rect, fill))
+                    }),
                 };
-                bg_visible || border_is_visible(tree, theme, &laid_node.id, b.paint.border.as_ref(), class_base, k)
+                bg_visible || border_is_visible(tree, theme, &laid_node.id, box_rect, b.paint.border.as_ref(), class_base, k)
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
             Node::Path(p) => {
@@ -304,7 +317,7 @@ pub(super) fn reach(
                 && !transparent(i)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, i)
-                && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], node, k))
+                && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], placed.rect, node, k))
         });
     match (top, modal) {
         (Some(placed), _) => Some(Reach::Node(placed.laid_index)),

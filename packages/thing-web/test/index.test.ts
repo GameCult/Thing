@@ -1432,3 +1432,65 @@ test("mountThingWeb surfaceKey calls show_surface_key on mount and inside ws.onR
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
   }
 });
+
+test("mountThingWeb cleans up canvas, textarea, and listeners when show_surface_key throws on mount", () => {
+  const prevRO = globalThis.ResizeObserver;
+  let disconnected = false;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {
+      disconnected = true;
+    }
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: (key: string) => {
+        throw new Error(`invalid surface key ${key}`);
+      },
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    };
+
+    assert.throws(
+      () =>
+        mountThingWeb({
+          container: container as unknown as HTMLElement,
+          host,
+          surfaceKey: "bad-key",
+        }),
+      /invalid surface key bad-key/,
+    );
+    assert.equal(container.children.length, 0, "mounted canvas and IME textarea must be removed on throw");
+    assert.equal(disconnected, true, "ResizeObserver must disconnect on throw");
+    assert.equal(container.listeners.get("keydown")?.size ?? 0, 0, "container keydown listener must be removed");
+    assert.equal(container.listeners.get("focusin")?.size ?? 0, 0, "container focusin listener must be removed");
+    assert.equal(container.listeners.get("focusout")?.size ?? 0, 0, "container focusout listener must be removed");
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});

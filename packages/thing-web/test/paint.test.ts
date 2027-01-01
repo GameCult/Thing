@@ -1260,6 +1260,10 @@ test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses u
     assert.equal(offscreenConstructs, 1, "null getContext('2d') must latch offscreen2dSupported = false");
     assert.equal(resNull.offscreen2dSupported, false);
     assert.equal(ctxNull.log.filter((e) => e.op === "fill").length, 2);
+    const nullCanvas = createdCanvases.find((c) => c.fills.length === 0);
+    assert.ok(nullCanvas, "expected failed OffscreenCanvas instance");
+    assert.equal(nullCanvas.width, 0, "null getContext('2d') must shrink OffscreenCanvas width to 0");
+    assert.equal(nullCanvas.height, 0, "null getContext('2d') must shrink OffscreenCanvas height to 0");
 
     // 5. Absent OffscreenCanvas falls back seamlessly to ctx.fill(path).
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = undefined;
@@ -1319,6 +1323,34 @@ test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses u
       assert.equal(c.width, 0, "clear() must shrink all cached OffscreenCanvas widths to 0");
       assert.equal(c.height, 0, "clear() must shrink all cached OffscreenCanvas heights to 0");
     }
+
+    // 7. clear() tolerates entries with missing canvas or a shared/reused canvas.
+    const sharedCanvas = new FakeOffscreenCanvas(16, 16);
+    resources.glyphBitmapCache.set("missing", {
+      canvas: undefined as unknown as FakeOffscreenCanvas,
+      offsetX: 0,
+      offsetY: 0,
+      logicalW: 1,
+      logicalH: 1,
+    });
+    resources.glyphBitmapCache.set("reused-a", {
+      canvas: sharedCanvas,
+      offsetX: 0,
+      offsetY: 0,
+      logicalW: 8,
+      logicalH: 8,
+    });
+    resources.glyphBitmapCache.set("reused-b", {
+      canvas: sharedCanvas,
+      offsetX: 0,
+      offsetY: 0,
+      logicalW: 8,
+      logicalH: 8,
+    });
+    resources.clear();
+    assert.equal(resources.glyphBitmapCache.size, 0);
+    assert.equal(sharedCanvas.width, 0);
+    assert.equal(sharedCanvas.height, 0);
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

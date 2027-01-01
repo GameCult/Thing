@@ -568,10 +568,43 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   container.addEventListener("focusin", onFocusIn);
   container.addEventListener("focusout", onFocusOut);
 
-  if (options.surfaceKey !== undefined) {
-    host.show_surface_key(options.surfaceKey);
+  const destroy = (): void => {
+    if (disposed) return;
+    disposed = true;
+    if (rafId !== null) {
+      win.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    clearWakeTimer();
+    resizeObserver.disconnect();
+    dppxQuery?.removeEventListener("change", onDppxChange);
+    canvas.removeEventListener("pointerdown", onPointerDown);
+    canvas.removeEventListener("pointermove", onPointerMove);
+    canvas.removeEventListener("pointerup", onPointerUp);
+    canvas.removeEventListener("pointercancel", onPointerCancel);
+    canvas.removeEventListener("pointerleave", onPointerLeave);
+    canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
+    canvas.removeEventListener("mousedown", onMouseDown);
+    canvas.removeEventListener("wheel", onWheel);
+    canvas.removeEventListener("contextmenu", onContextMenu);
+    container.removeEventListener("keydown", onKeyDown);
+    container.removeEventListener("focusin", onFocusIn);
+    container.removeEventListener("focusout", onFocusOut);
+    ime.dispose();
+    ws?.dispose();
+    resources.clear();
+    canvas.remove();
+  };
+
+  try {
+    if (options.surfaceKey !== undefined) {
+      host.show_surface_key(options.surfaceKey);
+    }
+    ws?.connect();
+  } catch (err) {
+    destroy();
+    throw err;
   }
-  ws?.connect();
   scheduleFrame();
 
   return {
@@ -586,32 +619,6 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       host.resume(resumeBytes, Math.trunc(Date.now()));
       scheduleFrame();
     },
-    dispose(): void {
-      if (disposed) return;
-      disposed = true;
-      if (rafId !== null) {
-        win.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      clearWakeTimer();
-      resizeObserver.disconnect();
-      dppxQuery?.removeEventListener("change", onDppxChange);
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("pointercancel", onPointerCancel);
-      canvas.removeEventListener("pointerleave", onPointerLeave);
-      canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
-      canvas.removeEventListener("mousedown", onMouseDown);
-      canvas.removeEventListener("wheel", onWheel);
-      canvas.removeEventListener("contextmenu", onContextMenu);
-      container.removeEventListener("keydown", onKeyDown);
-      container.removeEventListener("focusin", onFocusIn);
-      container.removeEventListener("focusout", onFocusOut);
-      ime.dispose();
-      ws?.dispose();
-      resources.clear();
-      canvas.remove();
-    },
+    dispose: destroy,
   };
 }

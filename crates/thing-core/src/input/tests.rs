@@ -359,7 +359,7 @@ fn every_visible_node_is_reached_inside_its_own_visible_rect() {
                     assert!(
                         is_transparent_overlay
                             || super::hit::in_ignored_subtree(&rig.laid, &index, i)
-                            || !super::hit::node_claims_surface(&rig.tree, &Theme::std(), &style_map, laid_node, node, device_k(&rig)),
+                            || !super::hit::node_claims_surface(&rig.tree, &Theme::std(), &style_map, laid_node, placed.rect, node, device_k(&rig)),
                         "{mode:?} {}: claimed node {} was not hit at {at:?}",
                         document.label.as_str(),
                         placed.id.as_str()

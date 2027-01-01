@@ -609,58 +609,13 @@ impl<'a, 'p> Painter<'a, 'p> {
         gradient_kind: &thing_contract::GradientKind,
         box_rect: Rect,
     ) -> Option<GradientKind> {
-        match gradient_kind {
-            thing_contract::GradientKind::Linear(l) => {
-                let (dsx, dsy, dex, dey) = (l.start_x.get(), l.start_y.get(), l.end_x.get(), l.end_y.get());
-                if !dsx.is_finite() || !dsy.is_finite() || !dex.is_finite() || !dey.is_finite() {
+        match lower_gradient_kind(gradient_kind, box_rect) {
+            Ok(kind) => Some(kind),
+            Err(emit_diag) => {
+                if emit_diag {
                     self.style_invalid(id, "gradient");
-                    return None;
                 }
-                let units = l.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
-                let (sx, sy, ex, ey) = match units {
-                    thing_contract::GradientUnits::ObjectBoundingBox => (
-                        box_rect.x + (dsx as f32) * box_rect.w,
-                        box_rect.y + (dsy as f32) * box_rect.h,
-                        box_rect.x + (dex as f32) * box_rect.w,
-                        box_rect.y + (dey as f32) * box_rect.h,
-                    ),
-                    thing_contract::GradientUnits::UserSpace => {
-                        (dsx as f32, dsy as f32, dex as f32, dey as f32)
-                    }
-                };
-                if !sx.is_finite() || !sy.is_finite() || !ex.is_finite() || !ey.is_finite() {
-                    self.style_invalid(id, "gradient");
-                    return None;
-                }
-                Some(GradientKind::Linear { start: (sx, sy), end: (ex, ey) })
-            }
-            thing_contract::GradientKind::Radial(r) => {
-                let (dcx, dcy, drad) = (r.cx.get(), r.cy.get(), r.radius.get());
-                let raw_rad = drad as f32;
-                if !dcx.is_finite() || !dcy.is_finite() || !drad.is_finite() || !raw_rad.is_finite() || raw_rad <= 0.0 {
-                    self.style_invalid(id, "gradient");
-                    return None;
-                }
-                let units = r.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
-                let (cx, cy, radius) = match units {
-                    thing_contract::GradientUnits::ObjectBoundingBox => {
-                        let scale = box_rect.w.max(box_rect.h);
-                        if !scale.is_finite() || scale <= 0.0 {
-                            return None;
-                        }
-                        (
-                            box_rect.x + (dcx as f32) * box_rect.w,
-                            box_rect.y + (dcy as f32) * box_rect.h,
-                            raw_rad * scale,
-                        )
-                    }
-                    thing_contract::GradientUnits::UserSpace => (dcx as f32, dcy as f32, raw_rad),
-                };
-                if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
-                    self.style_invalid(id, "gradient");
-                    return None;
-                }
-                Some(GradientKind::Radial { center: (cx, cy), radius })
+                None
             }
         }
     }
@@ -670,26 +625,10 @@ impl<'a, 'p> Painter<'a, 'p> {
             thing_contract::FillPaint::Solid(s) => Some(PreparedFill::Solid(self.color(id, &s.color))),
             thing_contract::FillPaint::Gradient(g) => {
                 let kind = self.prepare_gradient_kind_in(id, &g.gradient_kind, box_rect)?;
-                if g.stops.is_empty() {
+                let Some(offsets) = validate_gradient_stops(g.stops.iter().map(|s| s.offset.get())) else {
                     self.style_invalid(id, "gradient");
                     return None;
-                }
-                let mut offsets = Vec::with_capacity(g.stops.len());
-                let mut prev: Option<f32> = None;
-                for stop in &g.stops {
-                    let doff = stop.offset.get();
-                    let off = doff as f32;
-                    if !doff.is_finite()
-                        || !off.is_finite()
-                        || !(0.0..=1.0).contains(&off)
-                        || prev.is_some_and(|p| off < p)
-                    {
-                        self.style_invalid(id, "gradient");
-                        return None;
-                    }
-                    prev = Some(off);
-                    offsets.push(off);
-                }
+                };
                 let stops = g
                     .stops
                     .iter()
@@ -714,26 +653,10 @@ impl<'a, 'p> Painter<'a, 'p> {
             thing_contract::StaticFillPaint::Solid(s) => Some(PreparedFill::Solid(self.static_color(id, &s.color))),
             thing_contract::StaticFillPaint::Gradient(g) => {
                 let kind = self.prepare_gradient_kind_in(id, &g.gradient_kind, box_rect)?;
-                if g.stops.is_empty() {
+                let Some(offsets) = validate_gradient_stops(g.stops.iter().map(|s| s.offset.get())) else {
                     self.style_invalid(id, "gradient");
                     return None;
-                }
-                let mut offsets = Vec::with_capacity(g.stops.len());
-                let mut prev: Option<f32> = None;
-                for stop in &g.stops {
-                    let doff = stop.offset.get();
-                    let off = doff as f32;
-                    if !doff.is_finite()
-                        || !off.is_finite()
-                        || !(0.0..=1.0).contains(&off)
-                        || prev.is_some_and(|p| off < p)
-                    {
-                        self.style_invalid(id, "gradient");
-                        return None;
-                    }
-                    prev = Some(off);
-                    offsets.push(off);
-                }
+                };
                 let stops = g
                     .stops
                     .iter()
@@ -2064,6 +1987,83 @@ pub(crate) fn border_stroke<'a>(
     };
     let width = w as f32;
     (w.is_finite() && width.is_finite() && width > 0.0 && width * k <= MAX_DEVICE).then_some((&border.fill, width))
+}
+
+fn lower_gradient_kind(
+    gradient_kind: &thing_contract::GradientKind,
+    box_rect: Rect,
+) -> Result<GradientKind, bool> {
+    match gradient_kind {
+        thing_contract::GradientKind::Linear(l) => {
+            let (dsx, dsy, dex, dey) = (l.start_x.get(), l.start_y.get(), l.end_x.get(), l.end_y.get());
+            if !dsx.is_finite() || !dsy.is_finite() || !dex.is_finite() || !dey.is_finite() {
+                return Err(true);
+            }
+            let units = l.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
+            let (sx, sy, ex, ey) = match units {
+                thing_contract::GradientUnits::ObjectBoundingBox => (
+                    box_rect.x + (dsx as f32) * box_rect.w,
+                    box_rect.y + (dsy as f32) * box_rect.h,
+                    box_rect.x + (dex as f32) * box_rect.w,
+                    box_rect.y + (dey as f32) * box_rect.h,
+                ),
+                thing_contract::GradientUnits::UserSpace => (dsx as f32, dsy as f32, dex as f32, dey as f32),
+            };
+            if !sx.is_finite() || !sy.is_finite() || !ex.is_finite() || !ey.is_finite() {
+                return Err(true);
+            }
+            Ok(GradientKind::Linear { start: (sx, sy), end: (ex, ey) })
+        }
+        thing_contract::GradientKind::Radial(r) => {
+            let (dcx, dcy, drad) = (r.cx.get(), r.cy.get(), r.radius.get());
+            let raw_rad = drad as f32;
+            if !dcx.is_finite() || !dcy.is_finite() || !drad.is_finite() || !raw_rad.is_finite() || raw_rad <= 0.0 {
+                return Err(true);
+            }
+            let units = r.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
+            let (cx, cy, radius) = match units {
+                thing_contract::GradientUnits::ObjectBoundingBox => {
+                    let scale = box_rect.w.max(box_rect.h);
+                    if !scale.is_finite() || scale <= 0.0 {
+                        return Err(false);
+                    }
+                    (
+                        box_rect.x + (dcx as f32) * box_rect.w,
+                        box_rect.y + (dcy as f32) * box_rect.h,
+                        raw_rad * scale,
+                    )
+                }
+                thing_contract::GradientUnits::UserSpace => (dcx as f32, dcy as f32, raw_rad),
+            };
+            if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
+                return Err(true);
+            }
+            Ok(GradientKind::Radial { center: (cx, cy), radius })
+        }
+    }
+}
+
+fn validate_gradient_stops(offsets: impl IntoIterator<Item = f64>) -> Option<Vec<f32>> {
+    let mut out = Vec::new();
+    let mut prev: Option<f32> = None;
+    for doff in offsets {
+        let off = doff as f32;
+        if !doff.is_finite() || !off.is_finite() || !(0.0..=1.0).contains(&off) || prev.is_some_and(|p| off < p) {
+            return None;
+        }
+        prev = Some(off);
+        out.push(off);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether `render` will draw a gradient (valid coords, radial scale > 0, non-empty monotonic stops in `[0.0, 1.0]`).
+pub(crate) fn gradient_is_valid(
+    gradient_kind: &thing_contract::GradientKind,
+    box_rect: Rect,
+    offsets: impl IntoIterator<Item = f64>,
+) -> bool {
+    lower_gradient_kind(gradient_kind, box_rect).is_ok() && validate_gradient_stops(offsets).is_some()
 }
 
 #[cfg(test)]

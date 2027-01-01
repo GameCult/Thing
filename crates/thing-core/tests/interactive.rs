@@ -2995,3 +2995,147 @@ fn alpha_zero_tokens_binds_gradients_and_borders_pass_clicks_and_drags_through()
     assert_claims_and_drag(&mut host, drag_pt, (265.0, 220.0), "opaque border");
 }
 
+#[test]
+fn invalid_gradients_bound_error_border_width_zero_fallback_and_static_unknown_gradient_token() {
+    let clear = rgba_const(0, 0, 0, 0);
+    let opaque = rgba_const(30, 40, 50, 255);
+
+    let mut drag_src = abs_box("drag_src", 0.0, 0.0, 40.0, 40.0, Some("thing.surface"), HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = drag_src {
+        b.common.drag = Some(DragConfig {
+            payload: lit_text("item-1"),
+            hide_off_surface: false,
+            threshold_px: non_neg(4.0),
+            on_drop: command("drop_cmd"),
+            ghost_opacity: None,
+            on_drag_start: None,
+            on_cancel: None,
+        });
+    }
+
+    // 1. Non-monotonic gradient stops [0.8, 0.2] (even with opaque stop colors) -> render skips, must pass through!
+    let mut non_mono_bg = abs_box("non_mono_bg", 0.0, 50.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = non_mono_bg {
+        b.paint.background = Some(linear_grad_paint(vec![
+            (0.8, ColorVal::Rgba(opaque)),
+            (0.2, ColorVal::Rgba(opaque)),
+        ]));
+    }
+
+    // 2. Non-monotonic gradient stops on border -> render skips, must pass through!
+    let mut non_mono_border = abs_box("non_mono_border", 60.0, 50.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = non_mono_border {
+        b.paint.border = Some(Border {
+            fill: linear_grad_paint(vec![
+                (0.8, ColorVal::Rgba(opaque)),
+                (0.2, ColorVal::Rgba(opaque)),
+            ]),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(2.0) }),
+        });
+    }
+
+    // 3. Zero-radius radial gradient -> render skips, must pass through!
+    let mut zero_rad_bg = abs_box("zero_rad_bg", 120.0, 50.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = zero_rad_bg {
+        b.paint.background = Some(FillPaint::Gradient(Gradient {
+            gradient_kind: GradientKind::Radial(RadialGradient {
+                cx: fin(0.5),
+                cy: fin(0.5),
+                radius: non_neg(0.0),
+                units: None,
+            }),
+            stops: vec![GradientStop { offset: fin(0.0), color: ColorVal::Rgba(opaque) }],
+        }));
+    }
+
+    // 4. ColorVal::Bind yielding Bound::Error (type mismatch: Bool instead of color) -> renders fallback #ff00ffff -> claims surface!
+    let mut bind_err_bg = abs_box("bind_err_bg", 0.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = bind_err_bg {
+        b.paint.background = Some(solid(color_bind("c_err", "NotAColor", None)));
+    }
+
+    // 5. Inline border with width == 0 falling back to opaque StyleClass.base.border -> render draws class border -> claims surface!
+    let mut border_zero_fallback = abs_box("border_zero_fallback", 60.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = border_zero_fallback {
+        b.common.style_class = Some("cls_opaque_border".into());
+        b.paint.border = Some(Border {
+            fill: FillPaint::Solid(SolidFill { color: ColorVal::Rgba(clear) }),
+            width: ValFiniteF64::Const(ValFiniteF64Const { value: fin(0.0) }),
+        });
+    }
+
+    // 6. StaticFillPaint::Gradient with an unknown token -> renders fallback #ff00ffff -> claims surface!
+    let mut static_grad_unknown = abs_box("static_grad_unknown", 120.0, 100.0, 50.0, 40.0, None, HitMode::Auto, None, vec![]);
+    if let Node::Box(ref mut b) = static_grad_unknown {
+        b.common.style_class = Some("cls_unknown_grad".into());
+    }
+
+    let make_cls = |name: &str, background: Option<StaticFillPaint>, border: Option<StaticBorder>| StyleClass {
+        name: name.into(),
+        base: Some(StyleOverride {
+            background,
+            border,
+            radii: None,
+            shadow: None,
+            opacity: None,
+            text_color: None,
+            path_fill: None,
+            path_stroke_paint: None,
+            cursor: None,
+        }),
+        states: None,
+    };
+
+    let mut d = doc(
+        1,
+        root_col(vec![
+            drag_src,
+            non_mono_bg,
+            non_mono_border,
+            zero_rad_bg,
+            bind_err_bg,
+            border_zero_fallback,
+            static_grad_unknown,
+        ]),
+        vec![CommandDecl {
+            id: "drop_cmd".into(),
+            payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        }],
+        vec![],
+    );
+    d.styles = Some(vec![
+        make_cls(
+            "cls_opaque_border",
+            None,
+            Some(StaticBorder {
+                fill: StaticFillPaint::Solid(StaticSolidFill { color: ColorRef::Rgba(opaque) }),
+                width: non_neg(2.0),
+            }),
+        ),
+        make_cls(
+            "cls_unknown_grad",
+            Some(static_linear_grad_paint(vec![
+                (0.0, ColorRef::Rgba(clear)),
+                (1.0, ColorRef::Token(ThemeToken { name: "missing.grad.tok".into() })),
+            ])),
+            None,
+        ),
+    ]);
+
+    let mut host = Host::new(&d, MODES[0]);
+    put_color_rec(&mut host.state, "c_err", vec![("NotAColor", StateValue::Bool(true))]);
+    let out = host.frame(vec![]);
+    assert!(out.ir.ops.iter().all(|op| !matches!(op, RenderOp::FillRect { rect, .. } if (rect.y - 50.0).abs() < 1.0)));
+
+    let drag_pt = (15.0, 15.0);
+    assert_passthrough_and_drag(&mut host, drag_pt, (25.0, 70.0), "non-monotonic gradient bg [0.8, 0.2]");
+    assert_passthrough_and_drag(&mut host, drag_pt, (85.0, 70.0), "non-monotonic gradient border [0.8, 0.2]");
+    assert_passthrough_and_drag(&mut host, drag_pt, (145.0, 70.0), "zero-radius radial gradient bg");
+
+    assert_claims_and_drag(&mut host, drag_pt, (25.0, 120.0), "ColorVal::Bind Bound::Error fallback");
+    assert_claims_and_drag(&mut host, drag_pt, (85.0, 120.0), "inline border width==0 falls back to opaque class_base.border");
+    assert_claims_and_drag(&mut host, drag_pt, (145.0, 120.0), "StaticFillPaint::Gradient with unknown token");
+}
+

@@ -174,9 +174,11 @@ function cacheGet<K, V>(map: Map<K, V>, key: K): V | undefined {
   return val;
 }
 
-function releaseGlyphBitmap(entry: GlyphBitmapEntry): void {
-  entry.canvas.width = 0;
-  entry.canvas.height = 0;
+function releaseGlyphBitmap(entry: GlyphBitmapEntry | undefined, replacement?: GlyphBitmapEntry): void {
+  if (entry?.canvas && entry.canvas !== replacement?.canvas) {
+    entry.canvas.width = 0;
+    entry.canvas.height = 0;
+  }
 }
 
 function cacheSet<K, V>(
@@ -184,13 +186,13 @@ function cacheSet<K, V>(
   key: K,
   val: V,
   maxEntries = MAX_CACHED_PATHS,
-  onEvict?: (evicted: V) => void,
+  onEvict?: (evicted: V, replacement?: V) => void,
 ): void {
   if (map.has(key)) {
     const prev = map.get(key)!;
     map.delete(key);
     if (onEvict && prev !== val) {
-      onEvict(prev);
+      onEvict(prev, val);
     }
   } else if (map.size >= maxEntries) {
     const oldest = map.keys().next().value;
@@ -1020,6 +1022,8 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                       releaseGlyphBitmap,
                     );
                   } else {
+                    off.width = 0;
+                    off.height = 0;
                     resources.offscreen2dSupported = false;
                   }
                 }
