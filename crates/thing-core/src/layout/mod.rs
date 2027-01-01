@@ -134,6 +134,38 @@ pub fn layout(tree: &BoundTree, frame: &LayoutFrame, measure: &mut dyn Measure) 
     Ok(LaidTree { nodes, diagnostics })
 }
 
+/// Lay out one active `tooltip_node` on demand inside a viewport-clamped box (`max_w = 360.0.min(vw - 8.0)`).
+pub(crate) fn layout_tooltip(
+    tree: &BoundTree,
+    tip: &thing_contract::Node,
+    frame: &LayoutFrame,
+    measure: &mut dyn Measure,
+) -> Result<LaidTree, LayoutError> {
+    if !(frame.scale.is_finite() && frame.scale > 0.0 && frame.scale <= 1024.0) {
+        return Err(FrameError::Scale.into());
+    }
+    let dev = Device::new(frame.scale);
+    let side = |v: f32| (v.is_finite() && v > 0.0 && dev.px(v) <= MAX_DEVICE).then(|| dev.px(v));
+    let (Some(_), Some(_)) = (side(frame.viewport.0), side(frame.viewport.1)) else {
+        return Err(FrameError::Viewport.into());
+    };
+    let max_w = (360.0_f32.min(frame.viewport.0 - 8.0)).max(1.0);
+    let max_h = (frame.viewport.1 - 8.0).max(1.0);
+    let mut nodes = Vec::new();
+    let mut diagnostics = Vec::new();
+    let _ = solve(
+        tree,
+        tree::Top::Tooltip(tip),
+        dev,
+        (dev.px(max_w), dev.px(max_h)),
+        (0.0, 0.0),
+        measure,
+        &mut nodes,
+        &mut diagnostics,
+    )?;
+    Ok(LaidTree { nodes, diagnostics })
+}
+
 /// Run the one solve over a built tree in `size` device px.
 fn compute(built: &mut tree::Built, dev: Device, size: (f32, f32), measure: &mut dyn Measure) {
     let tree::Built { taffy, root, entries, leaves, .. } = built;

@@ -10,7 +10,7 @@ use thing_contract::{
 };
 
 use super::{Limits, canonical_shortcut_key};
-use crate::bind::common;
+use crate::bind::{common, tooltip_node};
 use crate::diagnostic::{Code, Diagnostic};
 
 fn is_interaction_schema(schema: &str) -> bool {
@@ -85,7 +85,9 @@ fn live_command_ref(node: &Node) -> Option<(&'static str, &CommandRef)> {
 
 /// Nodes in the subtree, the node itself included.
 pub(super) fn size(node: &Node) -> usize {
-    super::grow(|| 1 + children(node).iter().map(size).sum::<usize>())
+    super::grow(|| {
+        1 + children(node).iter().map(size).sum::<usize>() + tooltip_node(node).map_or(0, size)
+    })
 }
 
 /// Faults of the finished tree, in pre-order: duplicate ids, interaction handler contracts,
@@ -109,8 +111,8 @@ pub(super) fn check(
     let mut seen: HashSet<&str> = HashSet::new();
     let mut inputs: HashSet<&str> = HashSet::new();
     let mut too_deep = false;
-    let mut stack = vec![(root, 1usize, false)];
-    while let Some((node, depth, in_ignored)) = stack.pop() {
+    let mut stack = vec![(root, 1usize, false, false)];
+    while let Some((node, depth, in_ignored, in_tooltip)) = stack.pop() {
         if depth > limits.max_tree_depth {
             too_deep = true;
             continue;
@@ -122,6 +124,47 @@ pub(super) fn check(
             }
             if !seen.insert(id) {
                 found.push(fault(Code::DuplicateNodeId, Some(id), format!("node id '{id}' occurs twice")));
+            }
+        }
+        let (on_pointer, on_wheel) = pointer_wheel_refs(node);
+        if in_tooltip {
+            if matches!(
+                node,
+                Node::Button(_) | Node::Toggle(_) | Node::Slider(_) | Node::TextInput(_) | Node::Select(_)
+            ) {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "interactive control is not allowed inside tooltip_node".into(),
+                ));
+            }
+            if matches!(node, Node::Overlay(_)) {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "overlay is not allowed inside tooltip_node".into(),
+                ));
+            }
+            if on_pointer.is_some() || on_wheel.is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "on_pointer and on_wheel are not allowed inside tooltip_node".into(),
+                ));
+            }
+            if common(node).is_some_and(|c| c.drag.is_some()) {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "drag is not allowed inside tooltip_node".into(),
+                ));
+            }
+            if tooltip_node(node).is_some() {
+                found.push(fault(
+                    Code::InvalidInteraction,
+                    node_id,
+                    "nested tooltip_node is not allowed inside tooltip_node".into(),
+                ));
             }
         }
         match node {
@@ -157,7 +200,6 @@ pub(super) fn check(
             }
             _ => {}
         }
-        let (on_pointer, on_wheel) = pointer_wheel_refs(node);
         if let Some(CommandRef::Id(cmd)) = on_pointer
             && let Some(decl) = decls.get(cmd.id.as_str())
         {
@@ -296,7 +338,10 @@ pub(super) fn check(
         }
         let child_ignored = in_ignored
             || (!matches!(node, Node::Repeat(_)) && common(node).is_some_and(|c| c.hit_mode == HitMode::Ignore));
-        stack.extend(children(node).iter().rev().map(|child| (child, depth + 1, child_ignored)));
+        if let Some(tip) = tooltip_node(node) {
+            stack.push((tip, depth + 1, child_ignored, true));
+        }
+        stack.extend(children(node).iter().rev().map(|child| (child, depth + 1, child_ignored, in_tooltip)));
     }
     if too_deep {
         found.push(fault(Code::ExpansionLimit, None, format!("the tree is deeper than {} levels", limits.max_tree_depth)));

@@ -38,7 +38,7 @@ fn decl(id: &str, captures: &[&str], confirm: Option<&str>) -> CommandDecl {
 }
 
 fn button(id: &str, cmd: &str) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(cmd), enabled: lit_bool(true), active: None })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate: command(cmd), enabled: lit_bool(true), active: None, tooltip_node: None })
 }
 
 fn toggle(id: &str, cmd: &str, checked: ValBool) -> Node {
@@ -80,6 +80,7 @@ fn rows_surface() -> SurfaceDocument {
         children: vec![input("note", InputKind::Text, "n", "save-row"), button("save", "save-row")],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
@@ -406,7 +407,7 @@ impl Rig {
 fn nothing_mints_for_a_mismatch_a_disabled_button_or_a_double_press() {
     let mut disabled = go_surface();
     let Node::Box(root) = &mut disabled.root else { unreachable!() };
-    root.children.push(Node::Button(ButtonNode { common: common("off"), content: vec![], on_activate: command("go"), enabled: lit_bool(false), active: None }));
+    root.children.push(Node::Button(ButtonNode { common: common("off"), content: vec![], on_activate: command("go"), enabled: lit_bool(false), active: None, tooltip_node: None }));
     root.children.push(toggle("flag", "go", lit_bool(false)));
     let mut rig = Rig::new(MemState::new(), &disabled);
     let mut ids = SeqIds::new();
@@ -1159,6 +1160,7 @@ fn removing_a_row_through_the_frame_drops_its_draft() {
         children: vec![flag, button("save", "save")],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let rows = Node::Repeat(RepeatNode {
         common: common("rows"),
@@ -1380,6 +1382,7 @@ fn a_command_param_outside_a_composition_leaves_no_tree_to_activate() {
         on_activate: CommandRef::Param(param("cmd")),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     }));
     let resolution = resolve(&document, &MemState::new(), &Limits::default());
     assert!(resolution.tree.is_none());

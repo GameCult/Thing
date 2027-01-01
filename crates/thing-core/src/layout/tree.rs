@@ -66,11 +66,12 @@ struct Builder<'a, 'm> {
     main: Axis,
 }
 
-/// What the Taffy tree is rooted at: the viewport holding the document root, or one Overlay.
+/// What the Taffy tree is rooted at: the viewport holding the document root, one Overlay, or a rich tooltip.
 #[derive(Clone, Copy)]
 pub(super) enum Top<'a> {
     Document,
     Overlay(&'a OverlayNode),
+    Tooltip(&'a Node),
 }
 
 /// Build one Taffy tree of `size` device px. The document's tree is a block container (the
@@ -122,6 +123,18 @@ pub(super) fn build<'a>(
                 builder.visit(child, Some(index), &mut kids);
             }
             Some(index)
+        }
+        Top::Tooltip(tip) => {
+            builder.visit(tip, None, &mut kids);
+            style.display = taffy::Display::Flex;
+            style.flex_direction = taffy::FlexDirection::Column;
+            style.align_items = taffy::AlignItems::FLEX_START;
+            style.size = taffy::Size { width: taffy::Dimension::auto(), height: taffy::Dimension::auto() };
+            style.max_size = taffy::Size {
+                width: taffy::LengthPercentageAuto::length(size.0),
+                height: taffy::LengthPercentageAuto::length(size.1),
+            };
+            None
         }
     };
     let root = builder.taffy.new_with_children(style, &kids).expect("taffy: insert");

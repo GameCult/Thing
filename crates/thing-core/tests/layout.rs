@@ -220,11 +220,11 @@ where
 }
 
 fn bx(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None })
+    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None, tooltip_node: None })
 }
 
 fn bx_paint(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None, tooltip_node: None })
 }
 
 fn embed(id: &str, w: f64, h: f64) -> Node {
@@ -651,6 +651,7 @@ fn image_measures_through_the_measure() {
         asset: "a".into(),
         fit: ImageFit::Contain,
         alt: lit_text("alt"),
+        tooltip_node: None,
     });
     let root = bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), DimensionVal::Auto), ..plain() }, vec![image]);
     let tree = bind(&mut MemState::new(), &surface_of(root)).unwrap();
@@ -697,7 +698,7 @@ fn invalid_image_measures_are_named_and_harmless() {
             }
         }
     }
-    let picture = || Node::Image(ImageNode { common: common("pic"), catalog: "c".into(), asset: "a".into(), fit: ImageFit::Contain, alt: lit_text("alt") });
+    let picture = || Node::Image(ImageNode { common: common("pic"), catalog: "c".into(), asset: "a".into(), fit: ImageFit::Contain, alt: lit_text("alt"), tooltip_node: None });
     let root = || bx("root", BoxStyle { direction: Direction::Column, size: size2(px(200.0), DimensionVal::Auto), ..plain() }, vec![picture(), text("sibling", "hi")]);
     let tree = bind(&mut MemState::new(), &surface_of(root())).unwrap();
     let try_run = |size| layout(&tree, &pixels(800.0, 600.0, 1.0), &mut Image(size));
@@ -882,7 +883,7 @@ fn image_measures_never_resize_fixed_siblings() {
             }
         }
     }
-    let picture = || Node::Image(ImageNode { common: common("pic"), catalog: "c".into(), asset: "a".into(), fit: ImageFit::Fill, alt: lit_text("alt") });
+    let picture = || Node::Image(ImageNode { common: common("pic"), catalog: "c".into(), asset: "a".into(), fit: ImageFit::Fill, alt: lit_text("alt"), tooltip_node: None });
     let mut seed = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = move || {
         seed ^= seed << 13;
@@ -1271,7 +1272,7 @@ fn overlays_hold_the_bound() {
 /// `frame`.
 fn laid_button(labels: &[(&str, &str)], size: Option<(f64, f64)>, frame: &LayoutFrame) -> LaidTree {
     let content = labels.iter().map(|(id, content)| text(id, content)).collect();
-    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
+    let button = Node::Button(ButtonNode { common: common("btn"), content, on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None });
     let style = size.map_or_else(plain, |(w, h)| sized(w, h));
     let tree = bind(&mut MemState::new(), &surface_of(bx("root", style, vec![button]))).expect("resolves");
     layout(&tree, frame, &mut FixedMeasure::pixels()).unwrap()
@@ -1288,7 +1289,7 @@ fn a_buttons_content_runs_in_a_row() {
 /// One bordered control of each kind, by name.
 fn bordered(kind: &str) -> Node {
     match kind {
-        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None }),
+        "button" => Node::Button(ButtonNode { common: common(kind), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None }),
         "toggle" => Node::Toggle(ToggleNode { common: common(kind), checked: lit_bool(true), on_change: command("dismiss") }),
         "input" => Node::TextInput(TextInputNode {
             common: common(kind),

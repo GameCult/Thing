@@ -113,7 +113,7 @@ fn column(id: &str, children: Vec<Node>) -> Node {
         },
         shadow: None,
     };
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None, tooltip_node: None })
 }
 
 fn composition(name: &str, params: &[(&str, ParamKind)], body: Node) -> CompositionDocument {

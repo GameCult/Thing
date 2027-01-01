@@ -944,6 +944,7 @@ mod tests {
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec![CommandDecl {
                 id: "go".into(),
@@ -1190,6 +1191,7 @@ mod tests {
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec![CommandDecl {
                 id: "go".into(),

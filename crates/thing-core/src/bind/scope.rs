@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use thing_contract::Node;
 
-use super::walk::{children, common};
+use super::walk::{children, common, tooltip_node};
 use super::BoundTree;
 use crate::resolve::grow;
 
@@ -58,7 +58,10 @@ impl<'a> Walk<'a, '_> {
                 }
                 return false;
             }
-            children(node).iter().any(|child| self.node(child))
+            if children(node).iter().any(|child| self.node(child)) {
+                return true;
+            }
+            tooltip_node(node).is_some_and(|tip| self.node(tip))
         })
     }
 }
@@ -111,6 +114,9 @@ impl BoundTree {
                 }
                 for child in children(node) {
                     visit(child, out);
+                }
+                if let Some(tip) = tooltip_node(node) {
+                    visit(tip, out);
                 }
             })
         }

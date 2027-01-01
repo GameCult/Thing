@@ -175,10 +175,11 @@ fn zero_outbound_commands_and_zero_relayouts_for_hover_active_drag_over_cursor_a
         children: vec![text("lbl", "Hover me")],
         on_pointer: Some(command("ptr")),
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "zero-relayout",
-        Node::Box(BoxNode { common: common("root"), style: sized_style(400.0, 200.0), paint: plain_paint(), role: Role::Group, children: vec![card], on_pointer: None, on_wheel: None }),
+        Node::Box(BoxNode { common: common("root"), style: sized_style(400.0, 200.0), paint: plain_paint(), role: Role::Group, children: vec![card], on_pointer: None, on_wheel: None, tooltip_node: None }),
         vec![decl("ptr", PointerEventPayload::SCHEMA_NAME)],
     );
     let mut state = MemState::new();
@@ -252,9 +253,11 @@ fn zero_outbound_commands_and_zero_relayouts_for_hover_active_drag_over_cursor_a
                 on_activate: command("go"),
                 enabled: lit_bool(true),
                 active: None,
+                tooltip_node: None,
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![decl("go", EMPTY_PAYLOAD_SCHEMA)],
     );
@@ -311,6 +314,7 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
         on_activate: command("fire"),
         enabled: ValBool::Bind(bind_member("ctrl", "Enabled")),
         active: None,
+        tooltip_node: None,
     });
     let parent = Node::Box(BoxNode {
         common: NodeCommon { opacity: lit_opacity(0.5), ..common("parent") },
@@ -320,10 +324,11 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
         children: vec![btn],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "precedence",
-        Node::Box(BoxNode { common: common("root"), style: sized_style(400.0, 200.0), paint: plain_paint(), role: Role::Group, children: vec![parent], on_pointer: None, on_wheel: None }),
+        Node::Box(BoxNode { common: common("root"), style: sized_style(400.0, 200.0), paint: plain_paint(), role: Role::Group, children: vec![parent], on_pointer: None, on_wheel: None, tooltip_node: None }),
         vec![decl("fire", EMPTY_PAYLOAD_SCHEMA)],
     );
     let mut state = MemState::new();
@@ -400,9 +405,11 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
                 children: vec![text("inner-txt", "Inside")],
                 on_pointer: Some(command("ptr")),
                 on_wheel: None,
+                tooltip_node: None,
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![decl("ptr", PointerEventPayload::SCHEMA_NAME)],
     );
@@ -440,9 +447,11 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
                 children: vec![text("child-txt", "Hidden on hover")],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![],
     );
@@ -481,6 +490,7 @@ fn interaction_styles_precedence_ladder_and_field_merge_and_opacity_composition(
             shadow: None,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![],
     );
@@ -521,6 +531,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         on_activate: command("cmd"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let styled_btn = Node::Button(ButtonNode {
         common: NodeCommon {
@@ -534,6 +545,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         on_activate: command("cmd"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let plain_ti = Node::TextInput(TextInputNode {
         common: common("plain-ti"),
@@ -599,6 +611,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
                 children: vec![text("plain-txt", "Z")],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             plain_btn,
             styled_btn,
@@ -610,6 +623,7 @@ fn text_color_inheritance_descendants_overlay_barrier_and_control_tokens() {
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let document = doc("text-inherit", outer, vec![decl("cmd", EMPTY_PAYLOAD_SCHEMA)]);
@@ -720,9 +734,11 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             Node::Box(BoxNode {
                 common: NodeCommon { hit_mode: HitMode::Ignore, ..common("ignore-wrap") },
@@ -737,13 +753,16 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 })],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let ptr_src = Node::Box(BoxNode {
@@ -754,6 +773,7 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         children: vec![],
         on_pointer: Some(command("ptr")),
         on_wheel: None,
+        tooltip_node: None,
     });
     let slider = Node::Slider(SliderNode {
         common: common("sl"),
@@ -788,6 +808,7 @@ fn drag_over_positive_predicate_activation_suppression_and_clearing() {
         children: vec![drop_tree, ptr_src, slider, ti, sel],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "drag-over",
@@ -924,6 +945,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             })
         })
         .collect();
@@ -937,6 +959,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
             children,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![],
     );
@@ -976,6 +999,7 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
                 on_activate: command("go"),
                 enabled: ValBool::Bind(bind_member("c", "Enabled")),
                 active: None,
+                tooltip_node: None,
             }),
             Node::Box(BoxNode {
                 common: child_common,
@@ -985,10 +1009,12 @@ fn all_12_cursor_icons_and_nearest_cursor_precedence() {
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let prec_doc = doc("cursor-prec", parent_box, vec![decl("go", EMPTY_PAYLOAD_SCHEMA)]);
     state.put_value(addr("c"), StateValue::Record(vec![("Enabled".into(), StateValue::Bool(true))]));
@@ -1041,6 +1067,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let edge_card = Node::Box(BoxNode {
         common: NodeCommon { tooltip: Some(lit_text("Edge tip very wide")), ..common("edge-card") },
@@ -1059,6 +1086,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let clipped_wrap = Node::Box(BoxNode {
         common: common("clipper"),
@@ -1068,6 +1096,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
         children: vec![tip_text_node, unpainted_card, edge_card],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("tooltip", clipped_wrap, vec![]);
     let mut state = MemState::new();
@@ -1178,7 +1207,7 @@ fn native_tooltip_lifecycle_zero_spin_clock_guard_placement_and_dismissal() {
             viewport: (800.0, 600.0),
             scroll: &thing_core::render::ScrollOffsets::default(),
             theme: &Theme::std(),
-            session: thing_core::render::Session::EMPTY.with_tooltip(Some(("edge-card", "Edge tip"))),
+            session: thing_core::render::Session::EMPTY.with_tooltip(Some(thing_core::render::TooltipView::Text { anchor: "edge-card", text: "Edge tip" })),
         },
         &mut FixedMeasure::pixels(),
     );
@@ -1215,6 +1244,7 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let document = doc("non-finite", box_node, vec![decl("go", EMPTY_PAYLOAD_SCHEMA)]);
         let mut state = MemState::new();
@@ -1256,6 +1286,7 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let document = doc("neg-bind", bx, vec![]);
         let mut state = MemState::new();
@@ -1283,6 +1314,7 @@ fn soul_cut2a_medium_fixes_and_runtime_val_bind_negatives() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let cdoc = doc("color-absent", cbox, vec![]);
     let mut state = MemState::new();
@@ -1357,6 +1389,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 children: vec![],
                 on_pointer: Some(command("ptr")),
                 on_wheel: None,
+                tooltip_node: None,
             }),
             Node::Box(BoxNode {
                 common: drop_common,
@@ -1366,6 +1399,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             Node::Button(ButtonNode {
                 common: dis_plain_common,
@@ -1373,6 +1407,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 on_activate: command("go"),
                 enabled: lit_bool(false),
                 active: None,
+                tooltip_node: None,
             }),
             Node::Button(ButtonNode {
                 common: dis_custom_common,
@@ -1380,6 +1415,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 on_activate: command("go"),
                 enabled: lit_bool(false),
                 active: None,
+                tooltip_node: None,
             }),
             Node::Button(ButtonNode {
                 common: tip_btn_common,
@@ -1387,10 +1423,12 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 on_activate: command("go"),
                 enabled: lit_bool(true),
                 active: None,
+                tooltip_node: None,
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let doc_a = doc("reg-a", root, vec![decl("ptr", PointerEventPayload::SCHEMA_NAME), decl("go", EMPTY_PAYLOAD_SCHEMA)]);
     let (mut core, mut ids, _) = setup_core(&doc_a, &mut state);
@@ -1435,6 +1473,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
             on_activate: command("go"),
             enabled: lit_bool(true),
             active: None,
+            tooltip_node: None,
         }),
         vec![decl("go", EMPTY_PAYLOAD_SCHEMA)],
     );
@@ -1483,6 +1522,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             Node::Box(BoxNode {
                 common: item_b_common,
@@ -1492,10 +1532,12 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let scroll_doc = doc("scroll-tip", scroller, vec![]);
     let (mut score, mut sids, _) = setup_core(&scroll_doc, &mut state);
@@ -1533,7 +1575,7 @@ fn soul_cut2b_regressions_cursor_drag_disabled_wheel_offscreen_and_press_tooltip
             viewport: (200.0, 50.0),
             scroll: &scrolled_offsets,
             theme: &Theme::std(),
-            session: thing_core::render::Session::EMPTY.with_tooltip(Some(("item-a", "Phantom tip"))),
+            session: thing_core::render::Session::EMPTY.with_tooltip(Some(thing_core::render::TooltipView::Text { anchor: "item-a", text: "Phantom tip" })),
         },
         &mut FixedMeasure::pixels(),
     );

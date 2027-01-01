@@ -93,6 +93,7 @@ fn btn(id: &str, cmd: &str, enabled: bool) -> Node {
         on_activate: command(cmd),
         enabled: lit_bool(enabled),
         active: None,
+        tooltip_node: None,
     })
 }
 
@@ -1187,6 +1188,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         shadow: None,
         on_pointer: Some(command("ptr")),
         on_wheel: None,
+        tooltip_node: None,
     });
     let transparent_whl_path = Node::Path(PathNode {
         common: common("p-whl"),
@@ -1203,6 +1205,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         shadow: None,
         on_pointer: None,
         on_wheel: Some(command("whl")),
+        tooltip_node: None,
     });
 
     // Nearest-hit cursor precedence:
@@ -1217,6 +1220,7 @@ fn host_hints_wants_wheel_pointer_handler_transparent_nodes_shortcuts_and_neares
         on_activate: command("click"),
         enabled: lit_bool(false),
         active: None,
+        tooltip_node: None,
     });
     let ptr_parent = sized_box(
         "ptr-parent",
@@ -1702,6 +1706,7 @@ fn dnd_drag_ghost_ignore_passes_through_to_drop_target_and_3d_scene_with_matchin
         asset: "icon-sword".into(),
         alt: lit_text("Sword"),
         fit: ImageFit::Contain,
+        tooltip_node: None,
     });
     let ghost_txt = text("ghost-txt", "Sword");
     let drag_ghost = abs_box(

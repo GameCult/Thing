@@ -896,6 +896,7 @@ mod tests {
             on_activate: command(cmd),
             enabled: lit_bool(true),
             active: None,
+            tooltip_node: None,
         })
     }
 

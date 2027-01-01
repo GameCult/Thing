@@ -218,6 +218,7 @@ impl SessionOverlay {
                 children: vec![text],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }));
         }
         let border_h = 2.0;
@@ -264,6 +265,7 @@ impl SessionOverlay {
             children,
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         });
         let overlay = OverlayNode {
             common: common(self.overlay_id()),

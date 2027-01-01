@@ -67,7 +67,7 @@ fn halved(v: f64, (lo, hi): (f64, f64)) -> f64 {
     (v / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
 }
 
-impl Painter<'_> {
+impl Painter<'_, '_> {
     pub(super) fn plot(&mut self, n: &thing_contract::PlotNode, rect: Rect) {
         let tree = self.tree;
         match tree.value(&n.common.id, Field::Series) {

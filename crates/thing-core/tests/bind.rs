@@ -1045,7 +1045,7 @@ fn a_listed_record_of_another_schema_is_refused_in_place() {
 }
 
 fn picture(catalog: &str, asset: &str) -> Node {
-    Node::Image(ImageNode { common: common("pic"), catalog: catalog.into(), asset: asset.into(), fit: ImageFit::Contain, alt: lit_text("alt") })
+    Node::Image(ImageNode { common: common("pic"), catalog: catalog.into(), asset: asset.into(), fit: ImageFit::Contain, alt: lit_text("alt"), tooltip_node: None })
 }
 
 fn icons(width: i32, assets: &[&str]) -> AssetCatalog {
@@ -1202,6 +1202,7 @@ fn button_active_site_rebinds_dynamically_on_state_update() {
         on_activate: command("x"),
         enabled: lit_bool(true),
         active: Some(ValBool::Bind(active_bind)),
+        tooltip_node: None,
     });
     let doc = with_x(page("active-btn", vec![btn]));
     rig.bind(&doc);

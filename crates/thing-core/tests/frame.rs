@@ -501,6 +501,7 @@ fn sized_box(id: &str, w: f64, h: f64, paint: Paint, overflow: Overflow, childre
         children,
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     })
 }
 
@@ -568,6 +569,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 on_activate: command("go"),
                 enabled: lit_bool(true),
                 active: None,
+                tooltip_node: None,
             }),
             Node::Button(ButtonNode {
                 common: common("btn-dis"),
@@ -575,6 +577,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 on_activate: command("go"),
                 enabled: lit_bool(false),
                 active: None,
+                tooltip_node: None,
             }),
             Node::TextInput(TextInputNode {
                 common: common("ti"),
@@ -674,11 +677,13 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                     on_activate: command("go"),
                     enabled: lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 })],
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let decl = |id: &str| CommandDecl {
@@ -1076,6 +1081,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 asset: "logo".into(),
                 fit: ImageFit::Unscaled,
                 alt: lit_text("Logo"),
+                tooltip_node: None,
             }),
             Node::Plot(PlotNode {
                 common: common("plot"),
@@ -1123,6 +1129,7 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let decl = |id: &str| CommandDecl {
         id: id.into(),
@@ -1329,6 +1336,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
         on_activate: command("go"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: common("modal"),
@@ -1344,7 +1352,7 @@ fn host_hints_reset_on_frame_error_and_recover() {
         label: seg("err"),
         version: ver(1),
         title: "err".into(),
-        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()], on_pointer: None, on_wheel: None }),
+        root: Node::Box(BoxNode { common: common("root"), style: root_style, paint: plain_paint(), role: Role::Group, children: vec![modal.clone()], on_pointer: None, on_wheel: None, tooltip_node: None }),
         commands: vec![CommandDecl {
             id: "go".into(),
             payload_schema: "gamecult.thing3.test.go.v1".into(),
@@ -1472,6 +1480,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                             on_activate: command("under"),
                             enabled: lit_bool(true),
                             active: None,
+                            tooltip_node: None,
                         }),
                         sized_box("under-spacer", 160.0, 120.0, plain_paint(), Overflow::Visible, vec![]),
                     ],
@@ -1500,6 +1509,7 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                     on_activate: command("open"),
                     enabled: lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 }),
                 Node::Overlay(OverlayNode {
                     common: NodeCommon { visible: modal_flag, ..common("modal") },
@@ -1512,11 +1522,13 @@ fn clear_focus_preserves_modal_trap_ends_compose_restores_slider_and_blocks_ghos
                         on_activate: command("modal_cmd"),
                         enabled: lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     })],
                 }),
             ],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         commands: vec!["pick", "under", "slide", "submit", "open", "dismiss", "modal_cmd"]
             .into_iter()
@@ -1802,10 +1814,12 @@ fn reset_drafts_isolates_surfaces_closes_chooser_and_prevents_drag_resurrection(
                         on_activate: command("check"),
                         enabled: lit_bool(true),
                         active: None,
+                        tooltip_node: None,
                     }),
                 ],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             commands: vec!["submit", "slide", "pick", "check"]
                 .into_iter()
@@ -2018,10 +2032,12 @@ fn clear_surface_with_drafts_purges_shown_only_immediately_and_survives_mid_drag
                     on_activate: command("check"),
                     enabled: lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 }),
             ],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         commands: vec![
             CommandDecl {
@@ -2157,6 +2173,7 @@ fn has_active_press_tracks_pointer_press_and_release() {
                 on_activate: command("go"),
                 enabled: lit_bool(true),
                 active: None,
+                tooltip_node: None,
             })],
         ),
         commands: vec![CommandDecl {

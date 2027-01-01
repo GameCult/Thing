@@ -32,7 +32,7 @@ pub fn column(id: &str, size: Option<(f64, f64)>, overflow: Overflow, children: 
         justify_content: ContentAlign::Start,
         ..style()
     };
-    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None })
+    Node::Box(BoxNode { common: common(id), style, paint: plain_paint(), role: Role::Group, children, on_pointer: None, on_wheel: None, tooltip_node: None })
 }
 
 fn painted_paint() -> Paint {
@@ -59,7 +59,7 @@ pub fn fixed(id: &str, w: f64, h: f64) -> Node {
 }
 
 pub fn button(id: &str, cmd: &str, w: f64, h: f64) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![fixed(&format!("{id}-body"), w, h)], on_activate: command(cmd), enabled: lit_bool(true), active: None })
+    Node::Button(ButtonNode { common: common(id), content: vec![fixed(&format!("{id}-body"), w, h)], on_activate: command(cmd), enabled: lit_bool(true), active: None, tooltip_node: None })
 }
 
 pub fn overlay(id: &str, modal: bool, children: Vec<Node>) -> Node {
@@ -177,7 +177,7 @@ pub fn target_surface() -> SurfaceDocument {
     over.position = Position::Absolute;
     over.inset = InsetVal { top: Some(px(64.0)), right: None, bottom: None, left: Some(px(96.0)) };
     over.size = size2(px(48.0), px(48.0));
-    let target = Node::Box(BoxNode { common: common("target"), style: over, paint: painted_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None });
+    let target = Node::Box(BoxNode { common: common("target"), style: over, paint: painted_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None, tooltip_node: None });
     surface(column("root", Some((320.0, 160.0)), Overflow::Visible, vec![painted("board", 320.0, 160.0), target]), vec![])
 }
 

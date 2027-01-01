@@ -623,6 +623,11 @@ impl<'a> Expander<'a> {
                 let on_pointer = b.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = b.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let children = self.children(&b.children, scope, depth + 1)?;
+                let tooltip_node = b
+                    .tooltip_node
+                    .as_deref()
+                    .map(|t| self.node(t, scope, depth + 1, false).map(std::boxed::Box::new))
+                    .transpose()?;
                 Node::Box(BoxNode {
                     common,
                     style,
@@ -631,6 +636,7 @@ impl<'a> Expander<'a> {
                     children,
                     on_pointer,
                     on_wheel,
+                    tooltip_node,
                 })
             }
             Node::Text(t) => {
@@ -641,7 +647,12 @@ impl<'a> Expander<'a> {
             Node::Image(i) => {
                 let common = self.common(&i.common, scope, root)?;
                 let alt = self.val_string(&i.alt, scope)?;
-                Node::Image(ImageNode { common, alt, ..i.clone() })
+                let tooltip_node = i
+                    .tooltip_node
+                    .as_deref()
+                    .map(|t| self.node(t, scope, depth + 1, false).map(std::boxed::Box::new))
+                    .transpose()?;
+                Node::Image(ImageNode { common, alt, tooltip_node, ..i.clone() })
             }
             Node::Button(b) => {
                 let common = self.common(&b.common, scope, root)?;
@@ -649,7 +660,12 @@ impl<'a> Expander<'a> {
                 let enabled = self.val_bool(&b.enabled, scope)?;
                 let active = b.active.as_ref().map(|a| self.val_bool(a, scope)).transpose()?;
                 let content = self.children(&b.content, scope, depth + 1)?;
-                Node::Button(ButtonNode { common, content, on_activate, enabled, active })
+                let tooltip_node = b
+                    .tooltip_node
+                    .as_deref()
+                    .map(|t| self.node(t, scope, depth + 1, false).map(std::boxed::Box::new))
+                    .transpose()?;
+                Node::Button(ButtonNode { common, content, on_activate, enabled, active, tooltip_node })
             }
             Node::Toggle(t) => {
                 let common = self.common(&t.common, scope, root)?;
@@ -741,6 +757,11 @@ impl<'a> Expander<'a> {
                 let shadow = p.shadow.as_ref().map(|s| self.shadow(s, scope)).transpose()?;
                 let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                let tooltip_node = p
+                    .tooltip_node
+                    .as_deref()
+                    .map(|t| self.node(t, scope, depth + 1, false).map(std::boxed::Box::new))
+                    .transpose()?;
                 Node::Path(PathNode {
                     common,
                     width: p.width,
@@ -753,6 +774,7 @@ impl<'a> Expander<'a> {
                     shadow,
                     on_pointer,
                     on_wheel,
+                    tooltip_node,
                 })
             }
         })
@@ -913,6 +935,7 @@ fn clone_deep(node: &Node) -> Node {
             children: b.children.iter().map(clone_deep).collect(),
             on_pointer: b.on_pointer.clone(),
             on_wheel: b.on_wheel.clone(),
+            tooltip_node: b.tooltip_node.as_deref().map(|t| std::boxed::Box::new(clone_deep(t))),
         }),
         Node::Button(b) => Node::Button(ButtonNode {
             common: b.common.clone(),
@@ -920,6 +943,29 @@ fn clone_deep(node: &Node) -> Node {
             on_activate: b.on_activate.clone(),
             enabled: b.enabled.clone(),
             active: b.active.clone(),
+            tooltip_node: b.tooltip_node.as_deref().map(|t| std::boxed::Box::new(clone_deep(t))),
+        }),
+        Node::Image(i) => Node::Image(ImageNode {
+            common: i.common.clone(),
+            catalog: i.catalog.clone(),
+            asset: i.asset.clone(),
+            fit: i.fit,
+            alt: i.alt.clone(),
+            tooltip_node: i.tooltip_node.as_deref().map(|t| std::boxed::Box::new(clone_deep(t))),
+        }),
+        Node::Path(p) => Node::Path(PathNode {
+            common: p.common.clone(),
+            width: p.width,
+            height: p.height,
+            ops: p.ops.clone(),
+            cache_key: p.cache_key,
+            fill: p.fill.clone(),
+            stroke: p.stroke,
+            stroke_paint: p.stroke_paint.clone(),
+            shadow: p.shadow.clone(),
+            on_pointer: p.on_pointer.clone(),
+            on_wheel: p.on_wheel.clone(),
+            tooltip_node: p.tooltip_node.as_deref().map(|t| std::boxed::Box::new(clone_deep(t))),
         }),
         Node::Overlay(o) => Node::Overlay(OverlayNode {
             common: o.common.clone(),

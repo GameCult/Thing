@@ -12,10 +12,10 @@ use thing_contract::{CommandRef, CursorIcon, HitMode, Node, PointerHitTarget, Wh
 use super::event::PointerButton;
 use super::pointer::{Press, can_scroll_axis};
 use super::session::SessionOverlay;
-use crate::bind::{Bound, BoundTree, Field, common};
+use crate::bind::{Bound, BoundTree, Field, common, tooltip_node};
 use crate::command::{Commands, compute_local_coords, fin, node_on_pointer, node_on_wheel};
 use crate::layout::{LaidNode, LaidTree, Rect};
-use crate::render::{FocusView, Rendered, ScrollOffsets};
+use crate::render::{FocusView, Rendered, ScrollOffsets, TooltipView};
 
 /// The pointer cursor shape core asks the host to display.
 #[repr(u32)]
@@ -145,7 +145,9 @@ pub(super) fn node_claims_surface(tree: &BoundTree, laid_node: &LaidNode, node: 
     if laid_node.max_scroll.is_some_and(|m| m.0 > 0.0 || m.1 > 0.0) {
         return true;
     }
-    if common(node).is_some_and(|c| c.hit_mode == HitMode::DropTarget || c.tooltip.is_some() || c.drag.is_some()) {
+    if common(node).is_some_and(|c| c.hit_mode == HitMode::DropTarget || c.tooltip.is_some() || c.drag.is_some())
+        || tooltip_node(node).is_some()
+    {
         return true;
     }
     control_of(node).is_some()
@@ -467,6 +469,29 @@ pub(crate) fn wheel_hits_node(
     false
 }
 
+/// Resolve the active tooltip payload (`TooltipView::Node` taking precedence over plain `TooltipView::Text`)
+/// for a laid node id, returning `None` when neither a visible `tooltip_node` nor a non-empty `tooltip` is present.
+pub(crate) fn tooltip_view_for_node<'a>(tree: &'a BoundTree, node: &'a Node, node_id: &str) -> Option<TooltipView<'a>> {
+    let c = common(node)?;
+    if let Some(tip) = tooltip_node(node) {
+        let hidden = common(tip).is_some_and(|tc| tree.value(&tc.id, Field::Visible) == Some(&Bound::Bool(false)));
+        if !hidden {
+            return Some(TooltipView::Node { anchor: c.id.as_str(), node: tip });
+        }
+    }
+    c.tooltip.as_ref()?;
+    match tree.value(node_id, Field::Tooltip) {
+        Some(Bound::Text(s)) if !s.is_empty() => Some(TooltipView::Text { anchor: c.id.as_str(), text: s.as_str() }),
+        _ => None,
+    }
+}
+
+pub(crate) fn tooltip_view_for<'a>(tree: &'a BoundTree, node_id: &str) -> Option<TooltipView<'a>> {
+    let key = node_id.to_string();
+    let node = tree.index().get(&key).copied()?;
+    tooltip_view_for_node(tree, node, node_id)
+}
+
 /// Collect the hovered ancestor chain, active `:drag_over` `DropTarget` chain, and nearest
 /// non-empty tooltipped ancestor node ID at logical point `at` (stopped at `modal_floor`,
 /// skipping `HitMode::Ignore` subtrees).
@@ -487,7 +512,7 @@ pub(super) fn hover_state_at(
     };
     let mut hovered = Vec::new();
     let mut drag_over = Vec::new();
-    let mut tooltip_node = None;
+    let mut found_tooltip = None;
     let mut cur = Some(start);
     while let Some(idx) = cur {
         if idx < floor {
@@ -503,16 +528,13 @@ pub(super) fn hover_state_at(
             if want_drag_over && c.hit_mode == HitMode::DropTarget {
                 drag_over.push(laid_node.id.clone());
             }
-            if tooltip_node.is_none()
-                && c.tooltip.is_some()
-                && matches!(tree.value(&laid_node.id, Field::Tooltip), Some(Bound::Text(s)) if !s.is_empty())
-            {
-                tooltip_node = Some(laid_node.id.clone());
+            if found_tooltip.is_none() && tooltip_view_for_node(tree, node, &laid_node.id).is_some() {
+                found_tooltip = Some(laid_node.id.clone());
             }
         }
         cur = laid_node.parent.map(|p| p as usize);
     }
-    (hovered, drag_over, tooltip_node)
+    (hovered, drag_over, found_tooltip)
 }
 
 #[allow(clippy::too_many_arguments)]

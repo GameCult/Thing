@@ -30,7 +30,7 @@ fn fitted(fit: &ImageFit, rect: Rect, (w, h): (f32, f32)) -> (Rect, bool) {
     (dest, matches!(fit, ImageFit::Cover | ImageFit::Unscaled))
 }
 
-impl<'a> Painter<'a> {
+impl<'a> Painter<'a, '_> {
     /// What the site shows: its draft over its bound value, the one read every control makes.
     fn shown(&self, id: &str, field: Field) -> Option<Cow<'a, Bound>> {
         current(self.tree, self.input.session.drafts, id, field)

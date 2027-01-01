@@ -116,6 +116,7 @@ fn relative_inset_shifts_box_without_reflowing_siblings() {
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
             Node::Box(BoxNode {
                 common: common("second"),
@@ -125,10 +126,12 @@ fn relative_inset_shifts_box_without_reflowing_siblings() {
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             }),
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("rel-inset", root, vec![]);
 
@@ -184,6 +187,7 @@ fn reactive_vals_rebind_and_rerender_live_with_zero_surface_version_bump() {
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let reactive_path = path_node(
         "arc",
@@ -320,6 +324,7 @@ fn color_val_bind_accepts_hex_and_rgba_and_rejects_malformed_with_mismatch() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 })],
             ),
             vec![],
@@ -367,6 +372,7 @@ fn color_val_bind_accepts_hex_and_rgba_and_rejects_malformed_with_mismatch() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 })],
             ),
             vec![],
@@ -557,6 +563,7 @@ fn opacity_zero_skips_drawing_node_and_descendants_while_hit_still_hits_and_opac
         on_activate: command("fire"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     // Also wrap a painted box at opacity 0.5 with a child at opacity 0.5 -> multiplicative composition.
     let mut mid_style = style();
@@ -574,9 +581,11 @@ fn opacity_zero_skips_drawing_node_and_descendants_while_hit_still_hits_and_opac
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     // Put ghost-btn inside a 0-opacity parent box too so descendants-of-0 skip is verified on Button too.
     let mut zero_parent_style = plain_style();
@@ -592,6 +601,7 @@ fn opacity_zero_skips_drawing_node_and_descendants_while_hit_still_hits_and_opac
         children: vec![btn_node],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let root = Node::Box(BoxNode {
@@ -602,6 +612,7 @@ fn opacity_zero_skips_drawing_node_and_descendants_while_hit_still_hits_and_opac
         children: vec![zero_parent, nested_half],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "opacity-hit",
@@ -700,6 +711,7 @@ fn m6_sign_and_bound_violations_emit_style_value_invalid() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let bad_arc_stroke = path_node(
@@ -724,8 +736,8 @@ fn m6_sign_and_bound_violations_emit_style_value_invalid() {
     let root = boxed(
         "root",
         vec![
-            Node::Box(BoxNode { common: common("bad-inset"), style: bad_inset_style, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None }),
-            Node::Box(BoxNode { common: common("bad-pad"), style: bad_pad_style, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None }),
+            Node::Box(BoxNode { common: common("bad-inset"), style: bad_inset_style, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None, tooltip_node: None }),
+            Node::Box(BoxNode { common: common("bad-pad"), style: bad_pad_style, paint: plain_paint(), role: Role::Group, children: vec![], on_pointer: None, on_wheel: None, tooltip_node: None }),
             bad_miter_path,
             bad_grad_box,
             bad_arc_stroke,
@@ -749,6 +761,7 @@ fn cursor_left_clears_pointer_at_and_pointer_move_buttons_accepted() {
         on_activate: command("go"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let document = doc(
         "cursor-left",

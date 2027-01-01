@@ -912,6 +912,7 @@ fn a_press_on_a_text_input_or_a_select_does_not_fall_through_to_the_button_aroun
         on_activate: command("go"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     for mode in MODES {
         let document = surface(column("root", None, Overflow::Visible, vec![card.clone()]), vec![decl("go", &[])]);

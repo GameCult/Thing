@@ -25,7 +25,8 @@ use crate::diagnostic::{Code, Diagnostic};
 use crate::layout::{LaidNode, LaidTree, Measure, Rect};
 use crate::port::{IdSource, Ledger, StatePort};
 use crate::render::{
-    DEFAULT_GHOST_OPACITY, DragGhostView, FocusView, Rendered, ScrollOffsets, clamp, device_scale,
+    DEFAULT_GHOST_OPACITY, DragGhostView, FocusView, Rendered, ScrollOffsets, TooltipView, clamp,
+    device_scale,
 };
 use crate::time::Timestamp;
 
@@ -356,26 +357,17 @@ impl Input {
         self.focus.needs_reveal() || self.session.as_ref().is_some_and(|s| s.reveal)
     }
 
-    pub(crate) fn active_tooltip<'a>(&mut self, tree: &'a BoundTree, now: Timestamp) -> Option<(&'a str, &'a str)> {
+    pub(crate) fn active_tooltip<'a>(&mut self, tree: &'a BoundTree, now: Timestamp) -> Option<TooltipView<'a>> {
         let st = self.tooltip.as_mut()?;
         if now < st.hover_since {
             st.hover_since = now;
         }
-        let index = tree.index();
-        let valid = index.get(&st.node).copied().and_then(|node| {
-            let c = common(node)?;
-            c.tooltip.as_ref()?;
-            match tree.value(&st.node, Field::Tooltip) {
-                Some(Bound::Text(s)) if !s.is_empty() => Some((c.id.as_str(), s.as_str())),
-                _ => None,
-            }
-        });
-        let Some((node_id, tip_text)) = valid else {
+        let Some(view) = hit::tooltip_view_for(tree, &st.node) else {
             self.tooltip = None;
             return None;
         };
         let deadline = st.hover_since.plus_ms(TOOLTIP_DELAY_MS as u32);
-        (now >= deadline).then_some((node_id, tip_text))
+        (now >= deadline).then_some(view)
     }
 
     pub(crate) fn tooltip_wake(&mut self, now: Timestamp) -> Option<Timestamp> {
@@ -562,9 +554,7 @@ impl Input {
             });
         }
         if let Some(st) = &self.tooltip {
-            let valid = is_reachable(&st.node)
-                && index.get(&st.node).copied().and_then(common).is_some_and(|c| c.tooltip.is_some())
-                && matches!(tree.value(&st.node, Field::Tooltip), Some(Bound::Text(s)) if !s.is_empty());
+            let valid = is_reachable(&st.node) && hit::tooltip_view_for(tree, &st.node).is_some();
             if !valid {
                 self.tooltip = None;
             }

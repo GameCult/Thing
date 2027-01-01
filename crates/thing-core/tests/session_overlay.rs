@@ -74,6 +74,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         children: vec![text_node],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let scroll_box = Node::Box(BoxNode {
         common: common(scroll_id),
@@ -92,6 +93,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         children: vec![row_box],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let overlay = OverlayNode {
         common: common(&format!("{owner}/session/0")),

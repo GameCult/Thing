@@ -88,7 +88,7 @@ fn param_text(id: &str, name: &str) -> Node {
 }
 
 fn button(id: &str, on_activate: CommandRef) -> Node {
-    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true), active: None })
+    Node::Button(ButtonNode { common: common(id), content: vec![], on_activate, enabled: lit_bool(true), active: None, tooltip_node: None })
 }
 
 fn slot(name: &str) -> Node {
@@ -744,6 +744,7 @@ fn a_param_left_in_any_position_outside_a_composition_refuses() {
         on_activate: command("real"),
         enabled: ValBool::Param(param("on")),
         active: None,
+        tooltip_node: None,
     });
     let Node::Repeat(mut rows) = repeat("r", text("row", "x")) else { unreachable!() };
     rows.collection = CollectionSource::Param(param("rows"));
@@ -821,6 +822,7 @@ fn duplicate_ids_are_found_under_every_container_and_on_a_placeholder() {
         on_activate: command("real"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let cases = [
         ("repeat template", repeat("rows", text("d", "x"))),
@@ -1040,6 +1042,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         on_activate: CommandRef::Param(param("act")),
         enabled: lit_bool(true),
         active: Some(ValBool::Param(param("selected"))),
+        tooltip_node: None,
     });
     let body_plot = Node::Plot(PlotNode {
         common: common("sized-plot"),
@@ -1104,6 +1107,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
                 on_activate: CommandRef::Param(param("act")),
                 enabled: lit_bool(true),
                 active: Some(ValBool::Param(param("selected"))),
+                tooltip_node: None,
             })],
         ),
     );
@@ -1156,6 +1160,7 @@ fn composition_bool_param_expands_into_button_active_and_unbound_refuses() {
         on_activate: command("go"),
         enabled: lit_bool(true),
         active: Some(ValBool::Param(param("selected"))),
+        tooltip_node: None,
     });
     let bad_doc = surface(boxed("root", vec![unbound_btn]), &["go"]);
     let bad_res = run(&bad_doc, &MemState::new());
@@ -1208,6 +1213,7 @@ fn interactive_box(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<Co
         children,
         on_pointer,
         on_wheel,
+        tooltip_node: None,
     })
 }
 
@@ -1224,6 +1230,7 @@ fn interactive_path(id: &str, on_pointer: Option<CommandRef>, on_wheel: Option<C
         shadow: None,
         on_pointer,
         on_wheel,
+        tooltip_node: None,
     })
 }
 

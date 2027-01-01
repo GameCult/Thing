@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use thing_contract::*;
 
-use super::walk::{Item, Walker, children, common, fault, walk};
+use super::walk::{Item, Walker, children, common, fault, tooltip_node, walk};
 use super::{BindError, Instance};
 use crate::diagnostic::Code;
 use crate::port::{Lookup, Prefix, Record, StateValue};
@@ -37,6 +37,9 @@ fn collect_ids(node: &Node, out: &mut Vec<String>) {
             collect_ids(&repeat.template, out);
         }
         children(node).iter().for_each(|child| collect_ids(child, out));
+        if let Some(tip) = tooltip_node(node) {
+            collect_ids(tip, out);
+        }
     })
 }
 
@@ -48,10 +51,16 @@ fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<String>) {
             Node::Box(n) => {
                 derive(&mut n.common.id);
                 n.children.iter_mut().for_each(|child| rewrite(child, prefix, inside));
+                if let Some(tip) = &mut n.tooltip_node {
+                    rewrite(tip, prefix, inside);
+                }
             }
             Node::Button(n) => {
                 derive(&mut n.common.id);
                 n.content.iter_mut().for_each(|child| rewrite(child, prefix, inside));
+                if let Some(tip) = &mut n.tooltip_node {
+                    rewrite(tip, prefix, inside);
+                }
             }
             Node::Overlay(n) => {
                 derive(&mut n.common.id);
@@ -67,7 +76,12 @@ fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<String>) {
                 rewrite(&mut n.template, prefix, inside);
             }
             Node::Text(n) => derive(&mut n.common.id),
-            Node::Image(n) => derive(&mut n.common.id),
+            Node::Image(n) => {
+                derive(&mut n.common.id);
+                if let Some(tip) = &mut n.tooltip_node {
+                    rewrite(tip, prefix, inside);
+                }
+            }
             Node::Toggle(n) => derive(&mut n.common.id),
             Node::Slider(n) => derive(&mut n.common.id),
             Node::TextInput(n) => derive(&mut n.common.id),
@@ -75,7 +89,12 @@ fn rewrite(node: &mut Node, prefix: &str, inside: &HashSet<String>) {
             Node::Plot(n) => derive(&mut n.common.id),
             Node::Embed(n) => derive(&mut n.common.id),
             Node::Use(n) => derive(&mut n.common.id),
-            Node::Path(n) => derive(&mut n.common.id),
+            Node::Path(n) => {
+                derive(&mut n.common.id);
+                if let Some(tip) = &mut n.tooltip_node {
+                    rewrite(tip, prefix, inside);
+                }
+            }
             Node::Slot(_) => {}
         }
     })
@@ -136,18 +155,18 @@ impl Walker<'_> {
     }
 
     /// Bind the instances of one Repeat, whole or not at all.
-    pub(super) fn repeat(&mut self, repeat: &RepeatNode, outer: Option<&Item>) {
+    pub(super) fn repeat(&mut self, repeat: &RepeatNode, outer: Option<&Item>, in_tooltip: bool) {
         let id = repeat.common.id.clone();
-        match self.instances(repeat, outer) {
-            Ok(instances) => self.part.instances.push((id, instances)),
+        match self.instances(repeat, outer, in_tooltip) {
+            Ok(instances) => self.part.instances.push((id, instances, !in_tooltip)),
             Err(error) => {
                 self.part.errors.push((id.clone(), error));
-                self.part.instances.push((id, Vec::new()));
+                self.part.instances.push((id, Vec::new(), !in_tooltip));
             }
         }
     }
 
-    fn instances(&mut self, repeat: &RepeatNode, outer: Option<&Item>) -> Result<Vec<Instance>, BindError> {
+    fn instances(&mut self, repeat: &RepeatNode, outer: Option<&Item>, in_tooltip: bool) -> Result<Vec<Instance>, BindError> {
         let entries = self.collection(&repeat.collection, outer)?;
         let id = repeat.common.id.as_str();
         let mut template_ids = Vec::new();
@@ -194,7 +213,7 @@ impl Walker<'_> {
         self.taken.extend(ids.iter().cloned());
         self.part.ids.extend(ids);
         for (instance, item) in &built {
-            self.instance(&instance.root, item);
+            self.instance(&instance.root, item, in_tooltip);
         }
         Ok(built.into_iter().map(|(instance, _)| instance).collect())
     }

@@ -214,10 +214,12 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
             children: vec![text("tile_lbl", "Sword")],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
         on_activate: command("inv.equip"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
 
     let mut drop_common = common("drop_slot");
@@ -248,6 +250,7 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let mut scroll_style = abs_style(10.0, 10.0, 100.0, 100.0);
@@ -265,6 +268,7 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     // Root uses sized_style(300, 140) so pointer moves to (400, 400) are off-surface!
@@ -276,6 +280,7 @@ fn inventory_to_3d_scene_drag_timeline_zero_relayout() {
         children: vec![inv_scroll, drop_slot],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let document = doc(
@@ -510,6 +515,7 @@ fn scrolled_off_tile_ghost_tracks_pointer_with_zero_placed_and_zero_diagnostics(
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let back_plate = Node::Box(BoxNode {
         common: NodeCommon { z_order: Some(lit_number(1.0)), ..common("back_plate") },
@@ -526,6 +532,7 @@ fn scrolled_off_tile_ghost_tracks_pointer_with_zero_placed_and_zero_diagnostics(
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let tile = Node::Box(BoxNode {
         common: tile_common,
@@ -535,6 +542,7 @@ fn scrolled_off_tile_ghost_tracks_pointer_with_zero_placed_and_zero_diagnostics(
         children: vec![front_badge, back_plate],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let filler = Node::Box(BoxNode {
         common: common("filler"),
@@ -544,6 +552,7 @@ fn scrolled_off_tile_ghost_tracks_pointer_with_zero_placed_and_zero_diagnostics(
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let mut scroll_style = sized_style(80.0, 80.0);
     scroll_style.overflow = Overflow::Scroll;
@@ -555,6 +564,7 @@ fn scrolled_off_tile_ghost_tracks_pointer_with_zero_placed_and_zero_diagnostics(
         children: vec![tile, filler],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let document = doc("scroll_ghost", scroller, vec![drag_decl("drop", None)]);
@@ -630,6 +640,7 @@ fn drag_cancel_on_escape_and_reconcile_modal_and_vanish() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: NodeCommon {
@@ -647,6 +658,7 @@ fn drag_cancel_on_escape_and_reconcile_modal_and_vanish() {
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
     });
     let root = Node::Box(BoxNode {
@@ -665,6 +677,7 @@ fn drag_cancel_on_escape_and_reconcile_modal_and_vanish() {
         ],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "cancel",
@@ -814,6 +827,7 @@ fn drag_validation_and_use_scope_expansion() {
                     children: vec![],
                     on_pointer: Some(command("ptr")),
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Box(BoxNode {
                     common: ignored_self_common,
@@ -823,6 +837,7 @@ fn drag_validation_and_use_scope_expansion() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Box(BoxNode {
                     common: NodeCommon { hit_mode: HitMode::Ignore, ..common("ign_parent") },
@@ -837,9 +852,11 @@ fn drag_validation_and_use_scope_expansion() {
                         children: vec![],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     })],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Box(BoxNode {
                     common: bad_cmd_common,
@@ -849,6 +866,7 @@ fn drag_validation_and_use_scope_expansion() {
                     children: vec![],
                     on_pointer: None,
                     on_wheel: None,
+                    tooltip_node: None,
                 }),
                 Node::Button(ButtonNode {
                     common: common("bad_btn"),
@@ -856,6 +874,7 @@ fn drag_validation_and_use_scope_expansion() {
                     on_activate: command("drop_ok"),
                     enabled: lit_bool(true),
                     active: None,
+                    tooltip_node: None,
                 }),
             ],
         ),
@@ -911,6 +930,7 @@ fn drag_validation_and_use_scope_expansion() {
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
     };
     comp_port.put(PROVIDER, &comp);
@@ -968,6 +988,7 @@ fn pending_drag_cancels_silently_on_cursor_left_focus_loss_escape_reconcile_and_
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: NodeCommon {
@@ -985,6 +1006,7 @@ fn pending_drag_cancels_silently_on_cursor_left_focus_loss_escape_reconcile_and_
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
     });
     let root = Node::Box(BoxNode {
@@ -995,6 +1017,7 @@ fn pending_drag_cancels_silently_on_cursor_left_focus_loss_escape_reconcile_and_
         children: vec![tile, modal],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "pending_cancel",
@@ -1104,6 +1127,7 @@ fn item_drag_drop_succeeds_while_confirming_is_open() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let confirm_btn = Node::Button(ButtonNode {
         common: common("confirm_btn"),
@@ -1111,6 +1135,7 @@ fn item_drag_drop_succeeds_while_confirming_is_open() {
         on_activate: command("danger.op"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let root = Node::Box(BoxNode {
         common: common("root"),
@@ -1120,6 +1145,7 @@ fn item_drag_drop_succeeds_while_confirming_is_open() {
         children: vec![tile, confirm_btn],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "confirm_drop",
@@ -1200,10 +1226,12 @@ fn disabled_and_busy_button_with_drag_config_refuses_drag() {
             children: vec![text("lbl", "Shield")],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
         on_activate: command("inv.equip"),
         enabled: ValBool::Bind(bind_member("ui", "Enabled")),
         active: None,
+        tooltip_node: None,
     });
     let root = Node::Box(BoxNode {
         common: common("root"),
@@ -1213,6 +1241,7 @@ fn disabled_and_busy_button_with_drag_config_refuses_drag() {
         children: vec![btn],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "disabled_drag",

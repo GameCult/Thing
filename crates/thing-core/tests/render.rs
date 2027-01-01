@@ -257,7 +257,7 @@ fn sized(w: f64, h: f64) -> BoxStyle {
 }
 
 fn bx(id: &str, style: BoxStyle, paint: Paint, children: Vec<Node>) -> Node {
-    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None })
+    Node::Box(BoxNode { common: common(id), style, paint, role: Role::Group, children, on_pointer: None, on_wheel: None, tooltip_node: None })
 }
 
 fn flat(id: &str, style: BoxStyle, children: Vec<Node>) -> Node {
@@ -588,7 +588,7 @@ fn leaves_draw_what_this_cut_owns() {
 fn a_control_layout_states_no_form_for_paints_the_placeholder() {
     // Render invents no form: a Button and a TextInput whose laid node carries no control are the
     // placeholder and nothing else, not chrome as a bordered control.
-    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None });
+    let button = Node::Button(ButtonNode { common: common("btn"), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(true), active: None, tooltip_node: None });
     let field = Node::TextInput(TextInputNode {
         common: common("field"),
         multiline: false,
@@ -630,7 +630,7 @@ fn an_oversize_asset_extent_through_bind_is_an_invalid_measure_and_renders() {
     };
     let mut state = MemState::new();
     state.put(&provider, &catalog);
-    let picture = Node::Image(ImageNode { common: common("pic"), catalog: "icons".into(), asset: "huge".into(), fit: ImageFit::Contain, alt: lit_text("alt") });
+    let picture = Node::Image(ImageNode { common: common("pic"), catalog: "icons".into(), asset: "huge".into(), fit: ImageFit::Contain, alt: lit_text("alt"), tooltip_node: None });
     let tree = bind(&mut state, &surface_of(flat("root", BoxStyle { direction: Direction::Column, ..plain() }, vec![picture, embed("after", 10.0, 10.0)]))).unwrap();
     let (laid, rendered) = draw(&tree, &pixels(1.0), &ScrollOffsets::default());
     let invalid: Vec<&str> = laid.diagnostics.iter().filter(|d| d.code == Code::StyleValueInvalid).map(|d| d.detail.as_str()).collect();
@@ -677,7 +677,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     on_scrub: None,
                 }),
                 (5, _) => image(&id, "x", [ImageFit::Fill, ImageFit::Contain, ImageFit::Cover, ImageFit::Unscaled][(next() % 4) as usize].clone()),
-                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None }),
+                (6, _) => Node::Button(ButtonNode { common: common(&id), content: vec![], on_activate: command("dismiss"), enabled: lit_bool(next() % 2 == 0), active: None, tooltip_node: None }),
                 (7, _) => Node::TextInput(TextInputNode {
                     common: common(&id),
                     multiline: next() % 2 == 0,
@@ -829,7 +829,7 @@ fn catalog(assets: &[(&str, i32, i32)]) -> AssetCatalog {
 }
 
 fn image(id: &str, asset: &str, fit: ImageFit) -> Node {
-    Node::Image(ImageNode { common: common(id), catalog: "icons".into(), asset: asset.into(), fit, alt: lit_text("alt") })
+    Node::Image(ImageNode { common: common(id), catalog: "icons".into(), asset: asset.into(), fit, alt: lit_text("alt"), tooltip_node: None })
 }
 
 fn with_state(state: &mut MemState, root: Node, frame: &LayoutFrame) -> Rendered {
@@ -951,7 +951,7 @@ fn a_missing_asset_is_one_placeholder_and_no_image_command() {
     let mut state = MemState::new();
     // No catalog (Absent), an entry the catalog lacks (Error), and a 0x0 entry.
     state.put(&provider, &catalog(&[("empty", 0, 0), ("sliver", 0, 10)]));
-    let mut root = vec![Node::Image(ImageNode { common: common("absent"), catalog: "nowhere".into(), asset: "x".into(), fit: ImageFit::Fill, alt: lit_text("alt") })];
+    let mut root = vec![Node::Image(ImageNode { common: common("absent"), catalog: "nowhere".into(), asset: "x".into(), fit: ImageFit::Fill, alt: lit_text("alt"), tooltip_node: None })];
     for (id, asset) in [("lacks", "nothing"), ("empty", "empty")] {
         root.push(image(id, asset, ImageFit::Contain));
     }
@@ -1124,7 +1124,7 @@ fn a_toggle_knob_follows_checked_and_a_slider_thumb_is_clamped() {
 #[test]
 fn a_disabled_button_is_the_disabled_token_and_its_content_follows_the_chrome() {
     let button = |enabled: bool| {
-        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled), active: None });
+        let node = Node::Button(ButtonNode { common: common("b"), content: vec![text("label", "Go")], on_activate: command("dismiss"), enabled: lit_bool(enabled), active: None, tooltip_node: None });
         rendered(flat("root", plain(), vec![node]))
     };
     let on = button(true);
@@ -1786,6 +1786,7 @@ fn button_renders_rounded_corners() {
             on_activate: command("dismiss"),
             enabled: lit_bool(true),
             active: None,
+            tooltip_node: None,
         })
     };
 
@@ -2587,6 +2588,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             on_activate: command("dismiss"),
             enabled: lit_bool(enabled),
             active,
+            tooltip_node: None,
         })
     };
 
@@ -2767,6 +2769,7 @@ fn active_button_renders_accent_border_and_blend_or_token_and_disabled_wins() {
             on_activate: command("dismiss"),
             enabled: lit_bool(true),
             active: Some(ValBool::Bind(item_bind(path(&["Active"])))),
+            tooltip_node: None,
         })),
     });
     let rep_rendered = with_state(&mut rep_state, flat("root", plain(), vec![rep_node]), &pixels(1.0));

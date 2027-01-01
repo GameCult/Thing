@@ -12,7 +12,7 @@ mod scope;
 mod walk;
 
 pub use scope::Located;
-pub(crate) use walk::common;
+pub(crate) use walk::{common, tooltip_node};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -297,6 +297,9 @@ impl BoundTree {
                 for child in walk::children(node) {
                     check(child, existing, seen)?;
                 }
+                if let Some(tip) = walk::tooltip_node(node) {
+                    check(tip, existing, seen)?;
+                }
                 Ok(())
             })
         }
@@ -314,6 +317,9 @@ impl BoundTree {
             }
             for child in walk::children(node) {
                 fill_overlay_defaults(child, values, one);
+            }
+            if let Some(tip) = walk::tooltip_node(node) {
+                fill_overlay_defaults(tip, values, one);
             }
         }
         if let Some(overlay_node) = &next.session_overlay {
@@ -339,9 +345,11 @@ pub struct Applied {
 /// What a surface's unit read and owns, so a unit can be replaced alone.
 struct Owned {
     values: Vec<(String, Field)>,
+    values_layout: HashSet<(String, Field)>,
     reactive: Vec<(String, Want, Bind)>,
     reactive_layout: HashSet<(String, Want, Bind)>,
     repeats: Vec<String>,
+    repeats_layout: HashSet<String>,
     text_overrides: Vec<String>,
     ids: Vec<String>,
     nodes: usize,
@@ -368,6 +376,9 @@ fn tree_ids(tree: &ResolvedTree) -> HashSet<String> {
                 visit(&repeat.template, out);
             }
             walk::children(node).iter().for_each(|child| visit(child, out));
+            if let Some(tip) = walk::tooltip_node(node) {
+                visit(tip, out);
+            }
         })
     }
     let mut ids = HashSet::new();
@@ -390,9 +401,9 @@ impl Surface {
         only: Option<&HashSet<Unit>>,
     ) -> (Vec<String>, bool, Vec<Diagnostic>) {
         let before = self.interests();
-        let mut old_values: HashMap<(String, Field), Bound> = HashMap::new();
+        let mut old_values: HashMap<(String, Field), (Bound, bool)> = HashMap::new();
         let mut old_reactive: HashMap<(String, Want, Bind), (Bound, bool)> = HashMap::new();
-        let mut old_keys: HashMap<String, Vec<String>> = HashMap::new();
+        let mut old_keys: HashMap<String, (Vec<String>, bool)> = HashMap::new();
         let mut old_errors: HashMap<String, Code> = HashMap::new();
         let retired: Vec<Unit> = match only {
             None => self.parts.keys().cloned().collect(),
@@ -401,8 +412,9 @@ impl Surface {
         for unit in retired {
             let Some(owned) = self.parts.remove(&unit) else { continue };
             for key in owned.values {
+                let v_nl = owned.values_layout.contains(&key);
                 if let Some(bound) = self.bound.values.remove(&key) {
-                    old_values.insert(key, bound);
+                    old_values.insert(key, (bound, v_nl));
                 }
             }
             for key in owned.reactive {
@@ -412,8 +424,9 @@ impl Surface {
                 }
             }
             for repeat in owned.repeats {
+                let rep_nl = owned.repeats_layout.contains(&repeat);
                 if let Some(instances) = self.bound.instances.remove(&repeat) {
-                    old_keys.insert(repeat.clone(), instances.into_iter().map(|instance| instance.key).collect());
+                    old_keys.insert(repeat.clone(), (instances.into_iter().map(|instance| instance.key).collect(), rep_nl));
                 }
                 if let Some(error) = self.bound.repeat_errors.remove(&repeat) {
                     old_errors.insert(repeat, error.code);
@@ -445,27 +458,32 @@ impl Surface {
         for (unit, part) in parts {
             let mut owned = Owned {
                 values: Vec::new(),
+                values_layout: HashSet::new(),
                 reactive: Vec::new(),
                 reactive_layout: HashSet::new(),
                 repeats: Vec::new(),
+                repeats_layout: HashSet::new(),
                 text_overrides: Vec::new(),
                 ids: part.ids,
                 nodes: part.nodes,
                 interests: part.interests,
             };
-            for (key, bound) in part.values {
+            for (key, bound, v_needs_layout) in part.values {
                 let old = old_values.remove(&key);
-                if old.as_ref() != Some(&bound) {
+                if old.as_ref().map(|(b, _)| b) != Some(&bound) {
                     dirty.push(key.0.clone());
-                    if key.1.needs_layout() {
+                    if v_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
                         needs_layout = true;
                     }
                 }
                 if let Bound::Error(error) = &bound {
                     note(&key.0, error.code, &error.detail, match &old {
-                        Some(Bound::Error(was)) => Some(was.code),
+                        Some((Bound::Error(was), _)) => Some(was.code),
                         _ => None,
                     });
+                }
+                if v_needs_layout {
+                    owned.values_layout.insert(key.clone());
                 }
                 owned.values.push(key.clone());
                 self.bound.values.insert(key, bound);
@@ -494,11 +512,17 @@ impl Surface {
                 note(&repeat, error.code, &error.detail, old_errors.get(&repeat).copied());
                 self.bound.repeat_errors.insert(repeat, error);
             }
-            for (repeat, instances) in part.instances {
+            for (repeat, instances, rep_needs_layout) in part.instances {
                 let keys: Vec<String> = instances.iter().map(|instance| instance.key.clone()).collect();
-                if old_keys.remove(&repeat).as_ref() != Some(&keys) {
+                let old = old_keys.remove(&repeat);
+                if old.as_ref().map(|(k, _)| k) != Some(&keys) {
                     dirty.push(repeat.clone());
-                    needs_layout = true;
+                    if rep_needs_layout || old.as_ref().is_some_and(|(_, old_nl)| *old_nl) {
+                        needs_layout = true;
+                    }
+                }
+                if rep_needs_layout {
+                    owned.repeats_layout.insert(repeat.clone());
                 }
                 owned.repeats.push(repeat.clone());
                 self.bound.instances.insert(repeat, instances);
@@ -510,9 +534,9 @@ impl Surface {
             self.parts.insert(unit, owned);
         }
         // What the retired units held and the new ones no longer do has vanished.
-        for (node, field) in old_values.into_keys() {
+        for ((node, _), (_, old_nl)) in old_values {
             dirty.push(node);
-            if field.needs_layout() {
+            if old_nl {
                 needs_layout = true;
             }
         }
@@ -522,9 +546,11 @@ impl Surface {
                 needs_layout = true;
             }
         }
-        for repeat in old_keys.into_keys() {
+        for (repeat, (_, old_nl)) in old_keys {
             dirty.push(repeat);
-            needs_layout = true;
+            if old_nl {
+                needs_layout = true;
+            }
         }
 
         ledger.diff(port, &before, &self.interests());

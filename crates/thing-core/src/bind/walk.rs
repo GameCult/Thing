@@ -26,9 +26,9 @@ pub(super) type Unit = (String, UnitKey);
 /// the ids and node count its instances take, and the interests it read.
 #[derive(Default)]
 pub(super) struct Part {
-    pub values: Vec<((String, Field), Bound)>,
+    pub values: Vec<((String, Field), Bound, bool)>,
     pub reactive: Vec<((String, Want, Bind), Bound, bool)>,
-    pub instances: Vec<(String, Vec<Instance>)>,
+    pub instances: Vec<(String, Vec<Instance>, bool)>,
     pub errors: Vec<(String, BindError)>,
     pub text_overrides: Vec<(String, TextOverrides)>,
     pub ids: Vec<String>,
@@ -466,6 +466,17 @@ pub(super) fn children(node: &Node) -> &[Node] {
     }
 }
 
+/// Optional rich tooltip subtree attached to `Box`, `Image`, `Button`, or `Path`.
+pub(crate) fn tooltip_node(node: &Node) -> Option<&Node> {
+    match node {
+        Node::Box(n) => n.tooltip_node.as_deref(),
+        Node::Image(n) => n.tooltip_node.as_deref(),
+        Node::Button(n) => n.tooltip_node.as_deref(),
+        Node::Path(n) => n.tooltip_node.as_deref(),
+        _ => None,
+    }
+}
+
 pub(super) struct Walker<'a> {
     pub(super) port: &'a dyn StatePort,
     pub(super) provider: &'a str,
@@ -493,7 +504,7 @@ impl<'a> Walker<'a> {
 
     /// Walk the resolved root, binding every unit `only` selects (all when `None`).
     pub(super) fn run(mut self, root: &Node) -> Vec<(Unit, Part)> {
-        self.top(root);
+        self.top(root, false);
         self.done
     }
 
@@ -506,14 +517,14 @@ impl<'a> Walker<'a> {
         self.done.push((unit, part));
     }
 
-    fn top(&mut self, node: &Node) {
+    fn top(&mut self, node: &Node, in_tooltip: bool) {
         grow(|| {
             let Some(id) = common(node).map(|common| common.id.clone()) else { return };
             for (field, site) in sites(node) {
                 let unit = (id.clone(), UnitKey::Field(field));
                 if self.selects(&unit) {
                     let value = self.eval(site, None);
-                    self.part.values.push(((id.clone(), field), value));
+                    self.part.values.push(((id.clone(), field), value, !in_tooltip && field.needs_layout()));
                     if field == Field::Content
                         && let Node::Text(text_node) = node
                     {
@@ -526,41 +537,47 @@ impl<'a> Walker<'a> {
                 let unit = (id.clone(), UnitKey::Reactive(want, bind.clone()));
                 if self.selects(&unit) {
                     let value = self.bind(bind, want, None);
-                    self.part.reactive.push(((id.clone(), want, bind.clone()), value, needs_layout));
+                    self.part.reactive.push(((id.clone(), want, bind.clone()), value, !in_tooltip && needs_layout));
                     self.end(unit);
                 }
             }
             if let Node::Repeat(repeat) = node {
                 let unit = (id, UnitKey::Repeat);
                 if self.selects(&unit) {
-                    self.repeat(repeat, None);
+                    self.repeat(repeat, None, in_tooltip);
                     self.end(unit);
                 }
             } else {
-                children(node).iter().for_each(|child| self.top(child));
+                children(node).iter().for_each(|child| self.top(child, in_tooltip));
+                if let Some(tip) = tooltip_node(node) {
+                    self.top(tip, true);
+                }
             }
         })
     }
 
     /// An instance's nodes: every site binds, with `item` as the Item.
-    pub(super) fn instance(&mut self, node: &Node, item: &Item) {
+    pub(super) fn instance(&mut self, node: &Node, item: &Item, in_tooltip: bool) {
         grow(|| {
             let Some(id) = common(node).map(|common| common.id.clone()) else { return };
             for (field, site) in sites(node) {
                 let value = self.eval(site, Some(item));
-                self.part.values.push(((id.clone(), field), value));
+                self.part.values.push(((id.clone(), field), value, !in_tooltip && field.needs_layout()));
             }
             for (want, bind, needs_layout) in reactive_binds(node) {
                 let value = self.bind(bind, want, Some(item));
-                self.part.reactive.push(((id.clone(), want, bind.clone()), value, needs_layout));
+                self.part.reactive.push(((id.clone(), want, bind.clone()), value, !in_tooltip && needs_layout));
             }
             if let Node::Text(text_node) = node {
                 self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));
             }
             if let Node::Repeat(repeat) = node {
-                self.repeat(repeat, Some(item));
+                self.repeat(repeat, Some(item), in_tooltip);
             } else {
-                children(node).iter().for_each(|child| self.instance(child, item));
+                children(node).iter().for_each(|child| self.instance(child, item, in_tooltip));
+                if let Some(tip) = tooltip_node(node) {
+                    self.instance(tip, item, true);
+                }
             }
         })
     }

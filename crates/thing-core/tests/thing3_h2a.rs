@@ -363,6 +363,7 @@ fn slider_on_scrub_coalesces_never_busy_and_drops_on_commit_and_cancel() {
         children: vec![slider],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("vol", root, vec![decl("vol.commit", &["vol"], None), decl("vol.scrub", &[], None)]);
     let mut state = MemState::new();
@@ -494,9 +495,11 @@ fn resolve_validate_and_expand_h2a() {
                 children: vec![],
                 on_pointer: None,
                 on_wheel: None,
+                tooltip_node: None,
             })],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
     };
     let use_override = Node::Use(UseNode {
@@ -563,6 +566,7 @@ fn translate_z_order_50_marker_100_frames_zero_relayout() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let rep = Node::Repeat(RepeatNode {
         common: common("markers"),
@@ -584,6 +588,7 @@ fn translate_z_order_50_marker_100_frames_zero_relayout() {
         children: vec![rep],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("markers", root, vec![]);
     let mut state = MemState::new();
@@ -676,9 +681,11 @@ fn z_order_paint_order_reverse_hit_test_and_modal_boundary() {
             on_activate: command("hit_front"),
             enabled: lit_bool(true),
             active: None,
+            tooltip_node: None,
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let back_btn = Node::Box(BoxNode {
         common: NodeCommon { z_order: Some(lit_number(1.0)), ..common("back_wrap") },
@@ -691,9 +698,11 @@ fn z_order_paint_order_reverse_hit_test_and_modal_boundary() {
             on_activate: command("hit_back"),
             enabled: lit_bool(true),
             active: None,
+            tooltip_node: None,
         })],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     // Modal overlay controlled by state; even with z_order=9999.0 on front_wrap, modal must stay on top!
     let modal = Node::Overlay(OverlayNode {
@@ -711,6 +720,7 @@ fn z_order_paint_order_reverse_hit_test_and_modal_boundary() {
         children: vec![front_btn, back_btn, modal],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "z",
@@ -781,6 +791,7 @@ fn translated_scroll_container_moves_clip_focus_ring_scrollbars_and_ime_caret() 
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let scroller = Node::Box(BoxNode {
         common: NodeCommon {
@@ -801,6 +812,7 @@ fn translated_scroll_container_moves_clip_focus_ring_scrollbars_and_ime_caret() 
         children: vec![ti, spacer],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let tip_overlay = Node::Overlay(OverlayNode {
         common: common("ovr"),
@@ -820,6 +832,7 @@ fn translated_scroll_container_moves_clip_focus_ring_scrollbars_and_ime_caret() 
             children: vec![],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
     });
     let document = doc(
@@ -912,6 +925,7 @@ fn translated_pure_scroll_container_moves_own_focus_ring() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let scroller = Node::Box(BoxNode {
         common: NodeCommon {
@@ -927,6 +941,7 @@ fn translated_pure_scroll_container_moves_own_focus_ring() {
         children: vec![spacer],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("scroll-focus", boxed("root", vec![scroller]), vec![]);
     let mut state = MemState::new();
@@ -993,6 +1008,7 @@ fn non_layout_update_while_select_session_overlay_open_zero_relayout() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let mut root_style = sized_style(400.0, 300.0);
     root_style.direction = Direction::Column;
@@ -1004,6 +1020,7 @@ fn non_layout_update_while_select_session_overlay_open_zero_relayout() {
         children: vec![select, marker],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc("sel-open", root, vec![decl("sel.change", &["sel"], None)]);
     let mut state = MemState::new();
@@ -1134,6 +1151,7 @@ fn modal_opening_cancels_active_slider_drag_restores_prior_and_drops_scrub() {
         on_activate: command("vol.inspect"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let modal = Node::Overlay(OverlayNode {
         common: NodeCommon { visible: ValBool::Bind(bind_member("m", "Open")), ..common("modal") },
@@ -1152,6 +1170,7 @@ fn modal_opening_cancels_active_slider_drag_restores_prior_and_drops_scrub() {
         children: vec![slider, btn, modal],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let document = doc(
         "modal-slider",
@@ -1235,6 +1254,7 @@ fn escape_mid_slider_drag_cancels_drag_restores_prior_and_drops_scrub() {
         on_activate: command("vol.inspect"),
         enabled: lit_bool(true),
         active: None,
+        tooltip_node: None,
     });
     let mut modal_box_style = sized_style(200.0, 120.0);
     modal_box_style.direction = Direction::Column;
@@ -1251,6 +1271,7 @@ fn escape_mid_slider_drag_cancels_drag_restores_prior_and_drops_scrub() {
             children: vec![slider, btn],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         })],
     });
     let document = doc(

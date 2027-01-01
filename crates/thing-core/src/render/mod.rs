@@ -63,6 +63,13 @@ pub struct DragGhostView<'a> {
     pub hide_off_surface: bool,
 }
 
+/// Active tooltip payload passed into `render` for the post-overlay tooltip pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TooltipView<'a> {
+    Text { anchor: &'a str, text: &'a str },
+    Node { anchor: &'a str, node: &'a Node },
+}
+
 /// What the user has done that the documents and state do not say: the drafts that draw over bound
 /// values, the node states (busy, marked) commands derived, and the keyboard focus ring.
 /// `Session::EMPTY` is a surface nobody has touched; a frame drawn with it is the frame the bound tree alone gives.
@@ -75,7 +82,7 @@ pub struct Session<'a> {
     pub drag_over: &'a [String],
     pub dragging: Option<&'a str>,
     pub pressed: Option<&'a str>,
-    pub tooltip: Option<(&'a str, &'a str)>,
+    pub tooltip: Option<TooltipView<'a>>,
     pub drag_ghost: Option<DragGhostView<'a>>,
 }
 
@@ -133,7 +140,7 @@ impl<'a> Session<'a> {
         self
     }
 
-    pub fn with_tooltip(mut self, tooltip: Option<(&'a str, &'a str)>) -> Self {
+    pub fn with_tooltip(mut self, tooltip: Option<TooltipView<'a>>) -> Self {
         self.tooltip = tooltip;
         self
     }
@@ -203,7 +210,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         tree,
         laid,
         input,
-        nodes,
+        nodes: &nodes,
         ids,
         k,
         node_shift: vec![(0.0, 0.0); count],
@@ -214,6 +221,8 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         stack: Vec::new(),
         clips: Vec::new(),
         ghost_mode: false,
+        emit_placed: true,
+        root_shift: (0.0, 0.0),
         out: Rendered { ir: RenderIr::default(), placed: Vec::with_capacity(count), diagnostics: laid.diagnostics.clone() },
     };
     let paint_order = painter.build_paint_order();
@@ -240,12 +249,12 @@ pub(super) struct MergedOverride<'a> {
     pub path_stroke_paint: Option<&'a thing_contract::StaticFillPaint>,
 }
 
-struct Painter<'a> {
+struct Painter<'a, 'p> {
     tree: &'a BoundTree,
-    laid: &'a LaidTree,
+    laid: &'p LaidTree,
     input: &'a RenderInput<'a>,
-    nodes: HashMap<&'a String, &'a Node>,
-    ids: HashMap<&'a String, usize>,
+    nodes: &'p HashMap<&'a String, &'a Node>,
+    ids: HashMap<&'p String, usize>,
     k: f32,
     /// Per laid node (indexed by `laid_idx`): the node's own translated shift
     /// (`parent_inner + translate`) and the child shift (`node_shift - scroll`).
@@ -261,6 +270,8 @@ struct Painter<'a> {
     stack: Vec<usize>,
     clips: Vec<Rect>,
     ghost_mode: bool,
+    emit_placed: bool,
+    root_shift: (f32, f32),
     out: Rendered,
 }
 
@@ -334,7 +345,7 @@ enum ValCheck {
     Missing,
 }
 
-impl<'a> Painter<'a> {
+impl<'a, 'p> Painter<'a, 'p> {
     fn logical(&self, rect: Rect, shift: (f32, f32)) -> Rect {
         let k = self.k;
         Rect { x: (rect.x + shift.0) / k, y: (rect.y + shift.1) / k, w: rect.w / k, h: rect.h / k }
@@ -1179,9 +1190,9 @@ impl<'a> Painter<'a> {
                     Some(&a) if a < i => self.node_shift[a],
                     _ => (0.0, 0.0),
                 },
-                Anchor::Viewport => (0.0, 0.0),
+                Anchor::Viewport => self.root_shift,
             },
-            (None, _) => (0.0, 0.0),
+            (None, _) => self.root_shift,
         };
         let tr = node
             .and_then(common)
@@ -1221,7 +1232,9 @@ impl<'a> Painter<'a> {
         let rect = self.logical(laid.rect, node_shift);
         let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
         let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, node_shift) });
-        self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content), laid_index: i });
+        if self.emit_placed {
+            self.out.placed.push(Placed { id: laid.id.clone(), rect, visible, content: control.map(|c| c.content), laid_index: i });
+        }
         self.stack.push(i);
         let Some(node) = node else { return };
 
@@ -1245,7 +1258,7 @@ impl<'a> Painter<'a> {
 
         let (box_radii, box_border_width) = self.paint(node, rect, control, text, &merged, node_text_color);
         // A fault commands left on the node shows over its own paint, under what is inside it.
-        if self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
+        if self.emit_placed && self.input.session.states.is_some_and(|states| states.get(&laid.id).mark.is_some()) {
             let color = self.named(&laid.id, "thing.error");
             let radii = control_ring_radius(node);
             self.out.ir.push_op(RenderOp::StrokeRect {
@@ -1257,7 +1270,7 @@ impl<'a> Painter<'a> {
             });
         }
         // Focus ring: after its own paint (and mark ring), before its children and own clip.
-        if self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && &focus.node == &&laid.id) {
+        if self.emit_placed && self.input.session.focus.is_some_and(|focus| focus.visible && focus.window && &focus.node == &&laid.id) {
             let ring = match (laid.max_scroll, laid.clip) {
                 (Some(_), Some(padding)) => self.logical(padding, node_shift),
                 _ => rect,
@@ -1555,12 +1568,12 @@ impl<'a> Painter<'a> {
     }
 
     fn draw_tooltip(&mut self, text: &mut dyn Measure) {
-        let Some((anchor_id, tip_text)) = self.input.session.tooltip else {
+        let Some(view) = self.input.session.tooltip else {
             return;
         };
-        if tip_text.is_empty() {
-            return;
-        }
+        let anchor_id = match view {
+            TooltipView::Text { anchor, .. } | TooltipView::Node { anchor, .. } => anchor,
+        };
         let Some(anchor_placed) = self.out.placed.iter().find(|p| p.id == anchor_id) else {
             return;
         };
@@ -1568,71 +1581,151 @@ impl<'a> Painter<'a> {
             return;
         }
         let anchor_rect = anchor_placed.rect;
-        let tip_id = format!("{anchor_id}/__tooltip");
-        let pad_x = 6.0_f32;
-        let pad_y = 4.0_f32;
-        let max_box_w = (self.input.viewport.0 - 8.0).max(1.0);
-        let max_text_w = (max_box_w - pad_x * 2.0).max(1.0);
-        let bound_text = Bound::Text(tip_text.to_string());
-        let leaf = crate::layout::Leaf::Text {
-            node: &tip_id,
-            content: &bound_text,
-            style_token: "thing.tooltip.text",
-            wrap: true,
-            max_lines: None,
-            axes: &[],
-            features: &[],
+        let clamp_pos = |w: f32, h: f32| -> (f32, f32) {
+            let x = anchor_rect.x.clamp(4.0, (self.input.viewport.0 - w - 4.0).max(4.0));
+            let below_y = anchor_rect.y + anchor_rect.h + 6.0;
+            let max_y = (self.input.viewport.1 - h - 4.0).max(4.0);
+            let y = if below_y + h > self.input.viewport.1 - 4.0 {
+                (anchor_rect.y - h - 6.0).clamp(4.0, max_y)
+            } else {
+                below_y.clamp(4.0, max_y)
+            };
+            (x, y)
         };
-        let constraint = crate::layout::Constraint {
-            known: [None, None],
-            available: [crate::layout::Avail::Definite(max_text_w), crate::layout::Avail::MaxContent],
-        };
-        let (raw_w, raw_h) = text.measure(&leaf, constraint);
-        let tw = if raw_w.is_finite() && raw_w > 0.0 { raw_w.min(max_text_w) } else { 0.0 };
-        let th = if raw_h.is_finite() && raw_h > 0.0 { raw_h } else { 0.0 };
-        let w = tw + pad_x * 2.0;
-        let h = th + pad_y * 2.0;
-        let x = anchor_rect.x.clamp(4.0, (self.input.viewport.0 - w - 4.0).max(4.0));
-        let below_y = anchor_rect.y + anchor_rect.h + 6.0;
-        let max_y = (self.input.viewport.1 - h - 4.0).max(4.0);
-        let y = if below_y + h > self.input.viewport.1 {
-            (anchor_rect.y - h - 6.0).clamp(4.0, max_y)
-        } else {
-            below_y.clamp(4.0, max_y)
-        };
-        let box_rect = Rect { x, y, w, h };
-        let radii = CornerRadii::uniform(4.0);
-        let bg = self.named(&tip_id, "thing.tooltip.bg");
-        let border = self.named(&tip_id, "thing.tooltip.border");
-        self.out.ir.push_op(RenderOp::FillRect {
-            rect: box_rect,
-            radii,
-            fill: FillPaint::Solid(bg),
-            shadow: None,
-        });
-        self.out.ir.push_op(RenderOp::StrokeRect {
-            rect: box_rect,
-            radii,
-            width: 1.0,
-            fill: FillPaint::Solid(border),
-            shadow: None,
-        });
-        let text_rect = Rect { x: x + pad_x, y: y + pad_y, w: (tw + 0.01).min(max_text_w).max(1.0), h: th };
-        self.draw_text(
-            &tip_id,
-            tip_text,
-            "thing.tooltip.text",
-            true,
-            None,
-            text_rect,
-            th + 1.0,
-            text,
-            &[],
-            &[],
-            None,
-            false,
-            None,
-        );
+
+        match view {
+            TooltipView::Text { text: tip_text, .. } => {
+                if tip_text.is_empty() {
+                    return;
+                }
+                let tip_id = format!("{anchor_id}/__tooltip");
+                let pad_x = 6.0_f32;
+                let pad_y = 4.0_f32;
+                let max_box_w = (self.input.viewport.0 - 8.0).max(1.0);
+                let max_text_w = (max_box_w - pad_x * 2.0).max(1.0);
+                let bound_text = Bound::Text(tip_text.to_string());
+                let leaf = crate::layout::Leaf::Text {
+                    node: &tip_id,
+                    content: &bound_text,
+                    style_token: "thing.tooltip.text",
+                    wrap: true,
+                    max_lines: None,
+                    axes: &[],
+                    features: &[],
+                };
+                let constraint = crate::layout::Constraint {
+                    known: [None, None],
+                    available: [crate::layout::Avail::Definite(max_text_w), crate::layout::Avail::MaxContent],
+                };
+                let (raw_w, raw_h) = text.measure(&leaf, constraint);
+                let tw = if raw_w.is_finite() && raw_w > 0.0 { raw_w.min(max_text_w) } else { 0.0 };
+                let th = if raw_h.is_finite() && raw_h > 0.0 { raw_h } else { 0.0 };
+                let w = tw + pad_x * 2.0;
+                let h = th + pad_y * 2.0;
+                let (x, y) = clamp_pos(w, h);
+                let box_rect = Rect { x, y, w, h };
+                let radii = CornerRadii::uniform(4.0);
+                let bg = self.named(&tip_id, "thing.tooltip.bg");
+                let border = self.named(&tip_id, "thing.tooltip.border");
+                self.out.ir.push_op(RenderOp::FillRect {
+                    rect: box_rect,
+                    radii,
+                    fill: FillPaint::Solid(bg),
+                    shadow: None,
+                });
+                self.out.ir.push_op(RenderOp::StrokeRect {
+                    rect: box_rect,
+                    radii,
+                    width: 1.0,
+                    fill: FillPaint::Solid(border),
+                    shadow: None,
+                });
+                let text_rect = Rect { x: x + pad_x, y: y + pad_y, w: (tw + 0.01).min(max_text_w).max(1.0), h: th };
+                self.draw_text(
+                    &tip_id,
+                    tip_text,
+                    "thing.tooltip.text",
+                    true,
+                    None,
+                    text_rect,
+                    th + 1.0,
+                    text,
+                    &[],
+                    &[],
+                    None,
+                    false,
+                    None,
+                );
+            }
+            TooltipView::Node { node: tip_node, .. } => {
+                let frame = crate::layout::LayoutFrame { viewport: self.input.viewport, scale: self.input.scale };
+                let tip_laid = match crate::layout::layout_tooltip(self.tree, tip_node, &frame, text) {
+                    Ok(laid) => laid,
+                    Err(crate::layout::LayoutError::OutOfRange(diag)) => {
+                        self.out.diagnostics.push(diag);
+                        return;
+                    }
+                    Err(crate::layout::LayoutError::Frame(_)) => return,
+                };
+                self.out.diagnostics.extend(tip_laid.diagnostics.iter().cloned());
+                let Some(first) = tip_laid.nodes.first() else {
+                    return;
+                };
+                let mut min_x = first.rect.x;
+                let mut min_y = first.rect.y;
+                let mut max_x = first.rect.x + first.rect.w;
+                let mut max_y = first.rect.y + first.rect.h;
+                for n in &tip_laid.nodes {
+                    if n.parent.is_none() {
+                        min_x = min_x.min(n.rect.x);
+                        min_y = min_y.min(n.rect.y);
+                        max_x = max_x.max(n.rect.x + n.rect.w);
+                        max_y = max_y.max(n.rect.y + n.rect.h);
+                    }
+                }
+                let x0 = min_x / self.k;
+                let y0 = min_y / self.k;
+                let w = (max_x - min_x) / self.k;
+                let h = (max_y - min_y) / self.k;
+                let (x, y) = clamp_pos(w, h);
+                let root_shift = ((x - x0) * self.k, (y - y0) * self.k);
+
+                let count = tip_laid.nodes.len();
+                let mut ids = HashMap::with_capacity(count);
+                for (i, n) in tip_laid.nodes.iter().enumerate() {
+                    ids.entry(&n.id).or_insert(i);
+                }
+                let ir = std::mem::take(&mut self.out.ir);
+                let mut sub = Painter {
+                    tree: self.tree,
+                    laid: &tip_laid,
+                    input: self.input,
+                    nodes: self.nodes,
+                    ids,
+                    k: self.k,
+                    node_shift: vec![(0.0, 0.0); count],
+                    inner: vec![(0.0, 0.0); count],
+                    effective_opacity: vec![1.0; count],
+                    inherited_text_color: vec![None; count],
+                    pushed: vec![(false, false, false); count],
+                    stack: Vec::new(),
+                    clips: Vec::new(),
+                    ghost_mode: false,
+                    emit_placed: false,
+                    root_shift,
+                    out: Rendered { ir, placed: Vec::new(), diagnostics: Vec::new() },
+                };
+                let paint_order = sub.build_paint_order();
+                for &i in &paint_order {
+                    sub.enter(i, text);
+                }
+                while let Some(top) = sub.stack.pop() {
+                    sub.close(top);
+                }
+                self.out.ir = sub.out.ir;
+                self.out.diagnostics.extend(sub.out.diagnostics);
+            }
+        }
     }
 
     /// Close an open node: its clip, its scrollbars (which the clip does not cut), then its opacity push.

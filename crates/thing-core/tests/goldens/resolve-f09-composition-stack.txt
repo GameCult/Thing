@@ -566,6 +566,7 @@ SurfaceDocument {
                         ],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     },
                 ),
                 Box(
@@ -993,6 +994,7 @@ SurfaceDocument {
                                         },
                                     ),
                                     active: None,
+                                    tooltip_node: None,
                                 },
                             ),
                             Box(
@@ -1420,6 +1422,7 @@ SurfaceDocument {
                                                     },
                                                 ),
                                                 active: None,
+                                                tooltip_node: None,
                                             },
                                         ),
                                         Text(
@@ -1464,16 +1467,19 @@ SurfaceDocument {
                                     ],
                                     on_pointer: None,
                                     on_wheel: None,
+                                    tooltip_node: None,
                                 },
                             ),
                         ],
                         on_pointer: None,
                         on_wheel: None,
+                        tooltip_node: None,
                     },
                 ),
             ],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         },
     ),
     commands: [

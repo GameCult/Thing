@@ -849,6 +849,7 @@ fn sized_input_doc(id: &str, initial: &str, multiline: bool, w_px: f64, h_px: f6
         children: vec![ti],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     surface(column("root", None, Overflow::Visible, vec![wrap]), vec![decl("go", &[id])])
 }
@@ -1044,6 +1045,7 @@ fn sized_input_with_submit_doc(id: &str, initial: &str, multiline: bool, w_px: f
         children: vec![ti],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     surface(
         column("root", None, Overflow::Visible, vec![wrap, button("submit", "go", 80.0, 32.0)]),
@@ -1087,6 +1089,7 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
         children: vec![ti],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let root_style = BoxStyle {
         size: size2(pct(100.0), root_h),
@@ -1106,6 +1109,7 @@ fn flex_input_doc(id: &str, initial: &str, multiline: bool) -> SurfaceDocument {
             children: vec![wrap, button("submit", "go", 80.0, 16.0)],
             on_pointer: None,
             on_wheel: None,
+            tooltip_node: None,
         }),
         vec![decl("go", &[id])],
     )

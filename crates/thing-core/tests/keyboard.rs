@@ -693,6 +693,7 @@ fn key_scroll_and_reveal_in_pixels() {
         children: vec![],
         on_pointer: None,
         on_wheel: None,
+        tooltip_node: None,
     });
     let tall_doc = surface(
         column("root", None, Overflow::Visible, vec![column("tpane", Some((400.0, 100.0)), Overflow::Scroll, vec![fixed("t0", 100.0, 200.0), marker, fixed("t1", 100.0, 700.0)])]),
