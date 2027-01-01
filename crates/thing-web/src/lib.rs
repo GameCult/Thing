@@ -1067,10 +1067,13 @@ impl WebHost {
         bytes: Vec<u8>,
         face_index: u32,
     ) -> Result<u32, String> {
-        let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
-        let face_id = guard
-            .register_font_variant(FontId(base_font_id), bold, italic, bytes, face_index)
-            .map_err(|e| e.to_string())?;
+        let face_id = {
+            let mut guard = self.measure.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .register_font_variant(FontId(base_font_id), bold, italic, bytes, face_index)
+                .map_err(|e| e.to_string())?
+        };
+        self.core.invalidate_layout();
         Ok(face_id.0)
     }
 
@@ -1903,6 +1906,9 @@ impl WebHost {
         ) else {
             return Ok(None);
         };
+        if layers.commands.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(pack_web_color_glyph(layers)))
     }
 }

@@ -12,8 +12,10 @@ import {
   COLR_CMD_FILL,
   COLR_CMD_FILL_GLYPH,
   COLR_CMD_POP_CLIP,
+  COLR_CMD_POP_LAYER,
   COLR_CMD_POP_TRANSFORM,
   COLR_CMD_PUSH_CLIP_BOX,
+  COLR_CMD_PUSH_LAYER,
   COLR_CMD_PUSH_TRANSFORM,
   decodeWsFrame,
   GRADIENT_LINEAR,
@@ -1753,6 +1755,214 @@ test("H8e: COLR replay, bitmap emoji straight RGBA & shadow skip, and synth bold
     const directStrokes = ctx.log.filter((e) => e.op === "stroke");
     assert.equal(directStrokes[0].args[3], "round");
     assert.equal(directStrokes[0].args[1], 35);
+  } finally {
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
+  }
+});
+
+test("H8e Soul regressions: FILL_GLYPH clips before brush_transform, PUSH_LAYER isolates offscreen, nonColrGlyphs bounded, direct translucent SYNTH_BOLD zero double-alpha", () => {
+  const resources = new PainterResources<FakeImage>();
+
+  // 1. FILL_GLYPH with hasXform=1 must call ctx.clip(path) BEFORE ctx.transform(brush_transform)
+  const fillGlyphXform: WebColorGlyphLike = {
+    upem: () => 1000,
+    cmd_kinds: () => new Uint32Array([COLR_CMD_FILL_GLYPH]),
+    cmd_u32: () => new Uint32Array([0, 14, 1, 0]),
+    cmd_floats: () => new Float32Array([2, 0, 0, 2, 15, 25]),
+    brush_kinds: () => new Uint32Array([COLR_BRUSH_SOLID]),
+    brush_data: () => new Uint32Array([packRgba(255, 100, 0, 255), 0, 0, 0]),
+    brush_floats: () => new Float32Array([0, 0, 0, 0, 0, 0]),
+    stop_offsets: () => new Float32Array(0),
+    stop_colors: () => new Uint32Array(0),
+    strings: () => new TextEncoder().encode("M0,0L100,100Z"),
+  };
+  const ctxClipOrder = new RecordingContext();
+  paintFrame(
+    ctxClipOrder,
+    buildFrame({
+      ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [0, 20, 20] }],
+      glyphIds: [1],
+      glyphXy: [0, 0],
+      textMeta: [NO_INDEX, 0],
+    }),
+    {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      color_glyph: () => fillGlyphXform,
+    },
+    resources,
+    { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+  );
+  const clipIdx = ctxClipOrder.log.findIndex((e) => e.op === "clip");
+  const brushTxIdx = ctxClipOrder.log.findIndex(
+    (e) => e.op === "transform" && e.args[0] === 2 && e.args[4] === 15 && e.args[5] === 25,
+  );
+  assert.ok(clipIdx >= 0 && brushTxIdx > clipIdx, "COLR_CMD_FILL_GLYPH must clip glyph path BEFORE applying brush_transform");
+
+  // 2. COLR_CMD_PUSH_LAYER with Clear(0)/SrcIn(5)/Dest(2) + unbalanced POP_* isolates offscreen & preserves main ctx
+  interface LayerMockCtx {
+    fillStyle: string | CanvasGradientLike;
+    strokeStyle?: string | CanvasGradientLike;
+    lineJoin?: CanvasLineJoin;
+    lineWidth?: number;
+    globalCompositeOperation: string;
+    ops: Array<{ op: string; args: unknown[] }>;
+    save(): void;
+    restore(): void;
+    transform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+    clip(p?: Path2DLike): void;
+    beginPath(): void;
+    rect(x: number, y: number, w: number, h: number): void;
+    clearRect(x: number, y: number, w: number, h: number): void;
+    fillRect(x: number, y: number, w: number, h: number): void;
+    fill(p?: Path2DLike): void;
+    stroke(p?: Path2DLike): void;
+    drawImage(img: unknown, dx: number, dy: number, dw: number, dh: number): void;
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradientLike;
+    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradientLike;
+  }
+  const layerCanvases: Array<{ canvas: { width: number; height: number }; ctx: LayerMockCtx }> = [];
+  const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  class LayerOffscreenCanvas {
+    width: number;
+    height: number;
+    ctx: LayerMockCtx;
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      const ops: Array<{ op: string; args: unknown[] }> = [];
+      let depth = 0;
+      this.ctx = {
+        fillStyle: "#000",
+        globalCompositeOperation: "source-over",
+        ops,
+        save: () => { depth += 1; ops.push({ op: "save", args: [depth] }); },
+        restore: () => { depth -= 1; ops.push({ op: "restore", args: [depth] }); },
+        transform: (a, b, c, d, e, f) => ops.push({ op: "transform", args: [a, b, c, d, e, f] }),
+        setTransform: (a, b, c, d, e, f) => ops.push({ op: "setTransform", args: [a, b, c, d, e, f] }),
+        clip: (p) => ops.push({ op: "clip", args: [p ?? null] }),
+        beginPath: () => ops.push({ op: "beginPath", args: [] }),
+        rect: (x, y, rw, rh) => ops.push({ op: "rect", args: [x, y, rw, rh] }),
+        clearRect: (x, y, rw, rh) => ops.push({ op: "clearRect", args: [x, y, rw, rh] }),
+        fillRect: (x, y, rw, rh) => ops.push({ op: "fillRect", args: [x, y, rw, rh] }),
+        fill: (p) => ops.push({ op: "fill", args: [p ?? null, this.ctx.fillStyle] }),
+        stroke: (p) => ops.push({ op: "stroke", args: [p ?? null, this.ctx.strokeStyle] }),
+        drawImage: (img, dx, dy, dw, dh) => ops.push({ op: "drawImage", args: [img, dx, dy, dw, dh, this.ctx.globalCompositeOperation] }),
+        createLinearGradient: (x0, y0, x1, y1) => new FakeGradient("linear", [x0, y0, x1, y1]),
+        createRadialGradient: (x0, y0, r0, x1, y1, r1) => new FakeGradient("radial", [x0, y0, r0, x1, y1, r1]),
+      };
+      layerCanvases.push({ canvas: this, ctx: this.ctx });
+    }
+    getContext(): LayerMockCtx { return this.ctx; }
+  }
+  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = LayerOffscreenCanvas;
+
+  try {
+    const layeredGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([
+        COLR_CMD_FILL_GLYPH, // backdrop
+        COLR_CMD_PUSH_LAYER, COLR_CMD_FILL_GLYPH, COLR_CMD_POP_LAYER, // SrcIn (5)
+        COLR_CMD_PUSH_LAYER, COLR_CMD_FILL_GLYPH, COLR_CMD_POP_LAYER, // Clear (0)
+        COLR_CMD_PUSH_LAYER, COLR_CMD_FILL_GLYPH, COLR_CMD_POP_LAYER, // Dest (2) -> skipped on parent!
+        COLR_CMD_POP_TRANSFORM, COLR_CMD_POP_CLIP, COLR_CMD_POP_LAYER, // unbalanced pops must be ignored!
+      ]),
+      cmd_u32: () => new Uint32Array([
+        0, 14, 0, 0,
+        5, 0, 14, 0, 0, 5,
+        0, 0, 14, 0, 0, 0,
+        2, 0, 14, 0, 0, 2,
+        0,
+      ]),
+      cmd_floats: () => new Float32Array(0),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SOLID]),
+      brush_data: () => new Uint32Array([packRgba(10, 200, 30, 255), 0, 0, 0]),
+      brush_floats: () => new Float32Array([0, 0, 0, 0, 0, 0]),
+      stop_offsets: () => new Float32Array(0),
+      stop_colors: () => new Uint32Array(0),
+      strings: () => new TextEncoder().encode("M0,0L500,500Z"),
+    };
+
+    const mainCtx = new RecordingContext();
+    (mainCtx as unknown as { globalCompositeOperation: string }).globalCompositeOperation = "source-over";
+    const mainDraws: Array<{ alpha: number; op: string }> = [];
+    mainCtx.drawImage = () => {
+      mainDraws.push({
+        alpha: mainCtx.globalAlpha,
+        op: (mainCtx as unknown as { globalCompositeOperation: string }).globalCompositeOperation,
+      });
+    };
+
+    paintFrame(
+      mainCtx,
+      buildFrame({
+        ops: [
+          { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [10, 30, 24] },
+          // 4. Direct-path translucent SYNTH_BOLD under OP_TRANSFORM_PUSH
+          { kind: OP_TRANSFORM_PUSH, paintKind: PAINT_NONE, paintData: 0, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0, floats: [1, 0, 0, 1, 5, 5] },
+          { kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(200, 50, 50, 128), a0: 1, a1: 1, a2: 0, a3: 0, a4: 0, floats: [10, 30, 20] },
+          { kind: OP_TRANSFORM_POP, paintKind: PAINT_NONE, paintData: 0, a0: 0, a1: 0, a2: 0, a3: 0, a4: 0 },
+        ],
+        glyphIds: [1, 2],
+        glyphXy: [0, 0, 0, 0],
+        textMeta: [NO_INDEX, 0, NO_INDEX, SYNTH_BOLD],
+      }),
+      {
+        font_upem: () => 1000,
+        glyph_outline: (_f, gid) => (gid === 2 ? "M0,0 L100,0 L100,500 L0,500 Z" : undefined),
+        color_glyph: (_f, gid) => (gid === 1 ? layeredGlyph : undefined),
+      },
+      resources,
+      { dpr: 1, cssWidth: 200, cssHeight: 200, createPath2D: (d) => new FakePath2D(d) },
+    );
+
+    assert.equal((mainCtx as unknown as { globalCompositeOperation: string }).globalCompositeOperation, "source-over");
+    // Unbalanced POP_* did NOT pop mainCtx's save stack
+    const mainSaves = mainCtx.log.filter((e) => e.op === "save").length;
+    const mainRestores = mainCtx.log.filter((e) => e.op === "restore").length;
+    assert.equal(mainSaves, mainRestores, "unbalanced COLR pops must not underflow main ctx save/restore");
+
+    // Root offscreen layer received: 1 drawImage (SrcIn), 1 clearRect (Clear), and 0 draws for Dest!
+    const rootLayerOps = layerCanvases[0].ctx.ops;
+    const layerDraws = rootLayerOps.filter((e) => e.op === "drawImage");
+    const layerClears = rootLayerOps.filter((e) => e.op === "clearRect");
+    assert.equal(layerDraws.length, 1, "only SrcIn composites via drawImage; Dest must be discarded");
+    assert.equal(layerDraws[0].args[5], "source-in");
+    assert.equal(layerClears.length, 1, "Clear(0) layer must invoke clearRect on parent layer");
+    for (const lc of layerCanvases) {
+      assert.equal(lc.canvas.width, 0, "temporary COLR/synth offscreen canvas must be released (width=0)");
+      assert.equal(lc.canvas.height, 0, "temporary COLR/synth offscreen canvas must be released (height=0)");
+    }
+
+    // 4. Direct-path translucent SYNTH_BOLD under OP_TRANSFORM_PUSH drew opaque offscreen + blitted with globalAlpha
+    assert.equal(mainDraws.length, 2);
+    assert.ok(Math.abs(mainDraws[1].alpha - 128 / 255) < 1e-4, "direct-path translucent SYNTH_BOLD must blit with globalAlpha");
+    const synthTempCtx = layerCanvases[layerCanvases.length - 1].ctx;
+    assert.equal(synthTempCtx.ops.find((e) => e.op === "stroke")?.args[1], "rgb(200, 50, 50)", "direct translucent SYNTH_BOLD offscreen must draw opaque alpha=1");
+
+    // 3. nonColrGlyphs must stay bounded at MAX_CACHED_PATHS
+    const resBounded = new PainterResources<FakeImage>();
+    const totalNonColr = MAX_CACHED_PATHS + 64;
+    const gIds = Array.from({ length: totalNonColr }, (_, i) => i + 1);
+    const gXy = new Array(totalNonColr * 2).fill(0);
+    paintFrame(
+      new RecordingContext(),
+      buildFrame({
+        ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(0, 0, 0, 255), a0: 0, a1: totalNonColr, a2: 0, a3: 0, a4: 0, floats: [0, 16, 16] }],
+        glyphIds: gIds,
+        glyphXy: gXy,
+        textMeta: [NO_INDEX, 0],
+      }),
+      {
+        font_upem: () => 1000,
+        glyph_outline: () => undefined,
+        color_glyph: () => undefined,
+      },
+      resBounded,
+      { dpr: 1, cssWidth: 100, cssHeight: 100 },
+    );
+    assert.equal(resBounded.nonColrGlyphs.size, MAX_CACHED_PATHS);
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

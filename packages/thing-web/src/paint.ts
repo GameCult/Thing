@@ -155,20 +155,36 @@ export interface GlyphBBox {
   maxY: number;
 }
 
+export interface OffscreenCanvasContextLike<TImage = CanvasImageSource> {
+  fillStyle: string | CanvasGradientLike | CanvasPattern;
+  strokeStyle?: string | CanvasGradientLike | CanvasPattern;
+  lineJoin?: CanvasLineJoin;
+  lineWidth?: number;
+  globalAlpha?: number;
+  globalCompositeOperation?: string;
+  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  fill(path?: Path2DLike): void;
+  stroke?(path?: Path2DLike): void;
+  clearRect?(x: number, y: number, w: number, h: number): void;
+  fillRect?(x: number, y: number, w: number, h: number): void;
+  beginPath?(): void;
+  rect?(x: number, y: number, w: number, h: number): void;
+  save?(): void;
+  restore?(): void;
+  clip?(path?: Path2DLike): void;
+  transform?(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  drawImage?(image: TImage, dx: number, dy: number, dw: number, dh: number): void;
+  createLinearGradient?(x0: number, y0: number, x1: number, y1: number): CanvasGradientLike;
+  createRadialGradient?(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number): CanvasGradientLike;
+  createConicGradient?(startAngle: number, x: number, y: number): CanvasGradientLike;
+  createImageData?(width: number, height: number): ImageData;
+  putImageData?(imageData: ImageData, dx: number, dy: number): void;
+}
+
 export interface OffscreenCanvasLike {
   width: number;
   height: number;
-  getContext(contextId: "2d"): {
-    fillStyle: string | CanvasGradientLike | CanvasPattern;
-    strokeStyle?: string | CanvasGradientLike | CanvasPattern;
-    lineJoin?: CanvasLineJoin;
-    lineWidth?: number;
-    setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
-    fill(path?: Path2DLike): void;
-    stroke?(path?: Path2DLike): void;
-    createImageData?(width: number, height: number): ImageData;
-    putImageData?(imageData: ImageData, dx: number, dy: number): void;
-  } | null;
+  getContext(contextId: "2d"): OffscreenCanvasContextLike<unknown> | null;
 }
 
 export type OffscreenCanvasConstructor = new (width: number, height: number) => OffscreenCanvasLike;
@@ -296,7 +312,7 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
   readonly glyphCache = new Map<number, FontGlyphCache>();
   readonly glyphBitmapCache = new Map<string, GlyphBitmapEntry>();
   readonly bitmapEmojiCache = new Map<string, GlyphBitmapEntry | null>();
-  readonly nonColrGlyphs = new Set<string>();
+  readonly nonColrGlyphs = new Map<string, true>();
   readonly imageCache = new Map<string, ImageCacheEntry<TImage>>();
   offscreen2dSupported = true;
   private readonly decoder = new TextDecoder("utf-8");
@@ -830,7 +846,10 @@ function compositeModeCss(mode: number): string {
 }
 
 function resolveColrBrush<TImage>(
-  ctx: Canvas2DContextLike<TImage>,
+  ctx: Pick<
+    Canvas2DContextLike<TImage>,
+    "createLinearGradient" | "createRadialGradient" | "createConicGradient"
+  >,
   brushIdx: number,
   brushKinds: Uint32Array,
   brushData: Uint32Array,
@@ -899,11 +918,126 @@ function resolveColrBrush<TImage>(
   return rgbaCss(stopColors[stopOff] ?? 0);
 }
 
-function replayColrGlyph<TImage extends ImageLike>(
-  ctx: Canvas2DContextLike<TImage>,
+type ColrSurfaceCtx<TImage> = Pick<
+  Canvas2DContextLike<TImage>,
+  | "fillStyle"
+  | "globalCompositeOperation"
+  | "clearRect"
+  | "fillRect"
+  | "beginPath"
+  | "rect"
+  | "fill"
+  | "save"
+  | "restore"
+  | "clip"
+  | "transform"
+  | "setTransform"
+  | "drawImage"
+  | "createLinearGradient"
+  | "createRadialGradient"
+  | "createConicGradient"
+>;
+
+function isColrLayerCapable<TImage>(
+  offCtx: OffscreenCanvasContextLike<unknown> | null,
+): offCtx is OffscreenCanvasContextLike<unknown> & ColrSurfaceCtx<TImage> {
+  return (
+    offCtx !== null &&
+    typeof offCtx.save === "function" &&
+    typeof offCtx.restore === "function" &&
+    typeof offCtx.transform === "function" &&
+    typeof offCtx.clip === "function" &&
+    typeof offCtx.rect === "function" &&
+    typeof offCtx.beginPath === "function" &&
+    typeof offCtx.clearRect === "function" &&
+    typeof offCtx.fillRect === "function" &&
+    typeof offCtx.drawImage === "function" &&
+    typeof offCtx.createLinearGradient === "function" &&
+    typeof offCtx.createRadialGradient === "function"
+  );
+}
+
+function computeColrGlyphBBox(
+  cmdKinds: Uint32Array,
+  cmdU32: Uint32Array,
+  cmdFloats: Float32Array,
+  strBytes: Uint8Array,
+  decoder: { decodeString(bytes: Uint8Array, off: number, len: number): string },
+  upem: number,
+): GlyphBBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const expand = (x: number, y: number): void => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  let u = 0;
+  let f = 0;
+  for (let i = 0; i < cmdKinds.length; i++) {
+    switch (cmdKinds[i]) {
+      case COLR_CMD_PUSH_TRANSFORM:
+        f += 6;
+        break;
+      case COLR_CMD_PUSH_CLIP_GLYPH: {
+        const off = cmdU32[u++];
+        const len = cmdU32[u++];
+        const bb = parseSvgOutlineBBox(decoder.decodeString(strBytes, off, len));
+        if (bb) {
+          expand(bb.minX, bb.minY);
+          expand(bb.maxX, bb.maxY);
+        }
+        break;
+      }
+      case COLR_CMD_PUSH_CLIP_BOX: {
+        const x0 = cmdFloats[f++];
+        const y0 = cmdFloats[f++];
+        const x1 = cmdFloats[f++];
+        const y1 = cmdFloats[f++];
+        expand(x0, y0);
+        expand(x1, y1);
+        break;
+      }
+      case COLR_CMD_FILL:
+      case COLR_CMD_PUSH_LAYER:
+      case COLR_CMD_POP_LAYER:
+        u += 1;
+        break;
+      case COLR_CMD_FILL_GLYPH: {
+        const off = cmdU32[u++];
+        const len = cmdU32[u++];
+        const hasXform = cmdU32[u++] !== 0;
+        u += 1;
+        if (hasXform) f += 6;
+        const bb = parseSvgOutlineBBox(decoder.decodeString(strBytes, off, len));
+        if (bb) {
+          expand(bb.minX, bb.minY);
+          expand(bb.maxX, bb.maxY);
+        }
+        break;
+      }
+    }
+  }
+  if (!(minX <= maxX && minY <= maxY)) {
+    return { minX: -0.25 * upem, minY: -0.25 * upem, maxX: 1.25 * upem, maxY: 1.25 * upem };
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function replayColrStream<TImage extends ImageLike>(
+  initialCtx: ColrSurfaceCtx<TImage>,
   colr: WebColorGlyphLike,
   resources: PainterResources<TImage>,
   makePath: (svgPath: string) => Path2DLike,
+  layerCfg?: {
+    offscreenCtor: OffscreenCanvasConstructor;
+    bmpW: number;
+    bmpH: number;
+    baseTransform: [number, number, number, number, number, number];
+  },
 ): void {
   const cmdKinds = colr.cmd_kinds();
   const cmdU32 = colr.cmd_u32();
@@ -915,117 +1049,382 @@ function replayColrGlyph<TImage extends ImageLike>(
   const stopColors = colr.stop_colors();
   const strBytes = colr.strings();
 
+  interface LayerFrame {
+    canvas: OffscreenCanvasLike | null;
+    ctx: ColrSurfaceCtx<TImage>;
+    mode: number;
+    saveDepth: number;
+    xformStack: Array<[number, number, number, number, number, number]>;
+    clipStack: Array<
+      | { kind: "box"; x: number; y: number; w: number; h: number }
+      | { kind: "glyph"; svg: string }
+      | null
+    >;
+  }
+
+  const layers: LayerFrame[] = [
+    {
+      canvas: null,
+      ctx: initialCtx,
+      mode: 3,
+      saveDepth: 0,
+      xformStack: [],
+      clipStack: [],
+    },
+  ];
+  const mulXform = (
+    a: readonly [number, number, number, number, number, number],
+    b: readonly [number, number, number, number, number, number],
+  ): [number, number, number, number, number, number] => [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+
   let u32Cursor = 0;
   let fCursor = 0;
-  for (let i = 0; i < cmdKinds.length; i++) {
-    switch (cmdKinds[i]) {
-      case COLR_CMD_PUSH_TRANSFORM: {
-        ctx.save();
-        ctx.transform(
-          cmdFloats[fCursor],
-          cmdFloats[fCursor + 1],
-          cmdFloats[fCursor + 2],
-          cmdFloats[fCursor + 3],
-          cmdFloats[fCursor + 4],
-          cmdFloats[fCursor + 5],
-        );
-        fCursor += 6;
-        break;
-      }
-      case COLR_CMD_POP_TRANSFORM: {
-        ctx.restore();
-        break;
-      }
-      case COLR_CMD_PUSH_CLIP_GLYPH: {
-        const off = cmdU32[u32Cursor++];
-        const len = cmdU32[u32Cursor++];
-        const svg = resources.decodeString(strBytes, off, len);
-        ctx.save();
-        if (svg.length > 0) {
-          ctx.clip(makePath(svg));
-        } else {
-          ctx.beginPath();
-          ctx.rect(0, 0, 0, 0);
-          ctx.clip();
-        }
-        break;
-      }
-      case COLR_CMD_PUSH_CLIP_BOX: {
-        const xMin = cmdFloats[fCursor++];
-        const yMin = cmdFloats[fCursor++];
-        const xMax = cmdFloats[fCursor++];
-        const yMax = cmdFloats[fCursor++];
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(xMin, yMin, xMax - xMin, yMax - yMin);
-        ctx.clip();
-        break;
-      }
-      case COLR_CMD_POP_CLIP: {
-        ctx.restore();
-        break;
-      }
-      case COLR_CMD_FILL: {
-        const bIdx = cmdU32[u32Cursor++];
-        ctx.fillStyle = resolveColrBrush(
-          ctx,
-          bIdx,
-          brushKinds,
-          brushData,
-          brushFloats,
-          stopOffsets,
-          stopColors,
-        );
-        ctx.fillRect(-32768, -32768, 65536, 65536);
-        break;
-      }
-      case COLR_CMD_FILL_GLYPH: {
-        const off = cmdU32[u32Cursor++];
-        const len = cmdU32[u32Cursor++];
-        const hasXform = cmdU32[u32Cursor++] !== 0;
-        const bIdx = cmdU32[u32Cursor++];
-        const svg = resources.decodeString(strBytes, off, len);
-        if (hasXform) {
-          ctx.save();
-          ctx.transform(
+
+  try {
+    for (let i = 0; i < cmdKinds.length; i++) {
+      const top = layers[layers.length - 1];
+      const activeCtx = top.ctx;
+      switch (cmdKinds[i]) {
+        case COLR_CMD_PUSH_TRANSFORM: {
+          const m: [number, number, number, number, number, number] = [
             cmdFloats[fCursor],
             cmdFloats[fCursor + 1],
             cmdFloats[fCursor + 2],
             cmdFloats[fCursor + 3],
             cmdFloats[fCursor + 4],
             cmdFloats[fCursor + 5],
-          );
+          ];
           fCursor += 6;
+          activeCtx.save();
+          top.saveDepth += 1;
+          top.xformStack.push(m);
+          top.clipStack.push(null);
+          activeCtx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+          break;
         }
-        ctx.fillStyle = resolveColrBrush(
-          ctx,
-          bIdx,
-          brushKinds,
-          brushData,
-          brushFloats,
-          stopOffsets,
-          stopColors,
-        );
-        ctx.fill(makePath(svg));
-        if (hasXform) {
-          ctx.restore();
+        case COLR_CMD_POP_TRANSFORM: {
+          if (top.saveDepth > 0) {
+            activeCtx.restore();
+            top.saveDepth -= 1;
+            top.xformStack.pop();
+            top.clipStack.pop();
+          }
+          break;
         }
-        break;
-      }
-      case COLR_CMD_PUSH_LAYER: {
-        const mode = cmdU32[u32Cursor++];
-        ctx.save();
-        if ("globalCompositeOperation" in ctx) {
-          ctx.globalCompositeOperation = compositeModeCss(mode);
+        case COLR_CMD_PUSH_CLIP_GLYPH: {
+          const off = cmdU32[u32Cursor++];
+          const len = cmdU32[u32Cursor++];
+          const svg = resources.decodeString(strBytes, off, len);
+          activeCtx.save();
+          top.saveDepth += 1;
+          top.xformStack.push([1, 0, 0, 1, 0, 0]);
+          top.clipStack.push({ kind: "glyph", svg });
+          if (svg.length > 0) {
+            activeCtx.clip(makePath(svg));
+          } else {
+            activeCtx.beginPath();
+            activeCtx.rect(0, 0, 0, 0);
+            activeCtx.clip();
+          }
+          break;
         }
-        break;
-      }
-      case COLR_CMD_POP_LAYER: {
-        u32Cursor += 1;
-        ctx.restore();
-        break;
+        case COLR_CMD_PUSH_CLIP_BOX: {
+          const xMin = cmdFloats[fCursor++];
+          const yMin = cmdFloats[fCursor++];
+          const xMax = cmdFloats[fCursor++];
+          const yMax = cmdFloats[fCursor++];
+          activeCtx.save();
+          top.saveDepth += 1;
+          top.xformStack.push([1, 0, 0, 1, 0, 0]);
+          top.clipStack.push({ kind: "box", x: xMin, y: yMin, w: xMax - xMin, h: yMax - yMin });
+          activeCtx.beginPath();
+          activeCtx.rect(xMin, yMin, xMax - xMin, yMax - yMin);
+          activeCtx.clip();
+          break;
+        }
+        case COLR_CMD_POP_CLIP: {
+          if (top.saveDepth > 0) {
+            activeCtx.restore();
+            top.saveDepth -= 1;
+            top.xformStack.pop();
+            top.clipStack.pop();
+          }
+          break;
+        }
+        case COLR_CMD_FILL: {
+          const bIdx = cmdU32[u32Cursor++];
+          activeCtx.fillStyle = resolveColrBrush(
+            activeCtx,
+            bIdx,
+            brushKinds,
+            brushData,
+            brushFloats,
+            stopOffsets,
+            stopColors,
+          );
+          activeCtx.fillRect(-32768, -32768, 65536, 65536);
+          break;
+        }
+        case COLR_CMD_FILL_GLYPH: {
+          const off = cmdU32[u32Cursor++];
+          const len = cmdU32[u32Cursor++];
+          const hasXform = cmdU32[u32Cursor++] !== 0;
+          const bIdx = cmdU32[u32Cursor++];
+          const svg = resources.decodeString(strBytes, off, len);
+          if (hasXform) {
+            const m: [number, number, number, number, number, number] = [
+              cmdFloats[fCursor],
+              cmdFloats[fCursor + 1],
+              cmdFloats[fCursor + 2],
+              cmdFloats[fCursor + 3],
+              cmdFloats[fCursor + 4],
+              cmdFloats[fCursor + 5],
+            ];
+            fCursor += 6;
+            activeCtx.save();
+            activeCtx.clip(makePath(svg));
+            activeCtx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+            activeCtx.fillStyle = resolveColrBrush(
+              activeCtx,
+              bIdx,
+              brushKinds,
+              brushData,
+              brushFloats,
+              stopOffsets,
+              stopColors,
+            );
+            activeCtx.fillRect(-32768, -32768, 65536, 65536);
+            activeCtx.restore();
+          } else {
+            activeCtx.fillStyle = resolveColrBrush(
+              activeCtx,
+              bIdx,
+              brushKinds,
+              brushData,
+              brushFloats,
+              stopOffsets,
+              stopColors,
+            );
+            activeCtx.fill(makePath(svg));
+          }
+          break;
+        }
+        case COLR_CMD_PUSH_LAYER: {
+          const mode = cmdU32[u32Cursor++];
+          if (layerCfg) {
+            const off = new layerCfg.offscreenCtor(layerCfg.bmpW, layerCfg.bmpH);
+            const rawCtx = off.getContext("2d");
+            if (isColrLayerCapable<TImage>(rawCtx)) {
+              let accXform = layerCfg.baseTransform;
+              rawCtx.setTransform(
+                accXform[0],
+                accXform[1],
+                accXform[2],
+                accXform[3],
+                accXform[4],
+                accXform[5],
+              );
+              // Replay cumulative transforms & clips from all parent layers onto the new offscreen layer.
+              for (const lf of layers) {
+                for (let k = 0; k < lf.xformStack.length; k++) {
+                  const xm = lf.xformStack[k];
+                  const cl = lf.clipStack[k];
+                  accXform = mulXform(accXform, xm);
+                  rawCtx.transform(xm[0], xm[1], xm[2], xm[3], xm[4], xm[5]);
+                  if (cl) {
+                    if (cl.kind === "glyph") {
+                      if (cl.svg.length > 0) {
+                        rawCtx.clip(makePath(cl.svg));
+                      } else {
+                        rawCtx.beginPath();
+                        rawCtx.rect(0, 0, 0, 0);
+                        rawCtx.clip();
+                      }
+                    } else {
+                      rawCtx.beginPath();
+                      rawCtx.rect(cl.x, cl.y, cl.w, cl.h);
+                      rawCtx.clip();
+                    }
+                  }
+                }
+              }
+              layers.push({
+                canvas: off,
+                ctx: rawCtx,
+                mode,
+                saveDepth: 0,
+                xformStack: [],
+                clipStack: [],
+              });
+              break;
+            }
+            off.width = 0;
+            off.height = 0;
+          }
+          // Fallback when OffscreenCanvas is unavailable: isolate save depth without mutating main globalCompositeOperation.
+          activeCtx.save();
+          layers.push({
+            canvas: null,
+            ctx: activeCtx,
+            mode: 3,
+            saveDepth: 1,
+            xformStack: [],
+            clipStack: [],
+          });
+          break;
+        }
+        case COLR_CMD_POP_LAYER: {
+          u32Cursor += 1;
+          if (layers.length <= 1) {
+            break;
+          }
+          const popped = layers.pop()!;
+          while (popped.saveDepth > 0) {
+            popped.ctx.restore();
+            popped.saveDepth -= 1;
+          }
+          if (popped.canvas && layerCfg) {
+            const parent = layers[layers.length - 1];
+            const pCtx = parent.ctx;
+            if (popped.mode === 0) {
+              // Porter-Duff Clear: destination cleared inside layer bounds.
+              pCtx.save();
+              pCtx.setTransform(1, 0, 0, 1, 0, 0);
+              pCtx.clearRect(0, 0, layerCfg.bmpW, layerCfg.bmpH);
+              pCtx.restore();
+            } else if (popped.mode !== 2) {
+              // Mode 2 (Dest) discards source and leaves destination untouched.
+              pCtx.save();
+              pCtx.setTransform(1, 0, 0, 1, 0, 0);
+              pCtx.globalCompositeOperation = compositeModeCss(popped.mode);
+              pCtx.drawImage(popped.canvas as unknown as TImage, 0, 0, layerCfg.bmpW, layerCfg.bmpH);
+              pCtx.restore();
+            }
+            popped.canvas.width = 0;
+            popped.canvas.height = 0;
+          }
+          break;
+        }
       }
     }
+  } finally {
+    while (layers.length > 1) {
+      const leaked = layers.pop()!;
+      while (leaked.saveDepth > 0) {
+        leaked.ctx.restore();
+        leaked.saveDepth -= 1;
+      }
+      if (leaked.canvas) {
+        leaked.canvas.width = 0;
+        leaked.canvas.height = 0;
+      }
+    }
+    const root = layers[0];
+    while (root.saveDepth > 0) {
+      root.ctx.restore();
+      root.saveDepth -= 1;
+    }
+  }
+}
+
+function replayColrGlyph<TImage extends ImageLike>(
+  ctx: Canvas2DContextLike<TImage>,
+  colr: WebColorGlyphLike,
+  resources: PainterResources<TImage>,
+  makePath: (svgPath: string) => Path2DLike,
+  ox: number,
+  oy: number,
+  gx: number,
+  gy: number,
+  colrScale: number,
+  shearC: number,
+  dpr: number,
+  offscreenCtor: OffscreenCanvasConstructor | null,
+): void {
+  const cmdKinds = colr.cmd_kinds();
+  let hasLayers = false;
+  for (let i = 0; i < cmdKinds.length; i++) {
+    if (cmdKinds[i] === COLR_CMD_PUSH_LAYER) {
+      hasLayers = true;
+      break;
+    }
+  }
+
+  if (hasLayers && offscreenCtor && typeof ctx.drawImage === "function") {
+    const bbox = computeColrGlyphBBox(
+      cmdKinds,
+      colr.cmd_u32(),
+      colr.cmd_floats(),
+      colr.strings(),
+      resources,
+      colr.upem(),
+    );
+    const effMinX = bbox.minX + shearC * Math.min(bbox.minY, bbox.maxY);
+    const effMaxX = bbox.maxX + shearC * Math.max(bbox.minY, bbox.maxY);
+    const devLeft = Math.floor(effMinX * colrScale * dpr) - 2;
+    const devTop = Math.floor(-bbox.maxY * colrScale * dpr) - 2;
+    const devRight = Math.ceil(effMaxX * colrScale * dpr) + 2;
+    const devBottom = Math.ceil(-bbox.minY * colrScale * dpr) + 2;
+    const bmpW = devRight - devLeft;
+    const bmpH = devBottom - devTop;
+    if (bmpW > 0 && bmpH > 0 && bmpW <= 2048 && bmpH <= 2048) {
+      const rootCanvas = new offscreenCtor(bmpW, bmpH);
+      const rawRootCtx = rootCanvas.getContext("2d");
+      if (isColrLayerCapable<TImage>(rawRootCtx)) {
+        const baseTransform: [number, number, number, number, number, number] = [
+          colrScale * dpr,
+          0,
+          shearC * colrScale * dpr,
+          -colrScale * dpr,
+          -devLeft,
+          -devTop,
+        ];
+        try {
+          rawRootCtx.setTransform(
+            baseTransform[0],
+            baseTransform[1],
+            baseTransform[2],
+            baseTransform[3],
+            baseTransform[4],
+            baseTransform[5],
+          );
+          replayColrStream(rawRootCtx, colr, resources, makePath, {
+            offscreenCtor,
+            bmpW,
+            bmpH,
+            baseTransform,
+          });
+          ctx.drawImage(
+            rootCanvas as unknown as TImage,
+            ox + gx + devLeft / dpr,
+            oy + gy + devTop / dpr,
+            bmpW / dpr,
+            bmpH / dpr,
+          );
+        } finally {
+          rootCanvas.width = 0;
+          rootCanvas.height = 0;
+        }
+        return;
+      }
+      rootCanvas.width = 0;
+      rootCanvas.height = 0;
+    }
+  }
+
+  ctx.save();
+  try {
+    ctx.transform(colrScale, 0, shearC * colrScale, -colrScale, ox + gx, oy + gy);
+    replayColrStream(ctx, colr, resources, makePath);
+  } finally {
+    ctx.restore();
   }
 }
 
@@ -1339,7 +1738,7 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
 
           // 1. COLR / CPAL vector color glyph priority
           const colrCacheKey = `${fontId}:${varKey}:${glyphId}`;
-          if (glyphs.color_glyph && !resources.nonColrGlyphs.has(colrCacheKey)) {
+          if (glyphs.color_glyph && cacheGet(resources.nonColrGlyphs, colrCacheKey) === undefined) {
             const colr = glyphs.color_glyph(
               fontId,
               glyphId,
@@ -1354,17 +1753,27 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                 if (colrUpem > 0) {
                   ensureShadow(shadowIdx !== NO_INDEX);
                   const colrScale = fontSize / colrUpem;
-                  ctx.save();
-                  ctx.transform(colrScale, 0, shearC * colrScale, -colrScale, ox + gx, oy + gy);
-                  replayColrGlyph(ctx, colr, resources, makePath);
-                  ctx.restore();
+                  replayColrGlyph(
+                    ctx,
+                    colr,
+                    resources,
+                    makePath,
+                    ox,
+                    oy,
+                    gx,
+                    gy,
+                    colrScale,
+                    shearC,
+                    dpr,
+                    offscreenCtor,
+                  );
                   continue;
                 }
               } finally {
                 colr.free?.();
               }
             } else {
-              resources.nonColrGlyphs.add(colrCacheKey);
+              cacheSet(resources.nonColrGlyphs, colrCacheKey, true, MAX_CACHED_PATHS);
             }
           }
 
@@ -1545,6 +1954,64 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                   );
                 }
                 continue;
+              }
+            }
+            if (
+              synthBold &&
+              colorAlpha < 1 &&
+              resources.offscreen2dSupported &&
+              typeof offscreenCtor === "function" &&
+              typeof ctx.drawImage === "function" &&
+              bbox !== null &&
+              bbox !== undefined
+            ) {
+              const boldPadDev = Math.ceil(0.05 * fontSize * dpr);
+              const effMinX = bbox.minX + (synthItalic ? shearC * Math.min(bbox.minY, bbox.maxY) : 0);
+              const effMaxX = bbox.maxX + (synthItalic ? shearC * Math.max(bbox.minY, bbox.maxY) : 0);
+              const devLeft = Math.floor(effMinX * scale * dpr) - 1 - boldPadDev;
+              const devTop = Math.floor(-bbox.maxY * scale * dpr) - 1 - boldPadDev;
+              const devRight = Math.ceil(effMaxX * scale * dpr) + 1 + boldPadDev;
+              const devBottom = Math.ceil(-bbox.minY * scale * dpr) + 1 + boldPadDev;
+              const bmpW = devRight - devLeft;
+              const bmpH = devBottom - devTop;
+              if (bmpW > 0 && bmpH > 0 && bmpW <= 2048 && bmpH <= 2048) {
+                const off = new offscreenCtor(bmpW, bmpH);
+                try {
+                  const offCtx = off.getContext("2d");
+                  if (offCtx) {
+                    offCtx.setTransform(
+                      scale * dpr,
+                      0,
+                      shearC * scale * dpr,
+                      -scale * dpr,
+                      -devLeft,
+                      -devTop,
+                    );
+                    offCtx.fillStyle = opaqueColorCss;
+                    if (typeof offCtx.stroke === "function") {
+                      offCtx.strokeStyle = opaqueColorCss;
+                      offCtx.lineJoin = "round";
+                      offCtx.lineWidth = fontEntry.upem * 0.035;
+                      offCtx.stroke(path);
+                    }
+                    offCtx.fill(path);
+                    ctx.save();
+                    ctx.transform(1, 0, 0, 1, ox + gx, oy + gy);
+                    ctx.globalAlpha *= colorAlpha;
+                    ctx.drawImage(
+                      off as unknown as TImage,
+                      devLeft / dpr,
+                      devTop / dpr,
+                      bmpW / dpr,
+                      bmpH / dpr,
+                    );
+                    ctx.restore();
+                    continue;
+                  }
+                } finally {
+                  off.width = 0;
+                  off.height = 0;
+                }
               }
             }
             ctx.save();

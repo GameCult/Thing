@@ -2095,6 +2095,7 @@ pub unsafe extern "C" fn thing_host_register_font_variant(
             // SAFETY: Non-null `out_face_id` checked above.
             unsafe { *out_face_id = face_id.0 };
         }
+        host.core.invalidate_layout();
         Ok(())
     })
 }

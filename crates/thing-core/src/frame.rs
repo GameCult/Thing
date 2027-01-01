@@ -210,6 +210,12 @@ impl Core {
         self.tooltip_cache = None;
     }
 
+    /// Mark layout dirty so the next frame re-measures and re-shapes text (e.g. after registering
+    /// a static font variant face).
+    pub fn invalidate_layout(&mut self) {
+        self.layout_dirty = true;
+    }
+
     /// Name the one surface displayed. It takes effect at the next frame.
     pub fn show(&mut self, provider: String, key: String) {
         self.wanted = Some(Address { provider, schema: SurfaceDocument::SCHEMA_NAME.into(), key });

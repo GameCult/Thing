@@ -4516,8 +4516,7 @@ fn ffi_register_font_variant_and_static_synthesis_parity() {
             thing_host_register_font_variant(host, base_fid, 1, 0, bold_font.as_ptr(), bold_font.len() as u32, 0, ptr::null_mut()),
             THING_OK
         );
-        // Re-set theme to trigger re-layout with registered variant
-        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &theme_style, 1, 6.0), THING_OK);
+        // register_font_variant must invalidate layout automatically without re-calling set_theme!
         assert_eq!(thing_host_step(host, 116, 300.0, 120.0, 1.0, &mut fv), THING_OK);
         assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu, ptr::null_mut()), THING_OK);
         let insts2 = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
