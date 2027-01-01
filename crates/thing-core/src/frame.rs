@@ -210,10 +210,42 @@ impl Core {
         self.tooltip_cache = None;
     }
 
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
     /// Mark layout dirty so the next frame re-measures and re-shapes text (e.g. after registering
     /// a static font variant face).
     pub fn invalidate_layout(&mut self) {
         self.layout_dirty = true;
+    }
+
+    /// Reset all surface, binding, command, draft, focus, and host-transform state for a fresh
+    /// store/reconnect while preserving `measure` (registered fonts/variants/fallback) and `theme`.
+    pub fn reset(&mut self) {
+        self.resolver.clear();
+        self.binder.clear();
+        self.ledger = Ledger::new();
+        self.scroll = ScrollOffsets::default();
+        self.commands.clear();
+        self.drafts.clear();
+        self.input = Input::new();
+        self.notes.clear();
+        self.held.clear();
+        self.wanted = None;
+        self.shown = None;
+        self.last = None;
+        self.last_viewport = None;
+        self.last_scale = 1.0;
+        self.last_session = None;
+        self.layout_dirty = true;
+        self.reconcile_dirty = true;
+        self.bound_generation = self.bound_generation.wrapping_add(1);
+        self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
+        self.tooltip_cache = None;
+        self.host_transforms_surface = None;
+        self.host_transforms.clear();
+        self.last_drawn = false;
     }
 
     /// Name the one surface displayed. It takes effect at the next frame.
@@ -482,6 +514,163 @@ impl Core {
         let hover_probe = pointer_at.is_some() && pointer_at != self.input.pointer_at();
         let point = pointer_at.or_else(|| self.input.pointer_at());
         self.input.hints(rendered, laid, tree, &self.theme, k, point, shown.key.as_str(), &self.commands, hover_probe)
+    }
+
+    /// Predict `HostHints::wants_keyboard` across queued `pending` input events that have not yet
+    /// been drained by `frame()`, matching `keys::key` and `Input::down` precedence.
+    pub fn pending_wants_keyboard(&self, pending: &[InputEvent], current: bool) -> bool {
+        if pending.is_empty() || !self.last_drawn {
+            return current;
+        }
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
+            return current;
+        };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
+            return current;
+        };
+        let index = tree.index();
+        let floor = hit::modal_floor(laid, &index, &rendered.hidden_by_host);
+        let session_visible = hit::session_visible(self.input.session(), rendered);
+        if floor > 0 || session_visible || self.commands.confirming().is_some() {
+            return current;
+        }
+        let surface = shown.key.as_str();
+        let k = device_scale(self.last_scale);
+        let ignored = tree.session_ids();
+        let mut focused_node: Option<String> = self.input.focus_view().map(|fv| fv.node.to_string());
+        let mut focus_visible: bool = self.input.focus_view().is_some_and(|fv| fv.visible);
+        let is_text_input = |id: &str| {
+            matches!(
+                index.get(&id.to_string()).copied(),
+                Some(thing_contract::Node::TextInput(_))
+            )
+        };
+        let mut in_compose = focused_node
+            .as_deref()
+            .is_some_and(|id| is_text_input(id) && self.drafts.edit(surface, id).is_some_and(|e| e.compose.is_some()));
+        let mut escape_press = self.input.has_escape_cancellable_press();
+        let mut active_button = self.input.active_button();
+
+        for event in pending {
+            match event {
+                InputEvent::PointerDown { at, button, .. } => {
+                    if active_button.is_some_and(|active| active != *button) {
+                        continue;
+                    }
+                    active_button = Some(*button);
+                    escape_press = false;
+                    if *button == PointerButton::Primary
+                        && hit::scrollbar_hit_at(
+                            rendered,
+                            laid,
+                            tree,
+                            &self.theme,
+                            &self.scroll,
+                            self.theme.scrollbar,
+                            k,
+                            *at,
+                            self.input.session(),
+                        )
+                        .is_some()
+                    {
+                        escape_press = true;
+                        continue;
+                    }
+                    match hit::resolve_down_hit(
+                        rendered,
+                        laid,
+                        tree,
+                        &self.theme,
+                        &index,
+                        Some(&ignored),
+                        *at,
+                        *button,
+                        k,
+                        None,
+                    ) {
+                        Some(hit::DownHit::Control(h)) if h.control == hit::Control::Scrim => {}
+                        Some(hit::DownHit::Control(h)) => {
+                            if focused_node.as_deref() != Some(h.node.as_str()) {
+                                in_compose = false;
+                            }
+                            focused_node = Some(h.node);
+                            focus_visible = false;
+                            if h.control == hit::Control::Slider {
+                                escape_press = true;
+                            }
+                        }
+                        Some(hit::DownHit::Drag { node, button_target }) => {
+                            let next_focus = button_target.map(|_| node);
+                            if focused_node != next_focus {
+                                in_compose = false;
+                            }
+                            focused_node = next_focus;
+                            focus_visible = false;
+                            escape_press = true;
+                        }
+                        Some(hit::DownHit::Pointer { .. }) => {
+                            focused_node = None;
+                            focus_visible = false;
+                            in_compose = false;
+                        }
+                        None => {
+                            if *button == PointerButton::Primary {
+                                focused_node = None;
+                                focus_visible = false;
+                                in_compose = false;
+                            }
+                        }
+                    }
+                }
+                InputEvent::PointerUp { button, .. } => {
+                    if active_button == Some(*button) {
+                        active_button = None;
+                        escape_press = false;
+                    }
+                }
+                InputEvent::PointerCancel => {
+                    active_button = None;
+                    escape_press = false;
+                }
+                InputEvent::Focus(false) => {
+                    active_button = None;
+                    escape_press = false;
+                    in_compose = false;
+                }
+                InputEvent::Compose { text, .. } => {
+                    if focused_node.as_deref().is_some_and(is_text_input) {
+                        in_compose = !text.is_empty();
+                    }
+                }
+                InputEvent::Key {
+                    key: crate::input::Key::Escape,
+                    modifiers,
+                    repeat,
+                } => {
+                    if in_compose {
+                        continue;
+                    }
+                    if !(modifiers.ctrl || modifiers.alt || modifiers.meta) {
+                        if escape_press {
+                            if !repeat {
+                                escape_press = false;
+                            }
+                            continue;
+                        }
+                        if !repeat && focused_node.as_deref().is_some_and(is_text_input) {
+                            focused_node = None;
+                            focus_visible = false;
+                            in_compose = false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        focused_node.as_deref().is_some_and(|id| {
+            !rendered.hidden_by_host.contains(id) && (focus_visible || is_text_input(id))
+        })
     }
 
     /// Whether a wheel event at logical `(x, y)` with delta `(dx, dy)` would be consumed by Thing
@@ -2393,5 +2582,152 @@ mod tests {
         assert_eq!(cancel_out.outbound[0].command.as_str(), "drag_cancel");
         let payload = decode_drag_event(&cancel_out.outbound[0].payload).unwrap();
         assert_eq!(payload.phase, DragPhase::Cancel);
+    }
+
+    #[test]
+    fn pending_wants_keyboard_matches_keys_and_pointer_down_precedence() {
+        let mut root_s = style();
+        root_s.size = size2(px(300.0), px(200.0));
+        root_s.padding = edges(px(0.0));
+        root_s.gap = size2(px(0.0), px(0.0));
+        root_s.justify_content = ContentAlign::Start;
+
+        let ti = Node::TextInput(TextInputNode {
+            common: common("ti"),
+            input_kind: InputKind::Text,
+            placeholder: lit_text("search"),
+            initial: lit_text(""),
+            multiline: false,
+            submit: command("sub"),
+            on_change: None,
+        });
+        let btn = Node::Button(ButtonNode {
+            common: common("btn"),
+            content: vec![boxed("btn-body", vec![])],
+            on_activate: command("go"),
+            enabled: lit_bool(true),
+            active: None,
+            tooltip_node: None,
+            arg: None,
+        });
+        let doc_a = doc(
+            "pending-kb",
+            1,
+            Node::Box(BoxNode {
+                common: common("root"),
+                style: root_s,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![ti, btn],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            vec![
+                CommandDecl { id: "sub".into(), payload_schema: "".into(), captures: vec![], confirm: None },
+                CommandDecl { id: "go".into(), payload_schema: "".into(), captures: vec![], confirm: None },
+            ],
+        );
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (300.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(1, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let ti_rect = core.last.as_ref().unwrap().2.placed.iter().find(|p| p.id == "ti").unwrap().rect;
+        let ti_pt = (ti_rect.x + 8.0, ti_rect.y + 8.0);
+        let empty_pt = (280.0, 180.0);
+
+        let esc_ev = InputEvent::Key {
+            key: crate::input::Key::Escape,
+            modifiers: Default::default(),
+            repeat: false,
+        };
+
+        // (a) Active IME compose + Escape -> wants_keyboard stays true (step 1 swallows Escape).
+        let _ = core.frame(
+            frame_in(
+                2,
+                vec![
+                    InputEvent::PointerDown { at: ti_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                    InputEvent::PointerUp { at: ti_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                    InputEvent::Compose { text: "か".into(), cursor: None },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        let cur_compose = core.host_hints(None).wants_keyboard;
+        assert!(cur_compose);
+        assert!(
+            core.pending_wants_keyboard(std::slice::from_ref(&esc_ev), cur_compose),
+            "active IME compose must swallow Escape and keep wants_keyboard == true"
+        );
+
+        // Also when Compose starts inside the same pending batch before Escape!
+        let _ = core.frame(
+            frame_in(3, vec![InputEvent::Compose { text: "".into(), cursor: None }]),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert!(core.pending_wants_keyboard(
+            &[InputEvent::Compose { text: "あ".into(), cursor: None }, esc_ev.clone()],
+            true,
+        ));
+
+        // (b) Keyboard-focused Button (via Tab) + Escape -> wants_keyboard stays true (Escape only blurs TextInput).
+        let _ = core.frame(
+            frame_in(
+                4,
+                vec![InputEvent::Key {
+                    key: crate::input::Key::Tab,
+                    modifiers: Default::default(),
+                    repeat: false,
+                }],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(core.input.focus_view().map(|fv| fv.node.as_str()), Some("btn"));
+        let cur_btn = core.host_hints(None).wants_keyboard;
+        assert!(cur_btn);
+        assert!(
+            core.pending_wants_keyboard(std::slice::from_ref(&esc_ev), cur_btn),
+            "Escape on a keyboard-focused Button must NOT drop wants_keyboard"
+        );
+
+        // (c) Focused TextInput + Escape -> wants_keyboard drops to false.
+        let _ = core.frame(
+            frame_in(
+                5,
+                vec![
+                    InputEvent::PointerDown { at: ti_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                    InputEvent::PointerUp { at: ti_pt, button: PointerButton::Primary, modifiers: Default::default() },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert!(core.host_hints(None).wants_keyboard);
+        assert!(
+            !core.pending_wants_keyboard(std::slice::from_ref(&esc_ev), true),
+            "Escape on focused TextInput must predict wants_keyboard == false"
+        );
+
+        // (d) Focused TextInput + Primary click on empty space -> wants_keyboard drops to false.
+        assert!(
+            !core.pending_wants_keyboard(
+                &[InputEvent::PointerDown {
+                    at: empty_pt,
+                    button: PointerButton::Primary,
+                    modifiers: Default::default(),
+                }],
+                true,
+            ),
+            "Primary click on empty space must predict wants_keyboard == false"
+        );
     }
 }

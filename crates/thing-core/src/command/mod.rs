@@ -439,6 +439,17 @@ impl Commands {
         self.stream_timeout_ms = ms;
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.live.clear();
+        self.marks.clear();
+        self.confirming = None;
+        self.outbound.clear();
+        self.pending_streams.clear();
+        self.ready_streams.clear();
+        self.queued_cancels.clear();
+        self.queued_drag_cancels.clear();
+    }
+
     pub(super) fn timeout_for(&self, lane: Lane) -> u32 {
         match lane {
             Lane::PointerMove | Lane::Wheel | Lane::LiveValue => self.stream_timeout_ms,

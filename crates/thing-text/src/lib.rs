@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use icu_properties::props::Script;
 use icu_properties::script::{ScriptWithExtensions, ScriptWithExtensionsBorrowed};
@@ -330,6 +331,167 @@ struct ResolvedStyle {
     italic: bool,
 }
 
+pub const MAX_SHAPED_CACHE_ENTRIES: usize = 2048;
+const MAX_SHAPED_CACHE_BYTES: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CacheRoom {
+    MinContent,
+    MaxContent,
+    Definite(u32),
+}
+
+impl CacheRoom {
+    fn from_avail(avail: Avail) -> Self {
+        match avail {
+            Avail::MinContent => Self::MinContent,
+            Avail::MaxContent => Self::MaxContent,
+            Avail::Definite(w) => {
+                let norm = if w.is_nan() {
+                    f32::NAN
+                } else if w == 0.0 {
+                    0.0
+                } else {
+                    w
+                };
+                Self::Definite(norm.to_bits())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheSpan {
+    style_token: String,
+    text: String,
+    bold: Option<bool>,
+    italic: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CacheSpans {
+    Single { style_token: String, text: String },
+    Multi(Vec<CacheSpan>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ShapedCacheKey {
+    collect: Option<bool>,
+    single_style: bool,
+    wrap: bool,
+    max_lines: Option<u32>,
+    ellipsis: bool,
+    room: CacheRoom,
+    node_axes: Option<QuantizedAxes>,
+    node_features: Vec<(FontTag, u32, u32, u32)>,
+    spans: CacheSpans,
+    cache_epoch: u64,
+}
+
+type ShapedCacheValue = Arc<((f32, f32), Vec<TextLine>)>;
+
+struct LruSlot {
+    key: ShapedCacheKey,
+    val: ShapedCacheValue,
+    prev: usize,
+    next: usize,
+}
+
+struct ShapedLruCache {
+    map: HashMap<ShapedCacheKey, usize>,
+    slots: Vec<LruSlot>,
+    head: usize,
+    tail: usize,
+}
+
+impl Default for ShapedLruCache {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            slots: Vec::new(),
+            head: usize::MAX,
+            tail: usize::MAX,
+        }
+    }
+}
+
+impl ShapedLruCache {
+    fn clear(&mut self) {
+        self.map.clear();
+        self.slots.clear();
+        self.head = usize::MAX;
+        self.tail = usize::MAX;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn move_to_front(&mut self, idx: usize) {
+        if self.head == idx {
+            return;
+        }
+        let prev = self.slots[idx].prev;
+        let next = self.slots[idx].next;
+        if prev != usize::MAX {
+            self.slots[prev].next = next;
+        }
+        if next != usize::MAX {
+            self.slots[next].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.slots[idx].prev = usize::MAX;
+        self.slots[idx].next = self.head;
+        if self.head != usize::MAX {
+            self.slots[self.head].prev = idx;
+        }
+        self.head = idx;
+        if self.tail == usize::MAX {
+            self.tail = idx;
+        }
+    }
+
+    fn get(&mut self, key: &ShapedCacheKey) -> Option<&ShapedCacheValue> {
+        let &idx = self.map.get(key)?;
+        self.move_to_front(idx);
+        Some(&self.slots[idx].val)
+    }
+
+    fn insert(&mut self, key: ShapedCacheKey, val: ShapedCacheValue) {
+        if let Some(&idx) = self.map.get(&key) {
+            self.slots[idx].val = val;
+            self.move_to_front(idx);
+            return;
+        }
+        if self.slots.len() >= MAX_SHAPED_CACHE_ENTRIES {
+            let evict = self.tail;
+            self.map.remove(&self.slots[evict].key);
+            self.move_to_front(evict);
+            self.slots[evict].key = key.clone();
+            self.slots[evict].val = val;
+            self.map.insert(key, evict);
+            return;
+        }
+        let idx = self.slots.len();
+        self.slots.push(LruSlot {
+            key: key.clone(),
+            val,
+            prev: usize::MAX,
+            next: self.head,
+        });
+        if self.head != usize::MAX {
+            self.slots[self.head].prev = idx;
+        }
+        self.head = idx;
+        if self.tail == usize::MAX {
+            self.tail = idx;
+        }
+        self.map.insert(key, idx);
+    }
+}
+
 pub struct TextEngine<B: FontBackend> {
     backend: B,
     fonts: Vec<RegisteredFont>,
@@ -338,6 +500,8 @@ pub struct TextEngine<B: FontBackend> {
     theme_errors: Vec<(String, FontError)>,
     fallback: FontFallbackChain,
     shape_scratch: Vec<ShapedGlyph>,
+    shaped_cache: ShapedLruCache,
+    cache_epoch: u64,
 }
 
 impl<B: FontBackend + Default> Default for TextEngine<B> {
@@ -356,9 +520,16 @@ impl<B: FontBackend> TextEngine<B> {
             theme_errors: Vec::new(),
             fallback: FontFallbackChain::new(),
             shape_scratch: Vec::new(),
+            shaped_cache: ShapedLruCache::default(),
+            cache_epoch: 0,
         };
         engine.set_theme(&Theme::std());
         engine
+    }
+
+    fn invalidate_shaping_cache(&mut self) {
+        self.shaped_cache.clear();
+        self.cache_epoch = self.cache_epoch.wrapping_add(1);
     }
 
     pub fn register_face_variant(
@@ -371,6 +542,7 @@ impl<B: FontBackend> TextEngine<B> {
         let _ = self.backend.face_upem(base)?;
         let _ = self.backend.face_upem(variant)?;
         self.variants.insert((base, bold, italic), variant);
+        self.invalidate_shaping_cache();
         Ok(())
     }
 
@@ -452,6 +624,7 @@ impl<B: FontBackend> TextEngine<B> {
             q_axes: q_axes.clone(),
             axes: q_axes.to_font_axes(),
         });
+        self.invalidate_shaping_cache();
         Ok(id)
     }
 
@@ -475,6 +648,7 @@ impl<B: FontBackend> TextEngine<B> {
             q_axes,
             axes: Vec::new(),
         });
+        self.invalidate_shaping_cache();
         id
     }
 
@@ -494,6 +668,7 @@ impl<B: FontBackend> TextEngine<B> {
 
     pub fn set_fallback_chain(&mut self, chain: FontFallbackChain) {
         self.fallback = chain;
+        self.invalidate_shaping_cache();
     }
 
     pub fn set_font_fallback(
@@ -516,6 +691,7 @@ impl<B: FontBackend> TextEngine<B> {
             }
         }
         self.fallback = chain;
+        self.invalidate_shaping_cache();
         Ok(())
     }
 
@@ -1509,6 +1685,83 @@ impl<B: FontBackend> TextEngine<B> {
         room: Avail,
         collect: Option<bool>,
     ) -> ((f32, f32), Vec<TextLine>) {
+        let total_bytes: usize = input_spans.iter().map(|s| s.text.len()).sum();
+        let cache_key = (total_bytes <= MAX_SHAPED_CACHE_BYTES).then(|| {
+            let spans = if single_style
+                && input_spans.len() == 1
+                && input_spans[0].bold.is_none()
+                && input_spans[0].italic.is_none()
+            {
+                CacheSpans::Single {
+                    style_token: input_spans[0].style_token.to_owned(),
+                    text: input_spans[0].text.to_owned(),
+                }
+            } else {
+                CacheSpans::Multi(
+                    input_spans
+                        .iter()
+                        .map(|s| CacheSpan {
+                            style_token: s.style_token.to_owned(),
+                            text: s.text.to_owned(),
+                            bold: s.bold,
+                            italic: s.italic,
+                        })
+                        .collect(),
+                )
+            };
+            ShapedCacheKey {
+                collect,
+                single_style,
+                wrap,
+                max_lines,
+                ellipsis,
+                room: CacheRoom::from_avail(room),
+                node_axes: QuantizedAxes::from_axes(node_axes).ok(),
+                node_features: node_features
+                    .iter()
+                    .map(|f| (f.tag, f.value, f.start, f.end))
+                    .collect(),
+                spans,
+                cache_epoch: self.cache_epoch,
+            }
+        });
+        if let Some(key) = cache_key.as_ref()
+            && let Some(hit) = self.shaped_cache.get(key)
+        {
+            return (hit.0, hit.1.clone());
+        }
+
+        let result = self.measure_spans_uncached(
+            input_spans,
+            single_style,
+            wrap,
+            max_lines,
+            ellipsis,
+            node_axes,
+            node_features,
+            room,
+            collect,
+        );
+        if let Some(mut key) = cache_key {
+            key.cache_epoch = self.cache_epoch;
+            self.shaped_cache.insert(key, Arc::new(result.clone()));
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn measure_spans_uncached(
+        &mut self,
+        input_spans: &[TextSpanInput<'_>],
+        single_style: bool,
+        wrap: bool,
+        max_lines: Option<u32>,
+        ellipsis: bool,
+        node_axes: &[FontAxis],
+        node_features: &[FontFeature],
+        room: Avail,
+        collect: Option<bool>,
+    ) -> ((f32, f32), Vec<TextLine>) {
         struct SpanPrep<'a> {
             text: &'a str,
             font_id: FontId,
@@ -1737,6 +1990,7 @@ impl<B: FontBackend> Measure for TextEngine<B> {
     fn set_theme(&mut self, theme: &Theme) {
         self.styles.clear();
         self.theme_errors.clear();
+        self.invalidate_shaping_cache();
         for (token, style) in &theme.text {
             let font = style.font.unwrap_or(FontId(0));
             let size = if style.size.is_finite() && style.size > 0.0 {
@@ -2728,6 +2982,7 @@ mod tests {
     #[derive(Default)]
     struct MockBackend {
         faces: Vec<MockFace>,
+        shape_calls: usize,
     }
 
     impl MockBackend {
@@ -2808,6 +3063,7 @@ mod tests {
             features: &[FontFeature],
             out: &mut Vec<ShapedGlyph>,
         ) -> Result<(), FontError> {
+            self.shape_calls += 1;
             out.clear();
             let f = self
                 .faces
@@ -3738,5 +3994,268 @@ mod tests {
             vec![10, 10, 10, 99],
             "expected 'AAA…' to survive alongside ellipsis, got {glyph_ids:?}"
         );
+    }
+
+    #[test]
+    fn shaped_cache_hits_on_identical_measure_and_text_calls() {
+        let mut backend = MockBackend::default();
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('a', 1, 500), ('b', 2, 500), (' ', 3, 300)],
+        );
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        engine.set_theme(&theme);
+
+        let node = "n1".to_string();
+        let text = Bound::Text("ab ab".to_string());
+        let leaf = Leaf::Text {
+            node: &node,
+            content: &text,
+            style_token: "body",
+            wrap: true,
+            max_lines: None,
+            ellipsis: false,
+            axes: &[],
+            features: &[],
+            spans: std::borrow::Cow::Borrowed(&[]),
+        };
+        let constraint = Constraint {
+            known: [None, None],
+            available: [Avail::Definite(200.0), Avail::MaxContent],
+        };
+
+        assert_eq!(engine.backend().shape_calls, 0);
+        let s1 = engine.measure(&leaf, constraint);
+        let calls_after_first_measure = engine.backend().shape_calls;
+        assert!(calls_after_first_measure > 0);
+        let s2 = engine.measure(&leaf, constraint);
+        assert_eq!(s1, s2);
+        assert_eq!(
+            engine.backend().shape_calls,
+            calls_after_first_measure,
+            "second identical measure() must hit cache with 0 backend shape calls"
+        );
+
+        let req = TextRequest {
+            node: &node,
+            text: "ab ab",
+            style_token: "body",
+            wrap: true,
+            max_lines: None,
+            ellipsis: false,
+            geometry: true,
+            axes: &[],
+            features: &[],
+            spans: &[],
+        };
+        let t1 = engine.text(&req, 200.0);
+        let calls_after_first_text = engine.backend().shape_calls;
+        assert!(
+            calls_after_first_text > calls_after_first_measure,
+            "collect=Some(true) must miss measure()'s collect=None entry"
+        );
+        let t2 = engine.text(&req, 200.0);
+        assert_eq!(t1, t2);
+        assert_eq!(
+            engine.backend().shape_calls,
+            calls_after_first_text,
+            "second identical text() must hit cache with 0 backend shape calls"
+        );
+
+        // Multi-span TextRequest also hits cache on repeat.
+        let spans = [
+            TextSpanInput { text: "ab", style_token: "body", bold: Some(true), italic: None },
+            TextSpanInput { text: " a", style_token: "body", bold: None, italic: Some(true) },
+        ];
+        let span_req = TextRequest {
+            node: &node,
+            text: "",
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            ellipsis: false,
+            geometry: false,
+            axes: &[],
+            features: &[],
+            spans: &spans,
+        };
+        let st1 = engine.text(&span_req, 200.0);
+        let calls_after_span = engine.backend().shape_calls;
+        assert!(calls_after_span > calls_after_first_text);
+        let st2 = engine.text(&span_req, 200.0);
+        assert_eq!(st1, st2);
+        assert_eq!(engine.backend().shape_calls, calls_after_span);
+    }
+
+    #[test]
+    fn shaped_cache_invalidates_on_mutations_and_misses_on_key_changes() {
+        let mut backend = MockBackend::default();
+        let face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('a', 1, 500), ('b', 2, 500), (' ', 3, 300), ('\u{2026}', 9, 900)],
+        );
+        let bold_face = backend.add_face(
+            800.0,
+            -200.0,
+            100.0,
+            &[('a', 11, 600), ('b', 12, 600), (' ', 13, 300)],
+        );
+        let fb_face = backend.add_face(800.0, -200.0, 100.0, &[('z', 20, 700)]);
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let fb_fid = engine.register_face_axes(fb_face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        engine.set_theme(&theme);
+
+        let base_req = |text: &'static str, wrap: bool, ellipsis: bool| TextRequest {
+            node: "n",
+            text,
+            style_token: "body",
+            wrap,
+            max_lines: None,
+            ellipsis,
+            geometry: false,
+            axes: &[],
+            features: &[],
+            spans: &[],
+        };
+
+        let _ = engine.text(&base_req("ab", true, false), 100.0);
+        let mut prev_calls = engine.backend().shape_calls;
+
+        // Width change misses.
+        let _ = engine.text(&base_req("ab", true, false), 80.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // `wrap` change misses.
+        let _ = engine.text(&base_req("ab", false, false), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // `ellipsis` change misses.
+        let _ = engine.text(&base_req("ab", false, true), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // Span text change misses.
+        let _ = engine.text(&base_req("ba", true, false), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // `set_theme` invalidates.
+        engine.set_theme(&theme);
+        let _ = engine.text(&base_req("ab", true, false), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // `register_face_variant` invalidates.
+        engine.register_face_variant(face, true, false, bold_face).unwrap();
+        let _ = engine.text(&base_req("ab", true, false), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+        prev_calls = engine.backend().shape_calls;
+
+        // `set_font_fallback` / `set_fallback_chain` invalidates.
+        engine.set_font_fallback(&[fb_fid], false).unwrap();
+        let _ = engine.text(&base_req("ab", true, false), 100.0);
+        assert!(engine.backend().shape_calls > prev_calls);
+    }
+
+    #[test]
+    fn shaped_cache_stays_bounded_under_churn_and_skips_huge_strings() {
+        let mut backend = MockBackend::default();
+        let face = backend.add_face(800.0, -200.0, 100.0, &[('a', 1, 500)]);
+        let mut engine = TextEngine::new(backend);
+        let fid = engine.register_face_axes(face, &[]).unwrap();
+        let mut theme = Theme::std();
+        theme.text.get_mut("body").unwrap().font = Some(fid);
+        engine.set_theme(&theme);
+
+        // Huge string > 4096 bytes must skip caching entirely.
+        let huge = "a".repeat(MAX_SHAPED_CACHE_BYTES + 1);
+        let huge_req = TextRequest {
+            node: "huge",
+            text: &huge,
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            ellipsis: false,
+            geometry: false,
+            axes: &[],
+            features: &[],
+            spans: &[],
+        };
+        let _ = engine.text(&huge_req, 500.0);
+        let after_first_huge = engine.backend().shape_calls;
+        let _ = engine.text(&huge_req, 500.0);
+        assert!(
+            engine.backend().shape_calls > after_first_huge,
+            "huge strings > 4096 bytes must bypass shaped cache"
+        );
+        assert_eq!(engine.shaped_cache.len(), 0);
+
+        // Churn beyond MAX_SHAPED_CACHE_ENTRIES (2048): cache stays capped and LRU evicts oldest.
+        let total_entries = MAX_SHAPED_CACHE_ENTRIES + 64;
+        for i in 0..total_entries {
+            let s = format!("a{i}");
+            let req = TextRequest {
+                node: "churn",
+                text: &s,
+                style_token: "body",
+                wrap: false,
+                max_lines: None,
+                ellipsis: false,
+                geometry: false,
+                axes: &[],
+                features: &[],
+                spans: &[],
+            };
+            let _ = engine.text(&req, 500.0);
+            assert!(engine.shaped_cache.len() <= MAX_SHAPED_CACHE_ENTRIES);
+        }
+        assert_eq!(engine.shaped_cache.len(), MAX_SHAPED_CACHE_ENTRIES);
+
+        // Newest entry is still cached (0 new backend calls).
+        let newest = format!("a{}", total_entries - 1);
+        let newest_req = TextRequest {
+            node: "churn",
+            text: &newest,
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            ellipsis: false,
+            geometry: false,
+            axes: &[],
+            features: &[],
+            spans: &[],
+        };
+        let before_hit = engine.backend().shape_calls;
+        let _ = engine.text(&newest_req, 500.0);
+        assert_eq!(engine.backend().shape_calls, before_hit);
+
+        // Evicted oldest entry ("a0") must miss and re-shape.
+        let oldest_req = TextRequest {
+            node: "churn",
+            text: "a0",
+            style_token: "body",
+            wrap: false,
+            max_lines: None,
+            ellipsis: false,
+            geometry: false,
+            axes: &[],
+            features: &[],
+            spans: &[],
+        };
+        let _ = engine.text(&oldest_req, 500.0);
+        assert!(engine.backend().shape_calls > before_hit);
+        assert_eq!(engine.shaped_cache.len(), MAX_SHAPED_CACHE_ENTRIES);
     }
 }

@@ -758,6 +758,8 @@ CHECK_ABI(compile_err, sizeof(ThingCompileError) == 80 && offsetof(ThingCompileE
       offsetof(ThingCompileError, total_texels) == 76);
 
 int main(void) {{
+    (void)sizeof(thing_host_wants_wheel_delta((const ThingHost*)0, 0.0f, 0.0f, 0.0f, 0.0f, (uint8_t*)0));
+    (void)sizeof(thing_host_reset_store((ThingHost*)0));
     return 0;
 }}
 "#,
@@ -4663,6 +4665,371 @@ fn ffi_clear_focus_cancels_active_item_drag() {
         assert_eq!(inv.command.as_str(), "drag_cancel");
         let ev: DragEventPayload = thing_contract::wire::decode_drag_event(&inv.payload).unwrap();
         assert_eq!(ev.phase, DragPhase::Cancel);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn ffi_wants_wheel_delta_boundary_and_null_checks() {
+    use thing_contract::WheelEventPayload;
+
+    unsafe {
+        let mut wants: u8 = 99;
+        assert_eq!(thing_host_wants_wheel_delta(ptr::null(), 0.0, 0.0, 0.0, 10.0, &mut wants), THING_ERR_NULL);
+        assert_eq!(wants, 0);
+
+        let cfg = host_cfg("h10b-wheel-delta", 0, default_atlas_cfg());
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+        assert_eq!(thing_host_wants_wheel_delta(host, 0.0, 0.0, 0.0, 10.0, ptr::null_mut()), THING_ERR_NULL);
+        assert_eq!(thing_host_wants_wheel_delta(host, f32::NAN, 0.0, 0.0, 10.0, &mut wants), THING_ERR_INVALID_ARG);
+        assert_eq!(thing_host_wants_wheel_delta(host, 0.0, 0.0, f32::INFINITY, 0.0, &mut wants), THING_ERR_INVALID_ARG);
+
+        // Scrollable container (100x100 viewport, 300px tall child) + sibling on_wheel box.
+        let zero_style = || BoxStyle {
+            margin: edges(px(0.0)),
+            padding: edges(px(0.0)),
+            gap: size2(px(0.0), px(0.0)),
+            shrink: non_neg(0.0),
+            justify_content: ContentAlign::Start,
+            ..style()
+        };
+        let mut scroller_s = zero_style();
+        scroller_s.size = size2(px(120.0), px(100.0));
+        scroller_s.overflow = Overflow::Scroll;
+        let mut tall_s = zero_style();
+        tall_s.size = size2(px(100.0), px(300.0));
+        let scroller = Node::Box(BoxNode {
+            common: common("scroller"),
+            style: scroller_s,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![Node::Box(BoxNode {
+                common: common("tall"),
+                style: tall_s,
+                paint: plain_paint(),
+                role: Role::Group,
+                children: vec![],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            })],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let mut whl_s = zero_style();
+        whl_s.size = size2(px(120.0), px(60.0));
+        let whl_box = Node::Box(BoxNode {
+            common: common("whl"),
+            style: whl_s,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: Some(command("on_whl")),
+            tooltip_node: None,
+        });
+        let mut root_s = zero_style();
+        root_s.size = size2(px(300.0), px(200.0));
+        let root = Node::Box(BoxNode {
+            common: common("root"),
+            style: root_s,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![scroller, whl_box],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h10b_wheel"),
+            version: ver(1),
+            title: "Wheel Delta".into(),
+            root,
+            commands: vec![CommandDecl {
+                id: "on_whl".into(),
+                payload_schema: WheelEventPayload::SCHEMA_NAME.into(),
+                captures: vec![],
+                confirm: None,
+            }],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 100, 300.0, 200.0, 1.0, &mut fv), THING_OK);
+
+        // Top of scroller: dy < 0 (up) -> 0, dy > 0 (down) -> 1.
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, -10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 0);
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, 10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+
+        // Mid-scroll: both directions -> 1.
+        let mut applied = 0u32;
+        let scroller_id = "scroller";
+        assert_eq!(
+            thing_host_scroll_to(
+                host,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                scroller_id.as_ptr(),
+                scroller_id.len() as u32,
+                0.0,
+                50.0,
+                &mut applied,
+            ),
+            THING_OK
+        );
+        assert_eq!(applied, 1);
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, -10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, 10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+
+        // Bottom of scroller: dy > 0 -> 0, dy < 0 -> 1.
+        assert_eq!(
+            thing_host_scroll_to(
+                host,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                scroller_id.as_ptr(),
+                scroller_id.len() as u32,
+                0.0,
+                200.0,
+                &mut applied,
+            ),
+            THING_OK
+        );
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, 10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 0);
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 20.0, 0.0, -10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+
+        // on_wheel handler consumes both directions.
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 120.0, 0.0, -10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+        assert_eq!(thing_host_wants_wheel_delta(host, 20.0, 120.0, 0.0, 10.0, &mut wants), THING_OK);
+        assert_eq!(wants, 1);
+
+        thing_host_destroy(host);
+    }
+}
+
+#[test]
+fn ffi_reset_store_clears_records_and_drafts_preserving_fonts_variants_and_theme() {
+    unsafe {
+        assert_eq!(thing_host_reset_store(ptr::null_mut()), THING_ERR_NULL);
+
+        let cfg = host_cfg("h10b-reset-store", 0, default_atlas_cfg());
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+
+        let base_font = font_bytes("UbuntuSansMono.ttf");
+        let bold_font = font_bytes("Montserrat[wght].ttf");
+        let mut base_face = 0u32;
+        let mut base_fid = 0u32;
+        assert_eq!(
+            thing_host_register_face(
+                host,
+                base_font.as_ptr(),
+                base_font.len() as u32,
+                0,
+                &mut base_face,
+                &mut base_fid,
+            ),
+            THING_OK
+        );
+        let mut var_face = 0u32;
+        assert_eq!(
+            thing_host_register_font_variant(
+                host,
+                base_fid,
+                1,
+                1,
+                bold_font.as_ptr(),
+                bold_font.len() as u32,
+                0,
+                &mut var_face,
+            ),
+            THING_OK
+        );
+
+        let style_name = "body";
+        let theme_style = ThingThemeStyle {
+            name_ptr: style_name.as_ptr(),
+            name_len: style_name.len() as u32,
+            color: ThingRgba { r: 240, g: 240, b: 240, a: 255 },
+            has_font: 1,
+            font_id: base_fid,
+            size: 18.0,
+            bold: 1,
+            italic: 1,
+            ..ThingThemeStyle::default()
+        };
+        assert_eq!(thing_host_set_theme(host, ptr::null(), 0, &theme_style, 1, 14.0), THING_OK);
+
+        let doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h10b_reset"),
+            version: ver(1),
+            title: "Reset Store".into(),
+            root: boxed(
+                "root",
+                vec![Node::TextInput(TextInputNode {
+                    common: common("ti"),
+                    input_kind: InputKind::Text,
+                    placeholder: lit_text("type"),
+                    initial: lit_text("hello"),
+                    multiline: false,
+                    submit: command("submit"),
+                    on_change: None,
+                })],
+            ),
+            commands: vec![CommandDecl {
+                id: "submit".into(),
+                payload_schema: "".into(),
+                captures: vec![],
+                confirm: None,
+            }],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc_key = doc.record_key();
+        let doc_bytes = payload(&doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc_key.as_ptr(),
+                doc_key.len() as u32,
+                doc_bytes.as_ptr(),
+                doc_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc_key.as_ptr(), doc_key.len() as u32),
+            THING_OK
+        );
+
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 100, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+
+        // Focus TextInput at end and type a draft.
+        let mut down = make_input(THING_INPUT_POINTER_DOWN);
+        down.x = 200.0;
+        down.y = 12.0;
+        down.button = THING_BUTTON_PRIMARY;
+        let mut up = make_input(THING_INPUT_POINTER_UP);
+        up.x = 200.0;
+        up.y = 12.0;
+        up.button = THING_BUTTON_PRIMARY;
+        let draft_text = "abc";
+        let mut txt = make_input(THING_INPUT_TEXT);
+        txt.text_ptr = draft_text.as_ptr();
+        txt.text_len = draft_text.len() as u32;
+        assert_eq!(thing_host_push_input(host, &down), THING_OK);
+        assert_eq!(thing_host_push_input(host, &up), THING_OK);
+        assert_eq!(thing_host_push_input(host, &txt), THING_OK);
+        assert_eq!(thing_host_step(host, 116, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_keyboard, 1);
+        assert_eq!(span_str(&*fv, (*fv).ime.text), "helloabc");
+
+        // Compile frame 1 into GPU atlas to verify GPU atlas continues cleanly across reset_store.
+        let mut gpu = ptr::null();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 1);
+
+        // Reset store: clears records/shown/wanted/drafts/focus while preserving fonts, variants, theme, atlas!
+        assert_eq!(thing_host_reset_store(host), THING_OK);
+        assert_eq!(thing_host_step(host, 132, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).wants_keyboard, 0);
+        assert_eq!((*fv).ime.active, 0);
+
+        // Re-admit a bold+italic Text document using the surviving `base_fid` & `var_face` + surviving theme!
+        let doc2 = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h10b_reset_after"),
+            version: ver(1),
+            title: "After Reset".into(),
+            root: boxed(
+                "root",
+                vec![Node::Text(TextNode {
+                    common: common("t"),
+                    content: lit_text("Survives"),
+                    style_token: style_name.into(),
+                    wrap: false,
+                    max_lines: None,
+                    selectable: false,
+                    axes: vec![],
+                    features: vec![],
+                    palette: None,
+                    ellipsis: None,
+                    spans: None,
+                })],
+            ),
+            commands: vec![],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let doc2_key = doc2.record_key();
+        let doc2_bytes = payload(&doc2);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                doc2_key.as_ptr(),
+                doc2_key.len() as u32,
+                doc2_bytes.as_ptr(),
+                doc2_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, doc2_key.as_ptr(), doc2_key.len() as u32),
+            THING_OK
+        );
+        assert_eq!(thing_host_step(host, 148, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu, ptr::null_mut()), THING_OK);
+        assert_eq!((*gpu).atlas_epoch, 1, "HbGpuAtlas must survive thing_host_reset_store");
+        let insts = slice::from_raw_parts((*gpu).instances_ptr, (*gpu).instances_len as usize);
+        let glyph_inst = insts.iter().find(|i| i.transform.d < 0.0).expect("surviving font + variant must render glyphs");
+        assert_eq!(glyph_inst.transform.c, 0.0, "registered (bold, italic) variant must survive thing_host_reset_store");
 
         thing_host_destroy(host);
     }

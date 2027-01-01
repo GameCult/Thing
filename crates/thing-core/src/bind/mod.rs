@@ -478,6 +478,12 @@ pub struct Binder {
     surfaces: HashMap<String, Surface>,
 }
 
+impl Binder {
+    pub(crate) fn clear(&mut self) {
+        self.surfaces.clear();
+    }
+}
+
 fn tree_ids(tree: &ResolvedTree) -> HashSet<String> {
     fn visit(node: &thing_contract::Node, out: &mut HashSet<String>) {
         crate::resolve::grow(|| {

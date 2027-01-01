@@ -2527,6 +2527,38 @@ pub unsafe extern "C" fn thing_host_clear_focus(host: *mut ThingHost) -> i32 {
     })
 }
 
+/// Clears `RecordStore` and resets `Core`'s `shown`/`wanted`/drafts/focus/`host_transforms`
+/// without clearing registered fonts, font variants, fallback chain, `HbGpuAtlas`, or theme.
+///
+/// # Safety
+/// `host` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_reset_store(host: *mut ThingHost) -> i32 {
+    ffi_call(host, |host| {
+        host.core.reset();
+        host.store = RecordStore::new();
+        host.pending.clear();
+        host.bytes.clear();
+        host.outbound.clear();
+        host.effects.clear();
+        host.diagnostics.clear();
+        host.frame_view.0 = ThingFrameView::default();
+        host.gpu_batches.clear();
+        host.gpu_instances.clear();
+        host.gpu_clips.clear();
+        host.gpu_stops.clear();
+        host.gpu_strings.clear();
+        host.gpu_images.clear();
+        host.gpu_embeds.clear();
+        host.gpu_bitmap_uploads.clear();
+        host.gpu_bitmap_staging.clear();
+        host.gpu_chunks.clear();
+        host.gpu_frame_view.0 = ThingGpuFrameView::default();
+        host.last_ir = None;
+        Ok(())
+    })
+}
+
 /// # Safety
 /// `host` must be valid; when `all_surfaces == 0`, `surface_ptr` must point to `surface_len`
 /// readable UTF-8 bytes.
@@ -2607,7 +2639,10 @@ pub unsafe extern "C" fn thing_host_host_hints_at(
         if !x.is_finite() || !y.is_finite() {
             return Err(FfiError::InvalidArg("pointer coordinates must be finite".into()));
         }
-        let hints = host.core.host_hints(Some((x, y)));
+        let mut hints = host.core.host_hints(Some((x, y)));
+        if !host.pending.is_empty() {
+            hints.wants_keyboard = host.core.pending_wants_keyboard(&host.pending, hints.wants_keyboard);
+        }
         let packed = ThingHostHints {
             wants_pointer: u32::from(hints.wants_pointer),
             wants_wheel: u32::from(hints.wants_wheel),
@@ -2622,6 +2657,41 @@ pub unsafe extern "C" fn thing_host_host_hints_at(
         unsafe { *out_hints = packed };
         Ok(())
     })
+}
+
+/// # Safety
+/// `host` and `out_wants` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_wants_wheel_delta(
+    host: *const ThingHost,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    out_wants: *mut u8,
+) -> i32 {
+    if !out_wants.is_null() {
+        // SAFETY: Non-null `out_wants` checked above.
+        unsafe { *out_wants = 0 };
+    }
+    if host.is_null() || out_wants.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        if !x.is_finite() || !y.is_finite() || !dx.is_finite() || !dy.is_finite() {
+            return Err(FfiError::InvalidArg("wheel coordinates and deltas must be finite".into()));
+        }
+        // SAFETY: Non-null pointers checked above.
+        let host = unsafe { &*host };
+        let wants = host.core.wants_wheel_delta(x, y, dx, dy);
+        // SAFETY: Non-null `out_wants` checked above.
+        unsafe { *out_wants = u8::from(wants) };
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
 }
 
 /// # Safety

@@ -71,7 +71,7 @@ pub struct HostHints {
 
 /// What a press can activate: a control, or a modal's scrim (its dismissal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Control {
+pub(crate) enum Control {
     Button,
     Toggle,
     Slider,
@@ -81,15 +81,15 @@ pub(super) enum Control {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Target {
-    pub(super) node: String,
-    pub(super) control: Control,
+pub(crate) struct Target {
+    pub(crate) node: String,
+    pub(crate) control: Control,
 }
 
 /// What a `PointerDown` reaches: either a semantic control/scrim (Primary only), a client-owned
 /// `DragConfig` source (Primary only), or an interactive `on_pointer` node (Primary, Middle, or Secondary).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum DownHit {
+pub(crate) enum DownHit {
     Control(Target),
     Drag { node: String, button_target: Option<Target> },
     Pointer { node: String, command: String },
@@ -381,7 +381,7 @@ pub(super) fn target(
 /// - `Middle` / `Secondary`: skips non-handling `Control`s (never skipping `Control::Scrim` or
 ///   crossing `modal_floor`) to reach the nearest `on_pointer` node.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn resolve_down_hit(
+pub(crate) fn resolve_down_hit(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,
@@ -447,7 +447,7 @@ fn is_enabled_control(tree: &BoundTree, id: &str, node: &Node) -> bool {
 }
 
 /// Single unified surface-presence and drop-target hit query at logical coordinates `at`.
-pub(super) fn session_visible(session: Option<&SessionOverlay>, rendered: &Rendered) -> bool {
+pub(crate) fn session_visible(session: Option<&SessionOverlay>, rendered: &Rendered) -> bool {
     session.is_some_and(|s| {
         !rendered.hidden_by_host.contains(&s.owner)
             && !rendered.hidden_by_host.contains(&s.overlay_id())
@@ -837,7 +837,7 @@ fn ancestor_interactive_handlers(
     (has_pointer, has_wheel)
 }
 
-pub(super) struct ScrollbarHit {
+pub(crate) struct ScrollbarHit {
     pub(super) node: String,
     pub(super) bar: crate::render::ScrollbarBar,
     pub(super) on_thumb: bool,
@@ -875,7 +875,7 @@ pub(super) fn scrollbar_bar_for_node(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn scrollbar_hit_at(
+pub(crate) fn scrollbar_hit_at(
     rendered: &Rendered,
     laid: &LaidTree,
     tree: &BoundTree,

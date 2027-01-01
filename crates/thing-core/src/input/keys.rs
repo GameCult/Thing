@@ -296,9 +296,16 @@ pub(super) fn key(
         .cloned()
         .and_then(|id| index.get(&id).copied().map(|node| (id, node)));
 
-    // 6. Focused TextInput: edit first; unconsumed non-AltGr Ctrl/Meta/F-key chord falls through
-    // to document.shortcuts ONLY when floor == 0.
+    // 6. Focused TextInput: Escape blurs focus; edit first; unconsumed non-AltGr Ctrl/Meta/F-key chord
+    // falls through to document.shortcuts ONLY when floor == 0.
     if let Some((focused, Node::TextInput(input))) = focused_pair {
+        if !has_cmd_mod && key == Key::Escape {
+            if !repeat {
+                focus.set(None, false);
+                owners.drafts.end_compose(&surface, &focused);
+            }
+            return Vec::new();
+        }
         if let Some(said) = text_input_key(focus, key, modifiers, repeat, input, &focused, seen, owners, now) {
             return said;
         }

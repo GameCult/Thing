@@ -981,13 +981,8 @@ impl WebFrame {
 
 /// Pure-Rust web host (zero `JsValue`, rlib-testable).
 pub struct WebHost {
-    client: String,
-    timeout_ms: u32,
-    text_change_debounce_ms: u32,
-    stream_timeout_ms: u32,
     core: Core,
     measure: SharedMeasure,
-    theme: Theme,
     store: RecordStore,
     ids: SeqIds,
     pending: Vec<InputEvent>,
@@ -996,22 +991,15 @@ pub struct WebHost {
 
 impl WebHost {
     pub fn new(client: impl Into<String>, timeout_ms: u32) -> Self {
-        let client = client.into();
         let measure = SharedMeasure(Arc::new(Mutex::new(WebMeasure::new())));
-        let theme = Theme::std();
-        let mut config = Config::new(client.clone());
+        let mut config = Config::new(client.into());
         if timeout_ms > 0 {
             config.invocation_timeout_ms = timeout_ms;
         }
         let core = Core::new(config, Box::new(measure.clone()));
         Self {
-            client,
-            timeout_ms,
-            text_change_debounce_ms: 0,
-            stream_timeout_ms: 0,
             core,
             measure,
-            theme,
             store: RecordStore::new(),
             ids: SeqIds::default(),
             pending: Vec::new(),
@@ -1020,12 +1008,10 @@ impl WebHost {
     }
 
     pub fn set_text_change_debounce_ms(&mut self, ms: u32) {
-        self.text_change_debounce_ms = ms;
         self.core.set_text_change_debounce_ms(ms);
     }
 
     pub fn set_stream_timeout_ms(&mut self, ms: u32) {
-        self.stream_timeout_ms = ms;
         self.core.set_stream_timeout_ms(ms);
     }
 
@@ -1084,7 +1070,6 @@ impl WebHost {
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme.clone();
         self.core.set_theme(theme);
     }
 
@@ -1162,20 +1147,10 @@ impl WebHost {
         }
     }
 
-    /// Rebuild `Core` and `RecordStore` from scratch on WebSocket reconnect while retaining
-    /// loaded fonts (`SharedMeasure`) and `Theme` so `Ledger` and `RecordStore` never desync.
+    /// Reset `Core` and `RecordStore` on WebSocket reconnect while retaining loaded fonts
+    /// (`SharedMeasure`), `Theme`, and timing config so `Ledger` and `RecordStore` never desync.
     pub fn reset_store(&mut self) {
-        let mut config = Config::new(self.client.clone());
-        if self.timeout_ms > 0 {
-            config.invocation_timeout_ms = self.timeout_ms;
-        }
-        config.text_change_debounce_ms = self.text_change_debounce_ms;
-        if self.stream_timeout_ms > 0 {
-            config.stream_timeout_ms = self.stream_timeout_ms;
-        }
-        let mut core = Core::new(config, Box::new(self.measure.clone()));
-        core.set_theme(self.theme.clone());
-        self.core = core;
+        self.core.reset();
         self.store = RecordStore::new();
         self.pending.clear();
     }
@@ -1194,6 +1169,24 @@ impl WebHost {
 
     pub fn clear_focus(&mut self) {
         self.core.clear_focus();
+    }
+
+    pub fn reset_drafts(&mut self) {
+        self.core.reset_drafts(None);
+    }
+
+    pub fn would_start_pointer_press(&self, x: f32, y: f32, button: u8, fresh: bool) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let Ok(btn) = decode_button(u32::from(button)) else {
+            return false;
+        };
+        if fresh {
+            self.core.would_start_pointer_press_fresh((x, y), btn)
+        } else {
+            self.core.would_start_pointer_press((x, y), btn)
+        }
     }
 
     pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
@@ -1415,7 +1408,10 @@ impl WebHost {
         if !x.is_finite() || !y.is_finite() {
             return Err("pointer coordinates must be finite".into());
         }
-        let hints = self.core.host_hints(Some((x, y)));
+        let mut hints = self.core.host_hints(Some((x, y)));
+        if !self.pending.is_empty() {
+            hints.wants_keyboard = self.core.pending_wants_keyboard(&self.pending, hints.wants_keyboard);
+        }
         Ok(WebHostHints {
             wants_pointer: hints.wants_pointer,
             wants_wheel: hints.wants_wheel,
@@ -2326,6 +2322,14 @@ impl ThingWeb {
         self.0.clear_focus();
     }
 
+    pub fn reset_drafts(&mut self) {
+        self.0.reset_drafts();
+    }
+
+    pub fn would_start_pointer_press(&self, x: f32, y: f32, button: u8, fresh: bool) -> bool {
+        self.0.would_start_pointer_press(x, y, button, fresh)
+    }
+
     pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         self.0.wants_wheel_delta(x, y, dx, dy)
     }
@@ -2751,7 +2755,7 @@ mod tests {
 
         host.reset_store();
         assert!(host.font_upem(fid) > 0, "fonts survive reset_store");
-        assert_eq!(host.theme.scrollbar, 12.0, "theme survives reset_store");
+        assert_eq!(host.core.theme().scrollbar, 12.0, "theme survives reset_store");
         let after = host.frame(1_767_225_600_010, 320.0, 200.0, 1.0).unwrap();
         assert_eq!(after.ops_len(), 0, "old surface cleared on reset_store");
     }
@@ -4915,5 +4919,29 @@ mod tests {
         assert!(!host.wants_wheel_delta(10.0, 10.0, 0.0, -10.0));
         assert!(host.wants_wheel_delta(10.0, 10.0, 0.0, 10.0));
         assert!(!host.wants_wheel_delta(f32::NAN, 10.0, 0.0, 10.0));
+
+        // Synchronous host_hints_at reflects pending PointerDown on TextInput BEFORE frame() runs!
+        assert!(!host.host_hints_at(ti_x, ti_y).unwrap().wants_keyboard());
+        host.push_pointer_down(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        assert!(
+            host.host_hints_at(ti_x, ti_y).unwrap().wants_keyboard(),
+            "host_hints_at must reflect pending TextInput focus without 1-frame rAF lag"
+        );
+        let _ = host.frame(400, 300.0, 200.0, 1.0).unwrap();
+        host.push_text("draft".into());
+        let f_draft = host.frame(416, 300.0, 200.0, 1.0).unwrap();
+        assert_eq!(f_draft.ime_text(), "draftabc");
+
+        // reset_drafts clears typed draft back to initial while keeping focus & surface.
+        host.reset_drafts();
+        let f_cleared = host.frame(432, 300.0, 200.0, 1.0).unwrap();
+        assert!(f_cleared.ime_active());
+        assert_eq!(f_cleared.ime_text(), "abc");
+
+        // would_start_pointer_press rejects TextInput (control) and non-finite coords,
+        // and reports true only over on_pointer targets.
+        assert!(!host.would_start_pointer_press(ti_x, ti_y, BUTTON_PRIMARY as u8, false));
+        assert!(!host.would_start_pointer_press(f32::NAN, ti_y, BUTTON_PRIMARY as u8, false));
+        assert!(!host.would_start_pointer_press(ti_x, ti_y, 99, false));
     }
 }
