@@ -419,7 +419,7 @@ impl Core {
                 .map(|tree| tree.resolved().document().version)
         });
         if let Some(surface) = surface {
-            self.commands.drop_queued_cancels(Some(surface));
+            self.commands.drop_queued_pointer_cancels(Some(surface));
         }
         self.input.blur(surface, surface_version, &mut self.drafts, &mut self.commands);
     }
@@ -2384,11 +2384,12 @@ mod tests {
         assert_eq!(start_out.outbound[0].command.as_str(), "drag_start");
         assert!(core.active_drag().is_some());
 
-        // clear_focus() cancels Press::ItemDrag and queues DragPhase::Cancel for the next frame.
+        // Calling clear_focus() twice before frame() must emit exactly 1 DragPhase::Cancel.
         core.clear_focus();
         assert!(core.active_drag().is_none());
+        core.clear_focus();
         let cancel_out = core.frame(frame_in(3, vec![]), Ports { state: &mut port, ids: &mut ids });
-        assert_eq!(cancel_out.outbound.len(), 1, "clear_focus during ItemDrag must emit DragPhase::Cancel");
+        assert_eq!(cancel_out.outbound.len(), 1, "double clear_focus during ItemDrag must emit exactly 1 DragPhase::Cancel");
         assert_eq!(cancel_out.outbound[0].command.as_str(), "drag_cancel");
         let payload = decode_drag_event(&cancel_out.outbound[0].payload).unwrap();
         assert_eq!(payload.phase, DragPhase::Cancel);

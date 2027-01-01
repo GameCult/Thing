@@ -614,7 +614,12 @@ pub(crate) fn wants_wheel_delta(
     dy: f32,
     session: Option<&SessionOverlay>,
 ) -> bool {
-    if !at.0.is_finite() || !at.1.is_finite() || !dx.is_finite() || !dy.is_finite() {
+    if !at.0.is_finite()
+        || !at.1.is_finite()
+        || !dx.is_finite()
+        || !dy.is_finite()
+        || (dx == 0.0 && dy == 0.0)
+    {
         return false;
     }
     let index = tree.index();
@@ -640,7 +645,7 @@ pub(crate) fn wants_wheel_delta(
             break;
         };
         if let Some(node) = index.get(&laid_node.id).copied()
-            && node_on_wheel(node).is_some()
+            && matches!(node_on_wheel(node), Some(CommandRef::Id(_)))
         {
             return true;
         }

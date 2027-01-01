@@ -1263,7 +1263,7 @@ test("mountThingWeb skips keydown preventDefault when wants_keyboard is false an
         wants_pointer_handler: false,
         over_surface: overSurface,
         wants_keyboard: wantsKb,
-        cursor_shape: CURSOR_DEFAULT,
+        cursor_shape: overSurface ? CURSOR_POINTER : CURSOR_DEFAULT,
       }),
       confirm: () => {},
       confirming: () => undefined,
@@ -1786,6 +1786,7 @@ test("H9b passthrough input routing: click-to-3D blurs & clears focus, button po
     doc.defaultView = win;
 
     const stage = doc.createElement("div");
+    stage.style.cursor = "crosshair";
     const webglCanvas = doc.createElement("canvas");
     const overlayContainer = doc.createElement("div");
     stage.appendChild(webglCanvas);
@@ -1805,6 +1806,9 @@ test("H9b passthrough input routing: click-to-3D blurs & clears focus, button po
     webglCanvas.addEventListener("pointerup", (ev) => {
       const e = ev as { clientX?: number; clientY?: number };
       webglEvents.push({ type: "pointerup", x: e.clientX, y: e.clientY });
+    });
+    webglCanvas.addEventListener("pointercancel", () => {
+      webglEvents.push({ type: "pointercancel" });
     });
     webglCanvas.addEventListener("wheel", () => {
       webglEvents.push({ type: "wheel" });
@@ -1858,7 +1862,7 @@ test("H9b passthrough input routing: click-to-3D blurs & clears focus, button po
         wants_pointer_handler: false,
         over_surface: overSurface,
         wants_keyboard: wantsKeyboard,
-        cursor_shape: CURSOR_DEFAULT,
+        cursor_shape: overSurface ? CURSOR_POINTER : CURSOR_DEFAULT,
         dragging,
         drag_over_surface: dragOverSurface,
       }),
@@ -1892,11 +1896,12 @@ test("H9b passthrough input routing: click-to-3D blurs & clears focus, button po
     webglCanvas.dispatch("pointerup", { clientX: 120, clientY: 20, button: 0, pointerId: 1 });
     assert.equal(webglEvents.length, 0, "button pointerup must NOT leak to 3D webglCanvas");
 
-    // Sub-bug (a): Clicking back into 3D scene (!claim) MUST blur canvas, call host.clear_focus(), and release WASD immediately!
+    // Sub-bug (a): Clicking back into 3D scene (!claim) MUST blur canvas, restore cursor, call host.clear_focus(), and release WASD immediately!
     overSurface = false;
     webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 2 });
     assert.equal(canvasBlurCalls, 1, "click-to-3D must blur UI canvas");
     assert.equal(clearFocusCalls, 1, "click-to-3D must call host.clear_focus()");
+    assert.equal(stage.style.cursor, "crosshair", "click-to-3D must restore passthrough cursor");
     assert.equal(doc.activeElement, null, "UI canvas must no longer hold activeElement");
     assert.equal(webglEvents.length, 1);
     assert.equal(webglEvents[0].type, "pointerdown");
@@ -1943,6 +1948,21 @@ test("H9b passthrough input routing: click-to-3D blurs & clears focus, button po
       { type: "pointermove", x: 40, y: 50 },
       { type: "pointerup", x: 40, y: 50 },
     ]);
+    dragging = false;
+
+    // pointercancel aligns with pointerup: stopped on claimed UI press, propagated on off-surface ItemDrag.
+    webglEvents.length = 0;
+    overSurface = true;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 4 });
+    webglCanvas.dispatch("pointercancel", { clientX: 120, clientY: 20, pointerId: 4 });
+    assert.deepEqual(webglEvents, [], "claimed UI pointercancel must not reach 3D");
+
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 5 });
+    dragging = true;
+    overSurface = false;
+    dragOverSurface = false;
+    webglCanvas.dispatch("pointercancel", { clientX: 30, clientY: 30, pointerId: 5 });
+    assert.deepEqual(webglEvents, [{ type: "pointercancel" }], "off-surface ItemDrag pointercancel propagates to 3D");
     dragging = false;
 
     // Sub-bug (d): Scroll-boundary wheel passes through to 3D camera zoom!

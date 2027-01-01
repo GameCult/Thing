@@ -4650,14 +4650,15 @@ fn ffi_clear_focus_cancels_active_item_drag() {
         assert_eq!((*fv).dragging, 1);
         assert_eq!((*fv).outbound_len, 1);
 
-        // thing_host_clear_focus() during active ItemDrag queues DragPhase::Cancel on the next step!
+        // Calling thing_host_clear_focus() twice during active ItemDrag emits exactly 1 DragPhase::Cancel on the next step!
         assert_eq!(thing_host_clear_focus(host), THING_OK);
         let mut active = ThingActiveDrag::default();
         assert_eq!(thing_host_active_drag(host, &mut active), THING_OK);
         assert_eq!(active.active, 0);
+        assert_eq!(thing_host_clear_focus(host), THING_OK);
 
         assert_eq!(thing_host_step(host, 132, 300.0, 200.0, 1.0, &mut fv), THING_OK);
-        assert_eq!((*fv).outbound_len, 1, "clear_focus during ItemDrag must emit DragPhase::Cancel on next step");
+        assert_eq!((*fv).outbound_len, 1, "double clear_focus during ItemDrag must emit exactly 1 DragPhase::Cancel on next step");
         let inv: CommandInvocation = rmp_serde::from_slice(span_bytes(&*fv, *(*fv).outbound_ptr)).unwrap();
         assert_eq!(inv.command.as_str(), "drag_cancel");
         let ev: DragEventPayload = thing_contract::wire::decode_drag_event(&inv.payload).unwrap();

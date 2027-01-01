@@ -481,6 +481,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       if (!claim) {
         hasHostFocus = false;
         lastWantsKeyboard = false;
+        wasOverSurface = false;
+        restorePassthroughCursor();
         if (ime.isActiveElement(doc.activeElement)) {
           ime.textarea.blur();
         }
@@ -612,7 +614,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerCancel = (ev: PointerEvent): void => {
     if (passthrough) {
       if (activePointer !== null && ev.pointerId === activePointer.pointerId) {
-        ev.stopPropagation();
+        const [x, y] = localPoint(ev);
+        const hints = readHostHintsAt(host, x, y);
+        if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
+          ev.stopPropagation();
+        }
         activePointer = null;
         wasOverSurface = false;
         restorePassthroughCursor();

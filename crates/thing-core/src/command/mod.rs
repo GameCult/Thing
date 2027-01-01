@@ -792,15 +792,23 @@ impl Commands {
         self.queued_drag_cancels.push(cancel);
     }
 
+    /// Drop deferred modal-trap pointer cancels for `surface`, or across all surfaces when `None`
+    /// (preserving any queued `DragPhase::Cancel` on `queued_drag_cancels`).
+    pub(crate) fn drop_queued_pointer_cancels(&mut self, surface: Option<&str>) {
+        match surface {
+            Some(surface) => self.queued_cancels.retain(|cancel| cancel.surface_key != surface),
+            None => self.queued_cancels.clear(),
+        }
+    }
+
     /// Drop deferred modal-trap pointer and drag cancels for `surface`, or across all surfaces when `None`.
     pub(crate) fn drop_queued_cancels(&mut self, surface: Option<&str>) {
+        self.drop_queued_pointer_cancels(surface);
         match surface {
             Some(surface) => {
-                self.queued_cancels.retain(|cancel| cancel.surface_key != surface);
                 self.queued_drag_cancels.retain(|cancel| cancel.surface_key != surface);
             }
             None => {
-                self.queued_cancels.clear();
                 self.queued_drag_cancels.clear();
             }
         }
