@@ -134,6 +134,7 @@ ImageFitUnscaled
 ImageNode
 InputKind
 InputKindNumber
+InputKindPassword
 InputKindText
 InputValue
 InsetVal

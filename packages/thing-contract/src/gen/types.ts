@@ -655,6 +655,7 @@ export interface ToggleNode {
   readonly common: NodeCommon;
   readonly checked: ValBool;
   readonly onChange: CommandRef;
+  readonly enabled: ValBool | null;
 }
 
 export interface SliderNode {
@@ -665,6 +666,7 @@ export interface SliderNode {
   readonly value: ValFiniteF64;
   readonly commit: CommandRef;
   readonly onScrub: CommandRef | null;
+  readonly enabled: ValBool | null;
 }
 
 export interface TextInputNode {
@@ -675,6 +677,9 @@ export interface TextInputNode {
   readonly initial: ValString;
   readonly submit: CommandRef;
   readonly onChange: CommandRef | null;
+  readonly enabled: ValBool | null;
+  readonly readOnly: boolean | null;
+  readonly maxLength: Count | null;
 }
 
 export interface SelectOption {
@@ -697,6 +702,7 @@ export interface SelectNode {
   readonly options: OptionList;
   readonly value: Bind;
   readonly onChange: CommandRef;
+  readonly enabled: ValBool | null;
 }
 
 export interface RepeatNode {
@@ -1105,7 +1111,8 @@ export type ImageFit =
 
 export type InputKind =
   | { readonly kind: "Text" }
-  | { readonly kind: "Number" };
+  | { readonly kind: "Number" }
+  | { readonly kind: "Password" };
 
 export type OptionList =
   | { readonly kind: "Literal"; readonly options: readonly SelectOption[] }
@@ -1149,10 +1156,10 @@ export type Node =
   | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null; readonly ellipsis: boolean | null; readonly spans: readonly TextSpan[] | null }
   | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString; readonly tooltipNode: Node | null }
   | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null; readonly arg: ValString | null }
-  | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
-  | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef; readonly onScrub: CommandRef | null }
-  | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef; readonly onChange: CommandRef | null }
-  | { readonly kind: "Select"; readonly common: NodeCommon; readonly options: OptionList; readonly value: Bind; readonly onChange: CommandRef }
+  | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef; readonly enabled: ValBool | null }
+  | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef; readonly onScrub: CommandRef | null; readonly enabled: ValBool | null }
+  | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef; readonly onChange: CommandRef | null; readonly enabled: ValBool | null; readonly readOnly: boolean | null; readonly maxLength: Count | null }
+  | { readonly kind: "Select"; readonly common: NodeCommon; readonly options: OptionList; readonly value: Bind; readonly onChange: CommandRef; readonly enabled: ValBool | null }
   | { readonly kind: "Repeat"; readonly common: NodeCommon; readonly collection: CollectionSource; readonly keyMember: MemberPath; readonly template: Node }
   | { readonly kind: "Overlay"; readonly common: NodeCommon; readonly anchor: Anchor; readonly modal: boolean; readonly dismiss: CommandRef; readonly children: readonly Node[] }
   | { readonly kind: "Plot"; readonly common: NodeCommon; readonly series: Bind; readonly mark: PlotMark; readonly xMin: FiniteF64 | null; readonly xMax: FiniteF64 | null; readonly yMin: FiniteF64 | null; readonly yMax: FiniteF64 | null; readonly width: DimensionVal | null; readonly height: DimensionVal | null; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly strokePaint: FillPaint | null; readonly fillPaint: FillPaint | null; readonly strokeWidth: ValFiniteF64 | null; readonly glow: DropShadow | null; readonly guideColor: ColorVal | null; readonly peakMarker: boolean | null; readonly extraSeries: readonly PlotSeries[] | null }

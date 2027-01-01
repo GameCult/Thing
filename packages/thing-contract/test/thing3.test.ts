@@ -54,6 +54,7 @@ import {
   decodeWheelEvent,
   encodePointerEvent,
   encodeWheelEvent,
+  inputKindCodec,
   invocationKey,
   nonNullImmutableArray,
   nonNullList,
@@ -61,6 +62,7 @@ import {
   resultKey,
   surfaceDocumentDocument,
   surfaceKey,
+  textInputNodeCodec,
   thingContract,
   widgetManifestDocument,
   type AssetCatalog,
@@ -76,6 +78,7 @@ import {
   type SurfaceDocument,
   type WidgetManifest,
 } from "../src/index";
+import { bind, ui } from "../src/authoring/index";
 
 function resolveVectorsDir(): string {
   if (process.env.THING3_VECTORS_DIR) {
@@ -343,6 +346,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           common: commonMin("tog"),
           checked: { kind: "Bind", ...sampleBind("enabled") },
           onChange: cmdId,
+          enabled: null,
         },
         {
           kind: "Slider",
@@ -353,6 +357,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           value: { kind: "Bind", ...sampleBind("slider") },
           commit: cmdId,
           onScrub: null,
+          enabled: null,
         },
         {
           kind: "TextInput",
@@ -363,6 +368,9 @@ function buildCanonicalSurface(): SurfaceDocument {
           initial: { kind: "Const", value: "" },
           submit: cmdId,
           onChange: null,
+          enabled: null,
+          readOnly: null,
+          maxLength: null,
         },
         {
           kind: "Select",
@@ -370,6 +378,7 @@ function buildCanonicalSurface(): SurfaceDocument {
           options: { kind: "Literal", options: [{ value: "a", label: "Alpha" }] },
           value: sampleBind("choice"),
           onChange: cmdId,
+          enabled: null,
         },
         {
           kind: "Repeat",
@@ -757,8 +766,12 @@ test("all twelve domain validators (including integer guards, FunctionKeyNumber,
   assert.throws(() => assertVersion(-1));
 
   assert.equal(assertCount(0), 0);
+  assert.equal(assertCount(2147483647), 2147483647);
   assert.throws(() => assertCount(-1));
   assert.throws(() => assertCount(1.5));
+  assert.throws(() => assertCount(2147483648));
+  assert.throws(() => assertCount(4294967295));
+  assert.throws(() => assertCount(Number.MAX_SAFE_INTEGER));
 
   assert.equal(assertSegment("main"), "main");
   assert.throws(() => assertSegment(""));
@@ -838,4 +851,169 @@ test("all twelve domain validators (including integer guards, FunctionKeyNumber,
   });
   assert.equal(whl.schema, WHEEL_EVENT_SCHEMA);
   assert.equal(decodeWheelEvent(whl).deltaY, -12);
+});
+
+test("pre-H15 surface.msgpack decodes cleanly with defaulted optional slots", () => {
+  const preH15SurfaceHex =
+    "98a87967672e64617368a46d61696e03b65468696e6720332050617269747920537572666163659200989da4726f6f74920091c3920091cb3fee666666666666920091a9613131793a726f6f74920194920093a87967672e64617368ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a773756d6d617279c0c092029092059097999200919201941e283cccff92920091920091ac7468696e672e616363656e74cb3ff800000000000094cb4010000000000000cb4010000000000000cb4010000000000000cb401000000000000094cb0000000000000000cb4000000000000000cb4020000000000000920194000000cc80cb3feb333333333333920091b07468696e672e746578742e686f766572920091920194ccffccc850ccff920091920091b27468696e672e7374726f6b652e686f76657292069099c0c0c0c0cb3fe8000000000000c0c0c092019099c0c0c0c0c0920194ccf0ccf0ccffccffc0c0c099c0c0c0c0cb3fd999999999999ac0c0c092089099920192920095cb0000000000000000cb0000000000000000cb3ff0000000000000cb3ff0000000000000c09292cb0000000000000000920091ac7468696e672e647261672e3092cb3ff0000000000000920091ac7468696e672e647261672e31c0c0c0c0c0c0c0920790c0c0c0c0c0c0c0dc001a92009092019092009092920091920091cb4020000000000000920091920091cb402000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094920091920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a1799201910092009302c2a125c0c0c0920191920091cbc029000000000000920190920490920090920190920590cb3ff0000000000000cb000000000000000092049091920291920091cb3ff000000000000090920090920390920390010194920192920194cb3fe0000000000000cb3fe0000000000000cb3ff0000000000000c09292cb0000000000000000920091aa7468696e672e62672e3092cb3ff0000000000000920294920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a6616363656e749201910092009302c2a125c092920091920194505a78ccff920091cb3ff000000000000094920091cb4020000000000000920091cb4020000000000000920091cb4020000000000000920091cb402000000000000094920091cb0000000000000000920091cb4010000000000000920091cb4028000000000000920194000000649201909d92019b9da57469746c65920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a57469746c659201910092009302c2a125c0ad7468696e672e68656164696e67c302c29192a477676874cb4082c000000000009194a4746e756d0100c000c0c09202969da3696d67920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0a569636f6e73a46c6f676f920090920091a44c6f676fc09203979da362746e920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c09192019b9da762746e5f6c626c920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091a352756eac7468696e672e627574746f6ec2c0c29090c0c0c0920091a3616374920091c3920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a66163746976659201910092009302c2a125c0c0c09204939da3746f67920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a7656e61626c65649201910092009302c2a125c0920091a36163749205979da3736c64920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0cb0000000000000000cb4059000000000000cb3fe0000000000000920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a6736c696465729201910092009302c2a125c0920091a3616374c09206979da3696e70920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0c2920090920091a6536561726368920091a0920091a3616374c09207949da373656c920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c09200919192a161a5416c70686194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a663686f6963659201910092009302c2a125c0920091a36163749208949da3726570920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920093c0aa7967672e726f772e7631a4726f773a9191920091a2696492019b9da87265705f6974656d920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c09201949201909191920091a46e616d65920190c0aa7468696e672e626f6479c2c0c29090c0c0c09209959da36f766c920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920191a362746ec3920091a361637490920adc00129da3706c74920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c094920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a67365726965739201910092009302c2a125c0920290cb0000000000000000cb404e000000000000c0c0920091920091cb4069000000000000920191920091cb4059000000000000c0920091a3616374c0c0c0c0c0c0c0920b959da3656d62920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0aa76696577706f72743364a57363656e65cb4074000000000000cb406e000000000000920c939da87573655f63617264920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c093a87967672e64617368a463617264019a92a174920091a2686992a16e920191cb404500000000000092a162920291c392a164920394920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a5626f756e649201910092009302c2a125c092a163920491920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a46c6973749201910092009302c2a125c092a3636d64920591920091a361637492a4736c6f749206919092a3636f6c920791920091ac7468696e672e616363656e7492a364696d920891920091920091cb403000000000000092a26f70920991cb3fe8000000000000920e9c9da56761756765920091c3920091cb3fee666666666666920091aa613131793a6761756765920194920093a87967672e64617368ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9191920091a773756d6d617279c0c092019092099097999200919201941e283cccff92920091920091ac7468696e672e616363656e74cb3ff800000000000094cb4010000000000000cb4010000000000000cb4010000000000000cb401000000000000094cb0000000000000000cb4000000000000000cb4020000000000000920194000000cc80cb3feb333333333333920091b07468696e672e746578742e686f766572920091920194ccffccc850ccff920091920091b27468696e672e7374726f6b652e686f76657292069099c0c0c0c0cb3fe8000000000000c0c0c092019099c0c0c0c0c0920194ccf0ccf0ccffccffc0c0c099c0c0c0c0cb3fd999999999999ac0c0c092089099920192920095cb0000000000000000cb0000000000000000cb3ff0000000000000cb3ff0000000000000c09292cb0000000000000000920091ac7468696e672e647261672e3092cb3ff0000000000000920091ac7468696e672e647261672e31c0c0c0c0c0c0c0920790c0c0c0c0c0c0c0cb405e000000000000cb405e0000000000009a920092cb0000000000000000cb0000000000000000920192cb4024000000000000cb4024000000000000920294cb4034000000000000cb0000000000000000cb403e000000000000cb4024000000000000920396cb4024000000000000cb4034000000000000cb4034000000000000cb4034000000000000cb403e000000000000cb403e000000000000920490920597cb0000000000000000cb4049000000000000cb4000000000000000cb4059000000000000cb4049000000000000cb4000000000000000920290920695cb4010000000000000cb4010000000000000cb4034000000000000cb4024000000000000cb3ff0000000000000920794cb404e000000000000cb404e000000000000cb4038000000000000c0920896cb4024000000000000cb4024000000000000cb4044000000000000cb403400000000000094920091cb4010000000000000920091cb4010000000000000920091cb4010000000000000920091cb4010000000000000c0920996cb404e000000000000cb404e000000000000cb4045000000000000cbbff921fb54442d18920194920093c0ae7967672e6d6574726963732e7631ac6d6574726963733a6d61696e9192920091a76172635f656e649201910092009302c2a125c0920091cb4018000000000000c0920091920194101830ccc894cb4008000000000000920290920090cb4010000000000000920091920091b27468696e672e67617567652e7374726f6b65c0920091a3616374c0c0920091a3616374c0c09194a3616374b867616d6563756c742e7468696e67332e656d7074792e763191a3696e70a850726f636565643f939492009094c2c2c2c2a3616374c294920f910c94c3c3c2c2a3616374c394921091a16b94c2c2c2c2a3616374c2c0";
+  const preBytes = new Uint8Array(Buffer.from(preH15SurfaceHex, "hex"));
+  const decoded = decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(preBytes));
+  assert.deepEqual(decoded, buildCanonicalSurface());
+  assert.equal(decoded.root.kind, "Box");
+  if (decoded.root.kind === "Box") {
+    const tog = decoded.root.children[3];
+    assert.equal(tog.kind, "Toggle");
+    if (tog.kind === "Toggle") assert.equal(tog.enabled, null);
+
+    const sld = decoded.root.children[4];
+    assert.equal(sld.kind, "Slider");
+    if (sld.kind === "Slider") assert.equal(sld.enabled, null);
+
+    const inp = decoded.root.children[5];
+    assert.equal(inp.kind, "TextInput");
+    if (inp.kind === "TextInput") {
+      assert.equal(inp.enabled, null);
+      assert.equal(inp.readOnly, null);
+      assert.equal(inp.maxLength, null);
+    }
+
+    const sel = decoded.root.children[6];
+    assert.equal(sel.kind, "Select");
+    if (sel.kind === "Select") assert.equal(sel.enabled, null);
+  }
+});
+
+interface H15aFormState {
+  readonly CanEdit: boolean;
+  readonly Volume: number;
+  readonly Choice: string;
+}
+
+test("H15a form controls authoring and cross-language parity round-trip", () => {
+  const form = ui.state<H15aFormState>("ygg.h15a_form.v1", "form:main", { provider: "ygg.dash" });
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "h15a_parity",
+    version: 1,
+    title: "H15a Parity",
+    commands: ["tog.change", "sld.commit", "pw.submit", "sel.change"],
+    root: ui.col([
+      ui.toggle(false, "tog.change", { enabled: false }),
+      ui.slider({
+        min: 0.0,
+        max: 100.0,
+        step: 1.0,
+        value: bind(form, "Volume"),
+        commit: "sld.commit",
+        enabled: bind(form, "CanEdit"),
+      }),
+      ui.textInput({
+        submit: "pw.submit",
+        password: true,
+        readOnly: true,
+        maxLength: 32,
+        enabled: true,
+      }),
+      ui.select({
+        options: [
+          { value: "a", label: "Alpha" },
+          { value: "b", label: "Beta" },
+        ],
+        value: bind(form, "Choice"),
+        onChange: "sel.change",
+        enabled: false,
+      }),
+    ]),
+  });
+
+  const payload = encodeDocumentPayload(surfaceDocumentDocument, surface);
+  const actualHex = Buffer.from(documentPayloadBytes(payload)).toString("hex");
+  const expectedH15aParityHex =
+    "98a87967672e64617368ab683135615f70617269747901ab48313561205061726974799200989da26e30920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0dc001a92009092019092009092920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000094920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb0000000000000000920091920091cb000000000000000092920390920390929203909203909292039092039092009094c0c0c0c0920090920490920090920090920190cb0000000000000000cb3ff00000000000009203909090920090920390920390010194c0c094920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000920091cb0000000000000000c0920090949204949da26e31920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0920091c2920091aa746f672e6368616e6765920091c29205989da26e32920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0cb0000000000000000cb4059000000000000cb3ff0000000000000920194920093a87967672e64617368b07967672e683135615f666f726d2e7631a9666f726d3a6d61696e9191920091a6566f6c756d65c0c0920091aa736c642e636f6d6d6974c0920194920093a87967672e64617368b07967672e683135615f666f726d2e7631a9666f726d3a6d61696e9191920091a743616e45646974c0c092069a9da26e33920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c0c2920290920091a0920091a0920091a970772e7375626d6974c0920091c3c3209207959da26e34920091c3920091cb3ff0000000000000c0c0920090920090c0c0c0c0c0c09200919292a161a5416c70686192a162a44265746194920093a87967672e64617368b07967672e683135615f666f726d2e7631a9666f726d3a6d61696e9191920091a643686f696365c0c0920091aa73656c2e6368616e6765920091c2c0c0c09494aa746f672e6368616e6765b867616d6563756c742e7468696e67332e656d7074792e763190c094aa736c642e636f6d6d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094a970772e7375626d6974b867616d6563756c742e7468696e67332e656d7074792e763190c094aa73656c2e6368616e6765b867616d6563756c742e7468696e67332e656d7074792e763190c090c0";
+  assert.equal(actualHex, expectedH15aParityHex);
+  const decoded = decodeDocumentPayload(surfaceDocumentDocument, payload);
+  assert.deepEqual(decoded, surface);
+  assert.equal(decoded.root.kind, "Box");
+  if (decoded.root.kind === "Box") {
+    const tog = decoded.root.children[0];
+    assert.equal(tog.kind, "Toggle");
+    if (tog.kind === "Toggle") assert.deepEqual(tog.enabled, { kind: "Const", value: false });
+
+    const sld = decoded.root.children[1];
+    assert.equal(sld.kind, "Slider");
+    if (sld.kind === "Slider") assert.equal(sld.enabled?.kind, "Bind");
+
+    const inp = decoded.root.children[2];
+    assert.equal(inp.kind, "TextInput");
+    if (inp.kind === "TextInput") {
+      assert.deepEqual(inp.inputKind, { kind: "Password" });
+      assert.equal(inp.readOnly, true);
+      assert.equal(inp.maxLength, 32);
+      assert.deepEqual(inp.enabled, { kind: "Const", value: true });
+    }
+
+    const sel = decoded.root.children[3];
+    assert.equal(sel.kind, "Select");
+    if (sel.kind === "Select") assert.deepEqual(sel.enabled, { kind: "Const", value: false });
+  }
+
+  // Also exercise explicit inputKind: "Password", maxLength boundary/rejections, and symmetric password/inputKind guards
+  const explicitPw = ui.textInput({ submit: "pw.submit", inputKind: "Password", maxLength: 0 });
+  assert.equal(explicitPw.kind, "TextInput");
+  if (explicitPw.kind === "TextInput") {
+    assert.deepEqual(explicitPw.inputKind, { kind: "Password" });
+    assert.equal(explicitPw.maxLength, 0);
+  }
+  const maxI32Pw = ui.textInput({ submit: "pw.submit", maxLength: 2147483647 });
+  if (maxI32Pw.kind === "TextInput") assert.equal(maxI32Pw.maxLength, 2147483647);
+
+  for (const badLen of [-1, 1.5, 2147483648, 4294967295, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => ui.textInput({ submit: "pw.submit", maxLength: badLen }), `maxLength=${badLen} must throw`);
+  }
+  assert.throws(() => ui.textInput({ submit: "pw.submit", password: true, inputKind: "Number" }));
+  assert.throws(() => ui.textInput({ submit: "pw.submit", password: true, inputKind: "Text" }));
+  assert.throws(() => ui.textInput({ submit: "pw.submit", password: false, inputKind: "Password" }));
+
+  // Wire decode rejection for unknown InputKind(3) and negative maxLength = -1
+  assert.throws(() => inputKindCodec.decode([3, []]));
+  const minimalSurface = ui.surface({
+    providerId: "p",
+    label: "s",
+    version: 1,
+    title: "t",
+    root: ui.textInput({ submit: "go", password: true, maxLength: 32 }),
+  });
+  const validBytes = documentPayloadBytes(encodeDocumentPayload(surfaceDocumentDocument, minimalSurface));
+
+  const ikOffsets: number[] = [];
+  for (let i = 0; i <= validBytes.length - 3; i++) {
+    if (validBytes[i] === 0x92 && validBytes[i + 1] === 0x02 && validBytes[i + 2] === 0x90) {
+      ikOffsets.push(i);
+    }
+  }
+  assert.equal(ikOffsets.length, 1);
+  const badIkBytes = validBytes.slice();
+  badIkBytes[ikOffsets[0] + 1] = 0x03;
+  assert.throws(() => decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(badIkBytes)));
+
+  assert.deepEqual(Array.from(validBytes.slice(-4)), [0x20, 0x90, 0x90, 0xc0]);
+  const badMaxLenBytes = validBytes.slice();
+  badMaxLenBytes[badMaxLenBytes.length - 4] = 0xff;
+  assert.throws(() => decodeDocumentPayload(surfaceDocumentDocument, documentPayloadFromBytes(badMaxLenBytes)));
+
+  assert.equal(minimalSurface.root.kind, "TextInput");
+  if (minimalSurface.root.kind !== "TextInput") throw new Error("expected TextInput");
+  const rawTextInputSlots = [
+    minimalSurface.root.common,
+    false,
+    [2, []],
+    { kind: "Const", value: "" },
+    { kind: "Const", value: "" },
+    { kind: "Id", id: "go" },
+    null,
+    null,
+    null,
+    -1,
+  ];
+  assert.throws(() => textInputNodeCodec.decode(rawTextInputSlots as never));
 });

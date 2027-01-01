@@ -8137,10 +8137,12 @@ namespace GameCult.Thing.Contract
 
     [Union(0, typeof(InputKindText))]
     [Union(1, typeof(InputKindNumber))]
+    [Union(2, typeof(InputKindPassword))]
     public abstract partial class InputKind : IEquatable<InputKind>
     {
         public static readonly InputKind Text = new InputKindText();
         public static readonly InputKind Number = new InputKindNumber();
+        public static readonly InputKind Password = new InputKindPassword();
 
         internal InputKind() { }
 
@@ -8199,6 +8201,31 @@ namespace GameCult.Thing.Contract
 
         public static bool operator ==(InputKindNumber? left, InputKindNumber? right) => Equals(left, right);
         public static bool operator !=(InputKindNumber? left, InputKindNumber? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class InputKindPassword : InputKind, IEquatable<InputKindPassword>
+    {
+
+        [SerializationConstructor]
+        public InputKindPassword()
+        {
+        }
+
+        public bool Equals(InputKindPassword? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is InputKindPassword other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(InputKindPassword).GetHashCode();
+        }
+
+        public static bool operator ==(InputKindPassword? left, InputKindPassword? right) => Equals(left, right);
+        public static bool operator !=(InputKindPassword? left, InputKindPassword? right) => !Equals(left, right);
     }
 
     [Union(0, typeof(LiteralOptions))]
@@ -9497,7 +9524,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(ButtonNode? left, ButtonNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ToggleNode : Node, IEquatable<ToggleNode>
     {
         [Key(0)]
@@ -9506,13 +9533,32 @@ namespace GameCult.Thing.Contract
         public ValBool Checked { get; }
         [Key(2)]
         public CommandRef OnChange { get; }
+        [IgnoreMember]
+        private ValBool? _enabled = null;
+        [Key(3)]
+        public ValBool? Enabled
+        {
+            get => _enabled;
+            private set
+            {
+                _enabled = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ToggleNode(NodeCommon common, ValBool @checked, CommandRef onChange)
+        private ToggleNode(NodeCommon common, ValBool @checked, CommandRef onChange)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Checked = __CultgenDomain.Present(@checked, "Checked");
             OnChange = __CultgenDomain.Present(onChange, "OnChange");
+        }
+
+        public ToggleNode(NodeCommon common, ValBool @checked, CommandRef onChange, ValBool? enabled = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Checked = __CultgenDomain.Present(@checked, "Checked");
+            OnChange = __CultgenDomain.Present(onChange, "OnChange");
+            Enabled = enabled;
         }
 
         public bool Equals(ToggleNode? other)
@@ -9521,7 +9567,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return object.Equals(this.Common, other.Common)
                 && object.Equals(this.Checked, other.Checked)
-                && object.Equals(this.OnChange, other.OnChange);
+                && object.Equals(this.OnChange, other.OnChange)
+                && object.Equals(this.Enabled, other.Enabled);
         }
 
         public override bool Equals(object? obj) => obj is ToggleNode other && Equals(other);
@@ -9532,6 +9579,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Common);
             __hash.Add(this.Checked);
             __hash.Add(this.OnChange);
+            __hash.Add(this.Enabled);
             return __hash.ToHashCode();
         }
 
@@ -9565,6 +9613,17 @@ namespace GameCult.Thing.Contract
                 _onScrub = value;
             }
         }
+        [IgnoreMember]
+        private ValBool? _enabled = null;
+        [Key(7)]
+        public ValBool? Enabled
+        {
+            get => _enabled;
+            private set
+            {
+                _enabled = value;
+            }
+        }
 
         [SerializationConstructor]
         private SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit)
@@ -9577,7 +9636,7 @@ namespace GameCult.Thing.Contract
             Commit = __CultgenDomain.Present(commit, "Commit");
         }
 
-        public SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit, CommandRef? onScrub = null)
+        public SliderNode(NodeCommon common, double min, double max, double step, ValFiniteF64 value, CommandRef commit, CommandRef? onScrub = null, ValBool? enabled = null)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Min = __CultgenDomain.ValidateFiniteF64(min);
@@ -9586,6 +9645,7 @@ namespace GameCult.Thing.Contract
             Value = __CultgenDomain.Present(value, "Value");
             Commit = __CultgenDomain.Present(commit, "Commit");
             OnScrub = onScrub;
+            Enabled = enabled;
         }
 
         public bool Equals(SliderNode? other)
@@ -9598,7 +9658,8 @@ namespace GameCult.Thing.Contract
                 && this.Step.Equals(other.Step)
                 && object.Equals(this.Value, other.Value)
                 && object.Equals(this.Commit, other.Commit)
-                && object.Equals(this.OnScrub, other.OnScrub);
+                && object.Equals(this.OnScrub, other.OnScrub)
+                && object.Equals(this.Enabled, other.Enabled);
         }
 
         public override bool Equals(object? obj) => obj is SliderNode other && Equals(other);
@@ -9613,6 +9674,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Value);
             __hash.Add(this.Commit);
             __hash.Add(this.OnScrub);
+            __hash.Add(this.Enabled);
             return __hash.ToHashCode();
         }
 
@@ -9646,6 +9708,39 @@ namespace GameCult.Thing.Contract
                 _onChange = value;
             }
         }
+        [IgnoreMember]
+        private ValBool? _enabled = null;
+        [Key(7)]
+        public ValBool? Enabled
+        {
+            get => _enabled;
+            private set
+            {
+                _enabled = value;
+            }
+        }
+        [IgnoreMember]
+        private bool? _readOnly = null;
+        [Key(8)]
+        public bool? ReadOnly
+        {
+            get => _readOnly;
+            private set
+            {
+                _readOnly = value;
+            }
+        }
+        [IgnoreMember]
+        private int? _maxLength = null;
+        [Key(9)]
+        public int? MaxLength
+        {
+            get => _maxLength;
+            private set
+            {
+                _maxLength = value is { } __v_value ? __CultgenDomain.ValidateCount(__v_value) : (int?)null;
+            }
+        }
 
         [SerializationConstructor]
         private TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit)
@@ -9658,7 +9753,7 @@ namespace GameCult.Thing.Contract
             Submit = __CultgenDomain.Present(submit, "Submit");
         }
 
-        public TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit, CommandRef? onChange = null)
+        public TextInputNode(NodeCommon common, bool multiline, InputKind inputKind, ValString placeholder, ValString initial, CommandRef submit, CommandRef? onChange = null, ValBool? enabled = null, bool? readOnly = null, int? maxLength = null)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Multiline = multiline;
@@ -9667,6 +9762,9 @@ namespace GameCult.Thing.Contract
             Initial = __CultgenDomain.Present(initial, "Initial");
             Submit = __CultgenDomain.Present(submit, "Submit");
             OnChange = onChange;
+            Enabled = enabled;
+            ReadOnly = readOnly;
+            MaxLength = maxLength;
         }
 
         public bool Equals(TextInputNode? other)
@@ -9679,7 +9777,10 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Placeholder, other.Placeholder)
                 && object.Equals(this.Initial, other.Initial)
                 && object.Equals(this.Submit, other.Submit)
-                && object.Equals(this.OnChange, other.OnChange);
+                && object.Equals(this.OnChange, other.OnChange)
+                && object.Equals(this.Enabled, other.Enabled)
+                && this.ReadOnly == other.ReadOnly
+                && this.MaxLength == other.MaxLength;
         }
 
         public override bool Equals(object? obj) => obj is TextInputNode other && Equals(other);
@@ -9694,6 +9795,9 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Initial);
             __hash.Add(this.Submit);
             __hash.Add(this.OnChange);
+            __hash.Add(this.Enabled);
+            __hash.Add(this.ReadOnly);
+            __hash.Add(this.MaxLength);
             return __hash.ToHashCode();
         }
 
@@ -9701,7 +9805,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(TextInputNode? left, TextInputNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class SelectNode : Node, IEquatable<SelectNode>
     {
         [Key(0)]
@@ -9712,14 +9816,34 @@ namespace GameCult.Thing.Contract
         public Bind Value { get; }
         [Key(3)]
         public CommandRef OnChange { get; }
+        [IgnoreMember]
+        private ValBool? _enabled = null;
+        [Key(4)]
+        public ValBool? Enabled
+        {
+            get => _enabled;
+            private set
+            {
+                _enabled = value;
+            }
+        }
 
         [SerializationConstructor]
-        public SelectNode(NodeCommon common, OptionList options, Bind value, CommandRef onChange)
+        private SelectNode(NodeCommon common, OptionList options, Bind value, CommandRef onChange)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Options = __CultgenDomain.Present(options, "Options");
             Value = __CultgenDomain.Present(value, "Value");
             OnChange = __CultgenDomain.Present(onChange, "OnChange");
+        }
+
+        public SelectNode(NodeCommon common, OptionList options, Bind value, CommandRef onChange, ValBool? enabled = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Options = __CultgenDomain.Present(options, "Options");
+            Value = __CultgenDomain.Present(value, "Value");
+            OnChange = __CultgenDomain.Present(onChange, "OnChange");
+            Enabled = enabled;
         }
 
         public bool Equals(SelectNode? other)
@@ -9729,7 +9853,8 @@ namespace GameCult.Thing.Contract
             return object.Equals(this.Common, other.Common)
                 && object.Equals(this.Options, other.Options)
                 && object.Equals(this.Value, other.Value)
-                && object.Equals(this.OnChange, other.OnChange);
+                && object.Equals(this.OnChange, other.OnChange)
+                && object.Equals(this.Enabled, other.Enabled);
         }
 
         public override bool Equals(object? obj) => obj is SelectNode other && Equals(other);
@@ -9741,6 +9866,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Options);
             __hash.Add(this.Value);
             __hash.Add(this.OnChange);
+            __hash.Add(this.Enabled);
             return __hash.ToHashCode();
         }
 

@@ -84,7 +84,7 @@ return n;
  */
 export type Seq = number;
 export function assertSeq(value: number): Seq {
-  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("Seq: expected an integer");
+  if (typeof value !== "number" || !Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new Error("Seq: expected an int32");
   if (!(value >= 1)) throw new Error("Seq: below minimum 1");
   return value;
 }
@@ -127,7 +127,7 @@ export const versionCodec: Codec<Version> = {
  */
 export type Count = number;
 export function assertCount(value: number): Count {
-  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("Count: expected an integer");
+  if (typeof value !== "number" || !Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new Error("Count: expected an int32");
   if (!(value >= 0)) throw new Error("Count: must be non-negative");
   return value;
 }
@@ -217,7 +217,7 @@ export const charKeyCodec: Codec<CharKey> = {
  */
 export type FunctionKeyNumber = number;
 export function assertFunctionKeyNumber(value: number): FunctionKeyNumber {
-  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("FunctionKeyNumber: expected an integer");
+  if (typeof value !== "number" || !Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new Error("FunctionKeyNumber: expected an int32");
   if (!(value >= 1 && value <= 24)) throw new Error("FunctionKeyNumber: outside range 1..=24");
   return value;
 }
@@ -320,7 +320,7 @@ export const channelCodec: Codec<Channel> = {
  */
 export type SpanDim = number;
 export function assertSpanDim(value: number): SpanDim {
-  if (typeof value !== "number" || !Number.isInteger(value)) throw new Error("SpanDim: expected an integer");
+  if (typeof value !== "number" || !Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new Error("SpanDim: expected an int32");
   if (!(value >= 1 && value <= 6)) throw new Error("SpanDim: outside range 1..=6");
   return value;
 }

@@ -614,47 +614,175 @@ impl From<ButtonBuilder> for Node {
     fn from(b: ButtonBuilder) -> Self { Node::Button(ButtonNode { common: b.common, content: b.content, on_activate: b.on_activate, enabled: b.enabled, active: b.active_flag, tooltip_node: b.tooltip_node, arg: b.arg }) }
 }
 
-pub struct ToggleBuilder { common: NodeCommon, checked: crate::ValBool, on_change: crate::CommandRef }
+pub struct ToggleBuilder {
+    common: NodeCommon,
+    checked: crate::ValBool,
+    on_change: crate::CommandRef,
+    enabled: Option<crate::ValBool>,
+}
 pub fn toggle(checked: impl IntoValBool, on_change: impl IntoCommandRef) -> ToggleBuilder {
-    ToggleBuilder { common: default_common(), checked: checked.into_val_bool(), on_change: on_change.into_command_ref() }
+    ToggleBuilder {
+        common: default_common(),
+        checked: checked.into_val_bool(),
+        on_change: on_change.into_command_ref(),
+        enabled: None,
+    }
+}
+impl ToggleBuilder {
+    pub fn enabled(mut self, enabled: impl IntoValBool) -> Self {
+        self.enabled = Some(enabled.into_val_bool());
+        self
+    }
 }
 impl From<ToggleBuilder> for Node {
-    fn from(t: ToggleBuilder) -> Self { Node::Toggle(ToggleNode { common: t.common, checked: t.checked, on_change: t.on_change }) }
+    fn from(t: ToggleBuilder) -> Self {
+        Node::Toggle(ToggleNode {
+            common: t.common,
+            checked: t.checked,
+            on_change: t.on_change,
+            enabled: t.enabled,
+        })
+    }
 }
 
-pub struct SliderBuilder { common: NodeCommon, min: FiniteF64, max: FiniteF64, step: NonNegF64, value: crate::ValFiniteF64, commit: crate::CommandRef, on_scrub: Option<crate::CommandRef> }
+pub struct SliderBuilder {
+    common: NodeCommon,
+    min: FiniteF64,
+    max: FiniteF64,
+    step: NonNegF64,
+    value: crate::ValFiniteF64,
+    commit: crate::CommandRef,
+    on_scrub: Option<crate::CommandRef>,
+    enabled: Option<crate::ValBool>,
+}
 pub fn slider(min: f64, max: f64, step: f64, value: impl IntoValF64, commit: impl IntoCommandRef) -> SliderBuilder {
-    SliderBuilder { common: default_common(), min: fin(min), max: fin(max), step: nn(step), value: value.into_val_f64(), commit: commit.into_command_ref(), on_scrub: None }
+    SliderBuilder {
+        common: default_common(),
+        min: fin(min),
+        max: fin(max),
+        step: nn(step),
+        value: value.into_val_f64(),
+        commit: commit.into_command_ref(),
+        on_scrub: None,
+        enabled: None,
+    }
 }
 impl SliderBuilder {
     pub fn on_scrub(mut self, cmd: impl IntoCommandRef) -> Self { self.on_scrub = Some(cmd.into_command_ref()); self }
+    pub fn enabled(mut self, enabled: impl IntoValBool) -> Self {
+        self.enabled = Some(enabled.into_val_bool());
+        self
+    }
 }
 impl From<SliderBuilder> for Node {
-    fn from(s: SliderBuilder) -> Self { Node::Slider(SliderNode { common: s.common, min: s.min, max: s.max, step: s.step, value: s.value, commit: s.commit, on_scrub: s.on_scrub }) }
+    fn from(s: SliderBuilder) -> Self {
+        Node::Slider(SliderNode {
+            common: s.common,
+            min: s.min,
+            max: s.max,
+            step: s.step,
+            value: s.value,
+            commit: s.commit,
+            on_scrub: s.on_scrub,
+            enabled: s.enabled,
+        })
+    }
 }
 
-pub struct TextInputBuilder { common: NodeCommon, multiline: bool, input_kind: InputKind, placeholder: crate::ValString, initial: crate::ValString, submit: crate::CommandRef, on_change: Option<crate::CommandRef> }
+pub struct TextInputBuilder {
+    common: NodeCommon,
+    multiline: bool,
+    input_kind: InputKind,
+    placeholder: crate::ValString,
+    initial: crate::ValString,
+    submit: crate::CommandRef,
+    on_change: Option<crate::CommandRef>,
+    enabled: Option<crate::ValBool>,
+    read_only: Option<bool>,
+    max_length: Option<Count>,
+}
 pub fn text_input(initial: impl IntoValString, submit: impl IntoCommandRef) -> TextInputBuilder {
-    TextInputBuilder { common: default_common(), multiline: false, input_kind: InputKind::Text, placeholder: "".into_val_string(), initial: initial.into_val_string(), submit: submit.into_command_ref(), on_change: None }
+    TextInputBuilder {
+        common: default_common(),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: "".into_val_string(),
+        initial: initial.into_val_string(),
+        submit: submit.into_command_ref(),
+        on_change: None,
+        enabled: None,
+        read_only: None,
+        max_length: None,
+    }
 }
 impl TextInputBuilder {
     pub fn multiline(mut self, multiline: bool) -> Self { self.multiline = multiline; self }
     pub fn input_kind(mut self, kind: InputKind) -> Self { self.input_kind = kind; self }
+    pub fn password(mut self) -> Self { self.input_kind = InputKind::Password; self }
     pub fn placeholder(mut self, placeholder: impl IntoValString) -> Self { self.placeholder = placeholder.into_val_string(); self }
     pub fn on_change(mut self, cmd: impl IntoCommandRef) -> Self { self.on_change = Some(cmd.into_command_ref()); self }
+    pub fn enabled(mut self, enabled: impl IntoValBool) -> Self {
+        self.enabled = Some(enabled.into_val_bool());
+        self
+    }
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = Some(read_only);
+        self
+    }
+    pub fn max_length(mut self, max_length: i32) -> Self {
+        self.max_length = Some(Count::try_new(max_length).expect("max_length >= 0"));
+        self
+    }
 }
 impl From<TextInputBuilder> for Node {
     fn from(t: TextInputBuilder) -> Self {
-        Node::TextInput(TextInputNode { common: t.common, multiline: t.multiline, input_kind: t.input_kind, placeholder: t.placeholder, initial: t.initial, submit: t.submit, on_change: t.on_change })
+        Node::TextInput(TextInputNode {
+            common: t.common,
+            multiline: t.multiline,
+            input_kind: t.input_kind,
+            placeholder: t.placeholder,
+            initial: t.initial,
+            submit: t.submit,
+            on_change: t.on_change,
+            enabled: t.enabled,
+            read_only: t.read_only,
+            max_length: t.max_length,
+        })
     }
 }
 
-pub struct SelectBuilder { common: NodeCommon, options: OptionList, value: Bind, on_change: crate::CommandRef }
+pub struct SelectBuilder {
+    common: NodeCommon,
+    options: OptionList,
+    value: Bind,
+    on_change: crate::CommandRef,
+    enabled: Option<crate::ValBool>,
+}
 pub fn select(options: impl IntoOptionList, value: impl Into<Bind>, on_change: impl IntoCommandRef) -> SelectBuilder {
-    SelectBuilder { common: default_common(), options: options.into_option_list(), value: value.into(), on_change: on_change.into_command_ref() }
+    SelectBuilder {
+        common: default_common(),
+        options: options.into_option_list(),
+        value: value.into(),
+        on_change: on_change.into_command_ref(),
+        enabled: None,
+    }
+}
+impl SelectBuilder {
+    pub fn enabled(mut self, enabled: impl IntoValBool) -> Self {
+        self.enabled = Some(enabled.into_val_bool());
+        self
+    }
 }
 impl From<SelectBuilder> for Node {
-    fn from(s: SelectBuilder) -> Self { Node::Select(SelectNode { common: s.common, options: s.options, value: s.value, on_change: s.on_change }) }
+    fn from(s: SelectBuilder) -> Self {
+        Node::Select(SelectNode {
+            common: s.common,
+            options: s.options,
+            value: s.value,
+            on_change: s.on_change,
+            enabled: s.enabled,
+        })
+    }
 }
 
 pub struct ImageBuilder { common: NodeCommon, catalog: String, asset: String, fit: ImageFit, alt: crate::ValString, tooltip_node: Option<Box<Node>> }

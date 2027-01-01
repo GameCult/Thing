@@ -507,7 +507,8 @@ export const imageFitCodec: Codec<ImageFit | null> = codecs.union<ImageFit>("Ima
 
 export const inputKindCodec: Codec<InputKind | null> = codecs.union<InputKind>("InputKind", {
   [0]: ["Text", codecs.unit],
-  [1]: ["Number", codecs.unit]
+  [1]: ["Number", codecs.unit],
+  [2]: ["Password", codecs.unit]
 }, "GameCult.Thing.Contract.InputKind");
 
 export const selectOptionCodec: SlotsCodec<SelectOption> = codecs.slots<SelectOption>({
@@ -869,7 +870,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
   [4]: ["Toggle", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
     1: ["checked", present(valBoolCodec)],
-    2: ["onChange", present(commandRefCodec)]
+    2: ["onChange", present(commandRefCodec)],
+    3: ["enabled", codecs.nullable(valBoolCodec), null]
   }, "GameCult.Thing.Contract.ToggleNode")],
   [5]: ["Slider", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -878,7 +880,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     3: ["step", present(nonNegF64Codec)],
     4: ["value", present(valFiniteF64Codec)],
     5: ["commit", present(commandRefCodec)],
-    6: ["onScrub", codecs.nullable(commandRefCodec), null]
+    6: ["onScrub", codecs.nullable(commandRefCodec), null],
+    7: ["enabled", codecs.nullable(valBoolCodec), null]
   }, "GameCult.Thing.Contract.SliderNode")],
   [6]: ["TextInput", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -887,13 +890,17 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     3: ["placeholder", present(valStringCodec)],
     4: ["initial", present(valStringCodec)],
     5: ["submit", present(commandRefCodec)],
-    6: ["onChange", codecs.nullable(commandRefCodec), null]
+    6: ["onChange", codecs.nullable(commandRefCodec), null],
+    7: ["enabled", codecs.nullable(valBoolCodec), null],
+    8: ["readOnly", codecs.nullable(codecs.boolean), null],
+    9: ["maxLength", codecs.nullable(countCodec), null]
   }, "GameCult.Thing.Contract.TextInputNode")],
   [7]: ["Select", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
     1: ["options", present(optionListCodec)],
     2: ["value", present(bindCodec)],
-    3: ["onChange", present(commandRefCodec)]
+    3: ["onChange", present(commandRefCodec)],
+    4: ["enabled", codecs.nullable(valBoolCodec), null]
   }, "GameCult.Thing.Contract.SelectNode")],
   [8]: ["Repeat", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -1341,7 +1348,8 @@ export const buttonNodeCodec: SlotsCodec<ButtonNode> = codecs.slots<ButtonNode>(
 export const toggleNodeCodec: SlotsCodec<ToggleNode> = codecs.slots<ToggleNode>({
   0: ["common", present(nodeCommonCodec)],
   1: ["checked", present(valBoolCodec)],
-  2: ["onChange", present(commandRefCodec)]
+  2: ["onChange", present(commandRefCodec)],
+  3: ["enabled", codecs.nullable(valBoolCodec), null]
 }, "GameCult.Thing.Contract.ToggleNode");
 
 export const sliderNodeCodec: SlotsCodec<SliderNode> = codecs.slots<SliderNode>({
@@ -1351,7 +1359,8 @@ export const sliderNodeCodec: SlotsCodec<SliderNode> = codecs.slots<SliderNode>(
   3: ["step", present(nonNegF64Codec)],
   4: ["value", present(valFiniteF64Codec)],
   5: ["commit", present(commandRefCodec)],
-  6: ["onScrub", codecs.nullable(commandRefCodec), null]
+  6: ["onScrub", codecs.nullable(commandRefCodec), null],
+  7: ["enabled", codecs.nullable(valBoolCodec), null]
 }, "GameCult.Thing.Contract.SliderNode");
 
 export const textInputNodeCodec: SlotsCodec<TextInputNode> = codecs.slots<TextInputNode>({
@@ -1361,7 +1370,10 @@ export const textInputNodeCodec: SlotsCodec<TextInputNode> = codecs.slots<TextIn
   3: ["placeholder", present(valStringCodec)],
   4: ["initial", present(valStringCodec)],
   5: ["submit", present(commandRefCodec)],
-  6: ["onChange", codecs.nullable(commandRefCodec), null]
+  6: ["onChange", codecs.nullable(commandRefCodec), null],
+  7: ["enabled", codecs.nullable(valBoolCodec), null],
+  8: ["readOnly", codecs.nullable(codecs.boolean), null],
+  9: ["maxLength", codecs.nullable(countCodec), null]
 }, "GameCult.Thing.Contract.TextInputNode");
 
 export const literalOptionsCodec: SlotsCodec<LiteralOptions> = codecs.slots<LiteralOptions>({
@@ -1378,7 +1390,8 @@ export const selectNodeCodec: SlotsCodec<SelectNode> = codecs.slots<SelectNode>(
   0: ["common", present(nodeCommonCodec)],
   1: ["options", present(optionListCodec)],
   2: ["value", present(bindCodec)],
-  3: ["onChange", present(commandRefCodec)]
+  3: ["onChange", present(commandRefCodec)],
+  4: ["enabled", codecs.nullable(valBoolCodec), null]
 }, "GameCult.Thing.Contract.SelectNode");
 
 export const repeatNodeCodec: SlotsCodec<RepeatNode> = codecs.slots<RepeatNode>({
