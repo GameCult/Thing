@@ -228,10 +228,15 @@ export function mapRange(
   outMax: number,
   clamp = true,
 ): TypedBind<number> {
+  const finInMin = assertFiniteF64(inMin);
+  const finInMax = assertFiniteF64(inMax);
+  if (finInMin === finInMax) {
+    throw new RangeError("LinearMap inMin and inMax must be distinct.");
+  }
   return withTransform<number>(b, {
     kind: "LinearMap",
-    inMin: assertFiniteF64(inMin),
-    inMax: assertFiniteF64(inMax),
+    inMin: finInMin,
+    inMax: finInMax,
     outMin: assertFiniteF64(outMin),
     outMax: assertFiniteF64(outMax),
     clamp,
@@ -316,6 +321,8 @@ export function neqStr(b: TypedBind<string>, value: string): TypedBind<boolean> 
 }
 
 export function asColor(b: TypedBind<string>): TypedBind<Rgba> {
+  if (b.format !== null) throw new Error("asColor cannot be called on a formatted Bind.");
+  if (b.transform !== null) throw new Error("asColor cannot be called on a transformed Bind.");
   return b as unknown as TypedBind<Rgba>;
 }
 

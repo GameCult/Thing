@@ -18,6 +18,7 @@ import {
   decodeWsFrame,
   encodeDragEvent,
   encodeSchemaCatalogMembers,
+  encodeStateValues,
   encodeWsFrame,
   surfaceDocumentDocument,
   type CommandInvocation,
@@ -1346,6 +1347,9 @@ test("H3d TypedBind<T> compile-time negative assertions and ValueTransform helpe
   assert.throws(() => formatNumber(mapRange(bind(metrics, "CpuPct"), 0, 100, 0, 1), 1));
   assert.throws(() => gt(mapRange(bind(metrics, "CpuPct"), 0, 100, 0, 1), 0.5));
   assert.throws(() => thresholdColor(bind(metrics, "CpuPct"), { kind: "Token", name: "accent" }, []));
+  assert.throws(() => mapRange(bind(metrics, "CpuPct"), 50, 50, 0, 1), RangeError);
+  assert.throws(() => asColor(formatAffix(bind(metrics, "Name"), "[", "]")));
+  assert.throws(() => asColor(eqStr(bind(metrics, "Mode"), "live") as never));
 
   assert.equal(gte(bind(metrics, "CpuPct"), 50).transform?.kind, "CompareBool");
   assert.equal(lt(bind(metrics, "CpuPct"), 50).transform?.kind, "CompareBool");
@@ -1384,6 +1388,33 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
     provider: "demo.typed",
     fields: {},
   });
+  const bothFieldsAndMembers = ui.state<{ A: number }>("demo.both.v1", "b:1", {
+    provider: "demo.typed",
+    fields: { A: "i64" },
+    members: [
+      {
+        slot: 0,
+        memberName: "A",
+        typeName: "System.Int64",
+        isReference: false,
+        isMany: false,
+        targetSchemaName: null,
+        isName: false,
+        indexAlias: null,
+      },
+    ],
+  });
+  const goodRef = ui.state<{ Good: number; Name: string }>("demo.good.v1", "g:1", {
+    provider: "demo.typed",
+    fields: { Good: "i64", Name: "string" },
+  });
+  const duplicateSlotRef = ui.state<{ A: number; B: number }>("demo.dupslot.v1", "ds:1", {
+    provider: "demo.typed",
+    members: [
+      { slot: 0, memberName: "A", typeName: "System.Int64" },
+      { slot: 0, memberName: "B", typeName: "System.Int64" },
+    ],
+  });
 
   const surface = ui.surface({
     providerId: "demo.typed",
@@ -1415,6 +1446,58 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
     /empty 'fields'/,
   );
 
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: bothFieldsAndMembers, initial: { A: 1 } }],
+      }),
+    /cannot declare both 'fields' and 'members'/,
+  );
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: goodRef, initial: { Good: 42, Typo: "oops" } as never }],
+      }),
+    /Unknown field 'Typo'/,
+  );
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: goodRef, initial: { Good: 42 } as never }],
+      }),
+    /Missing required field 'Name'/,
+  );
+
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.typed",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: duplicateSlotRef, initial: { A: 1, B: 2 } }],
+      }),
+    /duplicate slot 0/,
+  );
+
+  const sparseRef = ui.state<{ First: number; Third: string }>("demo.sparse.v1", "sparse:1", {
+    provider: "demo.typed",
+    members: [
+      { slot: 0, memberName: "First", typeName: "System.Int64" },
+      { slot: 2, memberName: "Third", typeName: "System.String" },
+    ],
+  });
+
   const server = await serveWidget({
     providerId: "demo.typed",
     bind: { host: "127.0.0.1", port: 0 },
@@ -1432,6 +1515,10 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
           Tags: ["a", "b"],
         },
       },
+      {
+        ref: sparseRef,
+        initial: { First: 42, Third: "two" },
+      },
     ],
   });
 
@@ -1443,6 +1530,7 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
       ws.addEventListener("error", (e) => reject(e), { once: true });
     });
 
+    // 2x SchemaCatalog + 1x AdmitContract + 2x AdmitState = 5 initial frames
     const cat = await nextFrame();
     assert.equal(cat.kind, "SchemaCatalog");
     if (cat.kind === "SchemaCatalog") {
@@ -1465,6 +1553,20 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
         ],
       );
     }
+    await nextFrame(); // sparseRef SchemaCatalog
+    await nextFrame(); // SurfaceDocument AdmitContract
+    await nextFrame(); // stateRef AdmitState
+    const sparseState = await nextFrame();
+    assert.equal(sparseState.kind, "AdmitState");
+    if (sparseState.kind === "AdmitState") {
+      assert.equal(sparseState.schemaName, "demo.sparse.v1");
+      assert.deepEqual(sparseState.payload, encodeStateValues([42, null, "two"]));
+    }
+
+    assert.throws(
+      () => server.emit(sparseRef, { First: 1, Typo: "bad" } as never),
+      /Unknown field 'Typo'/,
+    );
   } finally {
     ws.close();
     await server.close();

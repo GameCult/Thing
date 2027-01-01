@@ -973,6 +973,26 @@ public sealed class AuthoringTests
         // Mutual exclusion between format and transform (note: dblBind.FormatNumber(1).MapRange(...) is also a compile error!)
         Assert.Throws<InvalidOperationException>(() => dblBind.MapRange(0, 1, 0, 10).FormatNumber(1));
         Assert.Throws<InvalidOperationException>(() => dblBind.MapRange(0, 1, 0, 10).Gt(5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => dblBind.MapRange(50.0, 50.0, 0.0, 1.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => intBind.MapRange(10.0, 10.0, 0.0, 100.0));
+        Assert.Throws<InvalidOperationException>(() => strBind.Affix("[", "]").AsColor());
+        Assert.Throws<InvalidOperationException>(() => strBind.Affix("[", "]").Nested(x => x.Length));
+        Assert.Throws<InvalidOperationException>(() => dblBind.ThresholdColor(Rgba.Hex("#000000")).Nested(r => r.R));
+
+        // FormatNumber/NumberFormat/Duration/Timestamp are restricted to numeric Bind<T> (and Affix to string + numeric)
+        static bool HasExtensionMethod(string name, Type receiverType) =>
+            typeof(BindExtensions).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                .Any(m => m.Name == name && m.GetParameters() is [{ ParameterType: var p }, ..] && p == receiverType);
+
+        foreach (var nonNumeric in new[] { typeof(Bind<bool>), typeof(Bind<string>) })
+        {
+            Assert.That(HasExtensionMethod("FormatNumber", nonNumeric), Is.False);
+            Assert.That(HasExtensionMethod("NumberFormat", nonNumeric), Is.False);
+            Assert.That(HasExtensionMethod("Duration", nonNumeric), Is.False);
+            Assert.That(HasExtensionMethod("Timestamp", nonNumeric), Is.False);
+        }
+        Assert.That(HasExtensionMethod("Affix", typeof(Bind<bool>)), Is.False);
+        Assert.That(HasExtensionMethod("Affix", typeof(Bind<string>)), Is.True);
 
         // All numeric compare ops + string eq/neq + Button.Arg validation
         var surface = Ui.Surface("demo.num", "h3d_ops", 1, "H3d Ops", ui =>

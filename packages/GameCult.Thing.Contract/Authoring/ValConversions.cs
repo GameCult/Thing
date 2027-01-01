@@ -29,12 +29,22 @@ namespace GameCult.Thing.Contract.Authoring
         public Bind<U> Nested<U>(Expression<Func<T, U>> selector)
         {
             var current = ToBind();
+            if (current.Format is not null)
+            {
+                throw new InvalidOperationException("Cannot navigate Nested member after Format has been applied.");
+            }
+
+            if (current.Transform is not null)
+            {
+                throw new InvalidOperationException("Cannot navigate Nested member after ValueTransform has been applied.");
+            }
+
             var extra = StateRef<T>.ResolveMemberPath(selector);
             return new Bind<U>(new Bind(
                 current.Source,
                 new MemberPath(current.Member.Steps.AddRange(extra.Steps)),
-                current.Format,
-                current.Transform));
+                null,
+                null));
         }
 
         public Bind<string> Format(Format format)
@@ -53,16 +63,6 @@ namespace GameCult.Thing.Contract.Authoring
 
             return new Bind<string>(new Bind(current.Source, current.Member, format, null));
         }
-
-        public Bind<string> FormatNumber(int precision, bool percent = false, string? unit = null) =>
-            Format(new NumberFormat(precision, percent, unit));
-
-        public Bind<string> NumberFormat(int precision, bool percent = false, string? unit = null) =>
-            Format(new NumberFormat(precision, percent, unit));
-
-        public Bind<string> Duration() => Format(Contract.Format.Duration);
-        public Bind<string> Timestamp() => Format(Contract.Format.Timestamp);
-        public Bind<string> Affix(string prefix, string suffix) => Format(new AffixFormat(prefix, suffix));
 
         public bool Equals(Bind<T> other) => Equals(Inner, other.Inner);
         public override bool Equals(object? obj) => obj is Bind<T> other && Equals(other);
@@ -96,8 +96,25 @@ namespace GameCult.Thing.Contract.Authoring
             double inMax,
             double outMin,
             double outMax,
-            bool clamp) =>
-            WithTransform<T, double>(bind, new LinearMap(inMin, inMax, outMin, outMax, clamp));
+            bool clamp)
+        {
+            if (double.IsNaN(inMin) || double.IsInfinity(inMin))
+            {
+                throw new ArgumentOutOfRangeException(nameof(inMin), inMin, "LinearMap inMin must be finite.");
+            }
+
+            if (double.IsNaN(inMax) || double.IsInfinity(inMax))
+            {
+                throw new ArgumentOutOfRangeException(nameof(inMax), inMax, "LinearMap inMax must be finite.");
+            }
+
+            if (inMin == inMax)
+            {
+                throw new ArgumentOutOfRangeException(nameof(inMax), inMax, "LinearMap inMin and inMax must be distinct.");
+            }
+
+            return WithTransform<T, double>(bind, new LinearMap(inMin, inMax, outMin, outMax, clamp));
+        }
 
         private static Bind<Rgba> ThresholdColorCore<T>(
             Bind<T> bind,
@@ -125,7 +142,7 @@ namespace GameCult.Thing.Contract.Authoring
             var wireStops = ImmutableArray.CreateBuilder<ColorStop>(stops.Length);
             foreach (var (min, color) in stops)
             {
-                if (color is null) throw new ArgumentNullException(nameof(stops));
+                if (color is null) throw new ArgumentException("ThresholdColor stop color cannot be null.", nameof(stops));
                 wireStops.Add(new ColorStop(min, color));
             }
 
@@ -204,7 +221,60 @@ namespace GameCult.Thing.Contract.Authoring
             return WithTransform<string, bool>(bind, new StringEq(value, invert: true));
         }
 
-        public static Bind<Rgba> AsColor(this Bind<string> bind) => new(bind.ToBind());
+        public static Bind<Rgba> AsColor(this Bind<string> bind)
+        {
+            var inner = bind.ToBind();
+            if (inner.Format is not null)
+            {
+                throw new InvalidOperationException("AsColor cannot be called on a formatted Bind.");
+            }
+
+            if (inner.Transform is not null)
+            {
+                throw new InvalidOperationException("AsColor cannot be called on a transformed Bind.");
+            }
+
+            return new Bind<Rgba>(inner);
+        }
+
+        public static Bind<string> FormatNumber(this Bind<double> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> FormatNumber(this Bind<float> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> FormatNumber(this Bind<int> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> FormatNumber(this Bind<long> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+
+        public static Bind<string> NumberFormat(this Bind<double> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> NumberFormat(this Bind<float> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> NumberFormat(this Bind<int> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+        public static Bind<string> NumberFormat(this Bind<long> bind, int precision, bool percent = false, string? unit = null) =>
+            bind.Format(new NumberFormat(precision, percent, unit));
+
+        public static Bind<string> Duration(this Bind<double> bind) => bind.Format(Contract.Format.Duration);
+        public static Bind<string> Duration(this Bind<float> bind) => bind.Format(Contract.Format.Duration);
+        public static Bind<string> Duration(this Bind<int> bind) => bind.Format(Contract.Format.Duration);
+        public static Bind<string> Duration(this Bind<long> bind) => bind.Format(Contract.Format.Duration);
+
+        public static Bind<string> Timestamp(this Bind<double> bind) => bind.Format(Contract.Format.Timestamp);
+        public static Bind<string> Timestamp(this Bind<float> bind) => bind.Format(Contract.Format.Timestamp);
+        public static Bind<string> Timestamp(this Bind<int> bind) => bind.Format(Contract.Format.Timestamp);
+        public static Bind<string> Timestamp(this Bind<long> bind) => bind.Format(Contract.Format.Timestamp);
+
+        public static Bind<string> Affix(this Bind<string> bind, string prefix, string suffix) =>
+            bind.Format(new AffixFormat(prefix, suffix));
+        public static Bind<string> Affix(this Bind<double> bind, string prefix, string suffix) =>
+            bind.Format(new AffixFormat(prefix, suffix));
+        public static Bind<string> Affix(this Bind<float> bind, string prefix, string suffix) =>
+            bind.Format(new AffixFormat(prefix, suffix));
+        public static Bind<string> Affix(this Bind<int> bind, string prefix, string suffix) =>
+            bind.Format(new AffixFormat(prefix, suffix));
+        public static Bind<string> Affix(this Bind<long> bind, string prefix, string suffix) =>
+            bind.Format(new AffixFormat(prefix, suffix));
     }
 
     /// <summary>Ergonomic RGBA color value with strict <c>#RRGGBB</c> / <c>#RRGGBBAA</c> hex parsing.</summary>

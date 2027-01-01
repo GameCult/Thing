@@ -89,9 +89,43 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
+function validateAndEncodeRecord(
+  schema: string,
+  value: object,
+  slotEntries: readonly (readonly [number, string])[],
+  slotCount: number,
+): Uint8Array {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`State record for '${schema}' must be a non-null plain object.`);
+  }
+  const record = value as Record<string, unknown>;
+  const declared = new Set(slotEntries.map(([, name]) => name));
+
+  for (const key of Object.keys(record)) {
+    if (!declared.has(key)) {
+      throw new Error(`Unknown field '${key}' for state schema '${schema}'.`);
+    }
+  }
+  for (const [, name] of slotEntries) {
+    if (!Object.prototype.hasOwnProperty.call(record, name)) {
+      throw new Error(`Missing required field '${name}' for state schema '${schema}'.`);
+    }
+  }
+
+  const slots = new Array<unknown>(slotCount).fill(null);
+  for (const [slot, name] of slotEntries) {
+    slots[slot] = record[name];
+  }
+  return encodeStateValues(slots);
+}
+
 function buildStateSchema<S extends object>(
   ref: TypedStateRef<S>,
 ): { members: readonly CultCacheSchemaCatalogMember[]; encode: (value: object) => Uint8Array } {
+  if (ref.fields && ref.members) {
+    throw new Error(`State schema '${ref.schema}' cannot declare both 'fields' and 'members'.`);
+  }
+
   if (ref.codec) {
     const codec = ref.codec;
     return {
@@ -114,27 +148,46 @@ function buildStateSchema<S extends object>(
     if (entries.length === 0) {
       throw new Error(`State schema '${ref.schema}' has empty 'fields' map.`);
     }
-    const fieldOrder = entries.map(([name]) => name);
-    const members: readonly CultCacheSchemaCatalogMember[] =
-      ref.members ?? entries.map(([name, ft], slot) => fieldTypeToCatalogMember(slot, name, ft));
+    const slotEntries: readonly (readonly [number, string])[] = entries.map(([name], slot) => [slot, name] as const);
+    const members: readonly CultCacheSchemaCatalogMember[] = entries.map(([name, ft], slot) =>
+      fieldTypeToCatalogMember(slot, name, ft),
+    );
 
     return {
       members,
-      encode: (value) => {
-        const record = value as Record<string, unknown>;
-        return encodeStateValues(fieldOrder.map((name) => record[name]));
-      },
+      encode: (value) => validateAndEncodeRecord(ref.schema, value, slotEntries, entries.length),
     };
   }
 
   if (ref.members && ref.members.length > 0) {
-    const fieldOrder = [...ref.members].sort((a, b) => a.slot - b.slot).map((m) => m.memberName);
+    const seenSlots = new Set<number>();
+    const seenNames = new Set<string>();
+    let maxSlot = -1;
+    const slotEntries: [number, string][] = [];
+
+    for (const m of ref.members) {
+      if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot > 0x7fffffff) {
+        throw new Error(`State schema '${ref.schema}' member '${m.memberName}' has invalid slot ${String(m.slot)}.`);
+      }
+      if (!m.memberName || m.memberName.trim().length === 0) {
+        throw new Error(`State schema '${ref.schema}' slot ${m.slot} has an empty memberName.`);
+      }
+      if (seenSlots.has(m.slot)) {
+        throw new Error(`State schema '${ref.schema}' declares duplicate slot ${m.slot}.`);
+      }
+      if (seenNames.has(m.memberName)) {
+        throw new Error(`State schema '${ref.schema}' declares duplicate memberName '${m.memberName}'.`);
+      }
+      seenSlots.add(m.slot);
+      seenNames.add(m.memberName);
+      if (m.slot > maxSlot) maxSlot = m.slot;
+      slotEntries.push([m.slot, m.memberName]);
+    }
+
+    const slotCount = maxSlot + 1;
     return {
       members: ref.members,
-      encode: (value) => {
-        const record = value as Record<string, unknown>;
-        return encodeStateValues(fieldOrder.map((name) => record[name]));
-      },
+      encode: (value) => validateAndEncodeRecord(ref.schema, value, slotEntries, slotCount),
     };
   }
 
