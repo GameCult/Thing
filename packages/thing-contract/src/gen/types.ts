@@ -122,12 +122,14 @@ export interface LinearGradient {
   readonly startY: FiniteF64;
   readonly endX: FiniteF64;
   readonly endY: FiniteF64;
+  readonly units: GradientUnits | null;
 }
 
 export interface RadialGradient {
   readonly cx: FiniteF64;
   readonly cy: FiniteF64;
   readonly radius: NonNegF64;
+  readonly units: GradientUnits | null;
 }
 
 export interface StrokeStyle {
@@ -648,6 +650,17 @@ export interface OverlayNode {
   readonly children: readonly Node[];
 }
 
+/**
+ * Additional series overlay on a PlotNode sharing the plot domain.
+ */
+export interface PlotSeries {
+  readonly series: Bind;
+  readonly mark: PlotMark;
+  readonly strokePaint: FillPaint | null;
+  readonly fillPaint: FillPaint | null;
+  readonly strokeWidth: ValFiniteF64 | null;
+}
+
 export interface PlotNode {
   readonly common: NodeCommon;
   readonly series: Bind;
@@ -660,6 +673,13 @@ export interface PlotNode {
   readonly height: DimensionVal | null;
   readonly onPointer: CommandRef | null;
   readonly onWheel: CommandRef | null;
+  readonly strokePaint: FillPaint | null;
+  readonly fillPaint: FillPaint | null;
+  readonly strokeWidth: ValFiniteF64 | null;
+  readonly glow: DropShadow | null;
+  readonly guideColor: ColorVal | null;
+  readonly peakMarker: boolean | null;
+  readonly extraSeries: readonly PlotSeries[] | null;
 }
 
 export interface EmbedNode {
@@ -871,9 +891,16 @@ export type StrokeJoin =
   | { readonly kind: "Round" }
   | { readonly kind: "Bevel" };
 
+/**
+ * Coordinate space for gradient endpoints (default when None: ObjectBoundingBox).
+ */
+export type GradientUnits =
+  | { readonly kind: "ObjectBoundingBox" }
+  | { readonly kind: "UserSpace" };
+
 export type GradientKind =
-  | { readonly kind: "Linear"; readonly startX: FiniteF64; readonly startY: FiniteF64; readonly endX: FiniteF64; readonly endY: FiniteF64 }
-  | { readonly kind: "Radial"; readonly cx: FiniteF64; readonly cy: FiniteF64; readonly radius: NonNegF64 };
+  | { readonly kind: "Linear"; readonly startX: FiniteF64; readonly startY: FiniteF64; readonly endX: FiniteF64; readonly endY: FiniteF64; readonly units: GradientUnits | null }
+  | { readonly kind: "Radial"; readonly cx: FiniteF64; readonly cy: FiniteF64; readonly radius: NonNegF64; readonly units: GradientUnits | null };
 
 export type FillPaint =
   | { readonly kind: "Solid"; readonly color: ColorVal }
@@ -1043,7 +1070,7 @@ export type Node =
   | { readonly kind: "Select"; readonly common: NodeCommon; readonly options: OptionList; readonly value: Bind; readonly onChange: CommandRef }
   | { readonly kind: "Repeat"; readonly common: NodeCommon; readonly collection: CollectionSource; readonly keyMember: MemberPath; readonly template: Node }
   | { readonly kind: "Overlay"; readonly common: NodeCommon; readonly anchor: Anchor; readonly modal: boolean; readonly dismiss: CommandRef; readonly children: readonly Node[] }
-  | { readonly kind: "Plot"; readonly common: NodeCommon; readonly series: Bind; readonly mark: PlotMark; readonly xMin: FiniteF64 | null; readonly xMax: FiniteF64 | null; readonly yMin: FiniteF64 | null; readonly yMax: FiniteF64 | null; readonly width: DimensionVal | null; readonly height: DimensionVal | null; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null }
+  | { readonly kind: "Plot"; readonly common: NodeCommon; readonly series: Bind; readonly mark: PlotMark; readonly xMin: FiniteF64 | null; readonly xMax: FiniteF64 | null; readonly yMin: FiniteF64 | null; readonly yMax: FiniteF64 | null; readonly width: DimensionVal | null; readonly height: DimensionVal | null; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly strokePaint: FillPaint | null; readonly fillPaint: FillPaint | null; readonly strokeWidth: ValFiniteF64 | null; readonly glow: DropShadow | null; readonly guideColor: ColorVal | null; readonly peakMarker: boolean | null; readonly extraSeries: readonly PlotSeries[] | null }
   | { readonly kind: "Embed"; readonly common: NodeCommon; readonly slotKind: string; readonly slotId: string; readonly width: NonNegF64; readonly height: NonNegF64 }
   | { readonly kind: "Use"; readonly common: NodeCommon; readonly composition: CompositionRef; readonly args: readonly Arg[] }
   | { readonly kind: "Slot"; readonly param: ParamName }

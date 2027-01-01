@@ -2228,6 +2228,94 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(SelectOption? left, SelectOption? right) => !Equals(left, right);
     }
 
+    /// <summary>
+    /// Additional series overlay on a PlotNode sharing the plot domain.
+    /// </summary>
+    [MessagePackObject(AllowPrivate = true)]
+    public sealed partial class PlotSeries : IEquatable<PlotSeries>
+    {
+        [Key(0)]
+        public Bind Series { get; }
+        [Key(1)]
+        public PlotMark Mark { get; }
+        [IgnoreMember]
+        private FillPaint? _strokePaint = null;
+        [Key(2)]
+        public FillPaint? StrokePaint
+        {
+            get => _strokePaint;
+            private set
+            {
+                _strokePaint = value;
+            }
+        }
+        [IgnoreMember]
+        private FillPaint? _fillPaint = null;
+        [Key(3)]
+        public FillPaint? FillPaint
+        {
+            get => _fillPaint;
+            private set
+            {
+                _fillPaint = value;
+            }
+        }
+        [IgnoreMember]
+        private ValFiniteF64? _strokeWidth = null;
+        [Key(4)]
+        public ValFiniteF64? StrokeWidth
+        {
+            get => _strokeWidth;
+            private set
+            {
+                _strokeWidth = value;
+            }
+        }
+
+        [SerializationConstructor]
+        private PlotSeries(Bind series, PlotMark mark)
+        {
+            Series = __CultgenDomain.Present(series, "Series");
+            Mark = __CultgenDomain.Present(mark, "Mark");
+        }
+
+        public PlotSeries(Bind series, PlotMark mark, FillPaint? strokePaint = null, FillPaint? fillPaint = null, ValFiniteF64? strokeWidth = null)
+        {
+            Series = __CultgenDomain.Present(series, "Series");
+            Mark = __CultgenDomain.Present(mark, "Mark");
+            StrokePaint = strokePaint;
+            FillPaint = fillPaint;
+            StrokeWidth = strokeWidth;
+        }
+
+        public bool Equals(PlotSeries? other)
+        {
+            if (other is null) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return object.Equals(this.Series, other.Series)
+                && object.Equals(this.Mark, other.Mark)
+                && object.Equals(this.StrokePaint, other.StrokePaint)
+                && object.Equals(this.FillPaint, other.FillPaint)
+                && object.Equals(this.StrokeWidth, other.StrokeWidth);
+        }
+
+        public override bool Equals(object? obj) => obj is PlotSeries other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var __hash = new HashCode();
+            __hash.Add(this.Series);
+            __hash.Add(this.Mark);
+            __hash.Add(this.StrokePaint);
+            __hash.Add(this.FillPaint);
+            __hash.Add(this.StrokeWidth);
+            return __hash.ToHashCode();
+        }
+
+        public static bool operator ==(PlotSeries? left, PlotSeries? right) => Equals(left, right);
+        public static bool operator !=(PlotSeries? left, PlotSeries? right) => !Equals(left, right);
+    }
+
     [MessagePackObject]
     public sealed partial class CompositionRef : IEquatable<CompositionRef>
     {
@@ -4378,6 +4466,75 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(StrokeJoinBevel? left, StrokeJoinBevel? right) => !Equals(left, right);
     }
 
+    /// <summary>
+    /// Coordinate space for gradient endpoints (default when None: ObjectBoundingBox).
+    /// </summary>
+    [Union(0, typeof(GradientUnitsObjectBoundingBox))]
+    [Union(1, typeof(GradientUnitsUserSpace))]
+    public abstract partial class GradientUnits : IEquatable<GradientUnits>
+    {
+        public static readonly GradientUnits ObjectBoundingBox = new GradientUnitsObjectBoundingBox();
+        public static readonly GradientUnits UserSpace = new GradientUnitsUserSpace();
+
+        internal GradientUnits() { }
+
+        public bool Equals(GradientUnits? other) => Equals((object?)other);
+        public override bool Equals(object? obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => base.GetHashCode();
+        public static bool operator ==(GradientUnits? left, GradientUnits? right) => Equals(left, right);
+        public static bool operator !=(GradientUnits? left, GradientUnits? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class GradientUnitsObjectBoundingBox : GradientUnits, IEquatable<GradientUnitsObjectBoundingBox>
+    {
+
+        [SerializationConstructor]
+        public GradientUnitsObjectBoundingBox()
+        {
+        }
+
+        public bool Equals(GradientUnitsObjectBoundingBox? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is GradientUnitsObjectBoundingBox other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(GradientUnitsObjectBoundingBox).GetHashCode();
+        }
+
+        public static bool operator ==(GradientUnitsObjectBoundingBox? left, GradientUnitsObjectBoundingBox? right) => Equals(left, right);
+        public static bool operator !=(GradientUnitsObjectBoundingBox? left, GradientUnitsObjectBoundingBox? right) => !Equals(left, right);
+    }
+
+    [MessagePackObject]
+    public sealed partial class GradientUnitsUserSpace : GradientUnits, IEquatable<GradientUnitsUserSpace>
+    {
+
+        [SerializationConstructor]
+        public GradientUnitsUserSpace()
+        {
+        }
+
+        public bool Equals(GradientUnitsUserSpace? other)
+        {
+            return other is not null;
+        }
+
+        public override bool Equals(object? obj) => obj is GradientUnitsUserSpace other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            return typeof(GradientUnitsUserSpace).GetHashCode();
+        }
+
+        public static bool operator ==(GradientUnitsUserSpace? left, GradientUnitsUserSpace? right) => Equals(left, right);
+        public static bool operator !=(GradientUnitsUserSpace? left, GradientUnitsUserSpace? right) => !Equals(left, right);
+    }
+
     [Union(0, typeof(LinearGradient))]
     [Union(1, typeof(RadialGradient))]
     public abstract partial class GradientKind : IEquatable<GradientKind>
@@ -4391,7 +4548,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(GradientKind? left, GradientKind? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class LinearGradient : GradientKind, IEquatable<LinearGradient>
     {
         [Key(0)]
@@ -4402,14 +4559,34 @@ namespace GameCult.Thing.Contract
         public double EndX { get; }
         [Key(3)]
         public double EndY { get; }
+        [IgnoreMember]
+        private GradientUnits? _units = null;
+        [Key(4)]
+        public GradientUnits? Units
+        {
+            get => _units;
+            private set
+            {
+                _units = value;
+            }
+        }
 
         [SerializationConstructor]
-        public LinearGradient(double startX, double startY, double endX, double endY)
+        private LinearGradient(double startX, double startY, double endX, double endY)
         {
             StartX = __CultgenDomain.ValidateFiniteF64(startX);
             StartY = __CultgenDomain.ValidateFiniteF64(startY);
             EndX = __CultgenDomain.ValidateFiniteF64(endX);
             EndY = __CultgenDomain.ValidateFiniteF64(endY);
+        }
+
+        public LinearGradient(double startX, double startY, double endX, double endY, GradientUnits? units = null)
+        {
+            StartX = __CultgenDomain.ValidateFiniteF64(startX);
+            StartY = __CultgenDomain.ValidateFiniteF64(startY);
+            EndX = __CultgenDomain.ValidateFiniteF64(endX);
+            EndY = __CultgenDomain.ValidateFiniteF64(endY);
+            Units = units;
         }
 
         public bool Equals(LinearGradient? other)
@@ -4419,7 +4596,8 @@ namespace GameCult.Thing.Contract
             return this.StartX.Equals(other.StartX)
                 && this.StartY.Equals(other.StartY)
                 && this.EndX.Equals(other.EndX)
-                && this.EndY.Equals(other.EndY);
+                && this.EndY.Equals(other.EndY)
+                && object.Equals(this.Units, other.Units);
         }
 
         public override bool Equals(object? obj) => obj is LinearGradient other && Equals(other);
@@ -4431,6 +4609,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.StartY);
             __hash.Add(this.EndX);
             __hash.Add(this.EndY);
+            __hash.Add(this.Units);
             return __hash.ToHashCode();
         }
 
@@ -4438,7 +4617,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(LinearGradient? left, LinearGradient? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class RadialGradient : GradientKind, IEquatable<RadialGradient>
     {
         [Key(0)]
@@ -4447,13 +4626,32 @@ namespace GameCult.Thing.Contract
         public double Cy { get; }
         [Key(2)]
         public double Radius { get; }
+        [IgnoreMember]
+        private GradientUnits? _units = null;
+        [Key(3)]
+        public GradientUnits? Units
+        {
+            get => _units;
+            private set
+            {
+                _units = value;
+            }
+        }
 
         [SerializationConstructor]
-        public RadialGradient(double cx, double cy, double radius)
+        private RadialGradient(double cx, double cy, double radius)
         {
             Cx = __CultgenDomain.ValidateFiniteF64(cx);
             Cy = __CultgenDomain.ValidateFiniteF64(cy);
             Radius = __CultgenDomain.ValidateNonNegF64(radius);
+        }
+
+        public RadialGradient(double cx, double cy, double radius, GradientUnits? units = null)
+        {
+            Cx = __CultgenDomain.ValidateFiniteF64(cx);
+            Cy = __CultgenDomain.ValidateFiniteF64(cy);
+            Radius = __CultgenDomain.ValidateNonNegF64(radius);
+            Units = units;
         }
 
         public bool Equals(RadialGradient? other)
@@ -4462,7 +4660,8 @@ namespace GameCult.Thing.Contract
             if (ReferenceEquals(this, other)) return true;
             return this.Cx.Equals(other.Cx)
                 && this.Cy.Equals(other.Cy)
-                && this.Radius.Equals(other.Radius);
+                && this.Radius.Equals(other.Radius)
+                && object.Equals(this.Units, other.Units);
         }
 
         public override bool Equals(object? obj) => obj is RadialGradient other && Equals(other);
@@ -4473,6 +4672,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Cx);
             __hash.Add(this.Cy);
             __hash.Add(this.Radius);
+            __hash.Add(this.Units);
             return __hash.ToHashCode();
         }
 
@@ -8849,7 +9049,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(OverlayNode? left, OverlayNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class PlotNode : Node, IEquatable<PlotNode>
     {
         [Key(0)]
@@ -8874,9 +9074,86 @@ namespace GameCult.Thing.Contract
         public CommandRef? OnPointer { get; }
         [Key(10)]
         public CommandRef? OnWheel { get; }
+        [IgnoreMember]
+        private FillPaint? _strokePaint = null;
+        [Key(11)]
+        public FillPaint? StrokePaint
+        {
+            get => _strokePaint;
+            private set
+            {
+                _strokePaint = value;
+            }
+        }
+        [IgnoreMember]
+        private FillPaint? _fillPaint = null;
+        [Key(12)]
+        public FillPaint? FillPaint
+        {
+            get => _fillPaint;
+            private set
+            {
+                _fillPaint = value;
+            }
+        }
+        [IgnoreMember]
+        private ValFiniteF64? _strokeWidth = null;
+        [Key(13)]
+        public ValFiniteF64? StrokeWidth
+        {
+            get => _strokeWidth;
+            private set
+            {
+                _strokeWidth = value;
+            }
+        }
+        [IgnoreMember]
+        private DropShadow? _glow = null;
+        [Key(14)]
+        public DropShadow? Glow
+        {
+            get => _glow;
+            private set
+            {
+                _glow = value;
+            }
+        }
+        [IgnoreMember]
+        private ColorVal? _guideColor = null;
+        [Key(15)]
+        public ColorVal? GuideColor
+        {
+            get => _guideColor;
+            private set
+            {
+                _guideColor = value;
+            }
+        }
+        [IgnoreMember]
+        private bool? _peakMarker = null;
+        [Key(16)]
+        public bool? PeakMarker
+        {
+            get => _peakMarker;
+            private set
+            {
+                _peakMarker = value;
+            }
+        }
+        [IgnoreMember]
+        private ImmutableArray<PlotSeries>? _extraSeries = null;
+        [Key(17)]
+        public ImmutableArray<PlotSeries>? ExtraSeries
+        {
+            get => _extraSeries;
+            private set
+            {
+                _extraSeries = value is { } __l_value ? __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(__l_value, "ExtraSeries"), "ExtraSeries") : (ImmutableArray<PlotSeries>?)null;
+            }
+        }
 
         [SerializationConstructor]
-        public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, DimensionVal? width, DimensionVal? height, CommandRef? onPointer, CommandRef? onWheel)
+        private PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, DimensionVal? width, DimensionVal? height, CommandRef? onPointer, CommandRef? onWheel)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Series = __CultgenDomain.Present(series, "Series");
@@ -8889,6 +9166,28 @@ namespace GameCult.Thing.Contract
             Height = height;
             OnPointer = onPointer;
             OnWheel = onWheel;
+        }
+
+        public PlotNode(NodeCommon common, Bind series, PlotMark mark, double? xMin, double? xMax, double? yMin, double? yMax, DimensionVal? width, DimensionVal? height, CommandRef? onPointer, CommandRef? onWheel, FillPaint? strokePaint = null, FillPaint? fillPaint = null, ValFiniteF64? strokeWidth = null, DropShadow? glow = null, ColorVal? guideColor = null, bool? peakMarker = null, ImmutableArray<PlotSeries>? extraSeries = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Series = __CultgenDomain.Present(series, "Series");
+            Mark = __CultgenDomain.Present(mark, "Mark");
+            XMin = xMin is { } __v_xMin ? __CultgenDomain.ValidateFiniteF64(__v_xMin) : (double?)null;
+            XMax = xMax is { } __v_xMax ? __CultgenDomain.ValidateFiniteF64(__v_xMax) : (double?)null;
+            YMin = yMin is { } __v_yMin ? __CultgenDomain.ValidateFiniteF64(__v_yMin) : (double?)null;
+            YMax = yMax is { } __v_yMax ? __CultgenDomain.ValidateFiniteF64(__v_yMax) : (double?)null;
+            Width = width;
+            Height = height;
+            OnPointer = onPointer;
+            OnWheel = onWheel;
+            StrokePaint = strokePaint;
+            FillPaint = fillPaint;
+            StrokeWidth = strokeWidth;
+            Glow = glow;
+            GuideColor = guideColor;
+            PeakMarker = peakMarker;
+            ExtraSeries = extraSeries;
         }
 
         public bool Equals(PlotNode? other)
@@ -8905,7 +9204,14 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Width, other.Width)
                 && object.Equals(this.Height, other.Height)
                 && object.Equals(this.OnPointer, other.OnPointer)
-                && object.Equals(this.OnWheel, other.OnWheel);
+                && object.Equals(this.OnWheel, other.OnWheel)
+                && object.Equals(this.StrokePaint, other.StrokePaint)
+                && object.Equals(this.FillPaint, other.FillPaint)
+                && object.Equals(this.StrokeWidth, other.StrokeWidth)
+                && object.Equals(this.Glow, other.Glow)
+                && object.Equals(this.GuideColor, other.GuideColor)
+                && this.PeakMarker == other.PeakMarker
+                && __CultgenDomain.NullableImmutableArrayEquals(this.ExtraSeries, other.ExtraSeries, EqualityComparer<PlotSeries>.Default);
         }
 
         public override bool Equals(object? obj) => obj is PlotNode other && Equals(other);
@@ -8924,6 +9230,13 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Height);
             __hash.Add(this.OnPointer);
             __hash.Add(this.OnWheel);
+            __hash.Add(this.StrokePaint);
+            __hash.Add(this.FillPaint);
+            __hash.Add(this.StrokeWidth);
+            __hash.Add(this.Glow);
+            __hash.Add(this.GuideColor);
+            __hash.Add(this.PeakMarker);
+            __hash.Add(__CultgenDomain.NullableImmutableArrayHashCode(this.ExtraSeries, EqualityComparer<PlotSeries>.Default));
             return __hash.ToHashCode();
         }
 

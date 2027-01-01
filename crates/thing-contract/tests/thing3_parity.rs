@@ -132,6 +132,7 @@ fn common_full(id: &str, cursor: CursorIcon, hit_mode: HitMode) -> NodeCommon {
                         start_y: FiniteF64::try_new(0.0).unwrap(),
                         end_x: FiniteF64::try_new(1.0).unwrap(),
                         end_y: FiniteF64::try_new(1.0).unwrap(),
+                        units: None,
                     }),
                     stops: vec![
                         StaticGradientStop {
@@ -267,6 +268,7 @@ fn paint_default() -> Paint {
                 cx: FiniteF64::try_new(0.5).unwrap(),
                 cy: FiniteF64::try_new(0.5).unwrap(),
                 radius: NonNegF64::try_new(1.0).unwrap(),
+                units: None,
             }),
             stops: vec![
                 GradientStop {
@@ -539,6 +541,13 @@ fn canonical_surface() -> SurfaceDocument {
                 })),
                 on_pointer: None,
                 on_wheel: Some(cmd_id.clone()),
+                stroke_paint: None,
+                fill_paint: None,
+                stroke_width: None,
+                glow: None,
+                guide_color: None,
+                peak_marker: None,
+                extra_series: None,
             }),
             Node::Embed(EmbedNode {
                 common: common_min("emb"),

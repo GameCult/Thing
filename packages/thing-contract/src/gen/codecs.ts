@@ -7,6 +7,7 @@ import {
   finiteF64Codec,
   fontTagCodec,
   functionKeyNumberCodec,
+  immutableArray,
   nonNegF64Codec,
   nonNullImmutableArray,
   opacityCodec,
@@ -15,7 +16,7 @@ import {
   spanDimCodec,
   versionCodec,
 } from "./domain";
-import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
+import type { ParamName, MemberName, MemberIndex, MemberPath, NumberFormat, AffixFormat, StateRef, Bind, RecordsSource, Size2, Edges, InsetVal, BoxStyle, ThemeToken, Rgba, LinearGradient, RadialGradient, StrokeStyle, GradientStop, Gradient, SolidFill, Border, CornerRadii, DropShadow, Paint, StaticGradientStop, StaticGradient, StaticSolidFill, StaticBorder, StaticCornerRadii, StaticDropShadow, StyleOverride, InteractionStyles, FontAxis, FontFeature, KeyModifiers, PointerHitTarget, PointerEventPayload, WheelEventPayload, DragConfig, DragEventPayload, FunctionKey, ShortcutDecl, CommandDecl, CommandIdRef, RecordPayload, TextValue, NumberValue, BoolValue, ChoiceValue, CapturedInput, PendingOutcome, CompletedOutcome, DeniedOutcome, FailedOutcome, OpenSurfaceEffect, OpenExternalEffect, AssetEntry, WidgetSpan, WidgetDescriptor, TranslateVal, NodeCommon, BoxNode, TextNode, PathMoveTo, PathLineTo, PathQuadTo, PathCubicTo, PathLine, PathRect, PathCircle, PathRoundedRect, PathArc, PathNode, ImageNode, ButtonNode, ToggleNode, SliderNode, TextInputNode, SelectOption, LiteralOptions, BoundOptions, SelectNode, RepeatNode, AnchorNode, OverlayNode, PlotSeries, PlotNode, EmbedNode, CompositionRef, UseNode, SlotNode, Arg, TextArg, NumberArg, BoolArg, CollectionArg, CommandArg, SlotArg, ColorArg, DimensionArg, OpacityArg, ParamDecl, DimensionValPx, DimensionValPercent, DimensionValFr, ShortcutKeyChar, ValStringConst, ValBoolConst, ValFiniteF64Const, ValOpacityConst, MemberStep, Format, StateSource, CollectionSource, DimensionVal, Display, Direction, FlexWrap, Position, Overflow, ItemAlign, ContentAlign, GridAutoFlow, ColorRef, ColorVal, StrokeCap, StrokeJoin, GradientUnits, GradientKind, FillPaint, StaticFillPaint, Role, CursorIcon, HitMode, PointerPhase, DragPhase, PointerButton, WheelUnit, ShortcutKey, CommandRef, InputValue, Outcome, Effect, PathOp, ImageFit, InputKind, OptionList, Anchor, PlotMark, ArgValue, ParamKind, Node, ValString, ValBool, ValFiniteF64, ValOpacity } from "./types";
 
 export const memberStepCodec: Codec<MemberStep | null> = codecs.union<MemberStep>("MemberStep", {
   [0]: ["Name", codecs.slots({
@@ -198,17 +199,24 @@ export const strokeJoinCodec: Codec<StrokeJoin | null> = codecs.union<StrokeJoin
   [2]: ["Bevel", codecs.unit]
 }, "GameCult.Thing.Contract.StrokeJoin");
 
+export const gradientUnitsCodec: Codec<GradientUnits | null> = codecs.union<GradientUnits>("GradientUnits", {
+  [0]: ["ObjectBoundingBox", codecs.unit],
+  [1]: ["UserSpace", codecs.unit]
+}, "GameCult.Thing.Contract.GradientUnits");
+
 export const gradientKindCodec: Codec<GradientKind | null> = codecs.union<GradientKind>("GradientKind", {
   [0]: ["Linear", codecs.slots({
     0: ["startX", present(finiteF64Codec)],
     1: ["startY", present(finiteF64Codec)],
     2: ["endX", present(finiteF64Codec)],
-    3: ["endY", present(finiteF64Codec)]
+    3: ["endY", present(finiteF64Codec)],
+    4: ["units", codecs.nullable(gradientUnitsCodec), null]
   }, "GameCult.Thing.Contract.LinearGradient")],
   [1]: ["Radial", codecs.slots({
     0: ["cx", present(finiteF64Codec)],
     1: ["cy", present(finiteF64Codec)],
-    2: ["radius", present(nonNegF64Codec)]
+    2: ["radius", present(nonNegF64Codec)],
+    3: ["units", codecs.nullable(gradientUnitsCodec), null]
   }, "GameCult.Thing.Contract.RadialGradient")]
 }, "GameCult.Thing.Contract.GradientKind");
 
@@ -729,6 +737,14 @@ export const bindCodec: SlotsCodec<Bind> = codecs.slots<Bind>({
   2: ["format", codecs.nullable(formatCodec)]
 }, "GameCult.Thing.Contract.Bind");
 
+export const plotSeriesCodec: SlotsCodec<PlotSeries> = codecs.slots<PlotSeries>({
+  0: ["series", present(bindCodec)],
+  1: ["mark", present(plotMarkCodec)],
+  2: ["strokePaint", codecs.nullable(fillPaintCodec), null],
+  3: ["fillPaint", codecs.nullable(fillPaintCodec), null],
+  4: ["strokeWidth", codecs.nullable(valFiniteF64Codec), null]
+}, "GameCult.Thing.Contract.PlotSeries");
+
 export const compositionRefCodec: SlotsCodec<CompositionRef> = codecs.slots<CompositionRef>({
   0: ["publisher", present(codecs.string)],
   1: ["name", present(segmentCodec)],
@@ -837,7 +853,14 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     7: ["width", codecs.nullable(dimensionValCodec)],
     8: ["height", codecs.nullable(dimensionValCodec)],
     9: ["onPointer", codecs.nullable(commandRefCodec)],
-    10: ["onWheel", codecs.nullable(commandRefCodec)]
+    10: ["onWheel", codecs.nullable(commandRefCodec)],
+    11: ["strokePaint", codecs.nullable(fillPaintCodec), null],
+    12: ["fillPaint", codecs.nullable(fillPaintCodec), null],
+    13: ["strokeWidth", codecs.nullable(valFiniteF64Codec), null],
+    14: ["glow", codecs.nullable(dropShadowCodec), null],
+    15: ["guideColor", codecs.nullable(colorValCodec), null],
+    16: ["peakMarker", codecs.nullable(codecs.boolean), null],
+    17: ["extraSeries", codecs.nullable(immutableArray(present(plotSeriesCodec))), null]
   }, "GameCult.Thing.Contract.PlotNode")],
   [11]: ["Embed", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -916,13 +939,15 @@ export const linearGradientCodec: SlotsCodec<LinearGradient> = codecs.slots<Line
   0: ["startX", present(finiteF64Codec)],
   1: ["startY", present(finiteF64Codec)],
   2: ["endX", present(finiteF64Codec)],
-  3: ["endY", present(finiteF64Codec)]
+  3: ["endY", present(finiteF64Codec)],
+  4: ["units", codecs.nullable(gradientUnitsCodec), null]
 }, "GameCult.Thing.Contract.LinearGradient");
 
 export const radialGradientCodec: SlotsCodec<RadialGradient> = codecs.slots<RadialGradient>({
   0: ["cx", present(finiteF64Codec)],
   1: ["cy", present(finiteF64Codec)],
-  2: ["radius", present(nonNegF64Codec)]
+  2: ["radius", present(nonNegF64Codec)],
+  3: ["units", codecs.nullable(gradientUnitsCodec), null]
 }, "GameCult.Thing.Contract.RadialGradient");
 
 export const gradientCodec: SlotsCodec<Gradient> = codecs.slots<Gradient>({
@@ -1295,7 +1320,14 @@ export const plotNodeCodec: SlotsCodec<PlotNode> = codecs.slots<PlotNode>({
   7: ["width", codecs.nullable(dimensionValCodec)],
   8: ["height", codecs.nullable(dimensionValCodec)],
   9: ["onPointer", codecs.nullable(commandRefCodec)],
-  10: ["onWheel", codecs.nullable(commandRefCodec)]
+  10: ["onWheel", codecs.nullable(commandRefCodec)],
+  11: ["strokePaint", codecs.nullable(fillPaintCodec), null],
+  12: ["fillPaint", codecs.nullable(fillPaintCodec), null],
+  13: ["strokeWidth", codecs.nullable(valFiniteF64Codec), null],
+  14: ["glow", codecs.nullable(dropShadowCodec), null],
+  15: ["guideColor", codecs.nullable(colorValCodec), null],
+  16: ["peakMarker", codecs.nullable(codecs.boolean), null],
+  17: ["extraSeries", codecs.nullable(immutableArray(present(plotSeriesCodec))), null]
 }, "GameCult.Thing.Contract.PlotNode");
 
 export const embedNodeCodec: SlotsCodec<EmbedNode> = codecs.slots<EmbedNode>({

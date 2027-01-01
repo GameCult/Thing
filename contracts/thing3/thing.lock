@@ -3204,6 +3204,14 @@
                       "Finite"
                     ]
                   }
+                },
+                "4": {
+                  "name": "units",
+                  "wire_type": "option<ref:GradientUnits>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.GradientUnits",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -3258,6 +3266,14 @@
                       "NonNegative"
                     ]
                   }
+                },
+                "3": {
+                  "name": "units",
+                  "wire_type": "option<ref:GradientUnits>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.GradientUnits",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -3299,6 +3315,28 @@
         }
       },
       "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::GradientUnits": {
+      "kind": "Union",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "GradientUnits",
+      "validate": false,
+      "slots": {},
+      "arms": {
+        "0": {
+          "variant_name": "ObjectBoundingBox",
+          "cs_type_name": null,
+          "payload": "Unit"
+        },
+        "1": {
+          "variant_name": "UserSpace",
+          "cs_type_name": null,
+          "payload": "Unit"
+        }
+      },
       "reserved_slots": [],
       "reserved_arms": []
     },
@@ -3821,6 +3859,14 @@
               "Finite"
             ]
           }
+        },
+        "4": {
+          "name": "units",
+          "wire_type": "option<ref:GradientUnits>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.GradientUnits",
+          "domain": null
         }
       },
       "arms": {},
@@ -4706,6 +4752,62 @@
                   "nullable": true,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+                  "domain": null
+                },
+                "11": {
+                  "name": "stroke_paint",
+                  "wire_type": "option<ref:FillPaint>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+                  "domain": null
+                },
+                "12": {
+                  "name": "fill_paint",
+                  "wire_type": "option<ref:FillPaint>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+                  "domain": null
+                },
+                "13": {
+                  "name": "stroke_width",
+                  "wire_type": "option<ref:ValFiniteF64>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ValFiniteF64",
+                  "domain": null
+                },
+                "14": {
+                  "name": "glow",
+                  "wire_type": "option<ref:DropShadow>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.DropShadow",
+                  "domain": null
+                },
+                "15": {
+                  "name": "guide_color",
+                  "wire_type": "option<ref:ColorVal>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.ColorVal",
+                  "domain": null
+                },
+                "16": {
+                  "name": "peak_marker",
+                  "wire_type": "option<bool>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Nullable<System.Boolean>",
+                  "domain": null
+                },
+                "17": {
+                  "name": "extra_series",
+                  "wire_type": "option<immutable_array<ref:PlotSeries>>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>",
                   "domain": null
                 }
               },
@@ -7309,6 +7411,114 @@
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
           "domain": null
+        },
+        "11": {
+          "name": "stroke_paint",
+          "wire_type": "option<ref:FillPaint>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+          "domain": null
+        },
+        "12": {
+          "name": "fill_paint",
+          "wire_type": "option<ref:FillPaint>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+          "domain": null
+        },
+        "13": {
+          "name": "stroke_width",
+          "wire_type": "option<ref:ValFiniteF64>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValFiniteF64",
+          "domain": null
+        },
+        "14": {
+          "name": "glow",
+          "wire_type": "option<ref:DropShadow>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.DropShadow",
+          "domain": null
+        },
+        "15": {
+          "name": "guide_color",
+          "wire_type": "option<ref:ColorVal>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ColorVal",
+          "domain": null
+        },
+        "16": {
+          "name": "peak_marker",
+          "wire_type": "option<bool>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Nullable<System.Boolean>",
+          "domain": null
+        },
+        "17": {
+          "name": "extra_series",
+          "wire_type": "option<immutable_array<ref:PlotSeries>>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "System.Collections.Immutable.ImmutableArray<GameCult.Thing.Contract.PlotSeries>",
+          "domain": null
+        }
+      },
+      "arms": {},
+      "reserved_slots": [],
+      "reserved_arms": []
+    },
+    "gamecult.thing3::PlotSeries": {
+      "kind": "Record",
+      "schema": null,
+      "schema_version": null,
+      "cs_type_name": "PlotSeries",
+      "validate": false,
+      "slots": {
+        "0": {
+          "name": "series",
+          "wire_type": "ref:Bind",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.Bind",
+          "domain": null
+        },
+        "1": {
+          "name": "mark",
+          "wire_type": "ref:PlotMark",
+          "nullable": false,
+          "default": null,
+          "catalog_type_name": "GameCult.Thing.Contract.PlotMark",
+          "domain": null
+        },
+        "2": {
+          "name": "stroke_paint",
+          "wire_type": "option<ref:FillPaint>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+          "domain": null
+        },
+        "3": {
+          "name": "fill_paint",
+          "wire_type": "option<ref:FillPaint>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.FillPaint",
+          "domain": null
+        },
+        "4": {
+          "name": "stroke_width",
+          "wire_type": "option<ref:ValFiniteF64>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.ValFiniteF64",
+          "domain": null
         }
       },
       "arms": {},
@@ -7721,6 +7931,14 @@
               "NonNegative"
             ]
           }
+        },
+        "3": {
+          "name": "units",
+          "wire_type": "option<ref:GradientUnits>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.GradientUnits",
+          "domain": null
         }
       },
       "arms": {},

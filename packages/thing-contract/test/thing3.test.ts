@@ -163,7 +163,7 @@ function commonFull(id: string, cursor: CursorIcon, hitMode: HitMode): NodeCommo
       dragOver: {
         background: {
           kind: "Gradient",
-          gradientKind: { kind: "Linear", startX: 0.0, startY: 0.0, endX: 1.0, endY: 1.0 },
+          gradientKind: { kind: "Linear", startX: 0.0, startY: 0.0, endX: 1.0, endY: 1.0, units: null },
           stops: [
             { offset: 0.0, color: { kind: "Token", name: "thing.drag.0" } },
             { offset: 1.0, color: { kind: "Token", name: "thing.drag.1" } },
@@ -244,7 +244,7 @@ function paintDefault(): Paint {
   return {
     background: {
       kind: "Gradient",
-      gradientKind: { kind: "Radial", cx: 0.5, cy: 0.5, radius: 1.0 },
+      gradientKind: { kind: "Radial", cx: 0.5, cy: 0.5, radius: 1.0, units: null },
       stops: [
         { offset: 0.0, color: { kind: "Token", name: "thing.bg.0" } },
         { offset: 1.0, color: { kind: "Bind", ...sampleBind("accent") } },
@@ -403,6 +403,13 @@ function buildCanonicalSurface(): SurfaceDocument {
           height: { kind: "Percent", value: { kind: "Const", value: 100.0 } },
           onPointer: null,
           onWheel: cmdId,
+          strokePaint: null,
+          fillPaint: null,
+          strokeWidth: null,
+          glow: null,
+          guideColor: null,
+          peakMarker: null,
+          extraSeries: null,
         },
         {
           kind: "Embed",

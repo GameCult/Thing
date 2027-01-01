@@ -200,6 +200,8 @@ pub struct LinearGradient {
     pub end_x: super::domain::FiniteF64,
     #[cultcache(key = 3)]
     pub end_y: super::domain::FiniteF64,
+    #[cultcache(key = 4, default)]
+    pub units: ::std::option::Option<super::types::GradientUnits>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -210,6 +212,8 @@ pub struct RadialGradient {
     pub cy: super::domain::FiniteF64,
     #[cultcache(key = 2)]
     pub radius: super::domain::NonNegF64,
+    #[cultcache(key = 3, default)]
+    pub units: ::std::option::Option<super::types::GradientUnits>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1090,6 +1094,22 @@ pub struct OverlayNode {
     pub children: ::std::vec::Vec<super::types::Node>,
 }
 
+/// Additional series overlay on a PlotNode sharing the plot domain.
+#[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
+#[cultcache(type_name = "GameCult.Thing.Contract.PlotSeries")]
+pub struct PlotSeries {
+    #[cultcache(key = 0)]
+    pub series: super::types::Bind,
+    #[cultcache(key = 1)]
+    pub mark: super::types::PlotMark,
+    #[cultcache(key = 2, default)]
+    pub stroke_paint: ::std::option::Option<super::types::FillPaint>,
+    #[cultcache(key = 3, default)]
+    pub fill_paint: ::std::option::Option<super::types::FillPaint>,
+    #[cultcache(key = 4, default)]
+    pub stroke_width: ::std::option::Option<super::types::ValFiniteF64>,
+}
+
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
 pub struct PlotNode {
     #[cultcache(key = 0)]
@@ -1114,6 +1134,20 @@ pub struct PlotNode {
     pub on_pointer: ::std::option::Option<super::types::CommandRef>,
     #[cultcache(key = 10)]
     pub on_wheel: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 11, default)]
+    pub stroke_paint: ::std::option::Option<super::types::FillPaint>,
+    #[cultcache(key = 12, default)]
+    pub fill_paint: ::std::option::Option<super::types::FillPaint>,
+    #[cultcache(key = 13, default)]
+    pub stroke_width: ::std::option::Option<super::types::ValFiniteF64>,
+    #[cultcache(key = 14, default)]
+    pub glow: ::std::option::Option<super::types::DropShadow>,
+    #[cultcache(key = 15, default)]
+    pub guide_color: ::std::option::Option<super::types::ColorVal>,
+    #[cultcache(key = 16, default)]
+    pub peak_marker: ::std::option::Option<bool>,
+    #[cultcache(key = 17, default)]
+    pub extra_series: ::std::option::Option<::std::vec::Vec<super::types::PlotSeries>>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -1486,6 +1520,16 @@ pub enum StrokeJoin {
     Round,
     #[cultcache(key = 2)]
     Bevel,
+}
+
+/// Coordinate space for gradient endpoints (default when None: ObjectBoundingBox).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, ::cultcache_rs::CultUnion)]
+#[cultcache(type_name = "GameCult.Thing.Contract.GradientUnits")]
+pub enum GradientUnits {
+    #[cultcache(key = 0)]
+    ObjectBoundingBox,
+    #[cultcache(key = 1)]
+    UserSpace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ::cultcache_rs::CultUnion)]

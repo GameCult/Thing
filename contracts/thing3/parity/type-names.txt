@@ -105,6 +105,9 @@ FunctionKey
 Gradient
 GradientKind
 GradientStop
+GradientUnits
+GradientUnitsObjectBoundingBox
+GradientUnitsUserSpace
 GridAutoFlow
 GridAutoFlowColumn
 GridAutoFlowColumnDense
@@ -187,6 +190,7 @@ PlotMarkArea
 PlotMarkBar
 PlotMarkLine
 PlotNode
+PlotSeries
 PointerButton
 PointerButtonMiddle
 PointerButtonPrimary

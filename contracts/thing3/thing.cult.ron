@@ -293,6 +293,7 @@
                 (key: 1, name: "start_y", ty: Named("FiniteF64")),
                 (key: 2, name: "end_x", ty: Named("FiniteF64")),
                 (key: 3, name: "end_y", ty: Named("FiniteF64")),
+                (key: 4, name: "units", ty: Option(Named("GradientUnits")), default: Some(Null)),
             ],
         ),
         (
@@ -301,6 +302,7 @@
                 (key: 0, name: "cx", ty: Named("FiniteF64")),
                 (key: 1, name: "cy", ty: Named("FiniteF64")),
                 (key: 2, name: "radius", ty: Named("NonNegF64")),
+                (key: 3, name: "units", ty: Option(Named("GradientUnits")), default: Some(Null)),
             ],
         ),
         (
@@ -948,6 +950,17 @@
             ],
         ),
         (
+            name: "PlotSeries",
+            doc: Some("Additional series overlay on a PlotNode sharing the plot domain."),
+            slots: [
+                (key: 0, name: "series", ty: Named("Bind")),
+                (key: 1, name: "mark", ty: Named("PlotMark")),
+                (key: 2, name: "stroke_paint", ty: Option(Named("FillPaint")), default: Some(Null)),
+                (key: 3, name: "fill_paint", ty: Option(Named("FillPaint")), default: Some(Null)),
+                (key: 4, name: "stroke_width", ty: Option(Named("ValFiniteF64")), default: Some(Null)),
+            ],
+        ),
+        (
             name: "PlotNode",
             slots: [
                 (key: 0, name: "common", ty: Named("NodeCommon")),
@@ -961,6 +974,13 @@
                 (key: 8, name: "height", ty: Option(Named("DimensionVal"))),
                 (key: 9, name: "on_pointer", ty: Option(Named("CommandRef"))),
                 (key: 10, name: "on_wheel", ty: Option(Named("CommandRef"))),
+                (key: 11, name: "stroke_paint", ty: Option(Named("FillPaint")), default: Some(Null)),
+                (key: 12, name: "fill_paint", ty: Option(Named("FillPaint")), default: Some(Null)),
+                (key: 13, name: "stroke_width", ty: Option(Named("ValFiniteF64")), default: Some(Null)),
+                (key: 14, name: "glow", ty: Option(Named("DropShadow")), default: Some(Null)),
+                (key: 15, name: "guide_color", ty: Option(Named("ColorVal")), default: Some(Null)),
+                (key: 16, name: "peak_marker", ty: Option(Bool), default: Some(Null)),
+                (key: 17, name: "extra_series", ty: Option(ImmutableArray(Named("PlotSeries"))), default: Some(Null)),
             ],
         ),
         (
@@ -1211,6 +1231,14 @@
                 (key: 0, variant_name: "Miter"),
                 (key: 1, variant_name: "Round"),
                 (key: 2, variant_name: "Bevel"),
+            ],
+        ),
+        (
+            name: "GradientUnits",
+            doc: Some("Coordinate space for gradient endpoints (default when None: ObjectBoundingBox)."),
+            arms: [
+                (key: 0, variant_name: "ObjectBoundingBox"),
+                (key: 1, variant_name: "UserSpace"),
             ],
         ),
         (
