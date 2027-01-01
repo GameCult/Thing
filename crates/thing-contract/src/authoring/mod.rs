@@ -210,25 +210,34 @@ impl<T> FieldBind<T> {
 }
 
 impl<T: NumericField> FieldBind<T> {
-    pub fn map_range(self, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> FieldBind<f64> {
+    fn map_range_core(
+        self,
+        in_min: f64,
+        in_max: f64,
+        out_min: f64,
+        out_max: f64,
+        clamp: bool,
+    ) -> FieldBind<f64> {
         let fin = |v: f64| FiniteF64::try_new(v).expect("LinearMap bound must be finite");
+        let in_min = fin(in_min);
+        let in_max = fin(in_max);
+        assert!(
+            in_min.get() != in_max.get(),
+            "LinearMap in_min and in_max must be distinct"
+        );
         self.with_transform(ValueTransform::LinearMap(LinearMap {
-            in_min: fin(in_min),
-            in_max: fin(in_max),
+            in_min,
+            in_max,
             out_min: fin(out_min),
             out_max: fin(out_max),
-            clamp: true,
+            clamp,
         }))
     }
+    pub fn map_range(self, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> FieldBind<f64> {
+        self.map_range_core(in_min, in_max, out_min, out_max, true)
+    }
     pub fn map_range_unclamped(self, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> FieldBind<f64> {
-        let fin = |v: f64| FiniteF64::try_new(v).expect("LinearMap bound must be finite");
-        self.with_transform(ValueTransform::LinearMap(LinearMap {
-            in_min: fin(in_min),
-            in_max: fin(in_max),
-            out_min: fin(out_min),
-            out_max: fin(out_max),
-            clamp: false,
-        }))
+        self.map_range_core(in_min, in_max, out_min, out_max, false)
     }
     pub fn threshold_color(self, default_color: impl IntoRgba, stops: impl IntoColorStops) -> FieldBind<Rgba> {
         self.with_transform(ValueTransform::ThresholdColor(ThresholdColor {
@@ -1031,5 +1040,19 @@ mod tests {
         assert!(btn.common.states.as_ref().and_then(|s| s.selected.as_ref()).is_some());
         let Node::Text(lbl) = &btn.content[0] else { panic!("text") };
         assert_eq!(lbl.ellipsis, Some(true));
+    }
+
+    #[test]
+    #[should_panic(expected = "LinearMap in_min and in_max must be distinct")]
+    fn map_range_rejects_equal_in_bounds() {
+        let host = StateRef::<ParityHostTelemetry>::with_provider("ygg.dash", "host:main");
+        let _ = host.field(ParityHostTelemetry::CPU_PCT).map_range(50.0, 50.0, 0.0, 1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "LinearMap bound must be finite")]
+    fn map_range_rejects_non_finite_bound() {
+        let host = StateRef::<ParityHostTelemetry>::with_provider("ygg.dash", "host:main");
+        let _ = host.field(ParityHostTelemetry::CPU_PCT).map_range_unclamped(0.0, f64::NAN, 0.0, 1.0);
     }
 }

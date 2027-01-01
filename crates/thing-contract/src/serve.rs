@@ -41,6 +41,7 @@ use crate::{
 };
 
 const DEFAULT_MAX_CLIENTS: usize = 64;
+const DEFAULT_WS_PATH: &str = "/ws";
 const CLIENT_QUEUE_CAP: usize = 256;
 const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const ACCEPT_POLL_MS: u64 = 10;
@@ -58,6 +59,7 @@ pub struct ServeConfig {
     pub connection_guard: Option<ConnectionGuard>,
     pub allowed_origins: Vec<String>,
     pub max_clients: usize,
+    pub ws_path: String,
     initial_schemas: BTreeMap<String, Vec<CatalogMember>>,
     initial_states: BTreeMap<(String, String), Vec<u8>>,
 }
@@ -77,6 +79,7 @@ impl ServeConfig {
             connection_guard: None,
             allowed_origins: Vec::new(),
             max_clients: DEFAULT_MAX_CLIENTS,
+            ws_path: DEFAULT_WS_PATH.to_string(),
             initial_schemas: BTreeMap::new(),
             initial_states: BTreeMap::new(),
         }
@@ -104,6 +107,11 @@ impl ServeConfig {
 
     pub fn max_clients(mut self, max_clients: usize) -> Self {
         self.max_clients = max_clients;
+        self
+    }
+
+    pub fn ws_path(mut self, path: impl Into<String>) -> Self {
+        self.ws_path = path.into();
         self
     }
 
@@ -407,9 +415,9 @@ impl Drop for WidgetServer {
 }
 
 /// Start serving a Thing 3 widget provider on `config.bind`.
-pub fn serve_widget<F>(config: ServeConfig, mut on_command: F) -> Result<WidgetServer>
+pub fn serve_widget<F>(config: ServeConfig, on_command: F) -> Result<WidgetServer>
 where
-    F: FnMut(&CommandInvocation) -> CommandResult + Send + 'static,
+    F: Fn(&CommandInvocation) -> CommandResult + Send + Sync + 'static,
 {
     serve_widget_with_state(config, move |inv, _| on_command(inv))
 }
@@ -418,7 +426,7 @@ where
 /// `on_command` so handlers can push updated `0x03 AdmitState` records immediately.
 pub fn serve_widget_with_state<F>(config: ServeConfig, on_command: F) -> Result<WidgetServer>
 where
-    F: FnMut(&CommandInvocation, &StateHandle) -> CommandResult + Send + 'static,
+    F: Fn(&CommandInvocation, &StateHandle) -> CommandResult + Send + Sync + 'static,
 {
     if !config.bind.ip().is_loopback() && config.connection_guard.is_none() {
         bail!(
@@ -429,6 +437,18 @@ where
 
     if config.max_clients == 0 {
         bail!("max_clients must be at least 1");
+    }
+
+    if config.ws_path.is_empty()
+        || !config.ws_path.starts_with('/')
+        || config.ws_path.starts_with("//")
+        || config.ws_path.contains('?')
+        || config.ws_path.contains('#')
+    {
+        bail!(
+            "ws_path {:?} must start with '/' without '//', '?' or '#'",
+            config.ws_path
+        );
     }
 
     validate_widget_manifest(
@@ -499,9 +519,10 @@ where
 
     let state = Arc::new(Mutex::new(server_state));
     let shutdown = Arc::new(AtomicBool::new(false));
-    let handler = Arc::new(Mutex::new(on_command));
+    let handler = Arc::new(on_command);
     let conn_guard = config.connection_guard;
     let allowed_origins = Arc::new(config.allowed_origins);
+    let ws_path = Arc::new(config.ws_path);
     let active_conns = Arc::new(AtomicUsize::new(0));
     let client_seq = Arc::new(AtomicU64::new(1));
 
@@ -529,6 +550,7 @@ where
                         let shutdown = Arc::clone(&shutdown_bg);
                         let handler = Arc::clone(&handler);
                         let allowed_origins = Arc::clone(&allowed_origins);
+                        let ws_path = Arc::clone(&ws_path);
                         let publisher = StateHandle { state: Arc::clone(&state) };
                         let n = client_seq.fetch_add(1, Ordering::Relaxed);
                         let _ = thread::Builder::new()
@@ -542,6 +564,7 @@ where
                                     handler,
                                     publisher,
                                     allowed_origins,
+                                    ws_path,
                                 );
                             });
                     }
@@ -567,32 +590,34 @@ where
 }
 
 fn write_http_503(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let _ = std::io::Write::write_all(
+    let _ = stream.set_nonblocking(true);
+    let _ = std::io::Write::write(
         &mut stream,
         b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
-    let _ = std::io::Write::flush(&mut stream);
 }
 
-fn parse_origin_host(raw: &str) -> Option<&str> {
-    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
-        return None;
+enum ParsedHost<'a> {
+    Ip(IpAddr),
+    Name(&'a str),
+}
+
+impl ParsedHost<'_> {
+    fn eq_host(&self, other: &ParsedHost<'_>) -> bool {
+        match (self, other) {
+            (ParsedHost::Ip(a), ParsedHost::Ip(b)) => a == b,
+            (ParsedHost::Name(a), ParsedHost::Name(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
     }
-    let bytes = raw.as_bytes();
-    let rest = if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
-        &raw[7..]
-    } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
-        &raw[8..]
-    } else {
-        return None;
-    };
+}
+
+fn parse_authority(rest: &str, default_port: u16) -> Option<(ParsedHost<'_>, u16)> {
     if rest.is_empty()
         || rest.bytes().any(|b| {
             b.is_ascii_control()
                 || b.is_ascii_whitespace()
-                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\')
+                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\' | b',')
         })
     {
         return None;
@@ -600,31 +625,55 @@ fn parse_origin_host(raw: &str) -> Option<&str> {
     if let Some(after_bracket) = rest.strip_prefix('[') {
         let end = after_bracket.find(']')?;
         let ipv6_str = &after_bracket[..end];
-        ipv6_str.parse::<Ipv6Addr>().ok()?;
-        let tail = &after_bracket[end + 1..];
-        if !tail.is_empty() {
-            let port_str = tail.strip_prefix(':')?;
-            if port_str.is_empty()
-                || !port_str.bytes().all(|b| b.is_ascii_digit())
-                || port_str.parse::<u16>().is_err()
-            {
-                return None;
-            }
-        }
-        return Some(ipv6_str);
-    }
-    if let Some((host, port_str)) = rest.split_once(':') {
-        if host.is_empty()
-            || port_str.is_empty()
-            || !port_str.bytes().all(|b| b.is_ascii_digit())
-            || port_str.parse::<u16>().is_err()
-        {
+        let ipv6 = ipv6_str.parse::<Ipv6Addr>().ok()?;
+        if ipv6.segments()[..6] == [0, 0, 0, 0, 0, 0xffff] {
             return None;
         }
-        Some(host)
-    } else {
-        Some(rest)
+        let tail = &after_bracket[end + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else {
+            let port_str = tail.strip_prefix(':')?;
+            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            port_str.parse::<u16>().ok()?
+        };
+        return Some((ParsedHost::Ip(IpAddr::V6(ipv6)), port));
     }
+    let (host, port) = if let Some((host, port_str)) = rest.split_once(':') {
+        if host.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (host, port_str.parse::<u16>().ok()?)
+    } else {
+        (rest, default_port)
+    };
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if matches!(ip, IpAddr::V6(_)) {
+            return None;
+        }
+        Some((ParsedHost::Ip(ip), port))
+    } else {
+        Some((ParsedHost::Name(host), port))
+    }
+}
+
+fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u16)> {
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let (scheme, rest, default_port) =
+        if bytes.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://")) {
+            ("http", &raw[7..], 80)
+        } else if bytes.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://")) {
+            ("https", &raw[8..], 443)
+        } else {
+            return None;
+        };
+    let (host, port) = parse_authority(rest, default_port)?;
+    Some((scheme, host, port))
 }
 
 fn is_allowed_ws_origin(
@@ -641,12 +690,21 @@ fn is_allowed_ws_origin(
     let Ok(raw) = first.to_str() else {
         return false;
     };
-    let Some(host) = parse_origin_host(raw) else {
+    let Some((scheme, origin_host, origin_port)) = parse_origin_authority(raw) else {
         return false;
     };
-    let is_loopback = host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    is_loopback || allowed_origins.iter().any(|allowed| allowed == raw)
+    if scheme == "http" {
+        let mut hosts = headers.get_all(tungstenite::http::header::HOST).iter();
+        if let (Some(h), None) = (hosts.next(), hosts.next())
+            && let Ok(host_raw) = h.to_str()
+            && let Some((req_host, req_port)) = parse_authority(host_raw.trim(), 80)
+            && origin_host.eq_host(&req_host)
+            && origin_port == req_port
+        {
+            return true;
+        }
+    }
+    allowed_origins.iter().any(|allowed| allowed == raw)
 }
 
 fn is_widget_mode_query(query: Option<&str>) -> bool {
@@ -693,15 +751,44 @@ fn close_protocol(socket: &mut tungstenite::WebSocket<TcpStream>, reason: &'stat
     close_with_code(socket, CloseCode::Protocol, reason);
 }
 
+fn drain_pending_frames(
+    rx: &mpsc::Receiver<Vec<u8>>,
+    queued_bytes: &AtomicUsize,
+    slow_consumer: &AtomicBool,
+    socket: &mut tungstenite::WebSocket<TcpStream>,
+) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(frame) => {
+                queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+                if socket.send(Message::Binary(frame.into())).is_err() {
+                    return false;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if slow_consumer.load(Ordering::Acquire) {
+                    close_with_code(socket, CloseCode::Policy, "Slow consumer");
+                } else {
+                    let _ = socket.close(None);
+                    let _ = socket.flush();
+                }
+                return false;
+            }
+        }
+    }
+}
+
 fn handle_client<F>(
     stream: TcpStream,
     state: Arc<Mutex<ServerState>>,
     shutdown: Arc<AtomicBool>,
-    handler: Arc<Mutex<F>>,
+    handler: Arc<F>,
     publisher: StateHandle,
     allowed_origins: Arc<Vec<String>>,
+    ws_path: Arc<String>,
 ) where
-    F: FnMut(&CommandInvocation, &StateHandle) -> CommandResult + Send + 'static,
+    F: Fn(&CommandInvocation, &StateHandle) -> CommandResult + Send + Sync + 'static,
 {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -715,6 +802,14 @@ fn handle_client<F>(
         stream,
         |req: &tungstenite::handshake::server::Request,
          resp: tungstenite::handshake::server::Response| {
+            if req.uri().path() != ws_path.as_str() {
+                let err_resp = tungstenite::http::Response::builder()
+                    .status(tungstenite::http::StatusCode::NOT_FOUND)
+                    .header("Connection", "close")
+                    .body(Some("Not Found".to_string()))
+                    .expect("valid 404 response");
+                return Err(err_resp);
+            }
             if is_allowed_ws_origin(req.headers(), &allowed_origins) {
                 widget_mode = is_widget_mode_query(req.uri().query());
                 Ok(resp)
@@ -766,31 +861,17 @@ fn handle_client<F>(
     };
 
     for frame in initial {
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
         if socket.send(Message::Binary(frame.into())).is_err() {
             return;
         }
     }
 
     'ws_loop: while !shutdown.load(Ordering::Acquire) {
-        loop {
-            match rx.try_recv() {
-                Ok(frame) => {
-                    queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
-                    if socket.send(Message::Binary(frame.into())).is_err() {
-                        break 'ws_loop;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    if slow_consumer.load(Ordering::Acquire) {
-                        close_with_code(&mut socket, CloseCode::Policy, "Slow consumer");
-                    } else {
-                        let _ = socket.close(None);
-                        let _ = socket.flush();
-                    }
-                    break 'ws_loop;
-                }
-            }
+        if !drain_pending_frames(&rx, &queued_bytes, &slow_consumer, &mut socket) {
+            break 'ws_loop;
         }
 
         match socket.read() {
@@ -817,8 +898,7 @@ fn handle_client<F>(
                 let result = if !owns_surface {
                     CommandResult::denied(&inv, Seq::first(), "surface not owned by provider", None)
                 } else {
-                    let mut h = handler.lock().unwrap_or_else(|e| e.into_inner());
-                    h(&inv, &publisher)
+                    handler(&inv, &publisher)
                 };
                 match encode_result(&result) {
                     Ok((record_key, res_bytes)) => {
@@ -830,6 +910,16 @@ fn handle_client<F>(
                             payload: res_bytes,
                         }) {
                             Ok(reply_frame) => {
+                                // Drain any 0x03 AdmitState frames pushed inside `on_command`
+                                // BEFORE sending CommandResult so clients never observe a stale-state flash.
+                                if !drain_pending_frames(
+                                    &rx,
+                                    &queued_bytes,
+                                    &slow_consumer,
+                                    &mut socket,
+                                ) {
+                                    break 'ws_loop;
+                                }
                                 if socket.send(Message::Binary(reply_frame.into())).is_err() {
                                     break 'ws_loop;
                                 }
@@ -977,7 +1067,7 @@ mod tests {
         })
         .expect("start serve_widget");
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("ws connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
 
@@ -1086,7 +1176,7 @@ mod tests {
 
         let server = serve_widget(cfg, |inv| CommandResult::failed(inv, Seq::first(), "nope"))
             .expect("start guarded server");
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let res = tungstenite::connect(&url);
         assert!(res.is_err(), "guard returning false must reject connection");
         server.join();
@@ -1109,7 +1199,7 @@ mod tests {
             CommandResult::completed(inv, Seq::first(), None, false, None)
         })
         .expect("start server");
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
 
         let (mut bad_client, _) = tungstenite::connect(&url).expect("bad client connect");
         set_read_timeout(&mut bad_client, Some(Duration::from_secs(2)));
@@ -1182,7 +1272,7 @@ mod tests {
         let too_big = BigBlob { data: vec![0xab; ws::MAX_FRAME_BYTES] };
         assert!(server.push_state("blob1", &too_big).is_err());
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
         // Only manifest schema, surface contract, manifest state, and MountSurface (4 frames) — zero BigBlob schema/state leaked!
@@ -1232,7 +1322,7 @@ mod tests {
         })
         .expect("start serve_widget_with_state");
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
         for _ in 0..6 {
@@ -1261,24 +1351,21 @@ mod tests {
         .unwrap();
         client.send(Message::Binary(inv_bytes.into())).unwrap();
 
-        // Both the CommandResult and the pushed AdmitState arrive cleanly without deadlock.
-        let mut saw_result = false;
-        let mut saw_state = false;
-        for _ in 0..2 {
-            match read_ws_frame(&mut client) {
-                Frame::AdmitContract { schema_name, .. } if schema_name == CommandResult::SCHEMA_NAME => {
-                    saw_result = true;
-                }
-                Frame::AdmitState { record_key, payload, .. } if record_key == "main" => {
-                    let decoded: HostMetrics = decode_payload(&payload).unwrap();
-                    assert_eq!(decoded.label, "bumped");
-                    assert_eq!(decoded.cpu_pct, 95.0);
-                    saw_state = true;
-                }
-                other => panic!("unexpected frame: {other:?}"),
+        // Both the pushed AdmitState and CommandResult arrive in strict causal order:
+        // 0x03 AdmitState MUST precede CommandResult (0x02 AdmitContract).
+        match read_ws_frame(&mut client) {
+            Frame::AdmitState { record_key, payload, .. } if record_key == "main" => {
+                let decoded: HostMetrics = decode_payload(&payload).unwrap();
+                assert_eq!(decoded.label, "bumped");
+                assert_eq!(decoded.cpu_pct, 95.0);
             }
+            other => panic!("expected 0x03 AdmitState BEFORE CommandResult, got {other:?}"),
         }
-        assert!(saw_result && saw_state);
+        match read_ws_frame(&mut client) {
+            Frame::AdmitContract { schema_name, .. }
+                if schema_name == CommandResult::SCHEMA_NAME => {}
+            other => panic!("expected CommandResult AFTER AdmitState, got {other:?}"),
+        }
         drop(client);
         server.join();
     }
@@ -1305,7 +1392,7 @@ mod tests {
         })
         .expect("start serve_widget");
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
         for _ in 0..4 {
@@ -1349,13 +1436,21 @@ mod tests {
         server.join();
     }
 
-    fn raw_ws_upgrade_status(addr: SocketAddr, origin_headers: &[&str]) -> String {
+    fn raw_ws_upgrade_status_path(
+        addr: SocketAddr,
+        path: &str,
+        host_header: Option<&str>,
+        origin_headers: &[&str],
+    ) -> String {
         use std::io::{Read, Write};
         let mut tcp = TcpStream::connect(addr).expect("tcp connect");
         tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut req = format!(
-            "GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+            "GET {path} HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         );
+        if let Some(host) = host_header {
+            req.push_str(&format!("Host: {host}\r\n"));
+        }
         for origin in origin_headers {
             req.push_str(&format!("Origin: {origin}\r\n"));
         }
@@ -1371,6 +1466,11 @@ mod tests {
                 return String::from_utf8_lossy(&acc[..pos]).into_owned();
             }
         }
+    }
+
+    fn raw_ws_upgrade_status(addr: SocketAddr, origin_headers: &[&str]) -> String {
+        let host = addr.to_string();
+        raw_ws_upgrade_status_path(addr, "/ws", Some(&host), origin_headers)
     }
 
     #[test]
@@ -1391,6 +1491,8 @@ mod tests {
         .expect("start default origin server");
 
         let addr = default_server.local_addr();
+        let same_host_origin = format!("http://{addr}");
+        let same_host_https = format!("https://{addr}");
         assert!(raw_ws_upgrade_status(addr, &["https://evil.example"]).starts_with("HTTP/1.1 403"));
         assert!(
             raw_ws_upgrade_status(addr, &["http://localhost.evil.com"]).starts_with("HTTP/1.1 403")
@@ -1409,17 +1511,34 @@ mod tests {
         );
         assert!(raw_ws_upgrade_status(addr, &["file://"]).starts_with("HTTP/1.1 403"));
         assert!(
-            raw_ws_upgrade_status(addr, &["http://localhost:3000", "http://localhost:3000"])
+            raw_ws_upgrade_status(addr, &[&same_host_origin, &same_host_origin])
                 .starts_with("HTTP/1.1 403")
         );
-
+        // Cross-port / cross-host loopback and scheme mismatch are REJECTED (403) by default.
         assert!(
-            raw_ws_upgrade_status(addr, &["http://localhost:3000"]).starts_with("HTTP/1.1 101")
+            raw_ws_upgrade_status(addr, &["http://localhost:9999"]).starts_with("HTTP/1.1 403")
         );
         assert!(
-            raw_ws_upgrade_status(addr, &["http://127.0.0.1:5173"]).starts_with("HTTP/1.1 101")
+            raw_ws_upgrade_status(addr, &["http://127.0.0.1:5173"]).starts_with("HTTP/1.1 403")
         );
-        assert!(raw_ws_upgrade_status(addr, &["http://[::1]:3000"]).starts_with("HTTP/1.1 101"));
+        assert!(raw_ws_upgrade_status(addr, &["http://[::1]:3000"]).starts_with("HTTP/1.1 403"));
+        assert!(raw_ws_upgrade_status(addr, &[&same_host_https]).starts_with("HTTP/1.1 403"));
+        assert!(
+            raw_ws_upgrade_status_path(
+                addr,
+                "/ws",
+                Some("[::ffff:127.0.0.1]:8080"),
+                &["http://[::ffff:127.0.0.1]:8080"],
+            )
+            .starts_with("HTTP/1.1 403")
+        );
+        // Default port 80 matches omitted port when Host matches.
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws", Some("localhost"), &["http://localhost:80"])
+                .starts_with("HTTP/1.1 101")
+        );
+        // Same-Host Origin and absent Origin are allowed.
+        assert!(raw_ws_upgrade_status(addr, &[&same_host_origin]).starts_with("HTTP/1.1 101"));
         assert!(raw_ws_upgrade_status(addr, &[]).starts_with("HTTP/1.1 101"));
         default_server.join();
 
@@ -1429,18 +1548,29 @@ mod tests {
                 manifest,
                 vec![surface.into_document()],
             )
-            .allowed_origins(vec!["https://trusted.example".into()]),
+            .allowed_origins(vec![
+                "https://trusted.example".into(),
+                "http://localhost:5173".into(),
+            ]),
             |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
         )
         .expect("start custom origin server");
         let custom_addr = custom_server.local_addr();
+        let custom_same_host = format!("http://{custom_addr}");
         assert!(
             raw_ws_upgrade_status(custom_addr, &["https://trusted.example"])
                 .starts_with("HTTP/1.1 101")
         );
         assert!(
-            raw_ws_upgrade_status(custom_addr, &["http://localhost:3000"])
+            raw_ws_upgrade_status(custom_addr, &["http://localhost:5173"])
                 .starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status(custom_addr, &[&custom_same_host]).starts_with("HTTP/1.1 101")
+        );
+        assert!(
+            raw_ws_upgrade_status(custom_addr, &["http://localhost:9999"])
+                .starts_with("HTTP/1.1 403")
         );
         assert!(
             raw_ws_upgrade_status(custom_addr, &["https://evil.example"])
@@ -1448,6 +1578,144 @@ mod tests {
         );
         assert!(raw_ws_upgrade_status(custom_addr, &[]).starts_with("HTTP/1.1 101"));
         custom_server.join();
+    }
+
+    #[test]
+    fn serve_widget_enforces_exact_ws_path_and_concurrent_commands() {
+        let surface = Ui::surface("demo.path", "card", 1, "Path")
+            .command("work", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.path", "Path")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+
+        assert!(
+            serve_widget(
+                ServeConfig::new(
+                    "127.0.0.1:0".parse().unwrap(),
+                    manifest.clone(),
+                    vec![surface.clone().into_document()],
+                )
+                .ws_path("no-slash"),
+                |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+            )
+            .is_err()
+        );
+
+        let default_srv = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest.clone(),
+                vec![surface.clone().into_document()],
+            ),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start default /ws server");
+        let addr = default_srv.local_addr();
+        let host = addr.to_string();
+        assert!(raw_ws_upgrade_status_path(addr, "/", Some(&host), &[]).starts_with("HTTP/1.1 404"));
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws/extra", Some(&host), &[])
+                .starts_with("HTTP/1.1 404")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(addr, "/ws-evil", Some(&host), &[])
+                .starts_with("HTTP/1.1 404")
+        );
+        assert!(raw_ws_upgrade_status_path(addr, "/ws", Some(&host), &[]).starts_with("HTTP/1.1 101"));
+        default_srv.join();
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let release = Arc::new(AtomicBool::new(false));
+        let release_cb = Arc::clone(&release);
+        let custom_srv = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.clone().into_document()],
+            )
+            .ws_path("/custom"),
+            move |inv| {
+                if inv.invocation_id == "inv-slow" {
+                    let _ = entered_tx.send(());
+                    while !release_cb.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                CommandResult::completed(inv, Seq::first(), None, false, None)
+            },
+        )
+        .expect("start custom /custom server");
+        let caddr = custom_srv.local_addr();
+        let chost = caddr.to_string();
+        assert!(
+            raw_ws_upgrade_status_path(caddr, "/ws", Some(&chost), &[]).starts_with("HTTP/1.1 404")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(caddr, "/custom", Some(&chost), &[])
+                .starts_with("HTTP/1.1 101")
+        );
+
+        // Two concurrent clients: fast command completes while slow command is in-flight.
+        let url = format!("ws://{caddr}/custom");
+        let (mut c_slow, _) = tungstenite::connect(&url).expect("connect slow");
+        let (mut c_fast, _) = tungstenite::connect(&url).expect("connect fast");
+        set_read_timeout(&mut c_slow, Some(Duration::from_secs(2)));
+        set_read_timeout(&mut c_fast, Some(Duration::from_secs(2)));
+        for _ in 0..4 {
+            let _ = read_ws_frame(&mut c_slow);
+            let _ = read_ws_frame(&mut c_fast);
+        }
+        let make_inv = |id: &str| {
+            let inv = CommandInvocation {
+                invocation_id: id.into(),
+                surface_key: surface.surface_key(),
+                surface_version: Version::try_new(1).unwrap(),
+                command: "work".into(),
+                payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+                captured: vec![],
+                client: "test".into(),
+                issued_at: now_utc_rfc3339(),
+                delegation: None,
+                source: "btn".into(),
+                items: vec![],
+                arg: None,
+            };
+            let (_, payload) = wire::encode_invocation(&inv).unwrap();
+            ws::encode(&Frame::CommandInvocation {
+                provider_id: "demo.path".into(),
+                payload,
+            })
+            .unwrap()
+        };
+        c_slow.send(Message::Binary(make_inv("inv-slow").into())).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        c_fast.send(Message::Binary(make_inv("inv-fast").into())).unwrap();
+        match read_ws_frame(&mut c_fast) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-fast");
+            }
+            other => panic!("expected fast CommandResult while slow is blocked, got {other:?}"),
+        }
+
+        release.store(true, Ordering::Release);
+        match read_ws_frame(&mut c_slow) {
+            Frame::AdmitContract { schema_name, payload, .. }
+                if schema_name == CommandResult::SCHEMA_NAME =>
+            {
+                let res = wire::decode_result(&payload).unwrap();
+                assert_eq!(res.invocation_id(), "inv-slow");
+            }
+            other => panic!("expected slow CommandResult after release, got {other:?}"),
+        }
+
+        drop(c_slow);
+        drop(c_fast);
+        custom_srv.join();
     }
 
     #[test]
@@ -1464,7 +1732,7 @@ mod tests {
         )
         .expect("start empty-surface server");
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
         for _ in 0..2 {
@@ -1539,7 +1807,7 @@ mod tests {
         .expect("start capped server");
 
         let addr = server.local_addr();
-        let url = format!("ws://{addr}");
+        let url = format!("ws://{addr}/ws");
         let (mut c1, _) = tungstenite::connect(&url).expect("c1 connect");
         let (mut c2, _) = tungstenite::connect(&url).expect("c2 connect");
         set_read_timeout(&mut c1, Some(Duration::from_secs(2)));
@@ -1618,7 +1886,7 @@ mod tests {
         )
         .expect("start server with composition");
 
-        let url = format!("ws://{}", server.local_addr());
+        let url = format!("ws://{}/ws", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
 

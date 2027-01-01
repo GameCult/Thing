@@ -628,10 +628,15 @@ public sealed class AuthoringTests
         var serverTask = provider.ServeAsync(
             prefix,
             cts.Token,
-            allowedOrigins: new[] { "https://trusted.example" },
+            allowedOrigins: new[] { "https://trusted.example", "http://localhost:5173" },
             maxClients: 2);
 
-        // CSWSH Origin checks (403 on disallowed/spoofed/duplicate, 101 on loopback/allowed/absent)
+        // Exact wsPath check (subpaths and unrelated paths rejected with 404; /ws and /ws/ both match)
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/extra"), Does.StartWith("HTTP/1.1 404"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws-evil"), Does.StartWith("HTTP/1.1 404"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws", $"http://127.0.0.1:{port}"), Does.StartWith("HTTP/1.1 101"));
+
+        // CSWSH Origin checks (403 on disallowed/spoofed/duplicate/cross-port loopback, 101 on same-Host/allowed/absent)
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://evil.example"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost.evil.com"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1.evil.com"), Does.StartWith("HTTP/1.1 403"));
@@ -642,11 +647,15 @@ public sealed class AuthoringTests
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://user@localhost:3000"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "null"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "ws://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
-        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000", "http://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", $"http://127.0.0.1:{port}", $"http://127.0.0.1:{port}"), Does.StartWith("HTTP/1.1 403"));
+        // Cross-port / cross-host loopback and scheme mismatch rejected when not in allowedOrigins
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:9999"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://[::1]:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", $"https://127.0.0.1:{port}"), Does.StartWith("HTTP/1.1 403"));
 
-        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000"), Does.StartWith("HTTP/1.1 101"));
-        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1:3000"), Does.StartWith("HTTP/1.1 101"));
-        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://[::1]:3000"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", $"http://127.0.0.1:{port}"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:5173"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/"), Does.StartWith("HTTP/1.1 101"));
 
@@ -1733,12 +1742,14 @@ public sealed class AuthoringTests
                 return CommandResult.Completed(inv, 1, surface.Version, false, null);
             });
 
-        // 1. WidgetManifest.SchemaName is rejected in RegisterStateSchema, AddState, and EmitAsync.
+        // 1. WidgetManifest.SchemaName is rejected in RegisterStateSchema, AddState, EmitAsync, and RemoveStateAsync.
         Assert.Throws<ArgumentException>(() => provider.RegisterStateSchema<HostTelemetry>(WidgetManifest.SchemaName));
         var manifestStateRef = StateRef.Of<HostTelemetry>("ygg.h7a", "thing:widgets", WidgetManifest.SchemaName);
         Assert.Throws<ArgumentException>(() => provider.AddState(manifestStateRef, new HostTelemetry()));
         Assert.ThrowsAsync<ArgumentException>(async () =>
             await provider.EmitAsync(manifestStateRef, new HostTelemetry()));
+        Assert.ThrowsAsync<ArgumentException>(async () =>
+            await provider.RemoveStateAsync(WidgetManifest.SchemaName, "thing:widgets"));
 
         var port = AllocateLoopbackPort();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -1791,7 +1802,7 @@ public sealed class AuthoringTests
         Assert.That(replyWs.WasAborted, Is.False, "command reply must not trip 256-frame telemetry overflow");
         var decodedSent = replyWs.SentFrames.Select(ThingWsFrame.Decode).ToList();
         var replyIdx = decodedSent.FindIndex(f => f is AdmitContractWsFrame ac && ac.SchemaName == CommandResult.SchemaName);
-        Assert.That(replyIdx, Is.EqualTo(7), "CommandResult reply must be dequeued ahead of all 255 queued telemetry frames");
+        Assert.That(replyIdx, Is.EqualTo(262), "CommandResult reply must preserve strict FIFO causal order after the 255 earlier telemetry frames");
 
         // 4. Byte-bounded 16 MiB cap closes slow consumer with 1008 PolicyViolation ("Slow consumer") without Abort/RST.
         using var byteCapWs = new PolicyCloseTrackingWebSocket(slowSendDelayMs: 60);
@@ -1911,6 +1922,71 @@ public sealed class AuthoringTests
         }
         await stallTask.WaitAsync(TimeSpan.FromSeconds(3), cts.Token);
         Assert.That(stallCloseWs.WasAborted, Is.True, "stalled CloseOutputAsync timeout must fall back to ws.Abort()");
+    }
+
+    [Test]
+    public async Task ThingProviderCausalOrderingEmitsAdmitStateBeforeCommandResult()
+    {
+        var hostRef = StateRef.Of<HostTelemetry>("ygg.causal", "host:main");
+        var surface = Ui.Surface("ygg.causal", "main", 1, "Causal", ui =>
+        {
+            ui.Command("update");
+            ui.Col(c => c.Text(hostRef.Bind(x => x.StatusLabel)));
+        });
+
+        ThingProvider? provider = null;
+        provider = new ThingProvider("ygg.causal", "Causal")
+            .AddSurface(surface)
+            .AddState(hostRef, new HostTelemetry { CpuPct = 10, StatusLabel = "initial" })
+            .OnCommand(async (inv, ct) =>
+            {
+                await provider!.EmitAsync(
+                    hostRef,
+                    new HostTelemetry { CpuPct = 95, StatusLabel = "committed" },
+                    ct);
+                return CommandResult.Completed(inv, 1, surface.Version, clearDrafts: true, effect: null);
+            });
+
+        var port = AllocateLoopbackPort();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync($"http://127.0.0.1:{port}/ws/", cts.Token);
+
+        using var client = new ClientWebSocket();
+        await client.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        // Initial burst: 0x01 manifest catalog + 0x01 host catalog + 0x02 surface + 0x03 manifest + 0x03 host + 0x05 MountSurface = 6 frames
+        for (var i = 0; i < 6; i++)
+        {
+            await ReceiveBinaryAsync(client, cts.Token);
+        }
+
+        var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
+        var inv = new CommandInvocation(
+            "inv-causal-1", surface.RecordKey, surface.Version, "update",
+            new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
+            ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
+        var wireInv = ThingWsFrame.Encode(new CommandInvocationWsFrame(
+            "ygg.causal",
+            CultDocumentMessagePackSerialization.SerializeUntyped(inv, typeof(CommandInvocation), invReg)));
+        await client.SendAsync(new ArraySegment<byte>(wireInv), WebSocketMessageType.Binary, true, cts.Token);
+
+        // 0x03 AdmitState emitted inside OnCommand MUST arrive BEFORE CommandResult (0x02 AdmitContract).
+        var first = ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(first, Is.InstanceOf<AdmitStateWsFrame>(), "0x03 AdmitState must arrive before CommandResult");
+        var stateFrame = (AdmitStateWsFrame)first;
+        var decodedState = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(HostTelemetry),
+            stateFrame.Payload.ToArray(),
+            CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
+        Assert.That(decodedState.StatusLabel, Is.EqualTo("committed"));
+
+        var second = ThingWsFrame.Decode(await ReceiveBinaryAsync(client, cts.Token));
+        Assert.That(second, Is.InstanceOf<AdmitContractWsFrame>());
+        var replyFrame = (AdmitContractWsFrame)second;
+        Assert.That(replyFrame.SchemaName, Is.EqualTo(CommandResult.SchemaName));
+
+        await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+        cts.Cancel();
+        await serverTask;
     }
 
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)

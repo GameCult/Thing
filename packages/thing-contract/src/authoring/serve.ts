@@ -347,53 +347,91 @@ function isLoopbackHost(host: string): boolean {
   return false;
 }
 
-function isAllowedOrigin(origin: string | undefined, allowedOrigins?: readonly string[]): boolean {
+function parseAuthority(
+  authority: string,
+  defaultPort: number,
+): { host: string; port: number } | null {
+  if (authority.length === 0 || /[\x00-\x20\x7f@\\,/?#]/.test(authority)) {
+    return null;
+  }
+
+  let rawHost: string;
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx <= 1) return null;
+    const after = authority.slice(closeIdx + 1);
+    if (after.length > 0) {
+      if (!after.startsWith(":")) return null;
+      const portStr = after.slice(1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return null;
+    }
+    rawHost = authority.slice(0, closeIdx + 1);
+  } else {
+    const colonIdx = authority.indexOf(":");
+    if (colonIdx >= 0) {
+      if (colonIdx === 0 || authority.indexOf(":", colonIdx + 1) >= 0) return null;
+      const portStr = authority.slice(colonIdx + 1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return null;
+      rawHost = authority.slice(0, colonIdx);
+    } else {
+      rawHost = authority;
+    }
+  }
+  if (rawHost.length === 0) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${authority}`);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  const hostLower = parsed.hostname.toLowerCase();
+  if (rawHost.toLowerCase() !== hostLower) return null;
+  if (hostLower.startsWith("[::ffff:")) return null;
+
+  const port = parsed.port === "" ? defaultPort : Number(parsed.port);
+  return { host: hostLower, port };
+}
+
+function isAllowedOrigin(
+  origin: string | undefined,
+  hostHeader: string | undefined,
+  allowedOrigins?: readonly string[],
+): boolean {
   if (origin === undefined) return true;
   if (origin.length === 0 || origin.toLowerCase() === "null") return false;
   if (/[\x00-\x20\x7f@\\,?#]/.test(origin)) return false;
 
   const lower = origin.toLowerCase();
-  const schemeLen = lower.startsWith("http://") ? 7 : lower.startsWith("https://") ? 8 : 0;
-  if (schemeLen === 0) return false;
+  const isHttp = lower.startsWith("http://");
+  const isHttps = lower.startsWith("https://");
+  if (!isHttp && !isHttps) return false;
 
-  const rest = origin.slice(schemeLen);
-  if (rest.length === 0 || rest.includes("/")) return false;
+  const rest = origin.slice(isHttp ? 7 : 8);
+  const originAuth = parseAuthority(rest, isHttp ? 80 : 443);
+  if (originAuth === null) return false;
 
-  let rawHost: string;
-  if (rest.startsWith("[")) {
-    const closeIdx = rest.indexOf("]");
-    if (closeIdx <= 1) return false;
-    const after = rest.slice(closeIdx + 1);
-    if (after.length > 0) {
-      if (!after.startsWith(":")) return false;
-      const portStr = after.slice(1);
-      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return false;
-    }
-    rawHost = rest.slice(0, closeIdx + 1);
-  } else {
-    const colonIdx = rest.indexOf(":");
-    if (colonIdx >= 0) {
-      if (colonIdx === 0 || rest.indexOf(":", colonIdx + 1) >= 0) return false;
-      const portStr = rest.slice(colonIdx + 1);
-      if (!/^\d+$/.test(portStr) || Number(portStr) > 65535) return false;
-      rawHost = rest.slice(0, colonIdx);
-    } else {
-      rawHost = rest;
+  if (isHttp && typeof hostHeader === "string") {
+    const reqAuth = parseAuthority(hostHeader.trim(), 80);
+    if (
+      reqAuth !== null &&
+      originAuth.host === reqAuth.host &&
+      originAuth.port === reqAuth.port
+    ) {
+      return true;
     }
   }
-  if (rawHost.length === 0) return false;
 
-  let parsed: URL;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  if (parsed.username !== "" || parsed.password !== "") return false;
-  if (rawHost.toLowerCase() !== parsed.hostname.toLowerCase()) return false;
+  return allowedOrigins !== undefined && allowedOrigins.includes(origin);
+}
 
-  return isLoopbackHost(parsed.hostname) || (allowedOrigins !== undefined && allowedOrigins.includes(origin));
+function isValidWebSocketKey(wsKey: unknown): wsKey is string {
+  if (typeof wsKey !== "string") return false;
+  const trimmed = wsKey.trim();
+  if (!/^[A-Za-z0-9+/]{22}==$/.test(trimmed)) return false;
+  const decoded = Buffer.from(trimmed, "base64");
+  return decoded.byteLength === 16 && decoded.toString("base64") === trimmed;
 }
 
 function buildCloseFrame(code: number, reason = ""): Buffer {
@@ -520,6 +558,9 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       throw new Error(
         `cannot publish ${WIDGET_MANIFEST_SCHEMA_NAME} via states/emit; pass it in ServeWidgetOptions.manifest`,
       );
+    }
+    if (ref.provider !== null && ref.provider !== options.providerId) {
+      throw new Error(`StateRef provider '${ref.provider}' does not match '${options.providerId}'.`);
     }
     const compositeKey = `${ref.schema}\0${ref.key}`;
     let reg = states.get(compositeKey);
@@ -951,8 +992,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (
       upgradeHeader !== "websocket" ||
       !connTokens.includes("upgrade") ||
-      typeof wsKey !== "string" ||
-      wsKey.trim().length === 0 ||
+      !isValidWebSocketKey(wsKey) ||
       pathname !== wsPath
     ) {
       socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
@@ -967,10 +1007,18 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       return;
     }
     let originCount = 0;
+    let hostCount = 0;
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      if (req.rawHeaders[i].toLowerCase() === "origin") originCount++;
+      const hdr = req.rawHeaders[i].toLowerCase();
+      if (hdr === "origin") originCount++;
+      else if (hdr === "host") hostCount++;
     }
-    if (originCount > 1 || !isAllowedOrigin(req.headers.origin, options.allowedOrigins)) {
+    const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+    if (
+      originCount > 1 ||
+      hostCount > 1 ||
+      !isAllowedOrigin(req.headers.origin, hostHeader, options.allowedOrigins)
+    ) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
@@ -981,7 +1029,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       return;
     }
 
-    const accept = crypto.createHash("sha1").update(`${wsKey}${WS_GUID}`).digest("base64");
+    const accept = crypto.createHash("sha1").update(`${wsKey.trim()}${WS_GUID}`).digest("base64");
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
@@ -1069,6 +1117,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   };
 
   const removeState = (schema: string, recordKey: string): void => {
+    if (schema === WIDGET_MANIFEST_SCHEMA_NAME) {
+      throw new Error(
+        `cannot remove ${WIDGET_MANIFEST_SCHEMA_NAME} via removeState; configure ServeWidgetOptions.manifest`,
+      );
+    }
     states.delete(`${schema}\0${recordKey}`);
     const frameBytes = encodeWsFrame({
       kind: "RemoveRecord",

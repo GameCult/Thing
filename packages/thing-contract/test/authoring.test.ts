@@ -869,7 +869,7 @@ test("serveWidget hardens maxClients (503), Origin CSWSH (403), and default poll
   const customOriginServer = await serveWidget({
     providerId: "ygg.dash",
     bind: { host: "127.0.0.1", port: 0 },
-    allowedOrigins: ["https://trusted.example"],
+    allowedOrigins: ["https://trusted.example", "http://localhost:5173"],
     surface,
   });
 
@@ -883,14 +883,21 @@ test("serveWidget hardens maxClients (503), Origin CSWSH (403), and default poll
   let ws1: WebSocket | null = null;
   let ws2: WebSocket | null = null;
   try {
-    // 1. CSWSH Origin checks on default server
+    // 1. CSWSH Origin checks on default server (absent + exact same-Host allowed; cross-port loopback rejected)
     assert.match(await rawHttpUpgradeStatus(server.port, "Origin: https://evil.example\r\n"), /403 Forbidden/);
     assert.match(await rawHttpUpgradeStatus(server.port, "Origin: null\r\n"), /403 Forbidden/);
-    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://localhost:5173\r\n"), /101 Switching Protocols/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://localhost:5173\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://localhost:9999\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://127.0.0.1:9999\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, "Origin: http://[::1]:5173\r\n"), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, `Origin: https://127.0.0.1:${server.port}\r\n`), /403 Forbidden/);
+    assert.match(await rawHttpUpgradeStatus(server.port, `Origin: http://127.0.0.1:${server.port}\r\n`), /101 Switching Protocols/);
     assert.match(await rawHttpUpgradeStatus(server.port, ""), /101 Switching Protocols/);
 
-    // 2. allowedOrigins additive checks (loopback + exact allowedOrigins allowed; non-loopback non-allowed rejected)
+    // 2. allowedOrigins checks (same-Host + exact allowedOrigins allowed; non-allowed cross-port loopback rejected)
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, `Origin: http://127.0.0.1:${customOriginServer.port}\r\n`), /101 Switching Protocols/);
     assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: http://localhost:5173\r\n"), /101 Switching Protocols/);
+    assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: http://localhost:9999\r\n"), /403 Forbidden/);
     assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: https://evil.example\r\n"), /403 Forbidden/);
     assert.match(await rawHttpUpgradeStatus(customOriginServer.port, "Origin: https://trusted.example\r\n"), /101 Switching Protocols/);
 
@@ -2368,5 +2375,111 @@ test("serveWidget H7a: ?mode=widgets omits MountSurface, rejects WidgetManifest 
     }
   } finally {
     await server.close();
+  }
+});
+
+test("serveWidget H8a: causal AdmitState before CommandResult, initial state provider validation, removeState manifest guard, and RFC 6455 key validation", async () => {
+  const foreignRef = ui.state<{ Label: string }>("demo.h8a.v1", "k1", {
+    provider: "other.provider",
+    fields: { Label: "string" },
+  });
+  const localRef = ui.state<{ Label: string }>("demo.h8a.v1", "k1", {
+    provider: "demo.h8a",
+    fields: { Label: "string" },
+  });
+  const surface = ui.surface({
+    providerId: "demo.h8a",
+    label: "main",
+    version: 1,
+    title: "H8a",
+    commands: ["commit"],
+    root: ui.col([ui.text(bind(localRef, "Label"))]),
+  });
+
+  // 1. options.states rejects StateRef owned by a different providerId
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h8a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: foreignRef, initial: { Label: "bad" } }],
+      }),
+    /other\.provider/,
+  );
+
+  // 2. Causal ordering: emit() inside onCommand arrives BEFORE CommandResult on WebSocket
+  const causalServer = await serveWidget({
+    providerId: "demo.h8a",
+    bind: { host: "127.0.0.1", port: 0 },
+    path: "/ws",
+    surface,
+    states: [{ ref: localRef, initial: { Label: "initial" } }],
+    onCommand: async (inv) => {
+      causalServer.emit(localRef, { Label: "committed" });
+      return CommandResult.completed(inv, 1, 1, true, null);
+    },
+  });
+
+  try {
+    // removeState rejects WIDGET_MANIFEST_SCHEMA_NAME
+    assert.throws(
+      () => causalServer.removeState(WIDGET_MANIFEST_SCHEMA_NAME, "thing:widgets"),
+      new RegExp(WIDGET_MANIFEST_SCHEMA_NAME),
+    );
+
+    // Invalid Sec-WebSocket-Key values rejected with 400 Bad Request
+    for (const badKey of ["short", "not-base64-key-12345678==", "dGhlIHNhbXBsZSBub25jYQ="]) {
+      const badKeyResp = await rawHttpUpgradeResponse(
+        causalServer.port,
+        `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${causalServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${badKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+      assert.match(badKeyResp, /^HTTP\/1\.1 400 Bad Request/);
+    }
+
+    const ws = new WebSocket(causalServer.url);
+    const nextFrame = createFrameQueue(ws);
+    await new Promise<void>((res, rej) => {
+      ws.addEventListener("open", () => res(), { once: true });
+      ws.addEventListener("error", rej, { once: true });
+    });
+    // Initial burst: SchemaCatalog + AdmitContract + AdmitState + MountSurface = 4 frames
+    for (let i = 0; i < 4; i++) {
+      await nextFrame();
+    }
+
+    const invBytes = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-causal-ts",
+        surfaceKey: "thing:surface:demo.h8a.main",
+        surfaceVersion: 1,
+        command: "commit",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+        arg: null,
+      }),
+    );
+    ws.send(encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h8a", payload: invBytes }));
+
+    const first = await nextFrame();
+    assert.equal(first.kind, "AdmitState", "0x03 AdmitState emitted in onCommand must arrive before CommandResult");
+    if (first.kind === "AdmitState") {
+      assert.equal(first.recordKey, "k1");
+    }
+
+    const second = await nextFrame();
+    assert.equal(second.kind, "AdmitContract", "CommandResult must arrive after AdmitState");
+    if (second.kind === "AdmitContract") {
+      assert.equal(second.schemaName, CommandResult.SCHEMA_NAME);
+    }
+
+    ws.close();
+  } finally {
+    await causalServer.close();
   }
 });

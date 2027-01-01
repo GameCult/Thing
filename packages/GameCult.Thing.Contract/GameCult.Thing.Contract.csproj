@@ -7,7 +7,7 @@
     <PackageId>GameCult.Thing.Contract</PackageId>
     <Version>0.1.0</Version>
     <Authors>GameCult</Authors>
-    <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/GameCult/Thing</PackageProjectUrl>
     <RepositoryUrl>https://github.com/GameCult/Thing</RepositoryUrl>
     <BaseOutputPath>obj\bin\</BaseOutputPath>

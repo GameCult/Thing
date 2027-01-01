@@ -676,32 +676,30 @@ fn handle_ws_upgrade(
                 };
                 match outcome {
                     Ok(disp) => {
-                        if !disp.broadcasts.is_empty() {
-                            // Flush updated state/contracts to the calling client before
-                            // CommandResult arrives (prevents stale-state flash on clear_drafts
-                            // in standard mode and OpenSurface in widget mode).
-                            loop {
-                                match rx.try_recv() {
-                                    Ok(frame) => {
-                                        queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
-                                        if socket.send(Message::Binary(frame.into())).is_err() {
-                                            break 'ws_loop;
-                                        }
-                                    }
-                                    Err(mpsc::TryRecvError::Empty) => break,
-                                    Err(mpsc::TryRecvError::Disconnected) => {
-                                        if slow_consumer.load(Ordering::Acquire) {
-                                            close_with_code(
-                                                &mut socket,
-                                                CloseCode::Policy,
-                                                "Slow consumer",
-                                            );
-                                        } else {
-                                            let _ = socket.close(None);
-                                            let _ = socket.flush();
-                                        }
+                        // Flush updated state/contracts to the calling client before
+                        // CommandResult arrives (prevents stale-state flash on clear_drafts
+                        // in standard mode and OpenSurface in widget mode).
+                        loop {
+                            match rx.try_recv() {
+                                Ok(frame) => {
+                                    queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+                                    if socket.send(Message::Binary(frame.into())).is_err() {
                                         break 'ws_loop;
                                     }
+                                }
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    if slow_consumer.load(Ordering::Acquire) {
+                                        close_with_code(
+                                            &mut socket,
+                                            CloseCode::Policy,
+                                            "Slow consumer",
+                                        );
+                                    } else {
+                                        let _ = socket.close(None);
+                                        let _ = socket.flush();
+                                    }
+                                    break 'ws_loop;
                                 }
                             }
                         }

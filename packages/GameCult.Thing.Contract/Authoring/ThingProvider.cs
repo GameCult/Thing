@@ -330,6 +330,12 @@ namespace GameCult.Thing.Contract.Authoring
         {
             if (string.IsNullOrWhiteSpace(schemaName)) throw new ArgumentException("SchemaName required.", nameof(schemaName));
             if (string.IsNullOrWhiteSpace(recordKey)) throw new ArgumentException("RecordKey required.", nameof(recordKey));
+            if (string.Equals(schemaName, WidgetManifest.SchemaName, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Cannot remove {WidgetManifest.SchemaName} via RemoveStateAsync; configure WidgetManifest on ThingProvider.",
+                    nameof(schemaName));
+            }
 
             var encoded = ThingWsFrame.Encode(new RemoveRecordWsFrame(ProviderId, schemaName, recordKey));
             await _broadcastLock.WaitAsync(ct).ConfigureAwait(false);
@@ -367,6 +373,7 @@ namespace GameCult.Thing.Contract.Authoring
             int? maxClients = null)
         {
             var normalizedPrefix = NormalizeAndValidateLoopbackPrefix(httpPrefix);
+            var normalizedWsPath = NormalizeHttpPath(new Uri(normalizedPrefix, UriKind.Absolute).AbsolutePath);
             var effectiveMaxClients = maxClients ?? _maxClients;
             if (effectiveMaxClients < 1)
             {
@@ -403,6 +410,14 @@ namespace GameCult.Thing.Contract.Authoring
                         break;
                     }
 
+                    if (!string.Equals(NormalizeHttpPath(ctx.Request.Url?.AbsolutePath), normalizedWsPath, StringComparison.Ordinal))
+                    {
+                        ctx.Response.StatusCode = 404;
+                        ctx.Response.StatusDescription = "Not Found";
+                        TryCloseResponse(ctx.Response);
+                        continue;
+                    }
+
                     if (!ctx.Request.IsWebSocketRequest)
                     {
                         ctx.Response.StatusCode = 400;
@@ -410,7 +425,11 @@ namespace GameCult.Thing.Contract.Authoring
                         continue;
                     }
 
-                    if (!IsAllowedOrigin(ctx.Request.Headers.GetValues("Origin"), effectiveAllowedOrigins))
+                    if (!IsAllowedOrigin(
+                            ctx.Request.Headers.GetValues("Origin"),
+                            ctx.Request.Headers.GetValues("Host"),
+                            ctx.Request.IsSecureConnection,
+                            effectiveAllowedOrigins))
                     {
                         ctx.Response.StatusCode = 403;
                         ctx.Response.StatusDescription = "Forbidden";
@@ -770,7 +789,23 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
-        private static bool IsAllowedOrigin(string[]? originValues, IReadOnlyCollection<string>? allowedOrigins)
+        private static string NormalizeHttpPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return "/";
+            }
+
+            return path.Length > 1 && path[path.Length - 1] == '/'
+                ? path.Substring(0, path.Length - 1)
+                : path;
+        }
+
+        private static bool IsAllowedOrigin(
+            string[]? originValues,
+            string[]? hostValues,
+            bool isSecureConnection,
+            IReadOnlyCollection<string>? allowedOrigins)
         {
             if (originValues is null || originValues.Length == 0)
             {
@@ -783,55 +818,18 @@ namespace GameCult.Thing.Contract.Authoring
             }
 
             var raw = originValues[0];
-            if (string.IsNullOrWhiteSpace(raw)
-                || string.Equals(raw, "null", StringComparison.OrdinalIgnoreCase)
-                || raw.IndexOf('@') >= 0
-                || raw.IndexOf(',') >= 0
-                || raw.IndexOf('\\') >= 0
-                || raw.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            if (!TryParseOriginAuthority(raw, out var originScheme, out var originHost, out var originPort))
             {
                 return false;
             }
 
-            var schemeSep = raw.IndexOf("://", StringComparison.Ordinal);
-            if (schemeSep < 0
-                || raw.IndexOf('/', schemeSep + 3) >= 0
-                || raw.IndexOf('?', schemeSep + 3) >= 0
-                || raw.IndexOf('#', schemeSep + 3) >= 0)
-            {
-                return false;
-            }
-
-            if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri))
-            {
-                return false;
-            }
-
-            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
-            {
-                return false;
-            }
-
-            if (!string.IsNullOrEmpty(uri.UserInfo))
-            {
-                return false;
-            }
-
-            var authority = raw.Substring(schemeSep + 3);
-            if (!TryExtractRawHost(authority, out var rawHost))
-            {
-                return false;
-            }
-
-            if (IPAddress.TryParse(uri.Host, out var parsedIp) && parsedIp.IsIPv4MappedToIPv6)
-            {
-                return false;
-            }
-
-            var isLoopback = string.Equals(rawHost, "localhost", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(rawHost, "[::1]", StringComparison.Ordinal)
-                || IsCanonicalLoopbackIpv4(rawHost);
-            if (isLoopback)
+            var expectedScheme = isSecureConnection ? "https" : "http";
+            if (string.Equals(originScheme, expectedScheme, StringComparison.Ordinal)
+                && hostValues is not null
+                && hostValues.Length == 1
+                && TryParseAuthority(hostValues[0].Trim(), isSecureConnection ? 443 : 80, out var reqHost, out var reqPort)
+                && HostsEqual(originHost, reqHost)
+                && originPort == reqPort)
             {
                 return true;
             }
@@ -839,18 +837,71 @@ namespace GameCult.Thing.Contract.Authoring
             return allowedOrigins is not null && allowedOrigins.Contains(raw, StringComparer.Ordinal);
         }
 
-        private static bool TryExtractRawHost(string authority, out string host)
+        private static bool TryParseOriginAuthority(string raw, out string scheme, out string normalizedHost, out int port)
         {
-            host = string.Empty;
-            if (string.IsNullOrEmpty(authority))
+            scheme = string.Empty;
+            normalizedHost = string.Empty;
+            port = 0;
+
+            if (string.IsNullOrWhiteSpace(raw)
+                || string.Equals(raw, "null", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
+            int schemeLen;
+            int defaultPort;
+            if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                scheme = "http";
+                schemeLen = 7;
+                defaultPort = 80;
+            }
+            else if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                scheme = "https";
+                schemeLen = 8;
+                defaultPort = 443;
+            }
+            else
+            {
+                return false;
+            }
+
+            var authority = raw.Substring(schemeLen);
+            return TryParseAuthority(authority, defaultPort, out normalizedHost, out port);
+        }
+
+        private static bool TryParseAuthority(string authority, int defaultPort, out string normalizedHost, out int port)
+        {
+            normalizedHost = string.Empty;
+            port = defaultPort;
+
+            if (string.IsNullOrEmpty(authority)
+                || authority.IndexOf('@') >= 0
+                || authority.IndexOf(',') >= 0
+                || authority.IndexOf('\\') >= 0
+                || authority.IndexOf('/') >= 0
+                || authority.IndexOf('?') >= 0
+                || authority.IndexOf('#') >= 0
+                || authority.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c)))
+            {
+                return false;
+            }
+
+            string rawHost;
             if (authority[0] == '[')
             {
                 var closeIdx = authority.IndexOf(']');
                 if (closeIdx <= 1)
+                {
+                    return false;
+                }
+
+                var ipv6Str = authority.Substring(1, closeIdx - 1);
+                if (!IPAddress.TryParse(ipv6Str, out var ip)
+                    || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6
+                    || ip.IsIPv4MappedToIPv6)
                 {
                     return false;
                 }
@@ -863,13 +914,13 @@ namespace GameCult.Thing.Contract.Authoring
                     }
 
                     var portStr = authority.Substring(closeIdx + 2);
-                    if (!IsValidPortDigits(portStr))
+                    if (!TryParsePortDigits(portStr, out port))
                     {
                         return false;
                     }
                 }
 
-                host = authority.Substring(0, closeIdx + 1);
+                normalizedHost = "[" + ip + "]";
                 return true;
             }
 
@@ -882,52 +933,55 @@ namespace GameCult.Thing.Contract.Authoring
                 }
 
                 var portStr = authority.Substring(colonIdx + 1);
-                if (!IsValidPortDigits(portStr))
+                if (!TryParsePortDigits(portStr, out port))
                 {
                     return false;
                 }
 
-                host = authority.Substring(0, colonIdx);
-                return host.Length > 0;
+                rawHost = authority.Substring(0, colonIdx);
+            }
+            else
+            {
+                rawHost = authority;
             }
 
-            host = authority;
-            return true;
-        }
-
-        private static bool IsValidPortDigits(string portStr) =>
-            portStr.Length > 0
-            && portStr.All(static c => c >= '0' && c <= '9')
-            && ushort.TryParse(portStr, out _);
-
-        private static bool IsCanonicalLoopbackIpv4(string host)
-        {
-            var parts = host.Split('.');
-            if (parts.Length != 4)
+            if (string.IsNullOrEmpty(rawHost))
             {
                 return false;
             }
 
-            for (var i = 0; i < 4; i++)
+            if (Uri.CheckHostName(rawHost) == UriHostNameType.Unknown)
             {
-                var part = parts[i];
-                if (part.Length == 0 || part.Length > 3)
-                {
-                    return false;
-                }
-
-                if (part.Length > 1 && part[0] == '0')
-                {
-                    return false;
-                }
-
-                if (!part.All(static c => c >= '0' && c <= '9') || !byte.TryParse(part, out _))
-                {
-                    return false;
-                }
+                return false;
             }
 
-            return string.Equals(parts[0], "127", StringComparison.Ordinal);
+            // Reject non-canonical IPv4 forms such as octal (0177.0.0.1) or single-integer (2130706433).
+            if (IPAddress.TryParse(rawHost, out var parsedIp))
+            {
+                if (parsedIp.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+                    || !string.Equals(rawHost, parsedIp.ToString(), StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                normalizedHost = parsedIp.ToString();
+                return true;
+            }
+
+            normalizedHost = rawHost.ToLowerInvariant();
+            return true;
+        }
+
+        private static bool HostsEqual(string a, string b) =>
+            string.Equals(a, b, StringComparison.Ordinal);
+
+        private static bool TryParsePortDigits(string portStr, out int port)
+        {
+            port = 0;
+            return portStr.Length > 0
+                && portStr.All(static c => c >= '0' && c <= '9')
+                && ushort.TryParse(portStr, out var parsed)
+                && (port = parsed) >= 0;
         }
     }
 
@@ -939,13 +993,15 @@ namespace GameCult.Thing.Contract.Authoring
         private const int OutboundQueueCapacity = 256;
         private const int MaxReplyQueueCapacity = 64;
         private const int MaxOutboundQueueBytes = 16 * 1024 * 1024;
+        private const int ReceiveStreamShrinkThresholdBytes = 65536;
         private readonly ThingProvider _provider;
         private readonly bool _widgetMode;
         private readonly object _queueLock = new();
-        private readonly Queue<byte[]> _outboundQueue = new();
-        private readonly Queue<byte[]> _replyQueue = new();
+        private readonly Queue<(byte[] Bytes, bool IsReply)> _outboundQueue = new();
         private readonly SemaphoreSlim _outboundSignal = new(0);
         private readonly SemaphoreSlim _sendLock = new(1, 1);
+        private int _nonReplyCount;
+        private int _replyCount;
         private long _outboundQueueBytes;
         private WebSocket? _ws;
         private CancellationTokenSource? _sessionCts;
@@ -1044,7 +1100,8 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     _closed = true;
                     _outboundQueue.Clear();
-                    _replyQueue.Clear();
+                    _nonReplyCount = 0;
+                    _replyCount = 0;
                     _outboundQueueBytes = 0;
                 }
 
@@ -1076,20 +1133,22 @@ namespace GameCult.Thing.Contract.Authoring
                     return false;
                 }
 
-                if (_outboundQueue.Count >= OutboundQueueCapacity
+                if (_nonReplyCount >= OutboundQueueCapacity
                     || _outboundQueueBytes + frameBytes.Length > MaxOutboundQueueBytes)
                 {
                     _closed = true;
                     _slowConsumer = true;
                     _outboundQueue.Clear();
-                    _replyQueue.Clear();
+                    _nonReplyCount = 0;
+                    _replyCount = 0;
                     _outboundQueueBytes = 0;
                     _outboundSignal.Release();
                     overflow = true;
                 }
                 else
                 {
-                    _outboundQueue.Enqueue(frameBytes);
+                    _outboundQueue.Enqueue((frameBytes, false));
+                    _nonReplyCount++;
                     _outboundQueueBytes += frameBytes.Length;
                     _outboundSignal.Release();
                 }
@@ -1115,21 +1174,23 @@ namespace GameCult.Thing.Contract.Authoring
                 }
 
                 var addedBytes = (long)firstBytes.Length + secondBytes.Length;
-                if (_outboundQueue.Count + 2 > OutboundQueueCapacity
+                if (_nonReplyCount + 2 > OutboundQueueCapacity
                     || _outboundQueueBytes + addedBytes > MaxOutboundQueueBytes)
                 {
                     _closed = true;
                     _slowConsumer = true;
                     _outboundQueue.Clear();
-                    _replyQueue.Clear();
+                    _nonReplyCount = 0;
+                    _replyCount = 0;
                     _outboundQueueBytes = 0;
                     _outboundSignal.Release();
                     overflow = true;
                 }
                 else
                 {
-                    _outboundQueue.Enqueue(firstBytes);
-                    _outboundQueue.Enqueue(secondBytes);
+                    _outboundQueue.Enqueue((firstBytes, false));
+                    _outboundQueue.Enqueue((secondBytes, false));
+                    _nonReplyCount += 2;
                     _outboundQueueBytes += addedBytes;
                     _outboundSignal.Release(2);
                 }
@@ -1154,19 +1215,23 @@ namespace GameCult.Thing.Contract.Authoring
                     return;
                 }
 
-                if (_replyQueue.Count >= MaxReplyQueueCapacity)
+                if (_replyCount >= MaxReplyQueueCapacity
+                    || _outboundQueueBytes + replyBytes.Length > MaxOutboundQueueBytes)
                 {
                     _closed = true;
                     _slowConsumer = true;
                     _outboundQueue.Clear();
-                    _replyQueue.Clear();
+                    _nonReplyCount = 0;
+                    _replyCount = 0;
                     _outboundQueueBytes = 0;
                     _outboundSignal.Release();
                     overflow = true;
                 }
                 else
                 {
-                    _replyQueue.Enqueue(replyBytes);
+                    _outboundQueue.Enqueue((replyBytes, true));
+                    _replyCount++;
+                    _outboundQueueBytes += replyBytes.Length;
                     _outboundSignal.Release();
                 }
             }
@@ -1196,13 +1261,19 @@ namespace GameCult.Thing.Contract.Authoring
                     {
                         break;
                     }
-                    else if (_replyQueue.Count > 0)
-                    {
-                        frameBytes = _replyQueue.Dequeue();
-                    }
                     else if (_outboundQueue.Count > 0)
                     {
-                        frameBytes = _outboundQueue.Dequeue();
+                        var item = _outboundQueue.Dequeue();
+                        frameBytes = item.Bytes;
+                        if (item.IsReply)
+                        {
+                            _replyCount--;
+                        }
+                        else
+                        {
+                            _nonReplyCount--;
+                        }
+
                         _outboundQueueBytes -= frameBytes.Length;
                     }
                     else
@@ -1379,7 +1450,8 @@ namespace GameCult.Thing.Contract.Authoring
             {
                 _closed = true;
                 _outboundQueue.Clear();
-                _replyQueue.Clear();
+                _nonReplyCount = 0;
+                _replyCount = 0;
                 _outboundQueueBytes = 0;
                 _outboundSignal.Release();
             }
@@ -1417,94 +1489,112 @@ namespace GameCult.Thing.Contract.Authoring
         private async Task ReceiveLoopAsync(WebSocket ws, CancellationToken ct)
         {
             var buffer = new byte[16 * 1024];
-            using var msg = new MemoryStream();
-
-            while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
+            var msg = new MemoryStream();
+            try
             {
-                msg.SetLength(0);
-                WebSocketReceiveResult result;
-                do
+                while (!ct.IsCancellationRequested && ws.State == WebSocketState.Open)
                 {
-                    result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
-                    if (result.MessageType == WebSocketMessageType.Close)
+                    if (msg.Capacity > ReceiveStreamShrinkThresholdBytes)
                     {
-                        if (ws.State == WebSocketState.CloseReceived)
+                        msg.Dispose();
+                        msg = new MemoryStream();
+                    }
+                    else
+                    {
+                        msg.SetLength(0);
+                    }
+
+                    WebSocketReceiveResult result;
+                    do
+                    {
+                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
+                        if (result.MessageType == WebSocketMessageType.Close)
                         {
-                            await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
-                                .ConfigureAwait(false);
+                            if (ws.State == WebSocketState.CloseReceived)
+                            {
+                                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
+                                    .ConfigureAwait(false);
+                            }
+
+                            return;
                         }
 
+                        if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                        {
+                            await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (result.Count > 0)
+                        {
+                            msg.Write(buffer, 0, result.Count);
+                        }
+                    }
+                    while (!result.EndOfMessage);
+
+                    if (result.MessageType != WebSocketMessageType.Binary)
+                    {
+                        await CloseProtocolErrorAsync(ws, "Binary frames only").ConfigureAwait(false);
                         return;
                     }
 
-                    if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                    ThingWsFrame frame;
+                    CommandInvocation invocation;
+                    try
+                    {
+                        ReadOnlySpan<byte> msgSpan = msg.TryGetBuffer(out var seg)
+                            ? seg.AsSpan()
+                            : msg.ToArray();
+                        frame = ThingWsFrame.Decode(msgSpan);
+                        if (frame is not CommandInvocationWsFrame invFrame)
+                        {
+                            await CloseProtocolErrorAsync(ws, "Unexpected client frame tag").ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (!string.Equals(invFrame.ProviderId, _provider.ProviderId, StringComparison.Ordinal))
+                        {
+                            await CloseProtocolErrorAsync(ws, "providerId mismatch").ConfigureAwait(false);
+                            return;
+                        }
+
+                        invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
+                            typeof(CommandInvocation),
+                            invFrame.Payload.ToArray(),
+                            Ui.ContractRegistry);
+                    }
+                    catch (Exception ex) when (
+                        ex is ThingWsFrameException
+                        or MessagePackSerializationException
+                        or InvalidDataException
+                        or InvalidOperationException
+                        or OverflowException
+                        or DecoderFallbackException
+                        or EndOfStreamException
+                        or ThingDomainException
+                        or ArgumentException)
                     {
                         await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
                         return;
                     }
 
-                    if (result.Count > 0)
-                    {
-                        msg.Write(buffer, 0, result.Count);
-                    }
-                }
-                while (!result.EndOfMessage);
-
-                if (result.MessageType != WebSocketMessageType.Binary)
-                {
-                    await CloseProtocolErrorAsync(ws, "Binary frames only").ConfigureAwait(false);
-                    return;
-                }
-
-                ThingWsFrame frame;
-                CommandInvocation invocation;
-                try
-                {
-                    frame = ThingWsFrame.Decode(msg.ToArray());
-                    if (frame is not CommandInvocationWsFrame invFrame)
-                    {
-                        await CloseProtocolErrorAsync(ws, "Unexpected client frame tag").ConfigureAwait(false);
-                        return;
-                    }
-
-                    if (!string.Equals(invFrame.ProviderId, _provider.ProviderId, StringComparison.Ordinal))
-                    {
-                        await CloseProtocolErrorAsync(ws, "providerId mismatch").ConfigureAwait(false);
-                        return;
-                    }
-
-                    invocation = (CommandInvocation)CultDocumentMessagePackSerialization.DeserializeUntyped(
-                        typeof(CommandInvocation),
-                        invFrame.Payload.ToArray(),
+                    var cmdResult = await _provider.DispatchCommandAsync(invocation, ct).ConfigureAwait(false);
+                    var payload = CultDocumentMessagePackSerialization.SerializeUntyped(
+                        cmdResult,
+                        typeof(CommandResult),
                         Ui.ContractRegistry);
+                    var reply = ThingWsFrame.Encode(new AdmitContractWsFrame(
+                        _provider.ProviderId,
+                        CommandResult.SchemaName,
+                        cmdResult.RecordKey,
+                        DateTimeOffset.UtcNow.ToString("O"),
+                        payload));
+                    EnqueueReply(reply);
                 }
-                catch (Exception ex) when (
-                    ex is ThingWsFrameException
-                    or MessagePackSerializationException
-                    or InvalidDataException
-                    or InvalidOperationException
-                    or OverflowException
-                    or DecoderFallbackException
-                    or EndOfStreamException
-                    or ThingDomainException
-                    or ArgumentException)
-                {
-                    await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
-                    return;
-                }
-
-                var cmdResult = await _provider.DispatchCommandAsync(invocation, ct).ConfigureAwait(false);
-                var payload = CultDocumentMessagePackSerialization.SerializeUntyped(
-                    cmdResult,
-                    typeof(CommandResult),
-                    Ui.ContractRegistry);
-                var reply = ThingWsFrame.Encode(new AdmitContractWsFrame(
-                    _provider.ProviderId,
-                    CommandResult.SchemaName,
-                    cmdResult.RecordKey,
-                    DateTimeOffset.UtcNow.ToString("O"),
-                    payload));
-                EnqueueReply(reply);
+            }
+            finally
+            {
+                msg.Dispose();
             }
         }
 
