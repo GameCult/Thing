@@ -363,7 +363,7 @@ impl<'a, 'p> Painter<'a, 'p> {
         fallback()
     }
 
-    fn color(&mut self, node: &str, color: &ColorVal) -> Rgba {
+    pub(super) fn color(&mut self, node: &str, color: &ColorVal) -> Rgba {
         match self.tree.resolve_color(node, color) {
             Ok(ResolvedColor::Rgba(rgba)) => rgba,
             Ok(ResolvedColor::Absent) => Rgba {
@@ -408,7 +408,7 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    fn check_val_f64(&self, id: &str, val: &ValFiniteF64, negative: bool, positive_only: bool) -> ValCheck {
+    pub(super) fn check_val_f64(&self, id: &str, val: &ValFiniteF64, negative: bool, positive_only: bool) -> ValCheck {
         match self.tree.resolve_f64(id, val) {
             ResolvedVal::Missing => ValCheck::Missing,
             ResolvedVal::Value(v) => {
@@ -447,20 +447,32 @@ impl<'a, 'p> Painter<'a, 'p> {
         out
     }
 
-    fn prepare_gradient_kind(&mut self, id: &str, gradient_kind: &thing_contract::GradientKind) -> Option<GradientKind> {
+    fn prepare_gradient_kind_in(
+        &mut self,
+        id: &str,
+        gradient_kind: &thing_contract::GradientKind,
+        box_rect: Rect,
+    ) -> Option<GradientKind> {
         match gradient_kind {
             thing_contract::GradientKind::Linear(l) => {
                 let (dsx, dsy, dex, dey) = (l.start_x.get(), l.start_y.get(), l.end_x.get(), l.end_y.get());
-                let (sx, sy, ex, ey) = (dsx as f32, dsy as f32, dex as f32, dey as f32);
-                if !dsx.is_finite()
-                    || !dsy.is_finite()
-                    || !dex.is_finite()
-                    || !dey.is_finite()
-                    || !sx.is_finite()
-                    || !sy.is_finite()
-                    || !ex.is_finite()
-                    || !ey.is_finite()
-                {
+                if !dsx.is_finite() || !dsy.is_finite() || !dex.is_finite() || !dey.is_finite() {
+                    self.style_invalid(id, "gradient");
+                    return None;
+                }
+                let units = l.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
+                let (sx, sy, ex, ey) = match units {
+                    thing_contract::GradientUnits::ObjectBoundingBox => (
+                        box_rect.x + (dsx as f32) * box_rect.w,
+                        box_rect.y + (dsy as f32) * box_rect.h,
+                        box_rect.x + (dex as f32) * box_rect.w,
+                        box_rect.y + (dey as f32) * box_rect.h,
+                    ),
+                    thing_contract::GradientUnits::UserSpace => {
+                        (dsx as f32, dsy as f32, dex as f32, dey as f32)
+                    }
+                };
+                if !sx.is_finite() || !sy.is_finite() || !ex.is_finite() || !ey.is_finite() {
                     self.style_invalid(id, "gradient");
                     return None;
                 }
@@ -468,15 +480,27 @@ impl<'a, 'p> Painter<'a, 'p> {
             }
             thing_contract::GradientKind::Radial(r) => {
                 let (dcx, dcy, drad) = (r.cx.get(), r.cy.get(), r.radius.get());
-                let (cx, cy, radius) = (dcx as f32, dcy as f32, drad as f32);
-                if !dcx.is_finite()
-                    || !dcy.is_finite()
-                    || !drad.is_finite()
-                    || !cx.is_finite()
-                    || !cy.is_finite()
-                    || !radius.is_finite()
-                    || radius <= 0.0
-                {
+                let raw_rad = drad as f32;
+                if !dcx.is_finite() || !dcy.is_finite() || !drad.is_finite() || !raw_rad.is_finite() || raw_rad <= 0.0 {
+                    self.style_invalid(id, "gradient");
+                    return None;
+                }
+                let units = r.units.unwrap_or(thing_contract::GradientUnits::ObjectBoundingBox);
+                let (cx, cy, radius) = match units {
+                    thing_contract::GradientUnits::ObjectBoundingBox => {
+                        let scale = box_rect.w.max(box_rect.h);
+                        if !scale.is_finite() || scale <= 0.0 {
+                            return None;
+                        }
+                        (
+                            box_rect.x + (dcx as f32) * box_rect.w,
+                            box_rect.y + (dcy as f32) * box_rect.h,
+                            raw_rad * scale,
+                        )
+                    }
+                    thing_contract::GradientUnits::UserSpace => (dcx as f32, dcy as f32, raw_rad),
+                };
+                if !cx.is_finite() || !cy.is_finite() || !radius.is_finite() || radius <= 0.0 {
                     self.style_invalid(id, "gradient");
                     return None;
                 }
@@ -485,11 +509,11 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    fn prepare_fill(&mut self, id: &str, fill: &thing_contract::FillPaint) -> Option<PreparedFill> {
+    fn prepare_fill_in(&mut self, id: &str, fill: &thing_contract::FillPaint, box_rect: Rect) -> Option<PreparedFill> {
         match fill {
             thing_contract::FillPaint::Solid(s) => Some(PreparedFill::Solid(self.color(id, &s.color))),
             thing_contract::FillPaint::Gradient(g) => {
-                let kind = self.prepare_gradient_kind(id, &g.gradient_kind)?;
+                let kind = self.prepare_gradient_kind_in(id, &g.gradient_kind, box_rect)?;
                 if g.stops.is_empty() {
                     self.style_invalid(id, "gradient");
                     return None;
@@ -524,11 +548,16 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    pub(super) fn prepare_static_fill(&mut self, id: &str, fill: &thing_contract::StaticFillPaint) -> Option<PreparedFill> {
+    pub(super) fn prepare_static_fill_in(
+        &mut self,
+        id: &str,
+        fill: &thing_contract::StaticFillPaint,
+        box_rect: Rect,
+    ) -> Option<PreparedFill> {
         match fill {
             thing_contract::StaticFillPaint::Solid(s) => Some(PreparedFill::Solid(self.static_color(id, &s.color))),
             thing_contract::StaticFillPaint::Gradient(g) => {
-                let kind = self.prepare_gradient_kind(id, &g.gradient_kind)?;
+                let kind = self.prepare_gradient_kind_in(id, &g.gradient_kind, box_rect)?;
                 if g.stops.is_empty() {
                     self.style_invalid(id, "gradient");
                     return None;
@@ -574,13 +603,18 @@ impl<'a, 'p> Painter<'a, 'p> {
         }
     }
 
-    fn lower_fill(&mut self, id: &str, fill: &thing_contract::FillPaint) -> Option<FillPaint> {
-        let prepared = self.prepare_fill(id, fill)?;
+    pub(super) fn lower_fill_in(&mut self, id: &str, fill: &thing_contract::FillPaint, box_rect: Rect) -> Option<FillPaint> {
+        let prepared = self.prepare_fill_in(id, fill, box_rect)?;
         Some(self.commit_fill(prepared))
     }
 
-    pub(super) fn lower_static_fill(&mut self, id: &str, fill: &thing_contract::StaticFillPaint) -> Option<FillPaint> {
-        let prepared = self.prepare_static_fill(id, fill)?;
+    pub(super) fn lower_static_fill_in(
+        &mut self,
+        id: &str,
+        fill: &thing_contract::StaticFillPaint,
+        box_rect: Rect,
+    ) -> Option<FillPaint> {
+        let prepared = self.prepare_static_fill_in(id, fill, box_rect)?;
         Some(self.commit_fill(prepared))
     }
 
@@ -638,7 +672,7 @@ impl<'a, 'p> Painter<'a, 'p> {
         })
     }
 
-    fn lower_shadow(&mut self, id: &str, shadow: &thing_contract::DropShadow) -> Option<DropShadow> {
+    pub(super) fn lower_shadow(&mut self, id: &str, shadow: &thing_contract::DropShadow) -> Option<DropShadow> {
         let ox = match self.check_val_f64(id, &shadow.offset_x, true, false) {
             ValCheck::Ok(v) => v,
             ValCheck::Invalid => {
@@ -931,9 +965,15 @@ impl<'a, 'p> Painter<'a, 'p> {
             }
         };
 
+        let path_box = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: (p.width.get() as f32).max(0.0),
+            h: (p.height.get() as f32).max(0.0),
+        };
         let prepared_stroke_paint = if stroke.is_some() {
             if let Some(ssp) = merged.path_stroke_paint {
-                match self.prepare_static_fill(id, ssp) {
+                match self.prepare_static_fill_in(id, ssp, path_box) {
                     Some(pf) => Some(pf),
                     None => return,
                 }
@@ -944,7 +984,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                         stroke = None;
                         None
                     }
-                    Some(sp) => match self.prepare_fill(id, sp) {
+                    Some(sp) => match self.prepare_fill_in(id, sp, path_box) {
                         Some(pf) => Some(pf),
                         None => return,
                     },
@@ -955,14 +995,14 @@ impl<'a, 'p> Painter<'a, 'p> {
         };
 
         let prepared_fill = if let Some(sf) = merged.path_fill {
-            match self.prepare_static_fill(id, sf) {
+            match self.prepare_static_fill_in(id, sf, path_box) {
                 Some(pf) => Some(pf),
                 None => return,
             }
         } else {
             match &p.fill {
                 None => None,
-                Some(f) => match self.prepare_fill(id, f) {
+                Some(f) => match self.prepare_fill_in(id, f, path_box) {
                     Some(pf) => Some(pf),
                     None => return,
                 },
@@ -1314,12 +1354,12 @@ impl<'a, 'p> Painter<'a, 'p> {
                     None => self.lower_radii(id, &b.paint.radii),
                 };
                 let bg = match merged.background {
-                    Some(f) => self.lower_static_fill(id, f),
-                    None => b.paint.background.as_ref().and_then(|f| self.lower_fill(id, f)),
+                    Some(f) => self.lower_static_fill_in(id, f, rect),
+                    None => b.paint.background.as_ref().and_then(|f| self.lower_fill_in(id, f, rect)),
                 };
                 let border = match merged.border {
-                    Some(sb) => self.lower_static_border(sb).and_then(|(f, w)| self.lower_static_fill(id, f).map(|lf| (lf, w))),
-                    None => self.border(b).and_then(|(f, w)| self.lower_fill(id, f).map(|lf| (lf, w))),
+                    Some(sb) => self.lower_static_border(sb).and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w))),
+                    None => self.border(b).and_then(|(f, w)| self.lower_fill_in(id, f, rect).map(|lf| (lf, w))),
                 };
                 let border_width = border.as_ref().map_or(0.0, |(_, w)| *w);
                 let shadow = match merged.shadow {

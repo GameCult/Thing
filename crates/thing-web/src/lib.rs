@@ -2774,8 +2774,9 @@ mod tests {
                         gradient_kind: GradientKind::Linear(LinearGradient {
                             start_x: build::fin(0.0),
                             start_y: build::fin(0.0),
-                            end_x: build::fin(320.0),
-                            end_y: build::fin(240.0),
+                            end_x: build::fin(1.0),
+                            end_y: build::fin(1.0),
+                            units: None,
                         }),
                         stops: vec![
                             GradientStop {
@@ -3699,8 +3700,9 @@ mod tests {
             gradient_kind: GradientKind::Linear(LinearGradient {
                 start_x: build::fin(0.0),
                 start_y: build::fin(0.0),
-                end_x: build::fin(40.0),
-                end_y: build::fin(40.0),
+                end_x: build::fin(1.0),
+                end_y: build::fin(1.0),
+                units: None,
             }),
             stops: vec![
                 GradientStop {

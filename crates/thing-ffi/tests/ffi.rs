@@ -1351,8 +1351,9 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                     gradient_kind: GradientKind::Linear(LinearGradient {
                         start_x: fin(0.0),
                         start_y: fin(0.0),
-                        end_x: fin(200.0),
+                        end_x: fin(1.0),
                         end_y: fin(0.0),
+                        units: None,
                     }),
                     stops: vec![
                         GradientStop { offset: fin(0.0), color: ColorVal::Rgba(rgba_u8(30, 40, 50, 255)) },
@@ -1503,6 +1504,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         height: None,
                         on_pointer: None,
                         on_wheel: None,
+                        stroke_paint: None,
+                        fill_paint: None,
+                        stroke_width: None,
+                        glow: None,
+                        guide_color: None,
+                        peak_marker: None,
+                        extra_series: None,
                     }),
                     Node::Plot(PlotNode {
                         common: common("plot-line"),
@@ -1516,6 +1524,13 @@ fn end_to_end_ffi_flow_with_real_font_and_msgpack() {
                         height: None,
                         on_pointer: None,
                         on_wheel: None,
+                        stroke_paint: None,
+                        fill_paint: None,
+                        stroke_width: None,
+                        glow: None,
+                        guide_color: None,
+                        peak_marker: None,
+                        extra_series: None,
                     }),
                     Node::Box(BoxNode {
                         common: common("scroll-box"),

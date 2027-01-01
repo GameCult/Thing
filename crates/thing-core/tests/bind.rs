@@ -680,7 +680,7 @@ fn site_of(kind: &str, bind: Bind) -> Node {
         "text" => bound_text(kind, bind),
         "number" => Node::Slider(SliderNode { common: common(kind), min: fin(0.0), max: fin(1.0), step: non_neg(0.1), value: ValFiniteF64::Bind(bind), commit: command("x"), on_scrub: None }),
         "bool" => Node::Toggle(ToggleNode { common: common(kind), checked: ValBool::Bind(bind), on_change: command("x") }),
-        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
+        "series" => Node::Plot(PlotNode { common: common(kind), series: bind, mark: PlotMark::Line, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None, stroke_paint: None, fill_paint: None, stroke_width: None, glow: None, guide_color: None, peak_marker: None, extra_series: None }),
         _ => unreachable!(),
     }
 }

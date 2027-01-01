@@ -1095,6 +1095,13 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
                 height: None,
                 on_pointer: None,
                 on_wheel: None,
+                stroke_paint: None,
+                fill_paint: None,
+                stroke_width: None,
+                glow: None,
+                guide_color: None,
+                peak_marker: None,
+                extra_series: None,
             }),
             Node::Use(UseNode {
                 common: common("missing-use"),
@@ -1184,13 +1191,21 @@ fn host_hints_handle_borders_media_busy_controls_and_frame_errors() {
         .ops
         .iter()
         .find_map(|c| match c {
-            RenderOp::Polyline { points, .. } => {
-                let points = out.ir.points(*points).unwrap();
-                Some(((points[0].0 + points[1].0) * 0.5, (points[0].1 + points[1].1) * 0.5))
+            RenderOp::Path { ops, stroke: Some(_), .. } => {
+                let path_ops = out.ir.path_ops(*ops).unwrap();
+                let (x0, y0) = match path_ops[0] {
+                    thing_core::render::PathOp::MoveTo { x, y } => (x, y),
+                    _ => return None,
+                };
+                let (x1, y1) = match path_ops[1] {
+                    thing_core::render::PathOp::LineTo { x, y } => (x, y),
+                    _ => return None,
+                };
+                Some(((x0 + x1) * 0.5, (y0 + y1) * 0.5))
             }
             _ => None,
         })
-        .expect("plot polyline");
+        .expect("plot crest path");
     let strokes: Vec<_> = out
         .ir
         .ops

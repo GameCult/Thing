@@ -397,6 +397,35 @@ fn reactive_binds(node: &Node) -> Vec<(Want, &Bind, bool)> {
             if let Some(h) = &p.height {
                 push_dim_bind(h, true, &mut raw);
             }
+            if let Some(sp) = &p.stroke_paint {
+                push_fill_bind(sp, &mut raw);
+            }
+            if let Some(fp) = &p.fill_paint {
+                push_fill_bind(fp, &mut raw);
+            }
+            if let Some(sw) = &p.stroke_width {
+                push_val_f64_bind(sw, false, &mut raw);
+            }
+            if let Some(glow) = &p.glow {
+                push_shadow_bind(glow, &mut raw);
+            }
+            if let Some(gc) = &p.guide_color {
+                push_color_bind(gc, &mut raw);
+            }
+            if let Some(extra) = &p.extra_series {
+                for es in extra {
+                    raw.push((Want::Series, &es.series, false));
+                    if let Some(sp) = &es.stroke_paint {
+                        push_fill_bind(sp, &mut raw);
+                    }
+                    if let Some(fp) = &es.fill_paint {
+                        push_fill_bind(fp, &mut raw);
+                    }
+                    if let Some(sw) = &es.stroke_width {
+                        push_val_f64_bind(sw, false, &mut raw);
+                    }
+                }
+            }
         }
         Node::Path(p) => {
             for op in &p.ops {

@@ -804,6 +804,13 @@ fn plot() -> SurfaceDocument {
             height: None,
             on_pointer: None,
             on_wheel: None,
+            stroke_paint: None,
+            fill_paint: None,
+            stroke_width: None,
+            glow: None,
+            guide_color: None,
+            peak_marker: None,
+            extra_series: None,
         })
     };
     let root = boxed(

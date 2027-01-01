@@ -1638,6 +1638,13 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     height: None,
                     on_pointer: None,
                     on_wheel: None,
+                    stroke_paint: None,
+                    fill_paint: None,
+                    stroke_width: None,
+                    glow: None,
+                    guide_color: None,
+                    peak_marker: None,
+                    extra_series: None,
                 }),
                 Node::Plot(PlotNode {
                     common: common("area_plot"),
@@ -1651,6 +1658,13 @@ fn prescan_guards_degenerate_polyline_empty_glyph_plot_image_embed_and_coalescin
                     height: None,
                     on_pointer: None,
                     on_wheel: None,
+                    stroke_paint: None,
+                    fill_paint: None,
+                    stroke_width: None,
+                    glow: None,
+                    guide_color: None,
+                    peak_marker: None,
+                    extra_series: None,
                 }),
                 Node::Image(ImageNode {
                     common: common("img"),
@@ -2053,8 +2067,9 @@ fn path_gradient_stroke_paint_packs_gradient_stops_cleanly() {
         gradient_kind: GradientKind::Linear(LinearGradient {
             start_x: fin(0.0),
             start_y: fin(0.0),
-            end_x: fin(40.0),
-            end_y: fin(40.0),
+            end_x: fin(1.0),
+            end_y: fin(1.0),
+            units: None,
         }),
         stops: vec![
             GradientStop {

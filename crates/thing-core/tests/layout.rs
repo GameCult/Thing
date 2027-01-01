@@ -1479,6 +1479,13 @@ fn dense_tetris_responsive_viewports() {
         height: None,
         on_pointer: None,
         on_wheel: None,
+        stroke_paint: None,
+        fill_paint: None,
+        stroke_width: None,
+        glow: None,
+        guide_color: None,
+        peak_marker: None,
+        extra_series: None,
     });
     let plot_laid = lay_with(&mut state, bx("root", narrow_grid, vec![bx("card", card_style, vec![plot_node])]), &pixels(220.0, 140.0, 1.0));
     let card_r = rect(&plot_laid, "card");
@@ -1858,6 +1865,13 @@ fn plot_explicit_dimensions_and_fallback_diagnostics() {
             height,
             on_pointer: None,
             on_wheel: None,
+            stroke_paint: None,
+            fill_paint: None,
+            stroke_width: None,
+            glow: None,
+            guide_color: None,
+            peak_marker: None,
+            extra_series: None,
         })
     };
 

@@ -725,6 +725,28 @@ impl<'a> Expander<'a> {
                 let height = p.height.as_ref().map(|d| self.dimension(d, scope)).transpose()?;
                 let on_pointer = p.on_pointer.as_ref().map(|c| self.command(c, scope)).transpose()?;
                 let on_wheel = p.on_wheel.as_ref().map(|c| self.command(c, scope)).transpose()?;
+                let stroke_paint = p.stroke_paint.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?;
+                let fill_paint = p.fill_paint.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?;
+                let stroke_width = p.stroke_width.as_ref().map(|w| self.val_f64(w, scope)).transpose()?;
+                let glow = p.glow.as_ref().map(|s| self.shadow(s, scope)).transpose()?;
+                let guide_color = p.guide_color.as_ref().map(|c| self.color_val(c, scope)).transpose()?;
+                let extra_series = p
+                    .extra_series
+                    .as_ref()
+                    .map(|list| {
+                        list.iter()
+                            .map(|es| {
+                                Ok(PlotSeries {
+                                    series: self.bind(&es.series),
+                                    mark: es.mark,
+                                    stroke_paint: es.stroke_paint.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?,
+                                    fill_paint: es.fill_paint.as_ref().map(|f| self.fill_paint(f, scope)).transpose()?,
+                                    stroke_width: es.stroke_width.as_ref().map(|w| self.val_f64(w, scope)).transpose()?,
+                                })
+                            })
+                            .collect::<Res<Vec<_>>>()
+                    })
+                    .transpose()?;
                 Node::Plot(PlotNode {
                     common,
                     series,
@@ -737,6 +759,13 @@ impl<'a> Expander<'a> {
                     height,
                     on_pointer,
                     on_wheel,
+                    stroke_paint,
+                    fill_paint,
+                    stroke_width,
+                    glow,
+                    guide_color,
+                    peak_marker: p.peak_marker,
+                    extra_series,
                 })
             }
             Node::Embed(e) => {

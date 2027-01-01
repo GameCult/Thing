@@ -2216,8 +2216,9 @@ fn v2_surface_e2e_gpu_frame_compile_and_two_step_node_axis_feature_overrides() {
         gradient_kind: GradientKind::Linear(LinearGradient {
             start_x: fin(0.0),
             start_y: fin(0.0),
-            end_x: fin(160.0),
-            end_y: fin(80.0),
+            end_x: fin(1.0),
+            end_y: fin(1.0),
+            units: None,
         }),
         stops: vec![
             GradientStop {

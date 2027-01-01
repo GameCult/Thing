@@ -161,13 +161,13 @@ impl<'a> Painter<'a, '_> {
             None => default_radii,
         };
         let bg = match merged.background {
-            Some(f) => self.lower_static_fill(id, f),
+            Some(f) => self.lower_static_fill_in(id, f, rect),
             None => default_fill,
         };
         let border = match merged.border {
             Some(sb) => self
                 .lower_static_border(sb)
-                .and_then(|(f, w)| self.lower_static_fill(id, f).map(|lf| (lf, w))),
+                .and_then(|(f, w)| self.lower_static_fill_in(id, f, rect).map(|lf| (lf, w))),
             None => default_border,
         };
         let shadow_idx = if bg.is_some() || border.is_some() {

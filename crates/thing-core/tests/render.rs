@@ -687,7 +687,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
                     submit: command("dismiss"),
                     on_change: None,
                 }),
-                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }),
+                (8 | 9, _) => Node::Plot(PlotNode { common: common(&id), series: series_bind("s"), mark: [PlotMark::Line, PlotMark::Area, PlotMark::Bar][(next() % 3) as usize].clone(), x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None, stroke_paint: None, fill_paint: None, stroke_width: None, glow: None, guide_color: None, peak_marker: None, extra_series: None }),
                 (2, d) if d < 3 => {
                     let anchor = if next() % 2 == 0 { Anchor::Viewport } else { at(&generated[(next() % generated.len() as u64) as usize]) };
                     let children = (0..(next() % 3)).map(|_| grow(depth + 1, next, counter, generated, sizes, overflows, tokens)).collect();
@@ -745,7 +745,7 @@ fn random_documents_render_without_panic_balanced_and_equal() {
         let second = render(&tree, &laid, &input(&frame, &scroll, &theme), &mut *measure(&frame));
         assert_eq!(first, second, "round {round}");
         with_image += first.ir.ops.iter().any(|c| matches!(c, RenderOp::Image { .. })) as u32;
-        with_plot += first.ir.ops.iter().any(|c| matches!(c, RenderOp::Polyline { .. } | RenderOp::Polygon { .. })) as u32;
+        with_plot += first.ir.ops.iter().any(|c| matches!(c, RenderOp::Path { .. })) as u32;
         assert!(balanced(&first.ir), "round {round}");
         assert_eq!(validate(&first.ir), Ok(()), "round {round}: {:?}", first.ir.ops);
         assert_eq!(first.placed.len(), laid.nodes.len());
@@ -850,7 +850,7 @@ fn series_bind(key: &str) -> Bind {
 }
 
 fn plot_node(mark: PlotMark, bounds: [Option<f64>; 4]) -> Node {
-    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0].map(fin), x_max: bounds[1].map(fin), y_min: bounds[2].map(fin), y_max: bounds[3].map(fin), width: None, height: None, on_pointer: None, on_wheel: None })
+    Node::Plot(PlotNode { common: common("p"), series: series_bind("s"), mark, x_min: bounds[0].map(fin), x_max: bounds[1].map(fin), y_min: bounds[2].map(fin), y_max: bounds[3].map(fin), width: None, height: None, on_pointer: None, on_wheel: None, stroke_paint: None, fill_paint: None, stroke_width: None, glow: None, guide_color: None, peak_marker: None, extra_series: None })
 }
 
 /// A plot over `values` in a root that is exactly the plot: its rect is (0, 0, 300, 150).
@@ -866,8 +866,19 @@ fn polylines(rendered: &Rendered) -> Vec<Vec<(f32, f32)>> {
         .ops
         .iter()
         .filter_map(|c| {
-            if let RenderOp::Polyline { points, .. } = c {
-                Some(rendered.ir.points(*points).unwrap().to_vec())
+            if let RenderOp::Path { ops, fill: None, stroke: Some(_), .. } = c {
+                let pts: Vec<(f32, f32)> = rendered
+                    .ir
+                    .path_ops(*ops)
+                    .unwrap()
+                    .iter()
+                    .filter_map(|op| match *op {
+                        thing_core::render::PathOp::MoveTo { x, y }
+                        | thing_core::render::PathOp::LineTo { x, y } => Some((x, y)),
+                        _ => None,
+                    })
+                    .collect();
+                Some(pts)
             } else {
                 None
             }
@@ -1016,7 +1027,29 @@ fn bars_rise_from_the_baseline_and_an_area_closes_to_it() {
     assert_eq!(slots, [rect(0.0, 60.0, 100.0, 60.0), rect(100.0, 120.0, 100.0, 30.0), rect(200.0, 0.0, 100.0, 120.0)]);
     assert!(balanced(&bars.ir));
     let area = plotted(&[1.0, 2.0], PlotMark::Area, [None; 4]);
-    let polygons: Vec<_> = area.ir.ops.iter().filter_map(|c| if let RenderOp::Polygon { points, .. } = c { Some(area.ir.points(*points).unwrap().to_vec()) } else { None }).collect();
+    let polygons: Vec<Vec<(f32, f32)>> = area
+        .ir
+        .ops
+        .iter()
+        .filter_map(|c| {
+            if let RenderOp::Path { ops, fill: Some(_), stroke: None, .. } = c {
+                Some(
+                    area.ir
+                        .path_ops(*ops)
+                        .unwrap()
+                        .iter()
+                        .filter_map(|op| match *op {
+                            thing_core::render::PathOp::MoveTo { x, y }
+                            | thing_core::render::PathOp::LineTo { x, y } => Some((x, y)),
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            }
+        })
+        .collect();
     // The baseline 0 clamps into the domain [1, 2]: the bottom.
     assert_eq!(polygons, [vec![(0.0, 150.0), (300.0, 0.0), (300.0, 150.0), (0.0, 150.0)]]);
 }
@@ -1038,14 +1071,26 @@ fn a_plot_lowers_to_a_bounded_number_of_vertices() {
                 }
             })
             .collect();
-        for (mark, bound) in [(PlotMark::Line, 1), (PlotMark::Area, 2), (PlotMark::Bar, 1)] {
+        for (mark, bound) in [(PlotMark::Line, 1), (PlotMark::Area, 3), (PlotMark::Bar, 1)] {
             let out = plotted(&values, mark, [None; 4]);
             let vertices: usize = out
                 .ir
                 .ops
                 .iter()
                 .map(|c| match c {
-                    RenderOp::Polyline { points, .. } | RenderOp::Polygon { points, .. } => out.ir.points(*points).unwrap().len(),
+                    RenderOp::Path { ops, .. } => out
+                        .ir
+                        .path_ops(*ops)
+                        .unwrap()
+                        .iter()
+                        .filter(|op| {
+                            matches!(
+                                op,
+                                thing_core::render::PathOp::MoveTo { .. }
+                                    | thing_core::render::PathOp::LineTo { .. }
+                            )
+                        })
+                        .count(),
                     RenderOp::FillRect { .. } => 1,
                     _ => 0,
                 })
@@ -1181,6 +1226,15 @@ fn a_placeholder_shows_only_while_the_input_is_empty_and_a_select_shows_its_labe
 
 fn finite(rendered: &Rendered) -> bool {
     rendered.ir.ops.iter().all(|c| match c {
+        RenderOp::Path { origin, ops, .. } => {
+            origin.0.is_finite()
+                && origin.1.is_finite()
+                && rendered.ir.path_ops(*ops).unwrap().iter().all(|op| match *op {
+                    thing_core::render::PathOp::MoveTo { x, y }
+                    | thing_core::render::PathOp::LineTo { x, y } => x.is_finite() && y.is_finite(),
+                    _ => true,
+                })
+        }
         RenderOp::Polyline { points, .. } | RenderOp::Polygon { points, .. } => {
             rendered.ir.points(*points).unwrap().iter().all(|p| p.0.is_finite() && p.1.is_finite())
         }
@@ -1227,7 +1281,14 @@ fn a_polyline_is_two_px_wide() {
         let mut state = MemState::new();
         state.put_state(PROVIDER, "s", &Series { values: vec![1.0, 2.0] });
         let out = with_state(&mut state, flat("root", plain(), vec![plot_node(PlotMark::Line, [None; 4])]), frame);
-        out.ir.ops.iter().find_map(|c| if let RenderOp::Polyline { width, .. } = c { Some(*width) } else { None }).expect("a polyline")
+        out.ir
+            .ops
+            .iter()
+            .find_map(|c| match c {
+                RenderOp::Path { stroke: Some(s), .. } => Some(s.width),
+                _ => None,
+            })
+            .expect("a crest path")
     };
     assert_eq!(width(&pixels(1.0)), 2.0);
 }
@@ -2222,8 +2283,9 @@ fn gradient_lowering_and_invalid_gradient_rejection() {
         gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
             start_x: fin(0.0),
             start_y: fin(0.0),
-            end_x: fin(40.0),
-            end_y: fin(40.0),
+            end_x: fin(1.0),
+            end_y: fin(1.0),
+            units: None,
         }),
         stops: vec![
             thing_contract::GradientStop { offset: fin(0.0), color: ColorVal::Rgba(rgba_u8(255, 0, 0, 255)) },
@@ -2232,9 +2294,10 @@ fn gradient_lowering_and_invalid_gradient_rejection() {
     });
     let rad_bad_radius = thing_contract::FillPaint::Gradient(thing_contract::Gradient {
         gradient_kind: thing_contract::GradientKind::Radial(thing_contract::RadialGradient {
-            cx: fin(10.0),
-            cy: fin(10.0),
+            cx: fin(0.5),
+            cy: fin(0.5),
             radius: non_neg(0.0),
+            units: None,
         }),
         stops: vec![thing_contract::GradientStop {
             offset: fin(0.0),
@@ -2245,8 +2308,9 @@ fn gradient_lowering_and_invalid_gradient_rejection() {
         gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
             start_x: fin(0.0),
             start_y: fin(0.0),
-            end_x: fin(10.0),
-            end_y: fin(10.0),
+            end_x: fin(1.0),
+            end_y: fin(1.0),
+            units: None,
         }),
         stops: vec![
             thing_contract::GradientStop { offset: fin(0.8), color: ColorVal::Rgba(rgba_u8(1, 2, 3, 255)) },
@@ -2377,8 +2441,9 @@ fn path_node_all_ops_lowering_and_whole_op_drop_invariants() {
             gradient_kind: thing_contract::GradientKind::Linear(thing_contract::LinearGradient {
                 start_x: fin(0.0),
                 start_y: fin(0.0),
-                end_x: fin(10.0),
-                end_y: fin(10.0),
+                end_x: fin(1.0),
+                end_y: fin(1.0),
+                units: None,
             }),
             stops: vec![thing_contract::GradientStop {
                 offset: fin(0.0),

@@ -12,7 +12,7 @@ mod scope;
 mod walk;
 
 pub use scope::Located;
-pub(crate) use walk::{common, tooltip_node};
+pub(crate) use walk::{Want, common, tooltip_node};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -21,7 +21,7 @@ use thing_contract::{AssetEntry, Bind, ColorVal, Opacity, Rgba, SelectOption, Tr
 use crate::diagnostic::{Code, Diagnostic};
 use crate::port::{Address, Change, Interest, Ledger, StatePort};
 use crate::resolve::{Limits, ResolvedTree};
-use walk::{Unit, Walker, Want};
+use walk::{Unit, Walker};
 
 /// Every source site a node can carry. Closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

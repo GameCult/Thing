@@ -380,8 +380,8 @@ mod tests {
         assert!(frame.diagnostics.is_empty(), "diagnostics: {:?}", frame.diagnostics);
         assert!(frame.ir.ops.len() > 20);
         assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Image { .. })));
-        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Polygon { .. })));
-        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Polyline { .. })));
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Path { fill: Some(_), stroke: None, .. })));
+        assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Path { fill: None, stroke: Some(_), .. })));
         assert!(frame.ir.ops.iter().any(|op| matches!(op, RenderOp::Embed { .. })));
     }
 

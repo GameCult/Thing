@@ -695,8 +695,9 @@ fn m6_sign_and_bound_violations_emit_style_value_invalid() {
                 gradient_kind: GradientKind::Linear(LinearGradient {
                     start_x: fin(0.0),
                     start_y: fin(0.0),
-                    end_x: fin(10.0),
-                    end_y: fin(10.0),
+                    end_x: fin(1.0),
+                    end_y: fin(1.0),
+                    units: None,
                 }),
                 stops: vec![GradientStop {
                     offset: fin(1.2),
