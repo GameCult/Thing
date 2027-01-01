@@ -12,6 +12,7 @@ import {
   DRAG_EVENT_SCHEMA,
   EMPTY_PAYLOAD_SCHEMA,
   MAX_WS_FRAME_BYTES,
+  WIDGET_MANIFEST_SCHEMA_NAME,
   CommandResult,
   commandInvocationDocument,
   commandResultDocument,
@@ -347,14 +348,19 @@ test("serveWidget loopback WebSocket serves once, byte-diffs emit, and routes 0x
       ws.addEventListener("error", (e) => reject(e), { once: true });
     });
 
-    // Initial burst: 2x SchemaCatalog + 1x AdmitContract + 2x AdmitState = 5 frames
+    // Initial burst: 2x SchemaCatalog + 1x AdmitContract + 2x AdmitState + 1x MountSurface = 6 frames
     const initial: WsFrame[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       initial.push(await nextFrame());
     }
     assert.equal(initial.filter((f) => f.kind === "SchemaCatalog").length, 2);
     assert.equal(initial.filter((f) => f.kind === "AdmitContract").length, 1);
     assert.equal(initial.filter((f) => f.kind === "AdmitState").length, 2);
+    assert.deepEqual(initial[5], {
+      kind: "MountSurface",
+      providerId: "ygg.dash",
+      surfaceKey: "thing:surface:ygg.dash.host",
+    });
 
     // Update -> emits ONLY 0x03 AdmitState (0x02 == 0)
     const changed = server.emit(host, {
@@ -675,7 +681,7 @@ test("serveWidget resilience: loopback guard, exact path, malformed frames, RFC 
       goodWs.addEventListener("open", () => resolve(), { once: true });
       goodWs.addEventListener("error", (e) => reject(e), { once: true });
     });
-    for (let i = 0; i < 3; i++) await nextGood(); // 1x SchemaCatalog + 1x AdmitContract + 1x AdmitState
+    for (let i = 0; i < 4; i++) await nextGood(); // 1x SchemaCatalog + 1x AdmitContract + 1x AdmitState + 1x MountSurface
 
     // Malformed [0xff] ThingWsFrame
     const badWs = new WebSocket(server.url);
@@ -1564,6 +1570,8 @@ test("H3d explicit FieldType catalog emission in serveWidget (no sample-sniffing
       assert.equal(sparseState.schemaName, "demo.sparse.v1");
       assert.deepEqual(sparseState.payload, encodeStateValues([42, null, "two"]));
     }
+    const mountFrame = await nextFrame();
+    assert.equal(mountFrame.kind, "MountSurface");
 
     assert.throws(
       () => server.emit(sparseRef, { First: 1, Typo: "bad" } as never),
@@ -1862,7 +1870,7 @@ test("serveWidget H5b: RFC 6455 upgrade headers, runtime FieldType validation, a
         ws.addEventListener("open", () => resolve(), { once: true });
         ws.addEventListener("error", reject, { once: true });
       });
-      for (let i = 0; i < 3; i++) await nextBp();
+      for (let i = 0; i < 4; i++) await nextBp();
 
       // Single 5 MiB frame (> 4 MiB, < 16 MiB) on idle reader succeeds cleanly
       bpServer.emit(strictRef, { ...validInitial, Blob: new Uint8Array(5 * 1024 * 1024) });
@@ -1986,13 +1994,15 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
       ws.addEventListener("open", () => res(), { once: true });
       ws.addEventListener("error", rej, { once: true });
     });
-    // Only 3 initial frames: blobRef SchemaCatalog, baseSurface AdmitContract, blobRef AdmitState (no newBlobRef leaked!)
+    // Only 4 initial frames: blobRef SchemaCatalog, baseSurface AdmitContract, blobRef AdmitState, MountSurface (no newBlobRef leaked!)
     const f1 = await next();
     const f2 = await next();
     const f3 = await next();
+    const f4 = await next();
     assert.equal(f1.kind, "SchemaCatalog");
     assert.equal(f2.kind, "AdmitContract");
     assert.equal(f3.kind, "AdmitState");
+    assert.equal(f4.kind, "MountSurface");
 
     // Subsequent valid emit on newBlobRef emits SchemaCatalog + AdmitState
     assert.equal(atomicServer.emit(newBlobRef, { Data: Uint8Array.of(9, 8) }), true);
@@ -2155,6 +2165,7 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
       ws.addEventListener("error", rej, { once: true });
     });
     await next(); // initial AdmitContract
+    await next(); // initial MountSurface
 
     for (let wave = 0; wave < 2; wave++) {
       for (let i = 0; i < 16; i++) {
@@ -2180,5 +2191,182 @@ test("serveWidget H6a: atomic emit cache, startup pre-encode, 1011 provider erro
   } finally {
     gateResolve();
     await concServer.close();
+  }
+});
+
+test("serveWidget H7a: ?mode=widgets omits MountSurface, rejects WidgetManifest state, and handles 0x08 close during in-flight command", async () => {
+  const manifestRef = ui.state<{ Title: string }>(WIDGET_MANIFEST_SCHEMA_NAME, "thing:widgets", {
+    provider: "demo.h7a",
+    fields: { Title: "string" },
+  });
+  const surface = ui.surface({
+    providerId: "demo.h7a",
+    label: "main",
+    version: 1,
+    title: "H7a",
+    commands: ["slow"],
+    root: ui.col([ui.text("ok")]),
+  });
+  const manifest = ui.manifest({
+    providerId: "demo.h7a",
+    displayName: "H7a",
+    cards: [{ surface, span: [1, 1] }],
+  });
+
+  // 1. Reject WIDGET_MANIFEST_SCHEMA in options.states
+  await assert.rejects(
+    () =>
+      serveWidget({
+        providerId: "demo.h7a",
+        bind: { host: "127.0.0.1", port: 0 },
+        surface,
+        states: [{ ref: manifestRef, initial: { Title: "bad" } }],
+      }),
+    new RegExp(WIDGET_MANIFEST_SCHEMA_NAME),
+  );
+
+  // 2. ?mode=widgets vs standard mode + 0x08 Close during in-flight command race
+  const server = await serveWidget({
+    providerId: "demo.h7a",
+    bind: { host: "127.0.0.1", port: 0 },
+    path: "/ws",
+    surface,
+    manifest,
+  });
+
+  try {
+    assert.throws(
+      () => server.emit(manifestRef, { Title: "bad" }),
+      new RegExp(WIDGET_MANIFEST_SCHEMA_NAME),
+    );
+
+    // /ws?mode=widgets omits 0x05 MountSurface (only 3 frames: SchemaCatalog, AdmitContract, AdmitState)
+    const widWs = new WebSocket(`${server.url}?mode=widgets`);
+    const nextWid = createFrameQueue(widWs);
+    await new Promise<void>((res, rej) => {
+      widWs.addEventListener("open", () => res(), { once: true });
+      widWs.addEventListener("error", rej, { once: true });
+    });
+    const widFrames: WsFrame[] = [await nextWid(), await nextWid(), await nextWid()];
+    assert.equal(widFrames.some((f) => f.kind === "MountSurface"), false);
+    await assert.rejects(
+      () =>
+        Promise.race([
+          nextWid(),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("no-mount")), 80)),
+        ]),
+      /no-mount/,
+    );
+    widWs.close();
+
+    // Standard /ws client sends 0x10, then sends 0x08 Close before onCommand resolves.
+    // Server must NOT throw into failSocket(1011); close code must be clean (1005 empty 0x08 echo).
+    const invBytes = documentPayloadBytes(
+      encodeDocumentPayload(commandInvocationDocument, {
+        invocationId: "inv-close-race",
+        surfaceKey: "thing:surface:demo.h7a.main",
+        surfaceVersion: 1,
+        command: "slow",
+        payload: { schema: EMPTY_PAYLOAD_SCHEMA, bytes: Uint8Array.of(0x90) },
+        captured: [],
+        client: "c",
+        issuedAt: "2026-12-31T19:30:00Z",
+        delegation: null,
+        source: "btn",
+        items: [],
+        arg: null,
+      }),
+    );
+    const invRaw = buildMaskedClientWsFrame(
+      0x82,
+      encodeWsFrame({ kind: "CommandInvocation", providerId: "demo.h7a", payload: invBytes }),
+    );
+    const closeRaw = buildMaskedClientWsFrame(0x88, new Uint8Array(0));
+
+    // Sequenced raw socket: upgrade -> send 0x10 -> await onCommand entered -> send 0x08 -> resolve onCommand -> verify close code !== 1011!
+    let seqEnteredResolve!: () => void;
+    const seqEntered = new Promise<void>((res) => {
+      seqEnteredResolve = res;
+    });
+    let seqGateResolve!: () => void;
+    const seqGate = new Promise<void>((res) => {
+      seqGateResolve = res;
+    });
+    const seqServer = await serveWidget({
+      providerId: "demo.h7a",
+      bind: { host: "127.0.0.1", port: 0 },
+      path: "/ws",
+      surface,
+      onCommand: async (inv) => {
+        seqEnteredResolve();
+        await seqGate;
+        return CommandResult.completed(inv, 1, 1, false, null);
+      },
+    });
+    try {
+      const closeCode = await new Promise<number>((resolve, reject) => {
+        const s = net.connect(seqServer.port, "127.0.0.1");
+        let upgraded = false;
+        let rx = Buffer.alloc(0);
+        const timer = setTimeout(() => {
+          s.destroy();
+          reject(new Error("Timed out waiting for close race"));
+        }, 4000);
+        s.on("connect", () => {
+          const key = crypto.randomBytes(16).toString("base64");
+          s.write(
+            `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${seqServer.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+          );
+        });
+        s.on("data", (chunk: Buffer) => {
+          rx = Buffer.concat([rx, chunk]);
+          if (!upgraded) {
+            const hdrEnd = rx.indexOf("\r\n\r\n");
+            if (hdrEnd < 0) return;
+            upgraded = true;
+            rx = rx.subarray(hdrEnd + 4);
+            s.write(invRaw);
+            void seqEntered.then(() => {
+              s.write(closeRaw);
+              setTimeout(() => seqGateResolve(), 20);
+            });
+          }
+          while (rx.length >= 2) {
+            const op = rx[0] & 0x0f;
+            let len = rx[1] & 0x7f;
+            let off = 2;
+            if (len === 126) {
+              if (rx.length < 4) return;
+              len = rx.readUInt16BE(2);
+              off = 4;
+            } else if (len === 127) {
+              if (rx.length < 10) return;
+              len = Number(rx.readBigUInt64BE(2));
+              off = 10;
+            }
+            if (rx.length < off + len) return;
+            const payload = rx.subarray(off, off + len);
+            rx = rx.subarray(off + len);
+            if (op === 0x08) {
+              clearTimeout(timer);
+              s.destroy();
+              resolve(payload.length >= 2 ? payload.readUInt16BE(0) : 1005);
+              return;
+            }
+          }
+        });
+        s.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      assert.notEqual(closeCode, 1011, "0x08 Close during in-flight command must not trigger 1011");
+      assert.equal(closeCode, 1005);
+    } finally {
+      seqGateResolve();
+      await seqServer.close();
+    }
+  } finally {
+    await server.close();
   }
 });
