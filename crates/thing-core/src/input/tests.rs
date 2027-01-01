@@ -6,7 +6,7 @@
 //! library build of this crate, not this test build), so `Port`, `Counter` and `Boxes` below are the three
 //! small doubles they need. The contract documents they press are `tests/support`, shared with the host tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thing_contract::*;
 use thing_testkit::build::*;
@@ -157,7 +157,7 @@ impl Rig {
         let tree = binder.tree(&document.record_key()).expect("bound").clone();
         let mut rig = Self {
             laid: LaidTree { nodes: vec![], diagnostics: vec![] },
-            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![] },
+            rendered: Rendered { ir: crate::render::RenderIr::default(), placed: vec![], diagnostics: vec![], hidden_by_host: Default::default() },
             tree,
             scale,
             surface: document.record_key(),
@@ -181,7 +181,7 @@ impl Rig {
     /// The frame the user sees: layout, then render over the scroll offsets, drafts and node states.
     fn draw(&mut self) {
         self.laid = layout(&self.tree, &self.frame(), &mut Boxes).expect("lays out");
-        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts, &mut self.commands);
+        self.input.reconcile(&self.tree, &self.laid, &mut self.scroll, &mut self.drafts, &mut self.commands, &HashSet::new());
         let states = self.commands.view(&self.surface);
         let theme = Theme::std();
         let input = RenderInput {
@@ -1216,7 +1216,7 @@ fn session_overlay_skips_focus_order_hits_rows_without_blurring_and_light_dismis
         let laid_scroll = layout(&with_scroll, &rig.frame(), &mut Boxes).unwrap();
         assert!(laid_scroll.nodes.iter().find(|n| n.id.as_str() == "pick/session/scroll").unwrap().max_scroll.unwrap().1 > 0.0, "{mode:?}");
         let mut scroll_focus = super::focus::Focus::default();
-        scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default());
+        scroll_focus.reconcile(&with_scroll, &laid_scroll, &mut ScrollOffsets::default(), &HashSet::new());
         assert!(!scroll_focus.order().iter().any(|id| id.as_str().contains("/session/")), "{mode:?}");
 
         // Clicking row 1 ("Beta") resolves to Choice("b"), keeps focus on owner, and closes session.
@@ -1526,5 +1526,5 @@ fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defens
     let root_node = fixed("root", 100.0, 100.0);
     idx.insert(&laid.nodes[0].id, &root_node);
     idx.insert(&laid.nodes[1].id, &modal_ign);
-    assert_eq!(super::hit::modal_floor(&laid, &idx), 0, "modal Overlay with HitMode::Ignore must not establish modal_floor");
+    assert_eq!(super::hit::modal_floor(&laid, &idx, &HashSet::new()), 0, "modal Overlay with HitMode::Ignore must not establish modal_floor");
 }

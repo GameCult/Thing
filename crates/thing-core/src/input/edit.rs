@@ -714,6 +714,7 @@ pub(crate) fn reconcile_views(
         }
         if is_focused
             && focus.is_some_and(|f| f.window)
+            && !rendered.hidden_by_host.contains(&placed.id)
             && let Some(cbox) = cbox
             && let Some(visible) = placed.visible
         {

@@ -18,3 +18,6 @@ thing-state = { path = "../thing-state" }
 
 [dev-dependencies]
 thing-testkit = { path = "../thing-testkit" }
+
+[build-dependencies]
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in", "glsl-out", "hlsl-out", "msl-out"] }

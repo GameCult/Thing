@@ -1,7 +1,6 @@
 //! Thin C99 FFI host over `thing-core`, `thing-state`, `thing-contract`, and `thing-hbgpu`.
 //! Every `ThingHost` is isolated and `Send` with zero process-global mutable state.
 
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -17,16 +16,16 @@ use thing_core::port::{Address, IdSource};
 use thing_core::render::{Affine2D, CornerRadii, DropShadow, RenderIr};
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
-use thing_core::{Config, Core, FrameInput, Ports};
+use thing_core::{Config, Core, FrameInput, NodeTransformOverride, Ports};
 use thing_hbgpu::{
     AtlasConfig, AtlasError, AtlasLayout, AtlasTexelFormat, CompileError, FaceId,
     FontAxis, FontError, FontFallbackChain, FontFeature, FontTag, GpuBatchKind, GpuFrame,
     GpuFrameCompiler, HbGpuAtlas, HbGpuEncoder, HbGpuMeasure, QuantizedAxes, ShaderKind,
-    ShaderLang, ShaderStage, harfbuzz_version, shader_source,
+    ShaderLang, ShaderStage, harfbuzz_version, packed as hbgpu_packed, shader_source,
 };
-use thing_state::RecordStore;
+use thing_state::{RecordStore, StateAdmitError, is_contract};
 
-pub const THING_FFI_ABI_VERSION: u32 = 5;
+pub const THING_FFI_ABI_VERSION: u32 = 6;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -49,6 +48,27 @@ pub const THING_SHADER_KIND_PAINT: u32 = 2;
 pub const THING_SHADER_LANG_GLSL: u32 = 0;
 pub const THING_SHADER_LANG_HLSL: u32 = 1;
 pub const THING_SHADER_LANG_MSL: u32 = 2;
+pub const THING_SHADER_LANG_WGSL: u32 = 3;
+
+pub const THING_UI_SHADER_ALL: u32 = 0;
+pub const THING_UI_SHADER_VS_RECT: u32 = 1;
+pub const THING_UI_SHADER_FS_RECT: u32 = 2;
+pub const THING_UI_SHADER_VS_HBGPU: u32 = 3;
+pub const THING_UI_SHADER_FS_HBGPU_DRAW: u32 = 4;
+pub const THING_UI_SHADER_FS_HBGPU_PAINT: u32 = 5;
+pub const THING_UI_SHADER_VS_IMAGE: u32 = 6;
+pub const THING_UI_SHADER_FS_IMAGE: u32 = 7;
+
+const UI_SHADER_WGSL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_shader.wgsl"));
+const UI_SHADER_HLSL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_shader.hlsl"));
+const UI_SHADER_MSL: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_shader.msl"));
+const UI_GLSL_VS_RECT: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_vs_rect.glsl"));
+const UI_GLSL_FS_RECT: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_fs_rect.glsl"));
+const UI_GLSL_VS_HBGPU: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_vs_hbgpu.glsl"));
+const UI_GLSL_FS_HBGPU_DRAW: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_fs_hbgpu_draw.glsl"));
+const UI_GLSL_FS_HBGPU_PAINT: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_fs_hbgpu_paint.glsl"));
+const UI_GLSL_VS_IMAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_vs_image.glsl"));
+const UI_GLSL_FS_IMAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/ui_fs_image.glsl"));
 
 pub const THING_ATLAS_LAYOUT_LINEAR: u32 = 0;
 pub const THING_ATLAS_LAYOUT_TEX2D: u32 = 1;
@@ -65,6 +85,11 @@ pub const THING_BATCH_EMBED: u32 = 5;
 
 pub const THING_GPU_INSTANCE_FLAG_SHADOW: u32 = 1 << 0;
 pub const THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT: u32 = 1 << 1;
+pub const THING_GPU_INSTANCE_FLAG_FAUX_BOLD: u32 = 1 << 2;
+
+pub const THING_TRANSFORM_HAS_TRANSLATE: u32 = 1 << 0;
+pub const THING_TRANSFORM_HAS_Z_ORDER: u32 = 1 << 1;
+pub const THING_TRANSFORM_HAS_VISIBLE: u32 = 1 << 2;
 
 pub const THING_COMPILE_ERR_NONE: u32 = 0;
 pub const THING_COMPILE_ERR_INVALID_IR: u32 = 1;
@@ -393,8 +418,63 @@ impl Default for ThingThemeStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThingStateMember {
     pub name_ptr: *const u8,
+    pub type_name_ptr: *const u8,
+    pub target_schema_ptr: *const u8,
+    pub index_alias_ptr: *const u8,
     pub name_len: u32,
+    pub type_name_len: u32,
+    pub target_schema_len: u32,
+    pub index_alias_len: u32,
     pub slot: u32,
+    pub is_reference: u32,
+    pub is_many: u32,
+    pub is_name: u32,
+}
+
+impl Default for ThingStateMember {
+    fn default() -> Self {
+        Self {
+            name_ptr: ptr::null(),
+            type_name_ptr: ptr::null(),
+            target_schema_ptr: ptr::null(),
+            index_alias_ptr: ptr::null(),
+            name_len: 0,
+            type_name_len: 0,
+            target_schema_len: 0,
+            index_alias_len: 0,
+            slot: 0,
+            is_reference: 0,
+            is_many: 0,
+            is_name: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingNodeTransform {
+    pub node_id_ptr: *const u8,
+    pub z_order: f64,
+    pub node_id_len: u32,
+    pub flags: u32,
+    pub tx: f32,
+    pub ty: f32,
+    pub visible: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThingStrSlice {
+    pub ptr: *const u8,
+    pub len: u32,
+    pub _pad: u32,
+}
+
+impl Default for ThingStrSlice {
+    fn default() -> Self {
+        Self { ptr: ptr::null(), len: 0, _pad: 0 }
+    }
 }
 
 #[repr(C)]
@@ -463,9 +543,21 @@ pub struct ThingAffine2D {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ThingGradientStop {
+pub struct ThingGpuGlobals {
+    pub logical_viewport: [f32; 2],
+    pub phys_viewport: [f32; 2],
+    pub dpr: f32,
+    pub is_srgb: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThingGpuStop {
+    pub color: [f32; 4],
     pub offset: f32,
-    pub color: ThingRgba,
+    pub _pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -488,8 +580,8 @@ pub struct ThingGpuClipRect {
     pub rect: ThingRect,
     pub radii: ThingRadii,
     pub inv_transform: ThingAffine2D,
-    pub has_parent: u32,
-    pub parent: u32,
+    pub parent: i32,
+    pub _pad: u32,
 }
 
 #[repr(C)]
@@ -505,24 +597,35 @@ pub struct ThingGpuBatch {
     pub clip_id: u32,
 }
 
-/// 116 bytes, align 4. Valid for C/C# Sequential layout and HLSL `StructuredBuffer<ThingGpuInstance>`;
-/// NOT raw HLSL `cbuffer` 16-byte packed.
+/// 128 bytes, align 4 — byte-identical to `GpuInstanceData` in `hbgpu.wgsl`.
+/// HLSL binds `ByteAddressBuffer` (Unity `GraphicsBuffer.Target.Raw`), NOT `StructuredBuffer` and
+/// NOT `cbuffer`; GLSL/MSL/WGSL bind storage buffer (`readonly buffer` / `device const` / `var<storage, read>`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ThingGpuInstance {
     pub bounds: [f32; 4],
     pub radii: [f32; 4],
     pub transform: ThingAffine2D,
-    pub color: [f32; 4],
-    pub gradient: [f32; 4],
     pub opacity: f32,
     pub stroke_width: f32,
+    pub color: [f32; 4],
+    pub gradient: [f32; 4],
     pub shadow_blur_px: f32,
     pub atlas_offset: u32,
     pub flags: u32,
     pub data_offset: u32,
     pub data_len: u32,
+    pub clip_id: i32,
+    pub _pad0: u32,
+    pub _pad1: u32,
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<ThingGpuGlobals>() == std::mem::size_of::<hbgpu_packed::GpuGlobals>());
+    assert!(std::mem::size_of::<ThingGpuClipRect>() == std::mem::size_of::<hbgpu_packed::GpuClipEntry>());
+    assert!(std::mem::size_of::<ThingGpuInstance>() == std::mem::size_of::<hbgpu_packed::GpuInstanceData>());
+    assert!(std::mem::size_of::<ThingGpuStop>() == std::mem::size_of::<hbgpu_packed::GpuStopData>());
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -567,7 +670,7 @@ pub struct ThingGpuFrameView {
     pub batches_ptr: *const ThingGpuBatch,
     pub instances_ptr: *const ThingGpuInstance,
     pub clips_ptr: *const ThingGpuClipRect,
-    pub stops_ptr: *const ThingGradientStop,
+    pub stops_ptr: *const ThingGpuStop,
     pub strings_ptr: *const u8,
     pub images_ptr: *const ThingGpuImage,
     pub embeds_ptr: *const ThingGpuEmbed,
@@ -792,7 +895,6 @@ pub struct ThingHost {
     core: Core,
     store: RecordStore,
     ids: SeqIds,
-    schemas: HashMap<String, Vec<SchemaCatalogMember>>,
     pending: Vec<InputEvent>,
     bytes: Vec<u8>,
     outbound: Vec<ThingSpan>,
@@ -806,7 +908,7 @@ pub struct ThingHost {
     gpu_batches: Vec<ThingGpuBatch>,
     gpu_instances: Vec<ThingGpuInstance>,
     gpu_clips: Vec<ThingGpuClipRect>,
-    gpu_stops: Vec<ThingGradientStop>,
+    gpu_stops: Vec<ThingGpuStop>,
     gpu_strings: Vec<u8>,
     gpu_images: Vec<ThingGpuImage>,
     gpu_embeds: Vec<ThingGpuEmbed>,
@@ -939,8 +1041,18 @@ fn push_str(arena: &mut Vec<u8>, s: &str) -> Result<ThingSpan, FfiError> {
     push_bytes(arena, s.as_bytes())
 }
 
+#[cfg(test)]
 fn rgba_to_ffi(c: Rgba) -> ThingRgba {
     ThingRgba { r: c.r.get(), g: c.g.get(), b: c.b.get(), a: c.a.get() }
+}
+
+fn rgba_to_f32(c: Rgba) -> [f32; 4] {
+    [
+        f32::from(c.r.get()) / 255.0,
+        f32::from(c.g.get()) / 255.0,
+        f32::from(c.b.get()) / 255.0,
+        f32::from(c.a.get()) / 255.0,
+    ]
 }
 
 fn rgba_from_ffi(c: ThingRgba) -> Rgba {
@@ -1312,7 +1424,6 @@ impl ThingHost {
             core,
             store: RecordStore::new(),
             ids: SeqIds::default(),
-            schemas: HashMap::new(),
             pending: Vec::new(),
             bytes: Vec::new(),
             outbound: Vec::new(),
@@ -1484,7 +1595,7 @@ impl ThingHost {
         self.gpu_images.clear();
         self.gpu_embeds.clear();
 
-        self.gpu_batches.extend(frame.batches.into_iter().map(|b| ThingGpuBatch {
+        self.gpu_batches.extend(frame.batches.iter().map(|b| ThingGpuBatch {
             atlas_epoch: b.atlas_epoch,
             scissor: b.scissor.map(rect_to_ffi).unwrap_or_default(),
             kind: batch_kind_to_ffi(b.kind),
@@ -1498,26 +1609,38 @@ impl ThingHost {
             bounds: inst.bounds,
             radii: inst.radii,
             transform: affine_to_ffi(inst.transform),
-            color: inst.color,
-            gradient: inst.gradient,
             opacity: inst.opacity,
             stroke_width: inst.stroke_width,
+            color: inst.color,
+            gradient: inst.gradient,
             shadow_blur_px: inst.shadow_blur_px,
             atlas_offset: inst.atlas_offset,
             flags: inst.flags,
             data_offset: inst.data_offset,
             data_len: inst.data_len,
+            clip_id: -1,
+            _pad0: 0,
+            _pad1: 0,
         }));
+        for b in &frame.batches {
+            let clip_id = b.clip_id.map_or(-1, |id| id as i32);
+            let start = (b.start as usize).min(self.gpu_instances.len());
+            let end = start.saturating_add(b.count as usize).min(self.gpu_instances.len());
+            for inst in &mut self.gpu_instances[start..end] {
+                inst.clip_id = clip_id;
+            }
+        }
         self.gpu_clips.extend(frame.clips.into_iter().map(|c| ThingGpuClipRect {
             rect: rect_to_ffi(c.rect),
             radii: radii_to_ffi(c.radii),
             inv_transform: affine_to_ffi(c.inv_transform),
-            has_parent: u32::from(c.parent.is_some()),
-            parent: c.parent.unwrap_or(0),
+            parent: c.parent.map_or(-1, |id| id as i32),
+            _pad: 0,
         }));
-        self.gpu_stops.extend(frame.stops.into_iter().map(|s| ThingGradientStop {
+        self.gpu_stops.extend(frame.stops.into_iter().map(|s| ThingGpuStop {
+            color: rgba_to_f32(s.color),
             offset: s.offset,
-            color: rgba_to_ffi(s.color),
+            _pad: [0; 3],
         }));
         self.gpu_strings.extend_from_slice(frame.strings.as_bytes());
         self.gpu_images.extend(frame.images.into_iter().map(|img| ThingGpuImage {
@@ -1680,6 +1803,65 @@ pub unsafe extern "C" fn thing_ffi_shader_source(
         let (s, k, l) = decode_shader_args(stage, kind, lang)?;
         let src = shader_source(s, k, l)
             .ok_or_else(|| FfiError::InvalidArg("unsupported shader combination".into()))?;
+        let (p, len) = str_ptr_len(src)?;
+        // SAFETY: Non-null pointers checked above.
+        unsafe {
+            *out_ptr = p;
+            *out_len = len;
+        }
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
+}
+
+/// Returns the composite Thing 3 UI shader source (`hbgpu.wgsl` or naga-generated HLSL/MSL/GLSL).
+///
+/// # Safety
+/// `out_ptr` and `out_len` must be valid non-null writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_ffi_ui_shader_source(
+    entry_point: u32,
+    lang: u32,
+    out_ptr: *mut *const u8,
+    out_len: *mut u32,
+) -> i32 {
+    if !out_ptr.is_null() {
+        // SAFETY: Non-null `out_ptr` checked above.
+        unsafe { *out_ptr = ptr::null() };
+    }
+    if !out_len.is_null() {
+        // SAFETY: Non-null `out_len` checked above.
+        unsafe { *out_len = 0 };
+    }
+    if out_ptr.is_null() || out_len.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        let src: &'static str = match (lang, entry_point) {
+            (THING_SHADER_LANG_WGSL, THING_UI_SHADER_ALL..=THING_UI_SHADER_FS_IMAGE) => UI_SHADER_WGSL,
+            (THING_SHADER_LANG_HLSL, THING_UI_SHADER_ALL..=THING_UI_SHADER_FS_IMAGE) => UI_SHADER_HLSL,
+            (THING_SHADER_LANG_MSL, THING_UI_SHADER_ALL..=THING_UI_SHADER_FS_IMAGE) => UI_SHADER_MSL,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_VS_RECT) => UI_GLSL_VS_RECT,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_FS_RECT) => UI_GLSL_FS_RECT,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_VS_HBGPU) => UI_GLSL_VS_HBGPU,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_FS_HBGPU_DRAW) => UI_GLSL_FS_HBGPU_DRAW,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_FS_HBGPU_PAINT) => UI_GLSL_FS_HBGPU_PAINT,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_VS_IMAGE) => UI_GLSL_VS_IMAGE,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_FS_IMAGE) => UI_GLSL_FS_IMAGE,
+            (THING_SHADER_LANG_GLSL, THING_UI_SHADER_ALL) => {
+                return Err(FfiError::InvalidArg(
+                    "GLSL requires a specific entry_point (THING_UI_SHADER_VS_RECT..FS_IMAGE)".into(),
+                ));
+            }
+            _ => {
+                return Err(FfiError::InvalidArg(
+                    "invalid UI shader entry_point or lang".into(),
+                ));
+            }
+        };
         let (p, len) = str_ptr_len(src)?;
         // SAFETY: Non-null pointers checked above.
         unsafe {
@@ -2016,28 +2198,59 @@ pub unsafe extern "C" fn thing_host_register_schema(
 ) -> i32 {
     ffi_call(host, |host| {
         let schema = unsafe { utf8_from_raw(schema_ptr, schema_len, "schema_ptr is null")? };
-        if schema.is_empty() {
-            return Err(FfiError::InvalidArg("schema id cannot be empty".into()));
-        }
         let members = unsafe { slice_from_raw(members_ptr, members_len, "members_ptr is null")? };
         let mut catalog = Vec::with_capacity(members.len());
         for m in members {
             let name = unsafe { utf8_from_raw(m.name_ptr, m.name_len, "member name_ptr is null")? };
-            if name.is_empty() {
-                return Err(FfiError::InvalidArg("member name cannot be empty".into()));
-            }
+            let type_name = if m.type_name_len == 0 {
+                "System.Object".to_string()
+            } else {
+                unsafe { utf8_from_raw(m.type_name_ptr, m.type_name_len, "member type_name_ptr is null")? }
+                    .to_string()
+            };
+            let target_schema_name = if m.target_schema_len == 0 {
+                None
+            } else {
+                Some(
+                    unsafe {
+                        utf8_from_raw(
+                            m.target_schema_ptr,
+                            m.target_schema_len,
+                            "member target_schema_ptr is null",
+                        )?
+                    }
+                    .to_string(),
+                )
+            };
+            let index_alias = if m.index_alias_len == 0 {
+                None
+            } else {
+                Some(
+                    unsafe {
+                        utf8_from_raw(
+                            m.index_alias_ptr,
+                            m.index_alias_len,
+                            "member index_alias_ptr is null",
+                        )?
+                    }
+                    .to_string(),
+                )
+            };
             catalog.push(SchemaCatalogMember {
                 slot: m.slot,
                 member_name: name.to_string(),
-                type_name: "System.Object".into(),
-                is_reference: false,
-                is_many: false,
-                target_schema_name: None,
-                is_name: false,
-                index_alias: None,
+                type_name,
+                is_reference: m.is_reference != 0,
+                is_many: m.is_many != 0,
+                target_schema_name,
+                is_name: m.is_name != 0,
+                index_alias,
             });
         }
-        host.schemas.insert(schema.to_string(), catalog);
+        let _ = host
+            .store
+            .register_schema(schema.to_string(), catalog)
+            .map_err(|e| FfiError::InvalidArg(e.to_string()))?;
         Ok(())
     })
 }
@@ -2069,7 +2282,15 @@ pub unsafe extern "C" fn thing_host_admit_contract(
             schema: schema.to_string(),
             key: key.to_string(),
         };
-        host.store.admit_contract(address, payload.to_vec(), stored_at, |_| Ok(()));
+        host.store
+            .admit_contract_checked(address, payload.to_vec(), stored_at, |_| Ok(()))
+            .map_err(|detail| {
+                if !is_contract(schema) {
+                    FfiError::InvalidArg(detail)
+                } else {
+                    FfiError::Codec(detail)
+                }
+            })?;
         Ok(())
     })
 }
@@ -2098,8 +2319,12 @@ pub unsafe extern "C" fn thing_host_admit_state(
             schema: schema.to_string(),
             key: key.to_string(),
         };
-        let rows = host.schemas.get(schema).map_or(&[][..], Vec::as_slice);
-        host.store.admit_state(address, payload.to_vec(), rows);
+        host.store
+            .admit_registered_state_checked(address, payload.to_vec())
+            .map_err(|err| match err {
+                StateAdmitError::UnregisteredSchema { .. } => FfiError::InvalidArg(err.to_string()),
+                StateAdmitError::Decode(msg) => FfiError::Codec(msg),
+            })?;
         Ok(())
     })
 }
@@ -2308,6 +2533,169 @@ pub unsafe extern "C" fn thing_host_host_hints_at(
         };
         // SAFETY: Non-null `out_hints` checked above.
         unsafe { *out_hints = packed };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` and `out_would` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_would_start_pointer_press(
+    host: *const ThingHost,
+    x: f32,
+    y: f32,
+    button: u32,
+    fresh: u32,
+    out_would: *mut u32,
+) -> i32 {
+    if !out_would.is_null() {
+        // SAFETY: Non-null `out_would` checked above.
+        unsafe { *out_would = 0 };
+    }
+    if host.is_null() || out_would.is_null() {
+        return THING_ERR_NULL;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(FfiError::InvalidArg("pointer coordinates must be finite".into()));
+        }
+        let btn = decode_button(button)?;
+        // SAFETY: Non-null pointers checked above.
+        let host = unsafe { &*host };
+        let would = if fresh != 0 {
+            host.core.would_start_pointer_press_fresh((x, y), btn)
+        } else {
+            host.core.would_start_pointer_press((x, y), btn)
+        };
+        // SAFETY: Non-null `out_would` checked above.
+        unsafe { *out_would = u32::from(would) };
+        Ok::<(), FfiError>(())
+    })) {
+        Ok(Ok(())) => THING_OK,
+        Ok(Err(err)) => err.status(),
+        Err(_) => THING_ERR_PANIC,
+    }
+}
+
+/// # Safety
+/// `host` and `out_applied` must be valid non-null pointers; `surface_ptr` and `node_ptr` must
+/// point to readable UTF-8 bytes for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_scroll_to(
+    host: *mut ThingHost,
+    surface_ptr: *const u8,
+    surface_len: u32,
+    node_ptr: *const u8,
+    node_len: u32,
+    x: f32,
+    y: f32,
+    out_applied: *mut u32,
+) -> i32 {
+    if !out_applied.is_null() {
+        // SAFETY: Non-null `out_applied` checked above.
+        unsafe { *out_applied = 0 };
+    }
+    ffi_call(host, |host| {
+        if out_applied.is_null() {
+            return Err(FfiError::Null("out_applied is null"));
+        }
+        let surface = unsafe { utf8_from_raw(surface_ptr, surface_len, "surface_ptr is null")? };
+        let node = unsafe { utf8_from_raw(node_ptr, node_len, "node_ptr is null")? };
+        let applied = host
+            .core
+            .scroll_to(surface, node, x, y)
+            .map_err(|e| FfiError::InvalidArg(e.to_string()))?;
+        // SAFETY: Non-null `out_applied` checked above.
+        unsafe { *out_applied = u32::from(applied) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` must be valid; `surface_ptr` and `transforms_ptr` (and each entry's `node_id_ptr`) must
+/// point to readable memory for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_set_node_transforms(
+    host: *mut ThingHost,
+    surface_ptr: *const u8,
+    surface_len: u32,
+    transforms_ptr: *const ThingNodeTransform,
+    transforms_len: u32,
+) -> i32 {
+    ffi_call(host, |host| {
+        let surface = unsafe { utf8_from_raw(surface_ptr, surface_len, "surface_ptr is null")? };
+        let transforms =
+            unsafe { slice_from_raw(transforms_ptr, transforms_len, "transforms_ptr is null")? };
+        let valid_flags =
+            THING_TRANSFORM_HAS_TRANSLATE | THING_TRANSFORM_HAS_Z_ORDER | THING_TRANSFORM_HAS_VISIBLE;
+        let mut updates = Vec::with_capacity(transforms.len());
+        for t in transforms {
+            if (t.flags & !valid_flags) != 0 {
+                return Err(FfiError::InvalidArg("invalid transform flags".into()));
+            }
+            let id = unsafe { utf8_from_raw(t.node_id_ptr, t.node_id_len, "node_id_ptr is null")? };
+            let ov = NodeTransformOverride {
+                translate: ((t.flags & THING_TRANSFORM_HAS_TRANSLATE) != 0).then_some((t.tx, t.ty)),
+                z_order: ((t.flags & THING_TRANSFORM_HAS_Z_ORDER) != 0).then_some(t.z_order),
+                visible: ((t.flags & THING_TRANSFORM_HAS_VISIBLE) != 0).then_some(t.visible != 0),
+            };
+            updates.push((id, ov));
+        }
+        host.core
+            .set_node_transforms(surface, &updates)
+            .map_err(|e| FfiError::InvalidArg(e.to_string()))?;
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `host` must be valid; `surface_ptr` (when `all_surfaces == 0`) and `node_ids_ptr` (when
+/// `node_ids_len > 0`) must point to readable memory for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thing_host_clear_node_transforms(
+    host: *mut ThingHost,
+    surface_ptr: *const u8,
+    surface_len: u32,
+    all_surfaces: u32,
+    node_ids_ptr: *const ThingStrSlice,
+    node_ids_len: u32,
+) -> i32 {
+    ffi_call(host, |host| {
+        let surface_key = if all_surfaces != 0 {
+            if surface_len > 0 {
+                return Err(FfiError::InvalidArg(
+                    "surface_len must be 0 when all_surfaces != 0".into(),
+                ));
+            }
+            if node_ids_len > 0 {
+                return Err(FfiError::InvalidArg(
+                    "node_ids_len must be 0 when all_surfaces != 0".into(),
+                ));
+            }
+            None
+        } else {
+            if surface_len == 0 {
+                return Err(FfiError::InvalidArg(
+                    "surface_len must be > 0 when all_surfaces == 0".into(),
+                ));
+            }
+            Some(unsafe { utf8_from_raw(surface_ptr, surface_len, "surface_ptr is null")? })
+        };
+        if node_ids_len == 0 {
+            host.core.clear_node_transforms(surface_key, None);
+        } else {
+            let slices =
+                unsafe { slice_from_raw(node_ids_ptr, node_ids_len, "node_ids_ptr is null")? };
+            let mut ids = Vec::with_capacity(slices.len());
+            for s in slices {
+                let id = unsafe { utf8_from_raw(s.ptr, s.len, "node_id slice ptr is null")? };
+                if id.is_empty() {
+                    return Err(FfiError::InvalidArg("node_id cannot be empty".into()));
+                }
+                ids.push(id);
+            }
+            host.core.clear_node_transforms(surface_key, Some(&ids));
+        }
         Ok(())
     })
 }
@@ -2865,7 +3253,13 @@ mod tests {
         let inst = unsafe { &*view.instances_ptr };
         assert_eq!(inst.gradient, [5.0, 6.0, 7.0, 0.0]);
         assert_eq!(inst.opacity, 0.75);
+        assert_eq!(inst.clip_id, 0);
         assert_eq!(inst.flags, THING_GPU_INSTANCE_FLAG_SHADOW | THING_GPU_INSTANCE_FLAG_RADIAL_GRADIENT);
+        let clip = unsafe { &*view.clips_ptr };
+        assert_eq!(clip.parent, -1);
+        let stop = unsafe { &*view.stops_ptr };
+        assert_eq!(stop.offset, 0.5);
+        assert!((stop.color[0] - 10.0 / 255.0).abs() < 1e-6);
     }
 }
 

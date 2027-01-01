@@ -11,7 +11,7 @@ pub(crate) mod plot;
 mod scroll;
 mod stroke;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thing_contract::{Anchor, BoxNode, Channel, ColorVal, Node, Rgba, ValFiniteF64, ValOpacity};
 
@@ -26,6 +26,7 @@ pub use stroke::expand_stroke;
 use crate::bind::{Bound, BoundTree, Field, ResolvedColor, ResolvedVal, common};
 use crate::command::NodeStates;
 use crate::diagnostic::{Code, Diagnostic};
+use crate::frame::NodeTransformOverride;
 use crate::input::Drafts;
 use crate::layout::{LaidControl, LaidTree, MAX_DEVICE, Measure, Rect};
 use crate::theme::{Theme, fallback};
@@ -85,6 +86,7 @@ pub struct Session<'a> {
     pub tooltip: Option<TooltipView<'a>>,
     pub tooltip_laid: Option<&'a LaidTree>,
     pub drag_ghost: Option<DragGhostView<'a>>,
+    pub host_transforms: Option<&'a HashMap<String, NodeTransformOverride>>,
 }
 
 impl Session<'static> {
@@ -99,6 +101,7 @@ impl Session<'static> {
         tooltip: None,
         tooltip_laid: None,
         drag_ghost: None,
+        host_transforms: None,
     };
 }
 
@@ -115,6 +118,7 @@ impl<'a> Session<'a> {
             tooltip: None,
             tooltip_laid: None,
             drag_ghost: None,
+            host_transforms: None,
         }
     }
 
@@ -157,6 +161,14 @@ impl<'a> Session<'a> {
         self.drag_ghost = drag_ghost;
         self
     }
+
+    pub fn with_host_transforms(
+        mut self,
+        host_transforms: Option<&'a HashMap<String, NodeTransformOverride>>,
+    ) -> Self {
+        self.host_transforms = host_transforms;
+        self
+    }
 }
 
 /// A laid node as it is on screen. `rect` is the scrolled border box in logical px (cells);
@@ -172,13 +184,14 @@ pub struct Placed {
     pub laid_index: usize,
 }
 
-/// The frame: IR in paint order, `placed` in the same order, and the diagnostics of the
-/// frame (layout's, then render's).
+/// The frame: IR in paint order, `placed` in the same order, the diagnostics of the
+/// frame (layout's, then render's), and the set of node ids hidden by host transforms.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rendered {
     pub ir: RenderIr,
     pub placed: Vec<Placed>,
     pub diagnostics: Vec<Diagnostic>,
+    pub hidden_by_host: HashSet<String>,
 }
 
 /// Deterministically scope a caller-supplied `PathNode.cache_key` to its owning surface key
@@ -215,6 +228,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         ids.entry(&node.id).or_insert(i);
     }
     let count = laid.nodes.len();
+    let hidden_idx = compute_hidden_by_host(laid, &nodes, &ids, input.session.host_transforms);
     let mut painter = Painter {
         tree,
         laid,
@@ -223,6 +237,7 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         style_map: &style_map,
         ids,
         k,
+        hidden_idx,
         node_shift: vec![(0.0, 0.0); count],
         inner: vec![(0.0, 0.0); count],
         effective_opacity: vec![1.0; count],
@@ -233,7 +248,12 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         ghost_mode: false,
         emit_placed: true,
         root_shift: (0.0, 0.0),
-        out: Rendered { ir: RenderIr::default(), placed: Vec::with_capacity(count), diagnostics: laid.diagnostics.clone() },
+        out: Rendered {
+            ir: RenderIr::default(),
+            placed: Vec::with_capacity(count),
+            diagnostics: laid.diagnostics.clone(),
+            hidden_by_host: HashSet::new(),
+        },
     };
     let paint_order = painter.build_paint_order();
     for &i in &paint_order {
@@ -419,6 +439,7 @@ struct Painter<'a, 'p> {
     style_map: &'p HashMap<&'a str, &'a thing_contract::StyleClass>,
     ids: HashMap<&'p String, usize>,
     k: f32,
+    hidden_idx: Vec<bool>,
     /// Per laid node (indexed by `laid_idx`): the node's own translated shift
     /// (`parent_inner + translate`) and the child shift (`node_shift - scroll`).
     node_shift: Vec<(f32, f32)>,
@@ -1274,11 +1295,17 @@ impl<'a, 'p> Painter<'a, 'p> {
         for kids in &mut children_of {
             if kids.len() > 1
                 && kids.iter().any(|&idx| {
-                    self.nodes
-                        .get(&self.laid.nodes[idx].id)
-                        .copied()
-                        .and_then(common)
-                        .is_some_and(|c| c.z_order.is_some())
+                    let id = &self.laid.nodes[idx].id;
+                    self.input
+                        .session
+                        .host_transforms
+                        .is_some_and(|m| m.get(id).is_some_and(|ov| ov.z_order.is_some()))
+                        || self
+                            .nodes
+                            .get(id)
+                            .copied()
+                            .and_then(common)
+                            .is_some_and(|c| c.z_order.is_some())
                 })
             {
                 let mut keyed: Vec<(usize, f64)> = kids
@@ -1286,7 +1313,19 @@ impl<'a, 'p> Painter<'a, 'p> {
                     .map(|&idx| {
                         let id = &self.laid.nodes[idx].id;
                         let node = self.nodes.get(id).copied();
-                        let z = self.resolve_z_order(id, node);
+                        let host_z = self
+                            .input
+                            .session
+                            .host_transforms
+                            .and_then(|m| m.get(id))
+                            .and_then(|ov| ov.z_order);
+                        let z = match host_z {
+                            Some(z) if z.is_finite() => {
+                                if z == 0.0 { 0.0 } else { z }
+                            }
+                            Some(_) => 0.0,
+                            None => self.resolve_z_order(id, node),
+                        };
                         (idx, z)
                     })
                     .collect();
@@ -1331,10 +1370,25 @@ impl<'a, 'p> Painter<'a, 'p> {
             },
             (None, _) => self.root_shift,
         };
-        let tr = node
-            .and_then(common)
-            .and_then(|c| c.translate.as_ref())
-            .map_or((0.0, 0.0), |tr| self.resolve_translate(&laid.id, tr));
+        let host_ov = self
+            .input
+            .session
+            .host_transforms
+            .and_then(|m| m.get(&laid.id))
+            .copied();
+        let tr = if let Some((tx, ty)) = host_ov.and_then(|ov| ov.translate) {
+            let px = tx * self.k;
+            let py = ty * self.k;
+            if tx.is_finite() && ty.is_finite() && px.is_finite() && py.is_finite() {
+                (if px == 0.0 { 0.0 } else { px }, if py == 0.0 { 0.0 } else { py })
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            node.and_then(common)
+                .and_then(|c| c.translate.as_ref())
+                .map_or((0.0, 0.0), |tr| self.resolve_translate(&laid.id, tr))
+        };
         let (nx, x_bad) = safe_shift_add(parent_shift.0, tr.0);
         let (ny, y_bad) = safe_shift_add(parent_shift.1, tr.1);
         if x_bad || y_bad {
@@ -1344,6 +1398,22 @@ impl<'a, 'p> Painter<'a, 'p> {
         let own = self.input.scroll.of(laid);
         self.node_shift[i] = node_shift;
         self.inner[i] = (safe_shift_add(node_shift.0, -own.0).0, safe_shift_add(node_shift.1, -own.1).0);
+
+        let rect = self.logical(laid.rect, node_shift);
+        if self.hidden_idx[i] {
+            if self.emit_placed {
+                self.out.hidden_by_host.insert(laid.id.clone());
+                self.out.placed.push(Placed {
+                    id: laid.id.clone(),
+                    rect,
+                    visible: None,
+                    content: None,
+                    laid_index: i,
+                });
+            }
+            self.stack.push(i);
+            return;
+        }
 
         let (class_base, merged) = self.resolve_node_style_for(&laid.id, node);
         let parent_opacity = parent.map_or(1.0, |p| self.effective_opacity[p]);
@@ -1364,7 +1434,6 @@ impl<'a, 'p> Painter<'a, 'p> {
         );
         self.inherited_text_color[i] = node_text_color;
 
-        let rect = self.logical(laid.rect, node_shift);
         let visible = self.clips.iter().try_fold(rect, |seen, clip| meet(seen, *clip));
         let control = laid.control.map(|c| LaidControl { content: self.logical(c.content, node_shift) });
         if self.emit_placed {
@@ -1591,6 +1660,9 @@ impl<'a, 'p> Painter<'a, 'p> {
         if ghost.hide_off_surface && !ghost.over_surface {
             return;
         }
+        if self.out.hidden_by_host.contains(ghost.source_node) {
+            return;
+        }
         let Some(src_idx) = self.laid.nodes.iter().position(|n| n.id == ghost.source_node) else {
             return;
         };
@@ -1652,6 +1724,10 @@ impl<'a, 'p> Painter<'a, 'p> {
             self.close_ghost(top);
         }
         self.pushed[i] = (false, false, false);
+        if self.hidden_idx.get(i).copied().unwrap_or(false) {
+            self.stack.push(i);
+            return;
+        }
         let node = self.nodes.get(&laid.id).copied();
         let shift = (
             safe_shift_add(self.node_shift[i].0, delta.0).0,
@@ -1887,6 +1963,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     style_map: self.style_map,
                     ids,
                     k: self.k,
+                    hidden_idx: vec![false; count],
                     node_shift: vec![(0.0, 0.0); count],
                     inner: vec![(0.0, 0.0); count],
                     effective_opacity: vec![1.0; count],
@@ -1897,7 +1974,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     ghost_mode: false,
                     emit_placed: false,
                     root_shift,
-                    out: Rendered { ir, placed: Vec::new(), diagnostics: Vec::new() },
+                    out: Rendered { ir, placed: Vec::new(), diagnostics: Vec::new(), hidden_by_host: HashSet::new() },
                 };
                 let paint_order = sub.build_paint_order();
                 for &i in &paint_order {
@@ -1965,6 +2042,76 @@ impl<'a, 'p> Painter<'a, 'p> {
             self.out.ir.push_op(RenderOp::OpacityPop);
         }
     }
+}
+
+fn compute_hidden_by_host(
+    laid: &LaidTree,
+    nodes: &HashMap<&String, &Node>,
+    ids: &HashMap<&String, usize>,
+    host_transforms: Option<&HashMap<String, NodeTransformOverride>>,
+) -> Vec<bool> {
+    let count = laid.nodes.len();
+    let mut hidden = vec![false; count];
+    let Some(ht) = host_transforms else {
+        return hidden;
+    };
+    if ht.is_empty() {
+        return hidden;
+    }
+    for (i, laid_node) in laid.nodes.iter().enumerate() {
+        let self_hidden = ht.get(&laid_node.id).and_then(|ov| ov.visible) == Some(false);
+        let parent_hidden = laid_node.parent.is_some_and(|p| hidden[p as usize]);
+        if self_hidden || parent_hidden {
+            hidden[i] = true;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (i, laid_node) in laid.nodes.iter().enumerate() {
+            if hidden[i] {
+                continue;
+            }
+            let parent_hidden = laid_node.parent.is_some_and(|p| hidden[p as usize]);
+            let overlay_hidden = laid_node.parent.is_none()
+                && matches!(
+                    nodes.get(&laid_node.id).copied(),
+                    Some(Node::Overlay(o))
+                        if matches!(&o.anchor, Anchor::Node(a) if ids.get(&a.node).is_some_and(|&ai| hidden[ai]))
+                );
+            if parent_hidden || overlay_hidden {
+                hidden[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    hidden
+}
+
+pub(crate) fn compute_hidden_by_host_set(
+    laid: &LaidTree,
+    tree: &BoundTree,
+    host_transforms: Option<&HashMap<String, NodeTransformOverride>>,
+) -> HashSet<String> {
+    let Some(ht) = host_transforms else {
+        return HashSet::new();
+    };
+    if ht.is_empty() {
+        return HashSet::new();
+    }
+    let nodes = tree.index();
+    let mut ids = HashMap::with_capacity(laid.nodes.len());
+    for (i, node) in laid.nodes.iter().enumerate() {
+        ids.entry(&node.id).or_insert(i);
+    }
+    let hidden = compute_hidden_by_host(laid, &nodes, &ids, Some(ht));
+    laid.nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| hidden[i].then(|| n.id.clone()))
+        .collect()
 }
 
 fn control_ring_radius(node: &Node, rect: Rect) -> CornerRadii {

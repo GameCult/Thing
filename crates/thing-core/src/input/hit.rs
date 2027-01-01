@@ -269,14 +269,19 @@ pub(super) fn node_claims_surface(
         }
 }
 
-/// First laid index reachable under the last modal overlay (`0` when none); `floor.checked_sub(1)`
+/// First laid index reachable under the last visible modal overlay (`0` when none); `floor.checked_sub(1)`
 /// is that overlay root's own index. Pointer hit-testing and keyboard focus share this one floor.
-/// Skips any modal overlay whose `hit_mode == HitMode::Ignore` (defense-in-depth alongside resolve).
-pub(super) fn modal_floor(laid: &LaidTree, index: &HashMap<&String, &Node>) -> usize {
+/// Skips any modal overlay whose `hit_mode == HitMode::Ignore` or that is hidden by `host_transforms`.
+pub(crate) fn modal_floor(
+    laid: &LaidTree,
+    index: &HashMap<&String, &Node>,
+    hidden_by_host: &HashSet<String>,
+) -> usize {
     laid.nodes
         .iter()
         .rposition(|node| {
             node.parent.is_none()
+                && !hidden_by_host.contains(&node.id)
                 && matches!(
                     index.get(&node.id),
                     Some(Node::Overlay(overlay)) if overlay.modal && overlay.common.hit_mode != HitMode::Ignore
@@ -299,7 +304,7 @@ pub(super) fn reach(
     if !point.0.is_finite() || !point.1.is_finite() {
         return None;
     }
-    let floor = modal_floor(laid, index);
+    let floor = modal_floor(laid, index, &rendered.hidden_by_host);
     let modal = floor.checked_sub(1);
     // A non-modal overlay's root is only where its content is anchored: it is the viewport or the
     // anchor's rect, not something drawn, so a press that misses the content goes on through it.
@@ -315,6 +320,7 @@ pub(super) fn reach(
             i >= floor
                 && !ignored(i)
                 && !transparent(i)
+                && !rendered.hidden_by_host.contains(&placed.id)
                 && placed.visible.is_some_and(|seen| covers(seen, point, k))
                 && !in_ignored_subtree(laid, index, i)
                 && index.get(&laid.nodes[i].id).copied().is_some_and(|node| node_claims_surface(tree, theme, &style_map, &laid.nodes[i], placed.rect, node, k))
@@ -387,7 +393,7 @@ pub(super) fn resolve_down_hit(
     k: f32,
     commands: Option<(&Commands, &str)>,
 ) -> Option<DownHit> {
-    let floor = modal_floor(laid, index);
+    let floor = modal_floor(laid, index, &rendered.hidden_by_host);
     match reach(rendered, laid, tree, theme, index, ignore, point, k)? {
         Reach::Scrim(m) => match button {
             PointerButton::Primary => Some(DownHit::Control(Target { node: laid.nodes[m].id.clone(), control: Control::Scrim })),
@@ -463,7 +469,7 @@ pub(crate) fn pointer_hit(
     {
         return (true, None);
     }
-    let floor = modal_floor(laid, &index);
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
     match reach(rendered, laid, tree, theme, &index, Some(&session_ids), at, k) {
         None => (false, None),
         Some(Reach::Scrim(_)) => (true, None),
@@ -551,7 +557,7 @@ pub(crate) fn wheel_hits_node(
     session: Option<&SessionOverlay>,
 ) -> bool {
     let index = tree.index();
-    let floor = modal_floor(laid, &index);
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
     let ignored = session.is_none().then(|| tree.session_ids());
     let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return false;
@@ -620,7 +626,7 @@ pub(super) fn hover_state_at(
     want_drag_over: bool,
 ) -> (Vec<String>, Vec<String>, Option<String>) {
     let index = tree.index();
-    let floor = modal_floor(laid, &index);
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
     let ignored = session.is_none().then(|| tree.session_ids());
     let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, ignored.as_ref(), at, k) else {
         return (Vec::new(), Vec::new(), None);
@@ -808,7 +814,7 @@ pub(super) fn scrollbar_hit_at(
         return None;
     }
     let index = tree.index();
-    let floor = modal_floor(laid, &index);
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
     let ignored = session.is_none().then(|| tree.session_ids());
     let start = match reach(rendered, laid, tree, theme, &index, ignored.as_ref(), point, k)? {
         Reach::Node(i) => i,
@@ -903,12 +909,22 @@ pub(super) fn hints(
 ) -> HostHints {
     let index = tree.index();
     let style_map = build_style_map(tree.resolved().document().styles.as_deref());
-    let floor = modal_floor(laid, &index);
-    let wants_keyboard = session.is_some()
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
+    let session_visible = session.is_some_and(|s| {
+        !rendered.hidden_by_host.contains(&s.owner)
+            && !rendered.hidden_by_host.contains(&s.overlay_id())
+    });
+    let wants_keyboard = session_visible
         || floor > 0
-        || focus.is_some_and(|fv| fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))));
+        || focus.is_some_and(|fv| {
+            !rendered.hidden_by_host.contains(fv.node)
+                && (fv.visible || matches!(index.get(fv.node).copied(), Some(Node::TextInput(_))))
+        });
 
-    let (point_has_pointer_handler, point_has_wheel) = if let Some(session) = session {
+    let (point_has_pointer_handler, point_has_wheel) = if session_visible {
+        let Some(session) = session else {
+            unreachable!();
+        };
         let hits_session = point.is_some_and(|at| {
             matches!(reach(rendered, laid, tree, theme, &index, None, at, k), Some(Reach::Node(i)) if session.contains(laid, i))
         });
@@ -1040,7 +1056,10 @@ pub(super) fn hints(
             Press::Scrollbar { .. } => CursorShape::Default,
         };
         (true, cursor)
-    } else if let Some(session) = session {
+    } else if session_visible {
+        let Some(session) = session else {
+            unreachable!();
+        };
         let cursor = match point.and_then(|at| reach(rendered, laid, tree, theme, &index, None, at, k)) {
             Some(Reach::Node(i)) if session.contains(laid, i) && session.row_index(laid, i).is_some() => CursorShape::Pointer,
             _ => CursorShape::Default,

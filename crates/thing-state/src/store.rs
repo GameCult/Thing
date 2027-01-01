@@ -28,6 +28,24 @@ use thing_core::port::{
 
 use crate::decode;
 
+/// Why [`RecordStore::admit_registered_state_checked`] refused a state payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StateAdmitError {
+    UnregisteredSchema { schema: String },
+    Decode(String),
+}
+
+impl fmt::Display for StateAdmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnregisteredSchema { schema } => write!(f, "unregistered state schema {schema:?}"),
+            Self::Decode(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for StateAdmitError {}
+
 /// A contract kind a store carries, and the record it becomes.
 trait ContractKind: DatabaseEntry {
     fn into_record(self) -> Record;
@@ -261,6 +279,18 @@ impl RecordStore {
         stored_at: &str,
         accept: impl FnOnce(&Record) -> Result<(), String>,
     ) {
+        let _ = self.admit_contract_checked(address, payload, stored_at, accept);
+    }
+
+    /// Checked variant of [`admit_contract`](Self::admit_contract): calls `refuse` on decode/accept
+    /// failure (evicting any stale valid record and queueing `Change::Refused`) AND returns `Err(detail)`.
+    pub fn admit_contract_checked(
+        &mut self,
+        address: Address,
+        payload: Vec<u8>,
+        stored_at: &str,
+        accept: impl FnOnce(&Record) -> Result<(), String>,
+    ) -> Result<(), String> {
         by_schema!(address.schema.as_str(), T => {
             let envelope = CultCacheEnvelope {
                 key: address.key.as_str().into(),
@@ -278,12 +308,17 @@ impl RecordStore {
                 Ok(record) => {
                     self.refused.remove(&address);
                     self.queue(Change::Upsert(Entry { address, record }));
+                    Ok(())
                 }
-                Err(detail) => self.refuse(address, detail),
+                Err(detail) => {
+                    self.refuse(address, detail.clone());
+                    Err(detail)
+                }
             }
         }, else {
             let detail = format!("{} is not a contract kind", address.schema.as_str());
-            self.refuse(address, detail)
+            self.refuse(address, detail.clone());
+            Err(detail)
         })
     }
 
@@ -352,6 +387,32 @@ impl RecordStore {
     pub fn admit_registered_state(&mut self, address: Address, payload: Vec<u8>) {
         let rows = self.schemas.get(&address.schema).cloned().unwrap_or_default();
         self.admit_state(address, payload, &rows);
+    }
+
+    /// Checked variant of [`admit_registered_state`](Self::admit_registered_state): refuses on
+    /// unregistered schema or malformed payload (evicting stale records and queueing `Change::Refused`)
+    /// AND returns [`StateAdmitError`].
+    pub fn admit_registered_state_checked(
+        &mut self,
+        address: Address,
+        payload: Vec<u8>,
+    ) -> Result<(), StateAdmitError> {
+        let Some(rows) = self.schemas.get(&address.schema).cloned() else {
+            let schema = address.schema.clone();
+            self.admit_state(address, payload, &[]);
+            return Err(StateAdmitError::UnregisteredSchema { schema });
+        };
+        match decode(&payload, &rows) {
+            Ok(value) => {
+                self.admit_value(address, value);
+                Ok(())
+            }
+            Err(error) => {
+                let detail = format!("{}: {error}", address.schema.as_str());
+                self.refuse(address, detail.clone());
+                Err(StateAdmitError::Decode(detail))
+            }
+        }
     }
 
     /// Store a provider-state payload under `address`, decoded with the schema's member `rows`.

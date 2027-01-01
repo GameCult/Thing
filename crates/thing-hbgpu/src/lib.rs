@@ -8,9 +8,12 @@ pub mod measure;
 
 pub use gpu_frame::{
     CompileError, CompiledFrame, GpuBatch, GpuBatchKind, GpuClipRect, GpuEmbed, GpuFrame,
-    GpuFrameCompiler, GpuImage, GpuInstance, GPU_INSTANCE_FLAG_RADIAL_GRADIENT,
-    GPU_INSTANCE_FLAG_SHADOW,
+    GpuFrameCompiler, GpuImage, GpuInstance, GPU_INSTANCE_FLAG_FAUX_BOLD,
+    GPU_INSTANCE_FLAG_RADIAL_GRADIENT, GPU_INSTANCE_FLAG_SHADOW, packed,
 };
+
+/// Canonical composite UI WGSL shader source shared by `thing-native` and `thing-ffi`.
+pub const UI_SHADER_WGSL: &str = include_str!("../shaders/hbgpu.wgsl");
 pub use measure::{
     FallbackFont, FontFallbackChain, HbGpuMeasure, RichSpan, ShapeParagraph, ShapedLine,
     ShapedLineGlyph, ShapedParagraph, ShapedRun, TextLineMetrics,

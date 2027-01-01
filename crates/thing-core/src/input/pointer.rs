@@ -548,9 +548,10 @@ impl Input {
         scroll: &mut ScrollOffsets,
         drafts: &mut Drafts,
         commands: &mut Commands,
+        hidden_by_host: &std::collections::HashSet<String>,
     ) {
         let surface = tree.resolved().document().record_key();
-        if let Some(old) = self.focus.reconcile(tree, laid, scroll) {
+        if let Some(old) = self.focus.reconcile(tree, laid, scroll, hidden_by_host) {
             drafts.end_compose(&surface, &old);
         }
         let index = tree.index();
@@ -563,12 +564,14 @@ impl Input {
             }
         }
         self.drop_stale_select(tree);
-        let floor = hit::modal_floor(laid, &index);
+        let floor = hit::modal_floor(laid, &index, hidden_by_host);
         let is_reachable = |id: &str| {
-            laid.nodes
-                .iter()
-                .position(|n| n.id == id)
-                .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
+            !hidden_by_host.contains(id)
+                && laid
+                    .nodes
+                    .iter()
+                    .position(|n| n.id == id)
+                    .is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
         };
         self.hovered.retain(|id| is_reachable(id));
         if !matches!(self.pointer.press, None | Some(Press::Pointer { .. }) | Some(Press::ItemDrag { .. })) {
@@ -1720,7 +1723,7 @@ fn wheel(
             detail: "a command is waiting for confirmation".into(),
         }];
     }
-    let floor = hit::modal_floor(seen.laid, &index);
+    let floor = hit::modal_floor(seen.laid, &index, &seen.rendered.hidden_by_host);
     let Some(Reach::Node(start)) = reach(seen.rendered, seen.laid, seen.tree, seen.theme, &index, ignored.as_ref(), at, seen.k()) else {
         return Vec::new();
     };

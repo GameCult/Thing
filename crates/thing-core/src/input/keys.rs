@@ -186,7 +186,7 @@ pub(super) fn key(
     }
 
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
-    let floor = hit::modal_floor(seen.laid, &index);
+    let floor = hit::modal_floor(seen.laid, &index, &seen.rendered.hidden_by_host);
 
     // 2b. Escape while Slider Press::Drag, Press::PendingDrag, or Press::ItemDrag is active -> cancel
     // drag before dismissing session overlays or modals.
