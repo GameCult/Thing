@@ -231,6 +231,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   let lastConfirmKey: string | null = null;
   let capturedPointer: { pointerId: number; button: number } | null = null;
   let activePointer: { pointerId: number; button: number } | null = null;
+  let suppressNextCompatMouse = false;
+  let suppressNextClick = false;
   let wasOverSurface = false;
   const utf8Decoder = new TextDecoder("utf-8");
 
@@ -309,6 +311,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
             }
           }
           activePointer = null;
+          suppressNextCompatMouse = false;
+          suppressNextClick = false;
           wasOverSurface = false;
           restorePassthroughCursor();
           ime.reset();
@@ -425,7 +429,11 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         const len = outSpans[i + 1];
         const payload = bytes.slice(off, off + len);
         if (ws) {
-          ws.send(payload);
+          if (!ws.send(payload)) {
+            if (host.fail_disconnected_invocation?.(payload, "disconnected")) {
+              scheduleFrame();
+            }
+          }
         } else {
           options.onOutboundFallback?.(payload);
         }
@@ -488,6 +496,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     const claim = shouldClaim(hints);
     if (passthrough) {
       if (!claim) {
+        suppressNextCompatMouse = false;
+        suppressNextClick = false;
         hasHostFocus = false;
         lastWantsKeyboard = false;
         wasOverSurface = false;
@@ -501,6 +511,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         scheduleFrame();
         return;
       }
+      suppressNextCompatMouse = true;
+      suppressNextClick = true;
       ev.stopPropagation();
       if (ev.button === 1) {
         ev.preventDefault();
@@ -637,6 +649,8 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
           ev.stopPropagation();
         }
         activePointer = null;
+        suppressNextCompatMouse = false;
+        suppressNextClick = false;
         wasOverSurface = false;
         restorePassthroughCursor();
         host.push_pointer_cancel();
@@ -677,6 +691,33 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     if (ev.button === 1) {
       ev.preventDefault();
     }
+  };
+
+  const onPassthroughMouseDown = (ev: MouseEvent): void => {
+    if (activePointer !== null || suppressNextCompatMouse) {
+      ev.stopPropagation();
+      return;
+    }
+    const [x, y] = localPoint(ev);
+    if (readHostHintsAt(host, x, y)?.overSurface) {
+      ev.stopPropagation();
+    }
+  };
+
+  const onPassthroughMouseUp = (ev: MouseEvent): void => {
+    if (!suppressNextCompatMouse) return;
+    suppressNextCompatMouse = false;
+    const [x, y] = localPoint(ev);
+    const hints = readHostHintsAt(host, x, y);
+    if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
+      ev.stopPropagation();
+    }
+  };
+
+  const onPassthroughClick = (ev: MouseEvent): void => {
+    if (!suppressNextClick) return;
+    suppressNextClick = false;
+    ev.stopPropagation();
   };
 
   const onWheel = (ev: WheelEvent): void => {
@@ -782,6 +823,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   if (passthrough) {
     passthroughTarget.addEventListener("pointerdown", onPointerDown as EventListener, true);
     passthroughTarget.addEventListener("pointermove", onPointerMove as EventListener, true);
+    passthroughTarget.addEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
+    passthroughTarget.addEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
+    passthroughTarget.addEventListener("click", onPassthroughClick as EventListener, true);
     passthroughTarget.addEventListener("pointerleave", onPointerLeave as EventListener);
     passthroughTarget.addEventListener("wheel", onWheel as EventListener, {
       capture: true,
@@ -816,8 +860,13 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     resizeObserver.disconnect();
     dppxQuery?.removeEventListener("change", onDppxChange);
     if (passthrough) {
+      suppressNextCompatMouse = false;
+      suppressNextClick = false;
       passthroughTarget.removeEventListener("pointerdown", onPointerDown as EventListener, true);
       passthroughTarget.removeEventListener("pointermove", onPointerMove as EventListener, true);
+      passthroughTarget.removeEventListener("mousedown", onPassthroughMouseDown as EventListener, true);
+      passthroughTarget.removeEventListener("mouseup", onPassthroughMouseUp as EventListener, true);
+      passthroughTarget.removeEventListener("click", onPassthroughClick as EventListener, true);
       passthroughTarget.removeEventListener("pointerleave", onPointerLeave as EventListener);
       passthroughTarget.removeEventListener("wheel", onWheel as EventListener, true);
       passthroughTarget.removeEventListener("contextmenu", onContextMenu as EventListener, true);

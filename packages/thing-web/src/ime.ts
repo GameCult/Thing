@@ -165,6 +165,9 @@ export class ImeBridge {
     const isThingTab = ev.key === "Tab" && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
     if (isThingTab || this.wantsKeyboard()) {
       ev.preventDefault();
+      if (typeof ev.stopPropagation === "function") {
+        ev.stopPropagation();
+      }
     }
     this.onDirty();
   }

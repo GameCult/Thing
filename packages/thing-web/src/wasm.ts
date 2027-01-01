@@ -425,6 +425,7 @@ export interface ThingWebLike extends GlyphSource {
     style_flags: Uint8Array,
   ): void;
   apply_ws_frame(bytes: Uint8Array): boolean;
+  fail_disconnected_invocation?(invocation_bytes: Uint8Array, reason: string): boolean;
   reset_store(): void;
   show_surface_key(key: string): void;
   clear_surface(): void;

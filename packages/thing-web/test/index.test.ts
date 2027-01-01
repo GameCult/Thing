@@ -2415,3 +2415,243 @@ test("H10b synchronous wantsKeyboard after pointerdown prevents default before r
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }
 });
+
+test("H11b passthrough compatibility mouse/click suppression isolates Thing button clicks while delivering empty 3D clicks to WebGL", () => {
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+
+    const stage = doc.createElement("div");
+    const webglCanvas = doc.createElement("canvas");
+    const overlayContainer = doc.createElement("div");
+    stage.appendChild(webglCanvas);
+    stage.appendChild(overlayContainer);
+
+    const webglEvents: string[] = [];
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      webglCanvas.addEventListener(type, () => {
+        webglEvents.push(type);
+      });
+    }
+
+    let overSurface = true;
+    let dragging = false;
+    let dragOverSurface = false;
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      host_hints_at: (x): WebHostHintsLike => ({
+        wants_pointer: x >= 100 || dragging,
+        wants_wheel: false,
+        wants_pointer_handler: false,
+        over_surface: overSurface && x >= 100,
+        wants_keyboard: false,
+        cursor_shape: overSurface && x >= 100 ? CURSOR_POINTER : CURSOR_DEFAULT,
+        dragging,
+        drag_over_surface: dragOverSurface,
+      }),
+      frame: () => ({
+        ...emptyFrame(),
+        over_surface: () => overSurface,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: overlayContainer as unknown as HTMLElement,
+      host,
+      passthrough: true,
+      eventTarget: stage as unknown as EventTarget,
+    });
+
+    // 1. Clicking a Thing button (x >= 100) suppresses pointerdown, mousedown, pointerup, mouseup, AND click from WebGL.
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 1 });
+    webglCanvas.dispatch("mousedown", { clientX: 120, clientY: 20, button: 0 });
+    webglCanvas.dispatch("pointerup", { clientX: 120, clientY: 20, button: 0, pointerId: 1 });
+    webglCanvas.dispatch("mouseup", { clientX: 120, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 120, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, [], "button click must stop mousedown, mouseup, and click from reaching WebGL");
+
+    // 2. Clicking empty 3D space (x < 100, !claim) delivers full pointerdown/mousedown/pointerup/mouseup/click to WebGL.
+    overSurface = false;
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 2 });
+    webglCanvas.dispatch("mousedown", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("pointerup", { clientX: 20, clientY: 20, button: 0, pointerId: 2 });
+    webglCanvas.dispatch("mouseup", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 20, clientY: 20, button: 0 });
+    assert.deepEqual(
+      webglEvents,
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"],
+      "empty 3D click must deliver full mouse and click events to WebGL",
+    );
+
+    // 3. Pointer-less synthetic mousedown over Thing surface is stopped; empty space synthetic mousedown passes.
+    overSurface = true;
+    webglEvents.length = 0;
+    webglCanvas.dispatch("mousedown", { clientX: 120, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, [], "pointer-less synthetic mousedown over surface must be stopped");
+    webglCanvas.dispatch("mousedown", { clientX: 20, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, ["mousedown"]);
+
+    // 4. Stale suppressNextClick from a claimed press without click is cleared by a new !claim pointerdown.
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 3 });
+    webglCanvas.dispatch("pointerup", { clientX: 120, clientY: 20, button: 0, pointerId: 3 });
+    webglCanvas.dispatch("mouseup", { clientX: 120, clientY: 20, button: 0 });
+    // Now click empty 3D space without a prior click event having fired on the UI press:
+    overSurface = false;
+    webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 4 });
+    webglCanvas.dispatch("mousedown", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("pointerup", { clientX: 20, clientY: 20, button: 0, pointerId: 4 });
+    webglCanvas.dispatch("mouseup", { clientX: 20, clientY: 20, button: 0 });
+    webglCanvas.dispatch("click", { clientX: 20, clientY: 20, button: 0 });
+    assert.deepEqual(webglEvents, ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
+
+    // 5. Off-surface ItemDrag drop lets mouseup reach WebGL alongside pointerup.
+    overSurface = true;
+    webglEvents.length = 0;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 5 });
+    webglCanvas.dispatch("mousedown", { clientX: 120, clientY: 20, button: 0 });
+    dragging = true;
+    overSurface = false;
+    dragOverSurface = false;
+    webglCanvas.dispatch("pointerup", { clientX: 30, clientY: 30, button: 0, pointerId: 5 });
+    webglCanvas.dispatch("mouseup", { clientX: 30, clientY: 30, button: 0 });
+    assert.deepEqual(webglEvents, ["pointerup", "mouseup"]);
+    dragging = false;
+
+    // 6. dispose() removes mousedown, mouseup, and click capture listeners symmetrically.
+    mounted.dispose();
+    assert.equal(stage.captureListeners.get("mousedown")?.size ?? 0, 0);
+    assert.equal(stage.captureListeners.get("mouseup")?.size ?? 0, 0);
+    assert.equal(stage.captureListeners.get("click")?.size ?? 0, 0);
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("H11b disconnected WS button click calls fail_disconnected_invocation and unlocks :disabled on the next frame", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevWS = globalThis.WebSocket;
+  FakeWs.instances = [];
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const invocationBytes = new Uint8Array([0x10, 0, 0, 0, 1, 0x70, 0, 0, 0, 1, 0x90]);
+    let pendingOutbound = false;
+    let buttonDisabled = false;
+    const failedCalls: Array<{ bytes: Uint8Array; reason: string }> = [];
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      fail_disconnected_invocation: (bytes, reason) => {
+        failedCalls.push({ bytes, reason });
+        // Simulates Core unlocking :disabled once CommandResult::failed is admitted.
+        buttonDisabled = false;
+        return true;
+      },
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {
+        if (!buttonDisabled) {
+          pendingOutbound = true;
+          buttonDisabled = true;
+        }
+      },
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => {
+        const emit = pendingOutbound;
+        pendingOutbound = false;
+        return {
+          ...emptyFrame(),
+          bytes: () => (emit ? invocationBytes : new Uint8Array(0)),
+          outbound_spans: () => (emit ? new Uint32Array([0, invocationBytes.length]) : new Uint32Array(0)),
+        };
+      },
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+    });
+
+    // Socket is still connecting (readyState === 0, disconnected). Flush initial frame.
+    win.flushRaf();
+    assert.equal(buttonDisabled, false);
+
+    // Click button while WS is disconnected.
+    const uiCanvas = mounted.canvas as unknown as FakeDomElement;
+    uiCanvas.dispatch("pointerdown", { clientX: 10, clientY: 10, button: 0, pointerId: 1 });
+    uiCanvas.dispatch("pointerup", { clientX: 10, clientY: 10, button: 0, pointerId: 1 });
+
+    // Frame 1 emits outbound invocation; ws.send returns false -> fail_disconnected_invocation + scheduleFrame().
+    win.flushRaf();
+    assert.equal(failedCalls.length, 1);
+    assert.deepEqual(failedCalls[0].bytes, invocationBytes);
+    assert.equal(failedCalls[0].reason, "disconnected");
+    assert.equal(win.rafs.size, 1, "disconnect failure must schedule the next frame immediately");
+
+    // Very next frame runs and :disabled is unlocked.
+    win.flushRaf();
+    assert.equal(buttonDisabled, false, ":disabled must unlock on the very next frame");
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});

@@ -435,3 +435,63 @@ test("ImeBridge handleKeyDown calls preventDefault on Tab and Shift+Tab even whe
 
   ime.dispose();
 });
+
+test("ImeBridge handleKeyDown calls stopPropagation on wantsKeyboard and Tab/Shift+Tab, and skips it on WASD when wantsKeyboard is false", () => {
+  const doc = new FakeDocument();
+  const container = doc.createElement("div");
+  const fallback = doc.createElement("canvas");
+  container.appendChild(fallback);
+  const { host } = makeFakeHost();
+  let wantsKb = false;
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: fallback as unknown as HTMLElement,
+    host,
+    onDirty: () => {},
+    wantsKeyboard: () => wantsKb,
+  });
+
+  const send = (key: string, shiftKey = false) => {
+    let prevented = false;
+    let stopped = false;
+    ime.handleKeyDown({
+      key,
+      keyCode: 0,
+      isComposing: false,
+      repeat: false,
+      shiftKey,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        prevented = true;
+      },
+      stopPropagation: () => {
+        stopped = true;
+      },
+    } as unknown as KeyboardEvent);
+    return { prevented, stopped };
+  };
+
+  for (const key of ["w", "a", "s", "d"]) {
+    assert.deepEqual(
+      send(key),
+      { prevented: false, stopped: false },
+      `WASD key '${key}' must not preventDefault or stopPropagation when wantsKeyboard() is false`,
+    );
+  }
+
+  assert.deepEqual(send("Tab", false), { prevented: true, stopped: true });
+  assert.deepEqual(send("Tab", true), { prevented: true, stopped: true });
+
+  wantsKb = true;
+  for (const key of ["w", "a", "s", "d"]) {
+    assert.deepEqual(
+      send(key),
+      { prevented: true, stopped: true },
+      `focused TextInput must preventDefault and stopPropagation for '${key}' when wantsKeyboard() is true`,
+    );
+  }
+
+  ime.dispose();
+});

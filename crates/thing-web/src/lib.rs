@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use cultcache_rs::check_payload_depth;
 use thing_contract::wire::ws;
-use thing_contract::{Channel, Rgba, provider_of_surface_key};
+use thing_contract::{
+    Channel, CommandResult, DatabaseEntry, Rgba, Seq, is_timestamp_text, provider_of_surface_key,
+};
 use thing_core::command::{HostEffect, Resume};
 use thing_core::diagnostic::Code;
 use thing_core::input::{CursorShape, InputEvent, Key, Modifiers, PointerButton, WheelUnit};
@@ -1145,6 +1147,67 @@ impl WebHost {
                 Err("inbound CommandInvocation (0x10) frame is invalid on client".into())
             }
         }
+    }
+
+    /// Fail an outbound `CommandInvocation` locally when the WebSocket is disconnected so `Core`
+    /// unlocks `:disabled` and surfaces `reason` on the very next frame instead of waiting for the
+    /// 15-second invocation timeout. Accepts either an outbound `0x10` WS frame or raw MessagePack
+    /// `CommandInvocation` bytes.
+    pub fn fail_disconnected_invocation(
+        &mut self,
+        invocation_bytes: &[u8],
+        reason: &str,
+    ) -> Result<bool, String> {
+        if invocation_bytes.is_empty() {
+            return Err("empty invocation bytes".into());
+        }
+        let inv = match ws::decode(invocation_bytes) {
+            Ok(ws::Frame::CommandInvocation { provider_id, payload }) => {
+                let decoded = thing_contract::wire::decode_invocation(&payload)
+                    .map_err(|e| format!("invocation decode failed: {e}"))?;
+                let expected_provider = provider_of_surface_key(&decoded.surface_key)
+                    .ok_or_else(|| {
+                        format!(
+                            "invocation surface key {:?} has no provider",
+                            decoded.surface_key
+                        )
+                    })?;
+                if expected_provider != provider_id {
+                    return Err(format!(
+                        "invocation provider_id {:?} does not match surface key provider {:?}",
+                        provider_id, expected_provider
+                    ));
+                }
+                decoded
+            }
+            Ok(_) => return Ok(false),
+            Err(_) => thing_contract::wire::decode_invocation(invocation_bytes)
+                .map_err(|e| format!("invocation decode failed: {e}"))?,
+        };
+        let provider = provider_of_surface_key(&inv.surface_key)
+            .ok_or_else(|| {
+                format!(
+                    "invocation surface key {:?} has no provider",
+                    inv.surface_key
+                )
+            })?
+            .to_owned();
+        let result = CommandResult::failed(&inv, Seq::first(), reason);
+        let (result_key, result_payload) = thing_contract::wire::encode_result(&result)
+            .map_err(|e| format!("result encode failed: {e}"))?;
+        let stored_at = if is_timestamp_text(&inv.issued_at) {
+            inv.issued_at.as_str()
+        } else {
+            "2026-01-01T00:00:00Z"
+        };
+        let address = Address {
+            provider,
+            schema: CommandResult::SCHEMA_NAME.to_owned(),
+            key: result_key,
+        };
+        self.store
+            .admit_contract_checked(address, result_payload, stored_at, |_| Ok(()))?;
+        Ok(true)
     }
 
     /// Reset `Core` and `RecordStore` on WebSocket reconnect while retaining loaded fonts
@@ -2304,6 +2367,16 @@ impl ThingWeb {
 
     pub fn apply_ws_frame(&mut self, bytes: &[u8]) -> Result<bool, JsError> {
         self.0.apply_ws_frame(bytes).map_err(|e| JsError::new(&e))
+    }
+
+    pub fn fail_disconnected_invocation(
+        &mut self,
+        invocation_bytes: &[u8],
+        reason: &str,
+    ) -> Result<bool, JsError> {
+        self.0
+            .fail_disconnected_invocation(invocation_bytes, reason)
+            .map_err(|e| JsError::new(&e))
     }
 
     pub fn reset_store(&mut self) {
@@ -4943,5 +5016,84 @@ mod tests {
         assert!(!host.would_start_pointer_press(ti_x, ti_y, BUTTON_PRIMARY as u8, false));
         assert!(!host.would_start_pointer_press(f32::NAN, ti_y, BUTTON_PRIMARY as u8, false));
         assert!(!host.would_start_pointer_press(ti_x, ti_y, 99, false));
+    }
+
+    #[test]
+    fn fail_disconnected_invocation_unlocks_disabled_button_on_next_frame() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let doc = simple_surface("ygg.dash", "disc");
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let f_admit = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&f_admit).unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let frame1 = host.frame(1_767_225_600_000, 400.0, 200.0, 1.0).unwrap();
+        assert!(frame1.ops_len() > 0);
+
+        // Click button at (10, 10): mints invocation and locks button as :disabled while in-flight.
+        host.push_pointer_down(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        let frame2 = host.frame(1_767_225_600_050, 400.0, 200.0, 1.0).unwrap();
+        let out_spans = frame2.outbound_spans();
+        assert_eq!(out_spans.len(), 2, "expected 1 outbound 0x10 invocation frame");
+        let raw_bytes = frame2.bytes();
+        let ws_out = &raw_bytes[out_spans[0] as usize..(out_spans[0] + out_spans[1]) as usize];
+
+        // While invocation is in-flight, clicking again must NOT emit another invocation (:disabled).
+        host.push_pointer_down(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        let frame3 = host.frame(1_767_225_600_100, 400.0, 200.0, 1.0).unwrap();
+        assert!(
+            frame3.outbound_spans().is_empty(),
+            "button must remain :disabled while invocation is in-flight"
+        );
+
+        // Fail the disconnected invocation immediately and step one frame (before 15s timeout).
+        assert!(
+            host.fail_disconnected_invocation(ws_out, "disconnected")
+                .unwrap()
+        );
+        let _frame4 = host.frame(1_767_225_600_150, 400.0, 200.0, 1.0).unwrap();
+
+        // Button is unlocked on frame4 -> clicking immediately on the next tick mints a new invocation.
+        host.push_pointer_down(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        let frame5 = host.frame(1_767_225_600_200, 400.0, 200.0, 1.0).unwrap();
+        assert_eq!(
+            frame5.outbound_spans().len(),
+            2,
+            "button :disabled must unlock on the very next frame after fail_disconnected_invocation"
+        );
+
+        // Also accept raw MessagePack CommandInvocation bytes (not wrapped in 0x10 WS frame).
+        let raw_bytes5 = frame5.bytes();
+        let spans5 = frame5.outbound_spans();
+        let ws_out5 = &raw_bytes5[spans5[0] as usize..(spans5[0] + spans5[1]) as usize];
+        let raw_inv_payload = match ws::decode(ws_out5).unwrap() {
+            ws::Frame::CommandInvocation { payload, .. } => payload,
+            other => panic!("unexpected frame {other:?}"),
+        };
+        assert!(
+            host.fail_disconnected_invocation(&raw_inv_payload, "disconnected")
+                .unwrap()
+        );
+        let _frame6 = host.frame(1_767_225_600_250, 400.0, 200.0, 1.0).unwrap();
+        host.push_pointer_down(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(10.0, 10.0, BUTTON_PRIMARY, 0).unwrap();
+        let frame7 = host.frame(1_767_225_600_300, 400.0, 200.0, 1.0).unwrap();
+        assert_eq!(frame7.outbound_spans().len(), 2);
+
+        // Empty / invalid bytes fail cleanly.
+        assert!(host.fail_disconnected_invocation(&[], "disconnected").is_err());
+        assert!(host.fail_disconnected_invocation(&[0xff, 0x00], "disconnected").is_err());
     }
 }
