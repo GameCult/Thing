@@ -89,13 +89,14 @@ fn a_script_and_a_store_hold_the_same_records() {
 }
 
 #[test]
-fn another_schema_at_the_key_answers_present_under_its_own_schema() {
+fn another_schema_at_the_key_answers_absent_while_own_schema_answers_present() {
     let mut state = MemState::new();
     script(Fixture::F10Hostile, &mut state);
     let asked = address("provider.hostile", NOWHERE, "row-1");
-    let found = state.read(&asked);
-    let Lookup::Present(entry) = found else { panic!("{found:?}") };
-    assert_eq!(entry.address, asked);
+    assert_eq!(state.read(&asked), Lookup::Absent);
+    let own = address("provider.hostile", SWARM_SCHEMA, "row-1");
+    let Lookup::Present(entry) = state.read(&own) else { panic!("not present under own schema") };
+    assert_eq!(entry.address, own);
     let Record::State { schema, .. } = entry.record else { panic!("not state") };
     assert_eq!(schema, SWARM_SCHEMA);
     assert_eq!(state.read(&address("provider.hostile", NOWHERE, "row-2")), Lookup::Absent);
@@ -146,8 +147,8 @@ fn a_refused_put_replaces_an_older_good_record() {
     state.put_state_raw(key.clone(), vec![0xc1], &Swarm::schema_members());
     let Lookup::Refused(refusal) = state.read(&key) else { panic!("not refused") };
     assert_eq!(refusal.address, key);
-    // Refused whichever schema is asked at that key.
-    assert!(matches!(state.read(&at(NOWHERE, "summary")), Lookup::Refused(_)));
+    // Another schema at the same key stays Absent rather than bleeding this refusal.
+    assert_eq!(state.read(&at(NOWHERE, "summary")), Lookup::Absent);
     let changes = state.drain();
     assert!(matches!(changes.as_slice(), [Change::Upsert(_), Change::Refused(_)]), "{changes:?}");
     // A good record replaces the refusal.

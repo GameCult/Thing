@@ -226,12 +226,49 @@ fn members_empty_store_refuses_every_record() {
 
 #[test]
 fn schema_mismatch_missing_member_and_absence() {
-    // f10's schema-mismatch surface asks nowhere.v1 of a key that holds a swarm.
+    // f10's schema-mismatch surface asks nowhere.v1 of row-1; because RecordStore keys by
+    // (provider, schema, key), swarm.v1 at row-1 does not bleed into nowhere.v1 -> Absent.
     let hostile = Fixture::F10Hostile.load();
     let surface = hostile.surfaces.iter().find(|s| s.label.as_str() == "schema-mismatch").unwrap();
     let (mut rig, _) = Rig::fixture(Fixture::F10Hostile);
     let applied = rig.bind(surface);
-    assert_eq!(code(value(rig.tree(surface), "mismatch", Field::Content)), Code::BindSchemaMismatch);
+    assert_eq!(value(rig.tree(surface), "mismatch", Field::Content), &Bound::Absent);
+    assert_eq!(applied.diagnostics, vec![]);
+
+    // A faulty port returning a record of another schema on read() triggers BindSchemaMismatch.
+    struct WrongSchemaRead(MemState);
+    impl StatePort for WrongSchemaRead {
+        fn read(&self, address: &Address) -> thing_core::port::Lookup {
+            if address.schema == "gamecult.thing3.test.nowhere.v1" && address.key == "row-1" {
+                return self.0.read(&Address {
+                    provider: address.provider.clone(),
+                    schema: SWARM_SCHEMA.into(),
+                    key: address.key.clone(),
+                });
+            }
+            self.0.read(address)
+        }
+        fn list(&self, prefix: &Prefix) -> Vec<thing_core::port::Lookup> {
+            self.0.list(prefix)
+        }
+        fn subscribe(&mut self, interest: Interest) -> thing_core::port::SubscriptionId {
+            self.0.subscribe(interest)
+        }
+        fn unsubscribe(&mut self, id: thing_core::port::SubscriptionId) {
+            self.0.unsubscribe(id)
+        }
+        fn drain(&mut self) -> Vec<Change> {
+            self.0.drain()
+        }
+    }
+    let mut mismatched_port = MemState::from_fixture(Fixture::F10Hostile);
+    state::script(Fixture::F10Hostile, &mut mismatched_port);
+    let mut wrong_port = WrongSchemaRead(mismatched_port);
+    let tree = resolve(surface, &wrong_port, &Limits::default()).tree.unwrap();
+    let mut binder = Binder::new(Limits::default());
+    let applied = binder.bind(tree, &mut wrong_port, &mut Ledger::new());
+    let bound = binder.tree(&surface.record_key()).unwrap();
+    assert_eq!(code(value(bound, "mismatch", Field::Content)), Code::BindSchemaMismatch);
     assert_eq!(applied.diagnostics.len(), 1);
     assert_eq!(applied.diagnostics[0].code, Code::BindSchemaMismatch);
 

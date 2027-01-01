@@ -207,14 +207,52 @@ fn a_contract_schema_is_refused_at_the_state_doors() {
 }
 
 #[test]
-fn admit_value_bypasses_the_decode_and_a_read_of_another_schema_answers_the_held_one() {
+fn admit_value_bypasses_the_decode_and_other_schemas_are_absent() {
     let mut store = RecordStore::new();
     let at = address("p", STATE, "row");
     store.admit_value(at.clone(), StateValue::Bytes(vec![1, 2].into()));
-    let asked = address("p", "gamecult.thing3.other.v1", "row");
-    // The slot is the provider and key; the held schema rides in the record.
-    let Lookup::Present(entry) = store.read(&asked) else { panic!("absent") };
+    let Lookup::Present(entry) = store.read(&at) else { panic!("present") };
     assert!(matches!(entry.record, Record::State { schema, .. } if schema == STATE));
+    let asked = address("p", "gamecult.thing3.other.v1", "row");
+    assert_eq!(store.read(&asked), Lookup::Absent);
+}
+
+#[test]
+fn provider_state_keys_by_provider_schema_and_key_without_cross_schema_clobber() {
+    let schema_a = "gamecult.thing3.test.alpha.v1";
+    let schema_b = "gamecult.thing3.test.beta.v1";
+    let schema_c = "gamecult.thing3.test.gamma.v1";
+    let addr_a = address("p", schema_a, "main");
+    let addr_b = address("p", schema_b, "main");
+    let addr_c = address("p", schema_c, "main");
+
+    let mut store = RecordStore::new();
+    store.subscribe(Interest::Prefix(prefix("p", schema_a, "")));
+    store.subscribe(Interest::Prefix(prefix("p", schema_b, "")));
+    store.register_schema(schema_a.into(), rows()).unwrap();
+    store.register_schema(schema_b.into(), rows()).unwrap();
+
+    store.admit_registered_state_checked(addr_a.clone(), one(11)).unwrap();
+    store.admit_registered_state_checked(addr_b.clone(), one(22)).unwrap();
+
+    let expected_a = Record::State {
+        schema: schema_a.into(),
+        value: StateValue::Record(vec![("n".into(), StateValue::Int(11.into()))]),
+    };
+    let expected_b = Record::State {
+        schema: schema_b.into(),
+        value: StateValue::Record(vec![("n".into(), StateValue::Int(22.into()))]),
+    };
+
+    assert_eq!(store.read(&addr_a), Lookup::Present(Entry { address: addr_a.clone(), record: expected_a }));
+    assert_eq!(store.read(&addr_b), Lookup::Present(Entry { address: addr_b.clone(), record: expected_b.clone() }));
+    assert_eq!(store.read(&addr_c), Lookup::Absent);
+    assert_eq!(store.keys("p", schema_a), vec!["main"]);
+    assert_eq!(store.keys("p", schema_b), vec!["main"]);
+
+    store.remove(&addr_a);
+    assert_eq!(store.read(&addr_a), Lookup::Absent);
+    assert_eq!(store.read(&addr_b), Lookup::Present(Entry { address: addr_b, record: expected_b }));
 }
 
 #[test]
