@@ -4,8 +4,10 @@ import test from "node:test";
 import {
   ImeBridge,
   KEY_CHAR,
+  KEY_TAB,
   MOD_ALT,
   MOD_CTRL,
+  MOD_SHIFT,
   RENDER_IR_VERSION,
   type ThingWebLike,
   type WebFrameLike,
@@ -380,6 +382,56 @@ test("ImeBridge handleKeyDown only calls preventDefault when wantsKeyboard retur
     }),
   );
   assert.equal(preventedTrue, true, "keydown MUST call preventDefault when wantsKeyboard() is true");
+
+  ime.dispose();
+});
+
+test("ImeBridge handleKeyDown calls preventDefault on Tab and Shift+Tab even when wantsKeyboard is false, while Space and w skip preventDefault", () => {
+  const doc = new FakeDocument();
+  const container = doc.createElement("div");
+  const fallback = doc.createElement("canvas");
+  container.appendChild(fallback);
+  const { host, calls } = makeFakeHost();
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: fallback as unknown as HTMLElement,
+    host,
+    onDirty: () => {},
+    wantsKeyboard: () => false,
+  });
+
+  const sendKey = (key: string, shiftKey = false, ctrlKey = false, altKey = false, metaKey = false) => {
+    let prevented = false;
+    ime.handleKeyDown({
+      key,
+      keyCode: 0,
+      isComposing: false,
+      repeat: false,
+      shiftKey,
+      ctrlKey,
+      altKey,
+      metaKey,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as KeyboardEvent);
+    return prevented;
+  };
+
+  assert.equal(sendKey("w"), false, "w must skip preventDefault when wantsKeyboard() is false");
+  assert.equal(sendKey(" "), false, "Space must skip preventDefault when wantsKeyboard() is false");
+
+  calls.length = 0;
+  assert.equal(sendKey("Tab", false), true, "Tab must call preventDefault even when wantsKeyboard() is false");
+  assert.deepEqual(calls, [{ op: "push_key", args: [KEY_TAB, 0, 0, false] }]);
+
+  calls.length = 0;
+  assert.equal(sendKey("Tab", true), true, "Shift+Tab must call preventDefault even when wantsKeyboard() is false");
+  assert.deepEqual(calls, [{ op: "push_key", args: [KEY_TAB, 0, MOD_SHIFT, false] }]);
+
+  // Ctrl+Tab / Alt+Tab remain browser/OS shortcuts when wantsKeyboard() is false.
+  assert.equal(sendKey("Tab", false, true, false, false), false, "Ctrl+Tab skips preventDefault when wantsKeyboard() is false");
+  assert.equal(sendKey("Tab", false, false, true, false), false, "Alt+Tab skips preventDefault when wantsKeyboard() is false");
 
   ime.dispose();
 });

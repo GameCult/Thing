@@ -99,6 +99,7 @@ export interface MountThingWebOptions {
   container: HTMLElement;
   host: ThingWebLike;
   wsUrl?: string;
+  surfaceKey?: string;
   onEffect?: (effect: HostEffectEvent) => void;
   onConfirmChange?: (confirming: ConfirmState | null) => void;
   onDiagnostic?: (diag: DiagnosticEvent) => void;
@@ -251,6 +252,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
           ime.reset();
           lastWantsKeyboard = false;
           host.reset_store();
+          if (options.surfaceKey !== undefined) {
+            host.show_surface_key(options.surfaceKey);
+          }
           if (hasHostFocus) {
             host.push_focus(true);
           }
@@ -564,6 +568,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   container.addEventListener("focusin", onFocusIn);
   container.addEventListener("focusout", onFocusOut);
 
+  if (options.surfaceKey !== undefined) {
+    host.show_surface_key(options.surfaceKey);
+  }
   ws?.connect();
   scheduleFrame();
 

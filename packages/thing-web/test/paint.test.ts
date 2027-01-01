@@ -1140,11 +1140,17 @@ test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses u
   const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
   let offscreenConstructs = 0;
   let returnNullContext = false;
+  const createdCanvases: FakeOffscreenCanvas[] = [];
 
   class FakeOffscreenCanvas {
     readonly fills: number[] = [];
-    constructor(readonly width: number, readonly height: number) {
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
       offscreenConstructs += 1;
+      createdCanvases.push(this);
     }
     getContext(kind: string) {
       if (kind !== "2d" || returnNullContext) return null;
@@ -1293,6 +1299,26 @@ test("paintFrame glyph bitmap cache hits, distinguishes 16.0 vs 16.1, bypasses u
       { dpr: 2, cssWidth: 200, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
     );
     assert.equal(resources.glyphBitmapCache.size, MAX_CACHED_GLYPH_BITMAPS);
+
+    const cachedCanvases = createdCanvases.filter((c) => c.fills.length > 0);
+    const activeSet = new Set(Array.from(resources.glyphBitmapCache.values(), (entry) => entry.canvas));
+    assert.equal(activeSet.size, MAX_CACHED_GLYPH_BITMAPS);
+    const evictedCanvases = cachedCanvases.filter((c) => !activeSet.has(c));
+    assert.equal(evictedCanvases.length, 66, "2 earlier + 64 overflow entries must be evicted from LRU");
+    for (const c of evictedCanvases) {
+      assert.equal(c.width, 0, "evicted OffscreenCanvas must shrink width to 0");
+      assert.equal(c.height, 0, "evicted OffscreenCanvas must shrink height to 0");
+    }
+    for (const entry of resources.glyphBitmapCache.values()) {
+      assert.ok(entry.canvas.width > 0 && entry.canvas.height > 0, "live cached entries stay sized");
+    }
+
+    resources.clear();
+    assert.equal(resources.glyphBitmapCache.size, 0);
+    for (const c of cachedCanvases) {
+      assert.equal(c.width, 0, "clear() must shrink all cached OffscreenCanvas widths to 0");
+      assert.equal(c.height, 0, "clear() must shrink all cached OffscreenCanvas heights to 0");
+    }
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

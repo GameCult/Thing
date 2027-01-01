@@ -1361,3 +1361,74 @@ test("mountThingWeb ws.onReset clears lastWantsKeyboard immediately before next 
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
   }
 });
+
+test("mountThingWeb surfaceKey calls show_surface_key on mount and inside ws.onReset after reset_store", () => {
+  const prevRO = globalThis.ResizeObserver;
+  const prevWS = globalThis.WebSocket;
+  FakeWs.instances = [];
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  (globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeWs;
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+    const container = doc.createElement("div");
+
+    const ops: string[] = [];
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_font_fallback: (_fontIds: Uint32Array, _inheritAxes: boolean) => {},
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {
+        ops.push("reset_store");
+      },
+      show_surface_key: (key: string) => {
+        ops.push(`show:${key}`);
+      },
+      clear_surface: () => {},
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: () => {},
+      push_pointer_up: () => {},
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: () => {},
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      frame: () => emptyFrame(),
+    };
+
+    const mounted = mountThingWeb({
+      container: container as unknown as HTMLElement,
+      host,
+      wsUrl: "ws://127.0.0.1:9999/ws",
+      surfaceKey: "hud/main",
+    });
+
+    assert.deepEqual(ops, ["show:hud/main"], "surfaceKey must auto-show on mount");
+
+    ops.length = 0;
+    FakeWs.instances[0].triggerOpen();
+    assert.deepEqual(
+      ops,
+      ["reset_store", "show:hud/main"],
+      "ws.onReset must call show_surface_key(surfaceKey) after reset_store()",
+    );
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWS;
+  }
+});

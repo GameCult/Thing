@@ -174,12 +174,31 @@ function cacheGet<K, V>(map: Map<K, V>, key: K): V | undefined {
   return val;
 }
 
-function cacheSet<K, V>(map: Map<K, V>, key: K, val: V, maxEntries = MAX_CACHED_PATHS): void {
+function releaseGlyphBitmap(entry: GlyphBitmapEntry): void {
+  entry.canvas.width = 0;
+  entry.canvas.height = 0;
+}
+
+function cacheSet<K, V>(
+  map: Map<K, V>,
+  key: K,
+  val: V,
+  maxEntries = MAX_CACHED_PATHS,
+  onEvict?: (evicted: V) => void,
+): void {
   if (map.has(key)) {
+    const prev = map.get(key)!;
     map.delete(key);
+    if (onEvict && prev !== val) {
+      onEvict(prev);
+    }
   } else if (map.size >= maxEntries) {
     const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
+    if (oldest !== undefined) {
+      const evicted = map.get(oldest)!;
+      map.delete(oldest);
+      onEvict?.(evicted);
+    }
   }
   map.set(key, val);
 }
@@ -213,6 +232,9 @@ export class PainterResources<TImage extends ImageLike = HTMLImageElement> {
 
   clear(): void {
     this.glyphCache.clear();
+    for (const entry of this.glyphBitmapCache.values()) {
+      releaseGlyphBitmap(entry);
+    }
     this.glyphBitmapCache.clear();
     this.offscreen2dSupported = true;
     for (const entry of this.imageCache.values()) {
@@ -990,7 +1012,13 @@ export function paintFrame<TImage extends ImageLike = HTMLImageElement>(
                       logicalW: bmpW / dpr,
                       logicalH: bmpH / dpr,
                     };
-                    cacheSet(resources.glyphBitmapCache, bmpKey, bmp, MAX_CACHED_GLYPH_BITMAPS);
+                    cacheSet(
+                      resources.glyphBitmapCache,
+                      bmpKey,
+                      bmp,
+                      MAX_CACHED_GLYPH_BITMAPS,
+                      releaseGlyphBitmap,
+                    );
                   } else {
                     resources.offscreen2dSupported = false;
                   }

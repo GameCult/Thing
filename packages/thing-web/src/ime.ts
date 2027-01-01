@@ -162,7 +162,8 @@ export class ImeBridge {
     if (mapped.printable !== undefined && !ev.metaKey && ((!ev.ctrlKey && !ev.altKey) || isAltGr)) {
       this.host.push_text(mapped.printable);
     }
-    if (this.wantsKeyboard()) {
+    const isThingTab = ev.key === "Tab" && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+    if (isThingTab || this.wantsKeyboard()) {
       ev.preventDefault();
     }
     this.onDirty();
