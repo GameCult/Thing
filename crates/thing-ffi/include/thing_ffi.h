@@ -342,6 +342,8 @@ typedef struct ThingHostConfig {
     uint32_t client_len;
     uint32_t timeout_ms;
     ThingAtlasConfig atlas;
+    uint32_t text_change_debounce_ms;
+    uint32_t stream_timeout_ms;
 } ThingHostConfig;
 
 typedef struct ThingRect {
