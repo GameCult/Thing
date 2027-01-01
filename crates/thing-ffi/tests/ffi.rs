@@ -5147,6 +5147,152 @@ fn admit_contract_rejects_envelope_mismatch_and_evicts_stale_record() {
         );
         assert!(host_err(host).contains("record_key"));
 
+        // 3. CompositionDocument publisher + record_key mismatches.
+        let comp_doc = thing_contract::CompositionDocument {
+            publisher: PROVIDER.into(),
+            name: seg("comp_check"),
+            version: ver(1),
+            params: vec![],
+            body: boxed("comp-root", vec![]),
+        };
+        let comp_key = comp_doc.record_key();
+        let comp_bytes = payload(&comp_doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                "other.pub".as_ptr(),
+                "other.pub".len() as u32,
+                thing_contract::CompositionDocument::SCHEMA_NAME.as_ptr(),
+                thing_contract::CompositionDocument::SCHEMA_NAME.len() as u32,
+                comp_key.as_ptr(),
+                comp_key.len() as u32,
+                comp_bytes.as_ptr(),
+                comp_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("publisher"));
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                thing_contract::CompositionDocument::SCHEMA_NAME.as_ptr(),
+                thing_contract::CompositionDocument::SCHEMA_NAME.len() as u32,
+                "thing:composition:provider.ffi.other".as_ptr(),
+                "thing:composition:provider.ffi.other".len() as u32,
+                comp_bytes.as_ptr(),
+                comp_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("record_key"));
+
+        // 4. AssetCatalog provider_id + record_key mismatches.
+        let cat_doc = AssetCatalog {
+            provider_id: PROVIDER.into(),
+            catalog_id: seg("env_check"),
+            version: ver(1),
+            assets: vec![],
+        };
+        let cat_key = cat_doc.record_key();
+        let cat_bytes = payload(&cat_doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                "other.cat".as_ptr(),
+                "other.cat".len() as u32,
+                AssetCatalog::SCHEMA_NAME.as_ptr(),
+                AssetCatalog::SCHEMA_NAME.len() as u32,
+                cat_key.as_ptr(),
+                cat_key.len() as u32,
+                cat_bytes.as_ptr(),
+                cat_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("provider_id"));
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                AssetCatalog::SCHEMA_NAME.as_ptr(),
+                AssetCatalog::SCHEMA_NAME.len() as u32,
+                "thing:assets:other".as_ptr(),
+                "thing:assets:other".len() as u32,
+                cat_bytes.as_ptr(),
+                cat_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("record_key"));
+
+        // 5. CommandResult empty provider + record_key mismatch.
+        let inv = CommandInvocation {
+            invocation_id: "inv-env-1".into(),
+            surface_key: key.clone(),
+            surface_version: ver(1),
+            command: "run".into(),
+            payload: thing_contract::RecordPayload {
+                schema: thing_contract::EMPTY_PAYLOAD_SCHEMA.into(),
+                bytes: vec![0x90],
+            },
+            captured: vec![],
+            client: "renderer.ffi".into(),
+            issued_at: PINNED_CLOCK.into(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+            arg: None,
+        };
+        let res_doc = CommandResult::failed(&inv, Seq::first(), "err");
+        let res_key = res_doc.record_key();
+        let res_bytes = payload(&res_doc);
+        let empty_prov = "";
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                empty_prov.as_ptr(),
+                0,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                res_key.as_ptr(),
+                res_key.len() as u32,
+                res_bytes.as_ptr(),
+                res_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("provider_id"));
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                CommandResult::SCHEMA_NAME.as_ptr(),
+                CommandResult::SCHEMA_NAME.len() as u32,
+                "thing:result:other.1".as_ptr(),
+                "thing:result:other.1".len() as u32,
+                res_bytes.as_ptr(),
+                res_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("record_key"));
+
         thing_host_destroy(host);
     }
 }

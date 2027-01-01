@@ -152,6 +152,9 @@ export function encodeWsFrame(frame: WsFrame): Uint8Array {
 }
 
 export function checkMsgpackDepth(bytes: Uint8Array, maxDepth = 256): void {
+  if (!Number.isInteger(maxDepth) || maxDepth < 0) {
+    throw new RangeError(`invalid maxDepth: ${maxDepth}`);
+  }
   if (bytes.byteLength === 0) {
     throw new RangeError("empty MessagePack payload");
   }

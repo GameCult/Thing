@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  checkMsgpackDepth,
   decodeWsFrame,
   encodeWsFrame,
   MAX_FRAME_BYTES,
@@ -322,4 +323,9 @@ test("decodeWsFrame enforces 256-level MessagePack nesting depth on TAG_SCHEMA_C
       ),
     RangeError,
   );
+
+  // Invalid maxDepth (NaN, negative, non-integer) throws RangeError.
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), Number.NaN), RangeError);
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), -1), RangeError);
+  assert.throws(() => checkMsgpackDepth(new Uint8Array([0x00]), 1.5), RangeError);
 });
