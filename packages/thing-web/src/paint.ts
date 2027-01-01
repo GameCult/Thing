@@ -910,11 +910,21 @@ function resolveColrBrush<TImage>(
     const startDeg = brushFloats[f + 2];
     const endDeg = brushFloats[f + 3];
     const spanDeg = endDeg - startDeg;
-    if (Math.abs(spanDeg) > 1e-6) {
+    if (spanDeg > 1e-6) {
       const grad = ctx.createConicGradient((startDeg * Math.PI) / 180, cx, cy);
       for (let i = 0; i < stopLen; i++) {
         const idx = stopOff + i;
         const t = ((stopOffsets[idx] ?? 0) * spanDeg) / 360;
+        grad.addColorStop(Math.min(1, Math.max(0, t)), rgbaCss(stopColors[idx] ?? 0));
+      }
+      return grad;
+    }
+    if (spanDeg < -1e-6) {
+      const absSpan = -spanDeg;
+      const grad = ctx.createConicGradient((endDeg * Math.PI) / 180, cx, cy);
+      for (let i = 0; i < stopLen; i++) {
+        const idx = stopOff + i;
+        const t = ((1 - (stopOffsets[idx] ?? 0)) * absSpan) / 360;
         grad.addColorStop(Math.min(1, Math.max(0, t)), rgbaCss(stopColors[idx] ?? 0));
       }
       return grad;

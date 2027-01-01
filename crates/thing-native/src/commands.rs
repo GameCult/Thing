@@ -266,7 +266,7 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Option<DecodedImage> {
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         png::ColorType::Grayscale => raw.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return None,
+        _ => return None,
     };
     if rgba.len() > MAX_IMAGE_BYTES {
         return None;
@@ -276,6 +276,76 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Option<DecodedImage> {
         height: info.height,
         rgba,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormatHint {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+    Bmp,
+}
+
+impl ImageFormatHint {
+    fn to_image_format(self) -> image::ImageFormat {
+        match self {
+            Self::Png => image::ImageFormat::Png,
+            Self::Jpeg => image::ImageFormat::Jpeg,
+            Self::Webp => image::ImageFormat::WebP,
+            Self::Gif => image::ImageFormat::Gif,
+            Self::Bmp => image::ImageFormat::Bmp,
+        }
+    }
+}
+
+pub fn decode_raster_rgba(bytes: &[u8], hint: Option<ImageFormatHint>) -> Option<DecodedImage> {
+    let format = match hint {
+        Some(h) => h.to_image_format(),
+        None => {
+            let guessed = image::guess_format(bytes).ok()?;
+            match guessed {
+                image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Gif
+                | image::ImageFormat::Bmp => guessed,
+                _ => return None,
+            }
+        }
+    };
+    if format == image::ImageFormat::Png {
+        return decode_png_rgba(bytes);
+    }
+
+    // Check header dimensions BEFORE allocating/decoding pixels (decompression bomb guard).
+    let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
+        return None;
+    }
+    let rgba_bytes = u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)?;
+    if rgba_bytes > MAX_IMAGE_BYTES as u64 {
+        return None;
+    }
+
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some((MAX_IMAGE_BYTES as u64).saturating_mul(2));
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    let rgba_img = reader.decode().ok()?.to_rgba8();
+    let (width, height) = rgba_img.dimensions();
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
+        return None;
+    }
+    let rgba = rgba_img.into_raw();
+    if rgba.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    Some(DecodedImage { width, height, rgba })
 }
 
 fn parse_local_file_uri(uri: &str) -> Option<&str> {
@@ -320,14 +390,31 @@ pub fn load_image_uri_with_asset_dir(uri: &str, asset_dir: Option<&Path>) -> Opt
     if let Some(rest) = uri.strip_prefix("data:") {
         let (meta, payload) = rest.split_once(',')?;
         let meta_lower = meta.to_ascii_lowercase();
-        if !meta_lower.starts_with("image/png") || !meta_lower.ends_with(";base64") {
+        let mut parts = meta_lower.split(';');
+        let mime = parts.next()?.trim();
+        let hint = match mime {
+            "image/png" => ImageFormatHint::Png,
+            "image/jpeg" | "image/jpg" => ImageFormatHint::Jpeg,
+            "image/webp" => ImageFormatHint::Webp,
+            "image/gif" => ImageFormatHint::Gif,
+            "image/bmp" => ImageFormatHint::Bmp,
+            _ => return None,
+        };
+        let rest_parts: Vec<&str> = parts.map(str::trim).collect();
+        if rest_parts.last().copied() != Some("base64") {
+            return None;
+        }
+        if !rest_parts[..rest_parts.len() - 1]
+            .iter()
+            .all(|p| p.starts_with("charset="))
+        {
             return None;
         }
         if payload.len() > MAX_IMAGE_BYTES * 2 {
             return None;
         }
         let bytes = decode_base64(payload)?;
-        return decode_png_rgba(&bytes);
+        return decode_raster_rgba(&bytes, Some(hint));
     }
 
     let root = asset_dir?;
@@ -351,7 +438,7 @@ pub fn load_image_uri_with_asset_dir(uri: &str, asset_dir: Option<&Path>) -> Opt
     let mut reader = BufReader::new(file);
     let mut bytes = Vec::with_capacity(len as usize);
     std::io::Read::read_to_end(&mut reader, &mut bytes).ok()?;
-    decode_png_rgba(&bytes)
+    decode_raster_rgba(&bytes, None)
 }
 
 pub(crate) fn ch(v: u8) -> Channel {
@@ -816,6 +903,22 @@ mod tests {
     use thing_core::layout::Measure;
     use thing_hbgpu::HbGpuMeasure;
 
+    fn encode_b64(buf: &[u8]) -> String {
+        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for chunk in buf.chunks(3) {
+            let b0 = chunk[0] as usize;
+            let b1 = *chunk.get(1).unwrap_or(&0) as usize;
+            let b2 = *chunk.get(2).unwrap_or(&0) as usize;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            b64.push(TBL[(n >> 18) & 63] as char);
+            b64.push(TBL[(n >> 12) & 63] as char);
+            b64.push(if chunk.len() > 1 { TBL[(n >> 6) & 63] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { TBL[n & 63] as char } else { '=' });
+        }
+        b64
+    }
+
     fn tiny_png_data_uri() -> String {
         let mut buf = Vec::new();
         {
@@ -829,19 +932,7 @@ mod tests {
                 ])
                 .unwrap();
         }
-        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut b64 = String::new();
-        for chunk in buf.chunks(3) {
-            let b0 = chunk[0] as usize;
-            let b1 = *chunk.get(1).unwrap_or(&0) as usize;
-            let b2 = *chunk.get(2).unwrap_or(&0) as usize;
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            b64.push(TBL[(n >> 18) & 63] as char);
-            b64.push(TBL[(n >> 12) & 63] as char);
-            b64.push(if chunk.len() > 1 { TBL[(n >> 6) & 63] as char } else { '=' });
-            b64.push(if chunk.len() > 2 { TBL[n & 63] as char } else { '=' });
-        }
-        format!("data:image/png;base64,{b64}")
+        format!("data:image/png;base64,{}", encode_b64(&buf))
     }
 
     #[test]
@@ -1080,5 +1171,78 @@ mod tests {
             }
             other => panic!("expected Text op 1, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn raster_image_parity_data_uris_asset_dir_and_bomb_rejection() {
+        let img_rgb = image::RgbImage::from_fn(2, 2, |x, y| {
+            image::Rgb([(x * 100) as u8, (y * 100) as u8, 200])
+        });
+        let dyn_img = image::DynamicImage::ImageRgb8(img_rgb);
+
+        let encode_fmt = |fmt: image::ImageFormat| -> Vec<u8> {
+            let mut out = Cursor::new(Vec::new());
+            dyn_img.write_to(&mut out, fmt).unwrap();
+            out.into_inner()
+        };
+
+        let jpeg_bytes = encode_fmt(image::ImageFormat::Jpeg);
+        let gif_bytes = encode_fmt(image::ImageFormat::Gif);
+        let bmp_bytes = encode_fmt(image::ImageFormat::Bmp);
+        let webp_bytes = encode_fmt(image::ImageFormat::WebP);
+
+        // PNG, JPEG, JPG, GIF, BMP, WebP data: URIs all decode cleanly to 2x2 RGBA8.
+        assert!(load_image_uri(&tiny_png_data_uri()).is_some());
+        for (mime, bytes) in [
+            ("image/jpeg", &jpeg_bytes),
+            ("image/jpg", &jpeg_bytes),
+            ("image/gif", &gif_bytes),
+            ("image/bmp", &bmp_bytes),
+            ("image/webp", &webp_bytes),
+        ] {
+            let uri = format!("data:{mime};base64,{}", encode_b64(bytes));
+            let decoded = load_image_uri(&uri).unwrap_or_else(|| panic!("expected {mime} to decode"));
+            assert_eq!((decoded.width, decoded.height), (2, 2));
+            assert_eq!(decoded.rgba.len(), 16);
+        }
+
+        // Standard optional charset before ;base64 is allowed; non-raster SVG is rejected.
+        let charset_uri = format!("data:image/bmp;charset=utf-8;base64,{}", encode_b64(&bmp_bytes));
+        assert!(load_image_uri(&charset_uri).is_some());
+        let svg_uri = format!(
+            "data:image/svg+xml;base64,{}",
+            encode_b64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+        );
+        assert!(load_image_uri(&svg_uri).is_none());
+
+        // Local --asset-dir JPEG, BMP, extensionless/mixed-case files work via magic bytes; SVG rejected.
+        let base = std::env::temp_dir().join(format!("thing-native-raster-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("photo.JPG"), &jpeg_bytes).unwrap();
+        std::fs::write(base.join("icon_no_ext"), &bmp_bytes).unwrap();
+        std::fs::write(base.join("vector.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+
+        let jpg_loaded = load_image_uri_with_asset_dir("photo.JPG", Some(&base)).unwrap();
+        assert_eq!((jpg_loaded.width, jpg_loaded.height), (2, 2));
+        let bmp_loaded = load_image_uri_with_asset_dir("icon_no_ext", Some(&base)).unwrap();
+        assert_eq!((bmp_loaded.width, bmp_loaded.height), (2, 2));
+        assert!(load_image_uri_with_asset_dir("vector.svg", Some(&base)).is_none());
+
+        // Oversized header dimensions (e.g. 8192x8192 BMP header) rejected BEFORE pixel decode.
+        let mut bomb_bmp = vec![0u8; 54];
+        bomb_bmp[0..2].copy_from_slice(b"BM");
+        bomb_bmp[2..6].copy_from_slice(&(54u32).to_le_bytes());
+        bomb_bmp[10..14].copy_from_slice(&(54u32).to_le_bytes());
+        bomb_bmp[14..18].copy_from_slice(&(40u32).to_le_bytes());
+        bomb_bmp[18..22].copy_from_slice(&(8192i32).to_le_bytes());
+        bomb_bmp[22..26].copy_from_slice(&(8192i32).to_le_bytes());
+        bomb_bmp[26..28].copy_from_slice(&(1u16).to_le_bytes());
+        bomb_bmp[28..30].copy_from_slice(&(24u16).to_le_bytes());
+        assert!(decode_raster_rgba(&bomb_bmp, Some(ImageFormatHint::Bmp)).is_none());
+        let bomb_uri = format!("data:image/bmp;base64,{}", encode_b64(&bomb_bmp));
+        assert!(load_image_uri(&bomb_uri).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

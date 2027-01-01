@@ -29,6 +29,7 @@ export interface ImeBridgeOptions {
   host: ThingWebLike;
   onDirty: () => void;
   wantsKeyboard?: () => boolean;
+  passthrough?: boolean;
 }
 
 export function encodeModifiers(ev: {
@@ -95,6 +96,7 @@ export class ImeBridge {
   private readonly focusFallback: HTMLElement;
   private readonly onDirty: () => void;
   private readonly wantsKeyboard: () => boolean;
+  private readonly passthrough: boolean;
   private isComposing = false;
   private justEndedComposition = false;
   private composeBaseOffset = 0;
@@ -106,6 +108,7 @@ export class ImeBridge {
     this.focusFallback = options.focusFallback;
     this.onDirty = options.onDirty;
     this.wantsKeyboard = options.wantsKeyboard ?? (() => true);
+    this.passthrough = options.passthrough === true;
 
     const ta = options.container.ownerDocument.createElement("textarea");
     ta.tabIndex = -1;
@@ -154,6 +157,11 @@ export class ImeBridge {
     const mapped = mapDomKey(ev.key);
     if (!mapped) return;
 
+    const isModifiedTab = ev.key === "Tab" && (ev.ctrlKey || ev.altKey || ev.metaKey);
+    if (this.passthrough && !this.wantsKeyboard() && ev.key === "Tab" && !isModifiedTab) {
+      return;
+    }
+
     const mods = encodeModifiers(ev);
     this.host.push_key(mapped.kind, mapped.code, mods, ev.repeat);
     const isAltGr =
@@ -162,7 +170,6 @@ export class ImeBridge {
     if (mapped.printable !== undefined && !ev.metaKey && ((!ev.ctrlKey && !ev.altKey) || isAltGr)) {
       this.host.push_text(mapped.printable);
     }
-    const isModifiedTab = ev.key === "Tab" && (ev.ctrlKey || ev.altKey || ev.metaKey);
     const isThingTab = ev.key === "Tab" && !isModifiedTab;
     if (!isModifiedTab && (isThingTab || this.wantsKeyboard())) {
       ev.preventDefault();

@@ -293,6 +293,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
     host,
     onDirty: scheduleFrame,
     wantsKeyboard: () => lastWantsKeyboard,
+    passthrough,
   });
 
   const ws = options.wsUrl
@@ -571,6 +572,15 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPointerMove = (ev: PointerEvent): void => {
     const [x, y] = localPoint(ev);
     if (passthrough) {
+      if (activePointer === null && (ev.buttons ?? 0) !== 0) {
+        restorePassthroughCursor();
+        if (wasOverSurface) {
+          wasOverSurface = false;
+          host.push_cursor_left();
+          scheduleFrame();
+        }
+        return;
+      }
       const hints = readHostHintsAt(host, x, y);
       if (activePointer !== null) {
         if (!(hints !== null && hints.dragging && !hints.dragOverSurface)) {
