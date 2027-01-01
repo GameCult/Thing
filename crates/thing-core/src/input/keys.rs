@@ -10,10 +10,10 @@ use super::edit::{self, Dir, Op, Unit, VisualMove};
 use super::event::{Key, Modifiers};
 use super::focus::Focus;
 use super::hit;
-use super::pointer::{Owners, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
+use super::pointer::{Owners, Press, ScrollMove, Seen, line_px, notify_text_change, scroll_along, snap_slider, to_contract_modifiers, toggle_activation};
 use super::session::SessionOverlay;
 use crate::bind::{Bound, Field};
-use crate::command::{Activation, ActivationKind, fin};
+use crate::command::{Activation, ActivationKind, StreamKind, fin};
 use crate::diagnostic::Diagnostic;
 use crate::resolve::canonical_shortcut_key;
 use crate::time::Timestamp;
@@ -155,6 +155,7 @@ fn try_control_key(
 pub(super) fn key(
     focus: &mut Focus,
     session: &mut Option<SessionOverlay>,
+    press: &mut Option<Press>,
     key: Key,
     modifiers: Modifiers,
     repeat: bool,
@@ -180,6 +181,18 @@ pub(super) fn key(
 
     let has_cmd_mod = modifiers.ctrl || modifiers.alt || modifiers.meta;
     let floor = hit::modal_floor(seen.laid, &index);
+
+    // 2b. Escape while Slider Press::Drag is active -> cancel drag, restore prior draft,
+    // and drop pending/ready SliderScrub before dismissing session overlays or modals.
+    if !has_cmd_mod && key == Key::Escape && matches!(*press, Some(Press::Drag { .. })) {
+        if !repeat
+            && let Some(Press::Drag { node, prior }) = press.take()
+        {
+            owners.drafts.restore(&surface, &node, prior);
+            owners.commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
+        }
+        return Vec::new();
+    }
 
     // 3. Open SessionOverlay -> chooser scope (Escape/Tab close chooser, other keys to chooser::key).
     if session.is_some() {

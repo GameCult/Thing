@@ -149,22 +149,33 @@ impl SessionOverlay {
         self.build_overlay_in(None)
     }
 
+    /// Text `(node_id, content)` overrides for all rows of this session overlay.
+    pub(crate) fn overlay_texts(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, row))| {
+                let text_id = format!("{}/session/{}", self.owner, 2 + idx * 2 + 1);
+                let display = if self.selected == Some(idx) {
+                    format!("{} *", row.label)
+                } else {
+                    row.label.clone()
+                };
+                (text_id, display)
+            })
+            .collect()
+    }
+
     /// Build the non-modal `OverlayNode` and `(String, String)` content pairs for `BoundTree::with_overlay`,
     /// bounding height to `room_below` (authored logical px) with `Overflow::Scroll` when rows exceed it.
     pub(crate) fn build_overlay_in(&self, room_below: Option<f32>) -> (OverlayNode, Vec<(String, String)>) {
+        let texts = self.overlay_texts();
         let mut children = Vec::with_capacity(self.rows.len());
-        let mut texts = Vec::with_capacity(self.rows.len());
-        for (idx, (row_id, row)) in self.rows.iter().enumerate() {
-            let text_id = format!("{}/session/{}", self.owner, 2 + idx * 2 + 1);
-            let display = if self.selected == Some(idx) {
-                format!("{} *", row.label)
-            } else {
-                row.label.clone()
-            };
-            texts.push((text_id.clone(), display.clone()));
+        for (idx, (row_id, _)) in self.rows.iter().enumerate() {
+            let (text_id, display) = &texts[idx];
             let text = Node::Text(TextNode {
-                common: common(text_id),
-                content: ValString::Const(ValStringConst { value: display }),
+                common: common(text_id.clone()),
+                content: ValString::Const(ValStringConst { value: display.clone() }),
                 style_token: "thing.text".into(),
                 wrap: false,
                 max_lines: None,

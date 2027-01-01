@@ -8,7 +8,7 @@ use thing_contract::{CommandInvocation, DatabaseEntry, SurfaceDocument};
 use std::collections::HashSet;
 
 use crate::bind::{Binder, BoundTree};
-use crate::command::{Activation, Commands, Confirming, HostEffect, Resume};
+use crate::command::{Activation, Commands, Confirming, HostEffect, Resume, StreamKind};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::{Drafts, ImeRequest, Input, InputEvent, Owners, PointerButton, Seen, SessionOverlay, edit, hit};
 pub use crate::input::{CursorShape, HostHints, TOOLTIP_DELAY_MS};
@@ -262,6 +262,7 @@ impl Core {
         if affects_shown {
             self.input.drop_draft_state(shown_key, true, &mut self.commands);
         }
+        self.commands.drop_live_kind(surface, StreamKind::TextChange);
         self.commands.drop_queued_cancels(surface);
     }
 
@@ -615,7 +616,24 @@ impl Core {
                 }
             }
         } else {
-            let (drawn_tree, laid, _) = self.last.take().expect("last is Some when !need_layout");
+            let (mut drawn_tree, laid, _) = self.last.take().expect("last is Some when !need_layout");
+            if self.reconcile_dirty
+                && let (Some(mut old), Some(session)) = (drawn_tree.take(), self.input.session())
+                && let Some(overlay) = old.take_session_overlay()
+            {
+                match bound.with_overlay(overlay, session.overlay_texts()) {
+                    Ok(with) => drawn_tree = Some(with),
+                    Err(colliding) => {
+                        self.input.clear_session();
+                        diagnostics.push(Diagnostic {
+                            code: Code::DuplicateNodeId,
+                            surface: address.key.as_str().to_string(),
+                            node: Some(colliding),
+                            detail: "session overlay node id collides with surface tree".into(),
+                        });
+                    }
+                }
+            }
             if self.reconcile_dirty || self.input.needs_reconcile() {
                 let candidate = drawn_tree.as_ref().unwrap_or(bound);
                 self.input.reconcile(candidate, &laid, &mut self.scroll, &mut self.drafts, &mut self.commands);

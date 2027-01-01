@@ -176,7 +176,6 @@ pub fn render(tree: &BoundTree, laid: &LaidTree, input: &RenderInput, text: &mut
         nodes,
         ids,
         k,
-        shift: vec![(0.0, 0.0); count],
         node_shift: vec![(0.0, 0.0); count],
         inner: vec![(0.0, 0.0); count],
         effective_opacity: vec![1.0; count],
@@ -216,9 +215,8 @@ struct Painter<'a> {
     nodes: HashMap<&'a String, &'a Node>,
     ids: HashMap<&'a String, usize>,
     k: f32,
-    /// Per laid node (indexed by `laid_idx`): the inherited device translation, the node's own
-    /// translated shift (`shift + translate`), and the child shift (`node_shift - scroll`).
-    shift: Vec<(f32, f32)>,
+    /// Per laid node (indexed by `laid_idx`): the node's own translated shift
+    /// (`parent_inner + translate`) and the child shift (`node_shift - scroll`).
     node_shift: Vec<(f32, f32)>,
     inner: Vec<(f32, f32)>,
     /// Per laid node so far: effective composed opacity in [0.0, 1.0].
@@ -231,6 +229,17 @@ struct Painter<'a> {
     stack: Vec<usize>,
     clips: Vec<Rect>,
     out: Rendered,
+}
+
+fn safe_shift_add(base: f32, delta: f32) -> (f32, bool) {
+    let sum = base + delta;
+    if sum.is_finite() {
+        (if sum == 0.0 { 0.0 } else { sum }, false)
+    } else if base.is_finite() {
+        (if base == 0.0 { 0.0 } else { base }, true)
+    } else {
+        (0.0, true)
+    }
 }
 
 fn meet(a: Rect, b: Rect) -> Option<Rect> {
@@ -1121,7 +1130,7 @@ impl<'a> Painter<'a> {
             self.close(top);
         }
         let node = self.nodes.get(&laid.id).copied();
-        let shift = match (parent, node) {
+        let parent_shift = match (parent, node) {
             (Some(p), _) => self.inner[p],
             // An overlay root is carried by what its anchor is carried by (including translate), never by the anchor's own scroll.
             (None, Some(Node::Overlay(o))) => match &o.anchor {
@@ -1137,11 +1146,15 @@ impl<'a> Painter<'a> {
             .and_then(common)
             .and_then(|c| c.translate.as_ref())
             .map_or((0.0, 0.0), |tr| self.resolve_translate(&laid.id, tr));
-        let node_shift = (shift.0 + tr.0, shift.1 + tr.1);
+        let (nx, x_bad) = safe_shift_add(parent_shift.0, tr.0);
+        let (ny, y_bad) = safe_shift_add(parent_shift.1, tr.1);
+        if x_bad || y_bad {
+            self.style_invalid(&laid.id, "translate");
+        }
+        let node_shift = (nx, ny);
         let own = self.input.scroll.of(laid);
-        self.shift[i] = shift;
         self.node_shift[i] = node_shift;
-        self.inner[i] = (node_shift.0 - own.0, node_shift.1 - own.1);
+        self.inner[i] = (safe_shift_add(node_shift.0, -own.0).0, safe_shift_add(node_shift.1, -own.1).0);
 
         let merged = self.merged_override(&laid.id, node);
         let parent_opacity = parent.map_or(1.0, |p| self.effective_opacity[p]);

@@ -397,6 +397,7 @@ impl Input {
             }
             _ => {}
         }
+        commands.drop_live_kind(surface, StreamKind::TextChange);
         if close_session {
             self.session = None;
         }
@@ -475,6 +476,17 @@ impl Input {
                 && matches!(tree.value(&st.node, Field::Tooltip), Some(Bound::Text(s)) if !s.is_empty());
             if !valid {
                 self.tooltip = None;
+            }
+        }
+        if let Some(Press::Drag { node, .. }) = &self.pointer.press {
+            let laid_pos = laid.nodes.iter().position(|n| &n.id == node);
+            let still_valid = laid_pos.is_some_and(|pos| pos >= floor && !hit::in_ignored_subtree(laid, &index, pos))
+                && matches!(index.get(node).copied(), Some(Node::Slider(_)));
+            if !still_valid
+                && let Some(Press::Drag { node, prior }) = self.pointer.press.take()
+            {
+                drafts.restore(&surface, &node, prior);
+                commands.drop_pending_live(&surface, &node, StreamKind::SliderScrub);
             }
         }
         if let Some(Press::Pointer { node, command, .. }) = &self.pointer.press {
@@ -652,7 +664,17 @@ impl Input {
             }
             InputEvent::Key { key, modifiers, repeat } => {
                 self.tooltip = None;
-                let said = keys::key(&mut self.focus, &mut self.session, *key, *modifiers, *repeat, seen, owners, now);
+                let said = keys::key(
+                    &mut self.focus,
+                    &mut self.session,
+                    &mut self.pointer.press,
+                    *key,
+                    *modifiers,
+                    *repeat,
+                    seen,
+                    owners,
+                    now,
+                );
                 self.drop_stale_select(seen.tree);
                 return said;
             }

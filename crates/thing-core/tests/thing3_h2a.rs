@@ -10,6 +10,7 @@
 
 use thing_contract::*;
 use thing_core::bind::Binder;
+use thing_core::command::{Activation, ActivationKind};
 use thing_core::diagnostic::Code;
 use thing_core::input::{InputEvent, Key, Modifiers, PointerButton};
 use thing_core::port::{Address, Ledger, StatePort, StateValue};
@@ -893,4 +894,432 @@ fn translated_scroll_container_moves_clip_focus_ring_scrollbars_and_ime_caret() 
     assert_eq!((sh_thumb.x, sh_thumb.y), (base_thumb.x + 40.0, base_thumb.y + 25.0));
     assert_eq!((sh_focus.x, sh_focus.y), (base_focus.x + 40.0, base_focus.y + 25.0));
     assert_eq!((sh_ovr.x, sh_ovr.y), (base_ovr.x + 40.0, base_ovr.y + 25.0));
+}
+
+#[test]
+fn translated_pure_scroll_container_moves_own_focus_ring() {
+    let mut scroll_style = sized_style(140.0, 60.0);
+    scroll_style.overflow = Overflow::Scroll;
+    scroll_style.direction = Direction::Column;
+
+    let mut spacer_style = sized_style(120.0, 200.0);
+    spacer_style.shrink = non_neg(0.0);
+    let spacer = Node::Box(BoxNode {
+        common: common("spacer"),
+        style: spacer_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let scroller = Node::Box(BoxNode {
+        common: NodeCommon {
+            translate: Some(TranslateVal {
+                x: ValFiniteF64::Bind(bind_member("tr", "X")),
+                y: ValFiniteF64::Bind(bind_member("tr", "Y")),
+            }),
+            ..common("scroller")
+        },
+        style: scroll_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![spacer],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc("scroll-focus", boxed("root", vec![scroller]), vec![]);
+    let mut state = MemState::new();
+    state.put_value(
+        addr("tr"),
+        StateValue::Record(vec![("X".into(), StateValue::Float(0.0)), ("Y".into(), StateValue::Float(0.0))]),
+    );
+    let (mut core, mut ids) = setup_core(&document, &mut state, Config::new("renderer.test"));
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+    // Pure Scroll container with no focusable children takes Tab focus directly and renders its own padding ring.
+    let base = core.frame(
+        frame_at(2, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let focus_color = Theme::std().colors["thing.focus"];
+    let base_ring = base.ir.ops.iter().find_map(|op| match op {
+        RenderOp::StrokeRect { rect, fill: FillPaint::Solid(c), .. } if *c == focus_color => Some(*rect),
+        _ => None,
+    }).unwrap();
+    let layouts_before = core.layout_count();
+
+    state.put_value(
+        addr("tr"),
+        StateValue::Record(vec![("X".into(), StateValue::Float(35.0)), ("Y".into(), StateValue::Float(18.0))]),
+    );
+    let shifted = core.frame(frame_at(3, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.layout_count(), layouts_before);
+    let sh_ring = shifted.ir.ops.iter().find_map(|op| match op {
+        RenderOp::StrokeRect { rect, fill: FillPaint::Solid(c), .. } if *c == focus_color => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert_eq!((sh_ring.x, sh_ring.y, sh_ring.w, sh_ring.h), (base_ring.x + 35.0, base_ring.y + 18.0, base_ring.w, base_ring.h));
+}
+
+#[test]
+fn non_layout_update_while_select_session_overlay_open_zero_relayout() {
+    let select = Node::Select(SelectNode {
+        common: common("sel"),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![
+                SelectOption { value: "a".into(), label: "Alpha".into() },
+                SelectOption { value: "b".into(), label: "Beta".into() },
+            ],
+        }),
+        value: bind_member("ui", "Choice"),
+        on_change: command("sel.change"),
+    });
+    let marker = Node::Box(BoxNode {
+        common: NodeCommon {
+            translate: Some(TranslateVal {
+                x: ValFiniteF64::Bind(bind_member("ui", "X")),
+                y: ValFiniteF64::Bind(bind_member("ui", "Y")),
+            }),
+            ..common("marker")
+        },
+        style: sized_style(30.0, 20.0),
+        paint: Paint {
+            background: Some(solid(ColorVal::Bind(bind_member("ui", "Bg")))),
+            border: None,
+            radii: radii(0.0),
+            shadow: None,
+        },
+        role: Role::Group,
+        children: vec![],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let mut root_style = sized_style(400.0, 300.0);
+    root_style.direction = Direction::Column;
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: root_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![select, marker],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc("sel-open", root, vec![decl("sel.change", &["sel"], None)]);
+    let mut state = MemState::new();
+    state.put_value(
+        addr("ui"),
+        StateValue::Record(vec![
+            ("Choice".into(), StateValue::Text("a".into())),
+            ("X".into(), StateValue::Float(0.0)),
+            ("Y".into(), StateValue::Float(0.0)),
+            ("Bg".into(), StateValue::Text("#0a141eff".into())),
+        ]),
+    );
+    let (mut core, mut ids) = setup_core(&document, &mut state, Config::new("renderer.test"));
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Click Select to open the SessionOverlay dropdown.
+    let open = core.frame(
+        frame_at(2, vec![
+            InputEvent::PointerDown { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerUp { at: (10.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    let initial_color = rgba_u8(10, 20, 30, 255);
+    let base_marker = open.ir.ops.iter().find_map(|op| match op {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == initial_color => Some(*rect),
+        _ => None,
+    }).expect("marker painted while Select dropdown open");
+    // Confirm SessionOverlay rows are open and rendered ("Beta" appears in the chooser list).
+    let has_dropdown = open.ir.ops.iter().any(|op| match op {
+        RenderOp::Text { run: thing_core::render::TextRunRef::Glyphs { glyphs, .. }, .. } => {
+            let s: String = open.ir.glyphs(*glyphs).unwrap().iter().map(|g| char::from_u32(g.id).unwrap()).collect();
+            s == "Beta"
+        }
+        _ => false,
+    });
+    assert!(has_dropdown, "Select dropdown should be open");
+    let layouts_open = core.layout_count();
+
+    // Update non-layout bound translate + ColorVal while SessionOverlay remains open.
+    let next_color = rgba_u8(200, 100, 50, 255);
+    state.put_value(
+        addr("ui"),
+        StateValue::Record(vec![
+            ("Choice".into(), StateValue::Text("a".into())),
+            ("X".into(), StateValue::Float(55.0)),
+            ("Y".into(), StateValue::Float(33.0)),
+            ("Bg".into(), StateValue::Text("#c86432ff".into())),
+        ]),
+    );
+    let updated = core.frame(frame_at(3, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(core.layout_count(), layouts_open, "non-layout update under open SessionOverlay must not relayout");
+
+    let new_marker = updated.ir.ops.iter().find_map(|op| match op {
+        RenderOp::FillRect { rect, fill: FillPaint::Solid(c), .. } if *c == next_color => Some(*rect),
+        _ => None,
+    }).expect("updated ColorVal must appear immediately on next frame");
+    assert_eq!(
+        (new_marker.x, new_marker.y),
+        (base_marker.x + 55.0, base_marker.y + 33.0),
+        "updated translate must appear immediately on next frame"
+    );
+    let still_open = updated.ir.ops.iter().any(|op| match op {
+        RenderOp::Text { run: thing_core::render::TextRunRef::Glyphs { glyphs, .. }, .. } => {
+            let s: String = updated.ir.glyphs(*glyphs).unwrap().iter().map(|g| char::from_u32(g.id).unwrap()).collect();
+            s == "Beta"
+        }
+        _ => false,
+    });
+    assert!(still_open, "SessionOverlay must remain open across non-layout updates");
+}
+
+#[test]
+fn reset_drafts_drops_pending_debounced_text_change() {
+    let ti = Node::TextInput(TextInputNode {
+        common: common("deb"),
+        multiline: false,
+        input_kind: InputKind::Text,
+        placeholder: lit_text(""),
+        initial: lit_text(""),
+        submit: command("deb.submit"),
+        on_change: Some(command("deb.live")),
+    });
+    let document = doc("deb-reset", boxed("root", vec![ti]), vec![decl("deb.submit", &["deb"], None), decl("deb.live", &[], None)]);
+    let mut state = MemState::new();
+    let mut cfg = Config::new("renderer.test");
+    cfg.text_change_debounce_ms = 100;
+    let (mut core, mut ids) = setup_core(&document, &mut state, cfg);
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+    core.frame(frame_at(2, vec![InputEvent::Key { key: Key::Tab, modifiers: Modifiers::default(), repeat: false }]), Ports { state: &mut state, ids: &mut ids });
+
+    // Type 'a' -> debounced until t=110
+    let typed = core.frame(frame_at(10, vec![InputEvent::Text("a".into())]), Ports { state: &mut state, ids: &mut ids });
+    assert!(typed.outbound.is_empty());
+    assert_eq!(typed.next_wake, Some(Timestamp(110)));
+
+    // Surface-scoped reset_drafts clears the armed debounced TextChange stream.
+    core.reset_drafts(Some(&document.record_key()));
+    let after1 = core.frame(frame_at(110, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(after1.outbound.is_empty(), "reset_drafts(Some) must drop pending debounced on_change");
+    assert_eq!(after1.next_wake, None);
+    let after2 = core.frame(frame_at(250, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(after2.outbound.is_empty());
+
+    // Global reset_drafts(None) likewise clears armed debounced TextChange.
+    let typed2 = core.frame(frame_at(300, vec![InputEvent::Text("b".into())]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(typed2.next_wake, Some(Timestamp(400)));
+    core.reset_drafts(None);
+    let after3 = core.frame(frame_at(500, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(after3.outbound.is_empty(), "reset_drafts(None) must drop pending debounced on_change");
+    assert_eq!(after3.next_wake, None);
+}
+
+#[test]
+fn modal_opening_cancels_active_slider_drag_restores_prior_and_drops_scrub() {
+    let slider = Node::Slider(SliderNode {
+        common: common("vol"),
+        min: fin(0.0),
+        max: fin(100.0),
+        step: non_neg(1.0),
+        value: lit_number(10.0),
+        commit: command("vol.commit"),
+        on_scrub: Some(command("vol.scrub")),
+    });
+    let btn = Node::Button(ButtonNode {
+        common: common("inspect"),
+        content: vec![text("btn_lbl", "Inspect")],
+        on_activate: command("vol.inspect"),
+        enabled: lit_bool(true),
+        active: None,
+    });
+    let modal = Node::Overlay(OverlayNode {
+        common: NodeCommon { visible: ValBool::Bind(bind_member("m", "Open")), ..common("modal") },
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("modal.dismiss"),
+        children: vec![],
+    });
+    let mut root_style = sized_style(200.0, 120.0);
+    root_style.direction = Direction::Column;
+    let root = Node::Box(BoxNode {
+        common: common("root"),
+        style: root_style,
+        paint: plain_paint(),
+        role: Role::Group,
+        children: vec![slider, btn, modal],
+        on_pointer: None,
+        on_wheel: None,
+    });
+    let document = doc(
+        "modal-slider",
+        root,
+        vec![
+            decl("vol.commit", &["vol"], None),
+            decl("vol.scrub", &[], None),
+            decl("vol.inspect", &["vol"], None),
+            decl("modal.dismiss", &[], None),
+        ],
+    );
+    let mut state = MemState::new();
+    state.put_value(addr("m"), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    let (mut core, mut ids) = setup_core(&document, &mut state, Config::new("renderer.test"));
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Seed prior draft = 25.0 via an initial slider commit (clear_drafts = false).
+    let seed = core.frame(
+        frame_at(2, vec![
+            InputEvent::PointerDown { at: (40.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerUp { at: (40.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    for inv in &seed.outbound {
+        complete(&mut state, inv, false, None);
+    }
+    core.frame(frame_at(3, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Start a second drag at 50% (fires on_scrub #1) and move to 80% while #1 is in-flight (queues pending SliderScrub).
+    let down = core.frame(
+        frame_at(4, vec![InputEvent::PointerDown { at: (80.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(down.outbound.len(), 1);
+    assert_eq!(down.outbound[0].command, "vol.scrub");
+    assert!(core.has_active_press());
+    let mv = core.frame(
+        frame_at(5, vec![InputEvent::PointerMove { at: (128.0, 10.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(mv.outbound.is_empty());
+
+    // Open modal overlay over the active slider drag: reconcile must cancel Press::Drag,
+    // restore prior draft (25.0), and drop pending SliderScrub (80.0).
+    state.put_value(addr("m"), StateValue::Record(vec![("Open".into(), StateValue::Bool(true))]));
+    core.frame(frame_at(6, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(!core.has_active_press(), "modal opening must cancel active slider Press::Drag");
+
+    // Settle in-flight scrub and dismiss modal; pending 80% scrub must NOT fire, and PointerUp must NOT commit.
+    complete(&mut state, &down.outbound[0], false, None);
+    state.put_value(addr("m"), StateValue::Record(vec![("Open".into(), StateValue::Bool(false))]));
+    let after_settle = core.frame(
+        frame_at(7, vec![InputEvent::PointerUp { at: (128.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(after_settle.outbound.is_empty(), "queued scrub and commit must not fire after modal cancelled drag");
+
+    // Inspect captured value on slider: prior draft (25.0) was restored!
+    core.activate(Activation { node: "inspect".into(), kind: ActivationKind::Press }, Timestamp(8), Ports { state: &mut state, ids: &mut ids });
+    let inspected = core.frame(frame_at(8, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(inspected.outbound.len(), 1);
+    assert_eq!(inspected.outbound[0].command, "vol.inspect");
+    assert_eq!(inspected.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: fin(25.0) }));
+}
+
+#[test]
+fn escape_mid_slider_drag_cancels_drag_restores_prior_and_drops_scrub() {
+    let slider = Node::Slider(SliderNode {
+        common: common("vol"),
+        min: fin(0.0),
+        max: fin(100.0),
+        step: non_neg(1.0),
+        value: lit_number(10.0),
+        commit: command("vol.commit"),
+        on_scrub: Some(command("vol.scrub")),
+    });
+    let btn = Node::Button(ButtonNode {
+        common: common("inspect"),
+        content: vec![text("btn_lbl", "Inspect")],
+        on_activate: command("vol.inspect"),
+        enabled: lit_bool(true),
+        active: None,
+    });
+    let mut modal_box_style = sized_style(200.0, 120.0);
+    modal_box_style.direction = Direction::Column;
+    let modal = Node::Overlay(OverlayNode {
+        common: common("modal"),
+        anchor: Anchor::Viewport,
+        modal: true,
+        dismiss: command("modal.dismiss"),
+        children: vec![Node::Box(BoxNode {
+            common: common("panel"),
+            style: modal_box_style,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![slider, btn],
+            on_pointer: None,
+            on_wheel: None,
+        })],
+    });
+    let document = doc(
+        "esc-slider",
+        boxed("root", vec![modal]),
+        vec![
+            decl("vol.commit", &["vol"], None),
+            decl("vol.scrub", &[], None),
+            decl("vol.inspect", &["vol"], None),
+            decl("modal.dismiss", &[], None),
+        ],
+    );
+    let mut state = MemState::new();
+    let (mut core, mut ids) = setup_core(&document, &mut state, Config::new("renderer.test"));
+    core.frame(frame_at(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Seed prior draft = 25.0 via an initial slider commit (clear_drafts = false).
+    let seed = core.frame(
+        frame_at(2, vec![
+            InputEvent::PointerDown { at: (40.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+            InputEvent::PointerUp { at: (40.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() },
+        ]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    for inv in &seed.outbound {
+        complete(&mut state, inv, false, None);
+    }
+    core.frame(frame_at(3, vec![]), Ports { state: &mut state, ids: &mut ids });
+
+    // Start dragging slider at 50% (fires on_scrub #1), move to 80% while #1 in-flight (queues pending SliderScrub).
+    let down = core.frame(
+        frame_at(4, vec![InputEvent::PointerDown { at: (80.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(down.outbound.len(), 1);
+    assert_eq!(down.outbound[0].command, "vol.scrub");
+    assert!(core.has_active_press());
+    core.frame(
+        frame_at(5, vec![InputEvent::PointerMove { at: (128.0, 10.0), buttons: 1, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+
+    // Press Escape mid-drag: must cancel Press::Drag BEFORE dismissing modal, restore prior (25.0), and drop pending scrub!
+    let esc1 = core.frame(
+        frame_at(6, vec![InputEvent::Key { key: Key::Escape, modifiers: Modifiers::default(), repeat: false }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(esc1.outbound.is_empty(), "first Escape cancels drag rather than dismissing modal");
+    assert!(!core.has_active_press(), "Escape must cancel Press::Drag");
+
+    // Settle first scrub + send PointerUp -> neither pending scrub nor vol.commit may fire.
+    complete(&mut state, &down.outbound[0], false, None);
+    let after_up = core.frame(
+        frame_at(7, vec![InputEvent::PointerUp { at: (128.0, 10.0), button: PointerButton::Primary, modifiers: Modifiers::default() }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert!(after_up.outbound.is_empty());
+
+    // Inspect slider draft: prior value (25.0) was restored.
+    core.activate(Activation { node: "inspect".into(), kind: ActivationKind::Press }, Timestamp(8), Ports { state: &mut state, ids: &mut ids });
+    let inspected = core.frame(frame_at(8, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(inspected.outbound.len(), 1);
+    assert_eq!(inspected.outbound[0].captured[0].value, InputValue::Number(NumberValue { value: fin(25.0) }));
+
+    // Subsequent Escape now dismisses the modal normally.
+    let esc2 = core.frame(
+        frame_at(9, vec![InputEvent::Key { key: Key::Escape, modifiers: Modifiers::default(), repeat: false }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(esc2.outbound.len(), 1);
+    assert_eq!(esc2.outbound[0].command, "modal.dismiss");
 }

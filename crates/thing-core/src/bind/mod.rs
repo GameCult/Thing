@@ -266,6 +266,14 @@ impl BoundTree {
         }
     }
 
+    /// Move the core-owned session overlay out of this frame's tree, if any.
+    pub(crate) fn take_session_overlay(&mut self) -> Option<thing_contract::OverlayNode> {
+        match self.session_overlay.take() {
+            Some(thing_contract::Node::Overlay(overlay)) => Some(overlay),
+            _ => None,
+        }
+    }
+
     /// Return a copy of this tree with one core-owned session overlay spliced in and its text
     /// content values populated. Fails with the first colliding or duplicate node id without
     /// modifying `self`.

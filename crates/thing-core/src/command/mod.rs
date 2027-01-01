@@ -633,6 +633,13 @@ impl Commands {
         self.ready_streams.retain(|k| k != &key);
     }
 
+    /// Drop all queued `LiveValue` entries of `kind` for `surface` (or across all surfaces when
+    /// `None`) from both `pending_streams` and `ready_streams`.
+    pub(crate) fn drop_live_kind(&mut self, surface: Option<&str>, kind: StreamKind) {
+        self.pending_streams.retain(|(s, _, k), _| *k != kind || surface.is_some_and(|target| s != target));
+        self.ready_streams.retain(|(s, _, k)| *k != kind || surface.is_some_and(|target| s != target));
+    }
+
     /// Coalesced live-value callback (`TextInput.on_change` or `Slider.on_scrub`) on `Lane::LiveValue`.
     /// Never marks the control busy, ignores `clear_drafts`/`effect`, auto-attaches self capture, and
     /// respects `text_change_debounce_ms` for `StreamKind::TextChange`.
