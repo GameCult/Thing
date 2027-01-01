@@ -775,10 +775,7 @@ mod tests {
 
         let (wake_tx, wake_rx) = mpsc::sync_channel(16);
         let mut handle = WsHandle::spawn(9, format!("ws://{addr}/ws"), wake_tx).unwrap();
-        let out_tx = handle.outbound_sender();
 
-        // Outbound channel is bounded at MAX_OUTBOUND_FRAMES (256).
-        // First wait for connect, then flood outbound while WS thread isn't keeping up or test sync_channel capacity.
         let ev = recv_handle_event(&handle, &wake_rx, Duration::from_secs(3)).unwrap();
         assert_eq!(ev.kind, NativeEventKind::WsConnected);
 
@@ -828,7 +825,6 @@ mod tests {
         stall_handle.shutdown();
         let _ = stall_thread.join();
 
-        let _ = out_tx;
         let _ = done_tx.send(());
         server.join().unwrap();
         handle.shutdown();

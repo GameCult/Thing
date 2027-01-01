@@ -1548,26 +1548,26 @@ public sealed class AuthoringTests
         var firstHealthy = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
         Assert.That(firstHealthy.RecordKey, Is.EqualTo("host:main"));
 
-        // Burst 260 updates (exceeds OutboundQueueCapacity = 256):
-        // - EmitAsync must complete immediately (no 5s HoL stall per frame!)
-        // - stalledWs must detach & abort once its bounded queue fills
-        // - healthyClient drains concurrently so ThreadPool jitter under CPU load cannot trip its 256-frame cap
-        var drainHealthyTask = Task.Run(async () =>
-        {
-            AdmitStateWsFrame? last = null;
-            for (var i = 0; i < 260; i++)
-            {
-                last = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
-            }
-            return last;
-        }, cts.Token);
-
+        // Burst 260 updates (exceeds OutboundQueueCapacity = 256) in chunks of 64, draining healthyClient
+        // between chunks so healthyClient's server queue stays <= 64 regardless of CPU/ThreadPool load,
+        // while stalledWs remains blocked on frame 1 and overflows past 256.
+        AdmitStateWsFrame? lastFrame = null;
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (var i = 2; i <= 261; i++)
+        for (var chunkStart = 2; chunkStart <= 261; chunkStart += 64)
         {
-            Assert.That(
-                await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = i, StatusLabel = $"tick-{i}" }, cts.Token),
-                Is.True);
+            var chunkEnd = Math.Min(261, chunkStart + 63);
+            var chunkCount = chunkEnd - chunkStart + 1;
+            for (var i = chunkStart; i <= chunkEnd; i++)
+            {
+                Assert.That(
+                    await provider.EmitAsync(hostRef, new HostTelemetry { CpuPct = i, StatusLabel = $"tick-{i}" }, cts.Token),
+                    Is.True);
+            }
+
+            for (var r = 0; r < chunkCount; r++)
+            {
+                lastFrame = (AdmitStateWsFrame)ThingWsFrame.Decode(await ReceiveBinaryAsync(healthyClient, cts.Token));
+            }
         }
         sw.Stop();
         Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000), "EmitAsync must not head-of-line block on stalled session");
@@ -1575,7 +1575,6 @@ public sealed class AuthoringTests
         await stalledServeTask;
         Assert.That(stalledWs.WasAborted, Is.True, "stalled full-queue session must be detached and aborted");
 
-        var lastFrame = await drainHealthyTask;
         var lastDecoded = (HostTelemetry)CultDocumentMessagePackSerialization.DeserializeUntyped(
             typeof(HostTelemetry), lastFrame!.Payload.ToArray(), CultDocumentRegistry.ForTypes(new[] { typeof(HostTelemetry) }));
         Assert.That(lastDecoded.StatusLabel, Is.EqualTo("tick-261"));
