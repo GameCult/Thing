@@ -716,6 +716,7 @@
                 (key: 4, name: "children", ty: ImmutableArray(Named("Node"))),
                 (key: 5, name: "on_pointer", ty: Option(Named("CommandRef"))),
                 (key: 6, name: "on_wheel", ty: Option(Named("CommandRef"))),
+                (key: 7, name: "tooltip_node", ty: Option(Named("Node")), default: Some(Null)),
             ],
         ),
         (
@@ -834,6 +835,7 @@
                 (key: 8, name: "shadow", ty: Option(Named("DropShadow"))),
                 (key: 9, name: "on_pointer", ty: Option(Named("CommandRef"))),
                 (key: 10, name: "on_wheel", ty: Option(Named("CommandRef"))),
+                (key: 11, name: "tooltip_node", ty: Option(Named("Node")), default: Some(Null)),
             ],
         ),
         (
@@ -844,6 +846,7 @@
                 (key: 2, name: "asset", ty: String),
                 (key: 3, name: "fit", ty: Named("ImageFit")),
                 (key: 4, name: "alt", ty: Named("ValString")),
+                (key: 5, name: "tooltip_node", ty: Option(Named("Node")), default: Some(Null)),
             ],
         ),
         (
@@ -854,6 +857,7 @@
                 (key: 2, name: "on_activate", ty: Named("CommandRef")),
                 (key: 3, name: "enabled", ty: Named("ValBool")),
                 (key: 4, name: "active", ty: Option(Named("ValBool"))),
+                (key: 5, name: "tooltip_node", ty: Option(Named("Node")), default: Some(Null)),
             ],
         ),
         (

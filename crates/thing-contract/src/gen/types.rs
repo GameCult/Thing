@@ -768,6 +768,8 @@ pub struct BoxNode {
     pub on_pointer: ::std::option::Option<super::types::CommandRef>,
     #[cultcache(key = 6)]
     pub on_wheel: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 7, default)]
+    pub tooltip_node: ::std::option::Option<::std::boxed::Box<super::types::Node>>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -937,6 +939,8 @@ pub struct PathNode {
     pub on_pointer: ::std::option::Option<super::types::CommandRef>,
     #[cultcache(key = 10)]
     pub on_wheel: ::std::option::Option<super::types::CommandRef>,
+    #[cultcache(key = 11, default)]
+    pub tooltip_node: ::std::option::Option<::std::boxed::Box<super::types::Node>>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -951,6 +955,8 @@ pub struct ImageNode {
     pub fit: super::types::ImageFit,
     #[cultcache(key = 4)]
     pub alt: super::types::ValString,
+    #[cultcache(key = 5, default)]
+    pub tooltip_node: ::std::option::Option<::std::boxed::Box<super::types::Node>>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]
@@ -965,6 +971,8 @@ pub struct ButtonNode {
     pub enabled: super::types::ValBool,
     #[cultcache(key = 4)]
     pub active: ::std::option::Option<super::types::ValBool>,
+    #[cultcache(key = 5, default)]
+    pub tooltip_node: ::std::option::Option<::std::boxed::Box<super::types::Node>>,
 }
 
 #[derive(Clone, Debug, PartialEq, ::cultcache_rs::CultSlots)]

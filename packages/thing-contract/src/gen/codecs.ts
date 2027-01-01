@@ -754,7 +754,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     3: ["role", present(roleCodec)],
     4: ["children", nonNullImmutableArray(codecs.lazy(() => nodeCodec))],
     5: ["onPointer", codecs.nullable(commandRefCodec)],
-    6: ["onWheel", codecs.nullable(commandRefCodec)]
+    6: ["onWheel", codecs.nullable(commandRefCodec)],
+    7: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
   }, "GameCult.Thing.Contract.BoxNode")],
   [1]: ["Text", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -772,14 +773,16 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     1: ["catalog", present(codecs.string)],
     2: ["asset", present(codecs.string)],
     3: ["fit", present(imageFitCodec)],
-    4: ["alt", present(valStringCodec)]
+    4: ["alt", present(valStringCodec)],
+    5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
   }, "GameCult.Thing.Contract.ImageNode")],
   [3]: ["Button", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
     1: ["content", nonNullImmutableArray(codecs.lazy(() => nodeCodec))],
     2: ["onActivate", present(commandRefCodec)],
     3: ["enabled", present(valBoolCodec)],
-    4: ["active", codecs.nullable(valBoolCodec)]
+    4: ["active", codecs.nullable(valBoolCodec)],
+    5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
   }, "GameCult.Thing.Contract.ButtonNode")],
   [4]: ["Toggle", codecs.slots({
     0: ["common", present(nodeCommonCodec)],
@@ -862,7 +865,8 @@ export const nodeCodec: Codec<Node | null> = codecs.union<Node>("Node", {
     7: ["strokePaint", codecs.nullable(fillPaintCodec)],
     8: ["shadow", codecs.nullable(dropShadowCodec)],
     9: ["onPointer", codecs.nullable(commandRefCodec)],
-    10: ["onWheel", codecs.nullable(commandRefCodec)]
+    10: ["onWheel", codecs.nullable(commandRefCodec)],
+    11: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
   }, "GameCult.Thing.Contract.PathNode")]
 }, "GameCult.Thing.Contract.Node");
 
@@ -1100,7 +1104,8 @@ export const boxNodeCodec: SlotsCodec<BoxNode> = codecs.slots<BoxNode>({
   3: ["role", present(roleCodec)],
   4: ["children", nonNullImmutableArray(codecs.lazy(() => nodeCodec))],
   5: ["onPointer", codecs.nullable(commandRefCodec)],
-  6: ["onWheel", codecs.nullable(commandRefCodec)]
+  6: ["onWheel", codecs.nullable(commandRefCodec)],
+  7: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
 }, "GameCult.Thing.Contract.BoxNode");
 
 export const textNodeCodec: SlotsCodec<TextNode> = codecs.slots<TextNode>({
@@ -1195,7 +1200,8 @@ export const pathNodeCodec: SlotsCodec<PathNode> = codecs.slots<PathNode>({
   7: ["strokePaint", codecs.nullable(fillPaintCodec)],
   8: ["shadow", codecs.nullable(dropShadowCodec)],
   9: ["onPointer", codecs.nullable(commandRefCodec)],
-  10: ["onWheel", codecs.nullable(commandRefCodec)]
+  10: ["onWheel", codecs.nullable(commandRefCodec)],
+  11: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
 }, "GameCult.Thing.Contract.PathNode");
 
 export const imageNodeCodec: SlotsCodec<ImageNode> = codecs.slots<ImageNode>({
@@ -1203,7 +1209,8 @@ export const imageNodeCodec: SlotsCodec<ImageNode> = codecs.slots<ImageNode>({
   1: ["catalog", present(codecs.string)],
   2: ["asset", present(codecs.string)],
   3: ["fit", present(imageFitCodec)],
-  4: ["alt", present(valStringCodec)]
+  4: ["alt", present(valStringCodec)],
+  5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
 }, "GameCult.Thing.Contract.ImageNode");
 
 export const buttonNodeCodec: SlotsCodec<ButtonNode> = codecs.slots<ButtonNode>({
@@ -1211,7 +1218,8 @@ export const buttonNodeCodec: SlotsCodec<ButtonNode> = codecs.slots<ButtonNode>(
   1: ["content", nonNullImmutableArray(codecs.lazy(() => nodeCodec))],
   2: ["onActivate", present(commandRefCodec)],
   3: ["enabled", present(valBoolCodec)],
-  4: ["active", codecs.nullable(valBoolCodec)]
+  4: ["active", codecs.nullable(valBoolCodec)],
+  5: ["tooltipNode", codecs.nullable(codecs.lazy(() => nodeCodec)), null]
 }, "GameCult.Thing.Contract.ButtonNode");
 
 export const toggleNodeCodec: SlotsCodec<ToggleNode> = codecs.slots<ToggleNode>({

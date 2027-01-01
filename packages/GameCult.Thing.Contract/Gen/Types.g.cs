@@ -8190,7 +8190,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(Node? left, Node? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class BoxNode : Node, IEquatable<BoxNode>
     {
         [Key(0)]
@@ -8207,9 +8207,20 @@ namespace GameCult.Thing.Contract
         public CommandRef? OnPointer { get; }
         [Key(6)]
         public CommandRef? OnWheel { get; }
+        [IgnoreMember]
+        private Node? _tooltipNode = null;
+        [Key(7)]
+        public Node? TooltipNode
+        {
+            get => _tooltipNode;
+            private set
+            {
+                _tooltipNode = value;
+            }
+        }
 
         [SerializationConstructor]
-        public BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, ImmutableArray<Node> children, CommandRef? onPointer, CommandRef? onWheel)
+        private BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, ImmutableArray<Node> children, CommandRef? onPointer, CommandRef? onWheel)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Style = __CultgenDomain.Present(style, "Style");
@@ -8218,6 +8229,18 @@ namespace GameCult.Thing.Contract
             Children = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(children, "Children"), "Children");
             OnPointer = onPointer;
             OnWheel = onWheel;
+        }
+
+        public BoxNode(NodeCommon common, BoxStyle style, Paint paint, Role role, ImmutableArray<Node> children, CommandRef? onPointer, CommandRef? onWheel, Node? tooltipNode = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Style = __CultgenDomain.Present(style, "Style");
+            Paint = __CultgenDomain.Present(paint, "Paint");
+            Role = __CultgenDomain.Present(role, "Role");
+            Children = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(children, "Children"), "Children");
+            OnPointer = onPointer;
+            OnWheel = onWheel;
+            TooltipNode = tooltipNode;
         }
 
         public bool Equals(BoxNode? other)
@@ -8230,7 +8253,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.Role, other.Role)
                 && __CultgenDomain.ImmutableArrayEquals(this.Children, other.Children, EqualityComparer<Node>.Default)
                 && object.Equals(this.OnPointer, other.OnPointer)
-                && object.Equals(this.OnWheel, other.OnWheel);
+                && object.Equals(this.OnWheel, other.OnWheel)
+                && object.Equals(this.TooltipNode, other.TooltipNode);
         }
 
         public override bool Equals(object? obj) => obj is BoxNode other && Equals(other);
@@ -8245,6 +8269,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(__CultgenDomain.ImmutableArrayHashCode(this.Children, EqualityComparer<Node>.Default));
             __hash.Add(this.OnPointer);
             __hash.Add(this.OnWheel);
+            __hash.Add(this.TooltipNode);
             return __hash.ToHashCode();
         }
 
@@ -8324,7 +8349,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(TextNode? left, TextNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ImageNode : Node, IEquatable<ImageNode>
     {
         [Key(0)]
@@ -8337,15 +8362,36 @@ namespace GameCult.Thing.Contract
         public ImageFit Fit { get; }
         [Key(4)]
         public ValString Alt { get; }
+        [IgnoreMember]
+        private Node? _tooltipNode = null;
+        [Key(5)]
+        public Node? TooltipNode
+        {
+            get => _tooltipNode;
+            private set
+            {
+                _tooltipNode = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ImageNode(NodeCommon common, string catalog, string asset, ImageFit fit, ValString alt)
+        private ImageNode(NodeCommon common, string catalog, string asset, ImageFit fit, ValString alt)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Catalog = __CultgenDomain.Present(catalog, "Catalog");
             Asset = __CultgenDomain.Present(asset, "Asset");
             Fit = __CultgenDomain.Present(fit, "Fit");
             Alt = __CultgenDomain.Present(alt, "Alt");
+        }
+
+        public ImageNode(NodeCommon common, string catalog, string asset, ImageFit fit, ValString alt, Node? tooltipNode = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Catalog = __CultgenDomain.Present(catalog, "Catalog");
+            Asset = __CultgenDomain.Present(asset, "Asset");
+            Fit = __CultgenDomain.Present(fit, "Fit");
+            Alt = __CultgenDomain.Present(alt, "Alt");
+            TooltipNode = tooltipNode;
         }
 
         public bool Equals(ImageNode? other)
@@ -8356,7 +8402,8 @@ namespace GameCult.Thing.Contract
                 && string.Equals(this.Catalog, other.Catalog, StringComparison.Ordinal)
                 && string.Equals(this.Asset, other.Asset, StringComparison.Ordinal)
                 && object.Equals(this.Fit, other.Fit)
-                && object.Equals(this.Alt, other.Alt);
+                && object.Equals(this.Alt, other.Alt)
+                && object.Equals(this.TooltipNode, other.TooltipNode);
         }
 
         public override bool Equals(object? obj) => obj is ImageNode other && Equals(other);
@@ -8369,6 +8416,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Asset, StringComparer.Ordinal);
             __hash.Add(this.Fit);
             __hash.Add(this.Alt);
+            __hash.Add(this.TooltipNode);
             return __hash.ToHashCode();
         }
 
@@ -8376,7 +8424,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(ImageNode? left, ImageNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class ButtonNode : Node, IEquatable<ButtonNode>
     {
         [Key(0)]
@@ -8389,15 +8437,36 @@ namespace GameCult.Thing.Contract
         public ValBool Enabled { get; }
         [Key(4)]
         public ValBool? Active { get; }
+        [IgnoreMember]
+        private Node? _tooltipNode = null;
+        [Key(5)]
+        public Node? TooltipNode
+        {
+            get => _tooltipNode;
+            private set
+            {
+                _tooltipNode = value;
+            }
+        }
 
         [SerializationConstructor]
-        public ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active)
+        private ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Content = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(content, "Content"), "Content");
             OnActivate = __CultgenDomain.Present(onActivate, "OnActivate");
             Enabled = __CultgenDomain.Present(enabled, "Enabled");
             Active = active;
+        }
+
+        public ButtonNode(NodeCommon common, ImmutableArray<Node> content, CommandRef onActivate, ValBool enabled, ValBool? active, Node? tooltipNode = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Content = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(content, "Content"), "Content");
+            OnActivate = __CultgenDomain.Present(onActivate, "OnActivate");
+            Enabled = __CultgenDomain.Present(enabled, "Enabled");
+            Active = active;
+            TooltipNode = tooltipNode;
         }
 
         public bool Equals(ButtonNode? other)
@@ -8408,7 +8477,8 @@ namespace GameCult.Thing.Contract
                 && __CultgenDomain.ImmutableArrayEquals(this.Content, other.Content, EqualityComparer<Node>.Default)
                 && object.Equals(this.OnActivate, other.OnActivate)
                 && object.Equals(this.Enabled, other.Enabled)
-                && object.Equals(this.Active, other.Active);
+                && object.Equals(this.Active, other.Active)
+                && object.Equals(this.TooltipNode, other.TooltipNode);
         }
 
         public override bool Equals(object? obj) => obj is ButtonNode other && Equals(other);
@@ -8421,6 +8491,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.OnActivate);
             __hash.Add(this.Enabled);
             __hash.Add(this.Active);
+            __hash.Add(this.TooltipNode);
             return __hash.ToHashCode();
         }
 
@@ -8986,7 +9057,7 @@ namespace GameCult.Thing.Contract
         public static bool operator !=(SlotNode? left, SlotNode? right) => !Equals(left, right);
     }
 
-    [MessagePackObject]
+    [MessagePackObject(AllowPrivate = true)]
     public sealed partial class PathNode : Node, IEquatable<PathNode>
     {
         [Key(0)]
@@ -9011,9 +9082,20 @@ namespace GameCult.Thing.Contract
         public CommandRef? OnPointer { get; }
         [Key(10)]
         public CommandRef? OnWheel { get; }
+        [IgnoreMember]
+        private Node? _tooltipNode = null;
+        [Key(11)]
+        public Node? TooltipNode
+        {
+            get => _tooltipNode;
+            private set
+            {
+                _tooltipNode = value;
+            }
+        }
 
         [SerializationConstructor]
-        public PathNode(NodeCommon common, double width, double height, ImmutableArray<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, FillPaint? strokePaint, DropShadow? shadow, CommandRef? onPointer, CommandRef? onWheel)
+        private PathNode(NodeCommon common, double width, double height, ImmutableArray<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, FillPaint? strokePaint, DropShadow? shadow, CommandRef? onPointer, CommandRef? onWheel)
         {
             Common = __CultgenDomain.Present(common, "Common");
             Width = __CultgenDomain.ValidateNonNegF64(width);
@@ -9026,6 +9108,22 @@ namespace GameCult.Thing.Contract
             Shadow = shadow;
             OnPointer = onPointer;
             OnWheel = onWheel;
+        }
+
+        public PathNode(NodeCommon common, double width, double height, ImmutableArray<PathOp> ops, long? cacheKey, FillPaint? fill, StrokeStyle? stroke, FillPaint? strokePaint, DropShadow? shadow, CommandRef? onPointer, CommandRef? onWheel, Node? tooltipNode = null)
+        {
+            Common = __CultgenDomain.Present(common, "Common");
+            Width = __CultgenDomain.ValidateNonNegF64(width);
+            Height = __CultgenDomain.ValidateNonNegF64(height);
+            Ops = __CultgenDomain.NonNullItems(__CultgenDomain.PresentImmutableArray(ops, "Ops"), "Ops");
+            CacheKey = cacheKey;
+            Fill = fill;
+            Stroke = stroke;
+            StrokePaint = strokePaint;
+            Shadow = shadow;
+            OnPointer = onPointer;
+            OnWheel = onWheel;
+            TooltipNode = tooltipNode;
         }
 
         public bool Equals(PathNode? other)
@@ -9042,7 +9140,8 @@ namespace GameCult.Thing.Contract
                 && object.Equals(this.StrokePaint, other.StrokePaint)
                 && object.Equals(this.Shadow, other.Shadow)
                 && object.Equals(this.OnPointer, other.OnPointer)
-                && object.Equals(this.OnWheel, other.OnWheel);
+                && object.Equals(this.OnWheel, other.OnWheel)
+                && object.Equals(this.TooltipNode, other.TooltipNode);
         }
 
         public override bool Equals(object? obj) => obj is PathNode other && Equals(other);
@@ -9061,6 +9160,7 @@ namespace GameCult.Thing.Contract
             __hash.Add(this.Shadow);
             __hash.Add(this.OnPointer);
             __hash.Add(this.OnWheel);
+            __hash.Add(this.TooltipNode);
             return __hash.ToHashCode();
         }
 

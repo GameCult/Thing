@@ -403,6 +403,7 @@ fn canonical_surface() -> SurfaceDocument {
         shadow: None,
         on_pointer: Some(cmd_id.clone()),
         on_wheel: None,
+        tooltip_node: None,
     });
 
     let root = Node::Box(BoxNode {
@@ -436,6 +437,7 @@ fn canonical_surface() -> SurfaceDocument {
                 asset: "logo".into(),
                 fit: ImageFit::Contain,
                 alt: ValString::Const(ValStringConst { value: "Logo".into() }),
+                tooltip_node: None,
             }),
             Node::Button(ButtonNode {
                 common: common_min("btn"),
@@ -453,6 +455,7 @@ fn canonical_surface() -> SurfaceDocument {
                 on_activate: cmd_id.clone(),
                 enabled: ValBool::Const(ValBoolConst { value: true }),
                 active: Some(ValBool::Bind(sample_bind("active"))),
+                tooltip_node: None,
             }),
             Node::Toggle(ToggleNode {
                 common: common_min("tog"),
@@ -578,6 +581,7 @@ fn canonical_surface() -> SurfaceDocument {
         ],
         on_pointer: Some(cmd_id),
         on_wheel: None,
+        tooltip_node: None,
     });
 
     SurfaceDocument {
@@ -664,6 +668,7 @@ fn canonical_composition() -> CompositionDocument {
             children: vec![Node::Slot(SlotNode { param: ParamName { name: "slot".into() } })],
             on_pointer: Some(CommandRef::Param(ParamName { name: "cmd".into() })),
             on_wheel: None,
+            tooltip_node: None,
         }),
     }
 }

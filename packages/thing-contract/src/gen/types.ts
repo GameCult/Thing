@@ -461,6 +461,7 @@ export interface BoxNode {
   readonly children: readonly Node[];
   readonly onPointer: CommandRef | null;
   readonly onWheel: CommandRef | null;
+  readonly tooltipNode: Node | null;
 }
 
 export interface TextNode {
@@ -559,6 +560,7 @@ export interface PathNode {
   readonly shadow: DropShadow | null;
   readonly onPointer: CommandRef | null;
   readonly onWheel: CommandRef | null;
+  readonly tooltipNode: Node | null;
 }
 
 export interface ImageNode {
@@ -567,6 +569,7 @@ export interface ImageNode {
   readonly asset: string;
   readonly fit: ImageFit;
   readonly alt: ValString;
+  readonly tooltipNode: Node | null;
 }
 
 export interface ButtonNode {
@@ -575,6 +578,7 @@ export interface ButtonNode {
   readonly onActivate: CommandRef;
   readonly enabled: ValBool;
   readonly active: ValBool | null;
+  readonly tooltipNode: Node | null;
 }
 
 export interface ToggleNode {
@@ -1029,10 +1033,10 @@ export type ParamKind =
   | { readonly kind: "Opacity" };
 
 export type Node =
-  | { readonly kind: "Box"; readonly common: NodeCommon; readonly style: BoxStyle; readonly paint: Paint; readonly role: Role; readonly children: readonly Node[]; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null }
+  | { readonly kind: "Box"; readonly common: NodeCommon; readonly style: BoxStyle; readonly paint: Paint; readonly role: Role; readonly children: readonly Node[]; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly tooltipNode: Node | null }
   | { readonly kind: "Text"; readonly common: NodeCommon; readonly content: ValString; readonly styleToken: string; readonly wrap: boolean; readonly maxLines: Count | null; readonly selectable: boolean; readonly axes: readonly FontAxis[]; readonly features: readonly FontFeature[]; readonly palette: Count | null }
-  | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString }
-  | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null }
+  | { readonly kind: "Image"; readonly common: NodeCommon; readonly catalog: string; readonly asset: string; readonly fit: ImageFit; readonly alt: ValString; readonly tooltipNode: Node | null }
+  | { readonly kind: "Button"; readonly common: NodeCommon; readonly content: readonly Node[]; readonly onActivate: CommandRef; readonly enabled: ValBool; readonly active: ValBool | null; readonly tooltipNode: Node | null }
   | { readonly kind: "Toggle"; readonly common: NodeCommon; readonly checked: ValBool; readonly onChange: CommandRef }
   | { readonly kind: "Slider"; readonly common: NodeCommon; readonly min: FiniteF64; readonly max: FiniteF64; readonly step: NonNegF64; readonly value: ValFiniteF64; readonly commit: CommandRef; readonly onScrub: CommandRef | null }
   | { readonly kind: "TextInput"; readonly common: NodeCommon; readonly multiline: boolean; readonly inputKind: InputKind; readonly placeholder: ValString; readonly initial: ValString; readonly submit: CommandRef; readonly onChange: CommandRef | null }
@@ -1043,7 +1047,7 @@ export type Node =
   | { readonly kind: "Embed"; readonly common: NodeCommon; readonly slotKind: string; readonly slotId: string; readonly width: NonNegF64; readonly height: NonNegF64 }
   | { readonly kind: "Use"; readonly common: NodeCommon; readonly composition: CompositionRef; readonly args: readonly Arg[] }
   | { readonly kind: "Slot"; readonly param: ParamName }
-  | { readonly kind: "Path"; readonly common: NodeCommon; readonly width: NonNegF64; readonly height: NonNegF64; readonly ops: readonly PathOp[]; readonly cacheKey: number | bigint | null; readonly fill: FillPaint | null; readonly stroke: StrokeStyle | null; readonly strokePaint: FillPaint | null; readonly shadow: DropShadow | null; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null };
+  | { readonly kind: "Path"; readonly common: NodeCommon; readonly width: NonNegF64; readonly height: NonNegF64; readonly ops: readonly PathOp[]; readonly cacheKey: number | bigint | null; readonly fill: FillPaint | null; readonly stroke: StrokeStyle | null; readonly strokePaint: FillPaint | null; readonly shadow: DropShadow | null; readonly onPointer: CommandRef | null; readonly onWheel: CommandRef | null; readonly tooltipNode: Node | null };
 
 /**
  * A reactive string value slot.

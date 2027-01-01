@@ -1033,6 +1033,14 @@
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
           "domain": null
+        },
+        "7": {
+          "name": "tooltip_node",
+          "wire_type": "option<ref:Node>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.Node",
+          "domain": null
         }
       },
       "arms": {},
@@ -1330,6 +1338,14 @@
           "nullable": true,
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+          "domain": null
+        },
+        "5": {
+          "name": "tooltip_node",
+          "wire_type": "option<ref:Node>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.Node",
           "domain": null
         }
       },
@@ -3423,6 +3439,14 @@
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.ValString",
           "domain": null
+        },
+        "5": {
+          "name": "tooltip_node",
+          "wire_type": "option<ref:Node>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.Node",
+          "domain": null
         }
       },
       "arms": {},
@@ -4014,6 +4038,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
                   "domain": null
+                },
+                "7": {
+                  "name": "tooltip_node",
+                  "wire_type": "option<ref:Node>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.Node",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -4160,6 +4192,14 @@
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.ValString",
                   "domain": null
+                },
+                "5": {
+                  "name": "tooltip_node",
+                  "wire_type": "option<ref:Node>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.Node",
+                  "domain": null
                 }
               },
               "reserved_slots": []
@@ -4210,6 +4250,14 @@
                   "nullable": true,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.ValBool",
+                  "domain": null
+                },
+                "5": {
+                  "name": "tooltip_node",
+                  "wire_type": "option<ref:Node>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.Node",
                   "domain": null
                 }
               },
@@ -4890,6 +4938,14 @@
                   "nullable": true,
                   "default": null,
                   "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+                  "domain": null
+                },
+                "11": {
+                  "name": "tooltip_node",
+                  "wire_type": "option<ref:Node>",
+                  "nullable": true,
+                  "default": "Null",
+                  "catalog_type_name": "GameCult.Thing.Contract.Node",
                   "domain": null
                 }
               },
@@ -6136,6 +6192,14 @@
           "nullable": true,
           "default": null,
           "catalog_type_name": "GameCult.Thing.Contract.CommandRef",
+          "domain": null
+        },
+        "11": {
+          "name": "tooltip_node",
+          "wire_type": "option<ref:Node>",
+          "nullable": true,
+          "default": "Null",
+          "catalog_type_name": "GameCult.Thing.Contract.Node",
           "domain": null
         }
       },
