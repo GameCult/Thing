@@ -1886,6 +1886,8 @@ impl AnsuzHost {
                     wants_keyboard: false,
                     cursor_shape: CursorShape::Pointer,
                     over_surface: true,
+                    dragging: false,
+                    drag_over_surface: false,
                 };
             }
             if rect_contains(m_rect, pos) {
@@ -4917,6 +4919,7 @@ mod tests {
                 focus: None,
                 disabled: None,
                 drag_over: None,
+                dragging: None,
             });
             SurfaceDocument {
                 provider_id: String::from(provider),
@@ -5090,6 +5093,7 @@ mod tests {
                 focus: None,
                 disabled: None,
                 drag_over: None,
+                dragging: None,
             });
             SurfaceDocument {
                 provider_id: String::from(provider),
