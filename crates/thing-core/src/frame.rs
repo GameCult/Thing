@@ -216,6 +216,34 @@ impl Core {
         self.layout_dirty = true;
     }
 
+    /// Reset all surface, binding, command, draft, focus, and host-transform state for a fresh
+    /// store/reconnect while preserving `measure` (registered fonts/variants/fallback) and `theme`.
+    pub fn reset(&mut self) {
+        self.resolver.clear();
+        self.binder.clear();
+        self.ledger = Ledger::new();
+        self.scroll = ScrollOffsets::default();
+        self.commands.clear();
+        self.drafts.clear();
+        self.input = Input::new();
+        self.notes.clear();
+        self.held.clear();
+        self.wanted = None;
+        self.shown = None;
+        self.last = None;
+        self.last_viewport = None;
+        self.last_scale = 1.0;
+        self.last_session = None;
+        self.layout_dirty = true;
+        self.reconcile_dirty = true;
+        self.bound_generation = self.bound_generation.wrapping_add(1);
+        self.tooltip_bound_generation = self.tooltip_bound_generation.wrapping_add(1);
+        self.tooltip_cache = None;
+        self.host_transforms_surface = None;
+        self.host_transforms.clear();
+        self.last_drawn = false;
+    }
+
     /// Name the one surface displayed. It takes effect at the next frame.
     pub fn show(&mut self, provider: String, key: String) {
         self.wanted = Some(Address { provider, schema: SurfaceDocument::SCHEMA_NAME.into(), key });
@@ -482,6 +510,66 @@ impl Core {
         let hover_probe = pointer_at.is_some() && pointer_at != self.input.pointer_at();
         let point = pointer_at.or_else(|| self.input.pointer_at());
         self.input.hints(rendered, laid, tree, &self.theme, k, point, shown.key.as_str(), &self.commands, hover_probe)
+    }
+
+    /// Predict `HostHints::wants_keyboard` across queued `pending` input events that have not yet
+    /// been drained by `frame()`, eliminating the 1-frame `rAF` lag after clicking a `TextInput`.
+    pub fn pending_wants_keyboard(&self, pending: &[InputEvent], current: bool) -> bool {
+        if pending.is_empty() || !self.last_drawn {
+            return current;
+        }
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
+            return current;
+        };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
+            return current;
+        };
+        let index = tree.index();
+        let floor = hit::modal_floor(laid, &index, &rendered.hidden_by_host);
+        let session_visible = hit::session_visible(self.input.session(), rendered);
+        if floor > 0 || session_visible || self.commands.confirming().is_some() {
+            return current;
+        }
+        let k = device_scale(self.last_scale);
+        let ignored = tree.session_ids();
+        let mut wants = current;
+        for event in pending {
+            match event {
+                InputEvent::PointerDown { at, button, .. } => {
+                    match hit::resolve_down_hit(
+                        rendered,
+                        laid,
+                        tree,
+                        &self.theme,
+                        &index,
+                        Some(&ignored),
+                        *at,
+                        *button,
+                        k,
+                        None,
+                    ) {
+                        Some(hit::DownHit::Control(h)) if h.control == hit::Control::TextInput => {
+                            wants = true;
+                        }
+                        Some(hit::DownHit::Control(h)) if h.control != hit::Control::Scrim => {
+                            wants = false;
+                        }
+                        Some(hit::DownHit::Pointer { .. } | hit::DownHit::Drag { .. }) => {
+                            wants = false;
+                        }
+                        _ => {}
+                    }
+                }
+                InputEvent::Key { key: crate::input::Key::Escape, modifiers, repeat: false }
+                    if !(modifiers.ctrl || modifiers.alt || modifiers.meta)
+                        && !self.has_active_press() =>
+                {
+                    wants = false;
+                }
+                _ => {}
+            }
+        }
+        wants
     }
 
     /// Whether a wheel event at logical `(x, y)` with delta `(dx, dy)` would be consumed by Thing

@@ -766,6 +766,8 @@ int32_t thing_host_clear_surface(ThingHost* host, uint32_t purge_drafts);
 
 int32_t thing_host_clear_focus(ThingHost* host);
 
+int32_t thing_host_reset_store(ThingHost* host);
+
 int32_t thing_host_reset_drafts(
     ThingHost* host,
     const uint8_t* surface_ptr,
@@ -781,6 +783,14 @@ int32_t thing_host_host_hints_at(
     float x,
     float y,
     ThingHostHints* out_hints);
+
+int32_t thing_host_wants_wheel_delta(
+    const ThingHost* host,
+    float x,
+    float y,
+    float dx,
+    float dy,
+    uint8_t* out_wants);
 
 int32_t thing_host_would_start_pointer_press(
     const ThingHost* host,

@@ -1642,3 +1642,91 @@ fn wants_wheel_delta_respects_scroll_boundaries_on_wheel_and_session() {
     rig.rendered.hidden_by_host.insert(nid("pick"));
     assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, row0_pt, 0.0, -10.0, Some(&session)));
 }
+
+#[test]
+fn escape_blurs_focused_text_input_and_drops_wants_keyboard() {
+    let make_ti = |id: &str| {
+        Node::TextInput(TextInputNode {
+            common: common(id),
+            input_kind: InputKind::Text,
+            placeholder: lit_text("Search..."),
+            initial: lit_text("query"),
+            multiline: false,
+            submit: command("submit_search"),
+            on_change: None,
+        })
+    };
+    let doc = surface(
+        column("root", None, Overflow::Visible, vec![make_ti("search")]),
+        vec![decl("submit_search", &[])],
+    );
+    let mut rig = Rig::new(Port::new(), &doc, MODES[0]);
+    let pt = inside(rig.rect("search"));
+
+    // 1. Clicking TextInput focuses it and sets wants_keyboard == true.
+    rig.click(pt);
+    assert_eq!(rig.input.focus().node(), Some(&nid("search")));
+    let hints_focused = rig.input.hints(
+        &rig.rendered,
+        &rig.laid,
+        &rig.tree,
+        &Theme::std(),
+        1.0,
+        Some(pt),
+        &rig.surface,
+        &rig.commands,
+        false,
+    );
+    assert!(hints_focused.wants_keyboard);
+
+    // 2. Modified Escape (Ctrl+Escape) must NOT blur the TextInput.
+    let ctrl_esc = InputEvent::Key {
+        key: crate::input::Key::Escape,
+        modifiers: Modifiers { ctrl: true, ..mods() },
+        repeat: false,
+    };
+    assert_eq!(rig.send(ctrl_esc), vec![]);
+    assert_eq!(rig.input.focus().node(), Some(&nid("search")));
+
+    // 3. Unmodified Escape blurs focus, ends any composition, and drops wants_keyboard to false.
+    let esc = InputEvent::Key {
+        key: crate::input::Key::Escape,
+        modifiers: mods(),
+        repeat: false,
+    };
+    assert_eq!(rig.send(esc), vec![]);
+    assert_eq!(rig.input.focus().node(), None);
+    let hints_blurred = rig.input.hints(
+        &rig.rendered,
+        &rig.laid,
+        &rig.tree,
+        &Theme::std(),
+        1.0,
+        Some(pt),
+        &rig.surface,
+        &rig.commands,
+        false,
+    );
+    assert!(!hints_blurred.wants_keyboard);
+
+    // 4. Inside a modal with a focused TextInput, Escape dismisses the modal FIRST instead of blurring only.
+    let modal_doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![overlay("modal", true, vec![make_ti("modal-search")])],
+        ),
+        vec![decl("dismiss", &[]), decl("submit_search", &[])],
+    );
+    let mut modal_rig = Rig::new(Port::new(), &modal_doc, MODES[0]);
+    let m_pt = inside(modal_rig.rect("modal-search"));
+    modal_rig.click(m_pt);
+    assert_eq!(modal_rig.input.focus().node(), Some(&nid("modal-search")));
+    modal_rig.send(InputEvent::Key {
+        key: crate::input::Key::Escape,
+        modifiers: mods(),
+        repeat: false,
+    });
+    assert_eq!(commands_of(&modal_rig.minted()), ["dismiss"]);
+}

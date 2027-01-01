@@ -47,6 +47,10 @@ impl Resolver {
         Self { limits, surfaces: HashMap::new() }
     }
 
+    pub fn clear(&mut self) {
+        self.surfaces.clear();
+    }
+
     /// The tree displayed for a surface key: the last good one.
     pub fn tree(&self, surface_key: &str) -> Option<&ResolvedTree> {
         self.surfaces.get(surface_key).and_then(|held| held.tree.as_ref())
