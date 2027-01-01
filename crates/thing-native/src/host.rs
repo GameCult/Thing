@@ -997,6 +997,42 @@ struct PlacedTileEntry {
     rect: Rect,
 }
 
+fn admit_local_failed_result(
+    store: &mut RecordStore,
+    card: &mut CardSlot,
+    inv: &thing_contract::CommandInvocation,
+    provider: &str,
+    reason: &str,
+) -> Result<(), String> {
+    let result = CommandResult::failed(inv, thing_contract::Seq::first(), reason);
+    let (result_key, result_payload) =
+        wire::encode_result(&result).map_err(|e| format!("result encode failed: {e}"))?;
+    let stored_at = if thing_contract::is_timestamp_text(&inv.issued_at) {
+        inv.issued_at.as_str()
+    } else {
+        "2026-01-01T00:00:00Z"
+    };
+    let address = Address {
+        provider: provider.to_owned(),
+        schema: CommandResult::SCHEMA_NAME.to_owned(),
+        key: result_key.clone(),
+    };
+    store.admit_contract_checked(address.clone(), result_payload, stored_at, |record| {
+        verify_contract_record(provider, &result_key, record)
+    })?;
+    for change in store.drain() {
+        let addr = match &change {
+            Change::Upsert(e) => &e.address,
+            Change::Delete(a) => a,
+            Change::Refused(r) => &r.address,
+        };
+        if addr == &address && card.port_state.matches(addr) {
+            card.port_state.queue.push_back(change);
+        }
+    }
+    Ok(())
+}
+
 pub struct AnsuzHost {
     demo_mode: bool,
     grid: GridConfig,
@@ -2684,25 +2720,42 @@ impl AnsuzHost {
                             payload,
                         })
                         .map_err(|e| format!("outbound ws encode failed: {e}"))?;
-                        let mut sent_ok = true;
-                        if connected {
-                            if let Some(tx) = &conn.outbound_tx {
-                                if let Err(err) = tx.try_send(ws_bytes.clone()) {
-                                    log::warn!(
-                                        "dropping outbound 0x10 frame on conn {conn_id} (queue full/closed): {err}"
-                                    );
-                                    sent_ok = false;
-                                }
+                        if !connected {
+                            admit_local_failed_result(
+                                &mut conn.store,
+                                card,
+                                inv,
+                                provider,
+                                "disconnected",
+                            )?;
+                        } else if let Some(tx) = &conn.outbound_tx {
+                            if let Err(err) = tx.try_send(ws_bytes.clone()) {
+                                log::warn!(
+                                    "dropping outbound 0x10 frame on conn {conn_id} (queue full/closed): {err}"
+                                );
+                                admit_local_failed_result(
+                                    &mut conn.store,
+                                    card,
+                                    inv,
+                                    provider,
+                                    "outbound queue full",
+                                )?;
+                            } else {
+                                conn.issued_invocations.insert(
+                                    inv.invocation_id.clone(),
+                                    CardTarget::Card(slot_id),
+                                    provider.to_owned(),
+                                );
+                                outbound_frames.push((*conn_id, ws_bytes));
                             }
-                        }
-                        if sent_ok {
+                        } else {
                             conn.issued_invocations.insert(
                                 inv.invocation_id.clone(),
                                 CardTarget::Card(slot_id),
                                 provider.to_owned(),
                             );
+                            outbound_frames.push((*conn_id, ws_bytes));
                         }
-                        outbound_frames.push((*conn_id, ws_bytes));
                     }
 
                     layout_entries.push(PlacedTileEntry {
@@ -2782,25 +2835,43 @@ impl AnsuzHost {
                         payload,
                     })
                     .map_err(|e| format!("outbound ws encode failed: {e}"))?;
-                    let mut sent_ok = true;
-                    if conn.is_connected() {
-                        if let Some(tx) = &conn.outbound_tx {
-                            if let Err(err) = tx.try_send(ws_bytes.clone()) {
-                                log::warn!(
-                                    "dropping outbound 0x10 frame on modal conn {conn_id} (queue full/closed): {err}"
-                                );
-                                sent_ok = false;
-                            }
+                    let connected = conn.is_connected();
+                    if !connected {
+                        admit_local_failed_result(
+                            &mut conn.store,
+                            &mut modal.card,
+                            inv,
+                            provider,
+                            "disconnected",
+                        )?;
+                    } else if let Some(tx) = &conn.outbound_tx {
+                        if let Err(err) = tx.try_send(ws_bytes.clone()) {
+                            log::warn!(
+                                "dropping outbound 0x10 frame on modal conn {conn_id} (queue full/closed): {err}"
+                            );
+                            admit_local_failed_result(
+                                &mut conn.store,
+                                &mut modal.card,
+                                inv,
+                                provider,
+                                "outbound queue full",
+                            )?;
+                        } else {
+                            conn.issued_invocations.insert(
+                                inv.invocation_id.clone(),
+                                CardTarget::Modal(modal.card.slot_id),
+                                provider.to_owned(),
+                            );
+                            outbound_frames.push((conn_id, ws_bytes));
                         }
-                    }
-                    if sent_ok {
+                    } else {
                         conn.issued_invocations.insert(
                             inv.invocation_id.clone(),
                             CardTarget::Modal(modal.card.slot_id),
                             provider.to_owned(),
                         );
+                        outbound_frames.push((conn_id, ws_bytes));
                     }
-                    outbound_frames.push((conn_id, ws_bytes));
                 }
             }
             self.modal = Some(modal);
@@ -5322,10 +5393,195 @@ mod tests {
         assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
         assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
         let out = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
-        assert!(!out.outbound_frames.is_empty(), "button click must attempt outbound 0x10");
+        assert!(
+            out.outbound_frames.is_empty(),
+            "dropped Full outbound frame must not push to outbound_frames"
+        );
         assert!(
             host.provider(1).unwrap().issued_invocations.is_empty(),
             "dropped Full outbound frame must not leave dangling entry in issued_invocations"
+        );
+    }
+
+    #[test]
+    fn disconnected_or_full_outbound_immediately_fails_and_unlocks_disabled() {
+        use thing_contract::{
+            ColorRef, InteractionStyles, Outcome, StaticFillPaint, StaticSolidFill, StyleOverride,
+        };
+
+        let disabled_rgb = build::rgba_u8(99, 99, 99, 255);
+        let with_disabled_style = |mut doc: SurfaceDocument| -> SurfaceDocument {
+            if let Node::Box(root) = &mut doc.root {
+                if let Node::Button(btn) = &mut root.children[0] {
+                    btn.common.states = Some(InteractionStyles {
+                        hover: None,
+                        active: None,
+                        focus: None,
+                        disabled: Some(StyleOverride {
+                            background: Some(StaticFillPaint::Solid(StaticSolidFill {
+                                color: ColorRef::Rgba(disabled_rgb),
+                            })),
+                            border: None,
+                            radii: None,
+                            shadow: None,
+                            opacity: None,
+                            text_color: None,
+                            path_fill: None,
+                            path_stroke_paint: None,
+                            cursor: None,
+                        }),
+                        drag_over: None,
+                        dragging: None,
+                        selected: None,
+                    });
+                }
+            }
+            doc
+        };
+        let disabled_btn_doc = with_disabled_style(button_surface("prov.a", "alpha", "Alpha", None, None));
+        let disabled_modal_doc = with_disabled_style(button_surface("prov.a", "modal", "Modal", None, None));
+        let has_disabled_fill = |ir: &RenderIr| -> bool {
+            ir.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    RenderOp::FillRect {
+                        fill: FillPaint::Solid(c),
+                        ..
+                    } if *c == disabled_rgb
+                )
+            })
+        };
+
+        // 1. Disconnected with outbound_tx: Some(...) emits local CommandResult::failed("disconnected")
+        //    and unlocks :disabled on the very next frame (without waiting 15s).
+        let mut host = two_provider_host();
+        let (tx, rx) = mpsc::sync_channel(4);
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx));
+        let sk = admit_surface(&mut host, 1, &disabled_btn_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk, WidgetSpan::s2x1(), 0)
+                .unwrap(),
+        );
+        host.frame(100, 1280.0, 760.0, 1.0).unwrap();
+        let rect = host.last_layout[0].rect;
+        let mods = Modifiers::default();
+
+        // Queue button click directly into card pending events, then disconnect before frame().
+        host.provider_mut(1).unwrap().cards[0].push_event(InputEvent::PointerDown {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.provider_mut(1).unwrap().cards[0].push_event(InputEvent::PointerUp {
+            at: (10.0, 10.0),
+            button: PointerButton::Primary,
+            modifiers: mods,
+        });
+        host.provider_mut(1).unwrap().conn_state = ConnState::Reconnecting {
+            since: Instant::now(),
+            last_error: "drop".into(),
+        };
+        let f_disc = host.frame(110, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_disc.outbound_frames.is_empty());
+        assert!(rx.try_recv().is_err());
+        assert!(host.provider(1).unwrap().issued_invocations.is_empty());
+        assert!(has_disabled_fill(&f_disc.ir), "card enters :disabled on issuing frame");
+
+        // Verify local CommandResult::failed("disconnected") is in conn.store.
+        let results = host.provider(1).unwrap().store.list(&thing_core::port::Prefix {
+            provider: "prov.a".into(),
+            schema: CommandResult::SCHEMA_NAME.into(),
+            key_prefix: "thing:result:".into(),
+        });
+        assert_eq!(results.len(), 1);
+        match &results[0] {
+            Lookup::Present(entry) => match &entry.record {
+                Record::Result(res) => match res.outcome() {
+                    Outcome::Failed(msg) => assert_eq!(msg.reason.as_str(), "disconnected"),
+                    other => panic!("expected Outcome::Failed, got {other:?}"),
+                },
+                other => panic!("unexpected record {other:?}"),
+            },
+            other => panic!("unexpected lookup {other:?}"),
+        }
+
+        // Next frame (even 16 ms later, far below 15_000 ms timeout) unlocks :disabled!
+        let f_unlocked = host.frame(126, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!has_disabled_fill(&f_unlocked.ir), ":disabled must unlock on the very next frame");
+
+        // 2. Full outbound_tx emits CommandResult::failed("outbound queue full") and unlocks :disabled,
+        //    so draining the channel and clicking again immediately dispatches a new command.
+        let (tx_full, rx_full) = mpsc::sync_channel(1);
+        tx_full.try_send(vec![0x10]).unwrap();
+        host.provider_mut(1).unwrap().set_outbound_sender(Some(tx_full));
+        host.provider_mut(1).unwrap().conn_state = ConnState::Connected;
+        host.frame(130, 1280.0, 760.0, 1.0).unwrap();
+
+        assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_full = host.frame(140, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_full.outbound_frames.is_empty());
+        assert!(host.provider(1).unwrap().issued_invocations.is_empty());
+        assert!(has_disabled_fill(&f_full.ir));
+
+        let f_full_unlocked = host.frame(156, 1280.0, 760.0, 1.0).unwrap();
+        assert!(!has_disabled_fill(&f_full_unlocked.ir), "full-queue failure must unlock :disabled on next frame");
+
+        // Drain full queue and click again at t=170 -> immediately succeeds!
+        let _ = rx_full.try_recv().unwrap();
+        assert!(host.on_pointer_down((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods));
+        assert!(host.on_pointer_up((rect.x + 10.0, rect.y + 10.0), (1280.0, 760.0), PointerButton::Primary, mods, false));
+        let f_retry = host.frame(170, 1280.0, 760.0, 1.0).unwrap();
+        assert_eq!(f_retry.outbound_frames.len(), 1);
+        assert!(rx_full.try_recv().is_ok());
+
+        // 3. Modal loop: disconnected modal also admits CommandResult::failed("disconnected") immediately.
+        let modal_key = admit_surface(&mut host, 1, &disabled_modal_doc);
+        admit_manifest(
+            &mut host,
+            1,
+            &WidgetManifest::new("prov.a", "A")
+                .add_widget("a", "Alpha", &sk, WidgetSpan::s2x1(), 0)
+                .unwrap()
+                .allow_modal(&modal_key)
+                .unwrap(),
+        );
+        host.open_modal_surface(1, &modal_key).unwrap();
+        host.frame(180, 1280.0, 760.0, 1.0).unwrap();
+        host.modal
+            .as_mut()
+            .unwrap()
+            .card
+            .push_event(InputEvent::PointerDown {
+                at: (10.0, 10.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            });
+        host.modal
+            .as_mut()
+            .unwrap()
+            .card
+            .push_event(InputEvent::PointerUp {
+                at: (10.0, 10.0),
+                button: PointerButton::Primary,
+                modifiers: mods,
+            });
+        host.provider_mut(1).unwrap().conn_state = ConnState::Offline;
+        let issued_before_modal = host.provider(1).unwrap().issued_invocations.len();
+        let f_modal_disc = host.frame(190, 1280.0, 760.0, 1.0).unwrap();
+        assert!(f_modal_disc.outbound_frames.is_empty());
+        assert_eq!(host.provider(1).unwrap().issued_invocations.len(), issued_before_modal);
+        assert!(
+            has_disabled_fill(&host.modal.as_ref().unwrap().card.last_ir),
+            "modal enters :disabled on issuing frame"
+        );
+        let _f_modal_unlocked = host.frame(206, 1280.0, 760.0, 1.0).unwrap();
+        assert!(
+            !has_disabled_fill(&host.modal.as_ref().unwrap().card.last_ir),
+            "modal :disabled must unlock on next frame"
         );
     }
 }

@@ -21,9 +21,9 @@ use winit::event_loop::EventLoopProxy;
 
 pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(10);
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const HANDSHAKE_POLL_INTERVAL: Duration = Duration::from_millis(15);
-pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(2);
+pub const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 pub const READ_TIMEOUT: Duration = Duration::from_millis(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);

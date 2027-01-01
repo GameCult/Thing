@@ -665,12 +665,14 @@ impl GpuFrameCompiler {
                     points,
                     width,
                     cap,
-                    join: _,
+                    join,
                     color,
                 } => {
                     if current_clip.empty
                         || current_opacity == 0.0
                         || current_transform.inverse().is_none()
+                        || !width.is_finite()
+                        || width <= 0.0
                     {
                         continue;
                     }
@@ -678,53 +680,31 @@ impl GpuFrameCompiler {
                     if pts.len() < 2 || !pts.windows(2).any(|w| w[0] != w[1]) {
                         continue;
                     }
-                    let Some(q2) = compute_path_q2_polyline(pts, width)? else {
-                        continue;
-                    };
-                    self.path_cmds.clear();
-                    let square_cap = cap == StrokeCap::Square;
-                    let w_scaled = (f64::from(width) * q2.q_scale) as f32;
-                    for seg in pts.windows(2) {
-                        if seg[0] == seg[1] {
-                            continue;
-                        }
-                        self.path_cmds.push(PathCmd::Line {
-                            x0: ((f64::from(seg[0].0) - q2.pivot_x) * q2.q_scale) as f32,
-                            y0: (-(f64::from(seg[0].1) - q2.pivot_y) * q2.q_scale) as f32,
-                            w0: w_scaled,
-                            x1: ((f64::from(seg[1].0) - q2.pivot_x) * q2.q_scale) as f32,
-                            y1: (-(f64::from(seg[1].1) - q2.pivot_y) * q2.q_scale) as f32,
-                            w1: w_scaled,
-                            square_cap,
-                        });
-                    }
-                    let Some(blob) =
-                        atlas.allocate_dynamic_path(enc, q2.design_upem, &self.path_cmds)?
-                    else {
-                        continue;
-                    };
-                    let inst = GpuInstance {
-                        bounds: extents_bounds(blob),
-                        radii: [0.0; 4],
-                        transform: q2.local_from_em.then(current_transform),
-                        color: rgba_bytes_to_f32(color.r.get(), color.g.get(), color.b.get(), color.a.get()),
-                        opacity: current_opacity,
-                        stroke_width: 0.0,
-                        shadow_blur_px: 0.0,
-                        atlas_offset: blob.atlas_offset,
-                        flags: 0,
-                        data_offset: 0,
-                        data_len: 0,
-                        gradient: [0.0; 4],
-                    };
-                    push_instance(
-                        &mut frame,
-                        GpuBatchKind::HbGpuDraw,
-                        blob.epoch,
-                        current_clip.scissor,
-                        current_clip.clip_id,
-                        inst,
+                    let expanded = expand_stroke(
+                        &polyline_to_path_ops(pts),
+                        StrokeStyle {
+                            width,
+                            cap,
+                            join,
+                            miter_limit: 4.0,
+                        },
                     );
+                    emit_path_pass(
+                        &mut self.path_cmds,
+                        &mut frame,
+                        &mut self.grad_cache,
+                        ir,
+                        enc,
+                        atlas,
+                        &expanded,
+                        (0.0, 0.0),
+                        None,
+                        FillPaint::Solid(color),
+                        None,
+                        current_transform,
+                        current_opacity,
+                        current_clip,
+                    )?;
                 }
                 RenderOp::Polygon { points, fill } => {
                     if current_clip.empty
@@ -1375,10 +1355,29 @@ fn prescan_ir(ir: &RenderIr, measure: &HbGpuMeasure) -> Result<(), CompileError>
                     let _ = compute_path_q2_polygon(pts)?;
                 }
             }
-            RenderOp::Polyline { points, width, .. } => {
+            RenderOp::Polyline {
+                points,
+                width,
+                cap,
+                join,
+                ..
+            } => {
                 let pts = ir.points(points).expect("validated points");
-                if pts.len() >= 2 && pts.windows(2).any(|w| w[0] != w[1]) {
-                    let _ = compute_path_q2_polyline(pts, width)?;
+                if width.is_finite()
+                    && width > 0.0
+                    && pts.len() >= 2
+                    && pts.windows(2).any(|w| w[0] != w[1])
+                {
+                    let expanded = expand_stroke(
+                        &polyline_to_path_ops(pts),
+                        StrokeStyle {
+                            width,
+                            cap,
+                            join,
+                            miter_limit: 4.0,
+                        },
+                    );
+                    let _ = compute_path_q2_ops(&expanded, (0.0, 0.0))?;
                 }
             }
             RenderOp::Text { run, .. } => match run {
@@ -1642,21 +1641,16 @@ fn compute_path_q2_polygon(pts: &[(f32, f32)]) -> Result<Option<PathQ2>, Compile
     finalize_q2(bbox, (0.0, 0.0))
 }
 
-fn compute_path_q2_polyline(
-    pts: &[(f32, f32)],
-    width: f32,
-) -> Result<Option<PathQ2>, CompileError> {
-    let mut bbox = BBoxF64::empty();
-    let pad = f64::from(width);
-    for &(x, y) in pts {
-        bbox.expand_rect(
-            f64::from(x) - pad,
-            f64::from(y) - pad,
-            f64::from(x) + pad,
-            f64::from(y) + pad,
-        );
+fn polyline_to_path_ops(pts: &[(f32, f32)]) -> Vec<PathOp> {
+    let mut ops = Vec::with_capacity(pts.len());
+    ops.push(PathOp::MoveTo {
+        x: pts[0].0,
+        y: pts[0].1,
+    });
+    for &(x, y) in &pts[1..] {
+        ops.push(PathOp::LineTo { x, y });
     }
-    finalize_q2(bbox, (0.0, 0.0))
+    ops
 }
 
 fn lower_path_op(op: &PathOp, pivot_x: f64, pivot_y: f64, q_scale: f64) -> PathCmd {

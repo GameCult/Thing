@@ -5034,3 +5034,119 @@ fn ffi_reset_store_clears_records_and_drafts_preserving_fonts_variants_and_theme
         thing_host_destroy(host);
     }
 }
+
+#[test]
+fn admit_contract_rejects_envelope_mismatch_and_evicts_stale_record() {
+    unsafe {
+        let cfg = host_cfg("renderer.ffi", 15_000, default_atlas_cfg());
+        let mut host = ptr::null_mut();
+        assert_eq!(thing_host_create(&cfg, &mut host), THING_OK);
+        let font = font_bytes("UbuntuSans[wdth,wght].ttf");
+        let mut face_id = 0u32;
+        let mut font_id = 0u32;
+        assert_eq!(
+            thing_host_register_face(
+                host,
+                font.as_ptr(),
+                font.len() as u32,
+                0,
+                &mut face_id,
+                &mut font_id,
+            ),
+            THING_OK
+        );
+
+        let valid_doc = SurfaceDocument {
+            provider_id: PROVIDER.into(),
+            label: seg("h14_env_check"),
+            version: ver(1),
+            title: "Envelope Check".into(),
+            root: boxed("root", vec![]),
+            commands: vec![],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let key = valid_doc.record_key();
+        let valid_bytes = payload(&valid_doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                key.as_ptr(),
+                key.len() as u32,
+                valid_bytes.as_ptr(),
+                valid_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_OK
+        );
+        assert_eq!(
+            thing_host_show_surface(host, PROVIDER.as_ptr(), PROVIDER.len() as u32, key.as_ptr(), key.len() as u32),
+            THING_OK
+        );
+        let mut fv = ptr::null();
+        assert_eq!(thing_host_step(host, 0, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert_eq!((*fv).diagnostics_len, 0);
+
+        // 1. Mismatched provider_id at the same envelope address must return THING_ERR_CODEC
+        //    AND evict the stale valid surface record.
+        let spoof_provider_doc = SurfaceDocument {
+            provider_id: "spoof.provider".into(),
+            label: seg("h14_env_check"),
+            version: ver(1),
+            title: "Spoof".into(),
+            root: boxed("root", vec![]),
+            commands: vec![],
+            shortcuts: vec![],
+            styles: None,
+        };
+        let spoof_bytes = payload(&spoof_provider_doc);
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                key.as_ptr(),
+                key.len() as u32,
+                spoof_bytes.as_ptr(),
+                spoof_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("provider_id"));
+
+        // Stale record must be evicted (refused) on the next step.
+        assert_eq!(thing_host_step(host, 16, 320.0, 200.0, 1.0, &mut fv), THING_OK);
+        assert!((*fv).diagnostics_len > 0, "evicted surface must produce a diagnostic");
+
+        // 2. Mismatched record_key must also return THING_ERR_CODEC.
+        let wrong_key = "thing:surface:provider.ffi.different";
+        assert_eq!(
+            thing_host_admit_contract(
+                host,
+                PROVIDER.as_ptr(),
+                PROVIDER.len() as u32,
+                SurfaceDocument::SCHEMA_NAME.as_ptr(),
+                SurfaceDocument::SCHEMA_NAME.len() as u32,
+                wrong_key.as_ptr(),
+                wrong_key.len() as u32,
+                valid_bytes.as_ptr(),
+                valid_bytes.len() as u32,
+                PINNED_CLOCK.as_ptr(),
+                PINNED_CLOCK.len() as u32,
+            ),
+            THING_ERR_CODEC
+        );
+        assert!(host_err(host).contains("record_key"));
+
+        thing_host_destroy(host);
+    }
+}

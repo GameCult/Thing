@@ -2423,3 +2423,48 @@ fn synth_bold_italic_bitmap_emoji_and_colr_default_palette_h8e() {
     atlas.take_pending_bitmaps(&mut vec![], &mut dummy);
     assert_eq!(dummy, vec![0, 0, 128, 128], "rolled-back bitmap key must re-stage on retry");
 }
+
+#[test]
+fn polyline_round_cap_and_joins_lower_via_expand_stroke() {
+    let (mut measure, _, _) = setup_ubuntu_measure();
+    let mut enc = HbGpuEncoder::new().unwrap();
+    let mut compiler = GpuFrameCompiler::new();
+
+    let mut compile_polyline = |cap: StrokeCap, join: StrokeJoin, frame_id: u64| {
+        let mut atlas = make_atlas(false);
+        let total_texels = atlas.config().total_texels;
+        let mut ir = RenderIr::default();
+        let pts = ir.push_points(&[(20.0, 20.0), (80.0, 20.0), (50.0, 72.0)]);
+        ir.push_op(RenderOp::Polyline {
+            points: pts,
+            width: 10.0,
+            cap,
+            join,
+            color: rgba_u8(255, 255, 255, 255),
+        });
+        let compiled = compiler
+            .compile(&ir, &mut measure, &mut enc, &mut atlas, frame_id, frame_id - 1)
+            .unwrap();
+        assert_eq!(compiled.frame.batches.len(), 1);
+        assert_eq!(compiled.frame.batches[0].kind, GpuBatchKind::HbGpuDraw);
+        let inst = compiled.frame.instances[0];
+        let mem = read_atlas_texels(&compiled.atlas_delta, total_texels);
+        let pts_encoded = decode_draw_curve_points(&mem, inst.atlas_offset);
+        (inst, pts_encoded)
+    };
+
+    let (butt_bevel_inst, butt_bevel_pts) = compile_polyline(StrokeCap::Butt, StrokeJoin::Bevel, 2);
+    let (round_round_inst, round_round_pts) = compile_polyline(StrokeCap::Round, StrokeJoin::Round, 3);
+    let (butt_miter_inst, butt_miter_pts) = compile_polyline(StrokeCap::Butt, StrokeJoin::Miter, 4);
+
+    assert_ne!(
+        round_round_pts, butt_bevel_pts,
+        "StrokeCap::Round + StrokeJoin::Round must produce distinct contour geometry from Butt + Bevel"
+    );
+    assert_ne!(
+        butt_miter_pts, butt_bevel_pts,
+        "StrokeJoin::Miter must produce distinct contour geometry from StrokeJoin::Bevel"
+    );
+    assert_ne!(round_round_inst.transform, butt_bevel_inst.transform);
+    assert_ne!(butt_miter_inst.transform, butt_bevel_inst.transform);
+}
