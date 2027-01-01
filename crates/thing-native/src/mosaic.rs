@@ -207,7 +207,7 @@ pub fn default_providers_toml_path() -> Option<PathBuf> {
 
 /// Resolve startup mode using exact 6-level precedence:
 /// 1. `--demo`
-/// 2. `--url <ws://...>`
+/// 2. `--url <ws://|wss://...>`
 /// 3. `--config <path>`
 /// 4. `%LOCALAPPDATA%\GameCult\Ansuz\providers.toml` (only if `default_config_exists == true`)
 /// 5. `$ANSUZ_URL`
@@ -1211,14 +1211,25 @@ url = "ws://10.0.0.1/ws"
             )
             .is_err()
         );
-        // Non-ws:// URL
+        // Accepts wss:// URL and rejects non-ws/wss schemes
+        let wss_cfg = ProvidersConfig::parse_toml(
+            r#"
+[[provider]]
+id = "a"
+label = "A"
+url = "wss://10.0.0.1/ws"
+"#,
+        )
+        .unwrap();
+        assert_eq!(wss_cfg.providers[0].url, "wss://10.0.0.1/ws");
+
         assert!(
             ProvidersConfig::parse_toml(
                 r#"
 [[provider]]
 id = "a"
 label = "A"
-url = "wss://10.0.0.1/ws"
+url = "https://10.0.0.1/ws"
 "#
             )
             .is_err()

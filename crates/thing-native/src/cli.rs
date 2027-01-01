@@ -54,11 +54,21 @@ impl Default for CliOptions {
 }
 
 pub fn validate_ws_url(v: &str) -> Result<(), String> {
-    if !v.starts_with("ws://")
-        || v.len() <= "ws://".len()
-        || v.chars().any(char::is_whitespace)
-    {
-        return Err(format!("must be a ws:// endpoint (got {v:?})"));
+    if v.chars().any(char::is_whitespace) {
+        return Err(format!("must be a ws:// or wss:// endpoint (got {v:?})"));
+    }
+    let rest = v
+        .strip_prefix("ws://")
+        .or_else(|| v.strip_prefix("wss://"))
+        .ok_or_else(|| format!("must be a ws:// or wss:// endpoint (got {v:?})"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(format!("must be a ws:// or wss:// endpoint (got {v:?})"));
     }
     Ok(())
 }
@@ -67,7 +77,7 @@ pub const USAGE: &str = "\
 Usage: thing-native [OPTIONS]
 
 Options:
-  --url <ws://...>     Connect to a Thing 3 WebSocket provider (e.g. ws://10.77.0.1:8080/ws)
+  --url <ws://|wss://...>  Connect to a Thing 3 WebSocket provider (e.g. ws://10.77.0.1:8080/ws or wss://host/ws)
   --config <path>      Load multi-provider configuration from TOML file
   --demo               Run the offline dense bento showcase (default when --url and --config are omitted)
   --font <path>        Register a font file (repeatable)
@@ -355,8 +365,20 @@ mod tests {
     fn rejects_invalid_combinations_and_values() {
         assert!(CliOptions::parse(["--help"]).unwrap().help);
         assert!(!CliOptions::parse(["-h"]).unwrap().demo);
-        assert!(CliOptions::parse(["--url", "wss://example.com"]).is_err());
+        let wss = CliOptions::parse(["--url", "wss://example.com/ws"]).unwrap();
+        assert_eq!(wss.url.as_deref(), Some("wss://example.com/ws"));
+        assert!(!wss.demo);
+        let wss_v6 = CliOptions::parse(["--url=wss://[::1]:8443/ws"]).unwrap();
+        assert_eq!(wss_v6.url.as_deref(), Some("wss://[::1]:8443/ws"));
+        assert!(CliOptions::parse(["--url", "http://example.com/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "https://example.com/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "ftp://example.com/ws"]).is_err());
         assert!(CliOptions::parse(["--url", "ws://"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://"]).is_err());
+        assert!(CliOptions::parse(["--url", "ws:///ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss:///ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://:8443/ws"]).is_err());
+        assert!(CliOptions::parse(["--url", "wss://example.com/a b"]).is_err());
         assert!(CliOptions::parse(["--url"]).is_err());
         assert!(CliOptions::parse(["--url", "ws://10.77.0.1:80/ws", "--demo"]).is_err());
         assert!(CliOptions::parse(["--always-on-top", "--always-on-bottom"]).is_err());

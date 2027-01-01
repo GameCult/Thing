@@ -1,5 +1,5 @@
-//! Dedicated OS thread running `tungstenite 0.30.0` against a `ws://` endpoint
-//! (zero `tokio`/async runtime, zero TLS over WireGuard).
+//! Dedicated OS thread running `tungstenite 0.30.0` against a `ws://` or `wss://` endpoint
+//! (zero `tokio`/async runtime; pure-Rust `rustls` + `ring` TLS for `wss://`).
 
 use std::collections::VecDeque;
 use std::io;
@@ -11,9 +11,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use thing_contract::wire::ws::MAX_FRAME_BYTES;
-use tungstenite::client::{IntoClientRequest, client_with_config};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket, client_tls_with_config};
 use winit::event_loop::EventLoopProxy;
 
 pub const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
@@ -216,9 +217,7 @@ impl WsHandle {
         wake: W,
         keepalive: KeepaliveConfig,
     ) -> Result<Self, String> {
-        if !url.starts_with("ws://") || url.len() <= "ws://".len() {
-            return Err(format!("invalid ws:// endpoint {url:?}"));
-        }
+        crate::cli::validate_ws_url(&url)?;
         let shutdown = Arc::new(AtomicBool::new(false));
         let reconnect = Arc::new(AtomicBool::new(false));
         let wake_cv = Arc::new((Mutex::new(()), Condvar::new()));
@@ -345,20 +344,36 @@ fn sleep_interruptible(
     }
 }
 
+fn tcp_ref(stream: &MaybeTlsStream<TcpStream>) -> Option<&TcpStream> {
+    match stream {
+        MaybeTlsStream::Plain(s) => Some(s),
+        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+        _ => None,
+    }
+}
+
 fn connect_ws_interruptible(
     url: &str,
     config: WebSocketConfig,
     shutdown: &AtomicBool,
     reconnect: &AtomicBool,
-) -> Result<WebSocket<TcpStream>, String> {
+) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
     let req = url
         .into_client_request()
         .map_err(|e| format!("invalid ws request: {e}"))?;
-    let host = req
+    let is_tls = req
+        .uri()
+        .scheme_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("wss"));
+    let raw_host = req
         .uri()
         .host()
-        .ok_or_else(|| "missing host in ws:// URL".to_owned())?;
-    let port = req.uri().port_u16().unwrap_or(80);
+        .ok_or_else(|| "missing host in ws:// or wss:// URL".to_owned())?;
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
     let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host}:{port} failed: {e}"))?
@@ -394,16 +409,17 @@ fn connect_ws_interruptible(
         .map_err(|e| format!("set handshake write timeout failed: {e}"))?;
 
     let deadline = Instant::now() + HANDSHAKE_DEADLINE;
-    let mut res = client_with_config(req, tcp, Some(config));
+    let mut res = client_tls_with_config(req, tcp, Some(config), None);
     loop {
         match res {
             Ok((ws, _resp)) => {
-                let stream = ws.get_ref();
-                if let Err(err) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
-                    log::warn!("failed to set WS read timeout: {err}");
-                }
-                if let Err(err) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
-                    log::warn!("failed to set WS write timeout: {err}");
+                if let Some(stream) = tcp_ref(ws.get_ref()) {
+                    if let Err(err) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
+                        log::warn!("failed to set WS read timeout: {err}");
+                    }
+                    if let Err(err) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
+                        log::warn!("failed to set WS write timeout: {err}");
+                    }
                 }
                 return Ok(ws);
             }
@@ -466,9 +482,9 @@ fn run_ws_loop(
 
                 loop {
                     if shutdown.load(Ordering::Acquire) {
-                        let _ = ws
-                            .get_ref()
-                            .set_write_timeout(Some(Duration::from_millis(100)));
+                        if let Some(stream) = tcp_ref(ws.get_ref()) {
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                        }
                         let _ = ws.close(None);
                         let _ = ws.flush();
                         return;
@@ -564,9 +580,9 @@ fn run_ws_loop(
                     }
 
                     if pong_timed_out(awaiting_pong_since, keepalive.pong_timeout, Instant::now()) {
-                        let _ = ws
-                            .get_ref()
-                            .set_write_timeout(Some(Duration::from_millis(100)));
+                        if let Some(stream) = tcp_ref(ws.get_ref()) {
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                        }
                         let _ = ws.close(None);
                         let _ = ws.flush();
                         disconnect_reason = "pong timeout".into();
@@ -624,8 +640,31 @@ mod tests {
     #[test]
     fn rejects_invalid_url_and_oversized_frames() {
         let (tx, _rx) = mpsc::sync_channel(16);
-        assert!(WsHandle::spawn(1, "wss://10.77.0.1/ws".into(), tx.clone()).is_err());
-        assert!(WsHandle::spawn(1, "ws://".into(), tx).is_err());
+        assert!(WsHandle::spawn(1, "http://10.77.0.1/ws".into(), tx.clone()).is_err());
+        assert!(WsHandle::spawn(1, "https://10.77.0.1/ws".into(), tx.clone()).is_err());
+        assert!(WsHandle::spawn(1, "ftp://10.77.0.1/ws".into(), tx.clone()).is_err());
+        assert!(WsHandle::spawn(1, "ws://".into(), tx.clone()).is_err());
+        assert!(WsHandle::spawn(1, "wss://".into(), tx.clone()).is_err());
+        assert!(WsHandle::spawn(1, "wss:///ws".into(), tx.clone()).is_err());
+
+        // Valid wss:// URL passes validation, initiates a real rustls TLS ClientHello, and shuts down cleanly.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (hello_tx, hello_rx) = mpsc::channel();
+        let tls_probe_server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 5];
+                use std::io::Read as _;
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = hello_tx.send((n, buf));
+            }
+        });
+        let mut wss_handle = WsHandle::spawn(2, format!("wss://{addr}/ws"), tx).unwrap();
+        let (n, hdr) = hello_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(n >= 3 && hdr[0] == 0x16 && hdr[1] == 0x03, "expected TLS ClientHello, got {n} bytes {hdr:?}");
+        wss_handle.shutdown();
+        let _ = tls_probe_server.join();
 
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES).is_ok());
         assert!(validate_ws_frame_size(MAX_FRAME_BYTES + 1).is_err());
