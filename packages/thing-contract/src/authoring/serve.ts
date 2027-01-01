@@ -340,23 +340,36 @@ function writeTrackedWsFrame(
     clients?.delete(socket);
     return false;
   }
+  const frame = buildServerWsFrame(opcode, bytes);
   const pendingFrames = pendingFramesBySocket.get(socket) ?? 0;
   if (
-    bytes.byteLength > MAX_WRITE_BUFFER_BYTES ||
-    socket.writableLength + bytes.byteLength > MAX_WRITE_BUFFER_BYTES ||
+    frame.byteLength > MAX_WRITE_BUFFER_BYTES ||
+    socket.writableLength + frame.byteLength > MAX_WRITE_BUFFER_BYTES ||
     pendingFrames >= MAX_QUEUED_FRAMES
   ) {
     closeSocketGracefully(socket, 1008, "Slow consumer", clients);
     return false;
   }
-  const frame = buildServerWsFrame(opcode, bytes);
-  pendingFramesBySocket.set(socket, pendingFrames + 1);
-  socket.write(frame, () => {
+  let settled = false;
+  const releaseFrame = (): void => {
+    if (settled) return;
+    settled = true;
     const cur = pendingFramesBySocket.get(socket) ?? 0;
     if (cur <= 1) pendingFramesBySocket.delete(socket);
     else pendingFramesBySocket.set(socket, cur - 1);
-  });
-  return true;
+  };
+  pendingFramesBySocket.set(socket, pendingFrames + 1);
+  try {
+    socket.write(frame, releaseFrame);
+    return true;
+  } catch {
+    releaseFrame();
+    clients?.delete(socket);
+    closingSockets.add(socket);
+    pendingFramesBySocket.delete(socket);
+    if (!socket.destroyed) socket.destroy();
+    return false;
+  }
 }
 
 function sendBinaryWs(socket: Duplex, bytes: Uint8Array, clients?: Set<Duplex>): boolean {
@@ -459,51 +472,41 @@ function parseOriginAuthority(
   return { scheme: isHttp ? "http" : "https", host: auth.host, port: auth.port };
 }
 
-function isAllowedHost(
+function isBoundHost(
   reqHost: string,
   reqPort: number,
-  explicitPort: boolean,
   boundHost: string,
   boundPort: number,
-  allowedOrigins?: readonly string[],
 ): boolean {
+  if (reqPort !== boundPort) return false;
   const boundNorm = parseAuthority(
     boundHost.includes(":") && !boundHost.startsWith("[") ? `[${boundHost}]` : boundHost,
     boundPort,
   )?.host;
   const isUnspecified = boundHost === "0.0.0.0" || boundHost === "::" || boundHost === "[::]";
-
-  if (reqPort === boundPort) {
-    if (isLoopbackHost(boundHost) || isUnspecified) {
-      if (
-        reqHost === "localhost" ||
-        reqHost === "127.0.0.1" ||
-        reqHost === "[::1]" ||
-        (boundNorm !== undefined && reqHost === boundNorm)
-      ) {
-        return true;
-      }
-    } else if (boundNorm !== undefined && reqHost === boundNorm) {
-      return true;
-    }
+  if (isLoopbackHost(boundHost) || isUnspecified) {
+    return (
+      reqHost === "localhost" ||
+      reqHost === "127.0.0.1" ||
+      reqHost === "[::1]" ||
+      (boundNorm !== undefined && reqHost === boundNorm)
+    );
   }
+  return boundNorm !== undefined && reqHost === boundNorm;
+}
 
-  if (allowedOrigins !== undefined) {
-    for (const allowed of allowedOrigins) {
-      const auth = parseOriginAuthority(allowed);
-      if (
-        auth !== null &&
-        auth.host === reqHost &&
-        (reqPort === auth.port ||
-          reqPort === boundPort ||
-          (auth.scheme === "https" && !explicitPort))
-      ) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+function matchesAllowedOriginHost(
+  reqHost: string,
+  reqPort: number,
+  explicitPort: boolean,
+  allowedOrigin: string,
+): boolean {
+  const auth = parseOriginAuthority(allowedOrigin);
+  if (auth === null) return false;
+  return (
+    auth.host === reqHost &&
+    (reqPort === auth.port || (auth.scheme === "https" && auth.port === 443 && !explicitPort))
+  );
 }
 
 function isAllowedOrigin(
@@ -516,33 +519,45 @@ function isAllowedOrigin(
   if (typeof hostHeader !== "string") return false;
   const hostTrimmed = hostHeader.trim();
   const reqAuth = parseAuthority(hostTrimmed, 80);
-  if (
-    reqAuth === null ||
-    !isAllowedHost(
-      reqAuth.host,
-      reqAuth.port,
-      hasExplicitPort(hostTrimmed),
-      boundHost,
-      boundPort,
-      allowedOrigins,
-    )
-  ) {
-    return false;
+  if (reqAuth === null) return false;
+
+  const explicitPort = hasExplicitPort(hostTrimmed);
+  const boundOk = isBoundHost(reqAuth.host, reqAuth.port, boundHost, boundPort);
+
+  if (origin === undefined) {
+    if (boundOk) return true;
+    return (
+      allowedOrigins !== undefined &&
+      allowedOrigins.some((allowed) =>
+        matchesAllowedOriginHost(reqAuth.host, reqAuth.port, explicitPort, allowed),
+      )
+    );
   }
 
-  if (origin === undefined) return true;
   const originAuth = parseOriginAuthority(origin);
   if (originAuth === null) return false;
 
-  if (
+  if (allowedOrigins !== undefined) {
+    for (const allowed of allowedOrigins) {
+      const aAuth = parseOriginAuthority(allowed);
+      if (
+        aAuth !== null &&
+        aAuth.scheme === originAuth.scheme &&
+        aAuth.host === originAuth.host &&
+        aAuth.port === originAuth.port &&
+        (boundOk || matchesAllowedOriginHost(reqAuth.host, reqAuth.port, explicitPort, allowed))
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return (
+    boundOk &&
     originAuth.scheme === "http" &&
     originAuth.host === reqAuth.host &&
     originAuth.port === reqAuth.port
-  ) {
-    return true;
-  }
-
-  return allowedOrigins !== undefined && allowedOrigins.includes(origin);
+  );
 }
 
 function isValidWebSocketKey(wsKey: unknown): wsKey is string {
@@ -594,6 +609,16 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   }
 
   const wsPath = options.path ?? "/ws";
+  if (
+    wsPath.length === 0 ||
+    !wsPath.startsWith("/") ||
+    wsPath.startsWith("//") ||
+    wsPath.includes("?") ||
+    wsPath.includes("#") ||
+    /\s/.test(wsPath)
+  ) {
+    throw new Error(`path '${wsPath}' must start with '/' without '//', '?', '#', or whitespace.`);
+  }
   const surfaces: SurfaceDocument[] = [
     ...(options.surface ? [options.surface] : []),
     ...(options.surfaces ?? []),
@@ -1333,10 +1358,9 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     if (closed) return;
     closed = true;
     if (pollTimer) clearInterval(pollTimer);
-    for (const cleanup of Array.from(clientCleanups)) {
-      cleanup();
-    }
-    for (const client of clients) {
+    const activeClients = Array.from(clients);
+    for (const client of activeClients) {
+      closingSockets.add(client);
       try {
         if (!client.destroyed && client.writable) {
           client.write(buildServerWsFrame(0x08, new Uint8Array(0)));
@@ -1347,6 +1371,9 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
     }
     clients.clear();
+    for (const cleanup of Array.from(clientCleanups)) {
+      cleanup();
+    }
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
 

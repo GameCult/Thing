@@ -2547,13 +2547,24 @@ test("serveWidget H9a: default /ws path, clean HTTP rejection flush, MAX_QUEUED_
     root: ui.col([ui.text("ok")]),
   });
 
-  // 1. Default wsPath is /ws; clean HTTP 404/403 status delivery completes before EOF without RST;
-  //    DNS rebinding (Host: evil.com:PORT + Origin: http://evil.com:PORT) rejected with 403.
+  // 1. Default wsPath is /ws; invalid path rejected; clean HTTP 404/403 status delivery completes before EOF;
+  //    DNS rebinding and https->http downgrade / :8443 implicit :80 bypass rejected with 403.
+  for (const badPath of ["", "ws", "//ws", "/ws?x=1", "/ws#frag", "/ws bad"]) {
+    await assert.rejects(() =>
+      serveWidget({
+        providerId: "demo.h9a",
+        bind: { host: "127.0.0.1", port: 0 },
+        path: badPath,
+        surface,
+      }),
+    );
+  }
+
   const server = await serveWidget({
     providerId: "demo.h9a",
     bind: { host: "127.0.0.1", port: 0 },
     maxClients: 2,
-    allowedOrigins: ["https://trusted.example"],
+    allowedOrigins: ["https://trusted.example", "https://port8443.example:8443"],
     surface,
     states: [{ ref: tickRef, initial: { Tick: 0 } }],
   });
@@ -2580,6 +2591,43 @@ test("serveWidget H9a: default /ws path, clean HTTP rejection flush, MAX_QUEUED_
     );
     assert.equal(rebindNoOrigin403, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
 
+    // Prevent https:// -> http:// downgrade and implicit :80 bypass on :8443 allowed origins
+    assert.match(
+      await rawHttpUpgradeFullResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: trusted.example\r\nOrigin: http://trusted.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 403 Forbidden/,
+    );
+    assert.match(
+      await rawHttpUpgradeFullResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: trusted.example:${server.port}\r\nOrigin: http://trusted.example:${server.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 403 Forbidden/,
+    );
+    assert.match(
+      await rawHttpUpgradeFullResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: port8443.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 403 Forbidden/,
+    );
+    assert.match(
+      await rawHttpUpgradeFullResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: port8443.example\r\nOrigin: http://port8443.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 403 Forbidden/,
+    );
+    assert.match(
+      await rawHttpUpgradeResponse(
+        server.port,
+        `GET /ws HTTP/1.1\r\nHost: port8443.example:8443\r\nOrigin: https://port8443.example:8443\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      ),
+      /^HTTP\/1\.1 101 Switching Protocols/,
+    );
+
     assert.match(
       await rawHttpUpgradeResponse(
         server.port,
@@ -2601,6 +2649,28 @@ test("serveWidget H9a: default /ws path, clean HTTP rejection flush, MAX_QUEUED_
       ),
       /^HTTP\/1\.1 101 Switching Protocols/,
     );
+
+    // 1b. server.close() with an active OPEN WebSocket resolves promptly and closes the client socket!
+    const idleWs = new WebSocket(server.url);
+    const idleClosed = new Promise<void>((resolve) => {
+      idleWs.addEventListener("close", () => resolve(), { once: true });
+    });
+    await new Promise<void>((res, rej) => {
+      idleWs.addEventListener("open", () => res(), { once: true });
+      idleWs.addEventListener("error", rej, { once: true });
+    });
+    await Promise.race([
+      server.close(),
+      new Promise<never>((_, rej) =>
+        setTimeout(() => rej(new Error("server.close() hung with active open client")), 1500),
+      ),
+    ]);
+    await Promise.race([
+      idleClosed,
+      new Promise<never>((_, rej) =>
+        setTimeout(() => rej(new Error("active client socket did not close on server.close()")), 1500),
+      ),
+    ]);
 
     // 2. MAX_QUEUED_FRAMES = 256 trips 1008 Slow consumer and frees maxClients slot.
     const queueServer = await serveWidget({

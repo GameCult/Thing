@@ -817,42 +817,33 @@ namespace GameCult.Thing.Contract.Authoring
             return authority.IndexOf(':') >= 0;
         }
 
-        private static bool IsAllowedHost(
+        private static bool IsBoundHost(
+            string reqHost,
+            int reqPort,
+            string boundHost,
+            int boundPort)
+        {
+            if (reqPort != boundPort)
+            {
+                return false;
+            }
+
+            return HostsEqual(reqHost, "localhost")
+                || HostsEqual(reqHost, "127.0.0.1")
+                || HostsEqual(reqHost, "[::1]")
+                || (TryParseAuthority(boundHost, boundPort, out var normBoundHost, out _) && HostsEqual(reqHost, normBoundHost));
+        }
+
+        private static bool MatchesAllowedOriginHost(
             string reqHost,
             int reqPort,
             bool explicitPort,
-            string boundHost,
-            int boundPort,
-            IReadOnlyCollection<string>? allowedOrigins)
+            string allowedOrigin)
         {
-            if (reqPort == boundPort)
-            {
-                var matchesBound = HostsEqual(reqHost, "localhost")
-                    || HostsEqual(reqHost, "127.0.0.1")
-                    || HostsEqual(reqHost, "[::1]")
-                    || (TryParseAuthority(boundHost, boundPort, out var normBoundHost, out _) && HostsEqual(reqHost, normBoundHost));
-                if (matchesBound)
-                {
-                    return true;
-                }
-            }
-
-            if (allowedOrigins is not null)
-            {
-                foreach (var allowed in allowedOrigins)
-                {
-                    if (TryParseOriginAuthority(allowed, out var allowedScheme, out var allowedHost, out var allowedPort)
-                        && HostsEqual(reqHost, allowedHost)
-                        && (reqPort == allowedPort
-                            || reqPort == boundPort
-                            || (string.Equals(allowedScheme, "https", StringComparison.Ordinal) && !explicitPort)))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
+            return TryParseOriginAuthority(allowedOrigin, out var allowedScheme, out var allowedHost, out var allowedPort)
+                && HostsEqual(reqHost, allowedHost)
+                && (reqPort == allowedPort
+                    || (string.Equals(allowedScheme, "https", StringComparison.Ordinal) && allowedPort == 443 && !explicitPort));
         }
 
         private static bool IsAllowedOrigin(
@@ -869,15 +860,33 @@ namespace GameCult.Thing.Contract.Authoring
             }
 
             var hostTrimmed = hostValues[0].Trim();
-            if (!TryParseAuthority(hostTrimmed, isSecureConnection ? 443 : 80, out var reqHost, out var reqPort)
-                || !IsAllowedHost(reqHost, reqPort, HasExplicitPort(hostTrimmed), boundHost, boundPort, allowedOrigins))
+            if (!TryParseAuthority(hostTrimmed, isSecureConnection ? 443 : 80, out var reqHost, out var reqPort))
             {
                 return false;
             }
 
+            var explicitPort = HasExplicitPort(hostTrimmed);
+            var boundOk = IsBoundHost(reqHost, reqPort, boundHost, boundPort);
+
             if (originValues is null || originValues.Length == 0)
             {
-                return true;
+                if (boundOk)
+                {
+                    return true;
+                }
+
+                if (allowedOrigins is not null)
+                {
+                    foreach (var allowed in allowedOrigins)
+                    {
+                        if (MatchesAllowedOriginHost(reqHost, reqPort, explicitPort, allowed))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
             }
 
             if (originValues.Length > 1)
@@ -891,15 +900,26 @@ namespace GameCult.Thing.Contract.Authoring
                 return false;
             }
 
-            var expectedScheme = isSecureConnection ? "https" : "http";
-            if (string.Equals(originScheme, expectedScheme, StringComparison.Ordinal)
-                && HostsEqual(originHost, reqHost)
-                && originPort == reqPort)
+            if (allowedOrigins is not null)
             {
-                return true;
+                foreach (var allowed in allowedOrigins)
+                {
+                    if (TryParseOriginAuthority(allowed, out var aScheme, out var aHost, out var aPort)
+                        && string.Equals(aScheme, originScheme, StringComparison.Ordinal)
+                        && HostsEqual(aHost, originHost)
+                        && aPort == originPort
+                        && (boundOk || MatchesAllowedOriginHost(reqHost, reqPort, explicitPort, allowed)))
+                    {
+                        return true;
+                    }
+                }
             }
 
-            return allowedOrigins is not null && allowedOrigins.Contains(raw, StringComparer.Ordinal);
+            var expectedScheme = isSecureConnection ? "https" : "http";
+            return boundOk
+                && string.Equals(originScheme, expectedScheme, StringComparison.Ordinal)
+                && HostsEqual(originHost, reqHost)
+                && originPort == reqPort;
         }
 
         private static bool TryParseOriginAuthority(string raw, out string scheme, out string normalizedHost, out int port)

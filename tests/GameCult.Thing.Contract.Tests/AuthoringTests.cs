@@ -628,7 +628,7 @@ public sealed class AuthoringTests
         var serverTask = provider.ServeAsync(
             prefix,
             cts.Token,
-            allowedOrigins: new[] { "https://trusted.example", "http://localhost:5173" },
+            allowedOrigins: new[] { "https://trusted.example", "https://port8443.example:8443", "http://localhost:5173" },
             maxClients: 2);
 
         // Exact wsPath check (subpaths and unrelated paths rejected with 404; /ws and /ws/ both match)
@@ -666,6 +666,12 @@ public sealed class AuthoringTests
         Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"127.0.0.1:{port + 1}", $"http://127.0.0.1:{port + 1}"), Does.StartWith("HTTP/1.1 403"));
         Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"localhost:{port}", $"http://localhost:{port}"), Does.StartWith("HTTP/1.1 101"));
         Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "trusted.example", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
+        // Prevent https:// -> http:// downgrade and implicit :80 bypass on :8443 allowed origins.
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "trusted.example", "http://trusted.example"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", $"trusted.example:{port}", $"http://trusted.example:{port}"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "port8443.example"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "port8443.example", "http://port8443.example"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusWithHostAsync(port, "/ws/", "port8443.example:8443", "https://port8443.example:8443"), Does.StartWith("HTTP/1.1 101"));
 
         // MaxClients (2): 3rd concurrent client gets 503 Service Unavailable; closing one recovers slot (101)
         await Task.Delay(50, cts.Token);

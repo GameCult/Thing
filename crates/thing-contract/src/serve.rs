@@ -698,31 +698,28 @@ fn is_loopback_parsed_host(host: &ParsedHost<'_>, bound_ip: IpAddr) -> bool {
     }
 }
 
-fn is_allowed_host(
+fn is_bound_host(req_host: &ParsedHost<'_>, req_port: u16, bound_addr: SocketAddr) -> bool {
+    if req_port != bound_addr.port() {
+        return false;
+    }
+    let bound_ip = bound_addr.ip();
+    if bound_ip.is_loopback() || bound_ip.is_unspecified() {
+        is_loopback_parsed_host(req_host, bound_ip)
+    } else {
+        matches!(req_host, ParsedHost::Ip(ip) if *ip == bound_ip)
+    }
+}
+
+fn matches_allowed_origin_host(
     req_host: &ParsedHost<'_>,
     req_port: u16,
     explicit_port: bool,
-    bound_addr: SocketAddr,
-    allowed_origins: &[String],
+    allowed_origin: &str,
 ) -> bool {
-    let bound_ip = bound_addr.ip();
-    if req_port == bound_addr.port() {
-        let matches_bound = if bound_ip.is_loopback() || bound_ip.is_unspecified() {
-            is_loopback_parsed_host(req_host, bound_ip)
-        } else {
-            matches!(req_host, ParsedHost::Ip(ip) if *ip == bound_ip)
-        };
-        if matches_bound {
-            return true;
-        }
-    }
-    allowed_origins.iter().any(|allowed| {
-        parse_origin_authority(allowed).is_some_and(|(scheme, allowed_host, allowed_port)| {
-            req_host.eq_host(&allowed_host)
-                && (req_port == allowed_port
-                    || req_port == bound_addr.port()
-                    || (scheme == "https" && !explicit_port))
-        })
+    parse_origin_authority(allowed_origin).is_some_and(|(scheme, allowed_host, allowed_port)| {
+        req_host.eq_host(&allowed_host)
+            && (req_port == allowed_port
+                || (scheme == "https" && allowed_port == 443 && !explicit_port))
     })
 }
 
@@ -743,13 +740,14 @@ fn is_allowed_ws_origin(
         return false;
     };
     let explicit_port = has_explicit_port(host_trimmed);
-    if !is_allowed_host(&req_host, req_port, explicit_port, bound_addr, allowed_origins) {
-        return false;
-    }
+    let bound_ok = is_bound_host(&req_host, req_port, bound_addr);
 
     let mut origins = headers.get_all(tungstenite::http::header::ORIGIN).iter();
     let Some(first) = origins.next() else {
-        return true;
+        return bound_ok
+            || allowed_origins
+                .iter()
+                .any(|a| matches_allowed_origin_host(&req_host, req_port, explicit_port, a));
     };
     if origins.next().is_some() {
         return false;
@@ -757,13 +755,27 @@ fn is_allowed_ws_origin(
     let Ok(raw) = first.to_str() else {
         return false;
     };
-    let Some((scheme, origin_host, origin_port)) = parse_origin_authority(raw) else {
+    let Some((origin_scheme, origin_host, origin_port)) = parse_origin_authority(raw) else {
         return false;
     };
-    if scheme == "http" && origin_host.eq_host(&req_host) && origin_port == req_port {
+
+    let branch_a = allowed_origins.iter().any(|allowed| {
+        parse_origin_authority(allowed).is_some_and(|(a_scheme, a_host, a_port)| {
+            a_scheme == origin_scheme
+                && a_host.eq_host(&origin_host)
+                && a_port == origin_port
+                && (bound_ok
+                    || matches_allowed_origin_host(&req_host, req_port, explicit_port, allowed))
+        })
+    });
+    if branch_a {
         return true;
     }
-    allowed_origins.iter().any(|allowed| allowed == raw)
+
+    bound_ok
+        && origin_scheme == "http"
+        && origin_host.eq_host(&req_host)
+        && origin_port == req_port
 }
 
 fn is_widget_mode_query(query: Option<&str>) -> bool {
@@ -1638,6 +1650,7 @@ mod tests {
             )
             .allowed_origins(vec![
                 "https://trusted.example".into(),
+                "https://port8443.example:8443".into(),
                 "http://localhost:5173".into(),
                 "http://localhost:80".into(),
             ]),
@@ -1652,6 +1665,29 @@ mod tests {
         );
         assert!(
             raw_ws_upgrade_status_path(custom_addr, "/ws", Some("trusted.example"), &["https://trusted.example"])
+                .starts_with("HTTP/1.1 101")
+        );
+        // Prevent https:// -> http:// downgrade and implicit :80 bypass on :8443 allowed origins.
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("trusted.example"), &["http://trusted.example"])
+                .starts_with("HTTP/1.1 403")
+        );
+        let trusted_bound = format!("trusted.example:{}", custom_addr.port());
+        let trusted_bound_origin = format!("http://{trusted_bound}");
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some(&trusted_bound), &[&trusted_bound_origin])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("port8443.example"), &[])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("port8443.example"), &["http://port8443.example"])
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            raw_ws_upgrade_status_path(custom_addr, "/ws", Some("port8443.example:8443"), &["https://port8443.example:8443"])
                 .starts_with("HTTP/1.1 101")
         );
         assert!(
