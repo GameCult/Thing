@@ -1192,6 +1192,14 @@ impl WebHost {
         self.core.clear_surface();
     }
 
+    pub fn clear_focus(&mut self) {
+        self.core.clear_focus();
+    }
+
+    pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.core.wants_wheel_delta(x, y, dx, dy)
+    }
+
     pub fn scroll_to(
         &mut self,
         surface_key: &str,
@@ -2312,6 +2320,14 @@ impl ThingWeb {
 
     pub fn clear_surface(&mut self) {
         self.0.clear_surface();
+    }
+
+    pub fn clear_focus(&mut self) {
+        self.0.clear_focus();
+    }
+
+    pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.0.wants_wheel_delta(x, y, dx, dy)
     }
 
     pub fn scroll_to(
@@ -4791,5 +4807,113 @@ mod tests {
         assert_eq!(colr_glyph.cmd_kinds(), vec![COLR_CMD_FILL_GLYPH]);
         assert_eq!(colr_glyph.brush_data()[0], 0x1122_3344);
         assert!(host.bitmap_glyph(colr_fid, 1, 32.0).is_none());
+    }
+
+    #[test]
+    fn clear_focus_and_wants_wheel_delta_expose_core_helpers() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        let mut s_child = build::style();
+        s_child.size = build::size2(build::px(80.0), build::px(200.0));
+        s_child.grow = build::non_neg(0.0);
+        let mut s_scroller = build::style();
+        s_scroller.margin = build::edges(build::px(0.0));
+        s_scroller.padding = build::edges(build::px(0.0));
+        s_scroller.size = build::size2(build::px(100.0), build::px(60.0));
+        s_scroller.grow = build::non_neg(0.0);
+        s_scroller.overflow = thing_contract::Overflow::Scroll;
+        let mut s_root = build::style();
+        s_root.margin = build::edges(build::px(0.0));
+        s_root.padding = build::edges(build::px(0.0));
+        s_root.size = build::size2(build::px(300.0), build::px(200.0));
+
+        let ti = Node::TextInput(thing_contract::TextInputNode {
+            common: build::common("ti"),
+            input_kind: thing_contract::InputKind::Text,
+            placeholder: build::lit_text(""),
+            initial: build::lit_text("abc"),
+            multiline: false,
+            submit: build::command("sub"),
+            on_change: None,
+        });
+        let doc = SurfaceDocument {
+            provider_id: "ygg.dash".into(),
+            label: Segment::try_new("web-h9b").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "H9b".into(),
+            commands: vec![CommandDecl {
+                id: "sub".into(),
+                payload_schema: EMPTY_PAYLOAD_SCHEMA.into(),
+                captures: vec![build::nid("ti")],
+                confirm: None,
+            }],
+            root: Node::Box(BoxNode {
+                common: build::common("root"),
+                style: s_root,
+                paint: build::plain_paint(),
+                role: Role::Region,
+                children: vec![
+                    Node::Box(BoxNode {
+                        common: build::common("scroller"),
+                        style: s_scroller,
+                        paint: build::plain_paint(),
+                        role: Role::Group,
+                        children: vec![Node::Box(BoxNode {
+                            common: build::common("inner"),
+                            style: s_child,
+                            paint: build::plain_paint(),
+                            role: Role::Group,
+                            children: vec![],
+                            on_pointer: None,
+                            on_wheel: None,
+                            tooltip_node: None,
+                        })],
+                        on_pointer: None,
+                        on_wheel: None,
+                        tooltip_node: None,
+                    }),
+                    ti,
+                ],
+                on_pointer: None,
+                on_wheel: None,
+                tooltip_node: None,
+            }),
+            shortcuts: vec![],
+            styles: None,
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let admit = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&admit).unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let f0 = host.frame(100, 300.0, 200.0, 1.0).unwrap();
+        let ti_idx = (0..f0.op_kinds.len())
+            .find(|&i| f0.op_kinds[i] == OP_STROKE_RECT)
+            .unwrap();
+        let ti_x = f0.op_floats[ti_idx * 9] + 4.0;
+        let ti_y = f0.op_floats[ti_idx * 9 + 1] + 4.0;
+
+        // Focus TextInput, then clear_focus() drops wants_keyboard & IME immediately on next frame.
+        host.push_pointer_down(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        host.push_pointer_up(ti_x, ti_y, BUTTON_PRIMARY, 0).unwrap();
+        let f1 = host.frame(200, 300.0, 200.0, 1.0).unwrap();
+        assert!(f1.wants_keyboard());
+        assert!(f1.ime_active());
+
+        host.clear_focus();
+        let f2 = host.frame(300, 300.0, 200.0, 1.0).unwrap();
+        assert!(!f2.wants_keyboard());
+        assert!(!f2.ime_active());
+
+        // Scroller at top: dy < 0 -> false; dy > 0 -> true.
+        assert!(!host.wants_wheel_delta(10.0, 10.0, 0.0, -10.0));
+        assert!(host.wants_wheel_delta(10.0, 10.0, 0.0, 10.0));
+        assert!(!host.wants_wheel_delta(f32::NAN, 10.0, 0.0, 10.0));
     }
 }

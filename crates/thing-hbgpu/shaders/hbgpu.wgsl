@@ -818,6 +818,7 @@ struct RectOut {
     @builtin(position) frag_pos: vec4<f32>,
     @location(0) local_pos: vec2<f32>,
     @location(1) @interpolate(flat) inst_idx: u32,
+    @location(2) logical_pos: vec2<f32>,
 };
 
 @vertex
@@ -842,6 +843,7 @@ fn vs_rect(
     out.frag_pos = logical_to_ndc(pos_logical);
     out.local_pos = pos_local;
     out.inst_idx = iid;
+    out.logical_pos = pos_logical;
     return out;
 }
 
@@ -888,8 +890,7 @@ fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
         cov = clamp(0.5 - sd_shape * px_per_local, 0.0, 1.0);
     }
 
-    let p_logical = in.frag_pos.xy / globals.dpr;
-    let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
+    let clip_cov = eval_clip_alpha(in.logical_pos, inst.clip_id);
 
     var out_col: vec4<f32>;
     if (inst.data_len > 0u) {
@@ -914,6 +915,7 @@ struct HbGpuOut {
     @builtin(position) frag_pos: vec4<f32>,
     @location(0) render_coord: vec2<f32>,
     @location(1) @interpolate(flat) inst_idx: u32,
+    @location(2) logical_pos: vec2<f32>,
 };
 
 @vertex
@@ -956,6 +958,7 @@ fn vs_hbgpu(
     out.frag_pos = m * vec4<f32>(dilated[0], 0.0, 1.0);
     out.render_coord = dilated[1];
     out.inst_idx = iid;
+    out.logical_pos = apply_affine(inst.xform_abcd, inst.xform_txty, dilated[0]);
     return out;
 }
 
@@ -1041,8 +1044,7 @@ fn fs_hbgpu_draw(in: HbGpuOut) -> @location(0) vec4<f32> {
         cov = cov + tap_cov * tap_w;
     }
 
-    let p_logical = in.frag_pos.xy / globals.dpr;
-    let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
+    let clip_cov = eval_clip_alpha(in.logical_pos, inst.clip_id);
 
     var out_col: vec4<f32>;
     if (inst.data_len > 0u) {
@@ -1070,8 +1072,7 @@ fn fs_hbgpu_paint(in: HbGpuOut) -> @location(0) vec4<f32> {
     let is_shadow = (inst.flags & GPU_INSTANCE_FLAG_SHADOW) != 0u;
     let fg = convert_color(inst.color);
     let paint_fg = select(fg, vec4<f32>(1.0), is_shadow);
-    let p_logical = in.frag_pos.xy / globals.dpr;
-    let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
+    let clip_cov = eval_clip_alpha(in.logical_pos, inst.clip_id);
 
     let do_shadow_blur = is_shadow && inst.shadow_blur_px > 0.0;
     let tap_count = select(1, 9, do_shadow_blur);
@@ -1119,6 +1120,7 @@ struct ImageOut {
     @builtin(position) frag_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) inst_idx: u32,
+    @location(2) logical_pos: vec2<f32>,
 };
 
 @vertex
@@ -1135,6 +1137,7 @@ fn vs_image(
     out.frag_pos = logical_to_ndc(pos_logical);
     out.uv = uv;
     out.inst_idx = iid;
+    out.logical_pos = pos_logical;
     return out;
 }
 
@@ -1142,8 +1145,7 @@ fn vs_image(
 fn fs_image(in: ImageOut) -> @location(0) vec4<f32> {
     let inst = instances[in.inst_idx];
     let texel = textureSample(img_tex, img_sampler, in.uv);
-    let p_logical = in.frag_pos.xy / globals.dpr;
-    let clip_cov = eval_clip_alpha(p_logical, inst.clip_id);
+    let clip_cov = eval_clip_alpha(in.logical_pos, inst.clip_id);
     let col = convert_color(texel);
     let a = col.a * clip_cov * inst.opacity;
     if (a <= 0.0) {

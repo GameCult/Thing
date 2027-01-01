@@ -98,6 +98,13 @@ class FakeDomElement {
       if (!bubble) break;
       cur = cur.parent;
     }
+    const win = bubble ? this.ownerDocument.defaultView : null;
+    if (win) {
+      for (const fn of [...(win.captureListeners.get(type) ?? [])]) {
+        if (stopped) return;
+        fn(event);
+      }
+    }
     for (let i = chain.length - 1; i >= 0; i--) {
       if (stopped) return;
       for (const fn of [...(chain[i].captureListeners.get(type) ?? [])]) {
@@ -107,6 +114,12 @@ class FakeDomElement {
     for (const node of chain) {
       if (stopped) return;
       for (const fn of [...(node.listeners.get(type) ?? [])]) {
+        fn(event);
+      }
+    }
+    if (win && !stopped) {
+      for (const fn of [...(win.listeners.get(type) ?? [])]) {
+        if (stopped) return;
         fn(event);
       }
     }
@@ -129,6 +142,13 @@ class FakeDomElement {
 
   focus(_opts?: { preventScroll?: boolean }): void {
     this.ownerDocument.activeElement = this;
+  }
+
+  blur(): void {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+      this.dispatch("focusout", { relatedTarget: null });
+    }
   }
 
   setSelectionRange(start: number, end: number): void {
@@ -216,23 +236,42 @@ class FakeWindow {
   readonly timers = new Map<number, () => void>();
   readonly clearedTimers: number[] = [];
   readonly listeners = new Map<string, Set<Listener>>();
+  readonly captureListeners = new Map<string, Set<Listener>>();
 
-  addEventListener(type: string, fn: Listener): void {
-    let set = this.listeners.get(type);
+  addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const map = capture ? this.captureListeners : this.listeners;
+    let set = map.get(type);
     if (!set) {
       set = new Set();
-      this.listeners.set(type, set);
+      map.set(type, set);
     }
     set.add(fn);
   }
 
-  removeEventListener(type: string, fn: Listener): void {
-    this.listeners.get(type)?.delete(fn);
+  removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const map = capture ? this.captureListeners : this.listeners;
+    map.get(type)?.delete(fn);
   }
 
   dispatch(type: string, ev: Record<string, unknown> = {}): void {
+    let stopped = false;
+    const origStop = typeof ev.stopPropagation === "function" ? (ev.stopPropagation as () => void) : null;
+    const event = {
+      ...ev,
+      stopPropagation: () => {
+        stopped = true;
+        origStop?.();
+      },
+    };
+    for (const fn of [...(this.captureListeners.get(type) ?? [])]) {
+      if (stopped) return;
+      fn(event);
+    }
     for (const fn of [...(this.listeners.get(type) ?? [])]) {
-      fn(ev);
+      if (stopped) return;
+      fn(event);
     }
   }
 
@@ -1224,7 +1263,7 @@ test("mountThingWeb skips keydown preventDefault when wants_keyboard is false an
         wants_pointer_handler: false,
         over_surface: overSurface,
         wants_keyboard: wantsKb,
-        cursor_shape: CURSOR_DEFAULT,
+        cursor_shape: overSurface ? CURSOR_POINTER : CURSOR_DEFAULT,
       }),
       confirm: () => {},
       confirming: () => undefined,
@@ -1725,8 +1764,260 @@ test("passthrough mode routes unclaimed events to sibling WebGL canvas, manages 
     assert.equal(stage.captureListeners.get("pointermove")?.size ?? 0, 0);
     assert.equal(stage.captureListeners.get("wheel")?.size ?? 0, 0);
     assert.equal(stage.captureListeners.get("contextmenu")?.size ?? 0, 0);
+    assert.equal(win.captureListeners.get("pointerup")?.size ?? 0, 0);
+    assert.equal(win.captureListeners.get("pointercancel")?.size ?? 0, 0);
     assert.equal(win.listeners.get("pointerup")?.size ?? 0, 0);
     assert.equal(win.listeners.get("pointercancel")?.size ?? 0, 0);
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+});
+
+test("H9b passthrough input routing: click-to-3D blurs & clears focus, button pointerup stopped, off-surface ItemDrag lets pointermove & pointerup reach 3D, and boundary wheel lets 3D zoom", () => {
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+
+  try {
+    const win = new FakeWindow();
+    const doc = new FakeDomDocument();
+    doc.defaultView = win;
+
+    const stage = doc.createElement("div");
+    stage.style.cursor = "crosshair";
+    const webglCanvas = doc.createElement("canvas");
+    const overlayContainer = doc.createElement("div");
+    stage.appendChild(webglCanvas);
+    stage.appendChild(overlayContainer);
+
+    const webglEvents: Array<{ type: string; x?: number; y?: number; key?: string }> = [];
+    let keyPrevented = false;
+    let wheelPrevented = false;
+    webglCanvas.addEventListener("pointerdown", (ev) => {
+      const e = ev as { clientX?: number; clientY?: number };
+      webglEvents.push({ type: "pointerdown", x: e.clientX, y: e.clientY });
+    });
+    webglCanvas.addEventListener("pointermove", (ev) => {
+      const e = ev as { clientX?: number; clientY?: number };
+      webglEvents.push({ type: "pointermove", x: e.clientX, y: e.clientY });
+    });
+    webglCanvas.addEventListener("pointerup", (ev) => {
+      const e = ev as { clientX?: number; clientY?: number };
+      webglEvents.push({ type: "pointerup", x: e.clientX, y: e.clientY });
+    });
+    webglCanvas.addEventListener("pointercancel", () => {
+      webglEvents.push({ type: "pointercancel" });
+    });
+    webglCanvas.addEventListener("wheel", () => {
+      webglEvents.push({ type: "wheel" });
+    });
+
+    let clearFocusCalls = 0;
+    let overSurface = true;
+    let dragging = false;
+    let dragOverSurface = false;
+    let wantsKeyboard = true;
+    let wheelScrollY = 0;
+    const maxScrollY = 100;
+    const hostMoves: Array<[number, number]> = [];
+    const hostUps: Array<[number, number]> = [];
+
+    const host: ThingWebLike = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      register_font: () => 0,
+      set_theme: () => {},
+      apply_ws_frame: () => false,
+      reset_store: () => {},
+      show_surface_key: () => {},
+      clear_surface: () => {},
+      clear_focus: () => {
+        clearFocusCalls += 1;
+        wantsKeyboard = false;
+      },
+      wants_wheel_delta: (x, _y, _dx, dy) => {
+        if (x < 100) return false;
+        return (dy < 0 && wheelScrollY > 0.5) || (dy > 0 && wheelScrollY + 0.5 < maxScrollY);
+      },
+      push_key: () => {},
+      push_text: () => {},
+      push_compose: () => {},
+      push_pointer_down: () => {},
+      push_pointer_move: (x, y) => hostMoves.push([x, y]),
+      push_pointer_up: (x, y) => hostUps.push([x, y]),
+      push_pointer_cancel: () => {},
+      push_cursor_left: () => {},
+      push_wheel: (_x, _y, _dx, dy) => {
+        wheelScrollY = Math.max(0, Math.min(maxScrollY, wheelScrollY + dy));
+      },
+      push_focus: () => {},
+      confirm: () => {},
+      confirming: () => undefined,
+      resume: () => {},
+      host_hints_at: (): WebHostHintsLike => ({
+        wants_pointer: overSurface || dragging,
+        wants_wheel: overSurface,
+        wants_pointer_handler: false,
+        over_surface: overSurface,
+        wants_keyboard: wantsKeyboard,
+        cursor_shape: overSurface ? CURSOR_POINTER : CURSOR_DEFAULT,
+        dragging,
+        drag_over_surface: dragOverSurface,
+      }),
+      frame: () => ({
+        ...emptyFrame(),
+        over_surface: () => overSurface,
+        wants_keyboard: () => wantsKeyboard,
+        dragging: () => dragging,
+        drag_over_surface: () => dragOverSurface,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: overlayContainer as unknown as HTMLElement,
+      host,
+      passthrough: true,
+      eventTarget: stage as unknown as EventTarget,
+    });
+    const uiCanvas = mounted.canvas as unknown as FakeDomElement;
+    let canvasBlurCalls = 0;
+    const origBlur = uiCanvas.blur.bind(uiCanvas);
+    uiCanvas.blur = () => {
+      canvasBlurCalls += 1;
+      origBlur();
+    };
+
+    // Sub-bug (b): Button click (pointerdown on UI -> pointerup on webglCanvas/window) MUST stop pointerup from 3D!
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 1 });
+    win.flushRaf(); // now hasHostFocus & wantsKeyboard=true
+    assert.equal(doc.activeElement, uiCanvas);
+    webglCanvas.dispatch("pointerup", { clientX: 120, clientY: 20, button: 0, pointerId: 1 });
+    assert.equal(webglEvents.length, 0, "button pointerup must NOT leak to 3D webglCanvas");
+
+    // Sub-bug (a): Clicking back into 3D scene (!claim) MUST blur canvas, restore cursor, call host.clear_focus(), and release WASD immediately!
+    overSurface = false;
+    webglCanvas.dispatch("pointerdown", { clientX: 20, clientY: 20, button: 0, pointerId: 2 });
+    assert.equal(canvasBlurCalls, 1, "click-to-3D must blur UI canvas");
+    assert.equal(clearFocusCalls, 1, "click-to-3D must call host.clear_focus()");
+    assert.equal(stage.style.cursor, "crosshair", "click-to-3D must restore passthrough cursor");
+    assert.equal(doc.activeElement, null, "UI canvas must no longer hold activeElement");
+    assert.equal(webglEvents.length, 1);
+    assert.equal(webglEvents[0].type, "pointerdown");
+
+    keyPrevented = false;
+    uiCanvas.dispatch("keydown", {
+      key: "w",
+      isComposing: false,
+      keyCode: 87,
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      preventDefault: () => {
+        keyPrevented = true;
+      },
+    });
+    assert.equal(keyPrevented, false, "WASD must NOT be prevented after clicking back into 3D");
+
+    // Sub-bug (c): Off-surface ItemDrag (dragging && !dragOverSurface) lets pointermove AND pointerup reach 3D!
+    webglEvents.length = 0;
+    hostMoves.length = 0;
+    hostUps.length = 0;
+    overSurface = true;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 3 });
+    dragging = true;
+    dragOverSurface = true;
+    // While drag is still over UI surface, pointermove is stopped from 3D.
+    webglCanvas.dispatch("pointermove", { clientX: 125, clientY: 25, buttons: 1 });
+    assert.equal(webglEvents.length, 0, "on-surface ItemDrag move must stay blocked from 3D");
+
+    // Drag moves off-surface onto 3D scene: BOTH Thing and 3D receive live coordinates!
+    overSurface = false;
+    dragOverSurface = false;
+    webglCanvas.dispatch("pointermove", { clientX: 40, clientY: 50, buttons: 1 });
+    assert.deepEqual(hostMoves.at(-1), [40, 50]);
+    assert.deepEqual(webglEvents, [{ type: "pointermove", x: 40, y: 50 }]);
+
+    // Drop off-surface over 3D: BOTH Thing and 3D receive pointerup!
+    webglCanvas.dispatch("pointerup", { clientX: 40, clientY: 50, button: 0, pointerId: 3 });
+    assert.deepEqual(hostUps, [[40, 50]]);
+    assert.deepEqual(webglEvents, [
+      { type: "pointermove", x: 40, y: 50 },
+      { type: "pointerup", x: 40, y: 50 },
+    ]);
+    dragging = false;
+
+    // pointercancel aligns with pointerup: stopped on claimed UI press, propagated on off-surface ItemDrag.
+    webglEvents.length = 0;
+    overSurface = true;
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 4 });
+    webglCanvas.dispatch("pointercancel", { clientX: 120, clientY: 20, pointerId: 4 });
+    assert.deepEqual(webglEvents, [], "claimed UI pointercancel must not reach 3D");
+
+    webglCanvas.dispatch("pointerdown", { clientX: 120, clientY: 20, button: 0, pointerId: 5 });
+    dragging = true;
+    overSurface = false;
+    dragOverSurface = false;
+    webglCanvas.dispatch("pointercancel", { clientX: 30, clientY: 30, pointerId: 5 });
+    assert.deepEqual(webglEvents, [{ type: "pointercancel" }], "off-surface ItemDrag pointercancel propagates to 3D");
+    dragging = false;
+
+    // Sub-bug (d): Scroll-boundary wheel passes through to 3D camera zoom!
+    webglEvents.length = 0;
+    overSurface = true;
+    wheelScrollY = 0;
+    // At top (scrollY == 0), scrolling UP (dy = -20) must pass to 3D without preventDefault or stopPropagation.
+    wheelPrevented = false;
+    webglCanvas.dispatch("wheel", {
+      clientX: 120,
+      clientY: 20,
+      deltaX: 0,
+      deltaY: -20,
+      deltaMode: 0,
+      preventDefault: () => {
+        wheelPrevented = true;
+      },
+    });
+    assert.equal(wheelPrevented, false);
+    assert.deepEqual(webglEvents, [{ type: "wheel" }], "top-boundary scroll-up must pass to 3D zoom");
+
+    // Scrolling DOWN (dy = +50) from top has room -> consumed by Thing, blocked from 3D.
+    webglEvents.length = 0;
+    wheelPrevented = false;
+    webglCanvas.dispatch("wheel", {
+      clientX: 120,
+      clientY: 20,
+      deltaX: 0,
+      deltaY: 50,
+      deltaMode: 0,
+      preventDefault: () => {
+        wheelPrevented = true;
+      },
+    });
+    assert.equal(wheelPrevented, true);
+    assert.deepEqual(webglEvents, [], "mid-scroll wheel must stay in Thing");
+    assert.equal(wheelScrollY, 50);
+
+    // Advance to bottom (scrollY == 100), then scrolling DOWN (dy = +20) passes to 3D!
+    wheelScrollY = 100;
+    wheelPrevented = false;
+    webglCanvas.dispatch("wheel", {
+      clientX: 120,
+      clientY: 20,
+      deltaX: 0,
+      deltaY: 20,
+      deltaMode: 0,
+      preventDefault: () => {
+        wheelPrevented = true;
+      },
+    });
+    assert.equal(wheelPrevented, false);
+    assert.deepEqual(webglEvents, [{ type: "wheel" }], "bottom-boundary scroll-down must pass to 3D zoom");
+
+    mounted.dispose();
   } finally {
     (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
   }

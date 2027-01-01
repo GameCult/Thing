@@ -1737,10 +1737,11 @@ test("H8e: COLR replay, bitmap emoji straight RGBA & shadow skip, and synth bold
     assert.equal(drawnCalls.length, 2, "expected 1 bitmap emoji drawImage + 1 synth outline drawImage");
     assert.equal(drawnCalls[0].shadowBlur, 0, "bitmap emoji must skip drop shadow");
     assert.equal(drawnCalls[0].dy, 52, "sbix origin_bottom_left must place top at y - innerY - h");
-    assert.deepEqual(offContexts[0].putImages[0].data.slice(0, 4), new Uint8ClampedArray([0, 0, 128, 128]));
+    const bmpOff = offContexts.find((c) => c.putImages.length > 0)!;
+    assert.deepEqual(bmpOff.putImages[0].data.slice(0, 4), new Uint8ClampedArray([0, 0, 128, 128]));
 
     // Synth bold+italic offscreen ctx must use opaque alpha=1, round join, 0.035*upem stroke, +0.2125 shear, and alpha blit
-    const synthOff = offContexts[1];
+    const synthOff = offContexts.find((c) => c.strokes.length > 0)!;
     assert.ok(Math.abs(synthOff.transforms[0][2] - 0.2125 * (20 / 1000)) < 1e-6, "SYNTH_ITALIC offscreen must use +0.2125 shear");
     assert.equal(synthOff.strokes[0].lineJoin, "round");
     assert.equal(synthOff.strokes[0].lineWidth, 35);
@@ -1930,10 +1931,16 @@ test("H8e Soul regressions: FILL_GLYPH clips before brush_transform, PUSH_LAYER 
     assert.equal(layerDraws.length, 1, "only SrcIn composites via drawImage; Dest must be discarded");
     assert.equal(layerDraws[0].args[5], "source-in");
     assert.equal(layerClears.length, 1, "Clear(0) layer must invoke clearRect on parent layer");
-    for (const lc of layerCanvases) {
+    for (let idx = 1; idx < layerCanvases.length; idx++) {
+      const lc = layerCanvases[idx];
       assert.equal(lc.canvas.width, 0, "temporary COLR/synth offscreen canvas must be released (width=0)");
       assert.equal(lc.canvas.height, 0, "temporary COLR/synth offscreen canvas must be released (height=0)");
     }
+    assert.equal(resources.colrGlyphCache.size, 1, "root COLR offscreen canvas must be cached in colrGlyphCache");
+    resources.clear();
+    assert.equal(resources.colrGlyphCache.size, 0);
+    assert.equal(layerCanvases[0].canvas.width, 0, "clear() must release cached COLR OffscreenCanvas width=0");
+    assert.equal(layerCanvases[0].canvas.height, 0, "clear() must release cached COLR OffscreenCanvas height=0");
 
     // 4. Direct-path translucent SYNTH_BOLD under OP_TRANSFORM_PUSH drew opaque offscreen + blitted with globalAlpha
     assert.equal(mainDraws.length, 2);
@@ -2018,6 +2025,152 @@ test("H8e Soul regressions: FILL_GLYPH clips before brush_transform, PUSH_LAYER 
     // Font size 100 / upem 1000 => 0.1px/unit: [0..1000] maps to [0..100] px (+4px pad = 104px), NOT [0..40] (44px)!
     assert.ok(allocatedSizes[0].w >= 104, `expected root OffscreenCanvas width >= 104 covering [0..1000], got ${allocatedSizes[0].w}`);
     assert.ok(mainBlits[0].dx + mainBlits[0].dw >= 100, `expected blit right >= 100, got ${mainBlits[0].dx + mainBlits[0].dw}`);
+  } finally {
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
+  }
+});
+
+test("H9b: colrGlyphCache caches COLR glyphs across frames and releases on clear or LRU eviction", () => {
+  const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  const createdCanvases: Array<{ width: number; height: number }> = [];
+  class ColrCacheOffscreenCanvas {
+    width: number;
+    height: number;
+    ctx: Record<string, unknown>;
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      this.ctx = {
+        fillStyle: "#000",
+        globalCompositeOperation: "source-over",
+        save: () => {},
+        restore: () => {},
+        transform: () => {},
+        setTransform: () => {},
+        clip: () => {},
+        beginPath: () => {},
+        rect: () => {},
+        clearRect: () => {},
+        fillRect: () => {},
+        fill: () => {},
+        drawImage: () => {},
+        createLinearGradient: () => new FakeGradient("linear", [0, 0, 1, 1]),
+        createRadialGradient: () => new FakeGradient("radial", [0, 0, 0, 1, 1, 1]),
+      };
+      createdCanvases.push(this);
+    }
+    getContext(): Record<string, unknown> {
+      return this.ctx;
+    }
+  }
+  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = ColrCacheOffscreenCanvas;
+
+  try {
+    const resources = new PainterResources<FakeImage>();
+    let colorGlyphCalls = 0;
+    const colrGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([COLR_CMD_FILL_GLYPH]),
+      cmd_u32: () => new Uint32Array([0, 14, 0, 0]),
+      cmd_floats: () => new Float32Array(0),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SOLID]),
+      brush_data: () => new Uint32Array([packRgba(255, 128, 0, 255), 0, 0, 0]),
+      brush_floats: () => new Float32Array([0, 0, 0, 0, 0, 0]),
+      stop_offsets: () => new Float32Array(0),
+      stop_colors: () => new Uint32Array(0),
+      strings: () => new TextEncoder().encode("M0,0L400,400Z"),
+    };
+    const glyphs: GlyphSource = {
+      font_upem: () => 1000,
+      glyph_outline: () => undefined,
+      color_glyph: () => {
+        colorGlyphCalls += 1;
+        return colrGlyph;
+      },
+    };
+    const frame = buildFrame({
+      ops: [
+        {
+          kind: OP_TEXT,
+          paintKind: PAINT_SOLID,
+          paintData: packRgba(255, 255, 255, 255),
+          a0: 0,
+          a1: 1,
+          a2: 0,
+          a3: 0,
+          a4: 0,
+          floats: [10, 40, 24],
+        },
+      ],
+      glyphIds: [1],
+      glyphXy: [0, 0],
+      textMeta: [NO_INDEX, 0],
+    });
+
+    // 1. Paint 3 identical frames: color_glyph() called ONCE; frames 2 & 3 hit colrGlyphCache.
+    const blits: Array<[number, number, number, number]> = [];
+    for (let i = 0; i < 3; i++) {
+      const ctx = new RecordingContext();
+      ctx.drawImage = (_img, dx, dy, dw, dh) => blits.push([dx, dy, dw, dh]);
+      paintFrame(ctx, frame, glyphs, resources, {
+        dpr: 1,
+        cssWidth: 200,
+        cssHeight: 200,
+        createPath2D: (d) => new FakePath2D(d),
+      });
+    }
+    assert.equal(colorGlyphCalls, 1, "glyphs.color_glyph must be called ONCE across 3 identical frames");
+    assert.equal(resources.colrGlyphCache.size, 1);
+    assert.equal(blits.length, 3, "all 3 frames must blit the cached COLR OffscreenCanvas");
+    assert.deepEqual(blits[0], blits[1]);
+    assert.deepEqual(blits[1], blits[2]);
+
+    // 2. resources.clear() releases cached OffscreenCanvas and clears map.
+    resources.clear();
+    assert.equal(resources.colrGlyphCache.size, 0);
+    assert.equal(createdCanvases[0].width, 0);
+    assert.equal(createdCanvases[0].height, 0);
+
+    // 3. LRU eviction caps colrGlyphCache at MAX_CACHED_GLYPH_BITMAPS (2048) and releases evicted canvases.
+    const total = MAX_CACHED_GLYPH_BITMAPS + 10;
+    const gIds = Array.from({ length: total }, (_, i) => i + 1);
+    const gXy = new Array(total * 2).fill(0);
+    const bigFrame = buildFrame({
+      ops: [
+        {
+          kind: OP_TEXT,
+          paintKind: PAINT_SOLID,
+          paintData: packRgba(255, 255, 255, 255),
+          a0: 0,
+          a1: total,
+          a2: 0,
+          a3: 0,
+          a4: 0,
+          floats: [10, 40, 24],
+        },
+      ],
+      glyphIds: gIds,
+      glyphXy: gXy,
+      textMeta: [NO_INDEX, 0],
+    });
+    const ctxEvict = new RecordingContext();
+    ctxEvict.drawImage = () => {};
+    paintFrame(ctxEvict, bigFrame, glyphs, resources, {
+      dpr: 1,
+      cssWidth: 200,
+      cssHeight: 200,
+      createPath2D: (d) => new FakePath2D(d),
+    });
+    assert.equal(resources.colrGlyphCache.size, MAX_CACHED_GLYPH_BITMAPS);
+    const activeCanvases = new Set<unknown>(Array.from(resources.colrGlyphCache.values(), (e) => e.canvas));
+    const allPostClear = createdCanvases.slice(1);
+    const evicted = allPostClear.filter((c) => !activeCanvases.has(c));
+    assert.equal(evicted.length, 10);
+    for (const c of evicted) {
+      assert.equal(c.width, 0);
+      assert.equal(c.height, 0);
+    }
+    resources.clear();
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

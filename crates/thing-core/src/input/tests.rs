@@ -1528,3 +1528,117 @@ fn pointer_hit_handles_session_overlay_ghost_guard_and_modal_floor_ignore_defens
     idx.insert(&laid.nodes[1].id, &modal_ign);
     assert_eq!(super::hit::modal_floor(&laid, &idx, &HashSet::new()), 0, "modal Overlay with HitMode::Ignore must not establish modal_floor");
 }
+
+#[test]
+fn wants_wheel_delta_respects_scroll_boundaries_on_wheel_and_session() {
+    // 1. Vertical + horizontal scrollable containers, plus an on_wheel sibling.
+    let v_child = fixed("v-child", 100.0, 200.0);
+    let v_scroller = column("v-scroll", Some((100.0, 60.0)), Overflow::Scroll, vec![v_child]);
+
+    let h_child = fixed("h-child", 200.0, 40.0);
+    let h_scroller = column("h-scroll", Some((100.0, 40.0)), Overflow::Scroll, vec![h_child]);
+
+    let mut whl_box = match fixed("whl-box", 80.0, 40.0) {
+        Node::Box(b) => b,
+        _ => unreachable!(),
+    };
+    whl_box.on_wheel = Some(command("whl"));
+    let whl_decl = CommandDecl {
+        id: "whl".into(),
+        payload_schema: WheelEventPayload::SCHEMA_NAME.into(),
+        captures: vec![],
+        confirm: None,
+    };
+
+    let sel = Node::Select(SelectNode {
+        common: common("pick"),
+        options: OptionList::Literal(LiteralOptions {
+            options: vec![
+                SelectOption { value: "a".into(), label: "Alpha".into() },
+                SelectOption { value: "b".into(), label: "Beta".into() },
+            ],
+        }),
+        value: record_bind(path(&["Choice"]), None),
+        on_change: command("choose"),
+    });
+
+    // Nested scrollers: inner at bottom + outer scrollable -> true; both at bottom -> false.
+    let nested_leaf = fixed("nested-leaf", 80.0, 120.0);
+    let nested_inner = column("nested-inner", Some((80.0, 40.0)), Overflow::Scroll, vec![nested_leaf]);
+    let nested_outer = column("nested-outer", Some((100.0, 30.0)), Overflow::Scroll, vec![nested_inner]);
+
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![v_scroller, h_scroller, Node::Box(whl_box), sel, nested_outer],
+        ),
+        vec![whl_decl, decl("choose", &[])],
+    );
+    let mut rig = Rig::new(Port::new(), &doc, MODES[0]);
+    let k = 1.0;
+
+    let v_pt = inside(rig.rect("v-scroll"));
+    let h_pt = inside(rig.rect("h-scroll"));
+    let whl_pt = inside(rig.rect("whl-box"));
+    let nested_pt = inside(rig.rect("nested-inner"));
+    let outside_pt = (380.0, 280.0);
+
+    // Zero delta (0.0, 0.0) always returns false, even over on_wheel or scrollable boxes.
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, whl_pt, 0.0, 0.0, None));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, 0.0, None));
+
+    // At top (scroll.y == 0): scrolling up (dy < 0) returns false; scrolling down (dy > 0) returns true.
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, -10.0, None));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, 10.0, None));
+
+    // Mid-scroll: both up and down return true.
+    let v_max = rig.laid.nodes.iter().find(|n| n.id == "v-scroll").unwrap().max_scroll.unwrap();
+    rig.scroll.set(nid("v-scroll"), (0.0, v_max.1 * 0.5));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, -10.0, None));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, 10.0, None));
+
+    // At bottom (scroll.y == max): scrolling down (dy > 0) returns false; scrolling up (dy < 0) returns true.
+    rig.scroll.set(nid("v-scroll"), (0.0, v_max.1));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, -10.0, None));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, v_pt, 0.0, 10.0, None));
+
+    // Horizontal boundaries (dx < 0 at left, dx > 0 at right).
+    let h_max = rig.laid.nodes.iter().find(|n| n.id == "h-scroll").unwrap().max_scroll.unwrap();
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, h_pt, -10.0, 0.0, None));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, h_pt, 10.0, 0.0, None));
+    rig.scroll.set(nid("h-scroll"), (h_max.0, 0.0));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, h_pt, -10.0, 0.0, None));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, h_pt, 10.0, 0.0, None));
+
+    // Nested scrollers: inner at bottom + outer scrollable -> dy > 0 returns true; both at bottom -> false.
+    let inner_max = rig.laid.nodes.iter().find(|n| n.id == "nested-inner").unwrap().max_scroll.unwrap();
+    let outer_max = rig.laid.nodes.iter().find(|n| n.id == "nested-outer").unwrap().max_scroll.unwrap();
+    rig.scroll.set(nid("nested-inner"), (0.0, inner_max.1));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, nested_pt, 0.0, 10.0, None));
+    rig.scroll.set(nid("nested-outer"), (0.0, outer_max.1));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, nested_pt, 0.0, 10.0, None));
+
+    // on_wheel handler consumes non-zero wheel regardless of direction.
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, whl_pt, 0.0, -10.0, None));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, whl_pt, 0.0, 10.0, None));
+
+    // Off-surface returns false.
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, outside_pt, 0.0, 10.0, None));
+
+    // Open visible SessionOverlay consumes non-zero wheel over dropdown rows only, and rejects (0, 0).
+    let session = super::SessionOverlay::select(nid("pick"), vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())]);
+    let (ov, texts) = session.build_overlay();
+    rig.tree = rig.tree.with_overlay(ov, texts).expect("splice session overlay");
+    rig.input.open_session(session.clone());
+    rig.draw();
+    let row0_pt = inside(rig.rect("pick/session/3"));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, row0_pt, 0.0, 0.0, Some(&session)));
+    assert!(super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, row0_pt, 0.0, -10.0, Some(&session)));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, outside_pt, 0.0, 10.0, Some(&session)));
+
+    // Hidden SessionOverlay returns false over dropdown row when nothing scrollable lies underneath.
+    rig.rendered.hidden_by_host.insert(nid("pick"));
+    assert!(!super::hit::wants_wheel_delta(&rig.rendered, &rig.laid, &rig.tree, &Theme::std(), &rig.scroll, k, row0_pt, 0.0, -10.0, Some(&session)));
+}
