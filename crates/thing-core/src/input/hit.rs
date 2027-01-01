@@ -597,6 +597,68 @@ pub(crate) fn wheel_hits_node(
     false
 }
 
+/// Whether a wheel event at logical coordinates `(x, y)` with delta `(dx, dy)` would be consumed
+/// by Thing: true when an open `SessionOverlay` covers `(x, y)`, when any ancestor at or above
+/// `modal_floor` declares `on_wheel`, or when any scrollable ancestor has remaining scroll travel
+/// in the wheel delta direction (`dy < 0` up / `dy > 0` down, `dx < 0` left / `dx > 0` right).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wants_wheel_delta(
+    rendered: &Rendered,
+    laid: &LaidTree,
+    tree: &BoundTree,
+    theme: &Theme,
+    scroll: &ScrollOffsets,
+    k: f32,
+    at: (f32, f32),
+    dx: f32,
+    dy: f32,
+    session: Option<&SessionOverlay>,
+) -> bool {
+    if !at.0.is_finite() || !at.1.is_finite() || !dx.is_finite() || !dy.is_finite() {
+        return false;
+    }
+    let index = tree.index();
+    let floor = modal_floor(laid, &index, &rendered.hidden_by_host);
+    if session_visible(session, rendered) {
+        let Some(session) = session else {
+            unreachable!();
+        };
+        return matches!(
+            reach(rendered, laid, tree, theme, &index, None, at, k),
+            Some(Reach::Node(i)) if session.contains(laid, i)
+        );
+    }
+    let Some(Reach::Node(start)) = reach(rendered, laid, tree, theme, &index, Some(&tree.session_ids()), at, k) else {
+        return false;
+    };
+    let mut cur = Some(start);
+    while let Some(idx) = cur {
+        if idx < floor {
+            break;
+        }
+        let Some(laid_node) = laid.nodes.get(idx) else {
+            break;
+        };
+        if let Some(node) = index.get(&laid_node.id).copied()
+            && node_on_wheel(node).is_some()
+        {
+            return true;
+        }
+        if let Some(max) = laid_node.max_scroll {
+            let cur_scroll = scroll.of(laid_node);
+            let can_x = (dx < 0.0 && cur_scroll.0 > 0.5)
+                || (dx > 0.0 && max.0.is_finite() && cur_scroll.0 + 0.5 < max.0);
+            let can_y = (dy < 0.0 && cur_scroll.1 > 0.5)
+                || (dy > 0.0 && max.1.is_finite() && cur_scroll.1 + 0.5 < max.1);
+            if can_x || can_y {
+                return true;
+            }
+        }
+        cur = laid_node.parent.map(|parent| parent as usize);
+    }
+    false
+}
+
 /// Resolve the active tooltip payload (`TooltipView::Node` taking precedence over plain `TooltipView::Text`)
 /// for a laid node id, returning `None` when neither a visible `tooltip_node` nor a non-empty `tooltip` is present.
 pub(crate) fn tooltip_view_for_node<'a>(tree: &'a BoundTree, node: &'a Node, node_id: &str) -> Option<TooltipView<'a>> {

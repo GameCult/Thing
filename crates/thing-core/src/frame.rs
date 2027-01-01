@@ -406,14 +406,22 @@ impl Core {
         )
     }
 
-    /// Release keyboard focus (cancelling any open press/compose/chooser) without wiping
-    /// `Focus.traps`, `order`, or `prev_scope`.
+    /// Release keyboard focus (cancelling any open press/compose/chooser, and queueing
+    /// `DragPhase::Cancel` for an active `Press::ItemDrag`) without wiping `Focus.traps`,
+    /// `order`, or `prev_scope`.
     pub fn clear_focus(&mut self) {
         let surface = self.shown.as_ref().map(|address| address.key.as_str());
-        self.input.blur(surface, &mut self.drafts, &mut self.commands);
+        let surface_version = surface.and_then(|key| {
+            self.last
+                .as_ref()
+                .and_then(|(drawn_tree, _, _)| drawn_tree.as_ref())
+                .or_else(|| self.binder.tree(key))
+                .map(|tree| tree.resolved().document().version)
+        });
         if let Some(surface) = surface {
             self.commands.drop_queued_cancels(Some(surface));
         }
+        self.input.blur(surface, surface_version, &mut self.drafts, &mut self.commands);
     }
 
     /// Purge unsent drafts immediately for `surface` (`SurfaceDocument::record_key()`), or across
@@ -474,6 +482,35 @@ impl Core {
         let hover_probe = pointer_at.is_some() && pointer_at != self.input.pointer_at();
         let point = pointer_at.or_else(|| self.input.pointer_at());
         self.input.hints(rendered, laid, tree, &self.theme, k, point, shown.key.as_str(), &self.commands, hover_probe)
+    }
+
+    /// Whether a wheel event at logical `(x, y)` with delta `(dx, dy)` would be consumed by Thing
+    /// (`on_wheel` handler, visible `SessionOverlay`, or a scrollable ancestor with remaining
+    /// travel in `(dx, dy)` direction). Returns `false` at scroll boundaries so passthrough hosts
+    /// can hand camera zoom back to the underlying 3D viewport.
+    pub fn wants_wheel_delta(&self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        if !self.last_drawn {
+            return false;
+        }
+        let (Some(shown), Some((drawn_tree, laid, rendered))) = (&self.shown, &self.last) else {
+            return false;
+        };
+        let Some(tree) = drawn_tree.as_ref().or_else(|| self.binder.tree(shown.key.as_str())) else {
+            return false;
+        };
+        let k = device_scale(self.last_scale);
+        hit::wants_wheel_delta(
+            rendered,
+            laid,
+            tree,
+            &self.theme,
+            &self.scroll,
+            k,
+            (x, y),
+            dx,
+            dy,
+            self.input.session(),
+        )
     }
 
     pub fn frame(&mut self, input: FrameInput, ports: Ports<'_>) -> FrameOutput {
@@ -2265,5 +2302,95 @@ mod tests {
         assert_eq!(out_click.outbound[0].command.as_str(), "go");
         assert!(core.input.session().is_none(), "focus moving to visible button must close hidden Select session");
         assert_eq!(core.input.focus_view().map(|fv| fv.node.as_str()), Some("btn"));
+    }
+
+    #[test]
+    fn clear_focus_cancels_active_item_drag() {
+        use thing_contract::{DragConfig, DragEventPayload, DragPhase};
+        use thing_core_test_drag::*;
+        mod thing_core_test_drag {
+            pub use thing_contract::wire::decode_drag_event;
+        }
+
+        let mut card_common = common("card");
+        card_common.drag = Some(DragConfig {
+            payload: lit_text("item-1"),
+            hide_off_surface: true,
+            threshold_px: non_neg(4.0),
+            on_drop: command("drag_drop"),
+            ghost_opacity: None,
+            on_drag_start: Some(command("drag_start")),
+            on_cancel: Some(command("drag_cancel")),
+        });
+        let mut s_card = style();
+        s_card.size = size2(px(80.0), px(60.0));
+        let card = Node::Box(BoxNode {
+            common: card_common,
+            style: s_card,
+            paint: plain_paint(),
+            role: Role::Group,
+            children: vec![],
+            on_pointer: None,
+            on_wheel: None,
+            tooltip_node: None,
+        });
+        let drag_decl = |id: &str| CommandDecl {
+            id: id.into(),
+            payload_schema: DragEventPayload::SCHEMA_NAME.into(),
+            captures: vec![],
+            confirm: None,
+        };
+        let doc_a = doc(
+            "drag-clear-focus",
+            1,
+            boxed("root", vec![card]),
+            vec![drag_decl("drag_start"), drag_decl("drag_drop"), drag_decl("drag_cancel")],
+        );
+        let mut port = Port::default();
+        port.put_surface(&doc_a);
+        let mut core = Core::new(Config::new("renderer.test"), Box::new(StubMeasure));
+        let mut ids = Counter::default();
+        core.show(doc_a.provider_id.clone(), doc_a.record_key());
+
+        let frame_in = |ms: i64, events: Vec<InputEvent>| FrameInput {
+            now: Timestamp(ms),
+            viewport: (300.0, 200.0),
+            scale: 1.0,
+            events,
+        };
+        let _ = core.frame(frame_in(1, vec![]), Ports { state: &mut port, ids: &mut ids });
+        let card_rect = core.last.as_ref().unwrap().2.placed.iter().find(|p| p.id == "card").unwrap().rect;
+
+        // Press and move past threshold_px=4.0 to enter Press::ItemDrag.
+        let start_out = core.frame(
+            frame_in(
+                2,
+                vec![
+                    InputEvent::PointerDown {
+                        at: (card_rect.x + 4.0, card_rect.y + 4.0),
+                        button: PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                    InputEvent::PointerMove {
+                        at: (card_rect.x + 20.0, card_rect.y + 4.0),
+                        buttons: 1,
+                        modifiers: Default::default(),
+                    },
+                ],
+            ),
+            Ports { state: &mut port, ids: &mut ids },
+        );
+        assert_eq!(start_out.outbound.len(), 1);
+        assert_eq!(start_out.outbound[0].command.as_str(), "drag_start");
+        assert!(core.active_drag().is_some());
+
+        // clear_focus() cancels Press::ItemDrag and queues DragPhase::Cancel for the next frame.
+        core.clear_focus();
+        assert!(core.active_drag().is_none());
+        let cancel_out = core.frame(frame_in(3, vec![]), Ports { state: &mut port, ids: &mut ids });
+        assert_eq!(cancel_out.outbound.len(), 1, "clear_focus during ItemDrag must emit DragPhase::Cancel");
+        assert_eq!(cancel_out.outbound[0].command.as_str(), "drag_cancel");
+        let payload = decode_drag_event(&cancel_out.outbound[0].payload).unwrap();
+        assert_eq!(payload.phase, DragPhase::Cancel);
     }
 }

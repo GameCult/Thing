@@ -472,8 +472,52 @@ impl Input {
         }
     }
 
-    pub(crate) fn blur(&mut self, surface: Option<&str>, drafts: &mut Drafts, commands: &mut Commands) {
-        self.drop_press_silently(surface, drafts, commands);
+    pub(crate) fn blur(
+        &mut self,
+        surface: Option<&str>,
+        surface_version: Option<thing_contract::Version>,
+        drafts: &mut Drafts,
+        commands: &mut Commands,
+    ) {
+        if matches!(self.pointer.press, Some(Press::ItemDrag { .. })) {
+            let Some(Press::ItemDrag {
+                source_node,
+                declared_source,
+                items,
+                cursor_at,
+                payload,
+                drag_cfg,
+                ..
+            }) = self.pointer.press.take()
+            else {
+                unreachable!();
+            };
+            self.drag_over.clear();
+            if let (Some(surface), Some(surface_version), Some(CommandRef::Id(cmd))) =
+                (surface, surface_version, drag_cfg.on_cancel)
+            {
+                let (sx, sy) = sanitize_surface_coords(cursor_at);
+                commands.queue_drag_cancel(QueuedDragCancel {
+                    surface_key: surface.to_string(),
+                    surface_version,
+                    laid_node: source_node,
+                    declared_source,
+                    items,
+                    command_id: cmd.id,
+                    payload: DragEventPayload {
+                        phase: DragPhase::Cancel,
+                        payload,
+                        surface_x: fin(sx),
+                        surface_y: fin(sy),
+                        over_surface: false,
+                        target: None,
+                        modifiers: KeyModifiers::NONE,
+                    },
+                });
+            }
+        } else {
+            self.drop_press_silently(surface, drafts, commands);
+        }
         if let Some(surface) = surface
             && let Some(focused) = self.focus.node()
         {
