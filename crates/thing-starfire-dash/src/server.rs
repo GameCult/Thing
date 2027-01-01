@@ -15,7 +15,8 @@ use thing_contract::wire::ws;
 use tungstenite::Message;
 use tungstenite::WebSocket;
 use tungstenite::handshake::server::create_response;
-use tungstenite::protocol::{Role, WebSocketConfig};
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
 
 use crate::provider::StarfireWidgetProvider;
 
@@ -24,11 +25,18 @@ const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_POLL_TIMEOUT: Duration = Duration::from_millis(15);
 const CLIENT_QUEUE_CAP: usize = 64;
+const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+
+struct ClientEntry {
+    tx: SyncSender<Vec<u8>>,
+    queued_bytes: Arc<AtomicUsize>,
+    slow_consumer: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 pub struct ClientHub {
     next_id: AtomicU64,
-    clients: Mutex<HashMap<u64, SyncSender<Vec<u8>>>>,
+    clients: Mutex<HashMap<u64, ClientEntry>>,
 }
 
 impl ClientHub {
@@ -44,14 +52,29 @@ impl ClientHub {
     }
 
     pub fn register(&self) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
+        self.register_tracked().map(|(id, rx, _, _)| (id, rx))
+    }
+
+    fn register_tracked(
+        &self,
+    ) -> Option<(u64, mpsc::Receiver<Vec<u8>>, Arc<AtomicUsize>, Arc<AtomicBool>)> {
         let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= MAX_CLIENTS {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::sync_channel(CLIENT_QUEUE_CAP);
-        guard.insert(id, tx);
-        Some((id, rx))
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let slow_consumer = Arc::new(AtomicBool::new(false));
+        guard.insert(
+            id,
+            ClientEntry {
+                tx,
+                queued_bytes: Arc::clone(&queued_bytes),
+                slow_consumer: Arc::clone(&slow_consumer),
+            },
+        );
+        Some((id, rx, queued_bytes, slow_consumer))
     }
 
     pub fn unregister(&self, id: u64) {
@@ -65,11 +88,26 @@ impl ClientHub {
         }
         let mut drop_ids = Vec::new();
         let mut guard = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-        for (&id, tx) in guard.iter() {
+        for (&id, entry) in guard.iter() {
             for frame in frames {
-                match tx.try_send(frame.clone()) {
+                let frame_len = frame.len();
+                let prev_bytes = entry.queued_bytes.fetch_add(frame_len, Ordering::AcqRel);
+                if prev_bytes.saturating_add(frame_len) > MAX_CLIENT_QUEUE_BYTES {
+                    entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
+                    entry.slow_consumer.store(true, Ordering::Release);
+                    drop_ids.push(id);
+                    break;
+                }
+                match entry.tx.try_send(frame.clone()) {
                     Ok(()) => {}
-                    Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                    Err(TrySendError::Full(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
+                        entry.slow_consumer.store(true, Ordering::Release);
+                        drop_ids.push(id);
+                        break;
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
                         drop_ids.push(id);
                         break;
                     }
@@ -107,7 +145,7 @@ pub fn serve_listener(
                 let Some(guard) =
                     ActiveConnGuard::try_acquire(Arc::clone(&active_http), MAX_CLIENTS * 2)
                 else {
-                    drop(stream);
+                    write_http_503(stream);
                     continue;
                 };
                 let provider = Arc::clone(&provider);
@@ -126,6 +164,38 @@ pub fn serve_listener(
         }
     }
     Ok(())
+}
+
+fn write_http_503(mut stream: TcpStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.write_all(
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    let _ = stream.flush();
+}
+
+struct ClientRegistrationGuard {
+    hub: Arc<ClientHub>,
+    client_id: u64,
+}
+
+impl Drop for ClientRegistrationGuard {
+    fn drop(&mut self) {
+        self.hub.unregister(self.client_id);
+    }
+}
+
+fn close_with_code<S: Read + Write>(
+    socket: &mut WebSocket<S>,
+    code: CloseCode,
+    reason: &'static str,
+) {
+    let _ = socket.close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    let _ = socket.flush();
 }
 
 struct ActiveConnGuard(Arc<AtomicUsize>);
@@ -415,7 +485,7 @@ fn handle_ws_upgrade(
         }
     };
 
-    let Some((client_id, rx)) = hub.register() else {
+    let Some((client_id, rx, queued_bytes, slow_consumer)) = hub.register_tracked() else {
         let _ = write_http_text(
             &mut stream,
             503,
@@ -424,9 +494,12 @@ fn handle_ws_upgrade(
         );
         return;
     };
+    let _reg_guard = ClientRegistrationGuard {
+        hub: Arc::clone(hub),
+        client_id,
+    };
 
     if write_ws_handshake_response(&mut stream, &response).is_err() {
-        hub.unregister(client_id);
         return;
     }
 
@@ -442,20 +515,20 @@ fn handle_ws_upgrade(
 
     let initial = {
         let guard = provider.lock().unwrap_or_else(|e| e.into_inner());
-        while rx.try_recv().is_ok() {}
+        while let Ok(frame) = rx.try_recv() {
+            queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+        }
         guard.snapshot_frames()
     };
     match initial {
         Ok(frames) => {
             for frame in frames {
                 if socket.send(Message::Binary(frame.into())).is_err() {
-                    hub.unregister(client_id);
                     return;
                 }
             }
         }
         Err(_) => {
-            hub.unregister(client_id);
             return;
         }
     }
@@ -464,14 +537,19 @@ fn handle_ws_upgrade(
         loop {
             match rx.try_recv() {
                 Ok(frame) => {
+                    queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
                     if socket.send(Message::Binary(frame.into())).is_err() {
                         break 'ws_loop;
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let _ = socket.close(None);
-                    let _ = socket.flush();
+                    if slow_consumer.load(Ordering::Acquire) {
+                        close_with_code(&mut socket, CloseCode::Policy, "Slow consumer");
+                    } else {
+                        let _ = socket.close(None);
+                        let _ = socket.flush();
+                    }
                     break 'ws_loop;
                 }
             }
@@ -493,14 +571,23 @@ fn handle_ws_upgrade(
                             loop {
                                 match rx.try_recv() {
                                     Ok(frame) => {
+                                        queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
                                         if socket.send(Message::Binary(frame.into())).is_err() {
                                             break 'ws_loop;
                                         }
                                     }
                                     Err(mpsc::TryRecvError::Empty) => break,
                                     Err(mpsc::TryRecvError::Disconnected) => {
-                                        let _ = socket.close(None);
-                                        let _ = socket.flush();
+                                        if slow_consumer.load(Ordering::Acquire) {
+                                            close_with_code(
+                                                &mut socket,
+                                                CloseCode::Policy,
+                                                "Slow consumer",
+                                            );
+                                        } else {
+                                            let _ = socket.close(None);
+                                            let _ = socket.flush();
+                                        }
                                         break 'ws_loop;
                                     }
                                 }
@@ -511,7 +598,8 @@ fn handle_ws_upgrade(
                         }
                     }
                     Err(_) => {
-                        // Ignore malformed 0x10 frame without crashing the server.
+                        close_with_code(&mut socket, CloseCode::Protocol, "malformed client frame");
+                        break 'ws_loop;
                     }
                 }
             }
@@ -522,8 +610,7 @@ fn handle_ws_upgrade(
             }
             Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
             Ok(Message::Text(_)) => {
-                let _ = socket.close(None);
-                let _ = socket.flush();
+                close_with_code(&mut socket, CloseCode::Protocol, "binary frames only");
                 break 'ws_loop;
             }
             Ok(Message::Close(_)) => break 'ws_loop,
@@ -536,8 +623,6 @@ fn handle_ws_upgrade(
             }
         }
     }
-
-    hub.unregister(client_id);
 }
 
 fn write_ws_handshake_response(
@@ -710,5 +795,118 @@ mod tests {
             leftover: vec![],
         };
         assert!(!is_allowed_ws_request(&dup_req));
+    }
+
+    struct TestServer {
+        addr: SocketAddr,
+        hub: Arc<ClientHub>,
+        shutdown: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start() -> Self {
+            use crate::collect::demo::DemoGenerator;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let source = DemoGenerator::new().next_source(1_735_416_000);
+            let provider = Arc::new(Mutex::new(StarfireWidgetProvider::new(source).unwrap()));
+            let hub = Arc::new(ClientHub::new());
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let hub_c = Arc::clone(&hub);
+            let shutdown_c = Arc::clone(&shutdown);
+            let handle = thread::spawn(move || {
+                let _ = serve_listener(listener, provider, hub_c, shutdown_c);
+            });
+            Self {
+                addr,
+                hub,
+                shutdown,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn ws_connect_and_drain(addr: SocketAddr) -> WebSocket<TcpStream> {
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        sock.write_all(req.as_bytes()).unwrap();
+        sock.flush().unwrap();
+        let mut resp = Vec::new();
+        let mut b = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            let n = sock.read(&mut b).unwrap();
+            assert!(n > 0, "unexpected EOF during 101 handshake");
+            resp.push(b[0]);
+        }
+        assert!(std::str::from_utf8(&resp).unwrap().starts_with("HTTP/1.1 101 "));
+        let mut ws = WebSocket::from_raw_socket(sock, Role::Client, None);
+        for i in 0..11 {
+            let msg = ws.read().unwrap_or_else(|e| panic!("snapshot frame {i}: {e}"));
+            assert!(matches!(msg, Message::Binary(_)));
+        }
+        ws
+    }
+
+    #[test]
+    fn ws_malformed_0x10_and_text_close_with_1002_and_slow_consumer_1008() {
+        use thing_contract::wire::ws::Frame;
+
+        let srv = TestServer::start();
+
+        // Malformed 0x10 payload closes with 1002 ProtocolError
+        let mut bad_ws = ws_connect_and_drain(srv.addr);
+        let malformed_0x10 = ws::encode(&Frame::CommandInvocation {
+            provider_id: crate::PROVIDER_ID.to_string(),
+            payload: vec![0xc0],
+        })
+        .unwrap();
+        bad_ws.send(Message::Binary(malformed_0x10.into())).unwrap();
+        match bad_ws.read().unwrap() {
+            Message::Close(Some(cf)) => assert_eq!(cf.code, CloseCode::Protocol),
+            other => panic!("expected 1002 Close on malformed 0x10, got {other:?}"),
+        }
+
+        // Text frame closes with 1002 ProtocolError
+        let mut text_ws = ws_connect_and_drain(srv.addr);
+        text_ws.send(Message::Text("hello".into())).unwrap();
+        match text_ws.read().unwrap() {
+            Message::Close(Some(cf)) => assert_eq!(cf.code, CloseCode::Protocol),
+            other => panic!("expected 1002 Close on text frame, got {other:?}"),
+        }
+
+        // Queue overflow closes with 1008 Policy ("Slow consumer")
+        let mut slow_ws = ws_connect_and_drain(srv.addr);
+        let overflow: Vec<Vec<u8>> = (0..70).map(|i| vec![i as u8]).collect();
+        srv.hub.broadcast(&overflow);
+        assert_eq!(srv.hub.client_count(), 0);
+        let mut saw_1008 = false;
+        for _ in 0..80 {
+            match slow_ws.read() {
+                Ok(Message::Binary(_)) => continue,
+                Ok(Message::Close(Some(cf))) => {
+                    assert_eq!(cf.code, CloseCode::Policy);
+                    assert_eq!(cf.reason, "Slow consumer");
+                    saw_1008 = true;
+                    break;
+                }
+                Ok(Message::Close(None)) | Err(_) => break,
+                _ => {}
+            }
+        }
+        assert!(saw_1008, "evicted slow consumer must close with 1008 Policy");
     }
 }

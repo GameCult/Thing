@@ -503,10 +503,24 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
     : null;
 
+  const primarySurfaceFrame =
+    surfaces.length > 0
+      ? encodeWsFrame({
+          kind: "MountSurface",
+          providerId: options.providerId,
+          surfaceKey: surfaceKey(surfaces[0].providerId, surfaces[0].label),
+        })
+      : null;
+
   const stateSchemas = new Map<string, StateSchemaEntry>();
   const states = new Map<string, StateRegistration>();
 
   const ensureStateEntry = <S extends object>(ref: TypedStateRef<S>, value: S): StateRegistration => {
+    if (ref.schema === WIDGET_MANIFEST_SCHEMA_NAME) {
+      throw new Error(
+        `cannot publish ${WIDGET_MANIFEST_SCHEMA_NAME} via states/emit; pass it in ServeWidgetOptions.manifest`,
+      );
+    }
     const compositeKey = `${ref.schema}\0${ref.key}`;
     let reg = states.get(compositeKey);
     if (!reg) {
@@ -551,6 +565,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     invocation: CommandInvocation,
     isClosed: () => boolean,
   ): Promise<void> => {
+    if (isClosed()) return;
     const ownsSurface =
       providerOfSurfaceKey(invocation.surfaceKey) === options.providerId &&
       publishedSurfaceKeys.has(invocation.surfaceKey);
@@ -566,6 +581,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
         result = CommandResult.failed(invocation, 1, err instanceof Error ? err.message : String(err));
       }
     }
+    if (isClosed()) return;
     const resultBytes = documentPayloadBytes(encodeDocumentPayload(commandResultDocument, result));
     const frame = encodeWsFrame({
       kind: "AdmitContract",
@@ -580,7 +596,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
     }
   };
 
-  const attachClient = (socket: Duplex, head: Buffer): void => {
+  const attachClient = (socket: Duplex, head: Buffer, widgetMode: boolean): void => {
     let destroyTimer: ReturnType<typeof setTimeout> | undefined;
     let socketClosed = false;
     let inFlightCommands = 0;
@@ -635,6 +651,12 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       }
       for (const reg of states.values()) {
         if (!sendBinaryWs(socket, reg.frame, clients)) {
+          cleanupClient();
+          return;
+        }
+      }
+      if (!widgetMode && primarySurfaceFrame !== null) {
+        if (!sendBinaryWs(socket, primarySurfaceFrame, clients)) {
           cleanupClient();
           return;
         }
@@ -775,6 +797,8 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
 
         if (isControl) {
           if (opcode === 0x08) {
+            socketClosed = true;
+            closingSockets.add(socket);
             cleanupClient();
             if (!socket.destroyed && socket.writable) {
               socket.write(buildServerWsFrame(0x08, new Uint8Array(0)));
@@ -871,7 +895,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
           }
           inFlightCommands++;
           void dispatchInvocation(socket, invocation, isSocketClosed)
-            .catch(() => failSocket(1011, "Internal provider error"))
+            .catch(() => {
+              if (!isSocketClosed()) {
+                failSocket(1011, "Internal provider error");
+              }
+            })
             .finally(() => {
               inFlightCommands--;
             });
@@ -905,14 +933,16 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       socket.destroy();
       return;
     }
-    let pathname: string;
+    let parsedUrl: URL;
     try {
-      pathname = new URL(reqUrl, "http://localhost").pathname;
+      parsedUrl = new URL(reqUrl, "http://localhost");
     } catch {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
       socket.destroy();
       return;
     }
+    const pathname = parsedUrl.pathname;
+    const widgetMode = parsedUrl.searchParams.getAll("mode").at(-1) === "widgets";
     const upgradeHeader = req.headers.upgrade?.toLowerCase();
     const wsKey = req.headers["sec-websocket-key"];
     const connTokens = (typeof req.headers.connection === "string" ? req.headers.connection : "")
@@ -956,7 +986,7 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     );
     socket.off("error", onUpgradeError);
-    attachClient(socket, head);
+    attachClient(socket, head, widgetMode);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -973,6 +1003,11 @@ export async function serveWidget(options: ServeWidgetOptions): Promise<ServedWi
   const url = `ws://${hostForUrl}:${actualPort}${wsPath}`;
 
   const emit = <S extends object>(ref: TypedStateRef<S>, value: S): boolean => {
+    if (ref.schema === WIDGET_MANIFEST_SCHEMA_NAME) {
+      throw new Error(
+        `cannot publish ${WIDGET_MANIFEST_SCHEMA_NAME} via states/emit; pass it in ServeWidgetOptions.manifest`,
+      );
+    }
     if (ref.provider !== null && ref.provider !== options.providerId) {
       throw new Error(`StateRef provider '${ref.provider}' does not match '${options.providerId}'.`);
     }

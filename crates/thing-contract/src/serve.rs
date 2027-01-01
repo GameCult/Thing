@@ -42,6 +42,7 @@ use crate::{
 
 const DEFAULT_MAX_CLIENTS: usize = 64;
 const CLIENT_QUEUE_CAP: usize = 256;
+const MAX_CLIENT_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const ACCEPT_POLL_MS: u64 = 10;
 const WS_READ_TIMEOUT_MS: u64 = 15;
 
@@ -118,6 +119,12 @@ impl ServeConfig {
     }
 }
 
+struct ClientEntry {
+    tx: SyncSender<Vec<u8>>,
+    queued_bytes: Arc<AtomicUsize>,
+    slow_consumer: Arc<AtomicBool>,
+}
+
 struct ServerState {
     manifest: WidgetManifest,
     surfaces: Vec<SurfaceDocument>,
@@ -128,19 +135,30 @@ struct ServerState {
     last_sent: BTreeMap<(String, String), Vec<u8>>,
     max_clients: usize,
     next_client_id: u64,
-    clients: HashMap<u64, SyncSender<Vec<u8>>>,
+    clients: HashMap<u64, ClientEntry>,
 }
 
 impl ServerState {
-    fn register_client(&mut self) -> Option<(u64, mpsc::Receiver<Vec<u8>>)> {
+    fn register_client(
+        &mut self,
+    ) -> Option<(u64, mpsc::Receiver<Vec<u8>>, Arc<AtomicUsize>, Arc<AtomicBool>)> {
         if self.clients.len() >= self.max_clients {
             return None;
         }
         self.next_client_id += 1;
         let id = self.next_client_id;
         let (tx, rx) = mpsc::sync_channel(CLIENT_QUEUE_CAP);
-        self.clients.insert(id, tx);
-        Some((id, rx))
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let slow_consumer = Arc::new(AtomicBool::new(false));
+        self.clients.insert(
+            id,
+            ClientEntry {
+                tx,
+                queued_bytes: Arc::clone(&queued_bytes),
+                slow_consumer: Arc::clone(&slow_consumer),
+            },
+        );
+        Some((id, rx, queued_bytes, slow_consumer))
     }
 
     fn unregister_client(&mut self, id: u64) {
@@ -152,11 +170,26 @@ impl ServerState {
             return;
         }
         let mut drop_ids = Vec::new();
-        for (&id, tx) in &self.clients {
+        for (&id, entry) in &self.clients {
             for frame in frames {
-                match tx.try_send(frame.clone()) {
+                let frame_len = frame.len();
+                let prev_bytes = entry.queued_bytes.fetch_add(frame_len, Ordering::AcqRel);
+                if prev_bytes.saturating_add(frame_len) > MAX_CLIENT_QUEUE_BYTES {
+                    entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
+                    entry.slow_consumer.store(true, Ordering::Release);
+                    drop_ids.push(id);
+                    break;
+                }
+                match entry.tx.try_send(frame.clone()) {
                     Ok(()) => {}
-                    Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                    Err(TrySendError::Full(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
+                        entry.slow_consumer.store(true, Ordering::Release);
+                        drop_ids.push(id);
+                        break;
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        entry.queued_bytes.fetch_sub(frame_len, Ordering::AcqRel);
                         drop_ids.push(id);
                         break;
                     }
@@ -168,7 +201,7 @@ impl ServerState {
         }
     }
 
-    fn initial_frames(&self) -> Result<Vec<Vec<u8>>> {
+    fn initial_frames(&self, mount_primary: bool) -> Result<Vec<Vec<u8>>> {
         let mut frames = Vec::new();
         let stamp = now_utc_rfc3339();
         let provider_id = &self.manifest.provider_id;
@@ -233,6 +266,15 @@ impl ServerState {
                 record_key: record_key.clone(),
                 payload: payload.clone(),
             })?);
+        }
+
+        if mount_primary {
+            if let Some(primary) = self.surfaces.first() {
+                frames.push(ws::encode(&Frame::MountSurface {
+                    provider_id: provider_id.clone(),
+                    surface_key: primary.record_key(),
+                })?);
+            }
         }
 
         Ok(frames)
@@ -449,7 +491,7 @@ where
     };
     // Pre-encode initial frames at startup so oversized manifests/contracts/states fail fast
     // instead of failing inside accept/handle_client after listening.
-    let _ = server_state.initial_frames()?;
+    let _ = server_state.initial_frames(true)?;
 
     let listener = TcpListener::bind(config.bind)?;
     let addr = listener.local_addr()?;
@@ -607,6 +649,34 @@ fn is_allowed_ws_origin(
     is_loopback || allowed_origins.iter().any(|allowed| allowed == raw)
 }
 
+fn is_widget_mode_query(query: Option<&str>) -> bool {
+    let Some(query) = query else {
+        return false;
+    };
+    let mut widgets = false;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == "mode" {
+            widgets = v == "widgets";
+        }
+    }
+    widgets
+}
+
+struct ClientRegistrationGuard {
+    state: Arc<Mutex<ServerState>>,
+    client_id: u64,
+}
+
+impl Drop for ClientRegistrationGuard {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unregister_client(self.client_id);
+    }
+}
+
 fn close_with_code(
     socket: &mut tungstenite::WebSocket<TcpStream>,
     code: CloseCode,
@@ -640,11 +710,13 @@ fn handle_client<F>(
     let ws_cfg = WebSocketConfig::default()
         .max_message_size(Some(ws::MAX_FRAME_BYTES))
         .max_frame_size(Some(ws::MAX_FRAME_BYTES));
+    let mut widget_mode = false;
     let Ok(mut socket) = tungstenite::accept_hdr_with_config(
         stream,
         |req: &tungstenite::handshake::server::Request,
          resp: tungstenite::handshake::server::Response| {
             if is_allowed_ws_origin(req.headers(), &allowed_origins) {
+                widget_mode = is_widget_mode_query(req.uri().query());
                 Ok(resp)
             } else {
                 let err_resp = tungstenite::http::Response::builder()
@@ -663,27 +735,38 @@ fn handle_client<F>(
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(WS_READ_TIMEOUT_MS)));
 
-    let (client_id, rx, provider_id, published_surfaces, initial) = {
+    let (client_id, rx, queued_bytes, slow_consumer, provider_id, published_surfaces, initial) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((id, rx)) = guard.register_client() else {
+        let Some((id, rx, queued_bytes, slow_consumer)) = guard.register_client() else {
             close_protocol(&mut socket, "max websocket clients reached");
             return;
         };
         let provider_id = guard.manifest.provider_id.clone();
         let published_surfaces = Arc::clone(&guard.published_surfaces);
-        let initial = match guard.initial_frames() {
+        let initial = match guard.initial_frames(!widget_mode) {
             Ok(f) => f,
             Err(_) => {
                 guard.unregister_client(id);
                 return;
             }
         };
-        (id, rx, provider_id, published_surfaces, initial)
+        (
+            id,
+            rx,
+            queued_bytes,
+            slow_consumer,
+            provider_id,
+            published_surfaces,
+            initial,
+        )
+    };
+    let _reg_guard = ClientRegistrationGuard {
+        state: Arc::clone(&state),
+        client_id,
     };
 
     for frame in initial {
         if socket.send(Message::Binary(frame.into())).is_err() {
-            state.lock().unwrap_or_else(|e| e.into_inner()).unregister_client(client_id);
             return;
         }
     }
@@ -692,14 +775,19 @@ fn handle_client<F>(
         loop {
             match rx.try_recv() {
                 Ok(frame) => {
+                    queued_bytes.fetch_sub(frame.len(), Ordering::AcqRel);
                     if socket.send(Message::Binary(frame.into())).is_err() {
                         break 'ws_loop;
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    let _ = socket.close(None);
-                    let _ = socket.flush();
+                    if slow_consumer.load(Ordering::Acquire) {
+                        close_with_code(&mut socket, CloseCode::Policy, "Slow consumer");
+                    } else {
+                        let _ = socket.close(None);
+                        let _ = socket.flush();
+                    }
                     break 'ws_loop;
                 }
             }
@@ -788,8 +876,6 @@ fn handle_client<F>(
             Err(_) => break 'ws_loop,
         }
     }
-
-    state.lock().unwrap_or_else(|e| e.into_inner()).unregister_client(client_id);
 }
 
 fn now_utc_rfc3339() -> String {
@@ -895,9 +981,9 @@ mod tests {
         let (mut client, _) = tungstenite::connect(&url).expect("ws connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
 
-        // 1. Connect receives 0x01 (x2: manifest + HostMetrics) + 0x02 (SurfaceDocument) + 0x03 (manifest + initial state) ONCE.
-        let mut init_frames = Vec::with_capacity(5);
-        for _ in 0..5 {
+        // 1. Connect receives 0x01 (x2: manifest + HostMetrics) + 0x02 (SurfaceDocument) + 0x03 (manifest + initial state) + 0x05 (MountSurface) ONCE.
+        let mut init_frames = Vec::with_capacity(6);
+        for _ in 0..6 {
             init_frames.push(read_ws_frame(&mut client));
         }
         assert!(init_frames.iter().any(|f| matches!(f, Frame::SchemaCatalog { schema_name, .. } if schema_name == WIDGET_MANIFEST_SCHEMA)));
@@ -905,6 +991,11 @@ mod tests {
         assert!(init_frames.iter().any(|f| matches!(f, Frame::AdmitContract { schema_name, record_key, .. } if schema_name == SurfaceDocument::SCHEMA_NAME && record_key == &surface.surface_key())));
         assert!(init_frames.iter().any(|f| matches!(f, Frame::AdmitState { schema_name, record_key, .. } if schema_name == WIDGET_MANIFEST_SCHEMA && record_key == WIDGET_MANIFEST_KEY)));
         assert!(init_frames.iter().any(|f| matches!(f, Frame::AdmitState { schema_name, record_key, .. } if schema_name == HostMetrics::SCHEMA_NAME && record_key == "main")));
+        assert!(matches!(
+            init_frames.last(),
+            Some(Frame::MountSurface { provider_id, surface_key })
+                if provider_id == "demo.provider" && surface_key == &surface.surface_key()
+        ));
 
         // 2. Identical telemetry tick emits 0 frames.
         assert!(!server.push_state("main", &initial).unwrap());
@@ -1022,13 +1113,13 @@ mod tests {
 
         let (mut bad_client, _) = tungstenite::connect(&url).expect("bad client connect");
         set_read_timeout(&mut bad_client, Some(Duration::from_secs(2)));
-        for _ in 0..3 {
+        for _ in 0..4 {
             let _ = read_ws_frame(&mut bad_client);
         }
 
         let (mut healthy_client, _) = tungstenite::connect(&url).expect("healthy client connect");
         set_read_timeout(&mut healthy_client, Some(Duration::from_secs(2)));
-        for _ in 0..3 {
+        for _ in 0..4 {
             let _ = read_ws_frame(&mut healthy_client);
         }
 
@@ -1094,8 +1185,8 @@ mod tests {
         let url = format!("ws://{}", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
-        // Only manifest schema, surface contract, manifest state (3 frames) — zero BigBlob schema/state leaked!
-        for _ in 0..3 {
+        // Only manifest schema, surface contract, manifest state, and MountSurface (4 frames) — zero BigBlob schema/state leaked!
+        for _ in 0..4 {
             let _ = read_ws_frame(&mut client);
         }
 
@@ -1144,7 +1235,7 @@ mod tests {
         let url = format!("ws://{}", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
-        for _ in 0..5 {
+        for _ in 0..6 {
             let _ = read_ws_frame(&mut client);
         }
 
@@ -1217,7 +1308,7 @@ mod tests {
         let url = format!("ws://{}", server.local_addr());
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
-        for _ in 0..3 {
+        for _ in 0..4 {
             let _ = read_ws_frame(&mut client);
         }
 
@@ -1453,7 +1544,7 @@ mod tests {
         let (mut c2, _) = tungstenite::connect(&url).expect("c2 connect");
         set_read_timeout(&mut c1, Some(Duration::from_secs(2)));
         set_read_timeout(&mut c2, Some(Duration::from_secs(2)));
-        for _ in 0..3 {
+        for _ in 0..4 {
             let _ = read_ws_frame(&mut c1);
             let _ = read_ws_frame(&mut c2);
         }
@@ -1531,9 +1622,9 @@ mod tests {
         let (mut client, _) = tungstenite::connect(&url).expect("connect");
         set_read_timeout(&mut client, Some(Duration::from_secs(2)));
 
-        // Initial frames: manifest catalog, SurfaceDocument, CompositionDocument, manifest state (4 frames)
-        let mut frames = Vec::with_capacity(4);
-        for _ in 0..4 {
+        // Initial frames: manifest catalog, SurfaceDocument, CompositionDocument, manifest state, MountSurface (5 frames)
+        let mut frames = Vec::with_capacity(5);
+        for _ in 0..5 {
             frames.push(read_ws_frame(&mut client));
         }
 
@@ -1578,5 +1669,183 @@ mod tests {
                 .is_err(),
             "oversized initial state must fail serve_widget at startup"
         );
+    }
+
+    #[test]
+    fn serve_widget_mode_widgets_omits_mount_surface() {
+        let surface = Ui::surface("demo.modes", "primary", 1, "Primary").into_provider_surface();
+        let manifest = WidgetManifest::new("demo.modes", "Modes")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.clone().into_document()],
+            ),
+            |inv| CommandResult::completed(inv, Seq::first(), None, false, None),
+        )
+        .expect("start server");
+
+        let std_url = format!("ws://{}/ws", server.local_addr());
+        let (mut std_client, _) = tungstenite::connect(&std_url).expect("connect /ws");
+        set_read_timeout(&mut std_client, Some(Duration::from_secs(2)));
+        let std_frames: Vec<Frame> = (0..4).map(|_| read_ws_frame(&mut std_client)).collect();
+        assert!(matches!(
+            std_frames.last(),
+            Some(Frame::MountSurface { provider_id, surface_key })
+                if provider_id == "demo.modes" && surface_key == &surface.surface_key()
+        ));
+
+        let wid_url = format!("ws://{}/ws?mode=widgets", server.local_addr());
+        let (mut wid_client, _) = tungstenite::connect(&wid_url).expect("connect /ws?mode=widgets");
+        set_read_timeout(&mut wid_client, Some(Duration::from_secs(2)));
+        let wid_frames: Vec<Frame> = (0..3).map(|_| read_ws_frame(&mut wid_client)).collect();
+        assert!(
+            wid_frames
+                .iter()
+                .all(|f| !matches!(f, Frame::MountSurface { .. })),
+            "/ws?mode=widgets must omit 0x05 MountSurface"
+        );
+        set_read_timeout(&mut wid_client, Some(Duration::from_millis(60)));
+        match wid_client.read() {
+            Err(tungstenite::Error::Io(e))
+                if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {}
+            other => panic!("expected no trailing MountSurface in widget mode, got {other:?}"),
+        }
+
+        drop(std_client);
+        drop(wid_client);
+        server.join();
+    }
+
+    #[test]
+    fn serve_widget_panic_unregisters_client_and_byte_cap_closes_1008() {
+        let surface = Ui::surface("demo.guard", "card", 1, "Guard")
+            .command("boom", EMPTY_PAYLOAD_SCHEMA, Vec::<String>::new())
+            .into_provider_surface();
+        let manifest = WidgetManifest::new("demo.guard", "Guard")
+            .add_card(&surface, WidgetSpan::s1x1())
+            .unwrap();
+        let server = serve_widget(
+            ServeConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                manifest,
+                vec![surface.clone().into_document()],
+            ),
+            |_| panic!("intentional handler panic"),
+        )
+        .expect("start server");
+
+        let url = format!("ws://{}/ws", server.local_addr());
+        let (mut panic_client, _) = tungstenite::connect(&url).expect("connect");
+        set_read_timeout(&mut panic_client, Some(Duration::from_secs(2)));
+        for _ in 0..4 {
+            let _ = read_ws_frame(&mut panic_client);
+        }
+        assert_eq!(server.client_count(), 1);
+
+        let inv = CommandInvocation {
+            invocation_id: "inv-boom".into(),
+            surface_key: surface.surface_key(),
+            surface_version: Version::try_new(1).unwrap(),
+            command: "boom".into(),
+            payload: RecordPayload { schema: EMPTY_PAYLOAD_SCHEMA.into(), bytes: vec![] },
+            captured: vec![],
+            client: "test.client".into(),
+            issued_at: now_utc_rfc3339(),
+            delegation: None,
+            source: "btn".into(),
+            items: vec![],
+            arg: None,
+        };
+        let (_, inv_payload) = wire::encode_invocation(&inv).unwrap();
+        let inv_bytes = ws::encode(&Frame::CommandInvocation {
+            provider_id: "demo.guard".into(),
+            payload: inv_payload,
+        })
+        .unwrap();
+        panic_client.send(Message::Binary(inv_bytes.into())).unwrap();
+
+        let mut unregistered = false;
+        for _ in 0..40 {
+            if server.client_count() == 0 {
+                unregistered = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(unregistered, "ClientRegistrationGuard must unregister client on panic");
+        drop(panic_client);
+
+        // Exact byte-cap boundary test on ServerState (deterministic, no TCP drain race).
+        {
+            let manifest = WidgetManifest::new("demo.bytes", "Bytes");
+            let mut st = ServerState {
+                manifest,
+                surfaces: vec![],
+                compositions: vec![],
+                published_surfaces: Arc::new(HashSet::new()),
+                asset_catalogs: vec![],
+                schemas: BTreeMap::new(),
+                last_sent: BTreeMap::new(),
+                max_clients: 4,
+                next_client_id: 0,
+                clients: HashMap::new(),
+            };
+            let (_id, _rx, queued_bytes, slow) = st.register_client().unwrap();
+            let eight_mib = vec![0x11u8; 8 * 1024 * 1024];
+            st.broadcast(&[eight_mib.clone()]);
+            assert_eq!(st.clients.len(), 1);
+            assert_eq!(queued_bytes.load(Ordering::Acquire), 8 * 1024 * 1024);
+            st.broadcast(&[eight_mib]);
+            assert_eq!(st.clients.len(), 1, "exactly 16 MiB fits in queue");
+            st.broadcast(&[vec![0x22u8]]);
+            assert_eq!(st.clients.len(), 0, "16 MiB + 1 byte must drop slow client");
+            assert!(slow.load(Ordering::Acquire));
+        }
+
+        // Live server byte-bounded outbound queue evicts unread client with 1008 Slow consumer.
+        let (mut slow_client, _) = tungstenite::connect(&url).expect("connect slow");
+        set_read_timeout(&mut slow_client, Some(Duration::from_secs(2)));
+        for _ in 0..4 {
+            let _ = read_ws_frame(&mut slow_client);
+        }
+        assert_eq!(server.client_count(), 1);
+
+        // Pre-allocate 6 x 6 MiB blobs (36 MiB total > 16 MiB cap) and burst back-to-back.
+        let blobs: Vec<BigBlob> = (0..6u8)
+            .map(|i| BigBlob { data: vec![i; 6 * 1024 * 1024] })
+            .collect();
+        for blob in &blobs {
+            let _ = server.push_state("blob", blob).unwrap();
+        }
+        let mut evicted = false;
+        for _ in 0..20 {
+            if server.client_count() == 0 {
+                evicted = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(evicted, "slow client must be dropped on 16 MiB queue cap");
+
+        let mut saw_1008 = false;
+        for _ in 0..20 {
+            match slow_client.read() {
+                Ok(Message::Binary(_)) => continue,
+                Ok(Message::Close(Some(cf))) => {
+                    assert_eq!(cf.code, CloseCode::Policy);
+                    assert_eq!(cf.reason, "Slow consumer");
+                    saw_1008 = true;
+                    break;
+                }
+                Ok(Message::Close(None)) | Err(tungstenite::Error::ConnectionClosed) => break,
+                other => panic!("unexpected slow_client read: {other:?}"),
+            }
+        }
+        assert!(saw_1008, "slow consumer must close with 1008 Policy");
+        drop(slow_client);
+        server.join();
     }
 }

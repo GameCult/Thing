@@ -33,6 +33,7 @@ namespace GameCult.Thing.Contract.Authoring
         private readonly CultDocumentRegistry _stateRegistry = CultDocumentRegistry.ForTypes(Array.Empty<Type>());
 
         private WidgetManifest? _manifest;
+        private string? _primarySurfaceKey;
         private volatile Func<CommandInvocation, CancellationToken, Task<CommandResult>>? _commandHandler;
         private int _maxClients = 64;
 
@@ -88,6 +89,7 @@ namespace GameCult.Thing.Contract.Authoring
                 surface, typeof(SurfaceDocument), Ui.ContractRegistry);
             lock (_gate)
             {
+                _primarySurfaceKey ??= surface.RecordKey;
                 _surfacePayloads[surface.RecordKey] = bytes;
                 _contracts[surface.RecordKey] = (SurfaceDocument.SchemaName, surface.RecordKey, bytes);
             }
@@ -197,6 +199,13 @@ namespace GameCult.Thing.Contract.Authoring
         public ThingProvider RegisterStateSchema<TState>(string? schemaName = null) where TState : class
         {
             var resolved = StateRef.ResolveSchemaName(typeof(TState), schemaName);
+            if (string.Equals(resolved, WidgetManifest.SchemaName, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Cannot publish {WidgetManifest.SchemaName} via RegisterStateSchema; configure WidgetManifest on ThingProvider.",
+                    nameof(schemaName));
+            }
+
             lock (_gate)
             {
                 EnsureStateRegisteredLocked(typeof(TState), resolved);
@@ -345,7 +354,7 @@ namespace GameCult.Thing.Contract.Authoring
         }
 
         public Task ServeAsync(WebSocket ws, CancellationToken ct = default) =>
-            new ThingProviderSession(this).ServeAsync(ws, ct);
+            new ThingProviderSession(this, widgetMode: false).ServeAsync(ws, ct);
 
         /// <summary>
         /// Serves Thing 3 WebSocket sessions over an explicit loopback <see cref="HttpListener"/> prefix
@@ -417,6 +426,10 @@ namespace GameCult.Thing.Contract.Authoring
                         continue;
                     }
 
+                    var modeValues = ctx.Request.QueryString.GetValues("mode");
+                    var widgetMode = modeValues is not null
+                        && string.Equals(modeValues[modeValues.Length - 1], "widgets", StringComparison.Ordinal);
+
                     HttpListenerWebSocketContext wsCtx;
                     try
                     {
@@ -431,6 +444,7 @@ namespace GameCult.Thing.Contract.Authoring
 
                     clientTasks.Add(RunClientSessionAsync(
                         wsCtx.WebSocket,
+                        widgetMode,
                         ct,
                         () => Interlocked.Decrement(ref activeClients)));
                     clientTasks.RemoveAll(static t => t.IsCompleted);
@@ -446,11 +460,15 @@ namespace GameCult.Thing.Contract.Authoring
             }
         }
 
-        private async Task RunClientSessionAsync(WebSocket ws, CancellationToken ct, Action? onRelease = null)
+        private async Task RunClientSessionAsync(
+            WebSocket ws,
+            bool widgetMode,
+            CancellationToken ct,
+            Action? onRelease = null)
         {
             try
             {
-                await ServeAsync(ws, ct).ConfigureAwait(false);
+                await new ThingProviderSession(this, widgetMode).ServeAsync(ws, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (
                 ex is OperationCanceledException
@@ -477,7 +495,8 @@ namespace GameCult.Thing.Contract.Authoring
         internal (
             List<SchemaCatalogWsFrame> Catalogs,
             List<(string SchemaName, string RecordKey, byte[] Payload)> Contracts,
-            List<(string SchemaName, string RecordKey, byte[] Payload)> States)
+            List<(string SchemaName, string RecordKey, byte[] Payload)> States,
+            string? PrimarySurfaceKey)
             AttachSessionSnapshot(ThingProviderSession session)
         {
             lock (_gate)
@@ -504,7 +523,7 @@ namespace GameCult.Thing.Contract.Authoring
                     states.Add((kv.Key.SchemaName, kv.Key.RecordKey, kv.Value));
                 }
 
-                return (catalogs, contracts, states);
+                return (catalogs, contracts, states, _primarySurfaceKey);
             }
         }
 
@@ -551,6 +570,13 @@ namespace GameCult.Thing.Contract.Authoring
 
         private void ValidateStateOwnership<TState>(StateRef<TState> stateRef)
         {
+            if (string.Equals(stateRef.SchemaName, WidgetManifest.SchemaName, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Cannot publish {WidgetManifest.SchemaName} via AddState/EmitAsync; configure WidgetManifest on ThingProvider.",
+                    nameof(stateRef));
+            }
+
             if (stateRef.ProviderId is not null &&
                 !string.Equals(stateRef.ProviderId, ProviderId, StringComparison.Ordinal))
             {
@@ -909,18 +935,33 @@ namespace GameCult.Thing.Contract.Authoring
     public sealed class ThingProviderSession
     {
         private const int BroadcastSendTimeoutMs = 5000;
+        private const int SlowConsumerCloseTimeoutMs = 250;
         private const int OutboundQueueCapacity = 256;
+        private const int MaxReplyQueueCapacity = 64;
+        private const int MaxOutboundQueueBytes = 16 * 1024 * 1024;
         private readonly ThingProvider _provider;
+        private readonly bool _widgetMode;
         private readonly object _queueLock = new();
         private readonly Queue<byte[]> _outboundQueue = new();
+        private readonly Queue<byte[]> _replyQueue = new();
         private readonly SemaphoreSlim _outboundSignal = new(0);
         private readonly SemaphoreSlim _sendLock = new(1, 1);
+        private long _outboundQueueBytes;
         private WebSocket? _ws;
+        private CancellationTokenSource? _sessionCts;
         private bool _closed;
+        private bool _slowConsumer;
+        private int _slowCloseHandled;
 
         public ThingProviderSession(ThingProvider provider)
+            : this(provider, widgetMode: false)
+        {
+        }
+
+        internal ThingProviderSession(ThingProvider provider, bool widgetMode)
         {
             _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+            _widgetMode = widgetMode;
         }
 
         public async Task ServeAsync(WebSocket ws, CancellationToken ct = default)
@@ -928,6 +969,7 @@ namespace GameCult.Thing.Contract.Authoring
             if (ws is null) throw new ArgumentNullException(nameof(ws));
             _ws = ws;
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _sessionCts = sessionCts;
             Task? sendLoopTask = null;
 
             try
@@ -935,7 +977,7 @@ namespace GameCult.Thing.Contract.Authoring
                 await _sendLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    var (catalogs, contracts, states) = _provider.AttachSessionSnapshot(this);
+                    var (catalogs, contracts, states, primarySurfaceKey) = _provider.AttachSessionSnapshot(this);
                     var nowStamp = DateTimeOffset.UtcNow.ToString("O");
 
                     foreach (var catalog in catalogs)
@@ -956,6 +998,13 @@ namespace GameCult.Thing.Contract.Authoring
                             ThingWsFrame.Encode(new AdmitStateWsFrame(_provider.ProviderId, schemaName, recordKey, payload)),
                             sessionCts.Token).ConfigureAwait(false);
                     }
+
+                    if (!_widgetMode && primarySurfaceKey is not null)
+                    {
+                        await SendRawWithTimeoutAsync(
+                            ThingWsFrame.Encode(new MountSurfaceWsFrame(_provider.ProviderId, primarySurfaceKey)),
+                            sessionCts.Token).ConfigureAwait(false);
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -973,7 +1022,21 @@ namespace GameCult.Thing.Contract.Authoring
                 }
 
                 sendLoopTask = SendLoopAsync(sessionCts.Token);
-                await ReceiveLoopAsync(ws, sessionCts.Token).ConfigureAwait(false);
+                try
+                {
+                    await ReceiveLoopAsync(ws, sessionCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
+                {
+                    if (Volatile.Read(ref _slowCloseHandled) == 0)
+                    {
+                        DetachAndAbort();
+                    }
+                }
             }
             finally
             {
@@ -981,9 +1044,12 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     _closed = true;
                     _outboundQueue.Clear();
+                    _replyQueue.Clear();
+                    _outboundQueueBytes = 0;
                 }
 
                 sessionCts.Cancel();
+                _sessionCts = null;
                 if (sendLoopTask is not null)
                 {
                     try
@@ -1010,22 +1076,28 @@ namespace GameCult.Thing.Contract.Authoring
                     return false;
                 }
 
-                if (_outboundQueue.Count >= OutboundQueueCapacity)
+                if (_outboundQueue.Count >= OutboundQueueCapacity
+                    || _outboundQueueBytes + frameBytes.Length > MaxOutboundQueueBytes)
                 {
                     _closed = true;
+                    _slowConsumer = true;
                     _outboundQueue.Clear();
+                    _replyQueue.Clear();
+                    _outboundQueueBytes = 0;
+                    _outboundSignal.Release();
                     overflow = true;
                 }
                 else
                 {
                     _outboundQueue.Enqueue(frameBytes);
+                    _outboundQueueBytes += frameBytes.Length;
                     _outboundSignal.Release();
                 }
             }
 
             if (overflow)
             {
-                DetachAndAbort();
+                DetachAndCloseSlowConsumer();
                 return false;
             }
 
@@ -1042,27 +1114,67 @@ namespace GameCult.Thing.Contract.Authoring
                     return false;
                 }
 
-                if (_outboundQueue.Count + 2 > OutboundQueueCapacity)
+                var addedBytes = (long)firstBytes.Length + secondBytes.Length;
+                if (_outboundQueue.Count + 2 > OutboundQueueCapacity
+                    || _outboundQueueBytes + addedBytes > MaxOutboundQueueBytes)
                 {
                     _closed = true;
+                    _slowConsumer = true;
                     _outboundQueue.Clear();
+                    _replyQueue.Clear();
+                    _outboundQueueBytes = 0;
+                    _outboundSignal.Release();
                     overflow = true;
                 }
                 else
                 {
                     _outboundQueue.Enqueue(firstBytes);
                     _outboundQueue.Enqueue(secondBytes);
+                    _outboundQueueBytes += addedBytes;
                     _outboundSignal.Release(2);
                 }
             }
 
             if (overflow)
             {
-                DetachAndAbort();
+                DetachAndCloseSlowConsumer();
                 return false;
             }
 
             return true;
+        }
+
+        internal void EnqueueReply(byte[] replyBytes)
+        {
+            var overflow = false;
+            lock (_queueLock)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                if (_replyQueue.Count >= MaxReplyQueueCapacity)
+                {
+                    _closed = true;
+                    _slowConsumer = true;
+                    _outboundQueue.Clear();
+                    _replyQueue.Clear();
+                    _outboundQueueBytes = 0;
+                    _outboundSignal.Release();
+                    overflow = true;
+                }
+                else
+                {
+                    _replyQueue.Enqueue(replyBytes);
+                    _outboundSignal.Release();
+                }
+            }
+
+            if (overflow)
+            {
+                DetachAndCloseSlowConsumer();
+            }
         }
 
         private async Task SendLoopAsync(CancellationToken sessionCt)
@@ -1072,14 +1184,37 @@ namespace GameCult.Thing.Contract.Authoring
                 await _outboundSignal.WaitAsync(sessionCt).ConfigureAwait(false);
 
                 byte[]? frameBytes;
+                var isSlow = false;
                 lock (_queueLock)
                 {
-                    if (_closed || _outboundQueue.Count == 0)
+                    if (_slowConsumer)
+                    {
+                        isSlow = true;
+                        frameBytes = null;
+                    }
+                    else if (_closed)
+                    {
+                        break;
+                    }
+                    else if (_replyQueue.Count > 0)
+                    {
+                        frameBytes = _replyQueue.Dequeue();
+                    }
+                    else if (_outboundQueue.Count > 0)
+                    {
+                        frameBytes = _outboundQueue.Dequeue();
+                        _outboundQueueBytes -= frameBytes.Length;
+                    }
+                    else
                     {
                         continue;
                     }
+                }
 
-                    frameBytes = _outboundQueue.Dequeue();
+                if (isSlow)
+                {
+                    await CloseSlowConsumerFromSendLoopAsync().ConfigureAwait(false);
+                    break;
                 }
 
                 using var sendTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
@@ -1089,7 +1224,24 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                     await _sendLock.WaitAsync(sendTimeoutCts.Token).ConfigureAwait(false);
                     lockAcquired = true;
-                    await SendRawLockedAsync(frameBytes, sendTimeoutCts.Token).ConfigureAwait(false);
+                    await SendRawLockedAsync(frameBytes!, sendTimeoutCts.Token).ConfigureAwait(false);
+
+                    bool becameSlow;
+                    lock (_queueLock)
+                    {
+                        becameSlow = _slowConsumer;
+                    }
+
+                    if (becameSlow)
+                    {
+                        var ws = _ws;
+                        if (ws is null || !await TrySendSlowConsumerCloseLockedAsync(ws).ConfigureAwait(false))
+                        {
+                            DetachAndAbort();
+                        }
+
+                        break;
+                    }
                 }
                 catch (OperationCanceledException) when (sessionCt.IsCancellationRequested)
                 {
@@ -1117,12 +1269,119 @@ namespace GameCult.Thing.Contract.Authoring
             await SendRawLockedAsync(frameBytes, sendTimeoutCts.Token).ConfigureAwait(false);
         }
 
+        private async Task<bool> TrySendSlowConsumerCloseLockedAsync(WebSocket ws)
+        {
+            if (Interlocked.Exchange(ref _slowCloseHandled, 1) != 0)
+            {
+                return true;
+            }
+
+            using var closeCts = new CancellationTokenSource(SlowConsumerCloseTimeoutMs);
+            try
+            {
+                if (ws.State == WebSocketState.Open || ws.State == WebSocketState.CloseReceived)
+                {
+                    await ws.CloseOutputAsync(
+                        WebSocketCloseStatus.PolicyViolation,
+                        "Slow consumer",
+                        closeCts.Token).ConfigureAwait(false);
+                }
+
+                try { _sessionCts?.Cancel(); } catch (ObjectDisposedException) { }
+                return true;
+            }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+            {
+                DetachAndAbort();
+                return false;
+            }
+        }
+
+        private async Task CloseSlowConsumerFromSendLoopAsync()
+        {
+            var ws = _ws;
+            if (ws is null)
+            {
+                return;
+            }
+
+            using var lockCts = new CancellationTokenSource(SlowConsumerCloseTimeoutMs);
+            var lockAcquired = false;
+            var closeSent = false;
+            try
+            {
+                if (await _sendLock.WaitAsync(SlowConsumerCloseTimeoutMs, lockCts.Token).ConfigureAwait(false))
+                {
+                    lockAcquired = true;
+                    closeSent = await TrySendSlowConsumerCloseLockedAsync(ws).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    _sendLock.Release();
+                }
+
+                if (!closeSent && Volatile.Read(ref _slowCloseHandled) == 0)
+                {
+                    DetachAndAbort();
+                }
+            }
+        }
+
+        private void DetachAndCloseSlowConsumer()
+        {
+            _provider.DetachSession(this);
+            var ws = _ws;
+            if (ws is null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                using var lockCts = new CancellationTokenSource(SlowConsumerCloseTimeoutMs);
+                var lockAcquired = false;
+                var closeSent = false;
+                try
+                {
+                    if (await _sendLock.WaitAsync(SlowConsumerCloseTimeoutMs, lockCts.Token).ConfigureAwait(false))
+                    {
+                        lockAcquired = true;
+                        closeSent = await TrySendSlowConsumerCloseLockedAsync(ws).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+                {
+                }
+                finally
+                {
+                    if (lockAcquired)
+                    {
+                        _sendLock.Release();
+                    }
+
+                    if (!closeSent && Volatile.Read(ref _slowCloseHandled) == 0)
+                    {
+                        DetachAndAbort();
+                    }
+                }
+            });
+        }
+
         private void DetachAndAbort()
         {
             lock (_queueLock)
             {
                 _closed = true;
                 _outboundQueue.Clear();
+                _replyQueue.Clear();
+                _outboundQueueBytes = 0;
+                _outboundSignal.Release();
             }
 
             _provider.DetachSession(this);
@@ -1143,6 +1402,8 @@ namespace GameCult.Thing.Contract.Authoring
                 {
                 }
             }
+
+            try { _sessionCts?.Cancel(); } catch (ObjectDisposedException) { }
         }
 
         private async Task SendRawLockedAsync(byte[] frameBytes, CancellationToken ct)
@@ -1243,7 +1504,7 @@ namespace GameCult.Thing.Contract.Authoring
                     cmdResult.RecordKey,
                     DateTimeOffset.UtcNow.ToString("O"),
                     payload));
-                TryEnqueue(reply);
+                EnqueueReply(reply);
             }
         }
 
