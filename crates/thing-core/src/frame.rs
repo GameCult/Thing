@@ -1665,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_focus_and_reset_drafts_drop_queued_cancels_for_scoped_surface() {
+    fn clear_focus_preserves_and_reset_drafts_drops_queued_cancels_for_scoped_surface() {
         let mut canvas = match boxed("canvas", vec![]) {
             Node::Box(b) => b,
             _ => unreachable!(),

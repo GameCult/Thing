@@ -1867,3 +1867,130 @@ fn path_node_transparent_fill_and_stroke_do_not_claim_surface() {
     assert!(hints_at("p-opaque-stroke").over_surface, "visible opaque PathNode stroke (width > 0) must claim surface");
     assert!(hints_at("p-class-fill").over_surface, "inherited opaque class path_fill must claim surface");
 }
+
+#[test]
+fn path_node_invalid_cross_channel_aborts_draw_and_passes_through() {
+    let f64_fin = |v: f64| FiniteF64::try_new(v).unwrap();
+    let rect_ops = vec![
+        PathOp::MoveTo(PathMoveTo { x: f64_fin(0.0), y: f64_fin(0.0) }),
+        PathOp::LineTo(PathLineTo { x: f64_fin(40.0), y: f64_fin(0.0) }),
+        PathOp::LineTo(PathLineTo { x: f64_fin(40.0), y: f64_fin(40.0) }),
+        PathOp::Close,
+    ];
+    let opaque = solid(ColorVal::Rgba(rgba_u8(200, 50, 50, 255)));
+    let valid_stroke = StrokeStyle {
+        width: NonNegF64::try_new(2.0).unwrap(),
+        cap: StrokeCap::Butt,
+        join: StrokeJoin::Miter,
+        miter_limit: FiniteF64::try_new(4.0).unwrap(),
+    };
+    let zero_stroke = StrokeStyle {
+        width: NonNegF64::try_new(0.0).unwrap(),
+        cap: StrokeCap::Butt,
+        join: StrokeJoin::Miter,
+        miter_limit: FiniteF64::try_new(4.0).unwrap(),
+    };
+    let invalid_gradient = FillPaint::Gradient(Gradient {
+        gradient_kind: GradientKind::Linear(LinearGradient {
+            start_x: f64_fin(0.0),
+            start_y: f64_fin(0.0),
+            end_x: f64_fin(1.0),
+            end_y: f64_fin(0.0),
+            units: None,
+        }),
+        stops: vec![],
+    });
+    let pre_expanded_ops = vec![PathOp::Line(PathLine {
+        x0: f64_fin(0.0),
+        y0: f64_fin(0.0),
+        w0: NonNegF64::try_new(2.0).unwrap(),
+        x1: f64_fin(40.0),
+        y1: f64_fin(0.0),
+        w1: NonNegF64::try_new(2.0).unwrap(),
+        cap: StrokeCap::Butt,
+    })];
+
+    // 1. Opaque fill + stroke width 0 -> lower_path aborts early and draws nothing.
+    let p_opaque_fill_zero_stroke = path_node(
+        "p-fill-zero-stroke",
+        40.0,
+        40.0,
+        rect_ops.clone(),
+        None,
+        Some(opaque.clone()),
+        Some(zero_stroke),
+        Some(opaque.clone()),
+        None,
+    );
+    // 2. Opaque fill + invalid stroke gradient -> lower_path aborts early and draws nothing.
+    let p_opaque_fill_bad_stroke_grad = path_node(
+        "p-fill-bad-stroke-grad",
+        40.0,
+        40.0,
+        rect_ops.clone(),
+        None,
+        Some(opaque.clone()),
+        Some(valid_stroke.clone()),
+        Some(invalid_gradient.clone()),
+        None,
+    );
+    // 3. Invalid fill gradient + opaque stroke -> lower_path aborts early and draws nothing.
+    let p_bad_fill_grad_opaque_stroke = path_node(
+        "p-bad-fill-grad-stroke",
+        40.0,
+        40.0,
+        rect_ops,
+        None,
+        Some(invalid_gradient),
+        Some(valid_stroke.clone()),
+        Some(opaque.clone()),
+        None,
+    );
+    // 4. Pre-expanded op + stroke -> lower_path aborts early and draws nothing.
+    let p_pre_expanded_with_stroke = path_node(
+        "p-pre-expanded-stroke",
+        40.0,
+        40.0,
+        pre_expanded_ops,
+        None,
+        Some(opaque.clone()),
+        Some(valid_stroke),
+        Some(opaque),
+        None,
+    );
+
+    let doc = surface(
+        column(
+            "root",
+            None,
+            Overflow::Visible,
+            vec![
+                p_opaque_fill_zero_stroke,
+                p_opaque_fill_bad_stroke_grad,
+                p_bad_fill_grad_opaque_stroke,
+                p_pre_expanded_with_stroke,
+            ],
+        ),
+        vec![],
+    );
+    let rig = Rig::new(Port::new(), &doc, MODES[0]);
+    let hints_at = |id: &str| {
+        let pt = inside(rig.rect(id));
+        rig.input.hints(
+            &rig.rendered,
+            &rig.laid,
+            &rig.tree,
+            &Theme::std(),
+            1.0,
+            Some(pt),
+            &rig.surface,
+            &rig.commands,
+            false,
+        )
+    };
+
+    assert!(!hints_at("p-fill-zero-stroke").over_surface, "opaque fill + zero-width stroke aborts lower_path and must pass through");
+    assert!(!hints_at("p-fill-bad-stroke-grad").over_surface, "opaque fill + invalid stroke gradient aborts lower_path and must pass through");
+    assert!(!hints_at("p-bad-fill-grad-stroke").over_surface, "invalid fill gradient + opaque stroke aborts lower_path and must pass through");
+    assert!(!hints_at("p-pre-expanded-stroke").over_surface, "pre-expanded op + stroke aborts lower_path and must pass through");
+}

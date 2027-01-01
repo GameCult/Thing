@@ -190,6 +190,50 @@ fn static_fill_is_visible(theme: &Theme, box_rect: Rect, fill: &thing_contract::
     }
 }
 
+fn fill_paint_is_valid(fill: &thing_contract::FillPaint, path_box: Rect) -> bool {
+    match fill {
+        thing_contract::FillPaint::Solid(_) => true,
+        thing_contract::FillPaint::Gradient(grad) => crate::render::gradient_is_valid(
+            &grad.gradient_kind,
+            path_box,
+            grad.stops.iter().map(|s| s.offset.get()),
+        ),
+    }
+}
+
+fn static_fill_paint_is_valid(fill: &thing_contract::StaticFillPaint, path_box: Rect) -> bool {
+    match fill {
+        thing_contract::StaticFillPaint::Solid(_) => true,
+        thing_contract::StaticFillPaint::Gradient(grad) => crate::render::gradient_is_valid(
+            &grad.gradient_kind,
+            path_box,
+            grad.stops.iter().map(|s| s.offset.get()),
+        ),
+    }
+}
+
+fn fill_or_class_valid(
+    inline: Option<&thing_contract::FillPaint>,
+    class_fallback: Option<&thing_contract::StaticFillPaint>,
+    path_box: Rect,
+) -> bool {
+    match inline {
+        Some(fill) => fill_paint_is_valid(fill, path_box),
+        None => class_fallback.is_none_or(|fill| static_fill_paint_is_valid(fill, path_box)),
+    }
+}
+
+fn path_op_is_pre_expanded(op: &thing_contract::PathOp) -> bool {
+    match op {
+        thing_contract::PathOp::Line(l) => l.cap != thing_contract::StrokeCap::Round,
+        thing_contract::PathOp::Arc(_) => true,
+        thing_contract::PathOp::Rect(r) => r.stroke_width.is_some(),
+        thing_contract::PathOp::Circle(c) => c.stroke_width.is_some(),
+        thing_contract::PathOp::RoundedRect(rr) => rr.stroke_width.is_some(),
+        _ => false,
+    }
+}
+
 fn fill_or_class_visible(
     tree: &BoundTree,
     theme: &Theme,
@@ -272,33 +316,58 @@ pub(super) fn node_claims_surface(
             }
             Node::Image(_) | Node::Plot(_) | Node::Embed(_) | Node::Use(_) => true,
             Node::Path(p) => {
+                let path_box = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: (p.width.get() as f32).max(0.0),
+                    h: (p.height.get() as f32).max(0.0),
+                };
+                if let Some(s) = p.stroke.as_ref() {
+                    let (dw, dm) = (s.width.get(), s.miter_limit.get());
+                    let width = dw as f32;
+                    let miter_limit = dm as f32;
+                    if !dw.is_finite()
+                        || !dm.is_finite()
+                        || !width.is_finite()
+                        || width <= 0.0
+                        || !miter_limit.is_finite()
+                        || miter_limit < 1.0
+                        || p.ops.iter().any(path_op_is_pre_expanded)
+                    {
+                        return false;
+                    }
+                    if !fill_or_class_valid(
+                        p.stroke_paint.as_ref(),
+                        class_base.and_then(|cb| cb.path_stroke_paint.as_ref()),
+                        path_box,
+                    ) {
+                        return false;
+                    }
+                }
+                if !fill_or_class_valid(
+                    p.fill.as_ref(),
+                    class_base.and_then(|cb| cb.path_fill.as_ref()),
+                    path_box,
+                ) {
+                    return false;
+                }
                 let fill_visible = fill_or_class_visible(
                     tree,
                     theme,
                     &laid_node.id,
-                    box_rect,
+                    path_box,
                     p.fill.as_ref(),
                     class_base.and_then(|cb| cb.path_fill.as_ref()),
                 );
-                let stroke_visible = p.stroke.as_ref().is_some_and(|s| {
-                    let (dw, dm) = (s.width.get(), s.miter_limit.get());
-                    let width = dw as f32;
-                    let miter_limit = dm as f32;
-                    dw.is_finite()
-                        && dm.is_finite()
-                        && width.is_finite()
-                        && width > 0.0
-                        && miter_limit.is_finite()
-                        && miter_limit >= 1.0
-                        && fill_or_class_visible(
-                            tree,
-                            theme,
-                            &laid_node.id,
-                            box_rect,
-                            p.stroke_paint.as_ref(),
-                            class_base.and_then(|cb| cb.path_stroke_paint.as_ref()),
-                        )
-                });
+                let stroke_visible = p.stroke.is_some()
+                    && fill_or_class_visible(
+                        tree,
+                        theme,
+                        &laid_node.id,
+                        path_box,
+                        p.stroke_paint.as_ref(),
+                        class_base.and_then(|cb| cb.path_stroke_paint.as_ref()),
+                    );
                 fill_visible || stroke_visible
             }
             Node::Text(t) => t.selectable,

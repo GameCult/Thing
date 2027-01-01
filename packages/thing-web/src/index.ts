@@ -527,7 +527,9 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
         ev.preventDefault();
       } else {
         suppressNextCompatMouse = true;
-        suppressNextClick = true;
+        if (ev.button === 0) {
+          suppressNextClick = true;
+        }
       }
       if (!hasHostFocus) {
         canvas.focus({ preventScroll: true });
@@ -621,6 +623,7 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
       const hints = readHostHintsAt(host, x, y);
       if (hints !== null && hints.dragging && !hints.dragOverSurface) {
         suppressNextClick = false;
+        suppressNextCompatMouse = false;
       } else {
         ev.stopPropagation();
       }
@@ -731,7 +734,16 @@ export function mountThingWeb(options: MountThingWebOptions): MountedThingWeb {
   const onPassthroughClick = (ev: MouseEvent): void => {
     if (!suppressNextClick) return;
     suppressNextClick = false;
-    ev.stopPropagation();
+    const t = ev.target;
+    const pt = passthroughTarget as unknown as { contains?: (n: unknown) => boolean };
+    const onStage =
+      t == null ||
+      t === win ||
+      t === passthroughTarget ||
+      (typeof pt.contains === "function" && pt.contains(t));
+    if (onStage) {
+      ev.stopPropagation();
+    }
   };
 
   const onWheel = (ev: WheelEvent): void => {
