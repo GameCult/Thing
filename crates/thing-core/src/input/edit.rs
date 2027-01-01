@@ -120,6 +120,137 @@ pub(crate) fn clamp_boundary(text: &str, offset: u32) -> usize {
     floor_boundary(text, offset as usize)
 }
 
+/// Clamp a `usize` UTF-8 byte offset down to a valid extended grapheme cluster boundary of `text`.
+pub(crate) fn clamp_boundary_usize(text: &str, offset: usize) -> usize {
+    floor_boundary(text, offset)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectGranularity {
+    Char,
+    Word,
+    Line,
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectRunClass {
+    Word,
+    Space,
+    Punct,
+    Newline,
+}
+
+fn classify_grapheme(g: &str) -> SelectRunClass {
+    if g == "\n" || g == "\r" || g == "\r\n" {
+        SelectRunClass::Newline
+    } else if g.chars().any(is_word_char) {
+        SelectRunClass::Word
+    } else if g.chars().all(char::is_whitespace) {
+        SelectRunClass::Space
+    } else {
+        SelectRunClass::Punct
+    }
+}
+
+/// Word/run boundary enclosing `byte` for double-click selection.
+/// Treats `c.is_alphanumeric() || c == '_'` as word characters, selects contiguous whitespace or
+/// punctuation runs when clicked inside them, and selects the preceding run at `byte == text.len()`
+/// or line breaks. Always returns valid UTF-8 grapheme boundaries `(start, end)` with
+/// `start <= end <= text.len()`.
+pub(crate) fn word_bounds_at(text: &str, byte: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+    let b = floor_boundary(text, byte);
+    let clusters: Vec<(usize, usize, SelectRunClass)> = text
+        .grapheme_indices(true)
+        .map(|(start, g)| (start, start + g.len(), classify_grapheme(g)))
+        .collect();
+    if clusters.is_empty() {
+        return (0, 0);
+    }
+    let last = clusters.len() - 1;
+    let target_idx = if b >= text.len() {
+        if clusters[last].2 == SelectRunClass::Newline {
+            if last > 0 && clusters[last - 1].2 != SelectRunClass::Newline {
+                last - 1
+            } else {
+                return (text.len(), text.len());
+            }
+        } else {
+            last
+        }
+    } else {
+        let idx = clusters
+            .iter()
+            .position(|&(s, e, _)| b >= s && b < e)
+            .unwrap_or(last);
+        if clusters[idx].2 == SelectRunClass::Newline {
+            if idx > 0 && clusters[idx - 1].2 != SelectRunClass::Newline {
+                idx - 1
+            } else {
+                let pos = clusters[idx].0;
+                return (pos, pos);
+            }
+        } else {
+            idx
+        }
+    };
+    let cls = clusters[target_idx].2;
+    if cls == SelectRunClass::Newline {
+        let pos = clusters[target_idx].1;
+        return (pos, pos);
+    }
+    let mut start_idx = target_idx;
+    while start_idx > 0 && clusters[start_idx - 1].2 == cls {
+        start_idx -= 1;
+    }
+    let mut end_idx = target_idx;
+    while end_idx + 1 < clusters.len() && clusters[end_idx + 1].2 == cls {
+        end_idx += 1;
+    }
+    (clusters[start_idx].0, clusters[end_idx].1)
+}
+
+/// Line boundary enclosing `byte` for triple-click selection.
+/// Returns `(0, text.len())` when `!multiline`, or the enclosing `'\n'`-delimited logical line
+/// when `multiline`.
+pub(crate) fn line_bounds_at(text: &str, byte: usize, multiline: bool) -> (usize, usize) {
+    if !multiline {
+        return (0, text.len());
+    }
+    let b = floor_boundary(text, byte);
+    let start = text[..b].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[b..].find('\n').map_or(text.len(), |i| b + i);
+    (clamp_boundary_usize(text, start), clamp_boundary_usize(text, end))
+}
+
+/// Compute `(anchor, caret)` when drag-extending from initial anchor bounds `(anchor_start, anchor_end)`.
+pub(crate) fn extend_bounds_for_drag(
+    granularity: SelectGranularity,
+    anchor_start: usize,
+    anchor_end: usize,
+    cur: usize,
+    cur_bounds: (usize, usize),
+) -> (usize, usize) {
+    match granularity {
+        SelectGranularity::Char => (anchor_start, cur),
+        SelectGranularity::Word | SelectGranularity::Line => {
+            if cur < anchor_start {
+                (anchor_end, cur_bounds.0)
+            } else if cur >= anchor_end {
+                (anchor_start, cur_bounds.1)
+            } else {
+                (anchor_start, anchor_end)
+            }
+        }
+    }
+}
+
 fn prev_cluster(text: &str, pos: usize) -> usize {
     text.grapheme_indices(true).take_while(|&(i, _)| i < pos).last().map_or(0, |(i, _)| i)
 }
@@ -559,8 +690,9 @@ fn byte_at(
     Some(clamp_boundary(&text, caret::offset_at(&layout.lines, local) as u32))
 }
 
-/// Place the caret on pointer press at `at`, extending from the existing anchor when `extend` is true.
-/// Ends any active composition without committing and clears `goal_x`.
+/// Place the caret on pointer press at `at`, extending from the existing anchor when `extend` is
+/// true, or selecting by `granularity` (Word/Line) for multi-clicks. Returns the anchor bounds
+/// `(anchor_start, anchor_end)` for subsequent drag-extension.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_at(
     tree: &BoundTree,
@@ -570,32 +702,46 @@ pub(crate) fn place_at(
     multiline: bool,
     at: (f32, f32),
     extend: bool,
+    granularity: SelectGranularity,
     measure: &mut dyn Measure,
-) -> Option<u32> {
+) -> Option<(u32, u32)> {
     let surface = tree.resolved().document().record_key();
     drafts.end_compose(&surface, node);
     let text = shown(tree, Some(drafts), node);
     let old_edit = drafts.edit(&surface, node).cloned();
     let view = old_edit.as_ref().map_or((0.0, 0.0), |e| e.view);
     let byte = byte_at(tree, rendered, drafts, node, multiline, at, view, measure)?;
-    let anchor = if extend {
-        old_edit.as_ref().map_or(text.len(), |e| clamp_boundary(&text, e.anchor))
-    } else {
-        byte
-    } as u32;
-    let focus = byte as u32;
+    let (anchor, focus, anchor_start, anchor_end) = match granularity {
+        SelectGranularity::Char => {
+            let a = if extend {
+                old_edit.as_ref().map_or(text.len(), |e| clamp_boundary(&text, e.anchor))
+            } else {
+                byte
+            };
+            (a, byte, a, a)
+        }
+        SelectGranularity::Word => {
+            let (s, e) = word_bounds_at(&text, byte);
+            (s, e, s, e)
+        }
+        SelectGranularity::Line => {
+            let (s, e) = line_bounds_at(&text, byte, multiline);
+            (s, e, s, e)
+        }
+    };
     let mut edit = old_edit.unwrap_or_else(|| Edit::at_end(&text));
-    edit.anchor = anchor;
-    edit.focus = focus;
+    edit.anchor = anchor as u32;
+    edit.focus = focus as u32;
     edit.compose = None;
     edit.view = view;
     edit.goal_x = None;
     edit.history.break_run();
     drafts.set_edit(&surface, node, Some(edit));
-    Some(anchor)
+    Some((anchor_start as u32, anchor_end as u32))
 }
 
-/// Extend selection on pointer drag from `anchor` to `at`, ending any composition and clearing `goal_x`.
+/// Extend selection on pointer drag from `anchor_bounds` to `at` preserving `granularity`,
+/// ending any composition and clearing `goal_x`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drag_to(
     tree: &BoundTree,
@@ -603,7 +749,8 @@ pub(crate) fn drag_to(
     drafts: &mut Drafts,
     node: &str,
     multiline: bool,
-    anchor: u32,
+    granularity: SelectGranularity,
+    anchor_bounds: (u32, u32),
     at: (f32, f32),
     measure: &mut dyn Measure,
 ) {
@@ -615,10 +762,17 @@ pub(crate) fn drag_to(
     let Some(byte) = byte_at(tree, rendered, drafts, node, multiline, at, view, measure) else {
         return;
     };
-    let anchor = clamp_boundary(&text, anchor) as u32;
-    let focus = byte as u32;
-    edit.anchor = anchor;
-    edit.focus = focus;
+    let a0 = clamp_boundary(&text, anchor_bounds.0);
+    let a1 = clamp_boundary(&text, anchor_bounds.1);
+    let (anchor_start, anchor_end) = (a0.min(a1), a0.max(a1));
+    let cur_bounds = match granularity {
+        SelectGranularity::Char => (byte, byte),
+        SelectGranularity::Word => word_bounds_at(&text, byte),
+        SelectGranularity::Line => line_bounds_at(&text, byte, multiline),
+    };
+    let (anchor, focus) = extend_bounds_for_drag(granularity, anchor_start, anchor_end, byte, cur_bounds);
+    edit.anchor = anchor as u32;
+    edit.focus = focus as u32;
     edit.compose = None;
     edit.goal_x = None;
     edit.history.break_run();
@@ -1403,5 +1557,47 @@ mod tests {
         undo(&tree_empty, &mut drafts, &nid);
         let edit_empty = drafts.edit(&surface, &nid).unwrap();
         assert_eq!((edit_empty.anchor, edit_empty.focus), (0, 0));
+    }
+
+    #[test]
+    fn word_and_line_bounds_and_drag_extend() {
+        // Identifiers with '_', whitespace runs, punctuation runs, trailing end, multi-byte UTF-8
+        let s = "foo_bar   --- café\u{0301}\nsecond line";
+        // "foo_bar" (0..7)
+        assert_eq!(word_bounds_at(s, 0), (0, 7));
+        assert_eq!(word_bounds_at(s, 3), (0, 7));
+        assert_eq!(word_bounds_at(s, 6), (0, 7));
+        // Whitespace run "   " (7..10)
+        assert_eq!(word_bounds_at(s, 7), (7, 10));
+        assert_eq!(word_bounds_at(s, 8), (7, 10));
+        // Punctuation run "---" (10..13)
+        assert_eq!(word_bounds_at(s, 11), (10, 13));
+        // Multi-byte UTF-8 + combining mark "café\u{0301}" (14..21)
+        let cafe_start = s.find("caf").unwrap();
+        let nl = s.find('\n').unwrap();
+        assert_eq!(word_bounds_at(s, cafe_start + 3), (cafe_start, nl));
+        // Clicking at '\n' selects the preceding run on that line
+        assert_eq!(word_bounds_at(s, nl), (cafe_start, nl));
+        // Clicking at text.len() selects the preceding run
+        assert_eq!(word_bounds_at(s, s.len()), (s.len() - 4, s.len()));
+        assert_eq!(word_bounds_at("abc\n", 4), (0, 3));
+        assert_eq!(word_bounds_at("abc\r\n", 5), (0, 3));
+        assert_eq!(word_bounds_at("\n\n", 1), (1, 1));
+        assert_eq!(word_bounds_at("\n\n", 2), (2, 2));
+        assert_eq!(word_bounds_at("", 0), (0, 0));
+
+        // Line bounds: single-line vs multiline
+        assert_eq!(line_bounds_at(s, 5, false), (0, s.len()));
+        assert_eq!(line_bounds_at(s, 5, true), (0, nl));
+        assert_eq!(line_bounds_at(s, nl, true), (0, nl));
+        assert_eq!(line_bounds_at(s, nl + 1, true), (nl + 1, s.len()));
+        assert_eq!(line_bounds_at("a\n\nb", 2, true), (2, 2));
+
+        // Drag-extend preserves anchor word/line in both directions
+        // Anchor word = "bar" (4..7) in "foo bar baz"
+        let t = "foo bar baz";
+        assert_eq!(extend_bounds_for_drag(SelectGranularity::Word, 4, 7, 1, word_bounds_at(t, 1)), (7, 0));
+        assert_eq!(extend_bounds_for_drag(SelectGranularity::Word, 4, 7, 5, word_bounds_at(t, 5)), (4, 7));
+        assert_eq!(extend_bounds_for_drag(SelectGranularity::Word, 4, 7, 9, word_bounds_at(t, 9)), (4, 11));
     }
 }

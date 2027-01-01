@@ -3415,3 +3415,232 @@ fn control_chrome_rounded_pills_select_chevron_and_ellipsis() {
     assert!(has_chevron_path, "Select must emit a filled chevron RenderOp::Path");
     assert!(cap.requests.iter().any(|(id, ellipsis)| id == "sel" && *ellipsis), "Select label must request ellipsis: true");
 }
+
+#[test]
+fn selectable_text_render_highlight_before_text_rich_spans_ellipsis_and_core_ime() {
+    use thing_core::layout::{FontId, Glyph, Stop, TextDir, TextLayout, TextLine, TextRequest, TextRunSpan};
+
+    struct RichEllipsisMeasure;
+
+    impl RichEllipsisMeasure {
+        fn full_text(req: &TextRequest) -> String {
+            if !req.spans.is_empty() {
+                req.spans.iter().map(|s| s.text).collect()
+            } else {
+                req.text.to_string()
+            }
+        }
+    }
+
+    impl Measure for RichEllipsisMeasure {
+        fn measure(&mut self, leaf: &thing_core::layout::Leaf, _: thing_core::layout::Constraint) -> (f32, f32) {
+            match leaf {
+                thing_core::layout::Leaf::Text { content, spans, ellipsis, .. } => {
+                    let s = if !spans.is_empty() {
+                        spans.iter().map(|sp| sp.text).collect::<String>()
+                    } else if let thing_core::bind::Bound::Text(t) = content {
+                        t.clone()
+                    } else {
+                        String::new()
+                    };
+                    let max_w = if *ellipsis { 64.0 } else { (s.chars().count() as f32 * 8.0).max(8.0) };
+                    (max_w, 16.0)
+                }
+                _ => (40.0, 20.0),
+            }
+        }
+
+        fn text(&mut self, req: &TextRequest, width: f32) -> TextLayout {
+            let full = Self::full_text(req);
+            // Simulate ellipsis truncation keeping up to 5 chars when ellipsis && width <= 64.0
+            let kept_bytes = if req.ellipsis && width <= 64.0 {
+                full.char_indices().nth(5).map_or(full.len(), |(i, _)| i)
+            } else {
+                full.len()
+            };
+            let visible = &full[..kept_bytes];
+            let mut stops = Vec::new();
+            let mut spans = Vec::new();
+            if req.geometry {
+                for (col, (rel, _)) in visible.char_indices().enumerate() {
+                    stops.push(Stop { byte: rel as u32, x: col as f32 * 8.0 });
+                }
+                let end_x = visible.chars().count() as f32 * 8.0;
+                stops.push(Stop { byte: kept_bytes as u32, x: end_x });
+                if end_x > 0.0 {
+                    spans.push(TextRunSpan {
+                        dir: TextDir::Ltr,
+                        byte_range: (0, kept_bytes as u32),
+                        x_min: 0.0,
+                        x_max: end_x,
+                        span_index: None,
+                    });
+                }
+            }
+            let glyphs = visible
+                .chars()
+                .enumerate()
+                .map(|(col, ch)| Glyph { id: ch as u32, x: col as f32 * 8.0, y: 12.0 })
+                .collect();
+            TextLayout {
+                lines: vec![TextLine {
+                    y: 0.0,
+                    height: 16.0,
+                    runs: vec![thing_core::layout::Run::Glyphs {
+                        font: FontId(0),
+                        size: 16.0,
+                        axes: None,
+                        glyphs,
+                        synth: 0,
+                        span_index: if req.spans.is_empty() { None } else { Some(0) },
+                    }],
+                    source: (0, kept_bytes as u32),
+                    stops,
+                    spans,
+                }],
+            }
+        }
+    }
+
+    let rich = Node::Text(TextNode {
+        common: common("rich"),
+        content: lit_text(""),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: true,
+        ellipsis: None,
+        axes: vec![],
+        features: vec![],
+        palette: None,
+        spans: Some(vec![
+            TextSpan { text: lit_text("hello "), style_token: None, color: None, bold: Some(true), italic: None, underline: None },
+            TextSpan { text: lit_text("world!"), style_token: None, color: None, bold: None, italic: Some(true), underline: None },
+        ]),
+    });
+    let ellip = Node::Text(TextNode {
+        common: common("ellip"),
+        content: lit_text("abcdefghij"),
+        style_token: "body".into(),
+        wrap: false,
+        max_lines: None,
+        selectable: true,
+        ellipsis: Some(true),
+        axes: vec![],
+        features: vec![],
+        palette: None,
+        spans: None,
+    });
+    let mut doc = surface_of(flat("root", plain(), vec![rich, ellip]));
+    doc.provider_id = PROVIDER.into();
+    let mut state = MemState::new();
+    state.put(PROVIDER, &doc);
+    let mut core = Core::new(Config::new("renderer.test"), Box::new(RichEllipsisMeasure));
+    core.show(PROVIDER.into(), doc.record_key());
+    let mut ids = SeqIds::new();
+    let f_in = |now: i64, events: Vec<InputEvent>| FrameInput {
+        now: Timestamp(now),
+        viewport: (800.0, 600.0),
+        scale: 1.0,
+        events,
+    };
+    let out0 = core.frame(f_in(1, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert_eq!(out0.ime, None);
+
+    // Find origins of rich and ellip from RenderOp::Text
+    let text_origins: Vec<(f32, f32)> = out0
+        .ir
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text { origin, .. } => Some(*origin),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_origins.len(), 2);
+    let rich_origin = text_origins[0];
+    let ellip_origin = text_origins[1];
+
+    // 1. Click-drag across both TextSpans ("hello world!" -> select "lo wo", bytes 3..8)
+    let mods_none = Modifiers::default();
+    let mods_ctrl = Modifiers { ctrl: true, ..mods_none };
+    let out1 = core.frame(
+        f_in(
+            100,
+            vec![
+                InputEvent::PointerDown {
+                    at: (rich_origin.0 + 3.0 * 8.0, rich_origin.1 + 4.0),
+                    button: thing_core::input::PointerButton::Primary,
+                    modifiers: mods_none,
+                },
+                InputEvent::PointerMove {
+                    at: (rich_origin.0 + 8.0 * 8.0, rich_origin.1 + 4.0),
+                    buttons: 1,
+                    modifiers: mods_none,
+                },
+                InputEvent::PointerUp {
+                    at: (rich_origin.0 + 8.0 * 8.0, rich_origin.1 + 4.0),
+                    button: thing_core::input::PointerButton::Primary,
+                    modifiers: mods_none,
+                },
+            ],
+        ),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(out1.ime, None);
+    assert!(!core.host_hints(None).wants_keyboard);
+
+    // Verify RenderOp::FillRect (`thing.selection`) is emitted BEFORE the rich RenderOp::Text
+    let sel_color = Theme::std().colors["thing.selection"];
+    let sel_idx = out1
+        .ir
+        .ops
+        .iter()
+        .position(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == sel_color))
+        .expect("selection highlight rect emitted");
+    let first_text_idx = out1
+        .ir
+        .ops
+        .iter()
+        .position(|op| matches!(op, RenderOp::Text { .. }))
+        .expect("text op emitted");
+    assert!(sel_idx < first_text_idx, "selection FillRect must precede RenderOp::Text");
+
+    // Ctrl+C copies "lo wo" across multi-span TextNode
+    let out2 = core.frame(
+        f_in(150, vec![InputEvent::Key { key: Key::Char('c'), modifiers: mods_ctrl, repeat: false }]),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(out2.clipboard.as_deref(), Some("lo wo"));
+
+    // 2. Ellipsis-truncated TextNode: double-click + Ctrl+A + Ctrl+C without panic
+    let out3 = core.frame(
+        f_in(
+            200,
+            vec![
+                InputEvent::PointerDown {
+                    at: (ellip_origin.0 + 8.0, ellip_origin.1 + 4.0),
+                    button: thing_core::input::PointerButton::Primary,
+                    modifiers: mods_none,
+                },
+                InputEvent::PointerUp {
+                    at: (ellip_origin.0 + 8.0, ellip_origin.1 + 4.0),
+                    button: thing_core::input::PointerButton::Primary,
+                    modifiers: mods_none,
+                },
+                InputEvent::Key { key: Key::Char('a'), modifiers: mods_ctrl, repeat: false },
+                InputEvent::Key { key: Key::Char('c'), modifiers: mods_ctrl, repeat: false },
+            ],
+        ),
+        Ports { state: &mut state, ids: &mut ids },
+    );
+    assert_eq!(out3.clipboard.as_deref(), Some("abcdefghij"));
+    assert!(out3.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == sel_color)));
+    assert_eq!(out3.ime, None);
+    assert!(!core.pending_wants_keyboard(&[], false));
+
+    // 3. clear_focus() clears selection highlight
+    core.clear_focus();
+    let out4 = core.frame(f_in(300, vec![]), Ports { state: &mut state, ids: &mut ids });
+    assert!(!out4.ir.ops.iter().any(|op| matches!(op, RenderOp::FillRect { fill: FillPaint::Solid(c), .. } if *c == sel_color)));
+}

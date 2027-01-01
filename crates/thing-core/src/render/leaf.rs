@@ -4,11 +4,11 @@
 
 use std::borrow::Cow;
 
-use thing_contract::{ButtonNode, Channel, ImageFit, ImageNode, Rgba, SelectNode, SliderNode, TextInputNode, ToggleNode};
+use thing_contract::{ButtonNode, Channel, ImageFit, ImageNode, Rgba, SelectNode, SliderNode, TextInputNode, TextNode, ToggleNode};
 
 use super::{MergedOverride, Painter};
 use super::ir::{CornerRadii, DropShadow, FillPaint, IrIndex, IrSpan, PathOp, RenderOp, TextRunRef};
-use crate::bind::{Bound, Field};
+use crate::bind::{Bound, BoundTree, Field};
 use crate::diagnostic::{Code, Diagnostic};
 use crate::input::drafts::current;
 use crate::input::{caret, edit};
@@ -17,12 +17,105 @@ use crate::layout::{
     merge_axes_slice,
 };
 
+pub(crate) struct PreparedText<'a> {
+    pub(crate) node: &'a str,
+    pub(crate) content: &'a str,
+    pub(crate) style_token: &'a str,
+    pub(crate) wrap: bool,
+    pub(crate) max_lines: Option<u32>,
+    pub(crate) ellipsis: bool,
+    pub(crate) axes: &'a [FontAxis],
+    pub(crate) features: &'a [FontFeature],
+    pub(crate) spans: Vec<TextSpanInput<'a>>,
+    pub(crate) full_text: String,
+}
+
+impl<'a> PreparedText<'a> {
+    pub(crate) fn request(&'a self, geometry: bool) -> TextRequest<'a> {
+        TextRequest {
+            node: self.node,
+            text: self.content,
+            style_token: self.style_token,
+            wrap: self.wrap,
+            max_lines: self.max_lines,
+            ellipsis: self.ellipsis,
+            geometry,
+            axes: self.axes,
+            features: self.features,
+            spans: &self.spans,
+        }
+    }
+}
+
+/// Single shared `TextRequest` + `full_text` builder for `Node::Text`, used identically by
+/// `Painter::paint` and `Input` (`DownHit::TextSelect` / `Press::StaticTextSelect` / copy) so
+/// hit-testing geometry and selection highlight rects cannot drift.
+pub(crate) fn build_text_request<'a>(
+    tree: &'a BoundTree,
+    n: &'a TextNode,
+) -> (PreparedText<'a>, bool) {
+    let id = &n.common.id;
+    let max_lines = n.max_lines.map(|lines| lines.get().max(0) as u32);
+    let ellipsis = n.ellipsis.unwrap_or(false);
+    let overrides = tree.text_overrides(id);
+    let axes = overrides.map_or(&[][..], |o| o.axes.as_slice());
+    let features = overrides.map_or(&[][..], |o| o.features.as_slice());
+    if let Some(spans) = n.spans.as_ref().filter(|s| !s.is_empty()) {
+        let mut span_inputs = Vec::with_capacity(spans.len());
+        let mut full_text = String::new();
+        for (idx, sp) in spans.iter().enumerate() {
+            let val = tree.value(id, Field::SpanText(idx));
+            let text = crate::bind::span_text(val);
+            full_text.push_str(text);
+            span_inputs.push(TextSpanInput {
+                text,
+                style_token: sp.style_token.as_deref().unwrap_or(&n.style_token),
+                bold: sp.bold,
+                italic: sp.italic,
+            });
+        }
+        (
+            PreparedText {
+                node: id,
+                content: "",
+                style_token: &n.style_token,
+                wrap: n.wrap,
+                max_lines,
+                ellipsis,
+                axes,
+                features,
+                spans: span_inputs,
+                full_text,
+            },
+            false,
+        )
+    } else {
+        let (content, full_text, has_error) = match tree.value(id, Field::Content) {
+            Some(Bound::Text(s)) => (s.as_str(), s.clone(), false),
+            Some(Bound::Error(_)) => ("", String::new(), true),
+            _ => ("", String::new(), false),
+        };
+        (
+            PreparedText {
+                node: id,
+                content,
+                style_token: &n.style_token,
+                wrap: n.wrap,
+                max_lines,
+                ellipsis,
+                axes,
+                features,
+                spans: Vec::new(),
+                full_text,
+            },
+            has_error,
+        )
+    }
+}
+
 pub(super) struct ResolvedTextSpan<'a> {
-    pub text: &'a str,
     pub style_token: &'a str,
     pub color: Rgba,
-    pub bold: Option<bool>,
-    pub italic: Option<bool>,
     pub underline: bool,
     pub size: f32,
 }
@@ -213,118 +306,117 @@ impl<'a> Painter<'a, '_> {
         had_invalid: bool,
         override_color: Option<Rgba>,
     ) {
-        self.draw_text_inner(
-            id,
+        let prepared = PreparedText {
+            node: id,
             content,
-            &[],
-            token,
+            style_token: token,
             wrap,
             max_lines,
             ellipsis,
-            at,
-            room,
-            text,
-            node_axes,
-            node_features,
-            node_palette,
-            had_invalid,
-            override_color,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_rich_text(
-        &mut self,
-        id: &String,
-        spans: &[ResolvedTextSpan<'_>],
-        token: &str,
-        wrap: bool,
-        max_lines: Option<u32>,
-        ellipsis: bool,
-        at: Rect,
-        room: f32,
-        text: &mut dyn Measure,
-        node_axes: &[FontAxis],
-        node_features: &[FontFeature],
-        node_palette: Option<u32>,
-        had_invalid: bool,
-        override_color: Option<Rgba>,
-    ) {
-        self.draw_text_inner(
+            axes: node_axes,
+            features: node_features,
+            spans: Vec::new(),
+            full_text: String::new(),
+        };
+        self.draw_prepared_text(
             id,
-            "",
-            spans,
-            token,
-            wrap,
-            max_lines,
-            ellipsis,
+            &prepared,
+            &[],
             at,
             room,
             text,
-            node_axes,
-            node_features,
             node_palette,
             had_invalid,
             override_color,
+            None,
         );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_text_inner(
+    pub(super) fn draw_prepared_text(
         &mut self,
         id: &String,
-        content: &str,
+        prepared: &PreparedText<'_>,
         spans: &[ResolvedTextSpan<'_>],
-        token: &str,
-        wrap: bool,
-        max_lines: Option<u32>,
-        ellipsis: bool,
         at: Rect,
         room: f32,
         text: &mut dyn Measure,
-        node_axes: &[FontAxis],
-        node_features: &[FontFeature],
         node_palette: Option<u32>,
         had_invalid: bool,
         override_color: Option<Rgba>,
+        sel_range: Option<(usize, usize)>,
     ) {
         if had_invalid {
             self.style_invalid(id, "text");
         }
+        let token = prepared.style_token;
         let (base_color, style_size, style_axes, style_palette, shadow_opt, underline) =
             match self.input.theme.text.get(token) {
                 Some(style) => (style.color, style.size, style.axes.clone(), style.palette, style.shadow, style.underline),
                 None => (self.fault(id, token), 16.0, Vec::new(), None, None, false),
             };
         let color = override_color.unwrap_or(base_color);
-        let axes_vec = merge_axes_slice(&style_axes, node_axes);
+        let axes_vec = merge_axes_slice(&style_axes, prepared.axes);
         let palette = node_palette.or(style_palette);
-        let span_inputs: Vec<TextSpanInput<'_>> = spans
-            .iter()
-            .map(|s| TextSpanInput {
-                text: s.text,
-                style_token: s.style_token,
-                bold: s.bold,
-                italic: s.italic,
-            })
-            .collect();
         let any_underline = underline || spans.iter().any(|s| s.underline);
-        let request = TextRequest {
-            node: id,
-            text: content,
-            style_token: token,
-            wrap,
-            max_lines,
-            ellipsis,
-            geometry: any_underline,
-            axes: node_axes,
-            features: node_features,
-            spans: &span_inputs,
-        };
+        let has_sel = sel_range.is_some_and(|(lo, hi)| lo < hi);
+        let request = prepared.request(any_underline || has_sel);
+        let lines: Vec<TextLine> = text
+            .text(&request, at.w)
+            .lines
+            .into_iter()
+            .filter(|line| line.y + line.height <= room)
+            .collect();
+
+        if let Some((lo, hi)) = sel_range
+            && lo < hi
+        {
+            let mut rects_to_emit = Vec::new();
+            for line in &lines {
+                let s0 = line.source.0 as usize;
+                let s1 = line.source.1 as usize;
+                let line_lo = lo.max(s0);
+                let line_hi = hi.min(s1);
+                if line_lo < line_hi {
+                    for r in caret::selection_rects(std::slice::from_ref(line), line_lo, line_hi) {
+                        let raw_x0 = at.x + r.x;
+                        let raw_x1 = raw_x0 + r.w;
+                        let (x0, x1) = if at.w > 0.0 {
+                            (raw_x0.max(at.x), raw_x1.min(at.x + at.w))
+                        } else {
+                            (raw_x0, raw_x1)
+                        };
+                        let w = x1 - x0;
+                        let y = at.y + r.y;
+                        if w > 0.0
+                            && r.h > 0.0
+                            && x0.is_finite()
+                            && w.is_finite()
+                            && y.is_finite()
+                            && r.h.is_finite()
+                        {
+                            rects_to_emit.push(Rect { x: x0, y, w, h: r.h });
+                        }
+                    }
+                }
+            }
+            if !rects_to_emit.is_empty() {
+                let sel_color = self.named(id, "thing.selection");
+                for rect in rects_to_emit {
+                    self.out.ir.push_op(RenderOp::FillRect {
+                        rect,
+                        radii: CornerRadii::ZERO,
+                        fill: FillPaint::Solid(sel_color),
+                        shadow: None,
+                    });
+                }
+            }
+        }
+
         let mut axes_span: Option<IrSpan<FontAxis>> = None;
         let mut span_axes_cache: Vec<Option<IrSpan<FontAxis>>> = vec![None; spans.len()];
         let mut shadow_idx: Option<Option<IrIndex<DropShadow>>> = None;
-        for line in text.text(&request, at.w).lines.into_iter().filter(|line| line.y + line.height <= room) {
+        for line in lines {
             let shadow = *shadow_idx.get_or_insert_with(|| shadow_opt.map(|s| self.out.ir.push_shadow(s)));
             let origin = (at.x, at.y + line.y);
             let underline_line = any_underline.then(|| TextLine {
@@ -353,7 +445,7 @@ impl<'a> Painter<'a, '_> {
                             match *cached {
                                 Some(span_ir) => span_ir,
                                 None => {
-                                    let merged = merge_axes_slice(&st.axes, node_axes);
+                                    let merged = merge_axes_slice(&st.axes, prepared.axes);
                                     let pushed = self.out.ir.push_axes(&merged);
                                     *cached = Some(pushed);
                                     pushed

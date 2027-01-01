@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use thing_contract::{Anchor, BoxNode, Channel, ColorVal, Node, Rgba, ValFiniteF64, ValOpacity};
 
+pub(crate) use leaf::build_text_request;
 pub use ir::{
     Affine2D, CornerRadii, DropShadow, FillPaint, Gradient, GradientKind, GradientStop, IrIndex,
     IrSpan, PathOp, RenderIr, RenderIrError, RenderOp, StrokeCap, StrokeJoin, StrokeStyle,
@@ -88,6 +89,7 @@ pub struct Session<'a> {
     pub tooltip_anchor_x: Option<f32>,
     pub drag_ghost: Option<DragGhostView<'a>>,
     pub host_transforms: Option<&'a HashMap<String, NodeTransformOverride>>,
+    pub text_selection: Option<(&'a str, usize, usize)>,
 }
 
 impl Session<'static> {
@@ -104,6 +106,7 @@ impl Session<'static> {
         tooltip_anchor_x: None,
         drag_ghost: None,
         host_transforms: None,
+        text_selection: None,
     };
 }
 
@@ -122,6 +125,7 @@ impl<'a> Session<'a> {
             tooltip_anchor_x: None,
             drag_ghost: None,
             host_transforms: None,
+            text_selection: None,
         }
     }
 
@@ -175,6 +179,14 @@ impl<'a> Session<'a> {
         host_transforms: Option<&'a HashMap<String, NodeTransformOverride>>,
     ) -> Self {
         self.host_transforms = host_transforms;
+        self
+    }
+
+    pub fn with_text_selection(
+        mut self,
+        text_selection: Option<(&'a str, usize, usize)>,
+    ) -> Self {
+        self.text_selection = text_selection;
         self
     }
 }
@@ -1650,8 +1662,22 @@ impl<'a, 'p> Painter<'a, 'p> {
             Node::Use(u) => self.placeholder(&u.common.id, rect),
             Node::Text(n) => {
                 let tree = self.tree;
-                let max_lines = n.max_lines.map(|lines| lines.get().max(0) as u32);
                 let overrides = tree.text_overrides(&n.common.id);
+                let (prepared, has_error) = leaf::build_text_request(tree, n);
+                let sel_range = if self.emit_placed {
+                    self.input
+                        .session
+                        .text_selection
+                        .filter(|(id, _, _)| *id == n.common.id.as_str())
+                        .and_then(|(_, anchor, caret)| {
+                            let a = crate::input::edit::clamp_boundary_usize(&prepared.full_text, anchor);
+                            let b = crate::input::edit::clamp_boundary_usize(&prepared.full_text, caret);
+                            let (lo, hi) = (a.min(b), a.max(b));
+                            (lo < hi).then_some((lo, hi))
+                        })
+                } else {
+                    None
+                };
                 if let Some(spans) = n.spans.as_ref().filter(|s| !s.is_empty()) {
                     let base_style = self.input.theme.text.get(&n.style_token);
                     let base_color = base_style.map_or_else(fallback, |s| s.color);
@@ -1661,7 +1687,6 @@ impl<'a, 'p> Painter<'a, 'p> {
                     let mut resolved_spans = Vec::with_capacity(spans.len());
                     for (idx, sp) in spans.iter().enumerate() {
                         let val = tree.value(&n.common.id, Field::SpanText(idx));
-                        let text_str = crate::bind::span_text(val);
                         let sp_style = sp.style_token.as_deref().and_then(|t| self.input.theme.text.get(t));
                         let sp_default_color = if let Some(tok) = sp.style_token.as_deref() {
                             sp_style.map_or_else(|| self.fault(&n.common.id, tok), |s| s.color)
@@ -1683,63 +1708,46 @@ impl<'a, 'p> Painter<'a, 'p> {
                         let sp_underline = sp.underline.unwrap_or_else(|| sp_style.map_or(base_underline, |s| s.underline));
                         let sp_size = sp_style.map_or(base_size, |s| s.size);
                         resolved_spans.push(leaf::ResolvedTextSpan {
-                            text: text_str,
                             style_token: sp.style_token.as_deref().unwrap_or(&n.style_token),
                             color: sp_color,
-                            bold: sp.bold,
-                            italic: sp.italic,
                             underline: sp_underline,
                             size: sp_size,
                         });
                     }
-                    self.draw_rich_text(
+                    self.draw_prepared_text(
                         &n.common.id,
+                        &prepared,
                         &resolved_spans,
-                        &n.style_token,
-                        n.wrap,
-                        max_lines,
-                        n.ellipsis.unwrap_or(false),
                         rect,
                         f32::INFINITY,
                         text,
-                        overrides.map_or(&[], |o| o.axes.as_slice()),
-                        overrides.map_or(&[], |o| o.features.as_slice()),
                         overrides.and_then(|o| o.palette),
                         overrides.is_some_and(|o| o.had_invalid),
                         node_text_color,
+                        sel_range,
                     );
-                } else {
-                    match tree.value(&n.common.id, Field::Content) {
-                        Some(Bound::Text(content)) => {
-                            self.draw_text(
-                                &n.common.id,
-                                content,
-                                &n.style_token,
-                                n.wrap,
-                                max_lines,
-                                n.ellipsis.unwrap_or(false),
-                                rect,
-                                f32::INFINITY,
-                                text,
-                                overrides.map_or(&[], |o| o.axes.as_slice()),
-                                overrides.map_or(&[], |o| o.features.as_slice()),
-                                overrides.and_then(|o| o.palette),
-                                overrides.is_some_and(|o| o.had_invalid),
-                                node_text_color,
-                            );
-                        }
-                        Some(Bound::Error(_)) => {
-                            let color = self.named(&n.common.id, "thing.error");
-                            self.out.ir.push_op(RenderOp::StrokeRect {
-                                rect,
-                                radii: CornerRadii::ZERO,
-                                width: 1.0,
-                                fill: FillPaint::Solid(color),
-                                shadow: None,
-                            });
-                        }
-                        _ => {}
-                    }
+                } else if has_error {
+                    let color = self.named(&n.common.id, "thing.error");
+                    self.out.ir.push_op(RenderOp::StrokeRect {
+                        rect,
+                        radii: CornerRadii::ZERO,
+                        width: 1.0,
+                        fill: FillPaint::Solid(color),
+                        shadow: None,
+                    });
+                } else if matches!(tree.value(&n.common.id, Field::Content), Some(Bound::Text(_))) {
+                    self.draw_prepared_text(
+                        &n.common.id,
+                        &prepared,
+                        &[],
+                        rect,
+                        f32::INFINITY,
+                        text,
+                        overrides.and_then(|o| o.palette),
+                        overrides.is_some_and(|o| o.had_invalid),
+                        node_text_color,
+                        sel_range,
+                    );
                 }
             }
             // A control layout states no box for has nothing to draw as.

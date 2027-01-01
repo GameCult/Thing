@@ -801,10 +801,10 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
         core.host_hints(Some((plain_text_origin.0 + 4.0, plain_text_origin.1 + 4.0))),
         HostHints { wants_pointer: false, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: false, dragging: false, drag_over_surface: false }
     );
-    // Selectable text wants pointer.
+    // Selectable text wants pointer and shows Text cursor.
     assert_eq!(
         core.host_hints(Some((sel_text_origin.0 + 4.0, sel_text_origin.1 + 4.0))),
-        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Default, over_surface: true, dragging: false, drag_over_surface: false }
+        HostHints { wants_pointer: true, wants_wheel: false, wants_pointer_handler: false, wants_keyboard: false, cursor_shape: CursorShape::Text, over_surface: true, dragging: false, drag_over_surface: false }
     );
     // Scrollable transparent box wants pointer and wheel.
     assert_eq!(

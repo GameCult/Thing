@@ -294,6 +294,7 @@ impl Core {
                 self.host_transforms.insert((*id).to_string(), *ov);
             }
         }
+        self.reconcile_dirty = true;
         Ok(())
     }
 
@@ -319,6 +320,7 @@ impl Core {
                 self.host_transforms_surface = None;
             }
         }
+        self.reconcile_dirty = true;
     }
 
     /// Programmatically set the clamped scroll offset (in logical px) for `node_id` on `surface_key`.
@@ -604,7 +606,7 @@ impl Core {
                             focus_visible = false;
                             escape_press = true;
                         }
-                        Some(hit::DownHit::Pointer { .. }) => {
+                        Some(hit::DownHit::TextSelect { .. }) | Some(hit::DownHit::Pointer { .. }) => {
                             focused_node = None;
                             focus_visible = false;
                             in_compose = false;
@@ -1158,6 +1160,7 @@ impl Core {
                     .with_tooltip_anchor_x(tooltip_anchor_x)
                     .with_drag_ghost(self.input.drag_ghost_view())
                     .with_host_transforms(active_host_transforms)
+                    .with_text_selection(self.input.text_selection_view())
             };
         }
         let session = build_session!();
