@@ -426,7 +426,15 @@ fn sites(node: &Node) -> Vec<(Field, Site<'_>)> {
         found.push((Field::NodeSelected, Site::Bool(sel)));
     }
     match node {
-        Node::Text(n) => found.push((Field::Content, Site::Text(&n.content))),
+        Node::Text(n) => {
+            if let Some(spans) = n.spans.as_ref().filter(|s| !s.is_empty()) {
+                for (idx, sp) in spans.iter().enumerate() {
+                    found.push((Field::SpanText(idx), Site::Text(&sp.text)));
+                }
+            } else {
+                found.push((Field::Content, Site::Text(&n.content)));
+            }
+        }
         Node::Image(n) => {
             found.push((Field::Alt, Site::Text(&n.alt)));
             found.push((Field::Asset, Site::Asset(n)));
@@ -507,6 +515,15 @@ fn push_shadow_bind<'n>(s: &'n DropShadow, out: &mut Vec<(Want, &'n Bind, bool)>
 fn reactive_binds(node: &Node) -> Vec<(Want, &Bind, bool)> {
     let mut raw = Vec::new();
     match node {
+        Node::Text(t) => {
+            if let Some(spans) = &t.spans {
+                for sp in spans {
+                    if let Some(color) = &sp.color {
+                        push_color_bind(color, &mut raw);
+                    }
+                }
+            }
+        }
         Node::Box(b) => {
             push_dim_bind(&b.style.gap.width, true, &mut raw);
             push_dim_bind(&b.style.gap.height, true, &mut raw);
@@ -723,7 +740,7 @@ impl<'a> Walker<'a> {
                 if self.selects(&unit) {
                     let value = self.eval(site, None);
                     self.part.values.push(((id.clone(), field), value, SiteFlags { needs_layout: !in_tooltip && field.needs_layout(), in_tooltip }));
-                    if field == Field::Content
+                    if field == Field::Visible
                         && let Node::Text(text_node) = node
                     {
                         self.part.text_overrides.push((id.clone(), convert_text_overrides(text_node)));

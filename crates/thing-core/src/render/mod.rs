@@ -1525,38 +1525,96 @@ impl<'a, 'p> Painter<'a, 'p> {
             Node::Use(u) => self.placeholder(&u.common.id, rect),
             Node::Text(n) => {
                 let tree = self.tree;
-                match tree.value(&n.common.id, Field::Content) {
-                    Some(Bound::Text(content)) => {
-                        let max_lines = n.max_lines.map(|lines| lines.get().max(0) as u32);
-                        let overrides = tree.text_overrides(&n.common.id);
-                        self.draw_text(
-                            &n.common.id,
-                            content,
-                            &n.style_token,
-                            n.wrap,
-                            max_lines,
-                            n.ellipsis.unwrap_or(false),
-                            rect,
-                            f32::INFINITY,
-                            text,
-                            overrides.map_or(&[], |o| o.axes.as_slice()),
-                            overrides.map_or(&[], |o| o.features.as_slice()),
-                            overrides.and_then(|o| o.palette),
-                            overrides.is_some_and(|o| o.had_invalid),
-                            node_text_color,
-                        );
-                    }
-                    Some(Bound::Error(_)) => {
-                        let color = self.named(&n.common.id, "thing.error");
-                        self.out.ir.push_op(RenderOp::StrokeRect {
-                            rect,
-                            radii: CornerRadii::ZERO,
-                            width: 1.0,
-                            fill: FillPaint::Solid(color),
-                            shadow: None,
+                let max_lines = n.max_lines.map(|lines| lines.get().max(0) as u32);
+                let overrides = tree.text_overrides(&n.common.id);
+                if let Some(spans) = n.spans.as_ref().filter(|s| !s.is_empty()) {
+                    let base_style = self.input.theme.text.get(&n.style_token);
+                    let base_color = base_style.map_or_else(fallback, |s| s.color);
+                    let base_size = base_style.map_or(16.0, |s| s.size);
+                    let base_underline = base_style.is_some_and(|s| s.underline);
+                    let default_color = node_text_color.unwrap_or(base_color);
+                    let mut resolved_spans = Vec::with_capacity(spans.len());
+                    for (idx, sp) in spans.iter().enumerate() {
+                        let val = tree.value(&n.common.id, Field::SpanText(idx));
+                        let text_str = crate::bind::span_text(val);
+                        let sp_style = sp.style_token.as_deref().and_then(|t| self.input.theme.text.get(t));
+                        let sp_default_color = if let Some(tok) = sp.style_token.as_deref() {
+                            sp_style.map_or_else(|| self.fault(&n.common.id, tok), |s| s.color)
+                        } else {
+                            default_color
+                        };
+                        let sp_color = if matches!(val, Some(Bound::Error(_))) {
+                            self.named(&n.common.id, "thing.error")
+                        } else if let Some(c) = &sp.color {
+                            match tree.resolve_color(&n.common.id, c) {
+                                Ok(ResolvedColor::Rgba(rgba)) => rgba,
+                                Ok(ResolvedColor::Absent) => sp_default_color,
+                                Ok(ResolvedColor::Error) => self.named(&n.common.id, "thing.error"),
+                                Err(tok) => self.fault(&n.common.id, tok),
+                            }
+                        } else {
+                            sp_default_color
+                        };
+                        let sp_underline = sp.underline.unwrap_or_else(|| sp_style.map_or(base_underline, |s| s.underline));
+                        let sp_size = sp_style.map_or(base_size, |s| s.size);
+                        resolved_spans.push(leaf::ResolvedTextSpan {
+                            text: text_str,
+                            style_token: sp.style_token.as_deref().unwrap_or(&n.style_token),
+                            color: sp_color,
+                            bold: sp.bold,
+                            italic: sp.italic,
+                            underline: sp_underline,
+                            size: sp_size,
                         });
                     }
-                    _ => {}
+                    self.draw_rich_text(
+                        &n.common.id,
+                        &resolved_spans,
+                        &n.style_token,
+                        n.wrap,
+                        max_lines,
+                        n.ellipsis.unwrap_or(false),
+                        rect,
+                        f32::INFINITY,
+                        text,
+                        overrides.map_or(&[], |o| o.axes.as_slice()),
+                        overrides.map_or(&[], |o| o.features.as_slice()),
+                        overrides.and_then(|o| o.palette),
+                        overrides.is_some_and(|o| o.had_invalid),
+                        node_text_color,
+                    );
+                } else {
+                    match tree.value(&n.common.id, Field::Content) {
+                        Some(Bound::Text(content)) => {
+                            self.draw_text(
+                                &n.common.id,
+                                content,
+                                &n.style_token,
+                                n.wrap,
+                                max_lines,
+                                n.ellipsis.unwrap_or(false),
+                                rect,
+                                f32::INFINITY,
+                                text,
+                                overrides.map_or(&[], |o| o.axes.as_slice()),
+                                overrides.map_or(&[], |o| o.features.as_slice()),
+                                overrides.and_then(|o| o.palette),
+                                overrides.is_some_and(|o| o.had_invalid),
+                                node_text_color,
+                            );
+                        }
+                        Some(Bound::Error(_)) => {
+                            let color = self.named(&n.common.id, "thing.error");
+                            self.out.ir.push_op(RenderOp::StrokeRect {
+                                rect,
+                                radii: CornerRadii::ZERO,
+                                width: 1.0,
+                                fill: FillPaint::Solid(color),
+                                shadow: None,
+                            });
+                        }
+                        _ => {}
+                    }
                 }
             }
             // A control layout states no box for has nothing to draw as.
@@ -1788,6 +1846,7 @@ impl<'a, 'p> Painter<'a, 'p> {
                     ellipsis: false,
                     axes: &[],
                     features: &[],
+                    spans: std::borrow::Cow::Borrowed(&[][..]),
                 };
                 let constraint = crate::layout::Constraint {
                     known: [None, None],
@@ -2133,6 +2192,7 @@ mod tests {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             }),
             commands: vec![],
             shortcuts: vec![],

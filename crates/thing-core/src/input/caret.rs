@@ -291,6 +291,7 @@ mod tests {
                         byte_range: source,
                         x_min: 0.0,
                         x_max: cw * line_text.chars().count() as f32,
+                        span_index: None,
                     }]
                 } else {
                     Vec::new()
@@ -298,7 +299,7 @@ mod tests {
                 out.push(TextLine {
                     y: out.len() as f32 * height,
                     height,
-                    runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs }],
+                    runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs, synth: 0, span_index: None }],
                     source,
                     stops,
                     spans,
@@ -458,7 +459,7 @@ mod tests {
         TextLine {
             y,
             height,
-            runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs: Vec::new() }],
+            runs: vec![Run::Glyphs { font: FontId(0), size: 16.0, axes: None, glyphs: Vec::new(), synth: 0, span_index: None }],
             source,
             stops,
             spans,
@@ -479,7 +480,7 @@ mod tests {
                 Stop { byte: 6, x: 10.0 },
                 Stop { byte: 8, x: 0.0 },
             ],
-            vec![TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 8), x_min: 0.0, x_max: 40.0 }],
+            vec![TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 8), x_min: 0.0, x_max: 40.0, span_index: None }],
         )];
         assert_eq!(selection_rects(&pure_rtl, 0, 8), vec![Rect { x: 0.0, y: 0.0, w: 40.0, h: 16.0 }]);
         assert_eq!(selection_rects(&pure_rtl, 2, 6), vec![Rect { x: 10.0, y: 0.0, w: 20.0, h: 16.0 }]);
@@ -503,9 +504,9 @@ mod tests {
                 Stop { byte: 18, x: 140.0 },
             ],
             vec![
-                TextRunSpan { dir: TextDir::Ltr, byte_range: (0, 6), x_min: 0.0, x_max: 60.0 },
-                TextRunSpan { dir: TextDir::Rtl, byte_range: (6, 14), x_min: 60.0, x_max: 100.0 },
-                TextRunSpan { dir: TextDir::Ltr, byte_range: (14, 18), x_min: 100.0, x_max: 140.0 },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (0, 6), x_min: 0.0, x_max: 60.0, span_index: None },
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (6, 14), x_min: 60.0, x_max: 100.0, span_index: None },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (14, 18), x_min: 100.0, x_max: 140.0, span_index: None },
             ],
         )];
         // Selecting the RTL middle span (6..14) must not collapse on seam stop(6) == stop(14).
@@ -528,8 +529,8 @@ mod tests {
             (10, 30),
             Vec::new(),
             vec![
-                TextRunSpan { dir: TextDir::Rtl, byte_range: (20, 30), x_min: 50.0, x_max: 100.0 },
-                TextRunSpan { dir: TextDir::Ltr, byte_range: (10, 20), x_min: 100.0, x_max: 140.0 },
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (20, 30), x_min: 50.0, x_max: 100.0, span_index: None },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (10, 20), x_min: 100.0, x_max: 140.0, span_index: None },
             ],
         )];
         assert_eq!(
@@ -548,9 +549,9 @@ mod tests {
                 Stop { byte: 8, x: f32::INFINITY },
             ],
             vec![
-                TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 6), x_min: -12.0, x_max: 30.0 },
-                TextRunSpan { dir: TextDir::Ltr, byte_range: (6, 8), x_min: f32::NAN, x_max: 40.0 },
-                TextRunSpan { dir: TextDir::Ltr, byte_range: (8, 12), x_min: 50.0, x_max: 40.0 },
+                TextRunSpan { dir: TextDir::Rtl, byte_range: (0, 6), x_min: -12.0, x_max: 30.0, span_index: None },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (6, 8), x_min: f32::NAN, x_max: 40.0, span_index: None },
+                TextRunSpan { dir: TextDir::Ltr, byte_range: (8, 12), x_min: 50.0, x_max: 40.0, span_index: None },
             ],
         )];
         // Negative x_min is preserved (not clamped to 0.0); non-finite stop at 0 falls back to span_edge_x(false) = 30.0.

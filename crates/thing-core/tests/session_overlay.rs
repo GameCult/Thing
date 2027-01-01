@@ -63,6 +63,7 @@ fn test_overlay(owner: &str, scroll_id: &str, row_id: &str, text_id: &str) -> (O
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     });
     let row_box = Node::Box(BoxNode {
         common: common(row_id),

@@ -187,6 +187,7 @@ fn reactive_vals_rebind_and_rerender_live_with_zero_surface_version_bump() {
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })],
         on_pointer: None,
         on_wheel: None,

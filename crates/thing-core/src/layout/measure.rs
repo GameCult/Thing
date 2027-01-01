@@ -2,6 +2,8 @@
 //! `Measure` the frame owner composes; layout never estimates them. Taffy's own types stop at
 //! this file: `Leaf` and `Constraint` are plain data.
 
+use std::borrow::Cow;
+
 use taffy::{AvailableSpace, Size};
 
 use crate::bind::Bound;
@@ -22,8 +24,20 @@ pub struct Constraint {
     pub available: [Avail; 2],
 }
 
+pub const SYNTH_BOLD: u8 = 1;
+pub const SYNTH_ITALIC: u8 = 2;
+
+/// One inline styled span inside a `TextNode` passed across the `Measure` boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSpanInput<'a> {
+    pub text: &'a str,
+    pub style_token: &'a str,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+}
+
 /// A leaf node with the values it shows, borrowed from the bound tree.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Leaf<'a> {
     Text {
         node: &'a String,
@@ -34,6 +48,7 @@ pub enum Leaf<'a> {
         ellipsis: bool,
         axes: &'a [FontAxis],
         features: &'a [FontFeature],
+        spans: Cow<'a, [TextSpanInput<'a>]>,
     },
     TextInput { node: &'a String, multiline: bool, placeholder: &'a Bound, value: &'a Bound },
     Toggle { node: &'a String },
@@ -52,6 +67,7 @@ pub struct FontTag(pub [u8; 4]);
 impl FontTag {
     pub const WGHT: Self = Self(*b"wght");
     pub const WDTH: Self = Self(*b"wdth");
+    pub const ITAL: Self = Self(*b"ital");
     pub const SLNT: Self = Self(*b"slnt");
     pub const CALT: Self = Self(*b"calt");
     pub const LIGA: Self = Self(*b"liga");
@@ -93,6 +109,8 @@ pub enum Run {
         size: f32,
         axes: Option<Vec<FontAxis>>,
         glyphs: Vec<Glyph>,
+        synth: u8,
+        span_index: Option<u32>,
     },
 }
 
@@ -121,6 +139,7 @@ pub struct TextRequest<'a> {
     pub geometry: bool,
     pub axes: &'a [FontAxis],
     pub features: &'a [FontFeature],
+    pub spans: &'a [TextSpanInput<'a>],
 }
 
 /// Visual reading direction of a shaped text run.
@@ -139,6 +158,7 @@ pub struct TextRunSpan {
     pub byte_range: (u32, u32),
     pub x_min: f32,
     pub x_max: f32,
+    pub span_index: Option<u32>,
 }
 
 /// One cluster boundary inside a laid `TextLine`: `byte` is its UTF-8 offset in `request.text`,

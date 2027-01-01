@@ -65,6 +65,7 @@ fn text(id: &str, content: ValString, style_token: &str) -> Node {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     })
 }
 

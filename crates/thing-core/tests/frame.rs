@@ -636,6 +636,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             }),
             Node::Text(TextNode {
                 common: common("plain-text"),
@@ -648,6 +649,7 @@ fn host_hints_cover_idle_hover_controls_focus_press_session_and_modal() {
                 features: vec![],
                 palette: None,
                 ellipsis: None,
+                spans: None,
             }),
             sized_box(
                 "scroller-fit",

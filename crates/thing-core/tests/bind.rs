@@ -154,6 +154,7 @@ fn bound_text(id: &str, bind: Bind) -> Node {
         features: vec![],
         palette: None,
         ellipsis: None,
+        spans: None,
     })
 }
 
@@ -483,6 +484,7 @@ fn nested_repeats_derive_ids_from_ids() {
             features: vec![],
             palette: None,
             ellipsis: None,
+            spans: None,
         })),
     });
     let outer = Node::Repeat(RepeatNode {
@@ -1127,6 +1129,7 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
             ],
             palette: Some(count(3)),
             ellipsis: None,
+            spans: None,
         })
     };
     assert!(FiniteF64::try_new(f64::NAN).is_err());
@@ -1142,6 +1145,7 @@ fn text_overrides_validate_bounds_and_retire_via_owned_and_binder_bind() {
         features: vec![FontFeature { tag: FontTag::try_new("smcp").unwrap(), value: count(1), start: count(0), end: Some(count(1)) }],
         palette: Some(count(1)),
         ellipsis: None,
+        spans: None,
     });
 
     let doc1 = page(
