@@ -494,7 +494,7 @@ public sealed class AuthoringTests
         Assert.That(newState.SchemaName, Is.EqualTo("ygg.tags.v1"));
         Assert.That(newState.RecordKey, Is.EqualTo("tags:main"));
 
-        // Mismatched providerId on 0x10 is ignored; valid 0x10 is dispatched
+        // Mismatched providerId on 0x10 and non-0x10 frame each close cleanly with ProtocolError (1002); goodClient stays healthy.
         var invReg = CultDocumentRegistry.ForTypes(new[] { typeof(CommandInvocation), typeof(CommandResult) });
         var evilInv = new CommandInvocation(
             "inv-evil", surface.RecordKey, surface.Version, "ping",
@@ -505,11 +505,36 @@ public sealed class AuthoringTests
             new RecordPayload(ThingKeys.EmptyPayloadSchema, new byte[] { 0x90 }),
             ImmutableArray<CapturedInput>.Empty, "c", "2026-12-31T19:30:00Z", null, "btn", ImmutableArray<string>.Empty);
 
-        await goodClient.SendAsync(
+        using var wrongPidClient = new ClientWebSocket();
+        await wrongPidClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 7; i++)
+        {
+            await ReceiveBinaryAsync(wrongPidClient, cts.Token);
+        }
+
+        await wrongPidClient.SendAsync(
             new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
                 "evil.other",
                 CultDocumentMessagePackSerialization.SerializeUntyped(evilInv, typeof(CommandInvocation), invReg)))),
             WebSocketMessageType.Binary, true, cts.Token);
+        var wrongPidClose = await wrongPidClient.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+        Assert.That(wrongPidClose.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+        Assert.That(wrongPidClose.CloseStatus, Is.EqualTo(WebSocketCloseStatus.ProtocolError));
+
+        using var wrongTagClient = new ClientWebSocket();
+        await wrongTagClient.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        for (var i = 0; i < 7; i++)
+        {
+            await ReceiveBinaryAsync(wrongTagClient, cts.Token);
+        }
+
+        await wrongTagClient.SendAsync(
+            new ArraySegment<byte>(ThingWsFrame.Encode(new MountSurfaceWsFrame("ygg.dash", surface.RecordKey))),
+            WebSocketMessageType.Binary, true, cts.Token);
+        var wrongTagClose = await wrongTagClient.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+        Assert.That(wrongTagClose.MessageType, Is.EqualTo(WebSocketMessageType.Close));
+        Assert.That(wrongTagClose.CloseStatus, Is.EqualTo(WebSocketCloseStatus.ProtocolError));
+
         await goodClient.SendAsync(
             new ArraySegment<byte>(ThingWsFrame.Encode(new CommandInvocationWsFrame(
                 "ygg.dash",
@@ -582,6 +607,91 @@ public sealed class AuthoringTests
         await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
         cts.Cancel();
         await serverTask;
+    }
+
+    [Test]
+    public async Task ThingProviderEnforcesCswshOriginAndMaxClientsWithSlotRecovery()
+    {
+        var surface = Ui.Surface("ygg.sec", "card", 1, "Sec", ui => ui.Col(c => c.Text("ok")));
+        var provider = new ThingProvider("ygg.sec", "Sec")
+            .AddSurface(surface);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => provider.MaxClients = 0);
+
+        var port = AllocateLoopbackPort();
+        var prefix = $"http://127.0.0.1:{port}/ws/";
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var serverTask = provider.ServeAsync(
+            prefix,
+            cts.Token,
+            allowedOrigins: new[] { "https://trusted.example" },
+            maxClients: 2);
+
+        // CSWSH Origin checks (403 on disallowed/spoofed/duplicate, 101 on loopback/allowed/absent)
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://evil.example"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost.evil.com"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://127.0.0.1.evil.com"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://user@localhost:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "null"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "ws://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000", "http://localhost:3000"), Does.StartWith("HTTP/1.1 403"));
+
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "http://localhost:3000"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/", "https://trusted.example"), Does.StartWith("HTTP/1.1 101"));
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/"), Does.StartWith("HTTP/1.1 101"));
+
+        // MaxClients (2): 3rd concurrent client gets 503 Service Unavailable; closing one recovers slot (101)
+        await Task.Delay(50, cts.Token);
+        using var c1 = new ClientWebSocket();
+        await c1.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+        using var c2 = new ClientWebSocket();
+        await c2.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
+
+        Assert.That(await RawWsUpgradeStatusAsync(port, "/ws/"), Does.StartWith("HTTP/1.1 503"));
+
+        await c1.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        var recovered = false;
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            var status = await RawWsUpgradeStatusAsync(port, "/ws/");
+            if (status.StartsWith("HTTP/1.1 101", StringComparison.Ordinal))
+            {
+                recovered = true;
+                break;
+            }
+
+            await Task.Delay(25, cts.Token);
+        }
+
+        Assert.That(recovered, Is.True, "closing one client must free a MaxClients slot");
+
+        await c2.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        cts.Cancel();
+        await serverTask;
+    }
+
+    private static async Task<string> RawWsUpgradeStatusAsync(int port, string path, params string[] origins)
+    {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        using var stream = tcp.GetStream();
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n");
+        foreach (var origin in origins)
+        {
+            sb.Append($"Origin: {origin}\r\n");
+        }
+
+        sb.Append("\r\n");
+        var reqBytes = System.Text.Encoding.ASCII.GetBytes(sb.ToString());
+        await stream.WriteAsync(reqBytes, 0, reqBytes.Length);
+        await stream.FlushAsync();
+
+        var buf = new byte[1024];
+        var read = await stream.ReadAsync(buf, 0, buf.Length);
+        var text = System.Text.Encoding.ASCII.GetString(buf, 0, read);
+        var lineEnd = text.IndexOf("\r\n", StringComparison.Ordinal);
+        return lineEnd >= 0 ? text.Substring(0, lineEnd) : text;
     }
 
     private static int AllocateLoopbackPort()
