@@ -11,7 +11,7 @@ use thing_starfire_dash::collect::demo::DemoGenerator;
 use thing_starfire_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_starfire_dash::net_guard::validate_bind_addr;
 use thing_starfire_dash::provider::StarfireWidgetProvider;
-use thing_starfire_dash::server::{ClientHub, ServerConfig, serve_with_config};
+use thing_starfire_dash::server::{ClientHub, ServerConfig, is_valid_allowed_origin, serve_with_config};
 
 struct CliArgs {
     bind: SocketAddr,
@@ -43,8 +43,10 @@ fn parse_args() -> Result<Option<CliArgs>> {
             "--allow-non-private" => allow_non_private = true,
             "--allowed-origin" => {
                 let val = args.next().context("--allowed-origin requires <ORIGIN>")?;
-                if val.trim().is_empty() {
-                    bail!("--allowed-origin must be non-empty");
+                if !is_valid_allowed_origin(&val) {
+                    bail!(
+                        "invalid --allowed-origin {val:?}: expected bare http:// or https:// origin"
+                    );
                 }
                 allowed_origins.push(val);
             }

@@ -93,9 +93,27 @@ pub fn encode_state<T: DatabaseEntry>(key: impl Into<String>, value: &T) -> Resu
     encode_entry(key, value)
 }
 
+/// Normalize collection-valued CultCache catalog members so `Vec<T>` / `Option<Vec<T>>` /
+/// `ImmutableArray<T>` fields consistently report `is_many: true` on the wire while `System.Byte[]`
+/// and scalars keep `is_many: false`.
+pub fn normalize_catalog_members(members: Vec<SchemaCatalogMember>) -> Vec<SchemaCatalogMember> {
+    members
+        .into_iter()
+        .map(|mut m| {
+            if !m.is_many
+                && (m.type_name.starts_with("System.Collections.Generic.List<")
+                    || m.type_name.starts_with("System.Collections.Immutable.ImmutableArray<"))
+            {
+                m.is_many = true;
+            }
+            m
+        })
+        .collect()
+}
+
 /// Return the CultCache catalog member rows declared for `T`.
 pub fn schema_members<T: DatabaseEntry>() -> Vec<SchemaCatalogMember> {
-    T::schema_members()
+    normalize_catalog_members(T::schema_members())
 }
 
 /// Encode a [`SurfaceDocument`] under its canonical `record_key()`.
@@ -602,4 +620,36 @@ pub fn validate_widget_manifest(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DatabaseEntry)]
+    #[cultcache(type = "demo.wire_is_many.v1", schema = "demo.wire_is_many.v1")]
+    struct WireIsManyState {
+        #[cultcache(key = 0)]
+        label: String,
+        #[cultcache(key = 1)]
+        tags: Vec<String>,
+        #[cultcache(key = 2)]
+        opt_nums: Option<Vec<i32>>,
+        #[cultcache(key = 3, bytes)]
+        blob: Vec<u8>,
+    }
+
+    #[test]
+    fn wire_schema_members_normalizes_is_many_for_vec_and_option_vec() {
+        let members = schema_members::<WireIsManyState>();
+        assert_eq!(members.len(), 4);
+        assert_eq!(members[0].member_name, "Label");
+        assert!(!members[0].is_many);
+        assert_eq!(members[1].member_name, "Tags");
+        assert!(members[1].is_many);
+        assert_eq!(members[2].member_name, "OptNums");
+        assert!(members[2].is_many);
+        assert_eq!(members[3].member_name, "Blob");
+        assert!(!members[3].is_many);
+    }
 }

@@ -437,7 +437,7 @@ fn read_http_request(stream: &mut TcpStream) -> std::result::Result<ParsedHttpRe
         if remaining.is_zero() {
             return Err(HttpReadError::TimedOut);
         }
-        let _ = stream.set_read_timeout(Some(remaining));
+        let _ = stream.set_read_timeout(Some(remaining.max(Duration::from_millis(1))));
         let n = match stream.read(&mut byte) {
             Ok(0) => return Err(HttpReadError::Malformed),
             Ok(n) => n,
@@ -863,6 +863,10 @@ fn parse_origin_authority(raw: &str) -> Option<(&'static str, ParsedHost<'_>, u1
     Some((scheme, host, port))
 }
 
+pub fn is_valid_allowed_origin(raw: &str) -> bool {
+    parse_origin_authority(raw).is_some()
+}
+
 fn has_explicit_port(authority: &str) -> bool {
     if let Some(after_bracket) = authority.strip_prefix('[') {
         after_bracket
@@ -1247,6 +1251,13 @@ mod tests {
         assert!(downgrade.starts_with("HTTP/1.1 403 "), "expected 403 on http downgrade, got {downgrade:?}");
         let wrong_origin = send_upgrade(srv.addr, "dash.example.com", Some("https://evil.example.com"));
         assert!(wrong_origin.starts_with("HTTP/1.1 403 "), "expected 403 on wrong origin, got {wrong_origin:?}");
+
+        assert!(is_valid_allowed_origin("https://dash.example.com"));
+        assert!(is_valid_allowed_origin("http://localhost:5173"));
+        assert!(!is_valid_allowed_origin(""));
+        assert!(!is_valid_allowed_origin("null"));
+        assert!(!is_valid_allowed_origin("https://dash.example.com/path"));
+        assert!(!is_valid_allowed_origin("wss://dash.example.com"));
     }
 
     #[test]

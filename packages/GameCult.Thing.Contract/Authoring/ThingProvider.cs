@@ -1758,71 +1758,95 @@ namespace GameCult.Thing.Contract.Authoring
                     }
 
                     var fragmentCount = 0;
-                    CancellationTokenSource? frameTimeoutCts = null;
+                    var frameTimeoutMs = 0;
+                    System.Diagnostics.Stopwatch? frameTimer = null;
                     WebSocketReceiveResult result;
-                    try
+                    do
                     {
-                        do
+                        if (frameTimer is null)
                         {
-                            var receiveCt = frameTimeoutCts?.Token ?? ct;
-                            try
-                            {
-                                result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), receiveCt).ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameTimeoutCts is { IsCancellationRequested: true })
-                            {
-                                if (!await CloseWithStatusAsync(ws, WebSocketCloseStatus.PolicyViolation, "Frame timeout").ConfigureAwait(false))
-                                {
-                                    DetachAndAbort();
-                                }
-                                return;
-                            }
-
-                            if (result.MessageType == WebSocketMessageType.Close)
-                            {
-                                if (ws.State == WebSocketState.CloseReceived)
-                                {
-                                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, ct)
-                                        .ConfigureAwait(false);
-                                }
-
-                                return;
-                            }
-
-                            if (fragmentCount >= MaxMessageFragments)
-                            {
-                                if (!await CloseWithStatusAsync(ws, WebSocketCloseStatus.MessageTooBig, "Too many fragments").ConfigureAwait(false))
-                                {
-                                    DetachAndAbort();
-                                }
-                                return;
-                            }
-
-                            fragmentCount++;
-
-                            if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
-                            {
-                                await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
-                                return;
-                            }
-
-                            if (result.Count > 0)
-                            {
-                                msg.Write(buffer, 0, result.Count);
-                            }
-
-                            if (!result.EndOfMessage && frameTimeoutCts is null)
-                            {
-                                frameTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                                frameTimeoutCts.CancelAfter(_provider.FrameAssemblyTimeoutMs);
-                            }
+                            result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
                         }
-                        while (!result.EndOfMessage);
+                        else
+                        {
+                            var remainingMs = frameTimeoutMs - (int)frameTimer.ElapsedMilliseconds;
+                            if (remainingMs <= 0)
+                            {
+                                await CloseWithStatusAsync(ws, WebSocketCloseStatus.PolicyViolation, "Frame timeout")
+                                    .ConfigureAwait(false);
+                                DetachAndAbort();
+                                return;
+                            }
+
+                            var recvTask = ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                            if (!recvTask.IsCompleted)
+                            {
+                                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                var delayTask = Task.Delay(remainingMs, delayCts.Token);
+                                var completed = await Task.WhenAny(recvTask, delayTask).ConfigureAwait(false);
+                                if (completed != recvTask)
+                                {
+                                    _ = recvTask.ContinueWith(
+                                        static t => { _ = t.Exception; },
+                                        CancellationToken.None,
+                                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                                        TaskScheduler.Default);
+                                    if (!ct.IsCancellationRequested)
+                                    {
+                                        await CloseWithStatusAsync(ws, WebSocketCloseStatus.PolicyViolation, "Frame timeout")
+                                            .ConfigureAwait(false);
+                                    }
+
+                                    DetachAndAbort();
+                                    return;
+                                }
+
+                                delayCts.Cancel();
+                            }
+
+                            result = await recvTask.ConfigureAwait(false);
+                        }
+
+                        if (result.MessageType == WebSocketMessageType.Close)
+                        {
+                            if (ws.State == WebSocketState.CloseReceived)
+                            {
+                                await CloseWithStatusAsync(ws, WebSocketCloseStatus.NormalClosure, string.Empty)
+                                    .ConfigureAwait(false);
+                            }
+
+                            return;
+                        }
+
+                        if (fragmentCount >= MaxMessageFragments)
+                        {
+                            if (!await CloseWithStatusAsync(ws, WebSocketCloseStatus.MessageTooBig, "Too many fragments").ConfigureAwait(false))
+                            {
+                                DetachAndAbort();
+                            }
+                            return;
+                        }
+
+                        fragmentCount++;
+
+                        if (msg.Length + result.Count > ThingWsFrame.MaxFrameBytes)
+                        {
+                            await CloseProtocolErrorAsync(ws).ConfigureAwait(false);
+                            return;
+                        }
+
+                        if (result.Count > 0)
+                        {
+                            msg.Write(buffer, 0, result.Count);
+                        }
+
+                        if (!result.EndOfMessage && frameTimer is null)
+                        {
+                            frameTimeoutMs = _provider.FrameAssemblyTimeoutMs;
+                            frameTimer = System.Diagnostics.Stopwatch.StartNew();
+                        }
                     }
-                    finally
-                    {
-                        frameTimeoutCts?.Dispose();
-                    }
+                    while (!result.EndOfMessage);
 
                     if (result.MessageType != WebSocketMessageType.Binary)
                     {

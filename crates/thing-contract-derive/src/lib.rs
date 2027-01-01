@@ -146,16 +146,60 @@ struct ParsedField {
     cult: CultFieldAttrs,
 }
 
-fn is_vec_type(ty: &syn::Type) -> bool {
+fn match_canonical_generic_path<'a>(
+    ty: &'a syn::Type,
+    allowed_paths: &[&[&str]],
+) -> Option<&'a syn::AngleBracketedGenericArguments> {
     let syn::Type::Path(type_path) = ty else {
-        return false;
+        return None;
     };
     if type_path.qself.is_some() {
-        return false;
+        return None;
     }
-    type_path.path.segments.last().is_some_and(|seg| {
-        seg.ident == "Vec" && matches!(seg.arguments, syn::PathArguments::AngleBracketed(_))
-    })
+    let segments: Vec<&syn::PathSegment> = type_path.path.segments.iter().collect();
+    let (last, _) = segments.split_last()?;
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    let is_match = allowed_paths.iter().any(|allowed| {
+        if allowed.len() == 1 && type_path.path.leading_colon.is_some() {
+            return false;
+        }
+        allowed.len() == segments.len()
+            && allowed
+                .iter()
+                .zip(segments.iter())
+                .all(|(expected, seg)| seg.ident == *expected)
+    });
+    if is_match { Some(args) } else { None }
+}
+
+fn unwrap_canonical_option(ty: &syn::Type) -> Option<&syn::Type> {
+    const OPTION_PATHS: &[&[&str]] = &[
+        &["Option"],
+        &["std", "option", "Option"],
+        &["core", "option", "Option"],
+    ];
+    let args = match_canonical_generic_path(ty, OPTION_PATHS)?;
+    if args.args.len() != 1 {
+        return None;
+    }
+    match args.args.first()? {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+fn is_vec_type(mut ty: &syn::Type) -> bool {
+    const VEC_PATHS: &[&[&str]] = &[
+        &["Vec"],
+        &["std", "vec", "Vec"],
+        &["alloc", "vec", "Vec"],
+    ];
+    while let Some(inner) = unwrap_canonical_option(ty) {
+        ty = inner;
+    }
+    match_canonical_generic_path(ty, VEC_PATHS).is_some()
 }
 
 fn expand_fields(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -475,6 +519,12 @@ mod tests {
                 tags: std::vec::Vec<String>,
                 #[cultcache(key = 3, bytes)]
                 blob: Vec<u8>,
+                #[cultcache(key = 4)]
+                opt_nums: Option<Vec<i32>>,
+                #[cultcache(key = 5)]
+                std_opt_vec: std::option::Option<alloc::vec::Vec<String>>,
+                #[cultcache(key = 6)]
+                custom_vec: custom::Vec<i32>,
             }
         };
         let out = expand_fields(input).unwrap().to_string();
@@ -483,10 +533,16 @@ mod tests {
         let history_pos = members_section.find("\"History\"").unwrap();
         let tags_pos = members_section.find("\"Tags\"").unwrap();
         let blob_pos = members_section.find("\"Blob\"").unwrap();
+        let opt_nums_pos = members_section.find("\"OptNums\"").unwrap();
+        let std_opt_vec_pos = members_section.find("\"StdOptVec\"").unwrap();
+        let custom_vec_pos = members_section.find("\"CustomVec\"").unwrap();
 
         assert!(members_section[cpu_pos..history_pos].contains("is_many : false"), "{members_section}");
         assert!(members_section[history_pos..tags_pos].contains("is_many : true"), "{members_section}");
         assert!(members_section[tags_pos..blob_pos].contains("is_many : true"), "{members_section}");
-        assert!(members_section[blob_pos..].contains("is_many : false"), "{members_section}");
+        assert!(members_section[blob_pos..opt_nums_pos].contains("is_many : false"), "{members_section}");
+        assert!(members_section[opt_nums_pos..std_opt_vec_pos].contains("is_many : true"), "{members_section}");
+        assert!(members_section[std_opt_vec_pos..custom_vec_pos].contains("is_many : true"), "{members_section}");
+        assert!(members_section[custom_vec_pos..].contains("is_many : false"), "{members_section}");
     }
 }

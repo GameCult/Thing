@@ -13,7 +13,9 @@ use thing_yggdrasil_dash::collect::mind_telemetry::DEFAULT_MIND_TELEMETRY_DIR;
 use thing_yggdrasil_dash::collect::{CollectorConfig, LiveCollector, spawn_collector_loop};
 use thing_yggdrasil_dash::net_guard::validate_bind_addr;
 use thing_yggdrasil_dash::provider::{DashboardProvider, WidgetModeProvider};
-use thing_yggdrasil_dash::server::{ClientHub, DashProviders, ServerConfig, WsMode, serve_with_config};
+use thing_yggdrasil_dash::server::{
+    ClientHub, DashProviders, ServerConfig, WsMode, is_valid_allowed_origin, serve_with_config,
+};
 
 struct CliArgs {
     bind: SocketAddr,
@@ -60,8 +62,10 @@ fn parse_args() -> Result<Option<CliArgs>> {
             "--allow-non-private" => allow_non_private = true,
             "--allowed-origin" => {
                 let val = args.next().context("--allowed-origin requires <ORIGIN>")?;
-                if val.trim().is_empty() {
-                    bail!("--allowed-origin must be non-empty");
+                if !is_valid_allowed_origin(&val) {
+                    bail!(
+                        "invalid --allowed-origin {val:?}: expected bare http:// or https:// origin"
+                    );
                 }
                 allowed_origins.push(val);
             }

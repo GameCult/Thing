@@ -154,7 +154,7 @@ impl ServeConfig {
         }
         let (record_key, payload) = encode_state(key, value)?;
         let schema = T::SCHEMA_NAME.to_string();
-        self.initial_schemas.entry(schema.clone()).or_insert_with(T::schema_members);
+        self.initial_schemas.entry(schema.clone()).or_insert_with(wire::schema_members::<T>);
         self.initial_states.insert((schema, record_key), payload);
         Ok(self)
     }
@@ -249,7 +249,7 @@ impl ServerState {
 
         frames.push(ws::encode(&Frame::SchemaCatalog {
             schema_name: WIDGET_MANIFEST_SCHEMA.to_string(),
-            members: WidgetManifest::schema_members(),
+            members: wire::schema_members::<WidgetManifest>(),
         })?);
         for (schema_name, members) in &self.schemas {
             frames.push(ws::encode(&Frame::SchemaCatalog {
@@ -371,7 +371,7 @@ impl StateHandle {
         // Encode all outbound frames BEFORE mutating `schemas` or `last_sent` so a failed encode
         // (e.g. frame exceeding MAX_FRAME_BYTES) never poisons caches.
         let new_members = if !guard.schemas.contains_key(&schema_name) {
-            Some(T::schema_members())
+            Some(wire::schema_members::<T>())
         } else {
             None
         };

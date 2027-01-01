@@ -2465,9 +2465,22 @@ public sealed class AuthoringTests
         }
 
         // 3. Sending 1 partial fragment (endOfMessage: false) and stalling past FrameAssemblyTimeoutMs (120ms)
-        //    evicts the session and frees the MaxClients=1 slot.
+        //    sends a real 1008 ("Frame timeout") Close frame over HttpListener and frees the MaxClients=1 slot.
         await partialStallClient.SendAsync(oneByte, WebSocketMessageType.Binary, endOfMessage: false, cts.Token);
-        await Task.Delay(250, cts.Token);
+        WebSocketReceiveResult? timeoutClose = null;
+        while (partialStallClient.State == WebSocketState.Open || partialStallClient.State == WebSocketState.CloseSent)
+        {
+            var res = await partialStallClient.ReceiveAsync(new ArraySegment<byte>(closeBuf), cts.Token);
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                timeoutClose = res;
+                break;
+            }
+        }
+        Assert.That(timeoutClose, Is.Not.Null);
+        Assert.That(timeoutClose!.CloseStatus, Is.EqualTo(WebSocketCloseStatus.PolicyViolation));
+        Assert.That(timeoutClose.CloseStatusDescription, Is.EqualTo("Frame timeout"));
+        partialStallClient.Dispose();
 
         using var recoveryClient = await ConnectWithSlotRetryAsync(new Uri($"ws://127.0.0.1:{port}/ws/"), cts.Token);
         for (var i = 0; i < 6; i++)
