@@ -748,6 +748,70 @@ public sealed class AuthoringTests
         Assert.That(decoded, Is.EqualTo(surface.Document));
     }
 
+    [Test]
+    public void H3aGradientUnitsAndPlotBuildersRoundTripCleanly()
+    {
+        var host = StateRef.Of<HostTelemetry>("ygg.dash", "host:main");
+        var surface = Ui.Surface("ygg.dash", "h3a_parity", 1, "H3a Parity", ui =>
+        {
+            ui.Col(c =>
+            {
+                c.Plot(host.Bind(x => x.CpuPct), PlotMark.Area)
+                    .Width(Val.Pct(100.0))
+                    .Height(48.0)
+                    .StrokePaint(Rgba.Hex("#38bdf8"))
+                    .FillPaint(Ui.Linear(0.0, 0.0, 0.0, 1.0,
+                        Ui.Stop(0.0, new Rgba(56, 189, 248, 140)),
+                        Ui.Stop(1.0, new Rgba(56, 189, 248, 10))))
+                    .StrokeWidth(2.0)
+                    .Glow(0.0, 0.0, 5.0, new Rgba(56, 189, 248, 145))
+                    .Guides(new Rgba(125, 211, 252, 28))
+                    .PeakMarker(true)
+                    .ExtraSeries(Ui.PlotSeries(
+                        host.Bind(x => x.ArcEnd),
+                        PlotMark.Line,
+                        strokePaint: Rgba.Hex("#fbbf24"),
+                        strokeWidth: 1.5));
+            })
+            .Bg(Ui.Linear(0.0, 0.0, 1.0, 1.0,
+                Ui.Stop(0.0, Rgba.Hex("#0f172a")),
+                Ui.Stop(1.0, Rgba.Hex("#1e293b"))))
+            .Border(1.0, Ui.RadialUserSpace(0.5, 0.5, 0.5,
+                Ui.Stop(0.0, Rgba.Hex("#38bdf8")),
+                Ui.Stop(1.0, Rgba.Hex("#0ea5e9"))));
+        });
+
+        var root = (BoxNode)surface.Document.Root;
+        var bgGrad = (Gradient)root.Paint.Background!;
+        Assert.That(((LinearGradient)bgGrad.GradientKind).Units, Is.Null);
+        var borderGrad = (Gradient)root.Paint.Border!.Fill;
+        Assert.That(((RadialGradient)borderGrad.GradientKind).Units, Is.EqualTo(GradientUnits.UserSpace));
+
+        var plt = (PlotNode)root.Children[0];
+        Assert.That(plt.StrokePaint, Is.Not.Null);
+        Assert.That(plt.FillPaint, Is.Not.Null);
+        Assert.That(plt.StrokeWidth, Is.Not.Null);
+        Assert.That(plt.Glow, Is.Not.Null);
+        Assert.That(plt.GuideColor, Is.Not.Null);
+        Assert.That(plt.PeakMarker, Is.True);
+        Assert.That(plt.ExtraSeries.HasValue, Is.True);
+        Assert.That(plt.ExtraSeries!.Value.Length, Is.EqualTo(1));
+
+        var registry = CultDocumentRegistry.ForTypes(new[]
+        {
+            typeof(SurfaceDocument),
+            typeof(CompositionDocument),
+            typeof(CommandInvocation),
+            typeof(CommandResult),
+            typeof(AssetCatalog),
+            typeof(WidgetManifest),
+        });
+        var bytes = surface.EncodePayload();
+        var decoded = (SurfaceDocument)CultDocumentMessagePackSerialization.DeserializeUntyped(
+            typeof(SurfaceDocument), bytes, registry);
+        Assert.That(decoded, Is.EqualTo(surface.Document));
+    }
+
     private static async Task<byte[]> ReceiveBinaryAsync(ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[16 * 1024];

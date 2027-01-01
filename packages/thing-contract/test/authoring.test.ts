@@ -27,7 +27,10 @@ import {
 import {
   bind,
   hex,
+  linearGrad,
   pct,
+  radialGrad,
+  rgba,
   serveWidget,
   ui,
 } from "../src/authoring/index";
@@ -1117,6 +1120,71 @@ test("H2c tooltipNode authoring on box/image/button/path resolves auto IDs and r
     const pa = surface.root.children[3];
     assert.equal(pa.kind, "Path");
     if (pa.kind === "Path") assert.equal(pa.tooltipNode?.kind, "Text");
+  }
+
+  const encoded = encodeDocumentPayload(surfaceDocumentDocument, surface);
+  const decoded = decodeDocumentPayload(surfaceDocumentDocument, encoded);
+  assert.deepEqual(decoded, surface);
+});
+
+test("H3a gradientUnits and upgraded plot authoring round-trip cleanly", () => {
+  const host = ui.state<HostTelemetry>("ygg.host.v1", "host:main", { provider: "ygg.dash" });
+  const surface = ui.surface({
+    providerId: "ygg.dash",
+    label: "h3a_parity",
+    version: 1,
+    title: "H3a Parity",
+    root: ui.col({
+      bg: linearGrad(0, 0, 1, 1, [[0, "#0f172a"], [1, "#1e293b"]]),
+      border: {
+        width: 1,
+        fill: radialGrad(0.5, 0.5, 0.5, [[0, "#38bdf8"], [1, "#0ea5e9"]], { units: "userSpace" }),
+      },
+    }, [
+      ui.plot({
+        series: bind(host, "CpuPct"),
+        mark: "Area",
+        width: pct(100),
+        height: 48,
+        strokePaint: hex("#38bdf8"),
+        fillPaint: linearGrad(0, 0, 0, 1, [[0, rgba(56, 189, 248, 140)], [1, rgba(56, 189, 248, 10)]]),
+        strokeWidth: 2,
+        glow: { offsetX: 0, offsetY: 0, blurPx: 5, color: rgba(56, 189, 248, 145) },
+        guides: rgba(125, 211, 252, 28),
+        peakMarker: true,
+        extraSeries: [
+          {
+            series: bind(host, "ArcEnd"),
+            mark: "Line",
+            strokePaint: hex("#fbbf24"),
+            strokeWidth: 1.5,
+          },
+        ],
+      }),
+    ]),
+  });
+
+  assert.equal(surface.root.kind, "Box");
+  if (surface.root.kind === "Box") {
+    assert.equal(surface.root.paint.background?.kind, "Gradient");
+    if (surface.root.paint.background?.kind === "Gradient") {
+      assert.equal(surface.root.paint.background.gradientKind.units, null);
+    }
+    assert.equal(surface.root.paint.border?.fill.kind, "Gradient");
+    if (surface.root.paint.border?.fill.kind === "Gradient") {
+      assert.deepEqual(surface.root.paint.border.fill.gradientKind.units, { kind: "UserSpace" });
+    }
+    const plt = surface.root.children[0];
+    assert.equal(plt.kind, "Plot");
+    if (plt.kind === "Plot") {
+      assert.ok(plt.strokePaint);
+      assert.ok(plt.fillPaint);
+      assert.ok(plt.strokeWidth);
+      assert.ok(plt.glow);
+      assert.ok(plt.guideColor);
+      assert.equal(plt.peakMarker, true);
+      assert.equal(plt.extraSeries?.length, 1);
+    }
   }
 
   const encoded = encodeDocumentPayload(surfaceDocumentDocument, surface);

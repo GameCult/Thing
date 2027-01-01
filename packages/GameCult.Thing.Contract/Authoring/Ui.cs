@@ -129,8 +129,28 @@ namespace GameCult.Thing.Contract.Authoring
         public static FillPaint Linear(double startX, double startY, double endX, double endY, params GradientStop[] stops) =>
             new Gradient(new LinearGradient(startX, startY, endX, endY), stops.ToImmutableArray());
 
+        public static FillPaint Linear(double startX, double startY, double endX, double endY, GradientUnits? units, params GradientStop[] stops) =>
+            new Gradient(new LinearGradient(startX, startY, endX, endY, units), stops.ToImmutableArray());
+
+        public static FillPaint LinearUserSpace(double startX, double startY, double endX, double endY, params GradientStop[] stops) =>
+            new Gradient(new LinearGradient(startX, startY, endX, endY, GradientUnits.UserSpace), stops.ToImmutableArray());
+
         public static FillPaint Radial(double cx, double cy, double radius, params GradientStop[] stops) =>
             new Gradient(new RadialGradient(cx, cy, radius), stops.ToImmutableArray());
+
+        public static FillPaint Radial(double cx, double cy, double radius, GradientUnits? units, params GradientStop[] stops) =>
+            new Gradient(new RadialGradient(cx, cy, radius, units), stops.ToImmutableArray());
+
+        public static FillPaint RadialUserSpace(double cx, double cy, double radius, params GradientStop[] stops) =>
+            new Gradient(new RadialGradient(cx, cy, radius, GradientUnits.UserSpace), stops.ToImmutableArray());
+
+        public static PlotSeries PlotSeries(
+            Bind series,
+            PlotMark? mark = null,
+            FillPaint? strokePaint = null,
+            FillPaint? fillPaint = null,
+            ValFiniteF64? strokeWidth = null) =>
+            new(series ?? throw new ArgumentNullException(nameof(series)), mark ?? PlotMark.Line, strokePaint, fillPaint, strokeWidth);
 
         public static DragConfig Drag(
             ValString payload,
@@ -645,6 +665,13 @@ namespace GameCult.Thing.Contract.Authoring
         internal double? OptYMax;
         internal DimensionVal? DimWidth;
         internal DimensionVal? DimHeight;
+        internal FillPaint? PlotStrokePaint;
+        internal FillPaint? PlotFillPaint;
+        internal ValFiniteF64? PlotStrokeWidth;
+        internal DropShadow? PlotGlow;
+        internal ColorVal? PlotGuideColor;
+        internal bool? PlotPeakMarker;
+        internal List<PlotSeries>? PlotExtraSeries;
         internal CompositionRef? Composition;
         internal ImmutableArray<Arg> Args = ImmutableArray<Arg>.Empty;
         internal ParamName? SlotParam;
@@ -829,6 +856,64 @@ namespace GameCult.Thing.Contract.Authoring
             return this;
         }
 
+        public NodeBuilder StrokePaint(FillPaint paint)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"StrokePaint is only supported on Plot nodes (found {Kind}).");
+            PlotStrokePaint = paint ?? throw new ArgumentNullException(nameof(paint));
+            return this;
+        }
+
+        public NodeBuilder FillPaint(FillPaint paint)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"FillPaint is only supported on Plot nodes (found {Kind}).");
+            PlotFillPaint = paint ?? throw new ArgumentNullException(nameof(paint));
+            return this;
+        }
+
+        public NodeBuilder StrokeWidth(ValFiniteF64 width)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"StrokeWidth is only supported on Plot nodes (found {Kind}).");
+            PlotStrokeWidth = width ?? throw new ArgumentNullException(nameof(width));
+            return this;
+        }
+
+        public NodeBuilder Glow(ValFiniteF64 offsetX, ValFiniteF64 offsetY, ValFiniteF64 blurPx, ColorVal color) =>
+            Glow(new DropShadow(offsetX, offsetY, blurPx, color));
+
+        public NodeBuilder Glow(DropShadow glow)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"Glow is only supported on Plot nodes (found {Kind}).");
+            PlotGlow = glow ?? throw new ArgumentNullException(nameof(glow));
+            return this;
+        }
+
+        public NodeBuilder Guides(ColorVal color)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"Guides is only supported on Plot nodes (found {Kind}).");
+            PlotGuideColor = color ?? throw new ArgumentNullException(nameof(color));
+            return this;
+        }
+
+        public NodeBuilder GuideColor(ColorVal color) => Guides(color);
+
+        public NodeBuilder PeakMarker(bool enabled = true)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"PeakMarker is only supported on Plot nodes (found {Kind}).");
+            PlotPeakMarker = enabled;
+            return this;
+        }
+
+        public NodeBuilder ExtraSeries(params PlotSeries[] series)
+        {
+            if (Kind != NodeKind.Plot) throw new InvalidOperationException($"ExtraSeries is only supported on Plot nodes (found {Kind}).");
+            PlotExtraSeries ??= new List<PlotSeries>();
+            foreach (var s in series)
+            {
+                PlotExtraSeries.Add(s ?? throw new ArgumentNullException(nameof(series)));
+            }
+            return this;
+        }
+
         private static StyleOverride BuildOverride(Action<StyleOverrideBuilder> configure)
         {
             if (configure is null) throw new ArgumentNullException(nameof(configure));
@@ -882,7 +967,10 @@ namespace GameCult.Thing.Contract.Authoring
                 NodeKind.Select => new SelectNode(common, Options!, BindVal!, CommandPrimary!),
                 NodeKind.Repeat => new RepeatNode(common, Collection!, KeyMember!, children[0]),
                 NodeKind.Overlay => new OverlayNode(common, AnchorVal!, ModalVal, CommandPrimary!, children),
-                NodeKind.Plot => new PlotNode(common, BindVal!, PlotMarkVal, OptXMin, OptXMax, OptYMin, OptYMax, DimWidth, DimHeight, PointerCmd, WheelCmd),
+                NodeKind.Plot => new PlotNode(
+                    common, BindVal!, PlotMarkVal, OptXMin, OptXMax, OptYMin, OptYMax, DimWidth, DimHeight, PointerCmd, WheelCmd,
+                    PlotStrokePaint, PlotFillPaint, PlotStrokeWidth, PlotGlow, PlotGuideColor, PlotPeakMarker,
+                    PlotExtraSeries is { Count: > 0 } ? PlotExtraSeries.ToImmutableArray() : null),
                 NodeKind.Embed => new EmbedNode(common, TextStyleToken, TextSecondaryStr, NumMin, NumMax),
                 NodeKind.Use => new UseNode(common, Composition!, Args),
                 NodeKind.Slot => new SlotNode(SlotParam!),

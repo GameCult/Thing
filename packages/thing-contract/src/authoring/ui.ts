@@ -47,6 +47,7 @@ import {
   type ParamKind,
   type PathOp,
   type PlotMark,
+  type PlotSeries,
   type Position,
   type Role,
   type SelectOption,
@@ -236,6 +237,24 @@ export interface TextInput extends NodeCommonInput {
   readonly axes?: readonly FontAxis[];
   readonly features?: readonly FontFeature[];
   readonly palette?: number | null;
+}
+
+export interface PlotSeriesInput {
+  readonly series: Bind;
+  readonly mark?: PlotMark["kind"];
+  readonly strokePaint?: FillInput | null;
+  readonly fillPaint?: FillInput | null;
+  readonly strokeWidth?: ValF64Input | null;
+}
+
+function toPlotSeries(s: PlotSeriesInput): PlotSeries {
+  return {
+    series: s.series,
+    mark: { kind: s.mark ?? "Line" },
+    strokePaint: s.strokePaint != null ? toFillPaint(s.strokePaint) : null,
+    fillPaint: s.fillPaint != null ? toFillPaint(s.fillPaint) : null,
+    strokeWidth: s.strokeWidth != null ? toValF64(s.strokeWidth) : null,
+  };
 }
 
 export interface PathStrokeInput {
@@ -850,6 +869,10 @@ export const ui = {
     };
   },
 
+  plotSeries(opts: PlotSeriesInput): PlotSeries {
+    return toPlotSeries(opts);
+  },
+
   plot(opts: NodeCommonInput & {
     readonly series: Bind;
     readonly mark?: PlotMark["kind"];
@@ -861,7 +884,16 @@ export const ui = {
     readonly height?: DimInput | null;
     readonly onPointer?: CommandInput | null;
     readonly onWheel?: CommandInput | null;
+    readonly strokePaint?: FillInput | null;
+    readonly fillPaint?: FillInput | null;
+    readonly strokeWidth?: ValF64Input | null;
+    readonly glow?: { readonly offsetX: ValF64Input; readonly offsetY: ValF64Input; readonly blurPx: ValF64Input; readonly color: ColorInput } | null;
+    readonly guides?: ColorInput | null;
+    readonly guideColor?: ColorInput | null;
+    readonly peakMarker?: boolean | null;
+    readonly extraSeries?: readonly PlotSeriesInput[] | null;
   }): Node {
+    const guide = opts.guides !== undefined ? opts.guides : opts.guideColor;
     return {
       kind: "Plot",
       common: buildCommon(opts),
@@ -875,6 +907,15 @@ export const ui = {
       height: opts.height != null ? toDim(opts.height) : null,
       onPointer: opts.onPointer != null ? toCommandRef(opts.onPointer) : null,
       onWheel: opts.onWheel != null ? toCommandRef(opts.onWheel) : null,
+      strokePaint: opts.strokePaint != null ? toFillPaint(opts.strokePaint) : null,
+      fillPaint: opts.fillPaint != null ? toFillPaint(opts.fillPaint) : null,
+      strokeWidth: opts.strokeWidth != null ? toValF64(opts.strokeWidth) : null,
+      glow: resolveDropShadow(opts.glow ?? undefined),
+      guideColor: guide != null ? toColorVal(guide) : null,
+      peakMarker: opts.peakMarker ?? null,
+      extraSeries: opts.extraSeries != null && opts.extraSeries.length > 0
+        ? opts.extraSeries.map(toPlotSeries)
+        : null,
     };
   },
 

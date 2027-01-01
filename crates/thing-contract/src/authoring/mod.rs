@@ -394,6 +394,24 @@ impl Ui {
     }
     pub fn overlay(anchor: crate::Anchor, dismiss: impl IntoCommandRef) -> OverlayBuilder { overlay(anchor, dismiss) }
     pub fn plot(series: impl Into<Bind>, mark: crate::PlotMark) -> PlotBuilder { plot(series, mark) }
+    pub fn plot_series(series: impl Into<Bind>, mark: crate::PlotMark) -> PlotSeriesBuilder { plot_series(series, mark) }
+    pub fn linear_grad<C: IntoColorVal>(
+        start_x: f64,
+        start_y: f64,
+        end_x: f64,
+        end_y: f64,
+        stops: impl IntoIterator<Item = (f64, C)>,
+    ) -> GradientBuilder {
+        linear_grad(start_x, start_y, end_x, end_y, stops)
+    }
+    pub fn radial_grad<C: IntoColorVal>(
+        cx: f64,
+        cy: f64,
+        radius: f64,
+        stops: impl IntoIterator<Item = (f64, C)>,
+    ) -> GradientBuilder {
+        radial_grad(cx, cy, radius, stops)
+    }
     pub fn path(width: f64, height: f64) -> PathBuilder { path(width, height) }
     pub fn embed(slot_kind: impl Into<String>, slot_id: impl Into<String>, width: f64, height: f64) -> EmbedBuilder {
         embed(slot_kind, slot_id, width, height)
@@ -782,5 +800,46 @@ mod tests {
         assert_eq!(encoded.schema, crate::DRAG_EVENT_SCHEMA);
         let decoded = crate::decode_drag_event(&encoded).expect("decode_drag_event");
         assert_eq!(decoded, drag_ev);
+    }
+
+    #[test]
+    fn h3a_gradient_units_and_plot_builder_roundtrip() {
+        let host = StateRef::<ParityHostTelemetry>::with_provider("ygg.dash", "host:main");
+        let surface = Ui::surface("ygg.dash", "h3a_parity", 1, "H3a Parity")
+            .root(
+                col()
+                    .bg(linear_grad(0.0, 0.0, 1.0, 1.0, vec![(0.0, hex("#0f172a")), (1.0, hex("#1e293b"))]))
+                    .border(
+                        1.0,
+                        radial_grad(0.5, 0.5, 0.5, vec![(0.0, hex("#38bdf8")), (1.0, hex("#0ea5e9"))])
+                            .user_space(),
+                    )
+                    .child(
+                        plot(host.field(ParityHostTelemetry::CPU_PCT), crate::PlotMark::Area)
+                            .width(pct(100.0))
+                            .height(48.0)
+                            .stroke_paint(hex("#38bdf8"))
+                            .fill_paint(linear_grad(
+                                0.0,
+                                0.0,
+                                0.0,
+                                1.0,
+                                vec![(0.0, rgba(56, 189, 248, 140)), (1.0, rgba(56, 189, 248, 10))],
+                            ))
+                            .stroke_width(2.0)
+                            .glow(0.0, 0.0, 5.0, rgba(56, 189, 248, 145))
+                            .guides(rgba(125, 211, 252, 28))
+                            .peak_marker(true)
+                            .extra_series(
+                                plot_series(host.field(ParityHostTelemetry::ARC_END), crate::PlotMark::Line)
+                                    .stroke_paint(hex("#fbbf24"))
+                                    .stroke_width(1.5),
+                            ),
+                    ),
+            )
+            .build();
+        let (_, bytes) = crate::wire::encode_surface(&surface).expect("encode_surface");
+        let decoded: SurfaceDocument = cultcache_rs::decode_payload(&bytes).expect("decode_surface");
+        assert_eq!(decoded, surface);
     }
 }

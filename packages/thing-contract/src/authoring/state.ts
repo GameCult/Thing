@@ -10,6 +10,7 @@ import {
   type DimensionVal,
   type FillPaint,
   type Format,
+  type GradientUnits,
   type StaticFillPaint,
   type StateSource,
   type ValBool,
@@ -202,6 +203,71 @@ export function toFillPaint(value: FillInput): FillPaint {
 export function toStaticFillPaint(value: StaticFillInput): StaticFillPaint {
   if (value.kind === "Solid" || value.kind === "Gradient") return value;
   return { kind: "Solid", color: value };
+}
+
+export type GradientUnitsName = "objectBoundingBox" | "userSpace";
+
+export type GradientColorInput = ColorInput | `#${string}`;
+
+function toGradColor(c: GradientColorInput): ColorVal {
+  if (typeof c === "string") return hex(c);
+  return toColorVal(c);
+}
+
+function resolveGradientUnits(units?: GradientUnitsName | GradientUnits | null): GradientUnits | null {
+  if (units === undefined || units === null) return null;
+  if (typeof units === "string") {
+    return units === "userSpace" ? { kind: "UserSpace" } : { kind: "ObjectBoundingBox" };
+  }
+  return units;
+}
+
+export function linearGrad(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  stops: readonly (readonly [number, GradientColorInput])[],
+  opts?: { readonly units?: GradientUnitsName | GradientUnits | null },
+): FillPaint {
+  return {
+    kind: "Gradient",
+    gradientKind: {
+      kind: "Linear",
+      startX: assertFiniteF64(startX),
+      startY: assertFiniteF64(startY),
+      endX: assertFiniteF64(endX),
+      endY: assertFiniteF64(endY),
+      units: resolveGradientUnits(opts?.units),
+    },
+    stops: stops.map(([offset, color]) => ({
+      offset: assertFiniteF64(offset),
+      color: toGradColor(color),
+    })),
+  };
+}
+
+export function radialGrad(
+  cx: number,
+  cy: number,
+  radius: number,
+  stops: readonly (readonly [number, GradientColorInput])[],
+  opts?: { readonly units?: GradientUnitsName | GradientUnits | null },
+): FillPaint {
+  return {
+    kind: "Gradient",
+    gradientKind: {
+      kind: "Radial",
+      cx: assertFiniteF64(cx),
+      cy: assertFiniteF64(cy),
+      radius: assertFiniteF64(radius),
+      units: resolveGradientUnits(opts?.units),
+    },
+    stops: stops.map(([offset, color]) => ({
+      offset: assertFiniteF64(offset),
+      color: toGradColor(color),
+    })),
+  };
 }
 
 export function toCommandRef(value: CommandInput): CommandRef {

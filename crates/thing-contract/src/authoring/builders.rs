@@ -7,13 +7,14 @@ use crate::{
     Anchor, Arg, ArgValue, Bind, Border, BoxNode, BoxStyle, ButtonNode, CollectionSource,
     ColorRef, CompositionRef, ContentAlign, Count, CursorIcon, DimensionVal, Direction, Display,
     DragConfig, DropShadow, Edges, EmbedNode, FillPaint, FiniteF64, FlexWrap, FontAxis, FontFeature,
-    FontTag, GridAutoFlow, HitMode, ImageFit, ImageNode, InputKind, InsetVal, InteractionStyles,
-    ItemAlign, MemberPath, Node, NodeCommon, NonNegF64, Opacity, OptionList, Overflow, OverlayNode,
-    Paint, ParamName, PathArc, PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode,
-    PathOp, PathQuadTo, PathRect, PathRoundedRect, PlotMark, PlotNode, Position, RepeatNode, Role,
-    SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow, StrokeCap,
-    StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode, TranslateVal,
-    UseNode,
+    FontTag, Gradient, GradientKind, GradientStop, GradientUnits, GridAutoFlow, HitMode, ImageFit,
+    ImageNode, InputKind, InsetVal, InteractionStyles, ItemAlign, LinearGradient, MemberPath, Node,
+    NodeCommon, NonNegF64, Opacity, OptionList, Overflow, OverlayNode, Paint, ParamName, PathArc,
+    PathCircle, PathCubicTo, PathLine, PathLineTo, PathMoveTo, PathNode, PathOp, PathQuadTo,
+    PathRect, PathRoundedRect, PlotMark, PlotNode, PlotSeries, Position, RadialGradient,
+    RepeatNode, Role, SelectNode, Size2, SliderNode, SlotNode, StaticBorder, StaticDropShadow,
+    StrokeCap, StrokeJoin, StrokeStyle, StyleOverride, TextInputNode, TextNode, ToggleNode,
+    TranslateVal, UseNode,
 };
 
 pub(crate) const AUTO_ID: &str = "__thing_auto_id__";
@@ -545,13 +546,143 @@ impl From<OverlayBuilder> for Node {
     fn from(o: OverlayBuilder) -> Self { Node::Overlay(OverlayNode { common: o.common, anchor: o.anchor, modal: o.modal, dismiss: o.dismiss, children: o.children }) }
 }
 
+pub struct GradientBuilder {
+    kind: GradientKind,
+    stops: Vec<GradientStop>,
+}
+
+pub fn linear_grad<C: IntoColorVal>(
+    start_x: f64,
+    start_y: f64,
+    end_x: f64,
+    end_y: f64,
+    stops: impl IntoIterator<Item = (f64, C)>,
+) -> GradientBuilder {
+    GradientBuilder {
+        kind: GradientKind::Linear(LinearGradient {
+            start_x: fin(start_x),
+            start_y: fin(start_y),
+            end_x: fin(end_x),
+            end_y: fin(end_y),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| GradientStop {
+                offset: fin(offset),
+                color: color.into_color_val(),
+            })
+            .collect(),
+    }
+}
+
+pub fn radial_grad<C: IntoColorVal>(
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    stops: impl IntoIterator<Item = (f64, C)>,
+) -> GradientBuilder {
+    GradientBuilder {
+        kind: GradientKind::Radial(RadialGradient {
+            cx: fin(cx),
+            cy: fin(cy),
+            radius: nn(radius),
+            units: None,
+        }),
+        stops: stops
+            .into_iter()
+            .map(|(offset, color)| GradientStop {
+                offset: fin(offset),
+                color: color.into_color_val(),
+            })
+            .collect(),
+    }
+}
+
+impl GradientBuilder {
+    pub fn units(mut self, units: GradientUnits) -> Self {
+        match &mut self.kind {
+            GradientKind::Linear(l) => l.units = Some(units),
+            GradientKind::Radial(r) => r.units = Some(units),
+        }
+        self
+    }
+    pub fn user_space(self) -> Self {
+        self.units(GradientUnits::UserSpace)
+    }
+    pub fn object_bounding_box(self) -> Self {
+        self.units(GradientUnits::ObjectBoundingBox)
+    }
+    pub fn build(self) -> FillPaint {
+        self.into()
+    }
+}
+
+impl From<GradientBuilder> for FillPaint {
+    fn from(g: GradientBuilder) -> Self {
+        FillPaint::Gradient(Gradient { gradient_kind: g.kind, stops: g.stops })
+    }
+}
+
+impl IntoFillPaint for GradientBuilder {
+    fn into_fill_paint(self) -> FillPaint {
+        self.into()
+    }
+}
+
+pub struct PlotSeriesBuilder {
+    series: Bind,
+    mark: PlotMark,
+    stroke_paint: Option<FillPaint>,
+    fill_paint: Option<FillPaint>,
+    stroke_width: Option<crate::ValFiniteF64>,
+}
+
+pub fn plot_series(series: impl Into<Bind>, mark: PlotMark) -> PlotSeriesBuilder {
+    PlotSeriesBuilder {
+        series: series.into(),
+        mark,
+        stroke_paint: None,
+        fill_paint: None,
+        stroke_width: None,
+    }
+}
+
+impl PlotSeriesBuilder {
+    pub fn stroke_paint(mut self, paint: impl IntoFillPaint) -> Self { self.stroke_paint = Some(paint.into_fill_paint()); self }
+    pub fn fill_paint(mut self, paint: impl IntoFillPaint) -> Self { self.fill_paint = Some(paint.into_fill_paint()); self }
+    pub fn stroke_width(mut self, width: impl IntoValF64) -> Self { self.stroke_width = Some(width.into_val_f64()); self }
+    pub fn build(self) -> PlotSeries { self.into() }
+}
+
+impl From<PlotSeriesBuilder> for PlotSeries {
+    fn from(s: PlotSeriesBuilder) -> Self {
+        PlotSeries {
+            series: s.series,
+            mark: s.mark,
+            stroke_paint: s.stroke_paint,
+            fill_paint: s.fill_paint,
+            stroke_width: s.stroke_width,
+        }
+    }
+}
+
 pub struct PlotBuilder {
     common: NodeCommon, series: Bind, mark: PlotMark,
     x_min: Option<FiniteF64>, x_max: Option<FiniteF64>, y_min: Option<FiniteF64>, y_max: Option<FiniteF64>,
     width: Option<DimensionVal>, height: Option<DimensionVal>, on_pointer: Option<crate::CommandRef>, on_wheel: Option<crate::CommandRef>,
+    stroke_paint: Option<FillPaint>, fill_paint: Option<FillPaint>, stroke_width: Option<crate::ValFiniteF64>,
+    glow: Option<DropShadow>, guide_color: Option<crate::ColorVal>, peak_marker: Option<bool>,
+    extra_series: Vec<PlotSeries>,
 }
 pub fn plot(series: impl Into<Bind>, mark: PlotMark) -> PlotBuilder {
-    PlotBuilder { common: default_common(), series: series.into(), mark, x_min: None, x_max: None, y_min: None, y_max: None, width: None, height: None, on_pointer: None, on_wheel: None }
+    PlotBuilder {
+        common: default_common(), series: series.into(), mark,
+        x_min: None, x_max: None, y_min: None, y_max: None,
+        width: None, height: None, on_pointer: None, on_wheel: None,
+        stroke_paint: None, fill_paint: None, stroke_width: None,
+        glow: None, guide_color: None, peak_marker: None, extra_series: Vec::new(),
+    }
 }
 impl PlotBuilder {
     pub fn x_range(mut self, min: f64, max: f64) -> Self { self.x_min = Some(fin(min)); self.x_max = Some(fin(max)); self }
@@ -560,10 +691,38 @@ impl PlotBuilder {
     pub fn height(mut self, h: impl IntoDimensionVal) -> Self { self.height = Some(h.into_dimension_val()); self }
     pub fn on_pointer(mut self, cmd: impl IntoCommandRef) -> Self { self.on_pointer = Some(cmd.into_command_ref()); self }
     pub fn on_wheel(mut self, cmd: impl IntoCommandRef) -> Self { self.on_wheel = Some(cmd.into_command_ref()); self }
+    pub fn stroke_paint(mut self, paint: impl IntoFillPaint) -> Self { self.stroke_paint = Some(paint.into_fill_paint()); self }
+    pub fn fill_paint(mut self, paint: impl IntoFillPaint) -> Self { self.fill_paint = Some(paint.into_fill_paint()); self }
+    pub fn stroke_width(mut self, width: impl IntoValF64) -> Self { self.stroke_width = Some(width.into_val_f64()); self }
+    pub fn glow(mut self, ox: impl IntoValF64, oy: impl IntoValF64, blur_px: impl IntoValF64, color: impl IntoColorVal) -> Self {
+        self.glow = Some(DropShadow {
+            offset_x: ox.into_val_f64(),
+            offset_y: oy.into_val_f64(),
+            blur_px: blur_px.into_val_f64(),
+            color: color.into_color_val(),
+        });
+        self
+    }
+    pub fn guides(mut self, color: impl IntoColorVal) -> Self { self.guide_color = Some(color.into_color_val()); self }
+    pub fn guide_color(self, color: impl IntoColorVal) -> Self { self.guides(color) }
+    pub fn peak_marker(mut self, enabled: bool) -> Self { self.peak_marker = Some(enabled); self }
+    pub fn extra_series(mut self, series: impl Into<PlotSeries>) -> Self { self.extra_series.push(series.into()); self }
+    pub fn extra_series_list(mut self, iter: impl IntoIterator<Item = impl Into<PlotSeries>>) -> Self {
+        self.extra_series.extend(iter.into_iter().map(Into::into));
+        self
+    }
+    pub fn build(self) -> Node { self.into() }
 }
 impl From<PlotBuilder> for Node {
     fn from(p: PlotBuilder) -> Self {
-        Node::Plot(PlotNode { common: p.common, series: p.series, mark: p.mark, x_min: p.x_min, x_max: p.x_max, y_min: p.y_min, y_max: p.y_max, width: p.width, height: p.height, on_pointer: p.on_pointer, on_wheel: p.on_wheel })
+        Node::Plot(PlotNode {
+            common: p.common, series: p.series, mark: p.mark,
+            x_min: p.x_min, x_max: p.x_max, y_min: p.y_min, y_max: p.y_max,
+            width: p.width, height: p.height, on_pointer: p.on_pointer, on_wheel: p.on_wheel,
+            stroke_paint: p.stroke_paint, fill_paint: p.fill_paint, stroke_width: p.stroke_width,
+            glow: p.glow, guide_color: p.guide_color, peak_marker: p.peak_marker,
+            extra_series: (!p.extra_series.is_empty()).then_some(p.extra_series),
+        })
     }
 }
 
