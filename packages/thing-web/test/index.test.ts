@@ -28,6 +28,8 @@ import {
   CURSOR_POINTER,
   CURSOR_TEXT,
   OP_IMAGE,
+  TRANSFORM_HAS_ROTATION,
+  TRANSFORM_HAS_SCALE,
   TRANSFORM_HAS_TRANSLATE,
   TRANSFORM_HAS_VISIBLE,
   TRANSFORM_HAS_Z_ORDER,
@@ -2069,8 +2071,8 @@ test("renderTick reads frame.bytes() once and MountedThingWeb exposes scrollTo/t
         calls.push(["scroll_to", s, n, x, y]);
         return true;
       },
-      set_node_transforms: (s, ids, flags, txTy, z, vis) => {
-        calls.push(["set_node_transforms", s, ids, flags, txTy, z, vis]);
+      set_node_transforms: (s, ids, flags, txTy, rot, scaleXy, z, vis) => {
+        calls.push(["set_node_transforms", s, ids, flags, txTy, rot, scaleXy, z, vis]);
       },
       clear_node_transforms: (s, ids) => {
         calls.push(["clear_node_transforms", s ?? null, ids ?? null]);
@@ -2125,8 +2127,8 @@ test("renderTick reads frame.bytes() once and MountedThingWeb exposes scrollTo/t
 
     assert.equal(mounted.scrollTo("hud/main", "log", 0, 120), true);
     mounted.setNodeTransforms("hud/main", [
-      { nodeId: "hp-1", translate: [12, 34], zOrder: 5, visible: true },
-      { nodeId: "hp-2", visible: false },
+      { nodeId: "hp-1", translate: [12, 34], rotationRad: 0.5, scaleX: 1.5, scaleY: 2.0, zOrder: 5, visible: true },
+      { nodeId: "hp-2", visible: false, scaleX: -1 },
     ]);
     mounted.clearNodeTransforms("hud/main", ["hp-2"]);
     mounted.clearImageCache("/img/a.png");
@@ -2138,13 +2140,19 @@ test("renderTick reads frame.bytes() once and MountedThingWeb exposes scrollTo/t
     assert.deepEqual(
       calls[1][3],
       new Uint32Array([
-        TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_Z_ORDER | TRANSFORM_HAS_VISIBLE,
-        TRANSFORM_HAS_VISIBLE,
+        TRANSFORM_HAS_TRANSLATE |
+          TRANSFORM_HAS_ROTATION |
+          TRANSFORM_HAS_SCALE |
+          TRANSFORM_HAS_Z_ORDER |
+          TRANSFORM_HAS_VISIBLE,
+        TRANSFORM_HAS_VISIBLE | TRANSFORM_HAS_SCALE,
       ]),
     );
     assert.deepEqual(calls[1][4], new Float32Array([12, 34, 0, 0]));
-    assert.deepEqual(calls[1][5], new Float64Array([5, 0]));
-    assert.deepEqual(calls[1][6], new Uint8Array([1, 0]));
+    assert.deepEqual(calls[1][5], new Float32Array([0.5, 0]));
+    assert.deepEqual(calls[1][6], new Float32Array([1.5, 2.0, -1.0, 1.0]));
+    assert.deepEqual(calls[1][7], new Float64Array([5, 0]));
+    assert.deepEqual(calls[1][8], new Uint8Array([1, 0]));
     assert.deepEqual(calls[2], ["clear_node_transforms", "hud/main", "hp-2"]);
 
     mounted.dispose();

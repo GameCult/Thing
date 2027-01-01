@@ -174,6 +174,8 @@ pub const STYLE_FLAG_UNDERLINE: u8 = 4;
 pub const TRANSFORM_HAS_TRANSLATE: u32 = 1;
 pub const TRANSFORM_HAS_Z_ORDER: u32 = 2;
 pub const TRANSFORM_HAS_VISIBLE: u32 = 4;
+pub const TRANSFORM_HAS_ROTATION: u32 = 8;
+pub const TRANSFORM_HAS_SCALE: u32 = 16;
 
 #[derive(Clone)]
 struct SharedMeasure(Arc<Mutex<WebMeasure>>);
@@ -1560,12 +1562,15 @@ impl WebHost {
             .map_err(str::to_owned)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_node_transforms(
         &mut self,
         surface_key: &str,
         ids_nul: &str,
         flags: &[u32],
         tx_ty: &[f32],
+        rotation_rad: &[f32],
+        scale_x_y: &[f32],
         z_order: &[f64],
         visible: &[u8],
     ) -> Result<(), String> {
@@ -1577,13 +1582,18 @@ impl WebHost {
         let n = ids.len();
         if flags.len() != n
             || tx_ty.len() != n * 2
+            || rotation_rad.len() != n
+            || scale_x_y.len() != n * 2
             || z_order.len() != n
             || visible.len() != n
         {
             return Err("transform array lengths differ".into());
         }
-        let valid_flags =
-            TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_Z_ORDER | TRANSFORM_HAS_VISIBLE;
+        let valid_flags = TRANSFORM_HAS_TRANSLATE
+            | TRANSFORM_HAS_Z_ORDER
+            | TRANSFORM_HAS_VISIBLE
+            | TRANSFORM_HAS_ROTATION
+            | TRANSFORM_HAS_SCALE;
         let mut updates = Vec::with_capacity(n);
         for (i, &id) in ids.iter().enumerate() {
             let f = flags[i];
@@ -1593,6 +1603,9 @@ impl WebHost {
             let ov = thing_core::NodeTransformOverride {
                 translate: ((f & TRANSFORM_HAS_TRANSLATE) != 0)
                     .then_some((tx_ty[i * 2], tx_ty[i * 2 + 1])),
+                rotation_rad: ((f & TRANSFORM_HAS_ROTATION) != 0).then_some(rotation_rad[i]),
+                scale: ((f & TRANSFORM_HAS_SCALE) != 0)
+                    .then_some((scale_x_y[i * 2], scale_x_y[i * 2 + 1])),
                 z_order: ((f & TRANSFORM_HAS_Z_ORDER) != 0).then_some(z_order[i]),
                 visible: ((f & TRANSFORM_HAS_VISIBLE) != 0).then_some(visible[i] != 0),
             };
@@ -2711,17 +2724,20 @@ impl ThingWeb {
             .map_err(|e| JsError::new(&e))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_node_transforms(
         &mut self,
         surface_key: &str,
         ids_nul: &str,
         flags: &[u32],
         tx_ty: &[f32],
+        rotation_rad: &[f32],
+        scale_x_y: &[f32],
         z_order: &[f64],
         visible: &[u8],
     ) -> Result<(), JsError> {
         self.0
-            .set_node_transforms(surface_key, ids_nul, flags, tx_ty, z_order, visible)
+            .set_node_transforms(surface_key, ids_nul, flags, tx_ty, rotation_rad, scale_x_y, z_order, visible)
             .map_err(|e| JsError::new(&e))
     }
 
@@ -5042,13 +5058,17 @@ mod tests {
         assert!(host.scroll_to("wrong.provider/x", "scroller", 0.0, 10.0).is_err());
 
         // set_node_transforms moves marker to (150, 90) and validates mismatched/unknown flags.
-        assert!(host.set_node_transforms(&key, "marker", &[8], &[0.0, 0.0], &[0.0], &[1]).is_err());
-        assert!(host.set_node_transforms(&key, "marker", &[1], &[0.0], &[0.0], &[1]).is_err());
+        assert!(host.set_node_transforms(&key, "marker", &[32], &[0.0, 0.0], &[0.0], &[1.0, 1.0], &[0.0], &[1]).is_err());
+        assert!(host.set_node_transforms(&key, "marker", &[1], &[0.0], &[0.0], &[1.0, 1.0], &[0.0], &[1]).is_err());
+        assert!(host.set_node_transforms(&key, "marker", &[TRANSFORM_HAS_ROTATION], &[0.0, 0.0], &[f32::NAN], &[1.0, 1.0], &[0.0], &[1]).is_err());
+        assert!(host.set_node_transforms(&key, "marker", &[TRANSFORM_HAS_SCALE], &[0.0, 0.0], &[0.0], &[f32::INFINITY, 1.0], &[0.0], &[1]).is_err());
         host.set_node_transforms(
             &key,
             "marker",
             &[TRANSFORM_HAS_TRANSLATE | TRANSFORM_HAS_VISIBLE],
             &[150.0, 90.0],
+            &[0.0],
+            &[1.0, 1.0],
             &[0.0],
             &[1],
         )
@@ -5065,8 +5085,24 @@ mod tests {
         let (mx, my) = marker_rect.unwrap();
         assert!(mx >= 150.0 && my >= 90.0, "expected shifted marker, got ({mx}, {my})");
 
+        // Rotation + scale emits OP_TRANSFORM_PUSH / OP_TRANSFORM_POP around marker and hits rotated coords.
+        host.set_node_transforms(
+            &key,
+            "marker",
+            &[TRANSFORM_HAS_ROTATION | TRANSFORM_HAS_SCALE],
+            &[0.0, 0.0],
+            &[std::f32::consts::FRAC_PI_4],
+            &[2.0, 2.0],
+            &[0.0],
+            &[1],
+        )
+        .unwrap();
+        let frame_rot = host.frame(250, 300.0, 200.0, 1.0).unwrap();
+        assert!(frame_rot.op_kinds.contains(&OP_TRANSFORM_PUSH));
+        assert!(frame_rot.op_kinds.contains(&OP_TRANSFORM_POP));
+
         // Hide via visible=0 -> marker omitted; clear_node_transforms restores it.
-        host.set_node_transforms(&key, "marker", &[TRANSFORM_HAS_VISIBLE], &[0.0, 0.0], &[0.0], &[0]).unwrap();
+        host.set_node_transforms(&key, "marker", &[TRANSFORM_HAS_VISIBLE], &[0.0, 0.0], &[0.0], &[1.0, 1.0], &[0.0], &[0]).unwrap();
         let frame2 = host.frame(300, 300.0, 200.0, 1.0).unwrap();
         assert!(!(0..frame2.op_kinds.len()).any(|i| frame2.op_kinds[i] == OP_FILL_RECT && frame2.op_data[i * 8 + 1] == 0xdc32_32ff));
 

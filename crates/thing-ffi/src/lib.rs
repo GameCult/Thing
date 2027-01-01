@@ -25,7 +25,7 @@ use thing_hbgpu::{
 };
 use thing_state::{RecordStore, StateAdmitError, is_contract};
 
-pub const THING_FFI_ABI_VERSION: u32 = 6;
+pub const THING_FFI_ABI_VERSION: u32 = 7;
 
 pub const THING_OK: i32 = 0;
 pub const THING_ERR_NULL: i32 = -1;
@@ -91,6 +91,8 @@ pub const THING_GPU_INSTANCE_FLAG_FAUX_BOLD: u32 = 1 << 2;
 pub const THING_TRANSFORM_HAS_TRANSLATE: u32 = 1 << 0;
 pub const THING_TRANSFORM_HAS_Z_ORDER: u32 = 1 << 1;
 pub const THING_TRANSFORM_HAS_VISIBLE: u32 = 1 << 2;
+pub const THING_TRANSFORM_HAS_ROTATION: u32 = 1 << 3;
+pub const THING_TRANSFORM_HAS_SCALE: u32 = 1 << 4;
 
 pub const THING_COMPILE_ERR_NONE: u32 = 0;
 pub const THING_COMPILE_ERR_INVALID_IR: u32 = 1;
@@ -455,13 +457,16 @@ impl Default for ThingStateMember {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ThingNodeTransform {
     pub node_id_ptr: *const u8,
-    pub z_order: f64,
     pub node_id_len: u32,
     pub flags: u32,
     pub tx: f32,
     pub ty: f32,
-    pub visible: u32,
-    pub _pad: u32,
+    pub z_order: f64,
+    pub visible: u8,
+    pub _pad0: [u8; 3],
+    pub rotation_rad: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
 }
 
 #[repr(C)]
@@ -2861,8 +2866,11 @@ pub unsafe extern "C" fn thing_host_set_node_transforms(
         let surface = unsafe { utf8_from_raw(surface_ptr, surface_len, "surface_ptr is null")? };
         let transforms =
             unsafe { slice_from_raw(transforms_ptr, transforms_len, "transforms_ptr is null")? };
-        let valid_flags =
-            THING_TRANSFORM_HAS_TRANSLATE | THING_TRANSFORM_HAS_Z_ORDER | THING_TRANSFORM_HAS_VISIBLE;
+        let valid_flags = THING_TRANSFORM_HAS_TRANSLATE
+            | THING_TRANSFORM_HAS_Z_ORDER
+            | THING_TRANSFORM_HAS_VISIBLE
+            | THING_TRANSFORM_HAS_ROTATION
+            | THING_TRANSFORM_HAS_SCALE;
         let mut updates = Vec::with_capacity(transforms.len());
         for t in transforms {
             if (t.flags & !valid_flags) != 0 {
@@ -2871,6 +2879,10 @@ pub unsafe extern "C" fn thing_host_set_node_transforms(
             let id = unsafe { utf8_from_raw(t.node_id_ptr, t.node_id_len, "node_id_ptr is null")? };
             let ov = NodeTransformOverride {
                 translate: ((t.flags & THING_TRANSFORM_HAS_TRANSLATE) != 0).then_some((t.tx, t.ty)),
+                rotation_rad: ((t.flags & THING_TRANSFORM_HAS_ROTATION) != 0)
+                    .then_some(t.rotation_rad),
+                scale: ((t.flags & THING_TRANSFORM_HAS_SCALE) != 0)
+                    .then_some((t.scale_x, t.scale_y)),
                 z_order: ((t.flags & THING_TRANSFORM_HAS_Z_ORDER) != 0).then_some(t.z_order),
                 visible: ((t.flags & THING_TRANSFORM_HAS_VISIBLE) != 0).then_some(t.visible != 0),
             };

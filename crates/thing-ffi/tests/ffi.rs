@@ -143,7 +143,7 @@ fn resolve_cc_candidate_in(cc: &str, path_var: Option<&std::ffi::OsStr>) -> Path
 
 #[test]
 fn abi_layout_and_c99_header_parity() {
-    assert_eq!(thing_ffi_abi_version(), 6);
+    assert_eq!(thing_ffi_abi_version(), 7);
     assert_eq!(THING_OK, 0);
     assert_eq!(THING_ERR_NULL, -1);
     assert_eq!(THING_ERR_INVALID_ARG, -2);
@@ -194,6 +194,8 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(THING_TRANSFORM_HAS_TRANSLATE, 1);
     assert_eq!(THING_TRANSFORM_HAS_Z_ORDER, 2);
     assert_eq!(THING_TRANSFORM_HAS_VISIBLE, 4);
+    assert_eq!(THING_TRANSFORM_HAS_ROTATION, 8);
+    assert_eq!(THING_TRANSFORM_HAS_SCALE, 16);
 
     assert_eq!(THING_COMPILE_ERR_NONE, 0);
     assert_eq!(THING_COMPILE_ERR_INVALID_IR, 1);
@@ -365,16 +367,19 @@ fn abi_layout_and_c99_header_parity() {
     assert_eq!(offset_of!(ThingStateMember, is_many), 56);
     assert_eq!(offset_of!(ThingStateMember, is_name), 60);
 
-    assert_eq!(size_of::<ThingNodeTransform>(), 40);
+    assert_eq!(size_of::<ThingNodeTransform>(), 48);
     assert_eq!(align_of::<ThingNodeTransform>(), 8);
     assert_eq!(offset_of!(ThingNodeTransform, node_id_ptr), 0);
-    assert_eq!(offset_of!(ThingNodeTransform, z_order), 8);
-    assert_eq!(offset_of!(ThingNodeTransform, node_id_len), 16);
-    assert_eq!(offset_of!(ThingNodeTransform, flags), 20);
-    assert_eq!(offset_of!(ThingNodeTransform, tx), 24);
-    assert_eq!(offset_of!(ThingNodeTransform, ty), 28);
+    assert_eq!(offset_of!(ThingNodeTransform, node_id_len), 8);
+    assert_eq!(offset_of!(ThingNodeTransform, flags), 12);
+    assert_eq!(offset_of!(ThingNodeTransform, tx), 16);
+    assert_eq!(offset_of!(ThingNodeTransform, ty), 20);
+    assert_eq!(offset_of!(ThingNodeTransform, z_order), 24);
     assert_eq!(offset_of!(ThingNodeTransform, visible), 32);
-    assert_eq!(offset_of!(ThingNodeTransform, _pad), 36);
+    assert_eq!(offset_of!(ThingNodeTransform, _pad0), 33);
+    assert_eq!(offset_of!(ThingNodeTransform, rotation_rad), 36);
+    assert_eq!(offset_of!(ThingNodeTransform, scale_x), 40);
+    assert_eq!(offset_of!(ThingNodeTransform, scale_y), 44);
 
     assert_eq!(size_of::<ThingStrSlice>(), 16);
     assert_eq!(align_of::<ThingStrSlice>(), 8);
@@ -620,12 +625,13 @@ fn abi_layout_and_c99_header_parity() {
 #define CHECK_ABI(id, cond) typedef char abi_check_##id[(cond) ? 1 : -1]
 #endif
 
-CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 6u);
+CHECK_ABI(abi_version, THING_FFI_ABI_VERSION == 7u);
 CHECK_ABI(ui_shader_consts, THING_SHADER_LANG_WGSL == 3u && THING_UI_SHADER_ALL == 0u && THING_UI_SHADER_FS_IMAGE == 7u);
 CHECK_ABI(batch_consts, THING_BATCH_SOLID_RECT == 0u && THING_BATCH_GRADIENT_RECT == 1u && THING_BATCH_HBGPU_DRAW == 2u &&
       THING_BATCH_HBGPU_PAINT == 3u && THING_BATCH_IMAGE == 4u && THING_BATCH_EMBED == 5u && THING_BATCH_BITMAP_GLYPH == 6u);
 CHECK_ABI(flags_consts, THING_GPU_INSTANCE_FLAG_FAUX_BOLD == 4u && THING_TRANSFORM_HAS_TRANSLATE == 1u &&
-      THING_TRANSFORM_HAS_Z_ORDER == 2u && THING_TRANSFORM_HAS_VISIBLE == 4u);
+      THING_TRANSFORM_HAS_Z_ORDER == 2u && THING_TRANSFORM_HAS_VISIBLE == 4u &&
+      THING_TRANSFORM_HAS_ROTATION == 8u && THING_TRANSFORM_HAS_SCALE == 16u);
 CHECK_ABI(cursor_consts, THING_CURSOR_DEFAULT == 0u && THING_CURSOR_POINTER == 1u && THING_CURSOR_TEXT == 2u &&
       THING_CURSOR_EW_RESIZE == 3u && THING_CURSOR_NS_RESIZE == 4u && THING_CURSOR_GRAB == 5u &&
       THING_CURSOR_GRABBING == 6u && THING_CURSOR_MOVE == 7u && THING_CURSOR_NOT_ALLOWED == 8u &&
@@ -674,11 +680,16 @@ CHECK_ABI(state_member, sizeof(ThingStateMember) == 64 && offsetof(ThingStateMem
       offsetof(ThingStateMember, index_alias_len) == 44 && offsetof(ThingStateMember, slot) == 48 &&
       offsetof(ThingStateMember, is_reference) == 52 && offsetof(ThingStateMember, is_many) == 56 &&
       offsetof(ThingStateMember, is_name) == 60);
-CHECK_ABI(node_transform, sizeof(ThingNodeTransform) == 40 && offsetof(ThingNodeTransform, node_id_ptr) == 0 &&
-      offsetof(ThingNodeTransform, z_order) == 8 && offsetof(ThingNodeTransform, node_id_len) == 16 &&
-      offsetof(ThingNodeTransform, flags) == 20 && offsetof(ThingNodeTransform, tx) == 24 &&
-      offsetof(ThingNodeTransform, ty) == 28 && offsetof(ThingNodeTransform, visible) == 32 &&
-      offsetof(ThingNodeTransform, _pad) == 36);
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+CHECK_ABI(node_transform_align, _Alignof(ThingNodeTransform) == 8);
+#endif
+CHECK_ABI(node_transform, sizeof(ThingNodeTransform) == 48 &&
+      offsetof(ThingNodeTransform, node_id_ptr) == 0 && offsetof(ThingNodeTransform, node_id_len) == 8 &&
+      offsetof(ThingNodeTransform, flags) == 12 && offsetof(ThingNodeTransform, tx) == 16 &&
+      offsetof(ThingNodeTransform, ty) == 20 && offsetof(ThingNodeTransform, z_order) == 24 &&
+      offsetof(ThingNodeTransform, visible) == 32 && offsetof(ThingNodeTransform, _pad0) == 33 &&
+      offsetof(ThingNodeTransform, rotation_rad) == 36 && offsetof(ThingNodeTransform, scale_x) == 40 &&
+      offsetof(ThingNodeTransform, scale_y) == 44);
 CHECK_ABI(str_slice, sizeof(ThingStrSlice) == 16 && offsetof(ThingStrSlice, ptr) == 0 &&
       offsetof(ThingStrSlice, len) == 8 && offsetof(ThingStrSlice, _pad) == 12);
 CHECK_ABI(atlas_cfg, sizeof(ThingAtlasConfig) == 24 && offsetof(ThingAtlasConfig, total_texels) == 0 && offsetof(ThingAtlasConfig, persistent_texels) == 4 &&
@@ -4293,7 +4304,7 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
             ty: 0.0,
             z_order: 0.0,
             visible: 1,
-            _pad: 0,
+            ..Default::default()
         }];
         assert_eq!(
             thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, bad_tx.as_ptr(), 1),
@@ -4308,7 +4319,7 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
             ty: 100.0,
             z_order: 0.0,
             visible: 1,
-            _pad: 0,
+            ..Default::default()
         }];
         assert_eq!(
             thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, move_marker.as_ptr(), 1),
@@ -4356,7 +4367,7 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
             ty: 100.0,
             z_order: 0.0,
             visible: 0,
-            _pad: 0,
+            ..Default::default()
         }];
         assert_eq!(
             thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, hide_marker.as_ptr(), 1),
@@ -4410,6 +4421,92 @@ fn host_transforms_scroll_to_would_start_press_and_paste_falsification() {
         assert_eq!(hints.over_surface, 0);
         assert_eq!(thing_host_host_hints_at(host, 70.0, 135.0, &mut hints), THING_OK);
         assert_eq!(hints.over_surface, 1);
+
+        // 7. ABI v7 rotation + scale validation, rotated hit-testing, overlay parity, and compile_gpu!
+        let bad_flag = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: 1u32 << 5,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, bad_flag.as_ptr(), 1),
+            THING_ERR_INVALID_ARG
+        );
+        let bad_rot = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: THING_TRANSFORM_HAS_ROTATION,
+            rotation_rad: f32::NAN,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, bad_rot.as_ptr(), 1),
+            THING_ERR_INVALID_ARG
+        );
+        let bad_scale = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: THING_TRANSFORM_HAS_SCALE,
+            scale_x: f32::INFINITY,
+            scale_y: 1.0,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, bad_scale.as_ptr(), 1),
+            THING_ERR_INVALID_ARG
+        );
+
+        // Rotate marker (0..100, 120..160, center=(50, 140)) by 90 deg and scale (2.0, 2.0):
+        // Local (90, 140) -> dx=+40, dy=0 -> scaled (80, 0) -> rotated 90 deg (0, 80) -> screen (50, 220)!
+        // Old unrotated far-left (10, 140) is inside scaled width? Wait: scaled height=80 (x in [10..90]), width=200 (y in [40..240]).
+        // Check (5, 140) misses (x < 10) while (50, 220) hits!
+        let rot_scale_marker = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: THING_TRANSFORM_HAS_ROTATION | THING_TRANSFORM_HAS_SCALE,
+            rotation_rad: std::f32::consts::FRAC_PI_2,
+            scale_x: 2.0,
+            scale_y: 2.0,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, rot_scale_marker.as_ptr(), 1),
+            THING_OK
+        );
+        assert_eq!(thing_host_step(host, 1128, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_host_hints_at(host, 150.0, 140.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 0, "point outside rotated+scaled marker must miss");
+        assert_eq!(thing_host_host_hints_at(host, 50.0, 220.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 1, "rotated+scaled marker tip at y=220 (beyond unrotated y=160) must hit");
+
+        let mut gpu_view = ptr::null();
+        let mut cerr = ThingCompileError::default();
+        assert_eq!(thing_host_compile_gpu(host, 1, 0, &mut gpu_view, &mut cerr), THING_OK);
+        assert!((*gpu_view).instances_len > 0);
+        let instances = std::slice::from_raw_parts((*gpu_view).instances_ptr, (*gpu_view).instances_len as usize);
+        assert!(
+            instances.iter().any(|inst| inst.transform.a.abs() < 1e-4 && (inst.transform.b.abs() - 2.0).abs() < 1e-4),
+            "compiled GPU instances must include 90-deg rotated 2x-scaled affine matrix"
+        );
+
+        // Zero scale produces valid frame & compile_gpu without panicking or trapping UI.
+        let zero_scale_marker = [ThingNodeTransform {
+            node_id_ptr: b"marker".as_ptr(),
+            node_id_len: 6,
+            flags: THING_TRANSFORM_HAS_SCALE,
+            scale_x: 0.0,
+            scale_y: 0.0,
+            ..Default::default()
+        }];
+        assert_eq!(
+            thing_host_set_node_transforms(host, doc_key.as_ptr(), doc_key.len() as u32, zero_scale_marker.as_ptr(), 1),
+            THING_OK
+        );
+        assert_eq!(thing_host_step(host, 1144, 400.0, 300.0, 1.0, &mut fv), THING_OK);
+        assert_eq!(thing_host_host_hints_at(host, 50.0, 140.0, &mut hints), THING_OK);
+        assert_eq!(hints.over_surface, 0, "zero-scaled marker must be un-hittable");
+        assert_eq!(thing_host_compile_gpu(host, 2, 1, &mut gpu_view, &mut cerr), THING_OK);
 
         thing_host_destroy(host);
     }
