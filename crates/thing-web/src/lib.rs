@@ -2,11 +2,13 @@
 //! pure-Rust `harfrust` text shaping (`WebMeasure`), and `skrifa` glyph outline extraction.
 //!
 //! All state, layout, shaping, editing, hit-testing, and WS frame decoding stay in Rust;
-//! JS only paints `RenderIr` v2 Canvas 2D ops, bridges DOM/IME events, and moves raw WS binary frames.
+//! JS only paints `RenderIr` v3 Canvas 2D ops, bridges DOM/IME events, and moves raw WS binary frames.
 
 mod glyphs;
 pub mod measure;
 
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
@@ -23,8 +25,8 @@ use thing_core::layout::{
 };
 use thing_core::port::{Address, IdSource, Record};
 use thing_core::render::{
-    FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, TextRunRef, expand_stroke,
-    validate,
+    FillPaint, GradientKind, PathOp, RenderOp, StrokeCap, StrokeJoin, StrokeStyle, TextRunRef,
+    expand_stroke, validate,
 };
 use thing_core::theme::{TextStyle, Theme};
 use thing_core::time::Timestamp;
@@ -981,6 +983,293 @@ impl WebFrame {
     }
 }
 
+const MAX_STROKE_CACHE_ENTRIES: usize = 512;
+
+fn f32_key_bits(v: f32) -> u32 {
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+fn opt_f32_key_bits(v: Option<f32>) -> (u8, u32) {
+    match v {
+        None => (0, 0),
+        Some(f) => (1, f32_key_bits(f)),
+    }
+}
+
+fn cap_tag(c: StrokeCap) -> u8 {
+    match c {
+        StrokeCap::Butt => 0,
+        StrokeCap::Square => 1,
+        StrokeCap::Round => 2,
+    }
+}
+
+fn join_tag(j: StrokeJoin) -> u8 {
+    match j {
+        StrokeJoin::Miter => 0,
+        StrokeJoin::Round => 1,
+        StrokeJoin::Bevel => 2,
+    }
+}
+
+fn hash_path_op(op: &PathOp, state: &mut DefaultHasher) {
+    match *op {
+        PathOp::MoveTo { x, y } => {
+            0u8.hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+        }
+        PathOp::LineTo { x, y } => {
+            1u8.hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+        }
+        PathOp::QuadTo { cx, cy, x, y } => {
+            2u8.hash(state);
+            f32_key_bits(cx).hash(state);
+            f32_key_bits(cy).hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+        }
+        PathOp::CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            3u8.hash(state);
+            f32_key_bits(c1x).hash(state);
+            f32_key_bits(c1y).hash(state);
+            f32_key_bits(c2x).hash(state);
+            f32_key_bits(c2y).hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+        }
+        PathOp::Close => 4u8.hash(state),
+        PathOp::Line { x0, y0, w0, x1, y1, w1, cap } => {
+            5u8.hash(state);
+            f32_key_bits(x0).hash(state);
+            f32_key_bits(y0).hash(state);
+            f32_key_bits(w0).hash(state);
+            f32_key_bits(x1).hash(state);
+            f32_key_bits(y1).hash(state);
+            f32_key_bits(w1).hash(state);
+            cap_tag(cap).hash(state);
+        }
+        PathOp::Rect { x, y, w, h, stroke_width } => {
+            6u8.hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+            f32_key_bits(w).hash(state);
+            f32_key_bits(h).hash(state);
+            opt_f32_key_bits(stroke_width).hash(state);
+        }
+        PathOp::Circle { cx, cy, r, stroke_width } => {
+            7u8.hash(state);
+            f32_key_bits(cx).hash(state);
+            f32_key_bits(cy).hash(state);
+            f32_key_bits(r).hash(state);
+            opt_f32_key_bits(stroke_width).hash(state);
+        }
+        PathOp::RoundedRect { x, y, w, h, radii, stroke_width } => {
+            8u8.hash(state);
+            f32_key_bits(x).hash(state);
+            f32_key_bits(y).hash(state);
+            f32_key_bits(w).hash(state);
+            f32_key_bits(h).hash(state);
+            f32_key_bits(radii.tl).hash(state);
+            f32_key_bits(radii.tr).hash(state);
+            f32_key_bits(radii.br).hash(state);
+            f32_key_bits(radii.bl).hash(state);
+            opt_f32_key_bits(stroke_width).hash(state);
+        }
+        PathOp::Arc { cx, cy, radius, start_rad, end_rad, stroke_width } => {
+            9u8.hash(state);
+            f32_key_bits(cx).hash(state);
+            f32_key_bits(cy).hash(state);
+            f32_key_bits(radius).hash(state);
+            f32_key_bits(start_rad).hash(state);
+            f32_key_bits(end_rad).hash(state);
+            f32_key_bits(stroke_width).hash(state);
+        }
+    }
+}
+
+fn eq_path_op(a: &PathOp, b: &PathOp) -> bool {
+    match (*a, *b) {
+        (PathOp::MoveTo { x: ax, y: ay }, PathOp::MoveTo { x: bx, y: by }) => {
+            f32_key_bits(ax) == f32_key_bits(bx) && f32_key_bits(ay) == f32_key_bits(by)
+        }
+        (PathOp::LineTo { x: ax, y: ay }, PathOp::LineTo { x: bx, y: by }) => {
+            f32_key_bits(ax) == f32_key_bits(bx) && f32_key_bits(ay) == f32_key_bits(by)
+        }
+        (
+            PathOp::QuadTo { cx: acx, cy: acy, x: ax, y: ay },
+            PathOp::QuadTo { cx: bcx, cy: bcy, x: bx, y: by },
+        ) => {
+            f32_key_bits(acx) == f32_key_bits(bcx)
+                && f32_key_bits(acy) == f32_key_bits(bcy)
+                && f32_key_bits(ax) == f32_key_bits(bx)
+                && f32_key_bits(ay) == f32_key_bits(by)
+        }
+        (
+            PathOp::CubicTo { c1x: ac1x, c1y: ac1y, c2x: ac2x, c2y: ac2y, x: ax, y: ay },
+            PathOp::CubicTo { c1x: bc1x, c1y: bc1y, c2x: bc2x, c2y: bc2y, x: bx, y: by },
+        ) => {
+            f32_key_bits(ac1x) == f32_key_bits(bc1x)
+                && f32_key_bits(ac1y) == f32_key_bits(bc1y)
+                && f32_key_bits(ac2x) == f32_key_bits(bc2x)
+                && f32_key_bits(ac2y) == f32_key_bits(bc2y)
+                && f32_key_bits(ax) == f32_key_bits(bx)
+                && f32_key_bits(ay) == f32_key_bits(by)
+        }
+        (PathOp::Close, PathOp::Close) => true,
+        (
+            PathOp::Line { x0: ax0, y0: ay0, w0: aw0, x1: ax1, y1: ay1, w1: aw1, cap: ac },
+            PathOp::Line { x0: bx0, y0: by0, w0: bw0, x1: bx1, y1: by1, w1: bw1, cap: bc },
+        ) => {
+            f32_key_bits(ax0) == f32_key_bits(bx0)
+                && f32_key_bits(ay0) == f32_key_bits(by0)
+                && f32_key_bits(aw0) == f32_key_bits(bw0)
+                && f32_key_bits(ax1) == f32_key_bits(bx1)
+                && f32_key_bits(ay1) == f32_key_bits(by1)
+                && f32_key_bits(aw1) == f32_key_bits(bw1)
+                && ac == bc
+        }
+        (
+            PathOp::Rect { x: ax, y: ay, w: aw, h: ah, stroke_width: asw },
+            PathOp::Rect { x: bx, y: by, w: bw, h: bh, stroke_width: bsw },
+        ) => {
+            f32_key_bits(ax) == f32_key_bits(bx)
+                && f32_key_bits(ay) == f32_key_bits(by)
+                && f32_key_bits(aw) == f32_key_bits(bw)
+                && f32_key_bits(ah) == f32_key_bits(bh)
+                && opt_f32_key_bits(asw) == opt_f32_key_bits(bsw)
+        }
+        (
+            PathOp::Circle { cx: acx, cy: acy, r: ar, stroke_width: asw },
+            PathOp::Circle { cx: bcx, cy: bcy, r: br, stroke_width: bsw },
+        ) => {
+            f32_key_bits(acx) == f32_key_bits(bcx)
+                && f32_key_bits(acy) == f32_key_bits(bcy)
+                && f32_key_bits(ar) == f32_key_bits(br)
+                && opt_f32_key_bits(asw) == opt_f32_key_bits(bsw)
+        }
+        (
+            PathOp::RoundedRect { x: ax, y: ay, w: aw, h: ah, radii: ar, stroke_width: asw },
+            PathOp::RoundedRect { x: bx, y: by, w: bw, h: bh, radii: br, stroke_width: bsw },
+        ) => {
+            f32_key_bits(ax) == f32_key_bits(bx)
+                && f32_key_bits(ay) == f32_key_bits(by)
+                && f32_key_bits(aw) == f32_key_bits(bw)
+                && f32_key_bits(ah) == f32_key_bits(bh)
+                && f32_key_bits(ar.tl) == f32_key_bits(br.tl)
+                && f32_key_bits(ar.tr) == f32_key_bits(br.tr)
+                && f32_key_bits(ar.br) == f32_key_bits(br.br)
+                && f32_key_bits(ar.bl) == f32_key_bits(br.bl)
+                && opt_f32_key_bits(asw) == opt_f32_key_bits(bsw)
+        }
+        (
+            PathOp::Arc { cx: acx, cy: acy, radius: ar, start_rad: asr, end_rad: aer, stroke_width: asw },
+            PathOp::Arc { cx: bcx, cy: bcy, radius: br, start_rad: bsr, end_rad: ber, stroke_width: bsw },
+        ) => {
+            f32_key_bits(acx) == f32_key_bits(bcx)
+                && f32_key_bits(acy) == f32_key_bits(bcy)
+                && f32_key_bits(ar) == f32_key_bits(br)
+                && f32_key_bits(asr) == f32_key_bits(bsr)
+                && f32_key_bits(aer) == f32_key_bits(ber)
+                && f32_key_bits(asw) == f32_key_bits(bsw)
+        }
+        _ => false,
+    }
+}
+
+fn eq_stroke_key(a_ops: &[PathOp], a_style: StrokeStyle, b_ops: &[PathOp], b_style: StrokeStyle) -> bool {
+    a_ops.len() == b_ops.len()
+        && f32_key_bits(a_style.width) == f32_key_bits(b_style.width)
+        && a_style.cap == b_style.cap
+        && a_style.join == b_style.join
+        && f32_key_bits(a_style.miter_limit) == f32_key_bits(b_style.miter_limit)
+        && a_ops.iter().zip(b_ops).all(|(x, y)| eq_path_op(x, y))
+}
+
+fn hash_stroke_key(ops: &[PathOp], style: StrokeStyle) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    ops.len().hash(&mut hasher);
+    for op in ops {
+        hash_path_op(op, &mut hasher);
+    }
+    f32_key_bits(style.width).hash(&mut hasher);
+    cap_tag(style.cap).hash(&mut hasher);
+    join_tag(style.join).hash(&mut hasher);
+    f32_key_bits(style.miter_limit).hash(&mut hasher);
+    hasher.finish()
+}
+
+struct StrokeCacheEntry {
+    ops: Vec<PathOp>,
+    style: StrokeStyle,
+    expanded: Vec<PathOp>,
+}
+
+#[derive(Default)]
+struct StrokeCache {
+    buckets: HashMap<u64, Vec<StrokeCacheEntry>>,
+    order: VecDeque<u64>,
+    len: usize,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl StrokeCache {
+    fn clear(&mut self) {
+        self.buckets.clear();
+        self.order.clear();
+        self.len = 0;
+    }
+
+    fn get_or_expand(&mut self, path_ops: &[PathOp], style: StrokeStyle) -> &[PathOp] {
+        let hash = hash_stroke_key(path_ops, style);
+        if let Some(bucket) = self.buckets.get(&hash)
+            && let Some(pos) = bucket
+                .iter()
+                .position(|e| eq_stroke_key(&e.ops, e.style, path_ops, style))
+        {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            return &self.buckets[&hash][pos].expanded;
+        }
+        #[cfg(test)]
+        {
+            self.misses += 1;
+        }
+        while self.len >= MAX_STROKE_CACHE_ENTRIES {
+            let Some(oldest_hash) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(bucket) = self.buckets.get_mut(&oldest_hash) {
+                if !bucket.is_empty() {
+                    bucket.remove(0);
+                    self.len = self.len.saturating_sub(1);
+                }
+                if bucket.is_empty() {
+                    self.buckets.remove(&oldest_hash);
+                }
+            }
+        }
+        let expanded = expand_stroke(path_ops, style);
+        let bucket = self.buckets.entry(hash).or_default();
+        bucket.push(StrokeCacheEntry {
+            ops: path_ops.to_vec(),
+            style,
+            expanded,
+        });
+        let idx = bucket.len() - 1;
+        self.order.push_back(hash);
+        self.len += 1;
+        &self.buckets[&hash][idx].expanded
+    }
+}
+
 /// Pure-Rust web host (zero `JsValue`, rlib-testable).
 pub struct WebHost {
     core: Core,
@@ -989,6 +1278,7 @@ pub struct WebHost {
     ids: SeqIds,
     pending: Vec<InputEvent>,
     glyphs: GlyphCache,
+    stroke_cache: StrokeCache,
 }
 
 impl WebHost {
@@ -1006,6 +1296,7 @@ impl WebHost {
             ids: SeqIds::default(),
             pending: Vec::new(),
             glyphs: GlyphCache::default(),
+            stroke_cache: StrokeCache::default(),
         }
     }
 
@@ -1216,6 +1507,7 @@ impl WebHost {
         self.core.reset();
         self.store = RecordStore::new();
         self.pending.clear();
+        self.stroke_cache.clear();
     }
 
     pub fn show_surface_key(&mut self, key: &str) -> Result<(), String> {
@@ -1682,13 +1974,13 @@ impl WebHost {
                     }
                     if let (Some(s), Some(s_paint)) = (stroke, stroke_paint) {
                         let path_ops = ir.path_ops(ops).ok_or("invalid Path ops span")?;
-                        let expanded = expand_stroke(path_ops, s);
+                        let expanded = self.stroke_cache.get_or_expand(path_ops, s);
                         if !expanded.is_empty() {
                             let off = u32::try_from(frame.path_kinds.len())
                                 .map_err(|_| "path_kinds overflow")?;
                             let len = u32::try_from(expanded.len())
                                 .map_err(|_| "expanded path len overflow")?;
-                            for pop in &expanded {
+                            for pop in expanded {
                                 push_web_path_op(&mut frame, pop);
                             }
                             let (spk, spd) = encode_fill(Some(s_paint));
@@ -5095,5 +5387,106 @@ mod tests {
         // Empty / invalid bytes fail cleanly.
         assert!(host.fail_disconnected_invocation(&[], "disconnected").is_err());
         assert!(host.fail_disconnected_invocation(&[0xff, 0x00], "disconnected").is_err());
+    }
+
+    #[test]
+    fn stroke_cache_reuses_hits_and_evicts_fifo_past_512() {
+        let mut host = WebHost::new("renderer.web", 15_000);
+        host.register_font(ubuntu_sans(), 400.0, 100.0, 0.0).unwrap();
+
+        let styled_path = build::path_node(
+            "stroked-circle",
+            40.0,
+            40.0,
+            vec![ContractPathOp::Circle(PathCircle {
+                cx: build::fin(20.0),
+                cy: build::fin(20.0),
+                r: build::non_neg(12.0),
+                stroke_width: None,
+            })],
+            None,
+            None,
+            Some(thing_contract::StrokeStyle {
+                width: build::non_neg(2.0),
+                cap: thing_contract::StrokeCap::Round,
+                join: thing_contract::StrokeJoin::Round,
+                miter_limit: build::fin(4.0),
+            }),
+            Some(build::solid(ColorVal::Rgba(build::rgba_u8(56, 189, 248, 255)))),
+            None,
+        );
+        let doc = SurfaceDocument {
+            provider_id: String::from("ygg.dash"),
+            label: Segment::try_new("stroke-cache").unwrap(),
+            version: Version::try_new(1).unwrap(),
+            title: "StrokeCache".into(),
+            commands: vec![],
+            root: styled_path,
+            shortcuts: vec![],
+            styles: None,
+        };
+        let (key, payload) = wire::encode_surface(&doc).unwrap();
+        let f_admit = ws::encode(&ws::Frame::AdmitContract {
+            provider_id: "ygg.dash".into(),
+            schema_name: SurfaceDocument::SCHEMA_NAME.into(),
+            record_key: key.clone(),
+            stored_at: store::PINNED_CLOCK.into(),
+            payload,
+        })
+        .unwrap();
+        host.apply_ws_frame(&f_admit).unwrap();
+        host.show_surface_key(&key).unwrap();
+
+        let f1 = host.frame(1_767_225_600_000, 200.0, 200.0, 1.0).unwrap();
+        assert_eq!(host.stroke_cache.misses, 1);
+        assert_eq!(host.stroke_cache.hits, 0);
+        assert_eq!(host.stroke_cache.len, 1);
+
+        let f2 = host.frame(1_767_225_600_016, 200.0, 200.0, 1.0).unwrap();
+        assert_eq!(host.stroke_cache.misses, 1);
+        assert_eq!(host.stroke_cache.hits, 1);
+        assert_eq!(host.stroke_cache.len, 1);
+        assert_eq!(f1.path_kinds(), f2.path_kinds());
+        assert_eq!(f1.path_floats(), f2.path_floats());
+
+        host.reset_store();
+        assert_eq!(host.stroke_cache.len, 0);
+
+        // Bounded FIFO eviction past MAX_STROKE_CACHE_ENTRIES (512).
+        let style = thing_core::render::StrokeStyle {
+            width: 2.0,
+            cap: StrokeCap::Round,
+            join: StrokeJoin::Round,
+            miter_limit: 4.0,
+        };
+        let mut cache = StrokeCache::default();
+        for i in 0..(MAX_STROKE_CACHE_ENTRIES + 8) {
+            let ops = [PathOp::Circle {
+                cx: 20.0,
+                cy: 20.0,
+                r: 1.0 + i as f32,
+                stroke_width: None,
+            }];
+            let expanded = cache.get_or_expand(&ops, style);
+            assert!(!expanded.is_empty());
+        }
+        assert_eq!(cache.len, MAX_STROKE_CACHE_ENTRIES);
+        assert_eq!(cache.misses, MAX_STROKE_CACHE_ENTRIES + 8);
+        assert_eq!(cache.hits, 0);
+
+        // Newest entry (519) hits; evicted oldest entry (0) misses.
+        let newest = [PathOp::Circle {
+            cx: 20.0,
+            cy: 20.0,
+            r: 1.0 + (MAX_STROKE_CACHE_ENTRIES + 7) as f32,
+            stroke_width: None,
+        }];
+        let _ = cache.get_or_expand(&newest, style);
+        assert_eq!(cache.hits, 1);
+
+        let oldest = [PathOp::Circle { cx: 20.0, cy: 20.0, r: 1.0, stroke_width: None }];
+        let _ = cache.get_or_expand(&oldest, style);
+        assert_eq!(cache.misses, MAX_STROKE_CACHE_ENTRIES + 9);
+        assert_eq!(cache.len, MAX_STROKE_CACHE_ENTRIES);
     }
 }

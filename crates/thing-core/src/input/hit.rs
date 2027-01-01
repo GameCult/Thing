@@ -332,7 +332,6 @@ pub(super) fn node_claims_surface(
                         || width <= 0.0
                         || !miter_limit.is_finite()
                         || miter_limit < 1.0
-                        || p.ops.iter().any(path_op_is_pre_expanded)
                     {
                         return false;
                     }
@@ -368,7 +367,17 @@ pub(super) fn node_claims_surface(
                         p.stroke_paint.as_ref(),
                         class_base.and_then(|cb| cb.path_stroke_paint.as_ref()),
                     );
-                fill_visible || stroke_visible
+                if p.stroke.is_some() && !p.ops.is_empty() && p.ops.iter().all(path_op_is_pre_expanded) {
+                    let has_stroke_paint = p.stroke_paint.is_some()
+                        || class_base.is_some_and(|cb| cb.path_stroke_paint.is_some());
+                    if has_stroke_paint {
+                        stroke_visible
+                    } else {
+                        fill_visible
+                    }
+                } else {
+                    fill_visible || stroke_visible
+                }
             }
             Node::Text(t) => t.selectable,
             _ => false,

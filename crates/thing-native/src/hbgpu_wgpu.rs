@@ -737,10 +737,12 @@ impl HbGpuWgpuRenderer {
                 return;
             }
 
-            // Fast path: drain in-flight GPU work to reclaim dynamic ring / reset pending atlas.
+            // Fast path: desktop `thing-native` uses a bounded 100 ms GPU drain to reclaim the
+            // dynamic ring / pending reset without blocking long; 60-120 FPS `thing-ffi` game hosts
+            // instead advance `completed_frame_id` non-blockingly from their frame fence.
             match device.poll(wgpu::PollType::Wait {
                 submission_index: None,
-                timeout: Some(Duration::from_secs(2)),
+                timeout: Some(Duration::from_millis(100)),
             }) {
                 Ok(_) if !self.device_lost.load(Ordering::Acquire) => {
                     let retry_frame_id = self.alloc_frame_id();

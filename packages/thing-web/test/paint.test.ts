@@ -17,15 +17,19 @@ import {
   COLR_CMD_PUSH_CLIP_BOX,
   COLR_CMD_PUSH_LAYER,
   COLR_CMD_PUSH_TRANSFORM,
+  CURSOR_DEFAULT,
+  CURSOR_POINTER,
   decodeWsFrame,
   GRADIENT_LINEAR,
   GRADIENT_RADIAL,
+  ImeBridge,
   JOIN_BEVEL,
   JOIN_MITER,
   JOIN_ROUND,
   MAX_CACHED_GLYPH_BITMAPS,
   MAX_CACHED_IMAGES,
   MAX_CACHED_PATHS,
+  mountThingWeb,
   NO_INDEX,
   isAllowedImageUri,
   OP_CLIP_POP,
@@ -68,9 +72,11 @@ import {
   PainterResources,
   paintFrame,
   resizeCanvasForDpr,
+  type ThingWebLike,
   type WebBitmapGlyphLike,
   type WebColorGlyphLike,
   type WebFrameLike,
+  type WebHostHintsLike,
 } from "../src/index.js";
 
 function packRgba(r: number, g: number, b: number, a: number): number {
@@ -2171,6 +2177,396 @@ test("H9b: colrGlyphCache caches COLR glyphs across frames and releases on clear
       assert.equal(c.height, 0);
     }
     resources.clear();
+  } finally {
+    (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
+  }
+});
+
+test("H13b: passthrough Tab propagates when !wantsKeyboard, passthrough ignores 3D camera-drag pointermove, and CCW COLR_BRUSH_SWEEP keeps non-collapsed stops", () => {
+  // 1. ImeBridge passthrough: true Tab behavior
+  let pushedKeys = 0;
+  let dirtyCalls = 0;
+  let wantsKeyboard = false;
+  type EvListener = (ev: unknown) => void;
+  class MiniEl {
+    tabIndex = 0;
+    spellcheck = false;
+    value = "";
+    selectionStart: number | null = 0;
+    selectionEnd: number | null = 0;
+    clientWidth = 300;
+    clientHeight = 200;
+    readonly style: Record<string, string> = {};
+    readonly listeners = new Map<string, Set<EvListener>>();
+    readonly captureListeners = new Map<string, Set<EvListener>>();
+    readonly children: MiniEl[] = [];
+    parent: MiniEl | null = null;
+    constructor(
+      readonly tagName: string,
+      readonly ownerDocument: MiniDoc,
+    ) {}
+    setAttribute(): void {}
+    addEventListener(type: string, fn: EvListener, opts?: boolean | { capture?: boolean }): void {
+      const cap = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      const map = cap ? this.captureListeners : this.listeners;
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: EvListener, opts?: boolean | { capture?: boolean }): void {
+      const cap = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      const map = cap ? this.captureListeners : this.listeners;
+      map.get(type)?.delete(fn);
+    }
+    dispatch(type: string, ev: Record<string, unknown>, capturePhase = false): void {
+      const map = capturePhase ? this.captureListeners : this.listeners;
+      for (const fn of [...(map.get(type) ?? [])]) {
+        fn({ target: this, ...ev });
+      }
+    }
+    appendChild(c: MiniEl): MiniEl {
+      c.parent = this;
+      this.children.push(c);
+      return c;
+    }
+    remove(): void {}
+    focus(): void {
+      this.ownerDocument.activeElement = this;
+    }
+    blur(): void {
+      if (this.ownerDocument.activeElement === this) {
+        this.ownerDocument.activeElement = null;
+      }
+    }
+    setSelectionRange(s: number, e: number): void {
+      this.selectionStart = s;
+      this.selectionEnd = e;
+    }
+    getBoundingClientRect(): { left: number; top: number } {
+      return { left: 0, top: 0 };
+    }
+    getContext(): RecordingContext {
+      return new RecordingContext();
+    }
+  }
+  class MiniWin {
+    devicePixelRatio = 1;
+    readonly listeners = new Map<string, Set<EvListener>>();
+    readonly captureListeners = new Map<string, Set<EvListener>>();
+    getComputedStyle(): { position: string } {
+      return { position: "relative" };
+    }
+    requestAnimationFrame(): number {
+      return 1;
+    }
+    cancelAnimationFrame(): void {}
+    setTimeout(): number {
+      return 1;
+    }
+    clearTimeout(): void {}
+    addEventListener(type: string, fn: EvListener, opts?: boolean | { capture?: boolean }): void {
+      const cap = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      const map = cap ? this.captureListeners : this.listeners;
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(fn);
+    }
+    removeEventListener(type: string, fn: EvListener, opts?: boolean | { capture?: boolean }): void {
+      const cap = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+      const map = cap ? this.captureListeners : this.listeners;
+      map.get(type)?.delete(fn);
+    }
+  }
+  class MiniDoc {
+    activeElement: MiniEl | null = null;
+    defaultView = new MiniWin();
+    createElement(tag: string): MiniEl {
+      return new MiniEl(tag.toUpperCase(), this);
+    }
+  }
+
+  const fakeHostBase: ThingWebLike = {
+    font_upem: () => 1000,
+    glyph_outline: () => undefined,
+    register_font: () => 0,
+    set_theme: () => {},
+    apply_ws_frame: () => false,
+    reset_store: () => {},
+    show_surface_key: () => {},
+    clear_surface: () => {},
+    push_key: () => {
+      pushedKeys += 1;
+    },
+    push_text: () => {},
+    push_compose: () => {},
+    push_pointer_down: () => {},
+    push_pointer_move: () => {},
+    push_pointer_up: () => {},
+    push_pointer_cancel: () => {},
+    push_cursor_left: () => {},
+    push_wheel: () => {},
+    push_focus: () => {},
+    confirm: () => {},
+    confirming: () => undefined,
+    resume: () => {},
+    frame: () => buildFrame({ ops: [] }),
+  };
+
+  const doc = new MiniDoc();
+  const container = doc.createElement("div");
+  const fallback = doc.createElement("canvas");
+  const ime = new ImeBridge({
+    container: container as unknown as HTMLElement,
+    focusFallback: fallback as unknown as HTMLElement,
+    host: fakeHostBase,
+    onDirty: () => {
+      dirtyCalls += 1;
+    },
+    wantsKeyboard: () => wantsKeyboard,
+    passthrough: true,
+  });
+
+  let tabPrevented = false;
+  let tabStopped = false;
+  ime.handleKeyDown({
+    key: "Tab",
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    repeat: false,
+    isComposing: false,
+    keyCode: 9,
+    preventDefault: () => {
+      tabPrevented = true;
+    },
+    stopPropagation: () => {
+      tabStopped = true;
+    },
+  } as unknown as KeyboardEvent);
+  assert.equal(tabPrevented, false, "passthrough Tab must not preventDefault when !wantsKeyboard");
+  assert.equal(tabStopped, false, "passthrough Tab must not stopPropagation when !wantsKeyboard");
+  assert.equal(pushedKeys, 0, "passthrough Tab must not push_key when !wantsKeyboard");
+  assert.equal(dirtyCalls, 0);
+
+  wantsKeyboard = true;
+  ime.handleKeyDown({
+    key: "Tab",
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    repeat: false,
+    isComposing: false,
+    keyCode: 9,
+    preventDefault: () => {
+      tabPrevented = true;
+    },
+    stopPropagation: () => {
+      tabStopped = true;
+    },
+  } as unknown as KeyboardEvent);
+  assert.equal(tabPrevented, true, "Tab must preventDefault when wantsKeyboard is true");
+  assert.equal(tabStopped, true, "Tab must stopPropagation when wantsKeyboard is true");
+  assert.equal(pushedKeys, 1, "Tab must push_key when wantsKeyboard is true");
+  ime.dispose();
+
+  // 2. passthrough: true ignores pointer-move hover/cursor updates during 3D camera drag (activePointer === null && buttons !== 0)
+  const prevRO = globalThis.ResizeObserver;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe(): void {}
+    disconnect(): void {}
+  };
+  try {
+    const doc2 = new MiniDoc();
+    const stage = doc2.createElement("div");
+    stage.style.cursor = "crosshair";
+    const uiContainer = doc2.createElement("div");
+    stage.appendChild(uiContainer);
+
+    let moveCount = 0;
+    let cursorLeftCount = 0;
+    let overSurface = true;
+    const host2: ThingWebLike = {
+      ...fakeHostBase,
+      push_pointer_move: () => {
+        moveCount += 1;
+      },
+      push_cursor_left: () => {
+        cursorLeftCount += 1;
+      },
+      host_hints_at: (): WebHostHintsLike => ({
+        wants_pointer: overSurface,
+        wants_wheel: false,
+        wants_pointer_handler: false,
+        over_surface: overSurface,
+        wants_keyboard: false,
+        cursor_shape: overSurface ? CURSOR_POINTER : CURSOR_DEFAULT,
+        dragging: false,
+        drag_over_surface: false,
+      }),
+    };
+
+    const mounted = mountThingWeb({
+      container: uiContainer as unknown as HTMLElement,
+      host: host2,
+      passthrough: true,
+      eventTarget: stage as unknown as EventTarget,
+    });
+
+    // Hover onto UI panel first -> sets cursor to pointer and wasOverSurface = true.
+    stage.dispatch("pointermove", { clientX: 50, clientY: 50, buttons: 0 }, true);
+    assert.equal(stage.style.cursor, "pointer");
+    assert.equal(moveCount, 1);
+
+    // Now simulate 3D camera orbit drag initiated on 3D viewport (activePointer === null, buttons === 1)
+    // crossing over the HUD panel: restores prior cursor, emits push_cursor_left once, and ignores move!
+    stage.dispatch("pointermove", { clientX: 60, clientY: 60, buttons: 1 }, true);
+    assert.equal(stage.style.cursor, "crosshair", "3D camera drag must restore prior passthrough cursor");
+    assert.equal(cursorLeftCount, 1, "transitioning from hovered HUD into 3D drag must call push_cursor_left once");
+    assert.equal(moveCount, 1, "3D camera drag must NOT forward push_pointer_move to Thing");
+
+    // Subsequent moves during same 3D drag do not emit duplicate push_cursor_left or change cursor.
+    stage.dispatch("pointermove", { clientX: 70, clientY: 70, buttons: 1 }, true);
+    assert.equal(stage.style.cursor, "crosshair");
+    assert.equal(cursorLeftCount, 1);
+    assert.equal(moveCount, 1);
+
+    mounted.dispose();
+  } finally {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = prevRO;
+  }
+
+  // 3. Counter-clockwise COLR_BRUSH_SWEEP (spanDeg < 0) maps non-collapsed stops in [0, 1].
+  const prevOffscreen = (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+  const createdGrads: FakeGradient[] = [];
+  class SweepOffscreenCanvas {
+    width: number;
+    height: number;
+    ctx: Record<string, unknown>;
+    constructor(w: number, h: number) {
+      this.width = w;
+      this.height = h;
+      this.ctx = {
+        fillStyle: "#000",
+        save: () => {},
+        restore: () => {},
+        transform: () => {},
+        setTransform: () => {},
+        clip: () => {},
+        beginPath: () => {},
+        rect: () => {},
+        clearRect: () => {},
+        fillRect: () => {},
+        fill: () => {},
+        drawImage: () => {},
+        createLinearGradient: () => new FakeGradient("linear", [0, 0, 1, 1]),
+        createRadialGradient: () => new FakeGradient("radial", [0, 0, 0, 1, 1, 1]),
+        createConicGradient: (angle: number, cx: number, cy: number) => {
+          const g = new FakeGradient("conic", [angle, cx, cy]);
+          createdGrads.push(g);
+          return g;
+        },
+      };
+    }
+    getContext(): Record<string, unknown> {
+      return this.ctx;
+    }
+  }
+  (globalThis as unknown as { OffscreenCanvas: unknown }).OffscreenCanvas = SweepOffscreenCanvas;
+  try {
+    const ccwSweepGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([COLR_CMD_FILL_GLYPH]),
+      cmd_u32: () => new Uint32Array([0, 14, 0, 0]),
+      cmd_floats: () => new Float32Array(0),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SWEEP]),
+      brush_data: () => new Uint32Array([0, 0, 3, 0]),
+      // startDeg = 180, endDeg = 0 => spanDeg = -180 (CCW)
+      brush_floats: () => new Float32Array([250, 250, 180, 0, 0, 0]),
+      stop_offsets: () => new Float32Array([0, 0.5, 1]),
+      stop_colors: () => new Uint32Array([
+        packRgba(255, 0, 0, 255),
+        packRgba(0, 255, 0, 255),
+        packRgba(0, 0, 255, 255),
+      ]),
+      strings: () => new TextEncoder().encode("M0,0L400,400Z"),
+    };
+    const ctxSweep = new RecordingContext();
+    ctxSweep.drawImage = () => {};
+    paintFrame(
+      ctxSweep,
+      buildFrame({
+        ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [0, 50, 50] }],
+        glyphIds: [1],
+        glyphXy: [0, 0],
+        textMeta: [NO_INDEX, 0],
+      }),
+      { font_upem: () => 1000, glyph_outline: () => undefined, color_glyph: () => ccwSweepGlyph },
+      new PainterResources<FakeImage>(),
+      { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(createdGrads.length, 1);
+    assert.equal(createdGrads[0].args[0], 0, "CCW conic gradient must start at endDeg (0 rad)");
+    assert.deepEqual(
+      createdGrads[0].stops,
+      [
+        [0, "rgb(0, 0, 255)"],
+        [0.25, "rgb(0, 255, 0)"],
+        [0.5, "rgb(255, 0, 0)"],
+      ],
+      "CCW sweep stops must be added in ascending t order into [0..=0.5] without collapsing to 0",
+    );
+
+    // 3b. CCW sweep with hard two-tone color step at offset 0.5 ([0: red, 0.5: red, 0.5: blue, 1: blue])
+    //     must add ascending offsets [0, 0.25, 0.25, 0.5] with blue BEFORE red at 0.25.
+    createdGrads.length = 0;
+    const hardStepSweepGlyph: WebColorGlyphLike = {
+      upem: () => 1000,
+      cmd_kinds: () => new Uint32Array([COLR_CMD_FILL_GLYPH]),
+      cmd_u32: () => new Uint32Array([0, 14, 0, 0]),
+      cmd_floats: () => new Float32Array(0),
+      brush_kinds: () => new Uint32Array([COLR_BRUSH_SWEEP]),
+      brush_data: () => new Uint32Array([0, 0, 4, 0]),
+      brush_floats: () => new Float32Array([250, 250, 180, 0, 0, 0]),
+      stop_offsets: () => new Float32Array([0, 0.5, 0.5, 1]),
+      stop_colors: () => new Uint32Array([
+        packRgba(255, 0, 0, 255),
+        packRgba(255, 0, 0, 255),
+        packRgba(0, 0, 255, 255),
+        packRgba(0, 0, 255, 255),
+      ]),
+      strings: () => new TextEncoder().encode("M0,0L400,400Z"),
+    };
+    paintFrame(
+      ctxSweep,
+      buildFrame({
+        ops: [{ kind: OP_TEXT, paintKind: PAINT_SOLID, paintData: packRgba(255, 255, 255, 255), a0: 0, a1: 1, a2: 0, a3: 0, a4: 0, floats: [0, 50, 50] }],
+        glyphIds: [2],
+        glyphXy: [0, 0],
+        textMeta: [NO_INDEX, 0],
+      }),
+      { font_upem: () => 1000, glyph_outline: () => undefined, color_glyph: () => hardStepSweepGlyph },
+      new PainterResources<FakeImage>(),
+      { dpr: 1, cssWidth: 100, cssHeight: 100, createPath2D: (d) => new FakePath2D(d) },
+    );
+    assert.equal(createdGrads.length, 1);
+    assert.deepEqual(
+      createdGrads[0].stops,
+      [
+        [0, "rgb(0, 0, 255)"],
+        [0.25, "rgb(0, 0, 255)"],
+        [0.25, "rgb(255, 0, 0)"],
+        [0.5, "rgb(255, 0, 0)"],
+      ],
+      "hard-step CCW sweep must preserve blue before red at t=0.25",
+    );
   } finally {
     (globalThis as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas = prevOffscreen;
   }

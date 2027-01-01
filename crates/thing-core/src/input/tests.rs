@@ -1946,16 +1946,29 @@ fn path_node_invalid_cross_channel_aborts_draw_and_passes_through() {
         Some(opaque.clone()),
         None,
     );
-    // 4. Pre-expanded op + stroke -> lower_path aborts early and draws nothing.
+    // 4. Pre-expanded op + stroke -> split-lowered and painted with stroke_paint (claims surface).
     let p_pre_expanded_with_stroke = path_node(
         "p-pre-expanded-stroke",
         40.0,
         40.0,
-        pre_expanded_ops,
+        pre_expanded_ops.clone(),
         None,
         Some(opaque.clone()),
-        Some(valid_stroke),
+        Some(valid_stroke.clone()),
+        Some(opaque.clone()),
+        None,
+    );
+    // 5. Pre-expanded op + stroke + alpha-0 stroke_paint -> opaque fill unused, passes through.
+    let transparent = solid(ColorVal::Rgba(rgba_u8(200, 50, 50, 0)));
+    let p_pre_expanded_transparent_stroke = path_node(
+        "p-pre-expanded-transparent-stroke",
+        40.0,
+        40.0,
+        pre_expanded_ops,
+        None,
         Some(opaque),
+        Some(valid_stroke),
+        Some(transparent),
         None,
     );
 
@@ -1969,6 +1982,7 @@ fn path_node_invalid_cross_channel_aborts_draw_and_passes_through() {
                 p_opaque_fill_bad_stroke_grad,
                 p_bad_fill_grad_opaque_stroke,
                 p_pre_expanded_with_stroke,
+                p_pre_expanded_transparent_stroke,
             ],
         ),
         vec![],
@@ -1992,5 +2006,6 @@ fn path_node_invalid_cross_channel_aborts_draw_and_passes_through() {
     assert!(!hints_at("p-fill-zero-stroke").over_surface, "opaque fill + zero-width stroke aborts lower_path and must pass through");
     assert!(!hints_at("p-fill-bad-stroke-grad").over_surface, "opaque fill + invalid stroke gradient aborts lower_path and must pass through");
     assert!(!hints_at("p-bad-fill-grad-stroke").over_surface, "invalid fill gradient + opaque stroke aborts lower_path and must pass through");
-    assert!(!hints_at("p-pre-expanded-stroke").over_surface, "pre-expanded op + stroke aborts lower_path and must pass through");
+    assert!(hints_at("p-pre-expanded-stroke").over_surface, "pre-expanded op + stroke split-lowers and claims surface");
+    assert!(!hints_at("p-pre-expanded-transparent-stroke").over_surface, "pre-expanded op + stroke with alpha-0 stroke_paint passes through");
 }

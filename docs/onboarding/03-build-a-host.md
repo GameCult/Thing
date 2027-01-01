@@ -54,6 +54,17 @@ To fetch the composite Thing 3 UI shaders transpiled at build time via `naga` (`
 - Calling `thing_host_clear_focus(host)` (or `Core::clear_focus()`) during an active `Press::ItemDrag` or `Press::Pointer` cleanly queues `DragPhase::Cancel` or `PointerPhase::Cancel` for the next `thing_host_step`/`Core::frame` instead of dropping the press silently.
 - If you only need the standalone HarfBuzz 15.2.0 GPU glyph shader snippets (`GLSL`, `HLSL`, or `MSL`), call `thing_ffi_shader_source(stage, kind, lang, &src_ptr, &src_len)`, prepend `"#define HB_GPU_NO_MSAA\n"` on `THING_SHADER_STAGE_FRAGMENT` + `THING_SHADER_KIND_SHARED`, and expect empty returns (`out_ptr = NULL`, `out_len = 0`) for `THING_SHADER_STAGE_VERTEX` × `{DRAW, PAINT}`.
 
+#### GPU Pipeline State & Atlas Format Requirements
+
+- **Mandatory atlas layout & format for `thing_ffi_ui_shader_source`:** Always configure `ThingAtlasConfig` with `THING_ATLAS_LAYOUT_LINEAR` + `THING_ATLAS_FORMAT_RGBA32I` (`array<vec4<i32>>`, 16 bytes/texel). `THING_ATLAS_FORMAT_RGBA16I` (8 bytes/texel) and `THING_ATLAS_LAYOUT_TEX2D` are **only** for custom shaders written against raw `thing_ffi_shader_source`; passing `THING_ATLAS_FORMAT_RGBA16I` with `thing_ffi_ui_shader_source` silently misreads 8-byte texels as 16-byte `vec4<i32>` and corrupts output.
+- **Primitive topology:** `TriangleStrip`, 4 vertices per instance (`0..4`), zero vertex buffers (`draw(0..4, first_instance..first_instance + instance_count)`).
+- **Color/alpha blending:** Premultiplied alpha (`src = One`, `dst = OneMinusSrcAlpha`, `op = Add` for both color and alpha).
+- **Depth/stencil:** Disabled (batches render strictly in painter's order).
+- **Face culling:** `None` (no backface culling).
+- **`fs_image` (`img_tex`) texture format:** Straight-alpha `RGBA8_UNORM` for both `THING_BATCH_IMAGE` and `THING_BATCH_BITMAP_GLYPH` (never `RGBA8_UNORM_SRGB` and never premultiplied; `fs_image` performs sRGB-to-linear conversion and premultiplication in-shader).
+- **Non-blocking game-engine atlas reset pattern:** Advance `completed_frame_id` from your GPU frame fence/completion callback rather than stalling the render thread. When `thing_host_compile_gpu` returns `THING_COMPILE_ERR_RESET_PENDING` or `THING_COMPILE_ERR_DYNAMIC_RING_FULL`, keep rendering/advancing `completed_frame_id` and retry on the next frame (or grow/recreate the atlas on `THING_COMPILE_ERR_PERSISTENT_FULL` / `THING_COMPILE_ERR_BLOB_TOO_LARGE`).
+- **`OP_IMAGE` cross-host URI & raster format contract:** Inline `data:image/(png|jpeg|jpg|webp|gif|bmp);base64,...` URIs work identically across both `@gamecult/thing-web` and `thing-native`/`ansuz`. `thing-native` intentionally decodes only inline `data:image/(png|jpeg|jpg|webp|gif|bmp);base64,...` URIs and local raster files confined under `--asset-dir` — it does **not** perform ambient `http(s)://` fetches (unlike `@gamecult/thing-web`, which delegates allowed URLs to the browser) so desktop hosts never initiate unrequested outbound network traffic. SVG (`data:image/svg+xml`) is rejected on both hosts.
+
 All pointers inside `ThingFrameView`, `ThingGpuFrameView`, `ThingAtlasDelta`, `thing_host_last_error`, `thing_host_confirming`, and `thing_host_active_drag` borrow per-host internal arenas and remain valid **only until the next `thing_host_*` call on that `ThingHost`** (or `thing_host_destroy`). Copy any `outbound`, `resume_bytes`, or drag payload slices you retain across calls.
 
 ```c
